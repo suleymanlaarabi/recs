@@ -1,9 +1,12 @@
+mod archetype_queries;
+mod archetypes;
 mod c;
 mod commands;
 mod dynamic_world;
 mod gcc;
 mod host;
 mod loans;
+mod migration;
 mod publication;
 mod query;
 mod runner;

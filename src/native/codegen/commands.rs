@@ -31,7 +31,9 @@ impl C<'_, '_> {
                 self.line(format_args!("_Static_assert(offsetof(recs_payload_{id}, c{}) == {}, \"command payload offset\");", field.component.index(), field.offset));
             }
         }
-        if plan.has_despawn() {
+        if plan.migrates() {
+            self.migration_helpers();
+        } else if plan.has_despawn() {
             self.despawn();
         }
         if plan.owns_payloads() {
@@ -82,6 +84,9 @@ impl C<'_, '_> {
 
     fn apply_command(&mut self, id: usize, command: &Command) {
         match &command.action {
+            Action::Spawn { table, .. } if self.module.commands.migrates() => {
+                self.archetype_spawn(id, *table, command);
+            }
             Action::Spawn { table, .. } => {
                 self.spawn_row(*table, &command.action);
                 self.apply_fields(id, command, *table, "row", false);
@@ -109,14 +114,22 @@ impl C<'_, '_> {
                     self.line(format_args!("}}"));
                 }
             }
-            Action::RemoveAbsent => self.live_receiver(),
+            Action::MutationNoop => self.live_receiver(),
+            Action::Mutate { component, add } => {
+                self.live_receiver();
+                self.mutate_component(id, command, *component, *add);
+            }
             Action::Despawn { table } => {
                 self.line(format_args!(
                     "recs_slot *slot = recs_live_slot(cmd.entity);"
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
-                if let Some(table) = table {
+                if self.module.commands.migrates() {
+                    self.line(format_args!(
+                        "recs_erase_row(recs_tables[slot->table], slot->row);"
+                    ));
+                } else if let Some(table) = table {
                     self.line(format_args!("recs_erase_{table}(slot->row);"));
                 } else {
                     self.line(format_args!("recs_erase(slot->table, slot->row);"));
@@ -137,7 +150,7 @@ impl C<'_, '_> {
         self.line(format_args!("if (!slot) recs_fail(\"N106\", cmd.site, \"component command targets a stale entity handle\");"));
     }
 
-    fn apply_fields(
+    pub(super) fn apply_fields(
         &mut self,
         id: usize,
         command: &Command,
@@ -156,7 +169,11 @@ impl C<'_, '_> {
             let ty = Type::Record(field.component);
             let input = format!("payload->c{}", field.component.index());
             if self.uses_column(table, field.component) {
-                let output = format!("{}[{row}]", column(table, field.component));
+                let output = if self.module.commands.migrates() {
+                    self.seed_column(table, field.component, row)
+                } else {
+                    format!("{}[{row}]", column(table, field.component))
+                };
                 if replace {
                     self.drop_value(ty, &output);
                 }
@@ -167,7 +184,7 @@ impl C<'_, '_> {
         }
     }
 
-    fn payload_pointer(&mut self, id: usize) {
+    pub(super) fn payload_pointer(&mut self, id: usize) {
         self.line(format_args!(
             "recs_payload_{id} *payload = (void *)(recs_payloads + cmd.payload);"
         ));

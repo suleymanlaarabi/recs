@@ -44,6 +44,15 @@ pub(super) struct Table {
 }
 
 impl Table {
+    pub fn contains(&self, component: DeclId) -> bool {
+        self.signature_index(component).is_ok()
+    }
+
+    pub fn signature_index(&self, component: DeclId) -> Result<usize, usize> {
+        self.signature
+            .binary_search_by_key(&component.index(), |key| key.index())
+    }
+
     pub fn column(&self, component: DeclId) -> Option<&Column> {
         self.columns
             .binary_search_by_key(&component.index(), |col| col.component.index())
@@ -170,11 +179,7 @@ impl World {
                     .all(|term| match (term.selector, term.filter) {
                         (Match::Source, _) | (_, Filter::Optional) => true,
                         (Match::Component(id), filter) => {
-                            table
-                                .signature
-                                .binary_search_by_key(&id.index(), |key| key.index())
-                                .is_ok()
-                                != (filter == Filter::Excluded)
+                            table.contains(id) != (filter == Filter::Excluded)
                         }
                         _ => unreachable!("unsupported native query term"),
                     })

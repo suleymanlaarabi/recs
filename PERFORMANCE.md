@@ -657,3 +657,108 @@ This comparison isolates the work bodies while using the same storage and public
 The release disassembly shows a capacity comparison in each append path and cold calls for growth. Payload alignment uses integer arithmetic with constants. The growth helper takes byte counts and calls `realloc`. A first relocation from a compiled image copies the live prefix. The fixed element strides compile into the callers.
 
 At publication the header loop walks contiguous records and branches on the opcode. Spawn writes one handle, one payload value, and the reserved slot's row and table. Despawn checks liveness and branches for last-row removal and generation retirement. The measured despawn is bound to the item table, so the anchor table has a constant row count and no reverse handle array. Freed indices are reused through the slot array. The dynamic buffers track their own high water marks. The compiled slot and column images scale with the initial world. Hardware performance events were denied by the kernel, so these locality and branch observations come from generated C and disassembly. The run provides no measured branch-miss or cache-miss rates.
+
+## Native archetype migration
+
+A table has a stable ID and contiguous typed columns. Entity slots retain the
+generation, table ID, and row. Query match lists keep stable table pointers and
+column indices. A scan loads the current bases and count at the table boundary.
+Repeated uses of one named query share its match list. Tags have signature
+entries and no row buffers. Growth, compaction, and cleanup walk packed lists
+of stored or owned columns.
+
+Known source and destination layouts use constant transition plans. If those
+plans cover the complete set of possible layouts, the executable omits the
+runtime table interner and edge cache. Otherwise, the compiler emits the initial
+signature hash image. A new composition extends it and registers matching
+queries once. A first migration binds the retained columns and typed move
+functions. The last source and edge are cached per mutation, and previously
+bound migrations from other sources have a shared hash index. An absent
+removal or a replacement can resolve its current column without allocating a
+transition.
+
+Destination capacity is available before ownership changes. A transfer that
+leaves a hole reads the old and last values while the source column is in use.
+It writes the destination row and fills the source hole in the same typed
+function. The last-row path skips the fill. The compaction path repairs one
+entity slot. GCC emits two eight-byte loads and two stores in the fused
+`recs_move_fill_0` for the fixture below. The publication loop retains checks
+for the handle, transition, destination capacity, and last row. It calls one
+bound transfer function per retained column. The checked growth and edge
+resolution calls sit on cold branches. The query row loops perform no signature
+lookup or allocation.
+
+### Matched release run
+
+Append `e<i> { Data }` for each index from zero to the chosen row count.
+
+```ecs
+struct Data(value: u64 = 1u64)
+tag Active()
+mut total: u64 = 0u64;
+
+system Add {
+    for e: entity, Data, !Active { e.add(Active); }
+}
+system Remove after Add {
+    for e: entity, Data, Active { e.remove(Active); }
+}
+system Count in Shutdown {
+    for d: Data { total += d.value; }
+}
+```
+
+Build and emit standalone C with `recs build fixture.ecs --emit=c`. Compile with
+GCC at `-O3`, the [native target flags](src/native/codegen/target.rs), and
+`-lm`. Use `RECS_TEST_BOUNDARY` at shutdown to check that `total == rows`.
+For the direct C comparison, keep the same host, command stream, checks, and
+reference repair. In `recs_migrate`, replace the retained-column loops with the
+fixture's single typed copy and copy the last source value only if
+`from != last`. This isolates the cost of a bound transfer for a runtime
+composition. Each tick performs one add/remove pair per entity.
+
+Runs used GCC 16.2.1 on a Core Ultra 9 185H pinned to logical CPU 3. Use
+`--ticks 524288`, `2048`, and `32` for the three sizes, respectively. Each
+variant applies 8,388,608 pairs. Process times are medians of eleven samples
+after three warm-ups. GCC build times include linking and are medians of five
+samples after one warm-up.
+
+| Rows | Workload | ns/pair [min–max] | GCC build ms | Executable bytes |
+| ---: | --- | ---: | ---: | ---: |
+| 16 | Generated | 12.11 [11.77–17.62] | 221.0 | 28,480 |
+| 16 | Direct C | 8.10 [7.94–8.35] | 223.6 | 24,384 |
+| 4,096 | Generated | 11.91 [11.69–12.24] | 249.7 | 142,720 |
+| 4,096 | Direct C | 8.51 [8.26–8.84] | 243.8 | 138,624 |
+| 262,144 | Generated | 13.60 [13.31–14.31] | 1,477.1 | 5,270,920 |
+| 262,144 | Direct C | 10.64 [9.98–11.06] | 1,249.4 | 5,270,912 |
+
+C emission took median times of 1.14, 5.65, and 282.06 ms. Generated source
+sizes were 38,223, 335,009, and 11,984,839 bytes. Use
+`objdump -drwC` to inspect publication and its move and growth helpers.
+
+Separate process samples counted user-space events with `perf_event_open`
+enabled at exec. The medians below use nine samples after one warm-up. Counts
+cover launch through exit. Each workload has the same fixed number of pairs.
+
+| Rows | Workload | Cycles/pair | Branch misses/pair | Cache misses/pair |
+| ---: | --- | ---: | ---: | ---: |
+| 16 | Generated | 47.99 | 0.00045 | 0.00029 |
+| 16 | Direct C | 32.31 | 0.00040 | 0.00027 |
+| 4,096 | Generated | 46.05 | 0.00189 | 0.00056 |
+| 4,096 | Direct C | 34.27 | 0.00195 | 0.00052 |
+| 262,144 | Generated | 51.10 | 0.00043 | 0.25577 |
+| 262,144 | Direct C | 38.53 | 0.00046 | 0.22875 |
+
+The bound transfer adds cycles even when both variants have few branch misses.
+Cache misses rise at 262,144 rows in both variants. The generated code has an
+indirect call and loads the bound indices for each transfer. The direct kernel
+has fixed indices and inlines the two copies.
+
+Wrapping `malloc`, `calloc`, and `realloc` with GCC linker wrappers recorded
+10, 34, and 52 allocation calls in the first tick for the three sizes. That tick
+includes new table and query binding, edge binding, and buffer growth. Later
+ticks with the same workload recorded zero allocation calls. Measuring the
+first and second ticks with `CLOCK_MONOTONIC` between
+`RECS_TEST_TICK_ENTRY` and `RECS_TEST_BOUNDARY(1, ...)` gave 4 µs and under
+1 µs for 16 rows, 97 and 40 µs for 4,096 rows, and 7.13 and 3.26 ms for
+262,144 rows.

@@ -11,7 +11,7 @@ use crate::ir::{
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
 
-pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::LowerError> {
+pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
     let mut command_sites: Vec<_> = ecs.command_sites().collect();
     command_sites.sort_unstable_by_key(super::commands::site_order);
     command_sites.dedup();
@@ -36,7 +36,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::Lowe
 fn lower_bodies<'a>(
     ecs: &ecs::Module<'a>,
     command_sites: &[Site],
-) -> Result<Module<'a>, super::LowerError> {
+) -> Result<Module<'a>, super::layout::Error> {
     let hir = ecs.hir;
     let count = hir.declarations.len();
     let layouts = Layouts::compute(hir)?;
@@ -268,7 +268,9 @@ impl Lower<'_> {
                 }
                 Flow::QueryNext { row, end, .. } => {
                     let scan = self.scans[flow.index()].expect("query start");
-                    if self.module.scans[scan].tables.is_empty() {
+                    if self.module.scans[scan].tables.is_empty()
+                        && !self.module.commands.creates_tables()
+                    {
                         Exit::EmptyScan {
                             scan,
                             end: self.enqueue(end, flows),

@@ -137,6 +137,22 @@ fn verify_schedule(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Result {
     for (rank, point) in schedule.points.iter().enumerate() {
         let id = point.producer.0;
         let body = &facts.bodies[id.index()];
+        if module
+            .host
+            .stages
+            .get(rank)
+            .is_some_and(|stage| stage.structure)
+        {
+            // The host drains only after the invocation returns. The block
+            // verifier checks that every return closes its locals and temporaries.
+            let function = get(&module.functions, id.index())?
+                .as_ref()
+                .ok_or("missing structural publication owner")?;
+            require(
+                function.parameters.is_empty() && function.result == Type::Unit,
+                "structural publication with live invocation arguments or result",
+            )?;
+        }
         require(
             point.rank == rank
                 && schedule.publication(point.producer) == Some(PublicationId(rank))
@@ -409,7 +425,9 @@ impl<'a> Verifier<'a, '_> {
                 Exit::EmptyScan { scan, end } => {
                     let plan = self.scan(function, scan)?;
                     require(
-                        plan.next == block.origin && plan.tables.is_empty(),
+                        plan.next == block.origin
+                            && plan.tables.is_empty()
+                            && !self.module.commands.creates_tables(),
                         "unproved empty scan",
                     )?;
                     expected_edges = [expected_edges[1], None];
@@ -418,7 +436,8 @@ impl<'a> Verifier<'a, '_> {
                 Exit::ScanNext { scan, row, end } => {
                     let plan = self.scan(function, scan)?;
                     require(
-                        plan.next == block.origin && !plan.tables.is_empty(),
+                        plan.next == block.origin
+                            && (!plan.tables.is_empty() || self.module.commands.creates_tables()),
                         "scan iterator origin",
                     )?;
                     for &(local, _) in &plan.bindings {
@@ -731,6 +750,13 @@ impl<'a> Verifier<'a, '_> {
                         matches!(get(&self.ecs.hir.values, site.index())?.operation,
                         Operation::Call(target, _) if target == *callee),
                         "call target differs from HIR",
+                    )?;
+                    require(
+                        self.module
+                            .schedule
+                            .publication(ecs::WorkId(*callee))
+                            .is_none(),
+                        "publication owner called from inside an invocation",
                     )?;
                     let function = get(&self.module.functions, callee.index())?
                         .as_ref()

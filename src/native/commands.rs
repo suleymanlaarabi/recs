@@ -1,7 +1,10 @@
 //! Bind structural command sites to closed-world application and payload plans.
+mod transitions;
+
+use transitions::Transition;
+
 use super::{ecs, layout, world};
 use crate::ir::{ConstantId, Flow, Key, Operation, Site, StaticKey, Type, ValueId};
-use crate::source::{Diagnostic, Diagnostics};
 use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,10 +18,13 @@ pub(super) enum Action {
         defaults: Vec<(DeclId, ConstantId)>,
     },
     Replace {
-        component: DeclId,
         tables: Vec<usize>,
     },
-    RemoveAbsent,
+    MutationNoop,
+    Mutate {
+        component: DeclId,
+        add: bool,
+    },
     Despawn {
         table: Option<usize>,
     },
@@ -51,6 +57,9 @@ pub(super) struct Plan {
     receiver: bool,
     payloads: bool,
     owned: bool,
+    migrates: bool,
+    creates_tables: bool,
+    pub transitions: Vec<Vec<Transition>>,
 }
 
 impl Plan {
@@ -60,7 +69,7 @@ impl Plan {
         layouts: &layout::Layouts,
         sites: &[Site],
         bindings: &[Option<ValueId>],
-    ) -> Result<Self, super::LowerError> {
+    ) -> Result<Self, layout::Error> {
         if sites.is_empty() {
             return Ok(Self::default());
         }
@@ -113,13 +122,13 @@ impl Plan {
                 fields,
             )?;
         }
-        let mut errors = Diagnostics::default();
         let mut queries = HashMap::new();
+        let mut actions = Vec::new();
         for site in sites.iter().copied() {
             if plan.sites.contains_key(&site) {
                 continue;
             }
-            let (action, fields) = match site {
+            let (fixed, dynamic, fields) = match site {
                 Site::Flow(flow) => {
                     let Flow::Despawn(entity, _) = hir.flows[flow.index()].kind else {
                         unreachable!("structural flow");
@@ -129,7 +138,11 @@ impl Plan {
                         &[table] => Some(table),
                         _ => None,
                     });
-                    (Action::Despawn { table }, Vec::new())
+                    (
+                        Some(Action::Despawn { table }),
+                        Action::Despawn { table: None },
+                        Vec::new(),
+                    )
                 }
                 Site::Value(value) => {
                     let (entity, key, payload, add) = match hir.values[value.index()].operation {
@@ -143,60 +156,76 @@ impl Plan {
                     let tables = plan
                         .receiver_tables(hir, world, bindings, &mut queries, entity)
                         .unwrap_or_else(|| (0..world.tables.len()).collect());
-                    if tables.iter().any(|&table| {
-                        world.tables[table]
-                            .signature
-                            .binary_search_by_key(&component.index(), |id| id.index())
-                            .is_ok()
-                            != add
-                    }) {
-                        errors.push(Diagnostic::new(
-                            "N008",
-                            hir.values[value.index()].span,
-                            "component command may change the entity composition",
-                        ));
-                        continue;
-                    }
-                    let action = if add {
-                        Action::Replace { component, tables }
-                    } else {
-                        Action::RemoveAbsent
-                    };
-                    (action, payload.map(|_| component).into_iter().collect())
+                    let fixed = tables
+                        .iter()
+                        .all(|&table| world.tables[table].contains(component) == add)
+                        .then(|| {
+                            if payload.is_some() {
+                                Action::Replace { tables }
+                            } else {
+                                Action::MutationNoop
+                            }
+                        });
+                    plan.migrates |= fixed.is_none();
+                    (
+                        fixed,
+                        Action::Mutate { component, add },
+                        payload.map(|_| component).into_iter().collect(),
+                    )
                 }
                 Site::Declaration(_) => unreachable!("structural declaration"),
             };
+            actions.push((site, fixed, dynamic, fields));
+        }
+        for (site, fixed, dynamic, fields) in actions {
+            let action = if plan.migrates {
+                dynamic
+            } else {
+                fixed.unwrap()
+            };
             plan.insert(&mut ids, layouts, site, action, fields)?;
         }
-        if errors.is_empty() {
-            if !plan.commands.is_empty() {
-                plan.grows.resize(world.tables.len(), false);
-                plan.erases.resize(world.tables.len(), false);
-            }
-            for command in &plan.commands {
-                match command.action {
-                    Action::Spawn { table, .. } => {
-                        plan.spawn = true;
-                        plan.grows[table] = true;
-                    }
-                    Action::Despawn { table } => {
-                        plan.despawn = true;
-                        if let Some(table) = table {
-                            plan.erases[table] = true;
-                        } else {
-                            plan.despawn_dynamic = true;
-                        }
-                        plan.receiver = true;
-                    }
-                    _ => plan.receiver = true,
+        plan.grows.resize(world.tables.len(), false);
+        plan.erases.resize(world.tables.len(), false);
+        for command in &plan.commands {
+            match command.action {
+                Action::Spawn { table, .. } => {
+                    plan.spawn = true;
+                    plan.grows[table] = true;
                 }
-                plan.payloads |= !command.fields.is_empty();
-                plan.owned |= command.fields.iter().any(|field| field.owned);
+                Action::Despawn { table } => {
+                    plan.despawn = true;
+                    if let Some(table) = table {
+                        plan.erases[table] = true;
+                    } else {
+                        plan.despawn_dynamic = true;
+                    }
+                    plan.receiver = true;
+                }
+                _ => plan.receiver = true,
             }
-            Ok(plan)
-        } else {
-            Err(super::LowerError::Unsupported(errors.finish()))
+            plan.payloads |= !command.fields.is_empty();
+            plan.owned |= command.fields.iter().any(|field| field.owned);
         }
+        if plan.migrates {
+            for command in &plan.commands {
+                if let Action::Mutate { component, add } = command.action {
+                    for (table, storage) in world.tables.iter().enumerate() {
+                        plan.erases[table] |= storage.contains(component) != add;
+                    }
+                }
+            }
+            plan.bind_transitions(world, &archetypes);
+            plan.creates_tables =
+                plan.commands
+                    .iter()
+                    .zip(&plan.transitions)
+                    .any(|(command, edges)| {
+                        matches!(command.action, Action::Mutate { .. })
+                            && edges.len() < world.tables.len()
+                    });
+        }
+        Ok(plan)
     }
 
     fn receiver_tables(
@@ -284,6 +313,14 @@ pub(super) fn site_order(site: &Site) -> (u8, usize) {
 }
 
 impl Plan {
+    pub fn migrates(&self) -> bool {
+        self.migrates
+    }
+
+    pub fn creates_tables(&self) -> bool {
+        self.creates_tables
+    }
+
     pub fn has_spawn(&self) -> bool {
         self.spawn
     }
@@ -305,7 +342,7 @@ impl Plan {
     }
 
     pub fn grows(&self, table: usize) -> bool {
-        self.grows.get(table).copied().unwrap_or(false)
+        self.migrates || self.grows.get(table).copied().unwrap_or(false)
     }
 
     pub fn has_payloads(&self) -> bool {
@@ -318,9 +355,11 @@ impl Plan {
 
     pub fn needs_application_site(&self) -> bool {
         self.spawn
-            || self
-                .commands
-                .iter()
-                .any(|cmd| matches!(cmd.action, Action::Replace { .. } | Action::RemoveAbsent))
+            || self.commands.iter().any(|cmd| {
+                matches!(
+                    cmd.action,
+                    Action::Replace { .. } | Action::MutationNoop | Action::Mutate { .. }
+                )
+            })
     }
 }

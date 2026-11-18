@@ -124,11 +124,18 @@ Compile and run a simple sequential ECS world end to end. The [implementation pl
 ### 3.1. Mutations structurelles et relations
 
 - [ ] Lower `spawn`, `add`, `remove` and `despawn` to deferred operations with their compiled payload layouts and value operations. Preserve command order across different command types. Bind the required copy, move, drop and notification work and omit unused paths. Resolve presence at publication where earlier commands can change it, including the in-place replacement and absent removal cases.
-- [ ] Réserver les handles de `spawn` et appliquer la visibilité des entités définie par la RFC.
+- [x] Reserve spawn handles and apply the RFC visibility and generation rules.
 - [ ] Extend the static archetype plans from phase 2 to tables created by structural commands. Compile known source and destination layouts into migration plans. For a runtime composition, bind the table's columns and query matches at creation and bind each remaining transition plan at first use. Reuse plans for repeated migrations, including last-row moves and location repair. Select cleanup for `despawn` from the actual table and the affected relation indexes. Avoid per-command heap allocation for fixed-size payloads when the command buffer already has capacity.
 - [ ] Garantir qu'aucun emprunt actif ne traverse une publication qui déplace ses données.
 - [ ] Implémenter relations simples et relations avec données, index des sources et des cibles, et requêtes sur les paires. Garder l’identité des cibles hors des signatures de table. Abaisser les accès et commandes de paire, puis vérifier valeurs par défaut, emprunts, notifications et cibles créées ou supprimées dans le même lot.
 - [ ] Bind the deletion, multiplicity, `exclusive` and `acyclic` paths to the relation declaration. Validate dynamic targets and required graph constraints against the preceding commands, including cycles introduced within a batch.
+
+The native component and tag path applies ordered commands, reuses bound
+archetype transitions, and repairs locations after compaction. The
+[conformance fixtures](CONFORMANCE.md#native-archetype-migration-acceptance)
+cover both optimization levels and GCC sanitizers. The
+[release measurements](PERFORMANCE.md#native-archetype-migration) cover
+allocation, cycles, branches, and cache behavior.
 
 ### 3.2. Ordonnancement et sûreté des accès
 

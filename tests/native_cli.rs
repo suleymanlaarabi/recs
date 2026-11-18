@@ -542,15 +542,39 @@ system Verify in Startup after Delete {
         assert!(!c.contains(symbol));
     }
 
-    let migration = "migration.ecs";
-    fs::write(
-        scratch.0.join(migration),
-        "tag Mark()\nrow {}\nsystem Add in Startup { row.add(Mark); }\n",
-    )
-    .unwrap();
-    let diagnostic = error(
-        scratch.recs().args(["build", migration]).output().unwrap(),
-        "N008",
-    );
-    assert!(diagnostic.contains("migration.ecs:3:25"), "{diagnostic}");
+    for (migration, seed) in [
+        ("new-table.ecs", ""),
+        ("known-table.ecs", "marked { Mark }"),
+    ] {
+        fs::write(
+            scratch.0.join(migration),
+            format!("tag Mark()\nrow {{}}\n{seed}\nsystem Add in Startup {{ row.add(Mark); }}"),
+        )
+        .unwrap();
+        for level in ["-O0", "-O3"] {
+            success(
+                scratch
+                    .recs()
+                    .args(["build", migration, level])
+                    .output()
+                    .unwrap(),
+            );
+            success(
+                scratch
+                    .recs()
+                    .args(["run", migration, level, "--ticks", "0"])
+                    .output()
+                    .unwrap(),
+            );
+        }
+        success(
+            scratch
+                .recs()
+                .args(["build", migration, "--emit=c"])
+                .output()
+                .unwrap(),
+        );
+        let c = fs::read_to_string(scratch.0.join(migration).with_extension("c")).unwrap();
+        assert_eq!(c.contains("recs_resolve_edge"), seed.is_empty());
+    }
 }

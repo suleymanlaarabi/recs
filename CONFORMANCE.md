@@ -132,6 +132,18 @@ cover the generated hot paths.
 | --- | --- |
 | N01 · Evaluation and control flow | The native binary and the Rust oracle agree at `-O0` and `-O3`. Prefab overrides evaluate once in source order. Calls, `return`, `break`, and `continue` leave queued work at the caller's publication. Initial and transition hooks publish structural work after each body. A false invocation guard can still issue commands. |
 | N06 · Handles and faults | A reserved handle is absent from reads and scans. A spawn earlier in the stream makes its receiver available to a subsequent replacement. Repeated despawn and absent removal on a live entity succeed. Reissue increments the generation and a slot at its maximum generation is retired. A stale component command reports `N106` at its source location and preserves earlier writes and applied commands. Pending owned payloads are released on fault. |
-| CLI and static world | `recs build` emits a standalone translation unit and `recs run` executes a known-table spawn and despawn at both optimization levels. A program with all command sites eliminated omits command and location storage. A potentially migrating component command reports `N008` at the command. Existing static-world and host regressions pass. |
+| CLI and static world | `recs build` emits a standalone translation unit and `recs run` executes a known-table spawn and despawn at both optimization levels. A program with all command sites eliminated omits command and location storage. Existing static-world and host regressions pass. |
 
 The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/native_cli.rs) run in the clean GCC acceptance suite. The suite also recompiles generated C and runs native differential tests under address and undefined-behavior sanitizers.
+
+## Native archetype migration acceptance
+
+| Scenario | Acceptance evidence |
+| --- | --- |
+| Publication order | The oracle and native executables agree after adding then replacing, repeated removal, and removal followed by re-addition. An earlier scan within the issuing body sees the old composition. Initial hooks and false guards can publish a migration. |
+| Table growth and compaction | A generated workload fills new and precompiled archetypes and grows the command queue, payload arena, slots, columns, signature map, and transition cache. The snapshot checks every live slot, its reverse handle, and each surviving record against the oracle. It covers first, middle and last row compaction, nested owned strings, and a reused index. |
+| Query binding | Repeated traversals of a named query share one match list. Required, optional and excluded terms work after table creation. A local query with no startup matches reads rows from newly created tables. |
+| Failure and loans | A stale mutation reports `N106` at the oracle's source location after earlier commands have applied, including migration of an owned value. A queued command from a helper holding a borrowed row applies after the invocation ends. The same fixture leaves query iterations through `continue` and `break`. |
+| Native toolchain | The CLI builds and runs transitions to known and new tables at `-O0` and `-O3`. The known-layout fixture omits the runtime transition resolver. The release acceptance script runs the differential fixtures with GCC AddressSanitizer and UndefinedBehaviorSanitizer. |
+
+The [differential fixtures](src/native/tests/commands.rs) compare by handle without imposing a query traversal order. [Performance measurements](PERFORMANCE.md#native-archetype-migration) cover repeated migrations after the first publication.

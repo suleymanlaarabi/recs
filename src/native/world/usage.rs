@@ -1,8 +1,8 @@
 //! Compile routes and identify storage required by reachable native code.
 use super::{Binding, Initial, SmallScan, World, record, small_scan};
-use crate::ir::{Hir, LocalId, Origin, Type};
-use crate::syntax::ast::DeclId;
-use std::collections::BTreeMap;
+use crate::ir::{Hir, LocalId, Match, Origin, Type};
+use crate::syntax::ast::{DeclId, Filter};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::native) enum Route {
@@ -40,6 +40,7 @@ pub(in crate::native) enum Handles {
 pub(in crate::native) struct ScanUse {
     pub source: Handles,
     pub columns: Vec<ScanColumn>,
+    pub query_match: usize,
     pub small: Option<SmallScan>,
 }
 
@@ -51,6 +52,13 @@ impl ScanUse {
             .expect("planned scan column");
         &self.columns[index]
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub(in crate::native) struct QueryMatch {
+    pub scan: usize,
+    pub filters: Vec<(DeclId, Filter)>,
+    pub columns: BTreeSet<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
@@ -72,6 +80,8 @@ pub(in crate::native) struct WorldUse {
     pub locals: Vec<bool>,
     pub scans: Vec<ScanUse>,
     pub entity_arrays: Vec<bool>,
+    pub migration_columns: Vec<bool>,
+    pub query_matches: Vec<QueryMatch>,
 }
 
 impl World {
@@ -195,6 +205,8 @@ impl WorldUse {
                 _ => {}
             }
         }
+        let migrates = module.commands.migrates();
+        let creates_tables = module.commands.creates_tables();
         for (scan, mut columns) in module.scans.iter().zip(scan_columns) {
             let mut handles = Handles::Unused;
             for &(local, binding) in &scan.bindings {
@@ -235,10 +247,26 @@ impl WorldUse {
                             }
                         }
                     }
-                    let availability = match present {
-                        0 => Availability::Never,
-                        n if n == scan.tables.len() => Availability::Always,
-                        _ => Availability::Mixed,
+                    let availability = if creates_tables {
+                        let terms = hir.queries[scan.query.index()].terms.clone();
+                        terms
+                            .filter_map(|index| {
+                                let term = hir.terms[index as usize];
+                                matches!(term.selector, Match::Component(id) if id == component)
+                                    .then_some(term.filter)
+                            })
+                            .find_map(|filter| match filter {
+                                Filter::Required => Some(Availability::Always),
+                                Filter::Excluded => Some(Availability::Never),
+                                _ => None,
+                            })
+                            .unwrap_or(Availability::Mixed)
+                    } else {
+                        match present {
+                            0 => Availability::Never,
+                            n if n == scan.tables.len() => Availability::Always,
+                            _ => Availability::Mixed,
+                        }
                     };
                     ScanColumn {
                         component,
@@ -250,6 +278,7 @@ impl WorldUse {
             result.scans.push(ScanUse {
                 source: handles,
                 columns,
+                query_match: 0,
                 small: None,
             });
         }
@@ -297,6 +326,71 @@ impl WorldUse {
                     result.location_rows |= address;
                 }
                 result.routes[index] = Some((route, address));
+            }
+        }
+        if migrates {
+            result.migration_columns = vec![false; module.records.len()];
+            for (index, route) in result.routes.iter().enumerate() {
+                if let Some((_, address)) = route {
+                    result.migration_columns[index] |= *address;
+                    result.locations = true;
+                    result.location_rows |= *address;
+                }
+            }
+            let mut matches = HashMap::new();
+            for (id, plan) in result.scans.iter_mut().enumerate() {
+                if !creates_tables && module.scans[id].tables.is_empty() {
+                    continue;
+                }
+                let query = module.scans[id].query;
+                plan.query_match = *matches.entry(query).or_insert_with(|| {
+                    let index = result.query_matches.len();
+                    let filters = hir.queries[query.index()]
+                        .terms
+                        .clone()
+                        .filter_map(|index| {
+                            let term = hir.terms[index as usize];
+                            match term.selector {
+                                Match::Component(id)
+                                    if matches!(
+                                        term.filter,
+                                        Filter::Required | Filter::Excluded
+                                    ) =>
+                                {
+                                    Some((id, term.filter))
+                                }
+                                _ => None,
+                            }
+                        })
+                        .collect();
+                    result.query_matches.push(QueryMatch {
+                        scan: id,
+                        filters,
+                        columns: BTreeSet::new(),
+                    });
+                    index
+                });
+                let query = &mut result.query_matches[plan.query_match];
+                for col in &plan.columns {
+                    let index = col.component.index();
+                    let address = col.address && col.availability != Availability::Never;
+                    result.migration_columns[index] |= address;
+                    if address || col.availability == Availability::Mixed {
+                        query.columns.insert(index);
+                    }
+                }
+            }
+            for (table, columns) in world.tables.iter().zip(&result.columns) {
+                for (col, &used) in table.columns.iter().zip(columns) {
+                    result.migration_columns[col.component.index()] |= used != ColumnUse::Unused;
+                }
+            }
+            for (table, columns) in world.tables.iter().zip(&mut result.columns) {
+                for (col, used) in table.columns.iter().zip(columns) {
+                    if result.migration_columns[col.component.index()] {
+                        *used = (*used).max(ColumnUse::Point);
+                    }
+                }
             }
         }
         result.initial = result.initialization(hir, module);

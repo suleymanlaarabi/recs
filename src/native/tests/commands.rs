@@ -127,6 +127,7 @@ fn publication_fault_preserves_applied_commands_and_retires_max_generation() {
         r#"
 struct Data(value: i32 = 1)
 struct Text(value: string = "default")
+tag Added()
 prefab Seed { Data Text }
 first : Seed {}
 mut high: entity = first;
@@ -148,12 +149,13 @@ system Retire in Startup after Reuse {
 }
 system Fault in Startup after Retire {
     live = spawn Seed { Text: {"first{trace}"} };
+    live.add(Added);
     trace = 3;
     fault_target().add(Text, payload());
     spawn Seed { Text: {"unapplied{trace}"} };
 }
 system Read in Startup after Fault {
-    for d: Data, t: Text { trace += d.value; }
+    if let t = live[Text] { if t.value == "read" { trace += 1; } }
 }
 "#,
     );
@@ -163,6 +165,8 @@ system Read in Startup after Fault {
     let global = |name| declaration(&hir, &source, name);
     let (high, live, trace) = (global("high"), global("live"), global("trace"));
     let last_generation = global("lastGeneration");
+    let text = global("Text");
+    let field = hir.declarations[text].fields.start;
     let original = oracle::world::Handle(1u64 << 32);
     let maximal = oracle::world::Handle(u64::from(u32::MAX) << 32);
     let injected = oracle::world::Handle(u64::from(u32::MAX - 1) << 32);
@@ -184,14 +188,19 @@ system Read in Startup after Fault {
     let spawned = oracle::world::Handle((1u64 << 32) | 1);
     assert_eq!(machine.globals[live], Some(oracle::Value::Entity(spawned)));
     assert_eq!(machine.entities.len(), 1);
-    assert!(machine.entities.contains_key(&spawned));
+    assert!(
+        machine.entities[&spawned]
+            .contains_key(&crate::syntax::ast::DeclId::from_index(global("Added")))
+    );
     let c = observable(
         emit_c(&source, &hir).unwrap(),
         &format!(
             r#"static void snapshot(void) {{
-                printf("%d %" PRIu64 " %" PRIu64 " %" PRIu32 " %d\n", g{trace}, g{live},
-                    g{last_generation}, w0_count,
-                    recs_slots[0].table == RECS_RETIRED);
+                const recs_slot *slot = recs_live_slot(g{live});
+                const recs_string text = recs_find_{text}(g{live})->m{field};
+                printf("%d %" PRIu64 " %" PRIu64 " %" PRIu32 " %d %.*s\n", g{trace}, g{live},
+                    g{last_generation}, recs_tables[slot->table]->count,
+                    recs_slots[0].table == RECS_RETIRED, (int)text.length, text.data);
             }}
             int main(void) {{
                 atexit(snapshot);
@@ -208,7 +217,7 @@ system Read in Startup after Fault {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             output.stdout,
-            format!("312 {} {} 1 1\n", spawned.0, maximal.0).as_bytes()
+            format!("312 {} {} 1 1 first0\n", spawned.0, maximal.0).as_bytes()
         );
         let diagnostic = String::from_utf8(output.stderr).unwrap();
         assert!(diagnostic.contains("error[N106]"), "{diagnostic}");
@@ -225,17 +234,18 @@ fn structural_commands_cross_each_hook_and_a_false_guard_boundary() {
     let source = source(
         r#"
 struct Data(value: i32 = 7)
+tag Published()
 prefab Seed { Data }
 placeholder {}
 state Mode { First, Last }
 mut previous: entity = placeholder;
 mut latest: entity = placeholder;
 mut answer: i32 = 0;
-fn make() -> entity { return spawn Seed {}; }
+fn make() -> entity { let e = spawn Seed {}; e.add(Published); return e; }
 fn skip() -> bool { latest = make(); return false; }
 on enter Mode.First as Initial { previous = make(); }
 on enter Mode.First as CheckInitial after Initial {
-    if let d = previous[Data] { answer += d.value; }
+    for e: entity, d: Data, Published { if e == previous { answer += d.value; } }
 }
 on exit Mode.First { despawn previous; }
 on enter Mode.Last {
@@ -245,7 +255,7 @@ on enter Mode.Last {
 system Start in Startup { transition Mode.Last; }
 system Skip in Startup when skip() after Start { answer += 100; }
 system Read in Startup after Skip {
-    if let d = latest[Data] { answer += d.value; }
+    for e: entity, d: Data, Published { if e == latest { answer += d.value; } }
 }
 "#,
     );
@@ -294,6 +304,185 @@ int main(void) {{
         assert_eq!(
             success(Command::new(scratch.build(&c, opt)).output().unwrap()),
             b"15\n"
+        );
+    }
+}
+
+#[test]
+fn migration_matches_live_rows_after_growth_and_compaction() {
+    let source = source(
+        r#"
+struct Data(value: i32 = -1)
+struct Label(value: string = "default")
+struct Text(label: Label = Label {})
+tag A()
+tag B()
+tag C()
+tag D()
+tag E()
+tag Excluded()
+prefab Seed { Data Text }
+prefab Marked { Data Text A }
+first : Seed {}
+middle : Seed {}
+last : Seed {}
+known : Marked {}
+mut recycled: entity = first;
+mut total: i32 = 0;
+query Named(e: entity, d: Data, t: ?Text, A, !Excluded)
+
+fn queue(e: entity, value: &mut Data) {
+    value.value += 1;
+    e.add(A);
+}
+
+fn read(e: entity) -> i32 {
+    if let d = e[Data] { return d.value; }
+    return 0;
+}
+
+system Prepare in Startup {
+    for e: entity, d: Data, !A {
+        queue(e, &mut d);
+        if e == middle { continue; }
+        if e == last { break; }
+    }
+    first.add(A);
+    first.add(Text, {Label {"first{read(first)}"}});
+    middle.remove(Text);
+    middle.remove(Text);
+    middle.add(Text, {Label {"discard{read(middle)}"}});
+    middle.add(Text, {Label {"middle{read(middle)}"}});
+    last.remove(Data);
+    last.remove(Data);
+    last.add(Data, {99});
+    known.remove(A);
+    known.add(A);
+    known.add(Excluded);
+    for e, d, t in Named { total += d.value; }
+
+    mut i = 0;
+    while i < 80 {
+        let e = spawn Seed { Data: {i} Text: {Label {"row{i}"}} };
+        e.add(A);
+        if i % 2 == 0 { e.add(B); }
+        if i % 4 < 2 { e.add(C); }
+        if i % 8 < 4 { e.add(D); }
+        if i % 16 < 8 { e.add(E); }
+        if i % 3 == 0 { e.remove(Text); }
+        i += 1;
+    }
+}
+
+system Migrate in Startup after Prepare {
+    for e, d, t in Named {
+        if let text = t { total += 1; }
+        total += d.value;
+        if d.value % 7 == 0 { despawn e; }
+        else {
+            e.remove(A);
+            e.remove(A);
+            e.add(A);
+        }
+    }
+    despawn known;
+    despawn known;
+}
+
+system Recycle in Startup after Migrate {
+    recycled = spawn Marked { Data: {101} Text: {Label {"reused{total}"}} };
+}
+
+system Read in Startup after Recycle {
+    for e, d, t in Named { total += read(e) - d.value; }
+    for e: entity, d: Data, A, B, !Excluded { total += d.value; }
+    for e: entity, d: Data, !Excluded { total += d.value; }
+    if let old = known[Data] { total += 1000; }
+    if let t = recycled[Text] { if t.label.value != "" { total += 1; } }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&ecs);
+    machine.startup(&ecs).unwrap();
+
+    let global = |name| declaration(&hir, &source, name);
+    let (data, text, total, recycled) = (
+        global("Data"),
+        global("Text"),
+        global("total"),
+        global("recycled"),
+    );
+    let decl = crate::syntax::ast::DeclId::from_index;
+    let oracle::Value::Scalar(Constant::Int(sum)) = machine.globals[total].as_ref().unwrap() else {
+        panic!("expected total");
+    };
+    let oracle::Value::Entity(reuse) = machine.globals[recycled].as_ref().unwrap() else {
+        panic!("expected reused slot");
+    };
+    assert_eq!(reuse.0, (2u64 << 32) | 3);
+    let mut rows: Vec<_> = machine.entities.iter().collect();
+    rows.sort_unstable_by_key(|(entity, _)| entity.0 as u32);
+    let mut expected = format!("{sum} {}\n", reuse.0);
+    for (entity, entries) in rows {
+        let Some(oracle::Value::Record(_, values)) = &entries[&decl(data)] else {
+            panic!("expected Data");
+        };
+        let oracle::Value::Scalar(Constant::Int(value)) = values[0] else {
+            panic!("expected Data.value");
+        };
+        write!(expected, "{} {value} ", entity.0).unwrap();
+        if let Some(Some(oracle::Value::Record(_, values))) = entries.get(&decl(text)) {
+            let oracle::Value::Record(_, label) = &values[0] else {
+                panic!("expected Label");
+            };
+            let oracle::Value::Scalar(Constant::String(value)) = &label[0] else {
+                panic!("expected Label.value");
+            };
+            write!(expected, "{value}").unwrap();
+        }
+        expected.push('\n');
+    }
+    let data_field = hir.declarations[data].fields.start;
+    let label_field = hir.declarations[text].fields.start;
+    let value_field = hir.declarations[global("Label")].fields.start;
+    let mut c = observable(
+        emit_c(&source, &hir).unwrap(),
+        "int main(void) { return recs_delivery_main(3, (char *[]) {\"recs\", \"--ticks\", \"0\"}); }",
+    );
+    c.insert_str(
+        0,
+        &format!(
+            r#"
+#define _POSIX_C_SOURCE 200809L
+#include <inttypes.h>
+#define RECS_TEST_BOUNDARY(kind, sim, real) do {{ \
+    if ((kind) == 2) {{ \
+        printf("%d %" PRIu64 "\n", g{total}, g{recycled}); \
+        for (uint32_t i = 0; i < recs_slot_count; ++i) {{ \
+            const recs_slot *slot = &recs_slots[i]; \
+            if (slot->table >= RECS_RETIRED) continue; \
+            const uint64_t entity = ((uint64_t)slot->generation << 32) | i; \
+            if (recs_tables[slot->table]->entities[slot->row] != entity) abort(); \
+            printf("%" PRIu64 " %d ", entity, recs_find_{data}(entity)->m{data_field}); \
+            const recs_r{text} *part = recs_find_{text}(entity); \
+            if (part) {{ \
+                recs_string label = part->m{label_field}.m{value_field}; \
+                fwrite(label.data, 1, label.length, stdout); \
+            }} \
+            putchar('\n'); \
+        }} \
+    }} \
+}} while (0)
+"#
+        ),
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(Command::new(scratch.build(&c, opt)).output().unwrap()),
+            expected.as_bytes()
         );
     }
 }

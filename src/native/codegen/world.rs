@@ -18,6 +18,15 @@ impl C<'_, '_> {
     pub(super) fn world_storage(&mut self) {
         let world = &self.module.world;
         let used = &self.module.world_use;
+        if self.module.commands.migrates() {
+            self.archetype_storage();
+            for (index, route) in used.routes.iter().enumerate() {
+                if let Some((_, address)) = route {
+                    self.archetype_route(DeclId::from_index(index), *address);
+                }
+            }
+            return;
+        }
         for (table, storage) in world.tables.iter().enumerate() {
             if world.dynamic {
                 self.dynamic_columns(table);
@@ -146,6 +155,10 @@ impl C<'_, '_> {
     }
 
     pub(super) fn world_drop(&mut self) {
+        if self.module.commands.migrates() {
+            self.archetype_drop();
+            return;
+        }
         if self.module.world.dynamic {
             self.dynamic_world_drop();
             return;
@@ -271,8 +284,12 @@ impl C<'_, '_> {
         let local = alias.index();
         if self.module.world_use.locals[local] {
             let component = record(self.module.local_types[local]);
-            let name = column(at.table, component);
-            self.line(format_args!("l{local} = &{name}[{}];", at.row));
+            let address = if self.module.commands.migrates() {
+                self.seed_column(at.table, component, &at.row.to_string())
+            } else {
+                format!("{}[{}]", column(at.table, component), at.row)
+            };
+            self.line(format_args!("l{local} = &{address};"));
             self.binding_loan_checks(site, alias, false);
         }
     }

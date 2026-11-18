@@ -35,7 +35,7 @@ impl ScanClone<'_> {
 impl C<'_, '_> {
     pub(super) fn scan_locals(&mut self, id: usize) {
         let scan = &self.module.scans[id];
-        if scan.tables.is_empty() {
+        if scan.tables.is_empty() && !self.module.commands.creates_tables() {
             return;
         }
         self.line(format_args!("uint32_t q{id}_row;"));
@@ -43,7 +43,10 @@ impl C<'_, '_> {
         if plan.small.is_some() {
             return;
         }
-        if scan.tables.len() > 1 {
+        if self.module.commands.migrates() {
+            self.line(format_args!("size_t q{id}_table;"));
+            self.line(format_args!("uint32_t q{id}_count;"));
+        } else if scan.tables.len() > 1 {
             self.line(format_args!("uint32_t q{id}_table, q{id}_count;"));
         } else if self.module.world.dynamic {
             self.line(format_args!("uint32_t q{id}_count;"));
@@ -72,6 +75,13 @@ impl C<'_, '_> {
         let scan = &self.module.scans[id];
         if self.module.world_use.scans[id].small.is_some() {
             self.line(format_args!("goto b{};", next.0));
+            return;
+        }
+        if self.module.commands.migrates()
+            && (!scan.tables.is_empty() || self.module.commands.creates_tables())
+        {
+            self.line(format_args!("q{id}_table = 0;"));
+            self.line(format_args!("goto q{id}_setup;"));
             return;
         }
         if self.module.world.dynamic && scan.tables.len() == 1 {
@@ -129,6 +139,18 @@ impl C<'_, '_> {
     }
 
     pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+        if self.module.commands.migrates() {
+            self.line(format_args!(
+                "if (++q{id}_row == q{id}_count) goto q{id}_advance;"
+            ));
+            writeln!(self.out, "q{id}_body:;").unwrap();
+            self.bind_scan_row(id, None);
+            self.line(format_args!("goto b{};", row.0));
+            writeln!(self.out, "q{id}_advance:;").unwrap();
+            self.line(format_args!("++q{id}_table;"));
+            self.archetype_scan_setup(id, end.0);
+            return;
+        }
         let scan = &self.module.scans[id];
         let world = &self.module.world;
         match scan.tables.as_ref() {
