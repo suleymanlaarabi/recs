@@ -5,6 +5,8 @@ impl C<'_, '_> {
     pub(super) fn host(&mut self, construct: bool) {
         let plan = &self.module.host;
         self.services.failure = true;
+        self.host_tick();
+        self.finite_ticks();
         self.line(format_args!("int main(int argc, char **argv) {{"));
         self.indent += 1;
         self.line(format_args!(
@@ -52,46 +54,16 @@ impl C<'_, '_> {
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(0, 0, 0);"));
         self.line(format_args!("uint64_t simulation = 0, real = 0;"));
-        self.line(format_args!(
-            "uint64_t previous = options.finite || recs_stop ? 0 : recs_now();"
-        ));
-        self.line(format_args!(
-            "while (!recs_stop && (!options.finite || options.ticks)) {{"
-        ));
-        self.indent += 1;
         self.line(format_args!("if (options.finite) {{"));
         self.indent += 1;
-        self.line(format_args!("--options.ticks;"));
         self.line(format_args!(
-            "simulation = recs_clock_add(simulation, options.period);"
+            "simulation = recs_finite_ticks(options.ticks, options.period);"
         ));
         self.line(format_args!("real = simulation;"));
         self.indent -= 1;
         self.line(format_args!("}} else {{"));
         self.indent += 1;
-        self.line(format_args!(
-            "const uint64_t start = recs_wait(recs_clock_add(previous, options.period), &signals);"
-        ));
-        self.line(format_args!("if (recs_stop) break;"));
-        self.line(format_args!("if (start < previous || start < initial) recs_host_error(\"monotonic clock moved backwards\");"));
-        self.line(format_args!(
-            "simulation = recs_clock_add(simulation, start - previous);"
-        ));
-        self.line(format_args!("real = start - initial;"));
-        self.line(format_args!("previous = start;"));
-        self.indent -= 1;
-        self.line(format_args!("}}"));
-        self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
-        for &id in &plan.schedule.tick {
-            if let Some(cadence) = &plan.cadence
-                && cadence.work == id
-            {
-                self.cadence();
-            } else {
-                self.invocation(id, true, "simulation");
-            }
-        }
-        self.line(format_args!("RECS_TEST_BOUNDARY(1, simulation, real);"));
+        self.real_ticks();
         self.indent -= 1;
         self.line(format_args!("}}"));
         for &id in &plan.schedule.shutdown {
@@ -106,6 +78,68 @@ impl C<'_, '_> {
         }
         self.drop_derivation();
         self.line(format_args!("return 0;"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    fn host_tick(&mut self) {
+        let plan = &self.module.host;
+        self.line(format_args!(
+            "static void recs_tick(uint64_t simulation, uint64_t real) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
+        for &id in &plan.schedule.tick {
+            if let Some(cadence) = &plan.cadence
+                && cadence.work == id
+            {
+                self.cadence();
+            } else {
+                self.invocation(id, true, "simulation");
+            }
+        }
+        self.line(format_args!("RECS_TEST_BOUNDARY(1, simulation, real);"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    fn finite_ticks(&mut self) {
+        self.line(format_args!(
+            "static uint64_t recs_finite_ticks(uint64_t ticks, uint64_t period) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!("uint64_t simulation = 0;"));
+        self.line(format_args!("while (!recs_stop && ticks) {{"));
+        self.indent += 1;
+        self.line(format_args!("--ticks;"));
+        self.line(format_args!(
+            "simulation = recs_clock_add(simulation, period);"
+        ));
+        self.line(format_args!("recs_tick(simulation, simulation);"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.line(format_args!("return simulation;"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    fn real_ticks(&mut self) {
+        self.line(format_args!(
+            "uint64_t previous = recs_stop ? 0 : recs_now();"
+        ));
+        self.line(format_args!("while (!recs_stop) {{"));
+        self.indent += 1;
+        self.line(format_args!(
+            "const uint64_t start = recs_wait(recs_clock_add(previous, options.period), &signals);"
+        ));
+        self.line(format_args!("if (recs_stop) break;"));
+        self.line(format_args!("if (start < previous || start < initial) recs_host_error(\"monotonic clock moved backwards\");"));
+        self.line(format_args!(
+            "simulation = recs_clock_add(simulation, start - previous);"
+        ));
+        self.line(format_args!("real = start - initial;"));
+        self.line(format_args!("previous = start;"));
+        self.line(format_args!("recs_tick(simulation, real);"));
         self.indent -= 1;
         self.line(format_args!("}}"));
     }

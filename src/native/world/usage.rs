@@ -7,7 +7,11 @@ use std::collections::BTreeMap;
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::native) enum Route {
     Missing,
-    Dense { table: usize, first: u64 },
+    Regular {
+        table: usize,
+        first: u64,
+        shift: u32,
+    },
     Located(Box<[usize]>),
 }
 
@@ -78,12 +82,27 @@ impl World {
         (last - first + 1 == entities.len() as u64).then_some(first)
     }
 
-    fn route(&self, tables: Vec<usize>) -> Route {
-        match tables.as_slice() {
-            [] => Route::Missing,
-            &[table] if let Some(first) = self.first_handle(table) => Route::Dense { table, first },
-            _ => Route::Located(tables.into_boxed_slice()),
+    fn route_shift(&self, table: usize) -> Option<u32> {
+        let entities = &self.tables[table].entities;
+        let [first, .., last] = entities.as_slice() else {
+            return Some(0);
+        };
+        let first = self.location(*first).index;
+        let distance = self.location(*last).index - first;
+        let last_row = (entities.len() - 1) as u32;
+        let stride = distance / last_row;
+        // Slots increase strictly, so consecutive endpoints prove a dense range.
+        if stride == 1 && distance == last_row {
+            return Some(0);
         }
+        if !stride.is_power_of_two() || stride * last_row != distance {
+            return None;
+        }
+        entities[1..entities.len() - 1]
+            .iter()
+            .enumerate()
+            .all(|(row, &entity)| self.location(entity).index == first + stride * (row as u32 + 1))
+            .then_some(stride.trailing_zeros())
     }
 }
 
@@ -251,9 +270,25 @@ impl WorldUse {
                 }
             }
         }
+        let mut route_shifts = None;
         for (index, tables) in candidates.into_iter().enumerate() {
             if let Some(address) = dynamic[index] {
-                let route = world.route(tables);
+                let route = match tables.as_slice() {
+                    [] => Route::Missing,
+                    &[table] => {
+                        let shifts =
+                            route_shifts.get_or_insert_with(|| vec![None; world.tables.len()]);
+                        match *shifts[table].get_or_insert_with(|| world.route_shift(table)) {
+                            Some(shift) => Route::Regular {
+                                table,
+                                first: world.location(world.tables[table].entities[0]).handle(),
+                                shift,
+                            },
+                            None => Route::Located(tables.into_boxed_slice()),
+                        }
+                    }
+                    _ => Route::Located(tables.into_boxed_slice()),
+                };
                 if matches!(route, Route::Located(_)) {
                     result.locations = true;
                     result.location_rows |= address;

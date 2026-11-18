@@ -72,7 +72,7 @@ These scenarios specify expected execution for the native roadmap. Use stable en
 | N01 · Evaluation and control flow | Named and local scans exercise `continue`, `break`, and early `return` with owned strings in scope. An interpolation reads an owned string before a later argument mutates it through a reference. |
 | N03 · Aliases | Successful optional bindings and query rows check dynamic conflicts at the second binding. Tests cover disjoint field reborrows, a read after a reference call, a copied record, and an independent reference passed through a callee. Alternative and recursive call paths preserve the access location and call context. |
 | N04 · Initial world | Two prefab instances receive independent values. A prepared entity field refers forward to a later entity. A named query observes both instances and an optional component across two tables. The tag-only scan reaches a third table. Excluded, empty, and repeated scans exercise the compiled table matches. An absent literal access and an empty scan omit their unreachable dynamic location routes. |
-| N06 · Handles and faults | Native harness inputs supply a valid entity without the component, a different table, a generation mismatch, an out-of-bounds index, and the zero handle. Absent bindings keep the success path inactive. Runtime alias failures assert exit code 1, `N105`, and the primary source position. |
+| N06 · Handles and faults | Native harness inputs supply a valid entity without the component, a different table, a generation mismatch, an out-of-bounds index, and the zero handle. The regular route test exercises every row in an interleaved table and a single-table fallback with irregular interior slots. Absent bindings keep the success path inactive. Runtime alias failures assert exit code 1, `N105`, and the primary source position. |
 | Verified handoff and admission | A corrupt static row fails low-level verification. Native support reports a changed term in an unused named query at its source location. |
 
 The [native tests](src/native/tests.rs) compare execution with the [logical world oracle](src/native/oracle.rs) at `-O0` and `-O3`. The oracle stores values by entity declaration and component identity and evaluates reference conflicts with logical field paths. GCC AddressSanitizer and UndefinedBehaviorSanitizer also ran the owned-value fixture and the fatal alias fixture. The fatal fixture exited with `N105`.
@@ -102,3 +102,26 @@ scratch=$(mktemp -d)
 "$recs" run examples/native-host.ecs --ticks 3 --tick-period 8ms --max-catch-up 2
 cargo test --release
 ```
+
+## Phase 2 release acceptance
+
+The [clean acceptance script](tests/support/native-acceptance.sh) runs the GCC
+smoke test and release suite from an empty Cargo target directory. It emits C
+with an empty `PATH`, compiles the example with `build` and `run`, links the
+emitted object, and recompiles the standalone C with the reference flags. The
+four execution paths produce identical output for zero and five virtual ticks
+at `-O0` and `-O3`. The differential fixtures also run with GCC address,
+undefined-behavior, and float-cast-overflow sanitizers.
+
+```sh
+docker build --platform linux/amd64 -t recs-native-toolchain \
+    -f tests/support/native-toolchain.Dockerfile tests/support
+docker run --rm --platform linux/amd64 --network none \
+    --mount "type=bind,src=$PWD,dst=/recs,readonly" -w /recs \
+    recs-native-toolchain bash tests/support/native-acceptance.sh
+```
+
+The image pins the repository snapshot for GCC 16.2.1, GNU ld 2.47, glibc
+2.44, and Rust 1.100.0. The [native CI job](.github/workflows/native.yml)
+uses the same command. The [performance acceptance results](PERFORMANCE.md#matched-direct-rust-acceptance)
+cover the generated hot paths.

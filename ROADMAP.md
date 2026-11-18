@@ -86,36 +86,36 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 ## Phase 2 — Produce the first native program through C
 
-Compile and run a simple sequential ECS world end to end. The [implementation plan](PLAN.md) breaks this phase into four deliverable steps.
+Compile and run a simple sequential ECS world end to end. The [implementation plan](PLAN.md) breaks this phase into four deliverable steps. See the [clean build and differential evidence](CONFORMANCE.md#phase-2-release-acceptance) and the [matched performance measurements](PERFORMANCE.md#matched-direct-rust-acceptance).
 
 ### 2.1. C code generation and native toolchain
 
-- [ ] Verify the Linux x86-64 target and GCC toolchain with a smoke program. Document the reference version, compile and link commands, and clean build procedure.
-- [ ] Lower the verified HIR and ECS IR to typed low-level RECS IR with explicit evaluation order, control flow, memory operations, lifetime boundaries and residual checks. Verify the lowered module before emission.
-- [ ] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
-- [ ] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
-- [ ] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
+- [x] Verify the Linux x86-64 target and GCC toolchain with a smoke program. Document the reference version, compile and link commands, and clean build procedure.
+- [x] Lower the verified HIR and ECS IR to typed low-level RECS IR with explicit evaluation order, control flow, memory operations, lifetime boundaries and residual checks. Verify the lowered module before emission.
+- [x] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
+- [x] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
+- [x] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
 
 ### 2.2. Minimal ECS runtime
 
-- [ ] Store components in contiguous typed archetype columns. Encode tags as table presence. Precompute known table layouts and matches for named and local queries, including exclusions. Resolve optional column presence before the row loop. Create runtime tables and bind new matches in phase 3 when structural commands require them.
-- [ ] Use index and generation handles with a defined retirement rule. Reserve every static handle before materializing prepared defaults, prefabs and initial values. Preserve independent ownership and validate the world before hooks.
-- [ ] Lower `entity[Component]`, assignment, `&`, `&mut`, value and reference parameters, and `copy` to typed access and value operations. Preserve immediate writes, borrow lifetime and dynamic liveness, presence and alias checks.
-- [ ] Execute the compiled sequential schedule. Implement startup, an injectable monotonic host clock, configurable 16 ms tick starts without busy waiting, explicit simulation advancement, and normal shutdown on `stop` or signals. Fatal faults bypass `Shutdown`.
-- [ ] Run one state machine with a condition, transition and hooks, one scalar derivation with fixed global dependencies, one change reaction, and one fixed-step simulation system. Use the publication and scheduling semantics of the RFC for this subset. Diagnose valid constructs outside native phase 2 support at the source.
+- [x] Store components in contiguous typed archetype columns. Encode tags as table presence. Precompute known table layouts and matches for named and local queries, including exclusions. Resolve optional column presence before the row loop. Create runtime tables and bind new matches in phase 3 when structural commands require them.
+- [x] Use index and generation handles with a defined retirement rule. Reserve every static handle before materializing prepared defaults, prefabs and initial values. Preserve independent ownership and validate the world before hooks.
+- [x] Lower `entity[Component]`, assignment, `&`, `&mut`, value and reference parameters, and `copy` to typed access and value operations. Preserve immediate writes, borrow lifetime and dynamic liveness, presence and alias checks.
+- [x] Execute the compiled sequential schedule. Implement startup, an injectable monotonic host clock, configurable 16 ms tick starts without busy waiting, explicit simulation advancement, and normal shutdown on `stop` or signals. Fatal faults bypass `Shutdown`.
+- [x] Run one state machine with a condition, transition and hooks, one scalar derivation with fixed global dependencies, one change reaction, and one fixed-step simulation system. Use the publication and scheduling semantics of the RFC for this subset. Diagnose valid constructs outside native phase 2 support at the source.
 
 ### 2.3. Tools, oracle and acceptance
 
-- [ ] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance both virtual clocks without waiting.
-- [ ] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
-- [ ] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
+- [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance both virtual clocks without waiting.
+- [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
+- [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
 ### Exit criteria
 
-- [ ] A dedicated example with components, prefabs, entities, queries, functions and systems compiles and runs. It demonstrates state, derivation, reaction and a native deadline.
-- [ ] Native and oracle states and traces agree for order-insensitive fixtures in `-O0` and `-O3`. Required dynamic checks and precise source diagnostics survive both modes.
-- [ ] Generated code passes the inspection and benchmark criteria. Correct avoidable overhead and document reproducible differences from direct Rust.
-- [ ] The native toolchain is reproducible in a clean GCC environment. The emitted C file recompiles independently with the documented command.
+- [x] A dedicated example with components, prefabs, entities, queries, functions and systems compiles and runs. It demonstrates state, derivation, reaction and a native deadline.
+- [x] Native and oracle states and traces agree for order-insensitive fixtures in `-O0` and `-O3`. Required dynamic checks and precise source diagnostics survive both modes.
+- [x] Generated code passes the inspection and benchmark criteria. Correct avoidable overhead and document reproducible differences from direct Rust.
+- [x] The native toolchain is reproducible in a clean GCC environment. The emitted C file recompiles independently with the documented command.
 
 ## Phase 3 — Couvrir toute la sémantique ECS de la RFC
 

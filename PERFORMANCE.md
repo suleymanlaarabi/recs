@@ -295,7 +295,8 @@ Tags participate in the compiled table signatures. Entity ordinals use
 arithmetic when handles are contiguous and a row array when needed.
 A proved literal or query-row access uses the bound column directly.
 A dynamic access to a contiguous single-table interval uses an unsigned
-handle subtraction and a range check. Other dynamic routes validate the
+handle subtraction and a range check. A single table with a regular
+power-of-two slot stride also needs a mask and a shift. Other dynamic routes validate the
 handle before consulting the location array. Each component route selects
 from its possible tables. A presence-only route can omit row data.
 Statically resolved presence and empty scans eliminate unreachable bodies.
@@ -429,6 +430,44 @@ Both linked executables were 17,128 bytes. GCC compile times were
 two tables with at most 16 rows each, mixed presence, and a small body
 with no nested scan. Shared loops cover larger and nested scans.
 
+### Regular point routes
+
+The compiler verifies that every row in the candidate table follows the
+slot progression. At runtime, unsigned subtraction and the bounds and
+stride checks reject missing and invalid handles before the typed access.
+For the measured power-of-two row counts GCC combines both checks into
+one `test` and a conditional branch, then shifts the relative slot to form
+the row index. The previous path checks the handle range, reads the table
+index, branches on presence, and reads the row from the same location
+record. The remaining load, add and store touch identical component data.
+
+The workload alternates entities with and without `Data`. It executes one
+million attempts on one fixed valid handle or on 8,192 seeded handles that
+include absent components and invalid generations. Both variants validate
+the sum of the updated column against the expected result. The 16 measured
+pairs on CPU 4 follow three warmups and use the reference GCC flags.
+
+| Slots | Mixed previous to regular, ns/attempt (min–max) | Predictable previous to regular, ns/attempt | Location bytes removed |
+| ---: | --- | --- | ---: |
+| 32 | 1.930 (1.872–2.534) to 1.923 (1.902–2.002) | 3.272 to 3.268 | 256 |
+| 65,536 | 2.401 (2.289–2.511) to 2.089 (2.026–2.169) | 3.265 to 3.269 | 524,288 |
+| 262,144 | 2.965 (2.868–3.581) to 2.477 (2.403–2.555) | 3.253 to 3.281 | 2,097,152 |
+
+At 262,144 slots the instrumented executable shrank from 3,162,176 to
+1,064,984 bytes. In one build per variant, GCC compile time went from
+1,197 to 351 ms, and C emission took 442 and 435 ms. The lookup needs a
+location table when its component spans several archetypes or its slots
+do not form a supported progression.
+
+```sh
+cargo build --release
+scratch=$(mktemp -d)
+git archive d5def64 | tar -x -C "$scratch"
+cargo build --release --manifest-path "$scratch/Cargo.toml"
+python3 examples/measure-static-world.py point 32 65536 262144 --samples 16 --cpu 4 \
+    --baseline-recs "$scratch/target/release/recs"
+```
+
 ## Native sequential host phase
 
 The generated schedule calls work at its compiled slot. Type, query and subscription
@@ -525,3 +564,54 @@ the interpolation. The finite clock path skips the monotonic clock and sleep cal
 The real wait checks the current time first and enters `pselect` only while early.
 GCC AddressSanitizer and UndefinedBehaviorSanitizer ran the example with zero and five
 virtual ticks.
+
+### Matched direct Rust acceptance
+
+The harness compares generated C with freestanding Rust objects, using
+identical columns, initial values, handle routes, inputs, checks and output
+digests. The schedule witness shares the emitted option parser and signal
+handling. The elapsed kernel time excludes input construction and result
+validation. Startup process time includes launch, initialization and exit and
+uses a warm page cache. The measured host was an Intel Core Ultra 9 185H on
+Linux x86-64, pinned to logical CPU 4. It ran GCC 16.2.1, GNU ld 2.47, glibc
+2.44 and rustc 1.98.0-nightly with LLVM 22.1.6. Each comparison used three
+warm-up pairs and 12 measured pairs. Builds used one warm-up pair and three
+measured pairs. Both compilers target generic x86-64 at `-O3`.
+
+```sh
+cargo build --release
+python3 examples/measure-native.py 32 8192 65536 262144 --cpu 4 \
+    --samples 12 --build-samples 3 --hardware
+```
+
+| Workload | RECS median [min–max] | Direct Rust median [min–max] |
+| --- | ---: | ---: |
+| Dense startup and exit, 262,144 rows | 2.35 [2.28–2.54] ms | 2.40 [2.33–2.48] ms |
+| Dense construction alone, 262,144 rows | 0.798 [0.774–0.849] ms | 0.838 [0.818–0.862] ms |
+| Dense read, 262,144 rows | 0.813 [0.807–0.823] ns/row | 0.814 [0.810–0.825] ns/row |
+| Dense write, 262,144 rows | 0.792 [0.657–0.907] ns/row | 0.814 [0.598–0.911] ns/row |
+| Mixed write, 65,536 rows | 0.512 [0.508–0.517] ns/row | 0.441 [0.438–0.449] ns/row |
+| Optional scan, 32 rows | 0.330 [0.330–0.333] ns/row | 0.282 [0.278–0.285] ns/row |
+| Optional scan, 262,144 rows | 0.882 [0.705–1.002] ns/row | 0.903 [0.740–0.975] ns/row |
+| Proved assignment, dense 262,144 rows | 0.831 [0.810–0.850] ns/op | 0.829 [0.821–0.858] ns/op |
+| Mixed dynamic assignment, 262,144 rows | 3.191 [2.902–3.435] ns/op | 2.825 [2.766–3.035] ns/op |
+| Empty schedule, 2,000,000 ticks | 1.949 [1.805–2.135] ms | 2.133 [2.105–2.323] ms |
+| One system, 2,000,000 ticks | 2.169 [2.114–2.333] ms | 2.580 [2.525–2.758] ms |
+
+The dense read takes about 2.01 cycles per row for both variants. The
+generated write at 65,536 rows has one loop backedge per row in GCC. LLVM
+unrolls the equivalent Rust body four times. For mixed dynamic assignment,
+both paths validate the handle and resolve a typed column. GCC emits the
+row address arithmetic in each table branch. LLVM shares that arithmetic
+after selecting a base. GCC's assignment still omits the old-value load.
+The scans allocate no traversal state and resolve column availability before
+row iteration. The emitted kernels have no type-property lookup.
+
+The script records build and link time, generated source, object and binary
+sizes, peak RSS, execution spread, and the available hardware counters. The
+dense 262,144-row build took a median of 54 ms in GCC, compared with 774 ms
+in rustc for the separate Rust object. The executables were 17,384 and
+17,560 bytes. For both executables the dense startup workload peaked near
+6.2 MiB according to `VmHWM`. The layout uses static storage and neither
+constructor allocates a heap buffer. Build measurements exclude the shared
+harness and report C emission separately.

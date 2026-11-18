@@ -482,8 +482,10 @@ later { Data: {x: 2.0} }
 last : Seed {}
 alone { Active }
 query Scan(e: entity, d: Data, opt: ?Text)
+state Mode { Ready }
 mut snapshot: string = "";
 mut total: f64 = 0.0;
+mut initial: string = "";
 fn add(x: &mut f64, y: &i32) { x += y as f64; }
 fn reborrow(d: &mut Data) { add(&mut d.x, &d.y); }
 fn find(wanted: entity) -> string {
@@ -500,6 +502,11 @@ fn unreachable_scan(target: entity) {
 }
 fn observe(value: string) -> string { return value; }
 fn change(value: &mut string) -> string { value = "changed"; return "append"; }
+on enter Mode.Ready {
+    if let d = first[Data] { initial = find(d.target); }
+    let other = find(last);
+    initial = "{initial}:{other}";
+}
 system Start in Startup {
     if let d = first[Data] {
         reborrow(&mut d);
@@ -525,7 +532,7 @@ system Start in Startup {
     let firstText = find(first);
     let lastText = find(last);
     let absent = find(later);
-    snapshot = "{firstText}:{lastText}:{absent}:{total}:{captured}:{local}";
+    snapshot = "{initial}:{firstText}:{lastText}:{absent}:{total}:{captured}:{local}";
 }
 "#,
     );
@@ -541,7 +548,7 @@ system Start in Startup {
     };
     assert_eq!(
         expected.as_ref(),
-        "owned3row4:seedrow1:absent:26:oldappend:changed"
+        "absent:seedrow1:owned3row4:seedrow1:absent:26:oldappend:changed"
     );
     let mut invalid = lower::lower(&ecs).unwrap();
     let first = declaration(&hir, &source, "first");
@@ -707,6 +714,84 @@ system Start in Startup {
             } else {
                 assert_eq!(success(output), b"4\n");
             }
+        }
+    }
+}
+
+#[test]
+fn regular_point_routes_check_slots_and_keep_irregular_fallbacks() {
+    let source = source(
+        r#"
+struct Data(x: i32 = 0)
+struct Other()
+empty {}
+first { Data: {x: 11} }
+gap {}
+middle { Data: {x: 23} }
+irregularFirst { Other }
+last { Data: {x: 37} }
+irregularMiddle { Other }
+anotherGap {}
+twoMore {}
+threeMore {}
+fourMore {}
+fiveMore {}
+irregularLast { Other }
+mut selected: entity = first;
+mut result: i32 = 0;
+system Start in Startup {
+    if let d = selected[Data] { result = d.x; }
+    if let d = selected[Other] { result += 100; }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let selected = declaration(&hir, &source, "selected");
+    let result = declaration(&hir, &source, "result");
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(code.contains("slot & UINT64_C(1)"));
+    assert!(code.contains("switch (recs_locations[slot])"));
+    let code = observable(
+        code,
+        &format!(
+            r#"int main(int argc, char **argv) {{
+            (void)argc;
+            g{selected} = strtoull(argv[1], NULL, 10);
+            recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
+            printf("%d\n", g{result});
+        }}"#
+        ),
+    );
+    let base = 1u64 << 32;
+    let cases = [
+        (base + 1, 11),
+        (base + 3, 23),
+        (base + 5, 37),
+        (base + 4, 100),
+        (base + 6, 100),
+        (base + 12, 100),
+        (base, 0),
+        (base + 2, 0),
+        (base + 7, 0),
+        (base + 8, 0),
+        (base + 13, 0),
+        (2 * base + 1, 0),
+        (1, 0),
+        (0, 0),
+    ];
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let binary = scratch.build(&code, opt);
+        for (handle, expected) in cases {
+            let output = Command::new(&binary)
+                .arg(handle.to_string())
+                .output()
+                .unwrap();
+            assert_eq!(
+                success(output),
+                format!("{expected}\n").into_bytes(),
+                "{handle}"
+            );
         }
     }
 }

@@ -177,14 +177,26 @@ impl C<'_, '_> {
                 self.line(format_args!("(void)entity;"));
                 self.line(format_args!("return {missing};"));
             }
-            Route::Dense { table, first } => {
+            Route::Regular {
+                table,
+                first,
+                shift,
+            } => {
                 let len = self.module.world.tables[*table].entities.len();
-                self.line(format_args!("uint64_t row = entity - UINT64_C({first});"));
+                let present = if *shift == 0 {
+                    self.line(format_args!("uint64_t row = entity - UINT64_C({first});"));
+                    format!("row < {len}")
+                } else {
+                    let mask = (1u32 << shift) - 1;
+                    self.line(format_args!("uint64_t slot = entity - UINT64_C({first});"));
+                    self.line(format_args!("uint64_t row = slot >> {shift};"));
+                    format!("(slot & UINT64_C({mask})) == 0 && row < {len}")
+                };
                 if address {
                     let name = column(*table, component);
-                    self.line(format_args!("return row < {len} ? &{name}[row] : NULL;"));
+                    self.line(format_args!("return {present} ? &{name}[row] : NULL;"));
                 } else {
-                    self.line(format_args!("return row < {len};"));
+                    self.line(format_args!("return {present};"));
                 }
             }
             Route::Located(tables) => {
