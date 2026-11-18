@@ -1,0 +1,232 @@
+use super::*;
+
+impl<T: TokenStream> Parser<'_, T> {
+    pub(super) fn block(&mut self) -> Parsed<BlockId> {
+        let start = self.current.start;
+        self.require(Kind::LBrace, "expected { to open the block")?;
+        let mark = self.ast.instructions.mark();
+        let result = self.nested(Self::block_contents);
+        let instructions = self.ast.instructions.finish(mark);
+        result?;
+        let id = BlockId::from_index(self.ast.blocks.len());
+        let span = self.span_from(start);
+        self.ast.blocks.push(Node {
+            span,
+            kind: instructions,
+        });
+        Ok(id)
+    }
+
+    fn block_contents(&mut self) -> Parsed<()> {
+        while !self.eat(Kind::RBrace) {
+            if matches!(self.current.kind, Kind::Eof | Kind::Else)
+                || declaration_keyword(self.current.kind)
+            {
+                return self.expected("expected } to close the block");
+            }
+            let start = self.current.start;
+            match self.statement() {
+                Ok(statement) => self.ast.instructions.push(statement),
+                Err(Failed) => self.recover_statement(start),
+            }
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self) -> Parsed<StmtId> {
+        let start = self.current.start;
+        let kind = match self.current.kind {
+            Kind::LBrace => Stmt::Block(self.block()?),
+            Kind::If => {
+                self.bump();
+                return self.nested(|p| p.if_stmt(start));
+            }
+            Kind::While => {
+                self.bump();
+                let condition = self.header_expr(false)?;
+                Stmt::While {
+                    condition,
+                    body: self.block()?,
+                }
+            }
+            Kind::For => {
+                self.bump();
+                self.for_stmt()?
+            }
+            Kind::Let | Kind::Mut => {
+                let mutable = self.bump().kind == Kind::Mut;
+                let (name, ty, value) = self.binding()?;
+                Stmt::Bind {
+                    mutable,
+                    name,
+                    ty,
+                    value,
+                }
+            }
+            _ => {
+                let simple = self.simple_statement()?;
+                self.require(Kind::Semicolon, "end the instruction with ;")?;
+                simple
+            }
+        };
+        Ok(self.statement_node(start, kind))
+    }
+
+    fn simple_statement(&mut self) -> Parsed<Stmt> {
+        Ok(match self.current.kind {
+            Kind::Break => {
+                self.bump();
+                Stmt::Break
+            }
+            Kind::Continue => {
+                self.bump();
+                Stmt::Continue
+            }
+            Kind::Stop => {
+                self.bump();
+                Stmt::Stop
+            }
+            Kind::Return => {
+                self.bump();
+                let value = if self.at(Kind::Semicolon) {
+                    None
+                } else {
+                    Some(self.expr()?)
+                };
+                Stmt::Return(value)
+            }
+            Kind::Emit => {
+                self.bump();
+                let event = self.name()?;
+                self.require(Kind::LParen, "write emit Event(arguments)")?;
+                Stmt::Emit {
+                    event,
+                    args: self.arguments()?,
+                }
+            }
+            Kind::Transition => {
+                self.bump();
+                let (state, variant) = self.state_variant()?;
+                Stmt::Transition { state, variant }
+            }
+            Kind::Despawn => {
+                self.bump();
+                Stmt::Despawn(self.expr()?)
+            }
+            _ => {
+                let target = self.expr()?;
+                let op = match self.current.kind {
+                    Kind::Equal => Assign::Set,
+                    Kind::PlusEq => Assign::Add,
+                    Kind::MinusEq => Assign::Subtract,
+                    Kind::StarEq => Assign::Multiply,
+                    Kind::SlashEq => Assign::Divide,
+                    Kind::PercentEq => Assign::Remainder,
+                    _ => return Ok(Stmt::Expr(target)),
+                };
+                self.bump();
+                Stmt::Assign {
+                    target,
+                    op,
+                    value: self.expr()?,
+                }
+            }
+        })
+    }
+
+    fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {
+        let condition = if self.eat(Kind::Let) {
+            let binding = self.name()?;
+            self.require(Kind::Equal, "expected = after the if let binding")?;
+            Condition::Let {
+                binding,
+                value: self.header_expr(false)?,
+            }
+        } else {
+            Condition::Value(self.header_expr(false)?)
+        };
+        let body = self.block()?;
+        let alternative = if self.eat(Kind::Else) {
+            if self.at(Kind::If) {
+                let start = self.bump().start;
+                Some(Else::If(self.nested(|p| p.if_stmt(start))?))
+            } else {
+                Some(Else::Block(self.block()?))
+            }
+        } else {
+            None
+        };
+        Ok(self.statement_node(
+            start,
+            Stmt::If {
+                condition,
+                body,
+                alternative,
+            },
+        ))
+    }
+
+    fn for_stmt(&mut self) -> Parsed<Stmt> {
+        let terms = self.separated(
+            ListEnd::LoopBindings,
+            false,
+            |ast| &mut ast.terms,
+            Self::query_term,
+        )?;
+        let query = if self.eat(Kind::In) {
+            for term in self.ast.terms(terms) {
+                if term.binding.is_some()
+                    || term.filter != Filter::Required
+                    || !matches!(term.selector, Selector::Name(_))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new("E207", term.span, "named query loops take binding names")
+                            .help(
+                                "use for a, b in Query or put the query terms directly after for",
+                            ),
+                    );
+                    break;
+                }
+            }
+            Some(self.name()?)
+        } else {
+            None
+        };
+        let body = self.block()?;
+        Ok(Stmt::For { terms, query, body })
+    }
+
+    #[cold]
+    pub(super) fn recover_statement(&mut self, start: u32) {
+        if self.current.start == start && !self.at(Kind::Eof) && !self.at(Kind::RBrace) {
+            self.bump();
+        }
+        loop {
+            match self.current.kind {
+                Kind::Semicolon => {
+                    self.bump();
+                    return;
+                }
+                Kind::Eof
+                | Kind::RBrace
+                | Kind::LBrace
+                | Kind::Let
+                | Kind::Mut
+                | Kind::If
+                | Kind::While
+                | Kind::For
+                | Kind::Return
+                | Kind::Break
+                | Kind::Continue
+                | Kind::Emit
+                | Kind::Transition
+                | Kind::Despawn
+                | Kind::Stop => return,
+                kind if declaration_keyword(kind) => return,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+}

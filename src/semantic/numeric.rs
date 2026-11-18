@@ -1,0 +1,255 @@
+use super::*;
+
+pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {
+    let numeric = expected.filter(|ty| ty.is_numeric());
+    match number {
+        Number::Integer => numeric.unwrap_or(I32),
+        Number::Decimal => numeric.unwrap_or(F64),
+        Number::I8 => int(true, 8),
+        Number::I16 => int(true, 16),
+        Number::I32 => I32,
+        Number::I64 => int(true, 64),
+        Number::U8 => int(false, 8),
+        Number::U16 => int(false, 16),
+        Number::U32 => int(false, 32),
+        Number::U64 => int(false, 64),
+        Number::F32 => Type::Float { bits: 32 },
+        Number::F64 => F64,
+        _ => Type::Duration,
+    }
+}
+
+fn int(signed: bool, bits: u8) -> Type {
+    Type::Int { signed, bits }
+}
+pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
+    if let Type::Int { signed, bits } = ty {
+        let (min, max) = integer_bounds(signed, bits);
+        (min..=max).contains(&value).then_some(Constant::Int(value))
+    } else if ty == Type::Duration {
+        u64::try_from(value).ok().map(Constant::Duration)
+    } else {
+        None
+    }
+}
+
+pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
+    let suffix = match number {
+        Number::Integer | Number::Decimal => 0,
+        Number::I8 | Number::U8 => 2,
+        Number::Seconds => 1,
+        Number::Nanoseconds | Number::Microseconds | Number::Milliseconds => 2,
+        _ => 3,
+    };
+    let text = &text[..text.len() - suffix];
+    match ty {
+        Type::Int { signed, .. } if signed || !negative => {
+            let value = if number == Number::Decimal {
+                i128::from(duration(text, 0)?)
+            } else {
+                text.parse().ok()?
+            };
+            integer(if negative { -value } else { value }, ty)
+        }
+        Type::Float { bits: 32 } => {
+            let value: f32 = text.parse().ok()?;
+            Some(Constant::F32(if negative { -value } else { value }))
+        }
+        Type::Float { .. } => {
+            let value: f64 = text.parse().ok()?;
+            Some(Constant::F64(if negative { -value } else { value }))
+        }
+        Type::Duration if !negative => {
+            let power = match number {
+                Number::Microseconds => 3,
+                Number::Milliseconds => 6,
+                Number::Seconds => 9,
+                _ => 0,
+            };
+            duration(text, power).map(Constant::Duration)
+        }
+        _ => None,
+    }
+}
+
+fn duration(text: &str, power: i64) -> Option<u64> {
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = whole.bytes().chain(fraction.bytes());
+    let first = digits.clone().position(|digit| digit != b'0');
+    let Some(first) = first else {
+        return Some(0);
+    };
+    let last = whole.len() + fraction.len()
+        - 1
+        - fraction
+            .bytes()
+            .rev()
+            .chain(whole.bytes().rev())
+            .position(|digit| digit != b'0')?;
+    let scale = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_add(power)?
+        .checked_sub(fraction.len() as i64)?
+        .checked_add((whole.len() + fraction.len() - 1 - last) as i64)?;
+    if !(0..=20).contains(&scale) || last - first + 1 > 20 - scale as usize {
+        return None;
+    }
+    let value = digits
+        .skip(first)
+        .take(last - first + 1)
+        .try_fold(0u64, |value, digit| {
+            value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+        })?;
+    value.checked_mul(10u64.checked_pow(scale as u32)?)
+}
+
+pub(super) fn cast(value: &Constant, ty: Type) -> Option<Constant> {
+    use Constant::*;
+    match (value, ty) {
+        (Int(value), Type::Float { bits: 32 }) => Some(F32(*value as f32)),
+        (Int(value), Type::Float { .. }) => Some(F64(*value as f64)),
+        (Int(value), _) => integer(*value, ty),
+        (Duration(value), _) => cast(&Int(i128::from(*value)), ty),
+        (F32(value), Type::Float { bits: 32 }) => Some(F32(*value)),
+        (F64(value), Type::Float { bits: 32 }) => Some(F32(*value as f32)),
+        (F32(value), _) => cast(&F64(f64::from(*value)), ty),
+        (F64(value), Type::Float { .. }) => Some(F64(*value)),
+        (F64(value), _) if value.is_finite() && value.abs() < 2f64.powi(65) => {
+            integer(*value as i128, ty)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn unary(op: Unary, value: &Constant, ty: Type) -> Option<Constant> {
+    match (op, value) {
+        (Unary::Not, Constant::Bool(value)) => Some(Constant::Bool(!value)),
+        (Unary::Negate, Constant::Int(value)) => integer(value.checked_neg()?, ty),
+        (Unary::Negate, Constant::F32(value)) => Some(Constant::F32(-value)),
+        (Unary::Negate, Constant::F64(value)) => Some(Constant::F64(-value)),
+        _ => None,
+    }
+}
+
+pub(super) fn binary(op: Binary, left: &Constant, right: &Constant, ty: Type) -> Option<Constant> {
+    use Binary::*;
+    use Constant::*;
+    macro_rules! arithmetic {
+        ($l:expr, $r:expr, $ctor:path) => {
+            Some(match op {
+                Add => $ctor($l + $r),
+                Subtract => $ctor($l - $r),
+                Multiply => $ctor($l * $r),
+                Divide => $ctor($l / $r),
+                Remainder => $ctor($l % $r),
+                Less => Bool($l < $r),
+                LessEqual => Bool($l <= $r),
+                Greater => Bool($l > $r),
+                GreaterEqual => Bool($l >= $r),
+                _ => return None,
+            })
+        };
+    }
+    match (op, left, right) {
+        (_, F32(l), F32(r)) => arithmetic!(l, r, F32),
+        (_, F64(l), F64(r)) => arithmetic!(l, r, F64),
+        (_, Duration(l), Duration(r)) => binary(op, &Int(i128::from(*l)), &Int(i128::from(*r)), ty),
+        (_, Int(l), Int(r)) => match op {
+            Less => Some(Bool(l < r)),
+            LessEqual => Some(Bool(l <= r)),
+            Greater => Some(Bool(l > r)),
+            GreaterEqual => Some(Bool(l >= r)),
+            _ => {
+                if matches!(op, Remainder)
+                    && matches!(ty, Type::Int { signed: true, bits } if *l == integer_bounds(true, bits).0)
+                    && *r == -1
+                {
+                    return None;
+                }
+                integer(
+                    match op {
+                        Add => l.checked_add(*r),
+                        Subtract => l.checked_sub(*r),
+                        Multiply => l.checked_mul(*r),
+                        Divide => l.checked_div(*r),
+                        Remainder => l.checked_rem(*r),
+                        _ => None,
+                    }?,
+                    ty,
+                )
+            }
+        },
+        _ => None,
+    }
+}
+
+// Normalize the rational n / 10^9, then round the significand to nearest
+// even. The exponent is in [-30, 34], so the scaled numerator fits u128.
+fn seconds(nanos: u64) -> f64 {
+    const SCALE: u128 = 1_000_000_000;
+    if nanos == 0 {
+        return 0.0;
+    }
+    let nanos = u128::from(nanos);
+    let mut exponent = SCALE.leading_zeros() as i32 - nanos.leading_zeros() as i32;
+    if if exponent >= 0 {
+        nanos < SCALE << exponent
+    } else {
+        nanos << -exponent < SCALE
+    } {
+        exponent -= 1;
+    }
+    let numerator = nanos << (52 - exponent);
+    let quotient = numerator / SCALE;
+    let remainder = numerator % SCALE;
+    let round = remainder * 2 > SCALE || remainder * 2 == SCALE && quotient % 2 == 1;
+    let significand = quotient as u64 + u64::from(round);
+    f64::from_bits(((exponent + 1022) as u64 * (1 << 52)) + significand)
+}
+
+pub(super) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) -> Option<Constant> {
+    macro_rules! extremum {
+        ($left:expr, $right:expr, $min:expr) => {{
+            let (left, right, min) = (*$left, *$right, $min);
+            if left.is_nan() {
+                left
+            } else if right.is_nan() {
+                right
+            } else if left == right {
+                if left == 0.0 {
+                    let negative = if min {
+                        left.is_sign_negative() || right.is_sign_negative()
+                    } else {
+                        left.is_sign_negative() && right.is_sign_negative()
+                    };
+                    if negative { -0.0 } else { 0.0 }
+                } else {
+                    left
+                }
+            } else if (left < right) == min {
+                left
+            } else {
+                right
+            }
+        }};
+    }
+    use Constant::*;
+    match (op, left, right) {
+        (Builtin::Seconds, Duration(value), _) => Some(F64(seconds(*value))),
+        (Builtin::Sqrt, F32(value), _) => Some(F32(value.sqrt())),
+        (Builtin::Sqrt, F64(value), _) => Some(F64(value.sqrt())),
+        (op @ (Builtin::Min | Builtin::Max), l, Some(r)) => {
+            let min = matches!(op, Builtin::Min);
+            Some(match (l, r) {
+                (F32(l), F32(r)) => F32(extremum!(l, r, min)),
+                (F64(l), F64(r)) => F64(extremum!(l, r, min)),
+                (Int(l), Int(r)) => Int(if min { *l.min(r) } else { *l.max(r) }),
+                (Duration(l), Duration(r)) => Duration(if min { *l.min(r) } else { *l.max(r) }),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}

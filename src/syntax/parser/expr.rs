@@ -1,0 +1,314 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+struct ExprContext {
+    record: bool,
+    changed: bool,
+}
+
+impl ExprContext {
+    const VALUE: Self = Self {
+        record: true,
+        changed: false,
+    };
+}
+
+const PREFIX: u8 = 8;
+const CAST: u8 = 7;
+
+impl<T: TokenStream> Parser<'_, T> {
+    pub(super) fn expr(&mut self) -> Parsed<ExprId> {
+        self.precedence(0, ExprContext::VALUE)
+    }
+
+    pub(super) fn header_expr(&mut self, changed: bool) -> Parsed<ExprId> {
+        self.precedence(
+            0,
+            ExprContext {
+                record: false,
+                changed,
+            },
+        )
+    }
+
+    fn precedence(&mut self, min: u8, context: ExprContext) -> Parsed<ExprId> {
+        self.nested(|p| p.precedence_inner(min, context))
+    }
+
+    fn precedence_inner(&mut self, min: u8, context: ExprContext) -> Parsed<ExprId> {
+        let start = self.current.start;
+        let mut left = self.prefix(context)?;
+        loop {
+            let kind = self.current.kind;
+            if kind == Kind::As && CAST >= min {
+                self.bump();
+                let ty = self.name()?;
+                left = self.expression_node(start, Expr::Cast { value: left, ty });
+                continue;
+            }
+            let Some((op, priority)) = binary_operator(kind) else {
+                break;
+            };
+            if priority < min {
+                break;
+            }
+            self.bump();
+            let right = self.precedence(priority + 1, context)?;
+            left = self.expression_node(start, Expr::Binary { op, left, right });
+        }
+        Ok(left)
+    }
+
+    fn prefix(&mut self, context: ExprContext) -> Parsed<ExprId> {
+        let start = self.current.start;
+        let op = match self.current.kind {
+            Kind::Bang => Unary::Not,
+            Kind::Minus => Unary::Negate,
+            Kind::Amp => {
+                self.bump();
+                let op = if self.eat(Kind::Mut) {
+                    Unary::BorrowMut
+                } else {
+                    Unary::Borrow
+                };
+                let arg = self.precedence(PREFIX, context)?;
+                return Ok(self.expression_node(start, Expr::Unary { op, arg }));
+            }
+            _ => {
+                let base = self.primary(context)?;
+                return self.postfix(start, base);
+            }
+        };
+        self.bump();
+        let arg = self.precedence(PREFIX, context)?;
+        Ok(self.expression_node(start, Expr::Unary { op, arg }))
+    }
+
+    fn primary(&mut self, context: ExprContext) -> Parsed<ExprId> {
+        let start = self.current.start;
+        let kind = match self.current.kind {
+            Kind::Name => {
+                let name = self.name()?;
+                if context.record && self.at(Kind::LBrace) {
+                    Expr::Record {
+                        ty: Some(name),
+                        fields: self.record()?,
+                    }
+                } else {
+                    Expr::Name(name)
+                }
+            }
+            Kind::Number(number) => {
+                self.bump();
+                Expr::Number(number)
+            }
+            Kind::True | Kind::False => Expr::Bool(self.bump().kind == Kind::True),
+            Kind::Quote => {
+                self.bump();
+                Expr::String(self.string_parts()?)
+            }
+            Kind::LParen => {
+                self.bump();
+                if self.at(Kind::Name) && self.next.kind == Kind::Comma {
+                    let (relation, target) = self.pair_tail()?;
+                    Expr::Pair { relation, target }
+                } else {
+                    let inner = self.precedence(
+                        0,
+                        ExprContext {
+                            record: true,
+                            ..context
+                        },
+                    )?;
+                    self.require(Kind::RParen, "expected ) after the grouped expression")?;
+                    Expr::Group(inner)
+                }
+            }
+            Kind::LBrace if context.record => Expr::Record {
+                ty: None,
+                fields: self.record()?,
+            },
+            Kind::Spawn => {
+                self.bump();
+                let prefab = self.name()?;
+                let entries = self.world_entries()?;
+                Expr::Spawn { prefab, entries }
+            }
+            Kind::Changed if context.changed => {
+                self.bump();
+                Expr::Changed(self.change_sources()?)
+            }
+            _ => return self.expected("expected an expression"),
+        };
+        Ok(self.expression_node(start, kind))
+    }
+
+    fn postfix(&mut self, start: u32, mut base: ExprId) -> Parsed<ExprId> {
+        loop {
+            let kind = match self.current.kind {
+                Kind::Dot => {
+                    self.bump();
+                    Expr::Member {
+                        base,
+                        field: self.name()?,
+                    }
+                }
+                Kind::LParen => {
+                    self.bump();
+                    Expr::Call {
+                        callee: base,
+                        args: self.arguments()?,
+                    }
+                }
+                Kind::LBracket => {
+                    self.bump();
+                    let key = self.world_key()?;
+                    self.require(Kind::RBracket, "expected ] after the component or pair")?;
+                    Expr::Access { base, key }
+                }
+                _ => return Ok(base),
+            };
+            base = self.expression_node(start, kind);
+        }
+    }
+
+    pub(super) fn arguments(&mut self) -> Parsed<List<ExprId>> {
+        self.separated(
+            ListEnd::Token(Kind::RParen),
+            true,
+            |ast| &mut ast.args,
+            Self::expr,
+        )
+    }
+
+    pub(super) fn world_key(&mut self) -> Parsed<WorldKey> {
+        if self.eat(Kind::LParen) {
+            let (relation, target) = self.pair_tail()?;
+            Ok(WorldKey::Pair { relation, target })
+        } else {
+            self.name().map(WorldKey::Component)
+        }
+    }
+
+    fn pair_tail(&mut self) -> Parsed<(Name, ExprId)> {
+        let relation = self.name()?;
+        self.require(
+            Kind::Comma,
+            "expected , between the relation and its target",
+        )?;
+        let target = self.expr()?;
+        self.require(Kind::RParen, "expected ) after the relation target")?;
+        Ok((relation, target))
+    }
+
+    pub(super) fn record(&mut self) -> Parsed<List<ValueField>> {
+        self.require(Kind::LBrace, "expected { before the initializer fields")?;
+        let mut named = None;
+        self.separated(
+            ListEnd::Token(Kind::RBrace),
+            true,
+            |ast| &mut ast.values,
+            |p| {
+                let is_named = p.at(Kind::Name) && p.next.kind == Kind::Colon;
+                if named.is_some_and(|previous| previous != is_named) {
+                    return p.error(
+                        "E206",
+                        "mixed named and positional initializer fields",
+                        "use field: value for every field, or omit all names",
+                    );
+                }
+                named = Some(is_named);
+                let name = if is_named {
+                    let name = p.name()?;
+                    p.bump();
+                    Some(name)
+                } else {
+                    None
+                };
+                Ok(ValueField {
+                    name,
+                    value: p.expr()?,
+                })
+            },
+        )
+    }
+
+    fn string_parts(&mut self) -> Parsed<List<StringPart>> {
+        let mark = self.ast.parts.mark();
+        let result = self.string_parts_inner();
+        let parts = self.ast.parts.finish(mark);
+        result.map(|()| parts)
+    }
+
+    fn string_parts_inner(&mut self) -> Parsed<()> {
+        loop {
+            let part = match self.current.kind {
+                Kind::Quote => {
+                    self.bump();
+                    return Ok(());
+                }
+                Kind::Text => StringPart::Text(self.bump().span(self.file)),
+                Kind::Interpolate => {
+                    self.bump();
+                    let value = self.expr()?;
+                    self.require(
+                        Kind::InterpolationEnd,
+                        "expected } after the interpolated expression",
+                    )?;
+                    StringPart::Interpolation(value)
+                }
+                _ => {
+                    return self
+                        .expected("expected string text, an interpolation or a closing quote");
+                }
+            };
+            self.ast.parts.push(part);
+        }
+    }
+
+    fn change_sources(&mut self) -> Parsed<List<ExprId>> {
+        if self.eat(Kind::LParen) {
+            self.separated(
+                ListEnd::Token(Kind::RParen),
+                false,
+                |ast| &mut ast.args,
+                Self::change_path,
+            )
+        } else {
+            let value = self.change_path()?;
+            let mark = self.ast.args.mark();
+            self.ast.args.push(value);
+            Ok(self.ast.args.finish(mark))
+        }
+    }
+
+    fn change_path(&mut self) -> Parsed<ExprId> {
+        let start = self.current.start;
+        let name = self.name()?;
+        let mut base = self.expression_node(start, Expr::Name(name));
+        while self.eat(Kind::Dot) {
+            let field = self.name()?;
+            base = self.expression_node(start, Expr::Member { base, field });
+        }
+        Ok(base)
+    }
+}
+
+fn binary_operator(kind: Kind) -> Option<(Binary, u8)> {
+    Some(match kind {
+        Kind::Or => (Binary::Or, 1),
+        Kind::And => (Binary::And, 2),
+        Kind::EqEq => (Binary::Equal, 3),
+        Kind::NotEq => (Binary::NotEqual, 3),
+        Kind::Less => (Binary::Less, 4),
+        Kind::LessEq => (Binary::LessEqual, 4),
+        Kind::Greater => (Binary::Greater, 4),
+        Kind::GreaterEq => (Binary::GreaterEqual, 4),
+        Kind::Plus => (Binary::Add, 5),
+        Kind::Minus => (Binary::Subtract, 5),
+        Kind::Star => (Binary::Multiply, 6),
+        Kind::Slash => (Binary::Divide, 6),
+        Kind::Percent => (Binary::Remainder, 6),
+        _ => return None,
+    })
+}

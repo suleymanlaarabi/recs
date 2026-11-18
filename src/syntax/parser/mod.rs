@@ -1,0 +1,338 @@
+mod decl;
+mod expr;
+mod stmt;
+
+use std::collections::HashMap;
+
+use crate::source::{Diagnostic, Diagnostics, FileId, Source, Span};
+
+use super::ast::*;
+use super::lexer::{Kind, Lexer, Token};
+
+/// Parse one source file, returning an AST only when syntax analysis succeeds.
+pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
+    parse_tokens(source, Lexer::new(source))
+}
+
+pub(super) fn parse_tokens<'a>(
+    source: &Source<'a>,
+    tokens: impl TokenStream,
+) -> Result<Ast<'a>, Vec<Diagnostic>> {
+    let mut parser = Parser::new(source, tokens);
+    while !parser.at(Kind::Eof) {
+        let start = parser.current.start;
+        if let Ok(kind) = parser.declaration() {
+            let span = parser.span_from(start);
+            parser.ast.declarations.push(Node { span, kind });
+        } else {
+            parser.recover_declaration();
+        }
+    }
+    let diagnostics = parser.diagnostics.finish();
+    if diagnostics.is_empty() {
+        Ok(parser.ast)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+pub(super) trait TokenStream {
+    fn next(&mut self, diagnostics: &mut Diagnostics) -> Token;
+}
+
+impl TokenStream for Lexer<'_> {
+    #[inline]
+    fn next(&mut self, diagnostics: &mut Diagnostics) -> Token {
+        Lexer::next(self, diagnostics)
+    }
+}
+
+type Parsed<T> = Result<T, Failed>;
+
+#[derive(Debug)]
+struct Failed;
+
+// Prefix expressions, grouped expressions and nested bodies share this budget.
+const MAX_DEPTH: u16 = 128;
+
+struct Parser<'a, T> {
+    ast: Ast<'a>,
+    symbols: HashMap<&'a str, Symbol>,
+    tokens: T,
+    source: &'a str,
+    file: FileId,
+    diagnostics: Diagnostics,
+    current: Token,
+    next: Token,
+    previous_end: u32,
+    depth: u16,
+}
+
+impl<'a, Stream: TokenStream> Parser<'a, Stream> {
+    fn new(source: &Source<'a>, mut tokens: Stream) -> Self {
+        let mut diagnostics = Diagnostics::default();
+        let current = tokens.next(&mut diagnostics);
+        let next = tokens.next(&mut diagnostics);
+        Self {
+            ast: Ast {
+                origin: Some((source.id(), source.text())),
+                ..Ast::default()
+            },
+            symbols: HashMap::new(),
+            tokens,
+            source: source.text(),
+            file: source.id(),
+            diagnostics,
+            current,
+            next,
+            previous_end: 0,
+            depth: 0,
+        }
+    }
+
+    fn at(&self, kind: Kind) -> bool {
+        self.current.kind == kind
+    }
+
+    fn bump(&mut self) -> Token {
+        let token = self.current;
+        self.previous_end = token.end;
+        self.current = self.next;
+        self.next = self.tokens.next(&mut self.diagnostics);
+        token
+    }
+
+    fn eat(&mut self, kind: Kind) -> bool {
+        if !self.at(kind) {
+            return false;
+        }
+        self.bump();
+        true
+    }
+
+    fn require(&mut self, kind: Kind, help: &'static str) -> Parsed<()> {
+        if self.eat(kind) {
+            Ok(())
+        } else {
+            self.expected(help)
+        }
+    }
+
+    #[cold]
+    fn expected<T>(&mut self, help: &'static str) -> Parsed<T> {
+        self.error("E201", "unexpected token", help)
+    }
+
+    #[cold]
+    fn error<T>(
+        &mut self,
+        code: &'static str,
+        message: &'static str,
+        help: &'static str,
+    ) -> Parsed<T> {
+        self.error_at(self.current, code, message, help)
+    }
+
+    #[cold]
+    fn error_at<T>(
+        &mut self,
+        token: Token,
+        code: &'static str,
+        message: &'static str,
+        help: &'static str,
+    ) -> Parsed<T> {
+        if token.kind != Kind::Invalid {
+            self.diagnostics
+                .push(Diagnostic::new(code, token.span(self.file), message).help(help));
+        }
+        Err(Failed)
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        if self.depth == MAX_DEPTH {
+            return self.error(
+                "E202",
+                "syntax nesting limit reached",
+                "split the expression or body into smaller parts",
+            );
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn span_from(&self, start: u32) -> Span {
+        Span {
+            file: self.file,
+            start,
+            end: self.previous_end.max(start),
+        }
+    }
+
+    fn name(&mut self) -> Parsed<Name> {
+        if !self.at(Kind::Name) {
+            return self.expected("expected an identifier");
+        }
+        let token = self.bump();
+        Ok(self.intern(token))
+    }
+
+    fn intern(&mut self, token: Token) -> Name {
+        let span = token.span(self.file);
+        let text = &self.source[span.range()];
+        let symbol = *self.symbols.entry(text).or_insert_with_key(|_| {
+            let symbol = Symbol::from_index(self.ast.symbols.len());
+            self.ast.symbols.push(span);
+            symbol
+        });
+        Name { symbol, span }
+    }
+
+    fn expression_node(&mut self, start: u32, kind: Expr) -> ExprId {
+        let id = ExprId::from_index(self.ast.expressions.len());
+        let span = self.span_from(start);
+        self.ast.expressions.push(Node { span, kind });
+        id
+    }
+
+    fn statement_node(&mut self, start: u32, kind: Stmt) -> StmtId {
+        let id = StmtId::from_index(self.ast.statements.len());
+        let span = self.span_from(start);
+        self.ast.statements.push(Node { span, kind });
+        id
+    }
+
+    fn declaration_start(&self) -> bool {
+        match self.current.kind {
+            Kind::Mut => true,
+            Kind::Name => matches!(self.next.kind, Kind::LBrace | Kind::Colon),
+            kind => declaration_keyword(kind),
+        }
+    }
+
+    #[cold]
+    fn recover_declaration(&mut self) {
+        while !self.at(Kind::Eof) && !self.declaration_start() {
+            self.bump();
+        }
+    }
+
+    fn separated<T>(
+        &mut self,
+        end: ListEnd,
+        allow_empty: bool,
+        table: impl for<'table> Fn(&'table mut Ast<'a>) -> &'table mut Lists<T>,
+        mut item: impl FnMut(&mut Self) -> Parsed<T>,
+    ) -> Parsed<List<T>> {
+        let mark = table(&mut self.ast).mark();
+        if !allow_empty || !end.at(self.current.kind) {
+            loop {
+                match item(self) {
+                    Ok(item) => table(&mut self.ast).push(item),
+                    Err(Failed) => self.recover_list(end),
+                }
+                if !self.eat(Kind::Comma) {
+                    if self.list_fence(end) {
+                        break;
+                    }
+                    let _: Parsed<()> = self.expected("expected a comma between list items");
+                    self.recover_list(end);
+                    if !self.eat(Kind::Comma) {
+                        break;
+                    }
+                }
+                if end.at(self.current.kind) {
+                    break;
+                }
+            }
+        }
+        let list = table(&mut self.ast).finish(mark);
+        if let ListEnd::Token(kind) = end {
+            self.require(kind, end.help())?;
+        }
+        Ok(list)
+    }
+
+    fn list_fence(&self, end: ListEnd) -> bool {
+        let kind = self.current.kind;
+        end.at(kind)
+            || matches!(
+                kind,
+                Kind::Eof
+                    | Kind::Semicolon
+                    | Kind::RParen
+                    | Kind::RBrace
+                    | Kind::RBracket
+                    | Kind::InterpolationEnd
+            )
+            || declaration_keyword(kind)
+    }
+
+    #[cold]
+    fn recover_list(&mut self, end: ListEnd) {
+        let mut delimiters = Vec::new();
+        loop {
+            let kind = self.current.kind;
+            match kind {
+                Kind::Eof | Kind::Semicolon => return,
+                kind if declaration_keyword(kind) => return,
+                Kind::Comma if delimiters.is_empty() => return,
+                _ if delimiters.is_empty() && self.list_fence(end) => return,
+                Kind::LParen => delimiters.push(Kind::RParen),
+                Kind::LBracket => delimiters.push(Kind::RBracket),
+                Kind::LBrace => delimiters.push(Kind::RBrace),
+                Kind::Interpolate => delimiters.push(Kind::InterpolationEnd),
+                Kind::RParen | Kind::RBracket | Kind::RBrace | Kind::InterpolationEnd
+                    if delimiters.pop() != Some(kind) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ListEnd {
+    Token(Kind),
+    LoopBindings,
+}
+
+impl ListEnd {
+    fn at(self, kind: Kind) -> bool {
+        match self {
+            Self::Token(end) => kind == end,
+            Self::LoopBindings => matches!(kind, Kind::LBrace | Kind::In),
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::Token(Kind::RParen) => "expected ) to close the list",
+            Self::Token(Kind::RBrace) => "expected } to close the list",
+            _ => "expected the end of the list",
+        }
+    }
+}
+
+fn declaration_keyword(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Struct
+            | Kind::Tag
+            | Kind::Relation
+            | Kind::Event
+            | Kind::Const
+            | Kind::Prefab
+            | Kind::Fn
+            | Kind::Query
+            | Kind::State
+            | Kind::Phase
+            | Kind::System
+            | Kind::On
+            | Kind::Derive
+    )
+}

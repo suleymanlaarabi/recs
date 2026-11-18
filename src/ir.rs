@@ -1,0 +1,544 @@
+//! Typed frontend tables. IDs are local to one compilation.
+use crate::source::Span;
+use crate::syntax::ast::{Assign, Binary, DeclId, Filter, Node, PassMode, Unary};
+
+macro_rules! ids {
+    ($($id:ident),+) => {$(
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub struct $id(pub(crate) u32);
+        impl $id {
+            pub fn index(self) -> usize { self.0 as usize }
+        }
+    )+};
+}
+mod analysis;
+mod dump;
+mod verify;
+pub use analysis::*;
+pub use verify::VerificationError;
+
+ids!(ValueId, FieldId, LocalId, QueryId, FlowId, ConstantId);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Type {
+    Unit,
+    Bool,
+    String,
+    Duration,
+    Entity,
+    Int { signed: bool, bits: u8 },
+    Float { bits: u8 },
+    Record(DeclId),
+    Error,
+}
+
+impl Type {
+    pub(crate) fn is_numeric(self) -> bool {
+        matches!(self, Self::Int { .. } | Self::Float { .. } | Self::Duration)
+    }
+}
+
+pub(crate) fn integer_bounds(signed: bool, bits: u8) -> (i128, i128) {
+    if signed {
+        let bound = 1i128 << (bits - 1);
+        (-bound, bound - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Place {
+    Owned,
+    Addressable { mutable: bool, alias: bool },
+    Optional { mutable: bool },
+    Reference { mutable: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Constant {
+    Unit,
+    Bool(bool),
+    Int(i128),
+    F32(f32),
+    F64(f64),
+    Duration(u64),
+    String(Box<str>),
+    Entity(DeclId),
+    Record {
+        owner: DeclId,
+        fields: std::ops::Range<u32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Builtin {
+    Min,
+    Max,
+    Sqrt,
+    Copy,
+    Seconds,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Key {
+    Component(DeclId),
+    Pair { relation: DeclId, target: ValueId },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub key: Key,
+    pub value: Option<ValueId>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Error,
+    Literal(Constant),
+    Local(LocalId),
+    Global(DeclId),
+    Variant {
+        state: DeclId,
+        index: u32,
+    },
+    Time {
+        elapsed: bool,
+    },
+    Field(ValueId, FieldId),
+    Access(ValueId, Key),
+    Unary(Unary, ValueId),
+    Binary(Binary, ValueId, ValueId),
+    /// Evaluate left, then evaluate right only when left equals this flag.
+    ShortCircuit {
+        left: ValueId,
+        right: ValueId,
+        evaluate_right_on: bool,
+    },
+    Cast(ValueId),
+    Call(DeclId, std::ops::Range<u32>),
+    Builtin(Builtin, std::ops::Range<u32>),
+    String(std::ops::Range<u32>),
+    Record(std::ops::Range<u32>),
+    Default(FieldId),
+    /// Evaluate overrides and reserve a handle before deferred insertion.
+    Spawn(DeclId, std::ops::Range<u32>),
+    /// At publication, verify source and pair target liveness and check
+    /// relation constraints against the preceding commands before replacement.
+    Add(ValueId, Entry),
+    Remove(ValueId, Key),
+    Changed(std::ops::Range<u32>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Value {
+    pub ty: Type,
+    pub place: Place,
+    pub span: Span,
+    pub operation: Operation,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub owner: DeclId,
+    pub ty: Type,
+    pub span: Span,
+    pub default: Option<ValueId>,
+    pub has_default: bool,
+    pub prepared: Option<ConstantId>,
+    pub projection_value: Option<ValueId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Local {
+    /// Previous active local in lexical order within this body.
+    pub previous: Option<LocalId>,
+    pub ty: Type,
+    pub place: Place,
+    pub span: Span,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Origin {
+    Owned,
+    Parameter(PassMode),
+    Presence(ValueId),
+    Query(QueryId, u32),
+    Event(DeclId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Match {
+    Source,
+    Component(DeclId),
+    Pair {
+        relation: DeclId,
+        target: Option<DeclId>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Term {
+    pub filter: Filter,
+    pub selector: Match,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BindingKind {
+    Source,
+    Data,
+    Target,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Binding {
+    pub ty: Type,
+    pub place: Place,
+    pub kind: BindingKind,
+    pub term: u32,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Query {
+    pub terms: std::ops::Range<u32>,
+    pub bindings: std::ops::Range<u32>,
+    pub multiple_rows: bool,
+    pub changed: bool,
+}
+
+/// One instruction or terminator per node. Assignment prepares its place
+/// and reads the old value before evaluating the RHS of a compound update.
+/// It computes and checks the result before writing to the prepared place.
+#[derive(Clone, Debug)]
+pub enum Flow {
+    End,
+    Evaluate(ValueId, FlowId),
+    Bind(LocalId, ValueId, FlowId),
+    Assign {
+        target: ValueId,
+        op: Assign,
+        value: ValueId,
+        next: FlowId,
+    },
+    Branch {
+        condition: ValueId,
+        yes: FlowId,
+        no: FlowId,
+    },
+    Present {
+        value: ValueId,
+        alias: LocalId,
+        yes: FlowId,
+        no: FlowId,
+    },
+    QueryStart {
+        query: QueryId,
+        next: FlowId,
+    },
+    QueryNext {
+        query: QueryId,
+        locals: std::ops::Range<u32>,
+        row: FlowId,
+        end: FlowId,
+    },
+    Jump(FlowId),
+    Leave {
+        from: LocalId,
+        until: Option<LocalId>,
+        next: FlowId,
+    },
+    /// Evaluate the value before releasing the active locals.
+    Return(Option<ValueId>, Option<LocalId>),
+    Emit(DeclId, std::ops::Range<u32>, FlowId),
+    Transition(DeclId, u32, FlowId),
+    Despawn(ValueId, FlowId),
+    Stop(FlowId),
+}
+
+impl Flow {
+    pub fn successors(&self) -> [Option<FlowId>; 2] {
+        match *self {
+            Self::Branch { yes, no, .. }
+            | Self::Present { yes, no, .. }
+            | Self::QueryNext {
+                row: yes, end: no, ..
+            } => [Some(yes), Some(no)],
+            Self::Evaluate(_, next)
+            | Self::Bind(_, _, next)
+            | Self::Assign { next, .. }
+            | Self::QueryStart { next, .. }
+            | Self::Jump(next)
+            | Self::Leave { next, .. }
+            | Self::Emit(_, _, next)
+            | Self::Transition(_, _, next)
+            | Self::Despawn(_, next)
+            | Self::Stop(next) => [Some(next), None],
+            Self::Return(..) | Self::End => [None, None],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StaticKey {
+    Component(DeclId),
+    Pair(DeclId, DeclId),
+}
+
+#[derive(Clone, Copy, Debug)]
+/// Prepared values are immutable templates. Each entity materializes its own data.
+pub struct InitialEntry {
+    pub key: StaticKey,
+    pub value: Option<ConstantId>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Startup,
+    Update,
+    Shutdown,
+    Custom(DeclId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum OrderTarget {
+    Declaration(DeclId),
+    Startup,
+    Update,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DeclarationKind {
+    Component,
+    Tag,
+    Relation { exclusive: bool, acyclic: bool },
+    Event,
+    Global { mutable: bool },
+    Entity,
+    Prefab,
+    Function,
+    Query,
+    State,
+    Phase,
+    System,
+    Handler,
+    Derive,
+    Projection,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Declaration {
+    pub name: Option<Span>,
+    pub variants: std::ops::Range<u32>,
+    pub fields: std::ops::Range<u32>,
+    pub parameters: std::ops::Range<u32>,
+    pub result: Option<Type>,
+    pub root: Option<FlowId>,
+    pub condition: Option<ValueId>,
+    pub period: Option<ValueId>,
+    pub prepared_period: Option<ConstantId>,
+    pub real_time: bool,
+    pub phase: Option<Phase>,
+    pub order: std::ops::Range<u32>,
+    pub value: Option<ValueId>,
+    pub initial_value: Option<ConstantId>,
+    pub query: Option<QueryId>,
+    pub row_locals: std::ops::Range<u32>,
+    pub base: Option<DeclId>,
+    pub initial_entries: std::ops::Range<u32>,
+    pub trigger: Option<Trigger>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Trigger {
+    Event(DeclId, LocalId),
+    State {
+        state: DeclId,
+        variant: u32,
+        entering: bool,
+    },
+}
+
+#[derive(Default)]
+pub struct Hir {
+    pub analysis: Analysis,
+    pub declarations: Vec<Declaration>,
+    pub fields: Vec<Field>,
+    pub locals: Vec<Local>,
+    pub local_lists: Vec<LocalId>,
+    pub values: Vec<Value>,
+    pub operands: Vec<ValueId>,
+    pub record_fields: Vec<(FieldId, ValueId)>,
+    pub flows: Vec<Node<Flow>>,
+    pub terms: Vec<Term>,
+    pub bindings: Vec<Binding>,
+    pub queries: Vec<Query>,
+    pub entries: Vec<Entry>,
+    pub initial_entries: Vec<InitialEntry>,
+    pub constants: Vec<Constant>,
+    pub constant_fields: Vec<ConstantId>,
+    pub declaration_info: Vec<Node<DeclarationKind>>,
+    pub variants: Vec<Span>,
+    pub orders: Vec<Node<(crate::syntax::ast::Direction, OrderTarget)>>,
+    pub call_groups: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RuntimeCheck {
+    Presence,
+    CheckedArithmetic,
+    NumericConversion,
+    AddAtPublication,
+    SpawnAtPublication,
+}
+
+impl Value {
+    /// Checks still required before range, liveness and presence analysis.
+    pub fn runtime_check(&self) -> Option<RuntimeCheck> {
+        match &self.operation {
+            Operation::Access(..) => Some(RuntimeCheck::Presence),
+            Operation::Unary(Unary::Negate, _)
+            | Operation::Binary(
+                Binary::Add
+                | Binary::Subtract
+                | Binary::Multiply
+                | Binary::Divide
+                | Binary::Remainder,
+                ..,
+            ) if matches!(self.ty, Type::Int { .. } | Type::Duration) => {
+                Some(RuntimeCheck::CheckedArithmetic)
+            }
+            Operation::Cast(_) if matches!(self.ty, Type::Int { .. } | Type::Duration) => {
+                Some(RuntimeCheck::NumericConversion)
+            }
+            Operation::Add(..) => Some(RuntimeCheck::AddAtPublication),
+            Operation::Spawn(..) => Some(RuntimeCheck::SpawnAtPublication),
+            _ => None,
+        }
+    }
+}
+
+impl Flow {
+    pub fn runtime_check(&self, hir: &Hir) -> Option<RuntimeCheck> {
+        if let Self::Assign { target, op, .. } = *self
+            && !matches!(op, Assign::Set)
+            && matches!(
+                hir.values[target.index()].ty,
+                Type::Int { .. } | Type::Duration
+            )
+        {
+            return Some(RuntimeCheck::CheckedArithmetic);
+        }
+        None
+    }
+}
+
+impl Hir {
+    pub(crate) fn known_bool(&self, mut id: ValueId) -> Option<bool> {
+        let mut negate = false;
+        loop {
+            let flag = match self.values[id.index()].operation {
+                Operation::Literal(Constant::Bool(flag)) => flag,
+                Operation::Global(decl)
+                    if matches!(
+                        self.declaration_info[decl.index()].kind,
+                        DeclarationKind::Global { mutable: false }
+                    ) =>
+                {
+                    let initial = self.declarations[decl.index()].initial_value?;
+                    let Constant::Bool(flag) = self.constants[initial.index()] else {
+                        return None;
+                    };
+                    flag
+                }
+                Operation::Unary(Unary::Not, operand) => {
+                    id = operand;
+                    negate = !negate;
+                    continue;
+                }
+                _ => return None,
+            };
+            return Some(flag ^ negate);
+        }
+    }
+
+    pub(crate) fn reachable_successors(&self, id: FlowId) -> [Option<FlowId>; 2] {
+        let flow = &self.flows[id.index()].kind;
+        if let Flow::Branch { condition, yes, no } = *flow
+            && let Some(flag) = self.known_bool(condition)
+        {
+            [Some(if flag { yes } else { no }), None]
+        } else {
+            flow.successors()
+        }
+    }
+
+    /// Compare prepared values as expression equality would. Both IDs must
+    /// refer to values of the same type.
+    pub fn equal(&self, left: ConstantId, right: ConstantId) -> bool {
+        self.compare(left, right, false)
+    }
+
+    /// Compare prepared derivation results, preserving floating-point bit patterns.
+    pub fn same_derived_value(&self, left: ConstantId, right: ConstantId) -> bool {
+        self.compare(left, right, true)
+    }
+
+    fn compare(&self, left: ConstantId, right: ConstantId, derived: bool) -> bool {
+        let mut pair = Some((left, right));
+        let mut fields = Vec::new();
+        let mut records = std::collections::HashSet::new();
+        while let Some((left, right)) = pair {
+            let equal = if derived && left == right {
+                true
+            } else {
+                match (
+                    &self.constants[left.index()],
+                    &self.constants[right.index()],
+                ) {
+                    (
+                        Constant::Record {
+                            owner: left_owner,
+                            fields: a,
+                        },
+                        Constant::Record {
+                            owner: right_owner,
+                            fields: b,
+                        },
+                    ) if left_owner == right_owner => {
+                        let a = &self.constant_fields[a.start as usize..a.end as usize];
+                        let b = &self.constant_fields[b.start as usize..b.end as usize];
+                        if a.len() != b.len() {
+                            return false;
+                        }
+                        if records.insert((left, right)) {
+                            fields.push(a.iter().copied().zip(b.iter().copied()));
+                        }
+                        true
+                    }
+                    (Constant::F32(a), Constant::F32(b)) if derived => a.to_bits() == b.to_bits(),
+                    (Constant::F64(a), Constant::F64(b)) if derived => a.to_bits() == b.to_bits(),
+                    (a, b) => a == b,
+                }
+            };
+            if !equal {
+                return false;
+            }
+            pair = loop {
+                let Some(children) = fields.last_mut() else {
+                    break None;
+                };
+                if let Some(child) = children.next() {
+                    break Some(child);
+                }
+                fields.pop();
+            };
+        }
+        true
+    }
+}

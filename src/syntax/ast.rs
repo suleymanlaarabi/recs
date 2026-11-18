@@ -1,0 +1,580 @@
+//! Indexed syntax nodes. Every list occupies a contiguous range in its own table.
+
+use std::borrow::Cow;
+use std::fmt::{self, Debug};
+use std::io::{self, Write};
+use std::marker::PhantomData;
+use std::num::NonZeroU32;
+
+use crate::source::{FileId, Source, Span};
+use crate::write_table;
+
+macro_rules! node_ids {
+    ($($id:ident),+ $(,)?) => {
+        $(
+            #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+            #[repr(transparent)]
+            pub struct $id(NonZeroU32);
+
+            impl $id {
+                pub(crate) fn from_index(index: usize) -> Self {
+                    // IDs are bounded by the number of source bytes.
+                    Self(NonZeroU32::new((index + 1) as u32).expect("AST index overflow"))
+                }
+
+                pub fn index(self) -> usize {
+                    self.0.get() as usize - 1
+                }
+            }
+
+            impl Debug for $id {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.debug_tuple(stringify!($id)).field(&self.index()).finish()
+                }
+            }
+        )+
+    };
+}
+
+node_ids!(Symbol, DeclId, BlockId, StmtId, ExprId);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct List<T> {
+    start: u32,
+    end: u32,
+    item: PhantomData<fn() -> T>,
+}
+
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            end: 0,
+            item: PhantomData,
+        }
+    }
+}
+
+impl<T> Debug for List<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&(self.start..self.end), f)
+    }
+}
+
+/// One scratch buffer per item type, shared by all nested productions.
+pub(crate) struct Lists<T> {
+    items: Vec<T>,
+    pending: Vec<T>,
+}
+
+impl<T> Default for Lists<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<T> Lists<T> {
+    pub fn mark(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn push(&mut self, item: T) {
+        self.pending.push(item);
+    }
+
+    pub fn finish(&mut self, mark: usize) -> List<T> {
+        if self.pending.len() == mark {
+            return List::default();
+        }
+        let start = self.items.len() as u32;
+        self.items.extend(self.pending.drain(mark..));
+        List {
+            start,
+            end: self.items.len() as u32,
+            item: PhantomData,
+        }
+    }
+
+    pub fn get(&self, list: List<T>) -> &[T] {
+        &self.items[list.start as usize..list.end as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Node<T> {
+    pub span: Span,
+    pub kind: T,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Name {
+    pub symbol: Symbol,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TypeRef {
+    pub span: Span,
+    pub name: Name,
+    pub mode: PassMode,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PassMode {
+    Value,
+    Shared,
+    Exclusive,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub name: Name,
+    pub ty: TypeRef,
+    pub default: Option<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ValueField {
+    pub name: Option<Name>,
+    pub value: ExprId,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum WorldKey {
+    Component(Name),
+    Pair { relation: Name, target: ExprId },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub span: Span,
+    pub key: WorldKey,
+    pub value: Option<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Filter {
+    Required,
+    Excluded,
+    Optional,
+    Changed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Selector {
+    Name(Name),
+    Pair { relation: Name, target: Name },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct QueryTerm {
+    pub span: Span,
+    pub binding: Option<Name>,
+    pub filter: Filter,
+    pub selector: Selector,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Order {
+    pub span: Span,
+    pub direction: Direction,
+    pub target: Name,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Before,
+    After,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cadence {
+    pub period: ExprId,
+    pub clock: Option<Name>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Schedule {
+    pub phase: Option<Name>,
+    pub query: Option<List<QueryTerm>>,
+    pub cadence: Option<Cadence>,
+    pub condition: Option<ExprId>,
+    pub order: List<Order>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Trigger {
+    Event {
+        event: Name,
+        binding: Name,
+    },
+    State {
+        entering: bool,
+        state: Name,
+        variant: Name,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Decl {
+    Struct {
+        name: Name,
+        fields: List<Field>,
+    },
+    Tag {
+        name: Name,
+    },
+    Relation {
+        name: Name,
+        fields: List<Field>,
+        exclusive: bool,
+        acyclic: bool,
+    },
+    Event {
+        name: Name,
+        fields: List<Field>,
+    },
+    Global {
+        mutable: bool,
+        name: Name,
+        ty: Option<TypeRef>,
+        value: ExprId,
+    },
+    Entity {
+        name: Name,
+        base: Option<Name>,
+        entries: List<Entry>,
+    },
+    Prefab {
+        name: Name,
+        base: Option<Name>,
+        entries: List<Entry>,
+    },
+    Function {
+        name: Name,
+        params: List<Field>,
+        result: Option<TypeRef>,
+        body: BlockId,
+    },
+    Query {
+        name: Name,
+        terms: List<QueryTerm>,
+    },
+    State {
+        name: Name,
+        variants: List<Name>,
+    },
+    Phase {
+        name: Name,
+        cadence: Option<Cadence>,
+        order: List<Order>,
+    },
+    System {
+        name: Name,
+        schedule: Schedule,
+        body: BlockId,
+    },
+    Handler {
+        trigger: Trigger,
+        name: Option<Name>,
+        schedule: Schedule,
+        body: BlockId,
+    },
+    Derive {
+        name: Name,
+        value: ExprId,
+    },
+    Projection {
+        name: Name,
+        query: List<QueryTerm>,
+        fields: List<ValueField>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Condition {
+    Value(ExprId),
+    Let { binding: Name, value: ExprId },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Else {
+    Block(BlockId),
+    If(StmtId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Assign {
+    Set,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Stmt {
+    Block(BlockId),
+    Bind {
+        mutable: bool,
+        name: Name,
+        ty: Option<TypeRef>,
+        value: ExprId,
+    },
+    Assign {
+        target: ExprId,
+        op: Assign,
+        value: ExprId,
+    },
+    Expr(ExprId),
+    If {
+        condition: Condition,
+        body: BlockId,
+        alternative: Option<Else>,
+    },
+    While {
+        condition: ExprId,
+        body: BlockId,
+    },
+    For {
+        terms: List<QueryTerm>,
+        query: Option<Name>,
+        body: BlockId,
+    },
+    Return(Option<ExprId>),
+    Break,
+    Continue,
+    Emit {
+        event: Name,
+        args: List<ExprId>,
+    },
+    Transition {
+        state: Name,
+        variant: Name,
+    },
+    Despawn(ExprId),
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Number {
+    Integer,
+    Decimal,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Nanoseconds,
+    Microseconds,
+    Milliseconds,
+    Seconds,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum StringPart {
+    Text(Span),
+    Interpolation(ExprId),
+}
+
+impl StringPart {
+    /// Decode only text parts. Escape-free parts borrow the original source.
+    pub fn text<'a>(self, source: &Source<'a>) -> Option<Cow<'a, str>> {
+        let Self::Text(span) = self else { return None };
+        let text = source
+            .text()
+            .get(span.range())
+            .filter(|_| source.id() == span.file)?;
+        let Some(first) = text.find('\\') else {
+            return Some(Cow::Borrowed(text));
+        };
+        let mut decoded = String::with_capacity(text.len());
+        decoded.push_str(&text[..first]);
+        let mut chars = text[first..].chars();
+        while let Some(ch) = chars.next() {
+            decoded.push(if ch == '\\' {
+                super::lexer::escape(chars.next()?.try_into().ok()?)? as char
+            } else {
+                ch
+            });
+        }
+        Some(Cow::Owned(decoded))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unary {
+    Not,
+    Negate,
+    Borrow,
+    BorrowMut,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Binary {
+    Multiply,
+    Divide,
+    Remainder,
+    Add,
+    Subtract,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Expr {
+    Name(Name),
+    Bool(bool),
+    Number(Number),
+    String(List<StringPart>),
+    Group(ExprId),
+    Unary {
+        op: Unary,
+        arg: ExprId,
+    },
+    Binary {
+        op: Binary,
+        left: ExprId,
+        right: ExprId,
+    },
+    Cast {
+        value: ExprId,
+        ty: Name,
+    },
+    Call {
+        callee: ExprId,
+        args: List<ExprId>,
+    },
+    Member {
+        base: ExprId,
+        field: Name,
+    },
+    Access {
+        base: ExprId,
+        key: WorldKey,
+    },
+    Pair {
+        relation: Name,
+        target: ExprId,
+    },
+    Record {
+        ty: Option<Name>,
+        fields: List<ValueField>,
+    },
+    Spawn {
+        prefab: Name,
+        entries: List<Entry>,
+    },
+    Changed(List<ExprId>),
+}
+
+macro_rules! list_accessors {
+    ($($name:ident: $item:ty),+ $(,)?) => {
+        $(
+            pub fn $name(&self, list: List<$item>) -> &[$item] {
+                self.$name.get(list)
+            }
+        )+
+    };
+}
+
+#[derive(Default)]
+pub struct Ast<'source> {
+    pub(crate) origin: Option<(FileId, &'source str)>,
+    pub(crate) symbols: Vec<Span>,
+    pub(crate) declarations: Vec<Node<Decl>>,
+    pub(crate) blocks: Vec<Node<List<StmtId>>>,
+    pub(crate) statements: Vec<Node<Stmt>>,
+    pub(crate) expressions: Vec<Node<Expr>>,
+    pub(crate) fields: Lists<Field>,
+    pub(crate) terms: Lists<QueryTerm>,
+    pub(crate) variants: Lists<Name>,
+    pub(crate) entries: Lists<Entry>,
+    pub(crate) values: Lists<ValueField>,
+    pub(crate) args: Lists<ExprId>,
+    pub(crate) instructions: Lists<StmtId>,
+    pub(crate) parts: Lists<StringPart>,
+    pub(crate) orders: Lists<Order>,
+}
+
+impl Ast<'_> {
+    pub(crate) fn matches_source(&self, source: &Source<'_>) -> bool {
+        self.origin.is_some_and(|(file, text)| {
+            file == source.id() && (std::ptr::eq(text, source.text()) || text == source.text())
+        })
+    }
+
+    pub(crate) fn symbol_count(&self) -> usize {
+        self.symbols.len()
+    }
+    pub fn spelling<'a>(&self, source: &Source<'a>, symbol: Symbol) -> Option<&'a str> {
+        let span = *self.symbols.get(symbol.index())?;
+        (span.file == source.id()).then_some(())?;
+        source.text().get(span.range())
+    }
+
+    pub fn declarations(&self) -> impl ExactSizeIterator<Item = (DeclId, &Node<Decl>)> {
+        self.declarations
+            .iter()
+            .enumerate()
+            .map(|(i, decl)| (DeclId::from_index(i), decl))
+    }
+
+    pub fn declaration(&self, id: DeclId) -> &Node<Decl> {
+        &self.declarations[id.index()]
+    }
+
+    pub fn block(&self, id: BlockId) -> &Node<List<StmtId>> {
+        &self.blocks[id.index()]
+    }
+    pub fn statement(&self, id: StmtId) -> &Node<Stmt> {
+        &self.statements[id.index()]
+    }
+    pub fn expression(&self, id: ExprId) -> &Node<Expr> {
+        &self.expressions[id.index()]
+    }
+
+    list_accessors! {
+        fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
+        args: ExprId, instructions: StmtId, parts: StringPart, orders: Order,
+    }
+
+    /// Write flat tables to keep inspection linear even for long expression chains.
+    pub fn dump(&self, out: &mut impl Write, source: &Source<'_>) -> io::Result<()> {
+        writeln!(out, "AST {:?}", source.name())?;
+        write_table(
+            out,
+            "symbols",
+            self.symbols
+                .iter()
+                .map(|span| source.text().get(span.range()).unwrap_or("<unavailable>")),
+        )?;
+        write_table(out, "declarations", &self.declarations)?;
+        write_table(out, "blocks", &self.blocks)?;
+        write_table(out, "statements", &self.statements)?;
+        write_table(out, "expressions", &self.expressions)?;
+        write_table(out, "fields", &self.fields.items)?;
+        write_table(out, "terms", &self.terms.items)?;
+        write_table(out, "variants", &self.variants.items)?;
+        write_table(out, "entries", &self.entries.items)?;
+        write_table(out, "values", &self.values.items)?;
+        write_table(out, "args", &self.args.items)?;
+        write_table(out, "instructions", &self.instructions.items)?;
+        write_table(out, "parts", &self.parts.items)?;
+        write_table(out, "orders", &self.orders.items)
+    }
+}

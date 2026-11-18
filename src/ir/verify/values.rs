@@ -1,0 +1,250 @@
+use super::*;
+use crate::syntax::ast::{Binary, PassMode, Unary};
+
+impl Verify<'_, '_> {
+    pub(super) fn operation(&self, at: Row, value: &Value, record_seen: &mut [usize]) -> Result {
+        let hir = self.hir;
+        let input = |id: ValueId| {
+            at.check(
+                id.index() < at.index,
+                "expression operand must precede its user",
+            )?;
+            self.value(at, id)
+        };
+        let valid = match &value.operation {
+            Operation::Error => false,
+            Operation::Literal(constant) => {
+                self.constant_type(at, constant, value.ty)?;
+                value.place == Place::Owned && !matches!(constant, Constant::Record { .. })
+            }
+            Operation::Local(id) => {
+                let local = at.get(&hir.locals, id.index())?;
+                value.ty == local.ty && value.place == local.place
+            }
+            Operation::Global(id) => {
+                let (ty, place) = match self.kind(at, *id)? {
+                    DeclarationKind::Entity => (Some(Type::Entity), Place::Owned),
+                    DeclarationKind::Global { mutable } => (
+                        hir.declarations[id.index()].result,
+                        Place::Addressable {
+                            mutable,
+                            alias: false,
+                        },
+                    ),
+                    DeclarationKind::Derive => (hir.declarations[id.index()].result, Place::Owned),
+                    _ => return Err(at.error("invalid global reference")),
+                };
+                ty == Some(value.ty) && place == value.place
+            }
+            Operation::Variant { state, index } => {
+                self.variant(at, *state, *index)?;
+                value.ty == Type::Bool
+            }
+            Operation::Time { .. } => value.ty == Type::Duration,
+            Operation::Field(base, id) => {
+                let base = input(*base)?;
+                let field = at.get(&hir.fields, id.index())?;
+                base.ty == Type::Record(field.owner) && value.ty == field.ty && readable(base)
+            }
+            Operation::Access(base, key) => {
+                let owner = self.key(at, *key, true)?;
+                let mutable = !matches!(self.kind(at, owner)?, DeclarationKind::Projection);
+                input(*base)?.ty == Type::Entity
+                    && value.ty == Type::Record(owner)
+                    && value.place == Place::Optional { mutable }
+            }
+            Operation::Unary(op, id) => {
+                let arg = input(*id)?;
+                value.ty == arg.ty
+                    && match op {
+                        Unary::Not => arg.ty == Type::Bool && readable(arg),
+                        Unary::Negate => {
+                            matches!(arg.ty, Type::Int { signed: true, .. } | Type::Float { .. })
+                                && readable(arg)
+                        }
+                        Unary::Borrow => {
+                            matches!(arg.place, Place::Addressable { .. })
+                                && value.place == Place::Reference { mutable: false }
+                        }
+                        Unary::BorrowMut => {
+                            writable(arg) && value.place == Place::Reference { mutable: true }
+                        }
+                    }
+            }
+            Operation::Binary(op, left, right) => {
+                let left = input(*left)?;
+                let right = input(*right)?;
+                left.ty == right.ty
+                    && readable(left)
+                    && readable(right)
+                    && match op {
+                        Binary::And | Binary::Or => false,
+                        Binary::Equal | Binary::NotEqual => {
+                            left.ty != Type::Unit && value.ty == Type::Bool
+                        }
+                        Binary::Less
+                        | Binary::LessEqual
+                        | Binary::Greater
+                        | Binary::GreaterEqual => left.ty.is_numeric() && value.ty == Type::Bool,
+                        _ => left.ty.is_numeric() && value.ty == left.ty,
+                    }
+            }
+            Operation::ShortCircuit { left, right, .. } => {
+                let left = input(*left)?;
+                let right = input(*right)?;
+                [left, right]
+                    .into_iter()
+                    .all(|arg| arg.ty == Type::Bool && readable(arg))
+                    && value.ty == Type::Bool
+            }
+            Operation::Cast(id) => {
+                let arg = input(*id)?;
+                value.ty.is_numeric() && arg.ty.is_numeric() && readable(arg)
+            }
+            Operation::Call(id, args) => {
+                at.check(
+                    matches!(self.kind(at, *id)?, DeclarationKind::Function),
+                    "invalid callee",
+                )?;
+                let decl = &hir.declarations[id.index()];
+                let params = at.slice(&hir.locals, &decl.parameters)?;
+                let args = at.slice(&hir.operands, args)?;
+                at.check(params.len() == args.len(), "call arity mismatch")?;
+                for (param, &arg) in params.iter().zip(args) {
+                    let arg = input(arg)?;
+                    let valid_mode = match param.origin {
+                        Origin::Parameter(PassMode::Value) => by_value(arg),
+                        Origin::Parameter(mode) => {
+                            arg.place
+                                == Place::Reference {
+                                    mutable: matches!(mode, PassMode::Exclusive),
+                                }
+                        }
+                        _ => false,
+                    };
+                    at.check(
+                        arg.ty == param.ty && valid_mode,
+                        "call argument violates signature",
+                    )?;
+                }
+                decl.result == Some(value.ty) && value.place == Place::Owned
+            }
+            Operation::Builtin(op, args) => {
+                let args = at.slice(&hir.operands, args)?;
+                match (op, args) {
+                    (Builtin::Min | Builtin::Max, [left, right]) => {
+                        let left = input(*left)?;
+                        let right = input(*right)?;
+                        value.ty.is_numeric()
+                            && left.ty == value.ty
+                            && right.ty == value.ty
+                            && readable(left)
+                            && readable(right)
+                    }
+                    (Builtin::Sqrt | Builtin::Copy | Builtin::Seconds, [arg]) => {
+                        let arg = input(*arg)?;
+                        readable(arg)
+                            && match op {
+                                Builtin::Sqrt => {
+                                    matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
+                                }
+                                Builtin::Copy => value.ty == arg.ty,
+                                Builtin::Seconds => {
+                                    arg.ty == Type::Duration && value.ty == Type::Float { bits: 64 }
+                                }
+                                _ => unreachable!(),
+                            }
+                    }
+                    _ => false,
+                }
+            }
+            Operation::String(args) | Operation::Changed(args) => {
+                let string = matches!(value.operation, Operation::String(_));
+                for &arg in at.slice(&hir.operands, args)? {
+                    let arg = input(arg)?;
+                    at.check(
+                        readable(arg)
+                            && (!string
+                                || arg.ty.is_numeric()
+                                || matches!(arg.ty, Type::Bool | Type::String)),
+                        "invalid expression list operand",
+                    )?;
+                }
+                value.ty == if string { Type::String } else { Type::Bool }
+            }
+            Operation::Record(range) => {
+                let Type::Record(id) = value.ty else {
+                    return Err(at.error("record operation has no record type"));
+                };
+                let declared = &hir.declarations[id.index()].fields;
+                let fields = at.slice(&hir.record_fields, range)?;
+                at.check(declared.len() == fields.len(), "record arity mismatch")?;
+                for &(field, id) in fields {
+                    at.check(
+                        declared.contains(&field.0),
+                        "field belongs to a different record",
+                    )?;
+                    at.check(
+                        std::mem::replace(&mut record_seen[field.index()], at.index) != at.index
+                            && by_value(input(id)?),
+                        "invalid or duplicate record field",
+                    )?;
+                }
+                true
+            }
+            Operation::Default(id) => {
+                let field = at.get(&hir.fields, id.index())?;
+                field.has_default && value.ty == field.ty
+            }
+            Operation::Spawn(id, entries) => {
+                self.prefab(at, *id)?;
+                for entry in at.slice(&hir.entries, entries)? {
+                    self.entry_inputs(*entry, input)?;
+                }
+                value.ty == Type::Entity
+            }
+            Operation::Add(base, entry) => {
+                self.entry(at, *entry)?;
+                self.entry_inputs(*entry, input)?;
+                input(*base)?.ty == Type::Entity && value.ty == Type::Unit
+            }
+            Operation::Remove(base, key) => {
+                self.key(at, *key, false)?;
+                if let Key::Pair { target, .. } = key {
+                    at.check(readable(input(*target)?), "invalid pair target")?;
+                }
+                input(*base)?.ty == Type::Entity && value.ty == Type::Unit
+            }
+        };
+        at.check(valid, "operation violates its type or operand contract")
+    }
+
+    fn entry_inputs<'a>(
+        &self,
+        entry: Entry,
+        input: impl Fn(ValueId) -> Result<&'a Value>,
+    ) -> Result {
+        if let Key::Pair { target, .. } = entry.key {
+            input(target)?;
+        }
+        if let Some(id) = entry.value {
+            input(id)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn readable(value: &Value) -> bool {
+    matches!(value.place, Place::Owned | Place::Addressable { .. })
+}
+
+pub(super) fn by_value(value: &Value) -> bool {
+    matches!(
+        value.place,
+        Place::Owned | Place::Addressable { alias: false, .. }
+    )
+}
+
+pub(super) fn writable(value: &Value) -> bool {
+    matches!(value.place, Place::Addressable { mutable: true, .. })
+}

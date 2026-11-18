@@ -1,0 +1,17 @@
+struct Health(value: u32)
+
+event Hit(target: entity, damage: u32)
+
+player {
+    Health: {100}
+}
+
+system Attack {
+    emit Hit(player, 10);
+}
+
+on Hit(hit) as ApplyHit after Attack {
+    if let hp = hit.target[Health] {
+        hp.value -= min(hp.value, hit.damage);
+    }
+}

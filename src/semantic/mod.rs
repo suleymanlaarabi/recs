@@ -1,0 +1,805 @@
+//! Name resolution, type checking and initial-world preparation.
+mod analysis;
+mod body;
+mod eval;
+mod expr;
+mod graph;
+mod numeric;
+mod projection;
+mod query;
+mod world;
+
+use std::collections::HashMap;
+
+use crate::ir::{self, *};
+use crate::source::{Diagnostic, Diagnostics, Source, Span};
+use crate::syntax::ast::{self, *};
+
+const I32: Type = Type::Int {
+    signed: true,
+    bits: 32,
+};
+const F64: Type = Type::Float { bits: 64 };
+
+/// Lower an AST parsed from the supplied source.
+pub fn analyze(source: &Source<'_>, ast: &Ast<'_>) -> Result<Hir, Vec<Diagnostic>> {
+    analyze_inner(
+        source,
+        ast,
+        #[cfg(feature = "frontend-profile")]
+        &mut |_| {},
+        #[cfg(feature = "frontend-profile")]
+        &mut crate::profile::Work::new(),
+    )
+}
+
+pub(crate) fn analyze_inner(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
+    #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
+) -> Result<Hir, Vec<Diagnostic>> {
+    if !ast.matches_source(source) {
+        return Err(vec![Diagnostic::new(
+            "E006",
+            start_of(source),
+            "AST belongs to different source text",
+        )]);
+    }
+
+    let (mut hir, mut diagnostics) = build_hir(
+        source,
+        ast,
+        #[cfg(feature = "frontend-profile")]
+        stage,
+    );
+    #[cfg(feature = "frontend-profile")]
+    stage(crate::profile::Stage::Constants);
+    if diagnostics.is_empty() {
+        hir.analysis = analysis::run(
+            &hir,
+            &mut diagnostics,
+            #[cfg(feature = "frontend-profile")]
+            work,
+        );
+        #[cfg(feature = "frontend-profile")]
+        stage(crate::profile::Stage::Analysis);
+    }
+    if diagnostics.is_empty()
+        && let Err(error) = hir.verify(source)
+    {
+        diagnostics.push(Diagnostic::new(
+            "I001",
+            error
+                .span
+                .filter(|span| {
+                    span.file == source.id() && source.text().get(span.range()).is_some()
+                })
+                .unwrap_or_else(|| start_of(source)),
+            format!("internal compiler error: invalid HIR ({error})"),
+        ));
+    }
+    #[cfg(feature = "frontend-profile")]
+    if diagnostics.is_empty() {
+        stage(crate::profile::Stage::Verify);
+    }
+    let diagnostics = diagnostics.finish();
+    if diagnostics.is_empty() {
+        Ok(hir)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+fn start_of(source: &Source<'_>) -> Span {
+    Span {
+        file: source.id(),
+        start: 0,
+        end: 0,
+    }
+}
+
+fn build_hir(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
+) -> (Hir, Diagnostics) {
+    let count = ast.declarations().len();
+    let mut checker = Checker {
+        ast,
+        source,
+        hir: Hir::default(),
+        diagnostics: Diagnostics::default(),
+        symbols: vec![None; ast.symbol_count()],
+        members: HashMap::new(),
+        pending_defaults: Vec::new(),
+        projection_exprs: Vec::new(),
+        projection_names: HashMap::new(),
+        projection_stack: Vec::new(),
+        projection: None,
+        visits: vec![Visit::New; count],
+        scope: Scope::new(ast.symbol_count()),
+        depth: 0,
+        function: None,
+        returns: None,
+        pending_returns: Vec::new(),
+        return_floor: 0,
+        loops: Vec::new(),
+        initial: Initial::Runtime,
+        calls: Vec::new(),
+        runtime_defaults: Vec::new(),
+        active: Vec::new(),
+        binary_stack: Vec::new(),
+        cast_stack: Vec::new(),
+    };
+    checker
+        .hir
+        .declarations
+        .resize_with(count, Default::default);
+    checker.collect();
+    checker.collect_projections();
+    for (id, node) in ast.declarations() {
+        if let Decl::Query { terms, .. } = node.kind {
+            let query = checker.query(terms, false);
+            checker.hir.declarations[id.index()].query = Some(query);
+        }
+    }
+    for index in checker.dependency_order() {
+        checker.resolve(DeclId::from_index(index));
+    }
+    checker.check_calls();
+    checker.check_record_types();
+    #[cfg(feature = "frontend-profile")]
+    stage(crate::profile::Stage::Types);
+    checker.prepare();
+    (checker.hir, checker.diagnostics)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    New,
+    Active,
+    Done,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Initial {
+    Runtime,
+    Static,
+    Const,
+}
+
+type ScopedLocal = (LocalId, usize);
+
+struct Scope {
+    names: Vec<Option<ScopedLocal>>,
+    changes: Vec<(Symbol, LocalId, Option<ScopedLocal>)>,
+    floor: usize,
+    marks: Vec<usize>,
+}
+
+impl Scope {
+    fn new(symbols: usize) -> Self {
+        Self {
+            names: vec![None; symbols],
+            changes: Vec::new(),
+            marks: Vec::new(),
+            floor: 0,
+        }
+    }
+    fn point(&self, end: usize) -> Option<LocalId> {
+        (end > self.floor).then(|| self.changes[end - 1].1)
+    }
+
+    fn get(&self, symbol: Symbol) -> Option<LocalId> {
+        self.names[symbol.index()]
+            .filter(|&(_, index)| index >= self.floor)
+            .map(|(id, _)| id)
+    }
+    fn enter(&mut self) {
+        self.marks.push(self.changes.len());
+    }
+    fn leave(&mut self) {
+        for (name, _, previous) in self.changes.drain(self.marks.pop().unwrap()..).rev() {
+            self.names[name.index()] = previous;
+        }
+    }
+}
+
+type BinaryFrame = (Span, Binary, ExprId, Option<Type>, Option<ValueId>);
+
+struct Checker<'a, 's> {
+    ast: &'a Ast<'a>,
+    source: &'a Source<'s>,
+    hir: Hir,
+    diagnostics: Diagnostics,
+    symbols: Vec<Option<DeclId>>,
+    members: HashMap<(DeclId, Symbol), u32>,
+    pending_defaults: Vec<(FieldId, ExprId)>,
+    projection_exprs: Vec<Option<ExprId>>,
+    projection_names: HashMap<DeclId, Vec<Name>>,
+    projection_stack: Vec<FieldId>,
+    projection: Option<DeclId>,
+    visits: Vec<Visit>,
+    scope: Scope,
+    depth: usize,
+    function: Option<DeclId>,
+    returns: Option<Type>,
+    pending_returns: Vec<(ValueId, ExprId)>,
+    return_floor: usize,
+    loops: Vec<body::Loop>,
+    initial: Initial,
+    calls: Vec<(DeclId, DeclId, Span)>,
+    runtime_defaults: Vec<FieldId>,
+    active: Vec<DeclId>,
+    binary_stack: Vec<BinaryFrame>,
+    cast_stack: Vec<(Span, Name)>,
+}
+
+impl Checker<'_, '_> {
+    #[cold]
+    fn error(
+        &mut self,
+        code: &'static str,
+        span: Span,
+        message: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
+        self.diagnostics
+            .push(Diagnostic::new(code, span, message.into()));
+    }
+
+    #[cold]
+    fn duplicate(&mut self, span: Span, previous: Span) {
+        self.diagnostics.push(
+            Diagnostic::new("E301", span, "duplicate name or entry")
+                .note(previous, "first declared here"),
+        );
+    }
+
+    fn spelling(&self, name: Name) -> &str {
+        self.ast.spelling(self.source, name.symbol).unwrap()
+    }
+
+    fn find(&self, name: Name) -> Option<DeclId> {
+        self.symbols[name.symbol.index()]
+    }
+
+    fn expect_decl(
+        &mut self,
+        name: Name,
+        category: &str,
+        accepts: impl FnOnce(Decl) -> bool,
+    ) -> Option<DeclId> {
+        if let Some(id) = self.find(name) {
+            if accepts(self.ast.declaration(id).kind) {
+                return Some(id);
+            }
+            self.error("E303", name.span, format!("expected {category}"));
+        } else {
+            self.error(
+                "E302",
+                name.span,
+                format!("unknown name `{}`", self.spelling(name)),
+            );
+        }
+        None
+    }
+
+    fn type_name(&mut self, name: Name) -> Type {
+        if let Some(ty) = primitive(self.spelling(name)) {
+            return ty;
+        }
+        self.expect_decl(name, "a value type", |decl| {
+            matches!(
+                decl,
+                Decl::Struct { .. }
+                    | Decl::Event { .. }
+                    | Decl::Relation { .. }
+                    | Decl::Projection { .. }
+            )
+        })
+        .map_or(Type::Error, Type::Record)
+    }
+
+    fn type_ref(&mut self, ty: TypeRef, allow_reference: bool) -> Type {
+        if !allow_reference && !matches!(ty.mode, PassMode::Value) {
+            self.error(
+                "E304",
+                ty.span,
+                "references are allowed only in parameter types",
+            );
+        }
+        self.type_name(ty.name)
+    }
+
+    fn collect(&mut self) {
+        let ast = self.ast;
+        for (id, node) in ast.declarations() {
+            let kind = match node.kind {
+                Decl::Struct { .. } => DeclarationKind::Component,
+                Decl::Tag { .. } => DeclarationKind::Tag,
+                Decl::Relation {
+                    exclusive, acyclic, ..
+                } => DeclarationKind::Relation { exclusive, acyclic },
+                Decl::Event { .. } => DeclarationKind::Event,
+                Decl::Global { mutable, .. } => DeclarationKind::Global { mutable },
+                Decl::Entity { .. } => DeclarationKind::Entity,
+                Decl::Prefab { .. } => DeclarationKind::Prefab,
+                Decl::Function { .. } => DeclarationKind::Function,
+                Decl::Query { .. } => DeclarationKind::Query,
+                Decl::State { .. } => DeclarationKind::State,
+                Decl::Phase { .. } => DeclarationKind::Phase,
+                Decl::System { .. } => DeclarationKind::System,
+                Decl::Handler { .. } => DeclarationKind::Handler,
+                Decl::Derive { .. } => DeclarationKind::Derive,
+                Decl::Projection { .. } => DeclarationKind::Projection,
+            };
+            self.hir.declaration_info.push(Node {
+                span: node.span,
+                kind,
+            });
+            if let Some(name) = decl_name(node.kind) {
+                self.hir.declarations[id.index()].name = Some(name.span);
+                let builtin = self.spelling(name);
+                if primitive(builtin).is_some()
+                    || matches!(
+                        builtin,
+                        "min"
+                            | "max"
+                            | "sqrt"
+                            | "copy"
+                            | "time"
+                            | "Startup"
+                            | "Update"
+                            | "Shutdown"
+                            | "real_time"
+                            | "simulation"
+                    )
+                {
+                    self.error("E301", name.span, "name is reserved by the language");
+                } else if let Some(first) = self.find(name) {
+                    self.duplicate(
+                        name.span,
+                        decl_name(ast.declaration(first).kind).unwrap().span,
+                    );
+                } else {
+                    self.symbols[name.symbol.index()] = Some(id);
+                }
+            }
+        }
+        for (id, node) in ast.declarations() {
+            let start = self.hir.fields.len() as u32;
+            match node.kind {
+                Decl::Struct { fields, .. }
+                | Decl::Relation { fields, .. }
+                | Decl::Event { fields, .. } => {
+                    for field in ast.fields(fields) {
+                        let ty = self.type_ref(field.ty, false);
+                        let fid = self.field(id, field.name, ty);
+                        if let Some(expr) = field.default {
+                            self.pending_defaults.push((fid, expr));
+                            self.hir.fields[fid.index()].has_default = true;
+                        }
+                    }
+                }
+                Decl::Projection { fields, .. } => {
+                    for field in ast.values(fields) {
+                        let id = self.field(id, field.name.unwrap(), Type::Error);
+                        self.projection_exprs[id.index()] = Some(field.value);
+                    }
+                }
+                Decl::State { variants, .. } => {
+                    let start = self.hir.variants.len() as u32;
+                    for (index, name) in ast.variants(variants).iter().enumerate() {
+                        self.member(id, *name, index as u32);
+                        self.hir.variants.push(name.span);
+                    }
+                    self.hir.declarations[id.index()].variants =
+                        start..self.hir.variants.len() as u32;
+                }
+                Decl::Function { result, .. } | Decl::Global { ty: result, .. } => {
+                    self.hir.declarations[id.index()].result =
+                        result.map(|ty| self.type_ref(ty, false));
+                }
+                _ => {}
+            }
+            self.hir.declarations[id.index()].fields = start..self.hir.fields.len() as u32;
+        }
+        for (id, node) in ast.declarations() {
+            if let Decl::Function { params, .. } = node.kind {
+                let start = self.hir.locals.len() as u32;
+                self.scope.enter();
+                for param in ast.fields(params) {
+                    let ty = self.type_ref(param.ty, true);
+                    let place = Place::Addressable {
+                        mutable: matches!(param.ty.mode, PassMode::Exclusive),
+                        alias: !matches!(param.ty.mode, PassMode::Value),
+                    };
+                    self.bind(param.name, ty, place, Origin::Parameter(param.ty.mode));
+                }
+                self.scope.leave();
+                self.hir.declarations[id.index()].parameters = start..self.hir.locals.len() as u32;
+            }
+        }
+    }
+
+    fn member(&mut self, id: DeclId, name: Name, index: u32) {
+        use std::collections::hash_map::Entry;
+        match self.members.entry((id, name.symbol)) {
+            Entry::Vacant(entry) => {
+                entry.insert(index);
+            }
+            Entry::Occupied(entry) => {
+                let previous = if let Decl::State { variants, .. } = self.ast.declaration(id).kind {
+                    self.ast.variants(variants)[*entry.get() as usize].span
+                } else {
+                    self.hir.fields[*entry.get() as usize].span
+                };
+                self.duplicate(name.span, previous);
+            }
+        }
+    }
+
+    fn field(&mut self, id: DeclId, name: Name, ty: Type) -> FieldId {
+        let index = self.hir.fields.len() as u32;
+        self.member(id, name, index);
+        self.hir.fields.push(ir::Field {
+            owner: id,
+            ty,
+            span: name.span,
+            default: None,
+            has_default: false,
+            prepared: None,
+            projection_value: None,
+        });
+        self.projection_exprs.push(None);
+        FieldId(index)
+    }
+
+    fn bind(&mut self, name: Name, ty: Type, place: Place, origin: Origin) -> LocalId {
+        let id = LocalId(self.hir.locals.len() as u32);
+        self.hir.locals.push(Local {
+            previous: None,
+            ty,
+            place,
+            origin,
+            span: name.span,
+        });
+        self.install(name, id);
+        id
+    }
+
+    fn install(&mut self, name: Name, id: LocalId) {
+        let index = self.scope.changes.len();
+        self.hir.locals[id.index()].previous = self.scope.point(index);
+        let previous = self.scope.names[name.symbol.index()].replace((id, index));
+        if let Some((prior, index)) = previous
+            && index >= *self.scope.marks.last().unwrap()
+        {
+            self.duplicate(name.span, self.hir.locals[prior.index()].span);
+        }
+        self.scope.changes.push((name.symbol, id, previous));
+    }
+
+    fn value(&mut self, span: Span, ty: Type, place: Place, operation: Operation) -> ValueId {
+        let id = ValueId(self.hir.values.len() as u32);
+        self.hir.values.push(Value {
+            ty,
+            place,
+            span,
+            operation,
+        });
+        id
+    }
+    fn get(&self, id: ValueId) -> &Value {
+        &self.hir.values[id.index()]
+    }
+    fn bad(&mut self, span: Span) -> ValueId {
+        self.value(span, Type::Error, Place::Owned, Operation::Error)
+    }
+
+    fn require(&mut self, span: Span, actual: Type, expected: Type) {
+        if actual != expected && actual != Type::Error && expected != Type::Error {
+            self.error(
+                "E305",
+                span,
+                format!(
+                    "expected {}, got {}",
+                    self.type_label(expected),
+                    self.type_label(actual)
+                ),
+            );
+        }
+    }
+
+    fn type_label(&self, ty: Type) -> std::borrow::Cow<'_, str> {
+        match ty {
+            Type::Unit => "unit".into(),
+            Type::Bool => "bool".into(),
+            Type::String => "string".into(),
+            Type::Duration => "duration".into(),
+            Type::Entity => "entity".into(),
+            Type::Int { signed, bits } => {
+                format!("{}{bits}", if signed { 'i' } else { 'u' }).into()
+            }
+            Type::Float { bits } => format!("f{bits}").into(),
+            Type::Record(id) => self
+                .spelling(decl_name(self.ast.declaration(id).kind).unwrap())
+                .into(),
+            Type::Error => "<invalid type>".into(),
+        }
+    }
+
+    fn operands(&mut self, values: impl IntoIterator<Item = ValueId>) -> std::ops::Range<u32> {
+        let start = self.hir.operands.len() as u32;
+        self.hir.operands.extend(values);
+        start..self.hir.operands.len() as u32
+    }
+
+    #[cold]
+    fn world_read(&mut self, span: Span) {
+        self.diagnostics.push(
+            Diagnostic::new("E311", span, "world access is forbidden in an initializer")
+                .help("compute the value in a system in Startup"),
+        );
+    }
+}
+
+fn decl_name(decl: Decl) -> Option<Name> {
+    Some(match decl {
+        Decl::Struct { name, .. }
+        | Decl::Tag { name }
+        | Decl::Relation { name, .. }
+        | Decl::Event { name, .. }
+        | Decl::Global { name, .. }
+        | Decl::Entity { name, .. }
+        | Decl::Prefab { name, .. }
+        | Decl::Function { name, .. }
+        | Decl::Query { name, .. }
+        | Decl::State { name, .. }
+        | Decl::Phase { name, .. }
+        | Decl::System { name, .. }
+        | Decl::Derive { name, .. }
+        | Decl::Projection { name, .. } => name,
+        Decl::Handler { name, .. } => return name,
+    })
+}
+
+fn primitive(name: &str) -> Option<Type> {
+    Some(match name {
+        "bool" => Type::Bool,
+        "string" => Type::String,
+        "duration" => Type::Duration,
+        "entity" => Type::Entity,
+        "unit" => Type::Unit,
+        "f32" => Type::Float { bits: 32 },
+        "f64" => F64,
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => Type::Int {
+            signed: name.starts_with('i'),
+            bits: name[1..].parse().unwrap(),
+        },
+        _ => return None,
+    })
+}
+
+impl Checker<'_, '_> {
+    fn result(&mut self, id: DeclId) -> Type {
+        if let Some(ty) = self.hir.declarations[id.index()].result {
+            return ty;
+        }
+        self.resolve(id);
+        self.hir.declarations[id.index()]
+            .result
+            .unwrap_or(Type::Error)
+    }
+
+    fn resolve(&mut self, id: DeclId) {
+        let node = *self.ast.declaration(id);
+        match self.visits[id.index()] {
+            Visit::Done => return,
+            Visit::Active => {
+                let mut diagnostic = Diagnostic::new(
+                    "E312",
+                    node.span,
+                    "cyclic type inference needs an annotation",
+                );
+                for &parent in self.active.iter().rev().take(8) {
+                    diagnostic = diagnostic.note(
+                        self.ast.declaration(parent).span,
+                        "type depends on this declaration",
+                    );
+                    if parent == id {
+                        break;
+                    }
+                }
+                self.diagnostics.push(diagnostic);
+                return;
+            }
+            Visit::New => {}
+        }
+        if self.active.len() >= 64 {
+            self.error("E315", node.span, "type dependency nesting limit exceeded");
+            return;
+        }
+        self.visits[id.index()] = Visit::Active;
+        self.active.push(id);
+        self.in_declaration_scope(|checker| checker.resolve_declaration(id, node));
+        self.active.pop();
+        self.visits[id.index()] = Visit::Done;
+    }
+
+    fn in_declaration_scope<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let old_floor = std::mem::replace(&mut self.scope.floor, self.scope.changes.len());
+        let old_projection = self.projection.take();
+        let old_function = self.function.take();
+        let old_returns = self.returns.take();
+        let old_return_floor =
+            std::mem::replace(&mut self.return_floor, self.pending_returns.len());
+        let old_loops = std::mem::take(&mut self.loops);
+        let old_initial = std::mem::replace(&mut self.initial, Initial::Runtime);
+        self.scope.enter();
+        let result = work(self);
+        self.scope.leave();
+        self.scope.floor = old_floor;
+        self.projection = old_projection;
+        self.function = old_function;
+        self.returns = old_returns;
+        self.return_floor = old_return_floor;
+        self.loops = old_loops;
+        self.initial = old_initial;
+        result
+    }
+
+    fn resolve_declaration(&mut self, id: DeclId, node: Node<Decl>) {
+        let index = id.index();
+        match node.kind {
+            Decl::Function { params, body, .. } => {
+                let params = self.ast.fields(params);
+                for (param, local) in params
+                    .iter()
+                    .zip(self.hir.declarations[index].parameters.clone())
+                {
+                    self.install(param.name, LocalId(local));
+                }
+                self.function = Some(id);
+                self.returns = self.hir.declarations[index].result;
+                let end = self.flow(
+                    self.ast.block(body).span,
+                    Flow::Return(None, self.scope.point(self.scope.changes.len())),
+                );
+                let start = self.flow(node.span, Flow::End);
+                self.block(body, start, end);
+                self.finish_returns();
+                self.hir.declarations[index].root = Some(start);
+                self.hir.declarations[index].result = Some(self.returns.unwrap_or(Type::Unit));
+            }
+            Decl::Global { value, mutable, .. } => {
+                self.initial = if mutable {
+                    Initial::Static
+                } else {
+                    Initial::Const
+                };
+                let value = self.owned(value, self.hir.declarations[index].result, true);
+                self.hir.declarations[index].result = Some(self.get(value).ty);
+                self.hir.declarations[index].value = Some(value);
+            }
+            Decl::Derive { value, .. } => {
+                let value = self.owned(value, None, true);
+                self.hir.declarations[index].result = Some(self.get(value).ty);
+                self.hir.declarations[index].value = Some(value);
+            }
+            Decl::Projection { .. } => {
+                self.install_projection(id);
+                for field in self.hir.declarations[index].fields.clone() {
+                    self.resolve_projection_field(FieldId(field));
+                }
+            }
+            Decl::System { schedule, body, .. } | Decl::Handler { schedule, body, .. } => {
+                if let Decl::Handler { trigger, .. } = node.kind {
+                    self.hir.declarations[index].trigger = match trigger {
+                        ast::Trigger::Event { event, binding } => self
+                            .expect_decl(event, "an event", |kind| {
+                                matches!(kind, Decl::Event { .. })
+                            })
+                            .map(|event| {
+                                let local = self.bind(
+                                    binding,
+                                    Type::Record(event),
+                                    Place::Addressable {
+                                        mutable: false,
+                                        alias: false,
+                                    },
+                                    Origin::Event(event),
+                                );
+                                ir::Trigger::Event(event, local)
+                            }),
+                        ast::Trigger::State {
+                            state,
+                            variant,
+                            entering,
+                        } => self.state_variant(state, variant).map(|(state, variant)| {
+                            ir::Trigger::State {
+                                state,
+                                variant,
+                                entering,
+                            }
+                        }),
+                    };
+                }
+                self.schedule(id, schedule);
+                let end = self.flow(node.span, Flow::End);
+                let start = self.flow(node.span, Flow::End);
+                self.block(body, start, end);
+                self.hir.declarations[index].root = Some(start);
+            }
+            Decl::Phase { cadence, order, .. } => self.schedule(
+                id,
+                Schedule {
+                    cadence,
+                    order,
+                    ..Schedule::default()
+                },
+            ),
+            _ => {}
+        }
+    }
+
+    fn schedule(&mut self, id: DeclId, schedule: Schedule) {
+        let index = id.index();
+        if let Some(terms) = schedule.query {
+            let (query, names) = self.query_with_names(terms, false);
+            let locals = self.bind_query(query, names);
+            self.hir.declarations[index].query = Some(query);
+            self.hir.declarations[index].row_locals = locals;
+        }
+        if let Some(condition) = schedule.condition {
+            self.hir.declarations[index].condition =
+                Some(self.owned(condition, Some(Type::Bool), false));
+        }
+        if let Some(name) = schedule.phase {
+            self.hir.declarations[index].phase = match self.spelling(name) {
+                "Startup" => Some(Phase::Startup),
+                "Update" => Some(Phase::Update),
+                "Shutdown" => Some(Phase::Shutdown),
+                _ => self
+                    .expect_decl(name, "a phase", |kind| matches!(kind, Decl::Phase { .. }))
+                    .map(Phase::Custom),
+            };
+        }
+        if let Some(cadence) = schedule.cadence {
+            self.initial = Initial::Const;
+            self.hir.declarations[index].period =
+                Some(self.owned(cadence.period, Some(Type::Duration), false));
+            self.initial = Initial::Runtime;
+            if let Some(clock) = cadence.clock {
+                match self.spelling(clock) {
+                    "real_time" => self.hir.declarations[index].real_time = true,
+                    _ => self.error("E303", clock.span, "expected the real_time clock"),
+                }
+            }
+        }
+        let start = self.hir.orders.len() as u32;
+        for order in self.ast.orders(schedule.order) {
+            let target = match self.spelling(order.target) {
+                "Startup" => Some(OrderTarget::Startup),
+                "Update" => Some(OrderTarget::Update),
+                "Shutdown" => Some(OrderTarget::Shutdown),
+                _ => self
+                    .expect_decl(order.target, "a phase, system, or named handler", |kind| {
+                        matches!(
+                            kind,
+                            Decl::Phase { .. } | Decl::System { .. } | Decl::Handler { .. }
+                        )
+                    })
+                    .map(OrderTarget::Declaration),
+            };
+            if let Some(target) = target {
+                self.hir.orders.push(Node {
+                    span: order.span,
+                    kind: (order.direction, target),
+                });
+            }
+        }
+        self.hir.declarations[index].order = start..self.hir.orders.len() as u32;
+    }
+}

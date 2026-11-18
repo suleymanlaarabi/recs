@@ -1,0 +1,938 @@
+# RFC 0001 — Langage ECS
+
+RECS est un langage ECS compilé en code natif avec LLVM. Cette RFC définit son comportement final ; [ROADMAP.md](ROADMAP.md) décrit son implémentation.
+
+Le compilateur prépare les accès mémoire, les dépendances et l’ordre des systèmes. Le programmeur décrit le comportement du monde avec des requêtes et des accès ordinaires.
+
+## Premier programme
+
+```ecs
+struct Health(value: u32)
+event Hit(target: entity, damage: u32)
+
+player {
+    Health: {100}
+}
+
+system Attack {
+    emit Hit(player, 10);
+}
+
+on Hit(hit) as ApplyHit after Attack {
+    if let hp = hit.target[Health] {
+        hp.value -= min(hp.value, hit.damage);
+    }
+}
+```
+
+[main.ecs](main.ecs) contient ce programme complet. Avec `recs run main.ecs --ticks 1`, le joueur termine à 90 points de vie. Chaque exemple suivant est un fragment indépendant.
+
+## Types et expressions
+
+| Type | Règle |
+| --- | --- |
+| `bool` | `true`, `false` ; conditions strictement booléennes. |
+| `i8`…`i64`, `u8`…`u64` | Entiers signés ou non, avec vérification du débordement et de la division. |
+| `f32`, `f64` | IEEE 754, arrondi au plus proche pair ; NaN et infinis conservés, sans réassociation implicite. |
+| `string` | Texte UTF-8 possédé ; interpolation `"Score: {score}"`. |
+| `duration` | Nanosecondes non signées sur 64 bits ; calculs vérifiés. |
+| `entity` | Handle opaque, composé d'un index et d'une génération. |
+
+- Littéraux sans contexte : entier `i32`, décimal `f64`. Un contexte typé fixe leur type ; les suffixes comme `0u32` le rendent explicite.
+- Aucun changement implicite entre types numériques différents ; `value as Type` convertit avec contrôle de plage. Flottant vers entier : troncature vers zéro, NaN et infinis refusés.
+- Priorités décroissantes : accès/appel, unaires `!`/`-`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, comparaisons, égalité, `&&`, `||`. Les opérateurs binaires d'un niveau s'associent à gauche ; `&&` et `||` court-circuitent.
+- Arguments et opérandes évalués de gauche à droite. Les chaînes sont comparées par contenu ; l'interpolation utilise le format décimal canonique indépendant de la langue de l'hôte.
+- Déclarations globales visibles dans tout le fichier ; noms uniques par portée. `let` est immuable, `mut` autorise l'affectation ; un emprunt de composant déduit sa mutabilité des accès.
+- `min` et `max` acceptent deux nombres du même type ; `sqrt` conserve le type flottant de son argument.
+- Fonctions récursives : retour annoté par `-> Type`. Les autres retours sont inférés ; sans valeur retournée, le résultat est `unit`.
+- Paramètre `T` : valeur indépendante ; `&T` : emprunt en lecture ; `&mut T` : emprunt exclusif en écriture. Aucun emprunt ne peut être retourné ou stocké au-delà de l’appel.
+- Les requêtes et `entity[Component]` donnent des alias sans copie. `copy(alias)` produit une valeur indépendante. Passer un alias à un paramètre `T` exige cette copie explicite.
+
+## Corps et contrôle du flot
+
+```ecs
+fn capped_damage(hp: u32, damage: u32) -> u32 {
+    if hp == 0 { return 0; }
+    return min(hp, damage);
+}
+
+system Inspect {
+    mut remaining = 3;
+    while remaining > 0 {
+        remaining -= 1;
+        if remaining == 1 { continue; }
+        if remaining == 0 { break; }
+    }
+    if let hp = player[Health] {
+        hp.value -= capped_damage(hp.value, 10);
+    } else {
+        // Composant absent ou entité supprimée.
+    }
+}
+```
+
+| Construction | Contrat |
+| --- | --- |
+| `{ instructions }` | Bloc avec portée locale ; accolades obligatoires. |
+| `let nom[: Type] = expression;` | Valeur immuable ; `mut` remplace `let` pour une valeur modifiable. |
+| `cible = expression;` | Affectation ; `+=`, `-=`, `*=`, `/=`, `%=` évaluent la cible et lisent son ancienne valeur une seule fois, avant le membre droit. |
+| `expression;` | Appel ou expression dont le résultat est ignoré. |
+| `if condition { ... } else if condition { ... } else { ... }` | Une seule branche ; parties `else` facultatives. |
+| `if let name = access { ... }` | Optional component, pair, or query binding. The alias is scoped to the success block. An `else` branch is optional. |
+| `while condition { ... }` | Condition booléenne réévaluée avant chaque tour. |
+| `for liaisons in Requête { ... }` | Parcours ECS ; forme locale `for liaisons typées { ... }`. |
+| `break;` / `continue;` | Quitter la boucle la plus proche / passer à son prochain tour ; erreur hors boucle. |
+| `return expression;` / `return;` | Quitter une fonction avec une valeur / `unit` ; erreur hors fonction. |
+
+- Les conditions `if` et `while` exigent un `bool`. Les blocs ne produisent pas de valeur ; toutes les sorties d'une fonction retournent le même type et aucun chemin ne peut omettre son retour de valeur.
+- Les liaisons locales sont visibles après leur déclaration, dans leur bloc et ses sous-blocs. Redéclarer dans la même portée est interdit ; une portée imbriquée peut masquer un nom extérieur.
+- `break`, `continue` et `return` libèrent les emprunts quittés ; ils ne publient pas les commandes. La publication reste à la fin du système ou du lot.
+- Les instructions simples finissent par `;` ; aucun `;` après un bloc de contrôle. `emit`, `transition`, `despawn` et `stop` sont aussi des instructions, décrites plus bas.
+- Identifiants : lettres ASCII ou `_`, puis lettres, chiffres ou `_` ; mots-clés réservés. Commentaires `//` jusqu'à la fin de ligne et `/* ... */` sans imbrication.
+- Chaînes entre guillemets doubles ; échappements `\\`, `\"`, `\n`, `\r`, `\t`, `\{`, `\}`. Une interpolation `{expression}` utilise les mêmes expressions typées que le reste du langage ; booléens, nombres, durées et chaînes sont formatables, les autres types sont refusés.
+
+### Lexical and syntactic details
+
+- Decimal numerals start with a digit. A decimal point must be followed by a digit. An exponent uses `e` or `E`, an optional sign, and at least one digit.
+- Integer type suffixes attach to whole numerals. Float and duration suffixes attach to whole or decimal numerals. Durations must represent an exact number of nanoseconds.
+- Comma-separated lists allow a final comma. World entries are adjacent without commas.
+- In a block header, a bare `{` starts the body. Parenthesize a record initializer used directly in the header, as in `if value == (Position {0, 0}) { ... }`.
+
+## Composants et tags
+
+```ecs
+struct Position(x: f32, y: f32)
+
+struct Velocity(x: f32, y: f32)
+
+struct Health(value: u32 = 100)
+
+tag NoIntegrate()
+tag Enemy()
+tag Player()
+```
+
+## Constantes et état global
+
+```ecs
+const DELTA_TIME: f32 = 0.016;
+mut count = 0;
+mut gravity: f32 = 9.81;
+mut selected = player;
+player {}
+```
+
+- Une `const` est évaluée à la compilation. Elle peut référencer d’autres constantes déclarées n’importe où dans le fichier. Un cycle entre constantes ou champs par défaut, ou un calcul de constante invalide, est une erreur de compilation.
+- Les initialiseurs de déclaration utilisent les littéraux, les constantes, les opérations intégrées et les constructions de valeurs. Ceux des globales `mut`, des entités, des prefabs et des champs par défaut peuvent aussi utiliser les handles des entités statiques.
+- Ces règles s’appliquent aussi aux valeurs par défaut utilisées par l’expression. Les lectures de globales mutables, de composants, de requêtes, de dérivations, d’états ou d’horloges et les appels aux fonctions utilisateur sont refusés. Pour calculer une valeur initiale à partir du monde, on fait l’affectation dans un `system ... in Startup`.
+- Les accès aux globales pendant l’exécution participent à l’analyse des dépendances.
+
+## Entités
+
+```ecs
+player {
+    Position: {0, 0}
+    Velocity: {1, 1}
+    Player
+}
+
+wall {
+    Position: {10, 20}
+    NoIntegrate
+}
+```
+
+The compiler prepares defaults, prefab templates, global initializers and initial entity data. At startup, the executable reserves all static entity handles before materializing those values and installing components and relations. A relation can therefore target an entity declared later. It validates the complete world before derivations and entry hooks. An invalid initial calculation prevents startup and is diagnosed at its expression.
+
+## Accès aux composants d'une entité
+
+```ecs
+system HealPlayer {
+    if let hp = player[Health] {
+        hp.value += 1;
+    }
+}
+```
+
+- `entity[Component]` emprunte le composant, sans copie.
+- Entité supprimée ou composant absent : le bloc est ignoré.
+- Lectures, écritures et conflits d'emprunt sont vérifiés automatiquement.
+
+## Prefabs
+
+```ecs
+prefab ZeroPositioned {
+    Position: {0, 0}
+}
+
+prefab Monster : ZeroPositioned {
+    Health: {100}
+    Enemy
+}
+
+player : ZeroPositioned {
+    Velocity: {1, 1}
+}
+
+enemy : Monster {
+    Health: {200}
+}
+```
+
+- Héritage simple, sans cycle ; l'instance surcharge les valeurs héritées.
+- Champ omis : valeur déclarée par défaut, sinon erreur. Les initialisations sont positionnelles ou nommées, sans mélange.
+- Chaque déclaration liste chaque composant ou paire `(relation, cible)` au plus une fois. Après application des surcharges, les relations respectent `exclusive` et `acyclic`.
+- The compiler prepares the prefab template once. Each instance receives independent values. `spawn` evaluates its overrides when it issues the command.
+
+## Requêtes
+
+```ecs
+query Movable(pos: Position, vel: Velocity, !NoIntegrate)
+query Enemies(Enemy, hp: Health)
+query Players(Player, pos: Position)
+query AllPositions(pos: Position)
+query OptionalHealth(pos: Position, hp: ?Health)
+```
+
+`!` exclut un composant. `?` rend sa présence facultative. Les accès en lecture et écriture sont déduits de chaque utilisation.
+
+## Systèmes
+
+```ecs
+system Move {
+    for pos, vel in Movable {
+        pos.x += vel.x * DELTA_TIME;
+        pos.y += vel.y * DELTA_TIME;
+    }
+}
+
+system Gravity before Move {
+    for pos, vel in Movable {
+        vel.y -= gravity * DELTA_TIME;
+    }
+}
+```
+
+- Par défaut : une exécution par passage de la phase, donc une fois par tick dans `Update`.
+- `before` / `after` : ordre d'exécution.
+- `when` : condition d'activation.
+- `when changed` / `every` : déclenchement réactif ou périodique.
+
+## États et transitions
+
+```ecs
+state Game {
+    Menu,
+    Playing,
+    Paused
+}
+
+system Movement when Game.Playing {
+    // Déplacer le joueur.
+}
+
+on enter Game.Menu {
+    // Afficher le menu.
+}
+
+on exit Game.Menu {
+    // Retirer le menu.
+}
+
+event StartGame()
+
+on StartGame(start) when Game.Menu {
+    transition Game.Playing;
+}
+```
+
+- Une variante active par machine ; la première est l'état initial.
+- `transition` s'applique à la fin du système ou du lot courant.
+- Ordre : sortie → changement d'état → entrée → notifications.
+- Les hooks d'entrée de l'état initial s'exécutent au démarrage.
+- Revenir vers l'état actif ne rejoue pas les hooks.
+- Demandes identiques regroupées ; destinations contradictoires pour une même machine dans une même vague refusées avant ses hooks de sortie.
+- Changer d'état ne détruit aucune entité automatiquement.
+
+Les conditions se combinent : `when Game.Playing && Connection.Online`.
+Pour ordonner des hooks, on peut les nommer :
+
+```ecs
+on enter Game.Menu as BuildMenu {
+    // ...
+}
+
+on enter Game.Menu as FocusMenu after BuildMenu {
+    // ...
+}
+```
+
+### Une transition depuis un hook
+
+```ecs
+on enter Game.Menu as SkipMenu {
+    transition Game.Playing;
+}
+
+on enter Game.Playing as Begin {
+    // Le menu a terminé tous ses hooks avant cette entrée.
+}
+```
+
+- Une vague regroupe les demandes du système ou lot initial ; la suivante regroupe celles de tous les hooks de la vague précédente. Aucun appel récursif de hook.
+- Pour chaque vague : tous les hooks de sortie → changement de toutes les machines concernées → tous les hooks d'entrée. Une sortie lit les anciens états ; une entrée lit les nouveaux.
+- Chaque hook termine son corps puis applique ses commandes structurelles : un hook ordonné après lui voit ses écritures et ses entités créées. Ses demandes de transition attendent la vague suivante.
+- Les hooks respectent leurs contraintes d'ordre ; entre machines indépendantes, l'ordre de déclaration départage les travaux prêts. Un conflit observable exige toujours un ordre explicite.
+- Deux hooks demandant des destinations différentes pour la même machine provoquent une erreur, même s'ils sont ordonnés ; aucun « dernier gagnant ». Une demande vers l'état déjà actif est ignorée.
+- Les vagues se terminent avant la mise à jour des cadences, les notifications et les événements. L’activation des cadences et l’éligibilité des événements utilisent les états finaux. Les dérivations restent lisibles à jour dans les hooks, sans réveiller les réactions entre deux vagues.
+- Ces règles s'appliquent aussi aux hooks initiaux. Chaque publication autorise au plus 1 024 vagues de transitions par défaut ; dépasser cette limite arrête le programme avec la chaîne de machines et de hooks. La limite se configure avec `--max-transition-waves N` à la compilation, pour un entier strictement positif.
+
+## Gestion du temps
+
+```ecs
+system Physics every 16ms when Game.Playing {
+    let dt = time.delta.seconds() as f32;
+    for pos, vel in Movable {
+        pos.x += vel.x * dt;
+        pos.y += vel.y * dt;
+    }
+}
+
+system Autosave every 30s using real_time {
+    // Sans condition Game.Playing : reste actif pendant la pause.
+}
+```
+
+| Horloge | Comportement après un retard |
+| --- | --- |
+| Simulation, par défaut | Rattrape les pas dans l'ordre, sans perdre le temps restant. |
+| `real_time`, monotone | Regroupe les échéances manquées en une invocation par tick. |
+
+- Durées : `ns`, `us`, `ms`, `s` ; période constante, positive et exacte.
+- `duration.seconds()` renvoie un `f64` en secondes ; convertir explicitement en `f32` si nécessaire. Durées et nombres ne se multiplient pas implicitement.
+- Première exécution après une période complète.
+- Rattrapage limité à huit pas par système/tick par défaut, limite configurable ; la dette reste en attente.
+- Atteindre cette limite reporte les échéances suivantes de la même horloge dans cette phase ; les phases suivantes peuvent continuer avec le dernier état publié.
+- `time.delta` : durée du pas, ou temps réellement écoulé avec `real_time`.
+- `time.elapsed` : échéance simulée, ou temps réel depuis le démarrage.
+
+Ces valeurs temporelles sont réservées aux systèmes ou phases périodiques et aux fonctions appelées.
+
+**Pause et reprise.** Les cadences sont initialisées selon les états stabilisés au démarrage. À chaque publication suivante, seules celles qui dépendent d’un état modifié sont à vérifier. À la désactivation, les échéances restantes et la dette sont effacées. À la réactivation, la première échéance vaut l’heure courante de son horloge plus la période.
+
+- L’origine de la reprise est l’heure figée au début du tick, même si la transition vient d’un pas en rattrapage dont l’échéance est plus ancienne. Avant le premier tick, les deux horloges valent zéro pour les cadences.
+- Deux publications successives `Playing → Paused → Playing` au tick de `32ms` reprogramment `Physics every 16ms` à `48ms`, même si son créneau est déjà passé. Si les deux changements surviennent dans une seule publication par des hooks, l’état final reste `Playing` et la cadence est conservée.
+- Au premier passage en `real_time` après activation, `time.delta` mesure le temps depuis cette activation. Dans une phase périodique, c’est la phase qui porte la cadence. Les conditions de ses systèmes filtrent leur exécution à chaque pas.
+
+L'ordre des phases prime : chacune traite ses échéances avant de passer à la suivante.
+Dans une phase ordinaire, les systèmes périodiques d'une même horloge forment un groupe unique : leurs échéances sont traitées chronologiquement, avec publication après chaque invocation. Entre échéances simultanées, `before` / `after` fixe l'ordre ; cette contrainte ne réordonne jamais des dates différentes.
+Un groupe prend pour position de déclaration celle de son premier membre et occupe une place dans le graphe de la phase ; les systèmes sans cadence et les groupes d'autres horloges passent avant ou après lui, sans s'y intercaler. Leurs conflits observables exigent un ordre explicite.
+
+Cadence et réactivité se combinent :
+
+```ecs
+system Refresh every 100ms when Game.Playing && changed score {
+    // Actualiser au plus à chaque échéance, si score a été modifié.
+}
+```
+
+Une échéance sans changement est consommée sans exécution. La notification reste en attente jusqu'à son traitement.
+`every` ne s'applique pas aux hooks ni aux consommateurs d'événements et ne garantit pas un réveil matériel exact.
+
+## Requêtes locales
+
+```ecs
+system Stop {
+    for vel: Velocity, NoIntegrate {
+        vel.x = 0;
+        vel.y = 0;
+    }
+}
+```
+
+Une requête utilisée une seule fois peut être déclarée directement dans une boucle.
+
+## Fonctions
+
+```ecs
+fn length(v: &Velocity) {
+    return sqrt(v.x * v.x + v.y * v.y);
+}
+
+fn accelerate(v: &mut Velocity, amount: f32) {
+    v.x += amount;
+}
+
+fn accelerated(v: Velocity, amount: f32) {
+    mut result = v;
+    result.x += amount;
+    return result;
+}
+
+system Acceleration {
+    for vel: Velocity {
+        accelerate(&mut vel, 2); // Modifie le composant.
+        let preview = accelerated(copy(vel), 2); // Calcule une autre valeur.
+    }
+}
+```
+
+- La signature fixe le passage d'argument, pour une valeur locale comme pour un composant.
+- `&value` prête en lecture ; `&mut value` prête en écriture. Les champs restent accessibles avec `.`.
+- Une valeur locale passée à `T` est copiée sémantiquement ; les références ne sont jamais insérées implicitement.
+- `copy` copie les champs et le contenu des chaînes, sans partager de données mutables.
+- Types de retour et effets des fonctions inférés, y compris à travers les emprunts.
+
+### Durée des emprunts
+
+```ecs
+system HealTwice {
+    if let hp = player[Health] {
+        hp.value += 1; // Dernière utilisation de hp.
+        if let again = player[Health] {
+            again.value += 1; // Même composant, nouvel emprunt valide.
+        }
+    }
+}
+```
+
+- Sur une même donnée, plusieurs emprunts en lecture ou un seul en écriture. Un emprunt du composant ou de la paire entière couvre ses champs. Les emprunts explicites de champs distincts sont disjoints.
+- L’emprunt commence à la liaison d’un alias de boucle ou de `if let`, ou à l’évaluation de `&` ou `&mut`. Hors passage d’argument, il se termine dès qu’aucun chemin encore possible ne réutilise l’alias, au plus tard à la sortie de son bloc ou tour de boucle.
+- `&` et `&mut` peuvent réemprunter par un alias existant. Pendant le réemprunt, les accès incompatibles par l’alias d’origine sont suspendus. Un argument emprunté reste réservé jusqu’au retour de l’appel, y compris pendant l’évaluation des autres arguments.
+- Un conflit prouvé est signalé à la compilation avec les deux accès. Si le conflit dépend de l’identité à l’exécution, le contrôle précède le second emprunt. Une absence reste un `if let` non satisfait. Les accès prouvés compatibles se passent de contrôle dynamique.
+
+## Relations
+
+```ecs
+relation ChildOf()
+relation Targeting()
+relation Owns()
+
+Level1 {}
+
+enemy : Monster {
+    (ChildOf, Level1)
+    (Targeting, player)
+}
+
+query Children(pos: Position, (ChildOf, Level1))
+query Targets(e: entity, (Targeting, target))
+
+system Follow {
+    for e, target in Targets {
+        // Suivre la cible.
+    }
+}
+```
+
+- Une paire `(relation, cible)` est unique par source ; plusieurs cibles sont autorisées.
+- Une cible résolue comme entité globale filtre la requête ; un nom non déclaré lie la cible parcourue.
+- Supprimer une entité retire ses relations entrantes et sortantes, sans supprimer les autres entités.
+- Ajouter une paire existante remplace ses données ; retirer une paire absente ne fait rien.
+
+```ecs
+relation Parent() exclusive acyclic
+```
+
+`exclusive` limite à une cible par source : un ajout remplace l'ancienne paire.
+`acyclic` refuse tout ajout créant un cycle, y compris une boucle vers soi, avant son application.
+
+## Relations avec données
+
+```ecs
+relation Damages(amount: u32)
+
+trap {
+    (Damages, player): {25}
+}
+
+query DamageSources(source: entity, d: (Damages, victim))
+
+system ApplyDamage {
+    for source, d, victim in DamageSources {
+        if let hp = victim[Health] {
+            hp.value -= min(hp.value, d.amount);
+        }
+    }
+}
+```
+
+- `source: entity` lie toujours l'entité parcourue ; `victim` lie la cible de `Damages`.
+- `d` emprunte les données de cette paire. Une ligne est produite par paire correspondante.
+- La boucle reprend les liaisons dans l'ordre de la requête : source, données, cible.
+- Une liaison cible ne peut pas être redéclarée comme source ; une collision de noms est une erreur.
+
+### Lire et modifier une paire
+
+```ecs
+system ConfigureTrap {
+    trap.add((Damages, player), {amount: 25});
+    trap.add((Targeting, player));
+    trap.remove((Targeting, player));
+}
+
+system WeakenTrap after ConfigureTrap {
+    if let damage = trap[(Damages, player)] {
+        damage.amount = 10;
+    }
+}
+```
+
+- `source[(Relation, cible)]` emprunte une paire précise, comme `source[Component]` ; cible ou source supprimée, paire absente : échec de `if let`. Les accès participent aux emprunts, conflits et dépendances réactives.
+- `source.add((Relation, cible), {champs})` ajoute ou remplace les données complètes. Champs positionnels ou nommés, sans mélange ; champs omis selon leurs valeurs par défaut. Sans données explicites, tous les champs doivent avoir un défaut ; une relation sans données utilise simplement `add((Relation, cible))`.
+- `source.remove((Relation, cible))` retire uniquement cette paire ; paire absente, source ou cible déjà supprimée : sans effet.
+- `add` et `remove` sont différés à la publication. Modifier un champ emprunté est immédiat et notifie à la publication, comme un composant ; aucune création implicite lors d'une lecture.
+- À l'application d'un ajout, source et cible doivent exister, y compris si elles proviennent d'un `spawn` antérieur du même lot. Les contraintes `exclusive` et `acyclic` sont vérifiées contre le résultat des commandes précédentes ; un remplacement exclusif est validé avant de retirer l'ancienne cible.
+
+## Création dynamique
+
+```ecs
+system Spawn {
+    let e = spawn Monster {
+        Position: {20, 30}
+        Velocity: {1, 0}
+    };
+}
+```
+
+## Modifications structurelles
+
+```ecs
+system Freeze {
+    for e: entity, hp: Health {
+        if hp.value == 0 {
+            e.add(NoIntegrate);
+            e.remove(Velocity);
+        }
+    }
+}
+
+system Cleanup after Freeze {
+    for e: entity, hp: Health {
+        if hp.value == 0 {
+            despawn e;
+        }
+    }
+}
+```
+
+- Commandes structurelles appliquées dans leur ordre d'émission à la fin du système ou du lot ; la composition des requêtes reste celle précédant cette publication.
+- `spawn` réserve un handle immédiatement ; ses composants deviennent visibles à la publication. Les commandes suivantes peuvent utiliser ce handle.
+- `add` remplace un composant déjà présent ; `remove` absent et `despawn` répété sont sans effet. Les autres mutations sur une entité supprimée sont des erreurs.
+- Un handle périmé ne désigne jamais une nouvelle entité ; une génération épuisée retire définitivement son emplacement.
+- Un délai n'est supprimé que si toutes les observations restent identiques.
+
+### Écrire, puis publier
+
+```ecs
+mut health: u32 = 100;
+derive alive = health > 0;
+
+system Defeat {
+    health = 0;
+    let remaining = health; // 0, immédiatement.
+    let stillAlive = alive; // false, recalculé à la lecture.
+    // Les réactions attendent la fin du système.
+}
+```
+
+- Une affectation modifie immédiatement la valeur : les lectures suivantes du système ou du lot voient cette écriture, y compris via une fonction ou un alias valide.
+- Une dérivation invalidée est recalculée si elle est lue dans ce même corps. Ses lectures pures peuvent réemprunter temporairement en lecture les sources déjà empruntées en écriture dans la chaîne d’appels courante. Ces lectures se terminent avec le calcul, avant la reprise du corps.
+- À la publication : commandes structurelles → transitions et hooks → mise à jour des cadences → stabilisation des dérivations → mise à disposition des notifications et événements.
+- Plusieurs écritures dans un même corps produisent une notification regroupée. Les sources notifient même si elles retrouvent leur valeur initiale ; les dérivations comparent leur résultat final au dernier résultat publié, sans exposer les résultats intermédiaires aux abonnés.
+- Les autres systèmes observent le résultat après publication, selon leur ordre. La publication ne constitue pas une transaction : une erreur n'annule aucune écriture déjà effectuée.
+- Une publication sans effet en attente franchit son point d’ordre par un test local. Le compilateur supprime ce test quand les effets du corps prouvent que le point est vide. Une publication avec travail ne consulte que les commandes, transitions, cadences, dérivations et lots concernés.
+
+## Détection des changements
+
+```ecs
+query ChangedPositions(pos: changed Position)
+
+system Sync {
+    for pos in ChangedPositions {
+        // Synchroniser uniquement les positions modifiées.
+    }
+}
+```
+
+- Chaque système, handler ou hook garde un curseur par requête nommée ou déclaration de requête locale. Les parcours via une fonction partagent le curseur du consommateur. Un `derive` refuse ce filtre, car il dépend de l’historique d’exécution d’un consommateur.
+- Une invocation fige la fenêtre de changements jusqu’à sa publication. Dans un handler ou un système par entité, cette fenêtre reste la même pour tout le lot. Deux parcours de `ChangedPositions` dans cette fenêtre sélectionnent les mêmes lignes. Leurs valeurs restent lisibles à jour après une écriture.
+- Au succès de l’invocation, chaque requête parcourue acquitte les publications visibles à l’entrée, y compris si le parcours est vide ou interrompu par `break`. Une requête ignorée garde son curseur. Les écritures publiées par l’invocation restent éligibles au prochain passage.
+- Au premier parcours, toutes les lignes correspondant aux filtres sont éligibles. Un composant ajouté compte comme modifié, un composant retiré sort de la requête. Toute écriture publiée au composant observé compte, même si sa valeur reste identique.
+- L’index garde la dernière version publiée par entité vivante et composant suivi. Réécrire le composant remplace cette entrée, quel que soit le retard des consommateurs. Un retrait supprime l’entrée, une migration qui conserve le composant garde sa version et un ajout reçoit une nouvelle version.
+- Après le premier parcours, un curseur à jour donne un résultat vide directement. Pour une fenêtre clairsemée, la requête part des entrées plus récentes que le curseur et applique ses filtres sur ces candidats. Le premier parcours et les fenêtres denses disposent d’un parcours contigu.
+
+## Réactivité automatique
+
+```ecs
+mut health: u32 = 100;
+mut score: u32 = 0;
+
+derive alive = health > 0;
+
+struct Title(text: string = "")
+mut title = Title { text: "" };
+
+system UpdateTitle when changed score {
+    title.text = "Score: {score}";
+}
+```
+
+**`derive` calcule une valeur.**
+
+- Lecture seule, type inféré, dépendances suivies automatiquement.
+- Calcul pur : aucun effet sur le monde ; les calculs locaux restent autorisés.
+- Recalcul avant observation si une dépendance est invalidée.
+- Résultat identique : les abonnés ne sont pas réveillés. `health` passe de 100 à 99 ? `alive` reste vrai.
+- Résultat possédé et comparable ; chaînes comparées par contenu, structures par champs, flottants par bits.
+- Dérivations globales ou par entité ; cycles de calcul refusés. Types sans comparaison définie et résultats empruntés refusés.
+
+**`when changed` déclenche une action.**
+
+- Une première exécution initialise la sortie.
+- Seules les sources après `changed` déclenchent le système.
+- Plusieurs sources : `when changed (score, alive)`.
+- Les notifications en attente sont regroupées ; une réaction s’exécute au plus une fois par passage de sa phase, ou par échéance si elle est périodique. Une modification après son exécution attend le passage suivant.
+- Une condition d'état inactive conserve le besoin d'actualisation pour la reprise.
+- Une réaction ne peut pas modifier directement ou indirectement ses propres sources.
+
+Une lecture dérivée reflète les écritures déjà effectuées ; elle ne fait jamais avancer un système producteur.
+Une réaction attend un créneau compatible avec sa phase, sa cadence et ses contraintes d'ordre. Si ce créneau est passé, son invalidation attend le prochain passage.
+Une notification est acquittée après exécution réussie.
+Pour conserver chaque occurrence plutôt que la dernière valeur, utiliser un événement.
+
+### L'ordre explicite prime
+
+```ecs
+mut score: u32 = 0;
+mut seenBefore: u32 = 0;
+mut seenAfter: u32 = 0;
+derive doubled = score * 2;
+
+system ReadBefore before Increase { seenBefore = doubled; }
+system Increase { score += 1; }
+system ReadAfter after Increase { seenAfter = doubled; }
+```
+
+Premier tick : `seenBefore = 0`, puis `score = 1`, puis `seenAfter = 2`.
+Le calcul de `doubled` ne déplace pas `Increase` avant `ReadBefore`. Au deuxième tick, les lectures donnent respectivement 2 et 4.
+Une dépendance de données ne remplace pas une contrainte d'ordre entre systèmes ; un conflit observable sans ordre explicite reste une erreur.
+
+### Une UI qui suit la sélection
+
+```ecs
+mut selected = player;
+mut inspector = Title { text: "" };
+
+fn selected_health() {
+    if let hp = selected[Health] {
+        return hp.value;
+    }
+    return 0u32;
+}
+
+derive selectedHealth = selected_health();
+
+system UpdateInspector when changed (selected, selectedHealth) {
+    inspector.text = "Health: {selectedHealth}";
+}
+```
+
+- Le calcul suit la sélection, la présence de `Health` et son champ `value`.
+- Changer de cible remplace les anciens abonnements ; supprimer la cible invalide le calcul.
+- Observer aussi `selected` actualise l'UI même si deux cibles ont les mêmes points de vie.
+- Ici, un composant absent donne zéro ; on peut dériver sa présence pour distinguer les cas.
+
+Les dérivations suivent aussi les branches actives, les relations et les changements de composition des requêtes.
+Une agrégation peut encore reparcourir sa requête lors du recalcul.
+
+Les chaînes et l'interpolation font partie du langage. Le formatage s'exécute seulement lors de l'actualisation ; les widgets et le rendu restent à la charge de l'application.
+
+### Une UI avec plusieurs éléments
+
+```ecs
+struct Item(name: string, count: u32)
+struct Text(value: string = "")
+
+derive ItemView for (item: Item) {
+    label = "{item.name} ×{item.count}";
+    empty = item.count == 0;
+}
+
+system UpdateRow for (view: ItemView, text: Text) when changed view {
+    text.value = view.label;
+}
+```
+
+- `derive ... for (...)` crée un composant calculé en lecture seule sur chaque entité correspondante ; ses champs sont inférés.
+- Filtres, tags, exclusions et optionnels sont ceux des requêtes locales. Une projection n'accepte pas de parcours de relations produisant plusieurs lignes par entité ; elle peut lire une cible depuis une fonction pure.
+- Chaque entité possède son résultat et ses abonnements. Les champs inchangés ne notifient pas leurs lecteurs.
+- Une entrée ajoutée initialise la projection ; perdre un composant requis retire la projection ; détruire l'entité libère son suivi. Les changements se stabilisent avant les observateurs de la publication.
+- Les alias de requête et `entity[ItemView]` désignent la projection de cette entité. Chaque lecture récupère la valeur courante, même via un paramètre `&` déjà emprunté. `copy(view)` capture la valeur courante dans une copie indépendante. `&mut`, `add` et `remove` sont refusés sur une projection.
+- `system ... for (...)` exécute son corps pour chaque ligne éligible. `changed view` suit uniquement cette ligne ; `changed view.label` observe un champ précis.
+- Une nouvelle ligne s'exécute une première fois, y compris si `Text` est ajouté après `ItemView`. Quitter la requête supprime son suivi ; y revenir réinitialise la réaction.
+- Les modifications sont regroupées par ligne. Les lignes inactives gardent leur invalidation jusqu’à la reprise ; les écritures dans `Text` ne déclenchent pas cette réaction.
+- Les lignes traitées forment un lot : commandes et événements sont publiés à sa fin. Avec `every`, un même échéancier déclenche le système et seules ses lignes invalidées sont traitées.
+
+```ecs
+system Restock for (item: Item, view: ItemView) before UpdateRow {
+    if view.empty {
+        item.count = 1;
+        let stillEmpty = view.empty; // false via le même alias.
+    }
+}
+```
+
+Une écriture sur une dépendance invalide la valeur de la ligne. La prochaine lecture la recalcule à la demande, puis les lectures suivantes réutilisent le cache jusqu’à une nouvelle invalidation. La composition de la projection et ses notifications évoluent à la publication. Le compilateur peut lire le cache directement tant qu’il prouve qu’aucune écriture ne l’a invalidé.
+
+## Événements
+
+Le [premier programme](#premier-programme) émet un `Hit` et le traite avec `on Hit(hit)`.
+
+- `emit` met en tampon ; chaque publication productrice forme un lot par type d’événement. `on` exécute son corps une fois par événement de ce lot.
+- Publication après les commandes structurelles et les transitions du producteur.
+- Chaque consommateur éligible reçoit chaque événement une fois ; la lecture ne prive pas les autres.
+- `when` fixe l'éligibilité à la publication, pour tout le lot. Un consommateur inactif à cet instant ne reçoit pas ce lot ; un changement d'état ultérieur ne retire pas un lot déjà accepté.
+- Dans un lot, les événements sont traités dans leur ordre : les écritures du premier sont lisibles par le suivant. Commandes structurelles, transitions, notifications et nouvelles émissions attendent la fin du lot. Aucun autre système ne s’intercale.
+- Les émissions depuis un handler forment un nouveau lot, sans appel récursif immédiat. Le nombre d’événements ne déclenche aucune limite d’invocations ; les lots capturés sont traités entièrement.
+- Les files des consommateurs référencent un lot typé commun, libéré après sa dernière lecture. La liste des destinataires possibles est compilée par type d’événement. Un type sans consommateur n’a pas de tampon ; ses arguments gardent leurs effets et erreurs observables.
+- Des impacts sur une même entité ne sont pas parallélisés sans preuve de sûreté.
+
+Comme les hooks, les handlers acceptent un nom avec `as` et des contraintes `before` / `after`. Ils acceptent aussi `in Phase` et `when Condition`.
+
+Deux `Hit(player, 10)` dans un même lot retirent successivement 10 points de vie. Si le premier événement demande `despawn player`, le second peut encore lire `Health` : la suppression arrive à la fin du lot. Pour rendre les effets structurels d’un événement visibles au suivant, les émettre depuis deux systèmes ordonnés : ils créent deux publications distinctes.
+
+### Un événement entre deux phases
+
+```ecs
+phase Rendering after Update
+event RefreshTitle(value: u32)
+
+system Produce in Update { emit RefreshTitle(10); }
+on RefreshTitle(message) as ApplyTitle in Rendering {
+    // Traité pendant Rendering, après la publication de Produce.
+}
+```
+
+- Le handler sans `in` appartient à `Update`. Un lot attend le prochain créneau du handler dans sa propre phase, en respectant `before`/`after`.
+- Phase ultérieure : traitement lors de son prochain passage. Phase déjà passée, créneau dépassé ou phase périodique sans pas disponible : attente jusqu'au prochain passage compatible, même au tick suivant.
+- Les lots en attente conservent leurs valeurs et leur éligibilité ; le handler lit le monde courant au moment du traitement, sans instantané du monde d'émission.
+- Chaque consommateur conserve les lots acceptés dans l'ordre de publication. Une attente entre phases ne fusionne ni ne perd les occurrences.
+- À la fin de `Shutdown`, les lots encore en attente sont libérés : aucune phase déjà terminée n'est rejouée.
+
+
+## Exécution et arrêt
+
+```ecs
+event Quit()
+on Quit(message) { stop; }
+```
+
+- L'exécutable crée un monde unique et exécute son initialisation puis `Startup`, sans tick préalable. Il lance ensuite les ticks ; chaque tick parcourt toutes les phases ordinaires et les pas périodiques dus dans leur ordre.
+- La boucle vise un départ de tick toutes les `16ms` par défaut ; `--tick-period D` fixe une durée positive. Elle dort jusqu'au prochain départ prévu, sans attente active. Après un dépassement, elle commence le prochain tick dès que possible, sans rejouer des ticks hôtes manqués ; le départ suivant est alors prévu une période après ce nouveau départ. Le premier tick est prévu une période après la fin de `Startup`.
+- Le temps de simulation commence à zéro. Avant chaque tick, il avance du temps monotone réellement écoulé depuis le départ du tick précédent ; pour le premier, depuis la fin de `Startup`. Les systèmes périodiques rattrapent leurs propres échéances selon les règles de temps. `real_time` mesure depuis le début de l'initialisation ; sa lecture est figée au départ du tick.
+- Un état `Paused` ne suspend aucune horloge globale : `when Game.Playing` désactive les systèmes concernés et réinitialise leur cadence. Les systèmes sans cette condition continuent ; `using real_time` choisit le regroupement des retards, pas l'activation pendant la pause.
+- `stop;` demande un arrêt normal, sans interrompre le corps, le lot ni le tick courant. Leurs publications et phases restantes se terminent, puis `Shutdown` s'exécute une fois et le monde est libéré. Plusieurs demandes sont regroupées ; depuis `Startup`, aucun tick ne démarre ; depuis `Shutdown`, la demande est sans effet.
+- `stop` est un effet interdit dans `derive`. Un signal d'interruption ou de terminaison de l'exécutable demande le même arrêt normal ; une erreur fatale arrête sans exécuter `Shutdown`.
+- `recs run fichier.ecs --ticks N --tick-period 16ms` utilise une horloge virtuelle, sans attente. `N` est non négatif. Chaque tick avance les deux horloges d’une période. L’initialisation et les corps n’ajoutent aucun temps virtuel. Après `N` ticks, ou plus tôt sur `stop`, l’arrêt est normal. Avec zéro tick, seuls l’initialisation, `Startup` et `Shutdown` s’exécutent. L’exécutable produit accepte les mêmes options.
+- À paramètres identiques, ce mode fixe les avances d’horloge. Les résultats et l’ordre des effets sont reproductibles si le programme est insensible aux ordres que la [section Garanties](#garanties) laisse libres.
+
+## Phases
+
+```ecs
+phase Physics every 16ms after Update
+phase Rendering after Physics
+
+system Accelerate in Physics before Integrate {
+    let dt = time.delta.seconds() as f32;
+    for vel: Velocity {
+        vel.y -= gravity * dt;
+    }
+}
+
+system Integrate in Physics {
+    let dt = time.delta.seconds() as f32;
+    for pos, vel in Movable {
+        pos.x += vel.x * dt;
+        pos.y += vel.y * dt;
+    }
+}
+
+system Render in Rendering {
+    for pos in AllPositions {
+        // Afficher l'entité.
+    }
+}
+```
+
+- Phases standard : `Startup` → `Update` → `Shutdown`. `Startup` et `Shutdown` s'exécutent une seule fois, au démarrage et à l'arrêt normal ; `Update` à chaque tick.
+- Sans `in` ni contrainte visant une phase, les systèmes appartiennent à `Update`. `before`/`after` une phase place le système dans un créneau adjacent ; un placement contradictoire est refusé.
+- Une phase ordinaire s'exécute une fois par tick, dans l'ordre du graphe. Chaque groupe de cadence y traite ses échéances à sa place.
+- Une phase `every` répète tout son graphe pour chaque pas : accélération puis intégration à 16ms, puis à 32ms, puis rendu. `time.delta` et `time.elapsed` sont communs à ses systèmes.
+- Dans une phase périodique, les systèmes héritent de sa cadence : une clause `every` supplémentaire est refusée. Les conditions d'état et réactions restent autorisées ; les handlers et réactions passent à leur place une fois par pas. Les lots reçus ou invalidations survenus après cette place attendent un prochain pas ; les travaux destinés à une autre phase restent en attente.
+- Une phase périodique accepte `using real_time` avec les mêmes règles de regroupement. La limite de rattrapage s'applique à ses pas ; le premier pas attend une période complète après activation.
+- `Startup` et `Shutdown` ne sont pas périodiques ; une cadence sur un de leurs systèmes est refusée. Les phases personnalisées sont exécutées entre ces deux phases de cycle de vie.
+- Clauses dans cet ordre : `as` pour les handlers, `in`, `for (...)` pour les systèmes par entité, `every ... using ...` pour les systèmes, `when`, puis contraintes `before`/`after`. Clauses facultatives, contraintes répétables.
+
+### Des places fixes dans chaque phase
+
+- Le compilateur construit un ordre topologique respectant `before`/`after`. Entre travaux indépendants prêts, l'ordre de déclaration départage ; il ne résout jamais un conflit observable à la place du développeur. Les travaux indépendants peuvent s'exécuter en parallèle.
+- Chaque système sans cadence, handler ou groupe de cadence possède une place dans cet ordre. Un système ordinaire y passe une fois ; une réaction s'y exécute si elle est invalidée et active. Une place sans travail est franchie sans exécuter de corps.
+- Un handler capture les lots en attente à son arrivée, puis les traite dans l'ordre, avec une publication après chaque lot. Un lot reçu pendant son traitement attend son prochain passage ; les lots capturés ne sont ni fusionnés ni abandonnés si l'état change.
+- Une publication peut activer une réaction ou alimenter un handler situé plus loin dans l’ordre, pendant ce même passage. Le passage reprend à la place suivante. Les systèmes sans cadence propre évaluent leur condition d’état à leur place. Une cadence propre suit les états aux publications et teste son éventuel `changed` à l’échéance. L’éligibilité des événements reste celle de leur publication.
+- Une phase périodique ouvre un nouveau passage à chaque pas ; un système périodique dans une phase ordinaire est invoqué dans son groupe à chaque échéance autorisée. La chronologie et les limites de rattrapage restent prioritaires.
+- Ainsi, `Produce → UpdateTitle → Render` actualise et affiche le titre dans le même passage. Une modification après `UpdateTitle` attend son prochain passage : aucune boucle de stabilisation ne rejoue l'UI.
+
+### Cadences avant une UI
+
+```ecs
+system Sample every 10ms before UpdateTitle { /* ... */ }
+system Simulate every 16ms before UpdateTitle { /* ... */ }
+system UpdateTitle when changed score { /* ... */ }
+```
+
+À 32ms, sans retard antérieur : `Sample@10 → Simulate@16 → Sample@20 → Sample@30 → Simulate@32 → UpdateTitle`. Si `score` est invalidé, le titre est actualisé une seule fois, avec le résultat final ; un handler placé après ce groupe capture tous ses lots disponibles.
+
+`Sample → UpdateTitle → Simulate` est refusé : il couperait le groupe d'une même horloge. Le diagnostic propose de placer l'UI après le groupe, ou d'utiliser une phase périodique si elle doit participer à chaque pas. Les contraintes externes s'appliquent au groupe entier ; ses contraintes internes départagent uniquement les échéances simultanées.
+
+### Coût des déclenchements
+
+- Les créneaux et leurs rangs sont précalculés. L’ordonnanceur avance parmi les créneaux prêts et indexe les échéances par date. Un changement d’état ne réévalue que les conditions qui en dépendent. Les lots déjà acceptés gardent leur créneau.
+- Une dépendance fixe partage sa description entre les lignes d’une projection, par exemple `Item.count → ItemView.empty` sur la même entité. Les choix dynamiques, comme `selected[Health]`, entretiennent des liens par cible. Les notifications sont dédupliquées et utilisent des IDs et des tampons réutilisés, sans allocation individuelle.
+- À la publication, seuls les calculs à la fois invalidés et observés sont stabilisés, y compris pour une réaction en pause. Une valeur sans abonné attend sa prochaine lecture ; la présence des projections reste à jour. Une notification déjà acquise reste en attente même si une publication suivante ramène la valeur à son état initial.
+- Une écriture dans `Item.count` invalide les calculs concernés de cet item. Une dépendance globale fixe utilise une version partagée : l’écriture avance cette version, puis la publication traite les lignes abonnées qui en dépendent. Une agrégation peut reparcourir sa requête si le compilateur ne peut pas maintenir son résultat à partir des seules modifications.
+
+### Des diagnostics qui aident à ordonner
+
+- Montrer les deux emplacements source, la donnée et les accès transitifs via fonctions ou dérivations.
+- Proposer les ordres compatibles avec les contraintes existantes et leur effet observable, sans choisir pour le développeur.
+- Reconnaître les ordres transitifs existants ; montrer le chemin d'un cycle ou les contraintes qui coupent un groupe de cadence.
+- Activer les traces détaillées uniquement sur demande, sans suivi supplémentaire en exécution normale.
+
+Pour `Increase` qui écrit `score` et `UpdateTitle` qui le lit, le diagnostic propose `UpdateTitle after Increase` pour afficher la nouvelle valeur, ou `before Increase` pour afficher la précédente.
+
+## Parallélisme automatique
+
+```ecs
+system MoveX {
+    for pos, vel in Movable {
+        pos.x += vel.x;
+    }
+}
+
+system MoveY {
+    for pos, vel in Movable {
+        pos.y += vel.y;
+    }
+}
+```
+
+Le compilateur analyse les accès jusqu’aux champs et tient compte des effets de publication. Ces systèmes peuvent être parallélisés si leurs accès machine sont disjoints et si les publications gardent leurs effets et leur ordre observables.
+
+```ecs
+system MovePlayers {
+    for pos: Position, Player {
+        pos.x += 1;
+    }
+}
+
+system MoveOthers {
+    for pos: Position, !Player {
+        pos.x -= 1;
+    }
+}
+```
+
+Les requêtes disjointes peuvent aussi permettre des écritures parallèles sur un même composant.
+
+## Réductions
+
+```ecs
+mut total: u64 = 0;
+
+system CountHealth {
+    total = 0;
+    for hp: Health {
+        total += hp.value as u64;
+    }
+}
+```
+
+Le compilateur peut répartir l’accumulation entre des tranches contiguës et combiner les résultats locaux. Il prouve que les valeurs intermédiaires, les contrôles de débordement et les effets observables autorisent ce regroupement. L’associativité mathématique seule ne suffit pas.
+
+## Fusion automatique
+
+```ecs
+system Accelerate {
+    for vel: Velocity {
+        vel.x += 1;
+    }
+}
+
+system Integrate after Accelerate {
+    for pos, vel in Movable {
+        pos.x += vel.x;
+    }
+}
+```
+
+Le compilateur peut fusionner les parcours sur les tables communes si la dépendance reste locale à chaque ligne et si la publication intermédiaire est sans observation. Il traite aussi les tables qui ne correspondent qu’à l’une des requêtes. Une erreur ou un effet dont l’ordre changerait empêche la fusion.
+
+## Compilation
+
+```text
+RECS source → typed IR → ECS analysis and lowering → LLVM → native code
+```
+
+### Closed-world compilation
+
+The executable's set of component, tag and relation types is fixed at compilation. The compiler resolves their identities, sizes, alignments, field offsets and value operations for the selected target and storage layout. Generated code uses typed loads and stores, constants and calls to known routines. An internal type ID is emitted only where a lookup or dispatch needs it. Initialization and execution require no component registration or runtime type registry. Internal IDs and layouts are specific to the executable.
+
+| Operation | Generated work | Runtime facts when needed |
+| --- | --- | --- |
+| `entity[Health]` | A typed alias into the resolved column and row. | Handle liveness and location, column presence and any alias check that depends on runtime identities. |
+| `hp.value = value` | A typed store through the existing alias. Emit only the change tracking required by observers. Bind value cleanup to the field type. | The new value and any affected rows or dynamic subscriptions. A tracked write still counts when the value stays equal. |
+| `spawn` | A compiled prefab template, typed overrides and a known component insertion path. | A reserved handle, override values, relation targets and table capacity. |
+| `add` and `remove` | Typed insertion, replacement or removal. Emit only the copy, move, drop and notification work required by the affected types and observers. | Handle liveness and composition at publication, unless proven after accounting for earlier commands. Replacement writes in place. An absent removal stops after the required checks. |
+| `despawn` | Use the cleanup plan for the entity's actual table and the compiled relation operations. | Handle liveness, the current row and the relations attached to the entity. |
+| State transitions | Compile the hook lists and their ranks per machine and variant. | The active and requested variants, any conflicts and the number of waves. Execute the selected exit and entry lists at their defined stages. |
+
+Pair operations bind the relation type and its constraints at compilation. Target identity, liveness and the graph check for an `acyclic` addition can depend on the current world. Runtime checks for presence, arithmetic or aliases are emitted where proof leaves an obligation. For example, `hp.value -= min(hp.value, hit.damage)` needs no underflow check because the minimum cannot exceed the value being reduced.
+
+Omit initialization, buffers and execution code for services that whole-program effects prove unused. For example, a program that never emits an event needs no event routing or queues. Preserve argument effects and errors when removing emission of an event with no consumer.
+
+### Tables and hot loops
+
+Entity compositions can change during execution. A table describes a composition and its column locations. Compile known layouts and transitions ahead of time and allocate their storage as needed. For a newly encountered composition, bind its column locations and query matches once. Use compiled column construction code with fixed layouts and operations for the types present. Prepare any still-unknown migration plan once for the relevant transition and reuse it. Plans describe only the columns and value operations needed by the table or transition. A repeated migration reuses the bound plan without rediscovering type properties or comparing signatures. Relation targets are indexed world data outside table signatures.
+
+`Movable` binds its `Position` and `Velocity` columns before the row loop. Optional column presence and other table-invariant filters are resolved at the same boundary. The loop walks contiguous slices with no per-row column lookup or allocation for traversal. Where composition is proven, the executable can address the column directly. A dynamic handle can require its table's column map. That map answers where the component is stored in the current table.
+
+Bound the number of generated variants. Share typed kernels that accept bound columns when cloning a loop would cost more in code size or compilation time. RECS can split fields when access patterns benefit and preserve full-value and migration semantics. Pass proved alignment, alias and range facts to LLVM. Apply fusion, SIMD and parallel execution when they preserve effects, errors and numerical rules. Small batches use a local path when worker dispatch would cost more.
+
+## Garanties
+
+```ecs
+system A after B {}
+system B after A {}
+// Erreur : ordre cyclique.
+
+query Impossible(Position, !Position)
+// Erreur : requête impossible.
+```
+
+- Conflit pouvant changer le résultat : ordre explicite requis.
+- Vérifications statiques quand possible, dynamiques sinon.
+- Emprunts de composants valides, sans copie implicite ni accès à une entité périmée.
+- Cycles de dérivations et rétroactions réactives refusés.
+- Les réactions et handlers ne reviennent pas en arrière dans un passage ; une chaîne d’événements qui se prolonge attend donc un passage suivant. Seules les vagues de transitions sont plafonnées par publication : aucun compteur par événement, ligne réactive, dérivation ou hook.
+- Le compteur de vagues repart à zéro pour chaque publication, y compris celle des hooks initiaux et celles de `Startup` / `Shutdown`. Les entrées initiales comptent pour une première vague. Une vague concerne toutes ses machines et tous ses hooks ; une demande sans changement ne crée pas de vague. La limite est vérifiée avant les sorties de la vague excédentaire. Elle borne les transitions, pas le temps total d’un tick ni les boucles écrites par le programmeur.
+- La stabilisation d’une publication termine les vagues de transitions et les dérivations ; elle ne rejoue aucun système ni handler. Ceux-ci suivent leurs places fixes, phases et cadences. Un travail reporté conserve son lot ou son invalidation pour le prochain passage compatible.
+- L’ordre de parcours des entités ou paires est libre, y compris en horloge virtuelle. Si le résultat dépend de cet ordre, il peut varier avec le stockage ou les optimisations. Une réduction parallèle exige le même résultat pour toutes les permutations.
+- Entre producteurs ordonnés, les événements suivent les publications. Dans chaque lot, ils suivent l’ordre d’émission du parcours choisi. Par exemple, changer l’ordre d’une requête qui émet un `Hit` par ligne peut changer l’ordre des impacts.
+- Toute erreur d'exécution arrête le programme avec diagnostic ; les écritures effectuées et les effets déjà publiés ne sont pas annulés.
+
+Au démarrage : monde initial → dérivations → hooks d’entrée → `Startup`. Les réactions initiales attendent leur premier créneau dans leur phase ; celles de `Startup` s’exécutent pendant `Startup`. Les ticks passent ensuite par `Update` et les phases personnalisées ; l’arrêt normal exécute `Shutdown`.
+
+## Objectif
+
+Décrire le comportement du monde ; le compilateur choisit le stockage et l'exécution sans modifier ces règles.

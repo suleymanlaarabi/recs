@@ -1,0 +1,13 @@
+[package]
+name = "recs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[features]
+frontend-profile = []
+
+[[example]]
+name = "frontend-bench"
+required-features = ["frontend-profile"]
