@@ -411,6 +411,7 @@ system Execute in Startup { calculate(input); }
         "missing cleanup",
         "outside function",
         "alignment",
+        "place type",
     ] {
         let mut low = lower::lower(&ecs).unwrap();
         assert!(verify::verify(&ecs, &low).is_ok());
@@ -443,6 +444,7 @@ system Execute in Startup { calculate(input); }
                 low.blocks[entry.0].exit = super::low::Exit::Jump(super::low::BlockId(usize::MAX));
             }
             "alignment" => low.places[0].align *= 2,
+            "place type" => low.places[0].ty = crate::ir::Type::Bool,
             _ => unreachable!(),
         }
         let error = verify::verify(&ecs, &low).err().unwrap();

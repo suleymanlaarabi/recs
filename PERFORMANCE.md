@@ -269,3 +269,10 @@ between the two loops hard to distinguish.
   and is the C array stride. Field offsets and aggregate alignment are
   computed before emission and asserted in C. The scalar executable
   needs no world tables or host clocks.
+
+
+The ownership fixture also passed a standalone GCC build with
+`-fsanitize=address,undefined` and leak detection. C-only emission handled
+a flat 40,000-term expression without compiler stack growth. That stress
+case emitted 8.4 MB of C, so it also exposes the source-size cost of
+explicit temporaries and fault sites.
