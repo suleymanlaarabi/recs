@@ -1,7 +1,9 @@
 use super::c::{C, c_type, t};
 use crate::ir::{LocalId, Site, Type};
 use crate::native::low::Presence;
-use crate::native::world::{Availability, ColumnUse, Initial, Route, STATIC_HANDLE_BASE, record};
+use crate::native::world::{
+    Availability, ColumnUse, Initial, Location, Route, STATIC_HANDLE_BASE, record,
+};
 use crate::syntax::ast::DeclId;
 
 pub(super) fn column(table: usize, component: DeclId) -> String {
@@ -220,6 +222,16 @@ impl C<'_, '_> {
         self.line(format_args!("}}"));
     }
 
+    pub(super) fn bind_static(&mut self, at: Location, alias: LocalId, site: Site) {
+        let local = alias.index();
+        if self.module.world_use.locals[local] {
+            let component = record(self.module.local_types[local]);
+            let name = column(at.table, component);
+            self.line(format_args!("l{local} = &{name}[{}];", at.row));
+            self.binding_loan_checks(site, alias, false);
+        }
+    }
+
     pub(super) fn present(
         &mut self,
         input: Presence,
@@ -233,16 +245,6 @@ impl C<'_, '_> {
         let component = record(self.module.local_types[local]);
         let address = self.module.world_use.locals[local];
         match input {
-            Presence::Static(_, Some(at)) => {
-                if address {
-                    let name = column(at.table, component);
-                    self.line(format_args!("l{local} = &{name}[{}];", at.row));
-                }
-            }
-            Presence::Static(_, None) => {
-                self.line(format_args!("goto {no};"));
-                return;
-            }
             Presence::Dynamic(entity) => {
                 let find = format!("recs_find_{}({})", component.index(), t(entity));
                 if address {

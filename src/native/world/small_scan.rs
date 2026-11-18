@@ -1,4 +1,4 @@
-use super::{Availability, ScanUse};
+use super::{Availability, usage::ScanUse};
 use crate::native::low::{BlockId, Exit, Module, Op};
 
 #[derive(Debug, PartialEq)]
@@ -56,12 +56,13 @@ pub(super) fn plan(
                 }
             }
         }
-        match block.exit {
-            Exit::Jump(target) => pending.push(target),
-            Exit::Branch(_, yes, no) | Exit::Present { yes, no, .. } => pending.extend([yes, no]),
-            Exit::Return(_) => {}
-            Exit::ScanStart { .. } | Exit::ScanNext { .. } => return None,
+        if matches!(
+            block.exit,
+            Exit::ScanStart { .. } | Exit::ScanNext { .. } | Exit::EmptyScan { .. }
+        ) {
+            return None;
         }
+        pending.extend(block.exit.targets().into_iter().flatten());
     }
     blocks.sort_unstable_by_key(|id| id.0);
     Some(SmallScan {

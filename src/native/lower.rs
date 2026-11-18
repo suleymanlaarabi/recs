@@ -179,35 +179,7 @@ impl Lower<'_> {
                     alias,
                     yes,
                     no,
-                } => {
-                    let input = match self.hir.values[value.index()].operation {
-                        Operation::Access(entity, crate::ir::Key::Component(component)) => {
-                            match world::entity_source(self.hir, &self.bindings, entity) {
-                                EntitySource::Static(entity) => {
-                                    let at = self.module.world.location(entity);
-                                    let found = self.module.world.tables[at.table]
-                                        .column(component)
-                                        .is_some();
-                                    Presence::Static(entity, found.then_some(at))
-                                }
-                                EntitySource::Row(source) => self.scan_presence(source),
-                                EntitySource::Dynamic => {
-                                    Presence::Dynamic(self.value(entity, code))
-                                }
-                            }
-                        }
-                        Operation::Local(local) => self.scan_presence(local),
-                        _ => unreachable!("verified optional value"),
-                    };
-                    locals.push(alias);
-                    Exit::Present {
-                        input,
-                        origin: value,
-                        alias,
-                        yes: self.enqueue(yes, flows),
-                        no: self.enqueue(no, flows),
-                    }
-                }
+                } => self.presence(value, alias, [yes, no], flows, code, &mut locals),
                 Flow::QueryStart { query, next } => {
                     let Flow::QueryNext { locals, .. } = &self.hir.flows[next.index()].kind else {
                         unreachable!("verified query flow");
@@ -241,16 +213,23 @@ impl Lower<'_> {
                 }
                 Flow::QueryNext { row, end, .. } => {
                     let scan = self.scans[flow.index()].expect("query start");
-                    locals.extend(
-                        self.module.scans[scan]
-                            .bindings
-                            .iter()
-                            .map(|&(local, _)| local),
-                    );
-                    Exit::ScanNext {
-                        scan,
-                        row: self.enqueue(row, flows),
-                        end: self.enqueue(end, flows),
+                    if self.module.scans[scan].tables.is_empty() {
+                        Exit::EmptyScan {
+                            scan,
+                            end: self.enqueue(end, flows),
+                        }
+                    } else {
+                        locals.extend(
+                            self.module.scans[scan]
+                                .bindings
+                                .iter()
+                                .map(|&(local, _)| local),
+                        );
+                        Exit::ScanNext {
+                            scan,
+                            row: self.enqueue(row, flows),
+                            end: self.enqueue(end, flows),
+                        }
                     }
                 }
                 Flow::Leave { from, until, next } => {
@@ -283,6 +262,51 @@ impl Lower<'_> {
             scans: scans..self.module.scans.len(),
             entry,
         });
+    }
+
+    fn presence(
+        &mut self,
+        value: ValueId,
+        alias: LocalId,
+        [yes, no]: [FlowId; 2],
+        flows: &mut Vec<FlowId>,
+        code: &mut Vec<Step>,
+        locals: &mut Vec<LocalId>,
+    ) -> Exit {
+        let input = match self.hir.values[value.index()].operation {
+            Operation::Access(entity, crate::ir::Key::Component(component)) => {
+                match world::entity_source(self.hir, &self.bindings, entity) {
+                    EntitySource::Static(entity) => {
+                        let at = self.module.world.location(entity);
+                        let found = self.module.world.tables[at.table]
+                            .column(component)
+                            .is_some();
+                        if found {
+                            locals.push(alias);
+                        }
+                        return Exit::StaticPresence {
+                            entity,
+                            location: found.then_some(at),
+                            origin: value,
+                            alias,
+                            next: self.enqueue(if found { yes } else { no }, flows),
+                        };
+                    }
+                    EntitySource::Row(source) => self.scan_presence(source),
+                    EntitySource::Dynamic => Presence::Dynamic(self.value(entity, code)),
+                }
+            }
+            Operation::Local(local) => self.scan_presence(local),
+            _ => unreachable!("verified optional value"),
+        };
+        locals.push(alias);
+        Exit::Present {
+            input,
+            origin: value,
+            alias,
+            yes: self.enqueue(yes, flows),
+            no: self.enqueue(no, flows),
+        }
     }
 
     fn scan_presence(&self, source: LocalId) -> Presence {

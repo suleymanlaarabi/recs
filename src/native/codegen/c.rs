@@ -342,20 +342,12 @@ impl C<'_, '_> {
             }
         }
         for index in function.blocks.clone() {
-            match self.module.blocks[index].exit {
-                Exit::Jump(target) if target.0 != index + 1 => {
-                    named[target.0 - function.blocks.start] = true
-                }
-                Exit::ScanStart { next, .. } => named[next.0 - function.blocks.start] = true,
-                Exit::Branch(_, yes, no)
-                | Exit::Present { yes, no, .. }
-                | Exit::ScanNext {
-                    row: yes, end: no, ..
-                } => {
-                    named[yes.0 - function.blocks.start] = true;
-                    named[no.0 - function.blocks.start] = true;
-                }
-                _ => {}
+            let exit = self.module.blocks[index].exit;
+            if matches!(exit, Exit::Jump(target) if target.0 == index + 1) {
+                continue;
+            }
+            for target in exit.targets().into_iter().flatten() {
+                named[target.0 - function.blocks.start] = true;
             }
         }
         for (relative, (name, cloned)) in named.into_iter().zip(cloned).enumerate() {
@@ -393,6 +385,18 @@ impl C<'_, '_> {
                 label(yes),
                 label(no)
             )),
+            Exit::StaticPresence {
+                location,
+                alias,
+                next,
+                ..
+            } => {
+                if let Some(at) = location {
+                    self.bind_static(at, alias, Site::Flow(block.origin));
+                }
+                self.line(format_args!("goto {};", label(next)));
+            }
+            Exit::EmptyScan { end, .. } => self.line(format_args!("goto {};", label(end))),
             Exit::Present {
                 input,
                 alias,

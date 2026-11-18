@@ -276,3 +276,155 @@ The ownership fixture also passed a standalone GCC build with
 a flat 40,000-term expression without compiler stack growth. That stress
 case emitted 8.4 MB of C, so it also exposes the source-size cost of
 explicit temporaries and fault sites.
+
+## Native static-world phase
+
+### Storage and access
+
+The native verifier checks each canonical archetype, column stride, prepared
+value, entity slot, and scan match. Column lengths and sizes fit the target
+object limit. Static entity values use a 64-bit handle with a 32-bit index
+and a 32-bit generation. The static generation is one. Indexes range from
+zero through `0xfffffffe`, for a capacity of `0xffffffff` slots.
+Generation zero marks an invalid handle. Slot reuse increments the
+generation before issuing the next handle. A slot at the maximum generation
+retires permanently before an increment could wrap.
+
+The C image contains typed columns for components used by the executable.
+Tags participate in the compiled table signatures. Entity ordinals use
+arithmetic when handles are contiguous and a row array when needed.
+A proved literal or query-row access uses the bound column directly.
+A dynamic access to a contiguous single-table interval uses an unsigned
+handle subtraction and a range check. Other dynamic routes validate the
+handle before consulting the location array. Each component route selects
+from its possible tables. A presence-only route can omit row data.
+Statically resolved presence and empty scans eliminate unreachable bodies.
+Unused columns and type and layout metadata stay in the compiler.
+
+Scoped aliases and reference arguments lower to typed addresses.
+The HIR supplies the checks required by last uses and control-flow edges.
+The backend compares addresses after a successful optional binding and
+uses constant field offsets where the same component layout makes that
+comparison sufficient. Fixed call paths pass bound addresses and use
+static diagnostic locations. Alternative and recursive paths pass context
+through call arguments. Recursion that starts another instance of the
+same loan check retains the active call chain. The runtime has no global
+loan table. Image columns proved read-only use C `const`.
+
+### Measurement setup
+
+Run from the repository root. The harness uses GCC 16.2.1 20260810,
+GNU ld 2.47, glibc 2.44 and the [reference flags](#reference-build).
+The measured host was an Intel Core Ultra 9 185H on Linux x86-64, pinned
+to CPU 0. Each comparison alternates variants, discards three warmups,
+and records 20 samples. The script reports medians, minimums and maximums.
+Kernel tests validate identical column digests, use runtime inputs and
+read grouped user-mode cycles, branch misses and cache misses with
+`perf_event_open`. Times include the matched test wrapper. Initializer
+process timing includes launch, construction, the witness pass and exit.
+Page faults and `VmHWM` describe the fresh process. The page cache was warm.
+
+```sh
+cargo build --release
+python3 examples/measure-static-world.py initialization 32 1024 65536 262144 --cpu 0
+python3 examples/measure-static-world.py kernels 32 65536 262144 --cpu 0
+```
+
+The script retains generated C, objects, executables and linked
+disassembly under `target/static-world-measure`. To reproduce the shared
+small-scan variant, build a separate compiler with the two-table
+specialization disabled in [small_scan.rs](src/native/world/small_scan.rs).
+Pass its path with `--shared-recs` to the 32-row kernel command.
+
+### Initialization
+
+The initializer witness has two `u64` fields per row. Both paths touch
+the same input fields and write one field during the witness pass. The
+image is mapped by the loader, with private pages charged on first write.
+The repeated constructor fills the zero-initialized column from one typed
+constant, writing one column's worth of data before the witness. The
+distinct constructor reads a constant image and writes the whole column
+with `memcpy` before the witness. Both variants use static storage and
+zero heap allocations for world construction. HIR validation and target
+size checks precede C generation. There are no fallible operations in
+the selected constructor. Owned prepared values initialize their typed
+descriptors independently, and mutable owned columns release each live
+value on normal exit.
+
+| Rows and input | Image init / full first touch | Materialized init / full first touch | Image / materialized process | Image / materialized minor faults | Image / materialized peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 32 repeated | 52 / 143 ns | 74 / 164 ns | 485 / 480 µs | 65 / 65 | 2018 / 2020 KiB |
+| 1,024 repeated | 52 ns / 5.81 µs | 5.36 / 5.97 µs | 490 / 488 µs | 69 / 69 | 2036 / 2036 KiB |
+| 65,536 repeated | 28 ns / 277 µs | 173 / 196 µs | 600 / 498 µs | 326 / 321 | 3044 / 3044 KiB |
+| 262,144 repeated | 28 ns / 1,197 µs | 435 / 573 µs | 1,596 / 987 µs | 1112 / 578 | 6116 / 6112 KiB |
+| 262,144 distinct | 46 ns / 1,835 µs | 1,199 / 1,389 µs | 2,513 / 2,031 µs | 1111 / 600 | 6112 / 10212 KiB |
+
+At 262,144 repeated rows, full first touch ranged from 1,042 to 1,756 µs
+for the image and 537 to 983 µs for materialization. With eight rows
+touched, the same image took 294 µs from process launch versus 761 µs
+for materialization. For distinct values at that size, the eight-row
+result was 465 versus 1,633 µs.
+
+| Input and variant | C bytes | Object bytes | Executable bytes | GCC compile | Main column sections |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 262,144 repeated image | 13,634,977 | 4,197,176 | 4,210,808 | 721 ms | 4 MiB `.data` |
+| 262,144 repeated fill | 3,619 | 3,056 | 16,464 | 27 ms | 4 MiB `.bss`, 16-byte constant |
+| 262,144 distinct image | 15,584,101 | 4,197,176 | 4,210,808 | 1,508 ms | 4 MiB `.data` |
+| 262,144 distinct copy | 15,584,180 | 4,197,448 | 4,210,856 | 1,527 ms | 4 MiB `.rodata` and 4 MiB `.bss` |
+
+RECS uses zero-initialized storage for an all-zero typed column and
+uses the typed fill for bit-uniform, non-owned columns of at least
+1 MiB used by a scan. The fill trades eager writes for a smaller image
+and lower measured full-touch cost. A scan that exits early can pay for
+rows it never touches. Point-only and distinct columns use the demand-mapped
+image, which limits sparse startup work and avoids a second resident image.
+The comparison uses bit equality for prepared floats, so positive and
+negative zero remain distinct.
+
+### Kernels and GCC inspection
+
+The baseline is direct C using the same arrays, floating-point operations,
+checks, handle input sequence, and checksummed result. Rows are grouped
+by archetype before timing. The optional benchmark has two matching tables,
+one with an additional column. The dynamic mixed input includes valid
+handles from both tables, absence, invalid generations and out-of-bounds
+indexes. The predictable input reuses one valid handle. The assignment
+benchmark overwrites the field without reading the previous value.
+
+| Witness | RECS ns/op (min–max) | Direct C ns/op (min–max) | RECS / C cycles per op |
+| --- | ---: | ---: | ---: |
+| Dense scan, 65,536 rows | 0.194 (0.188–0.211) | 0.192 (0.183–0.247) | 0.609 / 0.608 |
+| Optional scan, 65,536 rows | 0.231 (0.210–0.324) | 0.229 (0.213–0.376) | 0.713 / 0.718 |
+| Optional scan, 262,144 rows | 0.340 (0.287–0.371) | 0.343 (0.308–0.372) | 1.279 / 1.288 |
+| Proved point update, mixed world | 1.806 (1.791–1.961) | 1.804 (1.791–2.355) | 8.027 / 8.028 |
+| Mixed dynamic update, 262,144 rows | 1.627 (1.407–1.936) | 1.635 (1.407–1.744) | 7.119 / 7.130 |
+| Mixed dynamic assignment, 262,144 rows | 1.644 (1.512–1.848) | 1.806 (1.695–2.312) | 7.050 / 7.764 |
+
+At 262,144 rows, measured branch and cache misses per mixed dynamic
+update were 0.005 and 0.002 for RECS and 0.004 and 0.002 for C.
+Assignment measured 0.006 and 0.002 for RECS and 0.009 and 0.002 for C.
+Scan medians rounded
+to zero misses per row at three decimal places.
+
+The large optional query shares a body with prebound typed columns.
+GCC moves the presence selection out of the measured row loops and emits
+separate SSE2 loops for the present and absent paths. The dense scan
+has packed loads, adds and stores plus the loop backedge. Traversal uses a
+bounded row cursor and local pointers. There is no allocation or call in
+these row loops. The proved point update is a load, add, and store at a
+fixed address. The dense dynamic path inlines one unsigned handle range
+check before typed addressing. For the mixed route GCC inlines the range
+check, loads the table index, branches between the two viable tables
+and the absence path, and loads the row from the same eight-byte location
+record only for a matching table. The assignment emits a typed store
+without an old-value load.
+
+With 32 rows split across two tables, the shared optional path retained
+scalar instructions. The bounded per-table variant reduced the median
+from 0.202 to 0.131 ns per row and from 0.792 to 0.478 cycles.
+Direct C measured 0.132 ns and 0.477 cycles. The specialized harness
+added 195 bytes of C and reduced object `.text` from 1,089 to 737 bytes.
+Both linked executables were 17,128 bytes. GCC compile times were
+67.0 ms shared and 61.4 ms specialized. Specialization is limited to
+two tables with at most 16 rows each, mixed presence, and a small body
+with no nested scan. Shared loops cover larger and nested scans.

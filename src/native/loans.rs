@@ -1,7 +1,7 @@
 //! Bind residual loan comparisons to concrete access sites and call arguments.
 mod routes;
 
-use super::low::{Module, Op, Temp};
+use super::low::{Module, Op, Storage, Temp};
 use crate::ir::{AccessMode, AccessRoot, AliasCheck, EffectId, Hir, LocalId, Site, ValueId};
 use crate::source::Span;
 use std::collections::{HashMap, HashSet};
@@ -59,9 +59,19 @@ impl Plan {
         }
         let mut call_emitted = vec![false; hir.values.len()];
         let mut borrows = vec![None; hir.values.len()];
+        let mut accesses = vec![0u8; hir.values.len()];
         for step in &module.steps {
             match step.op {
-                Op::Borrow(temp, _, site) => borrows[site.index()] = Some(temp),
+                Op::Borrow(temp, _, site) => {
+                    borrows[site.index()] = Some(temp);
+                    accesses[site.index()] |= if module.references[temp.0] == Storage::Exclusive {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                Op::Read { place, .. } => accesses[module.places[place.0].origin.index()] |= 1,
+                Op::Store(place, _) => accesses[module.places[place.0].origin.index()] |= 2,
                 Op::Call(_, _, _, site) => call_emitted[site.index()] = true,
                 _ => {}
             }
@@ -105,18 +115,30 @@ impl Plan {
                 }
                 let calls = calls.get_or_insert_with(|| routes::Calls::new(hir, module));
                 let (leaf, origin) = calls.direct(call, effect);
-                if !seen.insert((
-                    call,
-                    leaf,
-                    origin,
-                    first.start,
-                    first.alias,
-                    obligation.second.mode,
-                )) {
+                let Site::Value(value) = origin else {
+                    unreachable!("transitive access origin")
+                };
+                let access = if obligation.second.mode == AccessMode::Write {
+                    2
+                } else {
+                    1
+                };
+                if accesses[value.index()] & access == 0
+                    || !seen.insert((
+                        call,
+                        leaf,
+                        origin,
+                        first.start,
+                        first.alias,
+                        obligation.second.mode,
+                    ))
+                {
                     continue;
                 }
+                let Some(route) = calls.from(call, leaf) else {
+                    continue;
+                };
                 site = origin;
-                let route = calls.from(call, leaf);
                 plan.forward(hir, call, effect, route, &mut parameters, &mut check);
             }
             plan.checks

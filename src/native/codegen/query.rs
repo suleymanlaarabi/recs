@@ -121,10 +121,6 @@ impl C<'_, '_> {
         let scan = &self.module.scans[id];
         let world = &self.module.world;
         match scan.tables.as_ref() {
-            [] => {
-                self.line(format_args!("goto b{};", end.0));
-                return;
-            }
             &[table] => {
                 let count = world.tables[table].entities.len();
                 self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));

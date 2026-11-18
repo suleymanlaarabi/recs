@@ -24,7 +24,6 @@ pub(super) enum Storage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Presence {
-    Static(DeclId, Option<super::world::Location>),
     Dynamic(Temp),
     Scan { scan: usize, source: LocalId },
 }
@@ -129,6 +128,13 @@ pub(super) struct Step {
 pub(super) enum Exit {
     Jump(BlockId),
     Branch(Temp, BlockId, BlockId),
+    StaticPresence {
+        entity: DeclId,
+        location: Option<super::world::Location>,
+        origin: ValueId,
+        alias: LocalId,
+        next: BlockId,
+    },
     Present {
         input: Presence,
         origin: ValueId,
@@ -145,7 +151,28 @@ pub(super) enum Exit {
         row: BlockId,
         end: BlockId,
     },
+    EmptyScan {
+        scan: usize,
+        end: BlockId,
+    },
     Return(Option<Temp>),
+}
+
+impl Exit {
+    pub fn targets(self) -> [Option<BlockId>; 2] {
+        match self {
+            Self::Jump(next)
+            | Self::StaticPresence { next, .. }
+            | Self::ScanStart { next, .. }
+            | Self::EmptyScan { end: next, .. } => [Some(next), None],
+            Self::Branch(_, yes, no)
+            | Self::Present { yes, no, .. }
+            | Self::ScanNext {
+                row: yes, end: no, ..
+            } => [Some(yes), Some(no)],
+            Self::Return(_) => [None, None],
+        }
+    }
 }
 
 pub(super) struct Block {

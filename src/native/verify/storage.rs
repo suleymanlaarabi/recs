@@ -167,16 +167,7 @@ pub(super) fn plans(hir: &Hir, module: &Module<'_>) -> Result {
         }
     }
     for (index, block) in module.blocks.iter().enumerate() {
-        let targets = match block.exit {
-            Exit::Jump(target) | Exit::ScanStart { next: target, .. } => [Some(target), None],
-            Exit::Branch(_, yes, no)
-            | Exit::Present { yes, no, .. }
-            | Exit::ScanNext {
-                row: yes, end: no, ..
-            } => [Some(yes), Some(no)],
-            Exit::Return(_) => [None, None],
-        };
-        for BlockId(target) in targets.into_iter().flatten() {
+        for BlockId(target) in block.exit.targets().into_iter().flatten() {
             if let Some((scan, next)) = clones[target] {
                 require(
                     clones[index] == Some((scan, next))

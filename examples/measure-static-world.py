@@ -272,7 +272,7 @@ def kernel_wrappers(n, mixed, variant):
     transition = [
         "void", "void", "void", "uint64_t entity", "uint64_t entity",
     ]
-    if variant == "recs":
+    if variant != "direct":
         # Two components, n entities, one empty entity and two globals.
         bodies = [f"f{n + 5 + i}({'entity' if i >= 3 else ''});" for i in range(5)]
     else:
@@ -319,8 +319,14 @@ def kernels(args):
             body = native.read_text().replace("int main(void)", "static int delivery_main(void)")
             init = "recs_world_init();" if "static void recs_world_init(void)" in body else ""
             print(tag, "C emission ms", round(emit_ms, 2), flush=True)
+            inputs = {"recs": body, "direct": body}
+            if args.shared_recs:
+                unshared = args.out / f"{tag}.shared.generated.c"
+                shared_ms = command([args.shared_recs, "build", source, "--emit=c", "-o", unshared])
+                inputs["shared"] = unshared.read_text().replace("int main(void)", "static int delivery_main(void)")
+                print(tag, "shared C emission ms", round(shared_ms, 2), flush=True)
             variants = {}
-            for variant in ("recs", "direct"):
+            for variant, body in inputs.items():
                 code = kernel_wrappers(n, mixed, variant) + KERNEL_HARNESS
                 replacements = {
                     "FIRST_ROWS": str(n // 2 if mixed else n),
@@ -367,6 +373,8 @@ def main():
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--recs", type=Path, default=Path("target/release/recs"))
+    parser.add_argument("--shared-recs", type=lambda path: Path(path).resolve(),
+                        help="Alternate compiler built with small scan specialization disabled")
     parser.add_argument("--out", type=Path, default=Path("target/static-world-measure"))
     args = parser.parse_args()
     args.recs = args.recs.resolve()

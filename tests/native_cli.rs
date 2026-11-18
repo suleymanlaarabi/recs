@@ -185,6 +185,22 @@ fn checks_unsupported_constructs_in_unused_bodies_after_frontend_verification() 
     assert!(message.contains("error[N004]"));
     assert!(!scratch.0.join("unused.c").exists());
 
+    fs::write(
+        scratch.0.join(file),
+        "struct Data(x: i32)\nquery Pending(d: changed Data)\nsystem Start in Startup {}\n",
+    )
+    .unwrap();
+    success(scratch.recs().args(["check", file]).output().unwrap());
+    let message = error(
+        scratch
+            .recs()
+            .args(["build", file, "--emit=c"])
+            .output()
+            .unwrap(),
+        "N006",
+    );
+    assert!(message.contains("unused.ecs:2:15"));
+
     fs::write(scratch.0.join(file), "fn unused() { missing(); }\n").unwrap();
     let message = error(
         scratch.recs().args(["build", file]).output().unwrap(),

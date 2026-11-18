@@ -495,13 +495,16 @@ fn find(wanted: entity) -> string {
     }
     return "absent";
 }
+fn unreachable_scan(target: entity) {
+    if let item = target[Data] { snapshot = "dead{item.x}"; }
+}
 fn observe(value: string) -> string { return value; }
 fn change(value: &mut string) -> string { value = "changed"; return "append"; }
 system Start in Startup {
     if let d = first[Data] {
         reborrow(&mut d);
         if d.target == later { total = 1.0; }
-    }
+    } else { unreachable_scan(first); }
     for e, d, opt in Scan {
         if let checked = e[Data] { total += checked.x; }
         if let t = opt {
@@ -509,7 +512,8 @@ system Start in Startup {
         }
     }
     for Active, !Data { total += 10.0; }
-    for d: Missing { total += 1000.0; }
+    for d: Missing { unreachable_scan(first); }
+    if let missing = first[Missing] { unreachable_scan(first); }
     for d: Data, !Active { total += d.x; }
     if let d = first[Data] {
         let previous = copy(d);
@@ -539,7 +543,16 @@ system Start in Startup {
         expected.as_ref(),
         "owned3row4:seedrow1:absent:26:oldappend:changed"
     );
+    let mut invalid = lower::lower(&ecs).unwrap();
+    let first = declaration(&hir, &source, "first");
+    invalid.world.locations[first].as_mut().unwrap().row += 1;
+    let defect = verify::verify(&ecs, &invalid).err().unwrap();
+    assert!(defect.contains("static row assignment"), "{defect}");
     let mut code = emit_c(&source, &hir).unwrap();
+    assert!(
+        !code.contains("recs_find_"),
+        "dead accesses must omit location routes"
+    );
     code.insert_str(0, "#include <stdio.h>\n");
     let startup = format!("f{}();", declaration(&hir, &source, "Start"));
     let after_startup = code.rfind(&startup).unwrap() + startup.len();

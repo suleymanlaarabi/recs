@@ -191,11 +191,57 @@ impl<'a> Verifier<'a, '_> {
             self.sequence.prepare(hir, block.origin);
             self.steps(block.code.clone(), true, &mut locals)?;
             let outer = self.scope;
+            let mut expected_edges = hir.reachable_successors(block.origin);
             let (edges, inner) = match block.exit {
                 Exit::Jump(target) => ([Some(target), None], outer),
                 Exit::Branch(condition, yes, no) => {
                     require(self.take(condition)? == Type::Bool, "branch condition type")?;
                     ([Some(yes), Some(no)], outer)
+                }
+                Exit::StaticPresence {
+                    entity,
+                    location,
+                    origin,
+                    alias,
+                    next,
+                } => {
+                    let Flow::Present {
+                        value,
+                        alias: expected,
+                        ..
+                    } = hir.flows[block.origin.index()].kind
+                    else {
+                        return Err("static presence flow origin".into());
+                    };
+                    require(
+                        origin == value && alias == expected,
+                        "static presence binding origin",
+                    )?;
+                    let value = get(&hir.values, origin.index())?;
+                    let Operation::Access(input, crate::ir::Key::Component(component)) =
+                        value.operation
+                    else {
+                        return Err("static presence input".into());
+                    };
+                    require(
+                        world::entity_source(hir, &self.bindings, input)
+                            == world::EntitySource::Static(entity),
+                        "unproved static entity",
+                    )?;
+                    let at = self.module.world.location(entity);
+                    let found = self.module.world.tables[at.table]
+                        .column(component)
+                        .is_some();
+                    require(
+                        location == found.then_some(at),
+                        "static presence or location",
+                    )?;
+                    self.sequence.see(Event::Presence(origin))?;
+                    if found {
+                        self.bind_scope(alias, value.ty, &mut locals)?;
+                    }
+                    expected_edges = [expected_edges[usize::from(!found)], None];
+                    ([Some(next), None], self.scope)
                 }
                 Exit::Present {
                     input,
@@ -238,22 +284,6 @@ impl<'a> Verifier<'a, '_> {
                             self.scan_scope(function, scan, source)?;
                         }
                         (
-                            Presence::Static(entity, found),
-                            Operation::Access(input, crate::ir::Key::Component(component)),
-                        ) => {
-                            require(
-                                world::entity_source(hir, &self.bindings, input)
-                                    == world::EntitySource::Static(entity),
-                                "unproved static entity",
-                            )?;
-                            let at = self.module.world.location(entity);
-                            let expected = self.module.world.tables[at.table]
-                                .column(component)
-                                .is_some()
-                                .then_some(at);
-                            require(found == expected, "static presence or location")?;
-                        }
-                        (
                             Presence::Dynamic(entity),
                             Operation::Access(_, crate::ir::Key::Component(_)),
                         ) => {
@@ -274,14 +304,26 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                     require(
                         matches!(get(&self.module.blocks, next.0)?.exit, Exit::ScanNext { scan: target, .. }
-                        if scan == target),
+                        | Exit::EmptyScan { scan: target, .. } if scan == target),
                         "scan starts a different iterator",
                     )?;
                     ([Some(next), None], outer)
                 }
+                Exit::EmptyScan { scan, end } => {
+                    let plan = self.scan(function, scan)?;
+                    require(
+                        plan.next == block.origin && plan.tables.is_empty(),
+                        "unproved empty scan",
+                    )?;
+                    expected_edges = [expected_edges[1], None];
+                    ([Some(end), None], outer)
+                }
                 Exit::ScanNext { scan, row, end } => {
                     let plan = self.scan(function, scan)?;
-                    require(plan.next == block.origin, "scan iterator origin")?;
+                    require(
+                        plan.next == block.origin && !plan.tables.is_empty(),
+                        "scan iterator origin",
+                    )?;
                     for &(local, _) in &plan.bindings {
                         self.bind_scope(local, hir.locals[local.index()].ty, &mut locals)?;
                     }
@@ -300,10 +342,8 @@ impl<'a> Verifier<'a, '_> {
                 }
             };
             self.sequence.finish()?;
-            for ((edge, expected), scope) in edges
-                .into_iter()
-                .zip(hir.reachable_successors(block.origin))
-                .zip([inner, outer])
+            for ((edge, expected), scope) in
+                edges.into_iter().zip(expected_edges).zip([inner, outer])
             {
                 match (edge, expected) {
                     (Some(edge), Some(expected)) => {

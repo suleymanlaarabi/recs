@@ -75,7 +75,7 @@ impl<'a> Calls<'a> {
         (State { owner, root }, effect.site)
     }
 
-    pub fn from(&self, call: ValueId, leaf: State) -> Route {
+    pub fn from(&self, call: ValueId, leaf: State) -> Option<Route> {
         let start = State {
             owner: callee(self.hir, call),
             root: Root::Independent,
@@ -123,13 +123,13 @@ impl<'a> Calls<'a> {
                 }
             }
         }
-        Route {
+        Some(Route {
             start,
             leaf,
             nodes: pending,
             edges,
             trace,
-        }
+        })
     }
 
     fn caller_root(&self, call: ValueId, state: State) -> Option<Root> {
