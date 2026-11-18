@@ -8,6 +8,8 @@ use std::ops::Range;
 pub(super) enum Event {
     Check(Site, Span),
     Call(ValueId),
+    Borrow(ValueId),
+    Presence(ValueId),
     ShortEnter(ValueId, bool),
     ShortLeave(ValueId),
     Bind(LocalId),
@@ -53,6 +55,7 @@ impl Sequence {
                 }
                 value
             }
+            Flow::Present { value, .. } => value,
             Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
             _ => return,
         };
@@ -85,12 +88,26 @@ impl Sequence {
 
     fn expression(&mut self, hir: &Hir, id: ValueId) {
         let value = &hir.values[id.index()];
-        if value.runtime_check().is_some() {
+        if value.runtime_check().is_some() && !matches!(value.operation, Operation::Access(..)) {
             self.pending
                 .push(Visit::Emit(Event::Check(Site::Value(id), value.span)));
         }
         use Visit::Expression as Child;
         match &value.operation {
+            Operation::Access(entity, _) => {
+                self.pending
+                    .extend([Visit::Emit(Event::Presence(id)), Child(*entity)]);
+            }
+            Operation::Local(_) if matches!(value.place, crate::ir::Place::Optional { .. }) => {
+                self.pending.push(Visit::Emit(Event::Presence(id)));
+            }
+            Operation::Unary(
+                crate::syntax::ast::Unary::Borrow | crate::syntax::ast::Unary::BorrowMut,
+                arg,
+            ) => {
+                self.pending
+                    .extend([Visit::Emit(Event::Borrow(id)), Child(*arg)]);
+            }
             Operation::Unary(_, arg) | Operation::Cast(arg) | Operation::Field(arg, _) => {
                 self.pending.push(Child(*arg));
             }

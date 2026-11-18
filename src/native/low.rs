@@ -1,4 +1,6 @@
-use crate::ir::{Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, Site, Type, ValueId};
+use crate::ir::{
+    Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, QueryId, Site, Type, ValueId,
+};
 use crate::source::Span;
 use crate::syntax::ast::{Binary, DeclId, Unary};
 use std::ops::Range;
@@ -12,6 +14,28 @@ macro_rules! id {
 id!(BlockId);
 id!(Temp);
 id!(PlaceId);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Storage {
+    Value,
+    Shared,
+    Exclusive,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Presence {
+    Static(DeclId, Option<super::world::Location>),
+    Dynamic(Temp),
+    Scan { scan: usize, source: LocalId },
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Scan {
+    pub query: QueryId,
+    pub next: FlowId,
+    pub tables: std::rc::Rc<[usize]>,
+    pub bindings: Box<[(LocalId, super::world::Binding)]>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Address {
@@ -71,6 +95,7 @@ pub(super) enum Op {
         old: bool,
     },
     TakeField(Temp, Temp, FieldId),
+    Borrow(Temp, PlaceId, ValueId),
     Compute {
         out: Temp,
         scalar: Scalar,
@@ -104,6 +129,22 @@ pub(super) struct Step {
 pub(super) enum Exit {
     Jump(BlockId),
     Branch(Temp, BlockId, BlockId),
+    Present {
+        input: Presence,
+        origin: ValueId,
+        alias: LocalId,
+        yes: BlockId,
+        no: BlockId,
+    },
+    ScanStart {
+        scan: usize,
+        next: BlockId,
+    },
+    ScanNext {
+        scan: usize,
+        row: BlockId,
+        end: BlockId,
+    },
     Return(Option<Temp>),
 }
 
@@ -120,6 +161,7 @@ pub(super) struct Function {
     pub blocks: Range<usize>,
     pub temps: Range<usize>,
     pub locals: Vec<LocalId>,
+    pub scans: Range<usize>,
     pub entry: BlockId,
 }
 
@@ -134,6 +176,12 @@ pub(super) struct Module<'a> {
     pub records: Vec<Range<u32>>,
     pub field_types: Vec<Type>,
     pub local_types: Vec<Type>,
+    pub storage: Vec<Storage>,
+    pub stable_locals: Vec<bool>,
+    pub world: super::world::World,
+    pub loans: super::loans::Plan,
+    pub world_use: super::world::WorldUse,
+    pub scans: Vec<Scan>,
     pub constants: &'a [Constant],
     pub constant_fields: &'a [ConstantId],
     pub globals: Vec<Option<Global>>,
@@ -142,6 +190,7 @@ pub(super) struct Module<'a> {
     pub blocks: Vec<Block>,
     pub steps: Vec<Step>,
     pub temps: Vec<Type>,
+    pub references: Vec<Storage>,
     pub places: Vec<Place>,
     pub views: Vec<bool>,
     pub args: Vec<Temp>,
@@ -152,7 +201,7 @@ impl Module<'_> {
     pub fn stable(&self, mut id: PlaceId) -> bool {
         loop {
             match self.places[id.0].address {
-                Address::Local(_) => return true,
+                Address::Local(local) => return self.stable_locals[local.index()],
                 Address::Global(id) => {
                     return self.globals[id.index()]
                         .as_ref()

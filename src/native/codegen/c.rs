@@ -1,6 +1,7 @@
 use super::super::{low::*, verify::Verified};
+use super::query::ScanClone;
 use super::target::Target;
-use crate::ir::{Constant, ConstantId, Type};
+use crate::ir::{AccessMode, Constant, ConstantId, Site, Type};
 use crate::source::{Source, Span};
 use std::fmt::Write;
 
@@ -40,6 +41,7 @@ pub(super) struct Services {
     drop: bool,
     equal: bool,
     pub(super) failure: bool,
+    pub(super) loan: bool,
     join: bool,
     integer_text: bool,
     float_text: bool,
@@ -57,10 +59,10 @@ struct RecordUse {
 
 pub(super) struct C<'a, 's> {
     pub(super) module: &'a Module<'a>,
-    source: &'s Source<'s>,
-    lines: Vec<usize>,
-    out: String,
-    indent: usize,
+    pub(super) source: &'s Source<'s>,
+    pub(super) lines: Vec<usize>,
+    pub(super) out: String,
+    pub(super) indent: usize,
     pub(super) services: Services,
     records: Vec<RecordUse>,
 }
@@ -74,8 +76,11 @@ impl C<'_, '_> {
         let use_ = &self.services;
         for (needed, header) in [
             (use_.math, "math.h"),
-            (use_.failure, "stdio.h"),
-            (use_.failure || use_.drop || use_.join, "stdlib.h"),
+            (use_.failure || use_.loan, "stdio.h"),
+            (
+                use_.failure || use_.loan || use_.drop || use_.join,
+                "stdlib.h",
+            ),
             (
                 use_.equal || use_.join || use_.integer_text || use_.float_text,
                 "string.h",
@@ -89,6 +94,7 @@ impl C<'_, '_> {
         for (needed, fragment) in [
             (true, include_str!("../runtime/base.c")),
             (use_.failure, include_str!("../runtime/failure.c")),
+            (use_.loan, include_str!("../runtime/loan.c")),
             (use_.string, include_str!("../runtime/string_type.c")),
             (use_.retain, include_str!("../runtime/string_retain.c")),
             (use_.drop, include_str!("../runtime/string_drop.c")),
@@ -200,6 +206,8 @@ impl C<'_, '_> {
     }
 
     fn program(&mut self) {
+        self.world_storage();
+        let construct = self.world_constructor();
         for (index, global) in self.module.globals.iter().enumerate() {
             let Some(global) = global else {
                 continue;
@@ -228,9 +236,13 @@ impl C<'_, '_> {
         }
         self.line(format_args!("int main(void) {{"));
         self.indent += 1;
+        if construct {
+            self.line(format_args!("recs_world_init();"));
+        }
         for work in &self.module.startup {
             self.line(format_args!("f{}();", work.index()));
         }
+        self.world_drop();
         for (index, global) in self.module.globals.iter().enumerate() {
             if let Some(global) = global.as_ref().filter(|g| g.mutable) {
                 self.drop_value(global.ty, &format!("g{index}"));
@@ -249,7 +261,8 @@ impl C<'_, '_> {
             c_type(function.result)
         };
         let mut s = format!("static {result} f{index}(");
-        if function.parameters.is_empty() {
+        let hidden = &self.module.loans.parameters[index];
+        if function.parameters.is_empty() && hidden.is_empty() {
             s.push_str("void");
         }
         for (i, local) in function.parameters.clone().enumerate() {
@@ -258,7 +271,23 @@ impl C<'_, '_> {
             if i != 0 {
                 s.push_str(", ");
             }
-            write!(s, "{} l{local}", c_type(ty)).unwrap();
+            write!(
+                s,
+                "{}l{local}",
+                declaration(ty, self.module.storage[local as usize])
+            )
+            .unwrap();
+        }
+        for (i, param) in hidden.iter().enumerate() {
+            if i != 0 || !function.parameters.is_empty() {
+                s.push_str(", ");
+            }
+            let id = param.id;
+            write!(s, "const void *a{id}").unwrap();
+            if param.trace {
+                self.services.loan = true;
+                write!(s, ", const recs_loan_frame *c{id}").unwrap();
+            }
         }
         s.push(')');
         s
@@ -270,9 +299,20 @@ impl C<'_, '_> {
         self.indent += 1;
         for local in function.locals.iter().skip(function.parameters.len()) {
             let index = local.index();
+            if self.module.storage[index] != Storage::Value && !self.module.world_use.locals[index]
+            {
+                continue;
+            }
             let ty = self.module.local_types[index];
             self.use_type(ty);
-            self.line(format_args!("{} l{index};", c_type(ty)));
+            let mut storage = self.module.storage[index];
+            if storage == Storage::Exclusive
+                && let Type::Record(component) = ty
+                && self.module.world_use.read_only(component)
+            {
+                storage = Storage::Shared;
+            }
+            self.line(format_args!("{}l{index};", declaration(ty, storage)));
         }
         for index in function.temps.clone() {
             let ty = self.module.ty(Temp(index));
@@ -280,47 +320,114 @@ impl C<'_, '_> {
             if self.module.views[index] {
                 self.line(format_args!("const {} *t{index};", c_type(ty)));
             } else {
-                self.line(format_args!("{} t{index};", c_type(ty)));
+                self.line(format_args!(
+                    "{}t{index};",
+                    declaration(ty, self.module.references[index])
+                ));
             }
+        }
+        for scan in function.scans.clone() {
+            self.scan_locals(scan);
         }
         // Entry comes first. GCC can fold the labels independently of optimization level.
         // Emit labels only when a control-flow edge can name them.
         let mut named = vec![false; function.blocks.len()];
+        let mut cloned = vec![false; function.blocks.len()];
+        for id in function.scans.clone() {
+            if let Some(small) = &self.module.world_use.scans[id].small {
+                named[small.next.0 - function.blocks.start] = true;
+                for block in &small.blocks {
+                    cloned[block.0 - function.blocks.start] = true;
+                }
+            }
+        }
         for index in function.blocks.clone() {
             match self.module.blocks[index].exit {
                 Exit::Jump(target) if target.0 != index + 1 => {
                     named[target.0 - function.blocks.start] = true
                 }
-                Exit::Branch(_, yes, no) => {
+                Exit::ScanStart { next, .. } => named[next.0 - function.blocks.start] = true,
+                Exit::Branch(_, yes, no)
+                | Exit::Present { yes, no, .. }
+                | Exit::ScanNext {
+                    row: yes, end: no, ..
+                } => {
                     named[yes.0 - function.blocks.start] = true;
                     named[no.0 - function.blocks.start] = true;
                 }
                 _ => {}
             }
         }
-        for (index, name) in function.blocks.clone().zip(named) {
+        for (relative, (name, cloned)) in named.into_iter().zip(cloned).enumerate() {
+            if cloned {
+                continue;
+            }
+            let index = function.blocks.start + relative;
             if name {
                 writeln!(self.out, "b{index}:;").unwrap();
             }
-            let block = &self.module.blocks[index];
-            self.steps(block.code.clone());
-            match block.exit {
-                Exit::Jump(target) if target.0 == index + 1 => {}
-                Exit::Jump(target) => self.line(format_args!("goto b{};", target.0)),
-                Exit::Branch(cond, yes, no) => self.line(format_args!(
-                    "if ({}) goto b{}; else goto b{};",
-                    t(cond),
-                    yes.0,
-                    no.0
-                )),
-                Exit::Return(Some(value)) if function.result != Type::Unit => {
-                    self.line(format_args!("return {};", t(value)))
-                }
-                Exit::Return(_) => self.line(format_args!("return;")),
-            }
+            let next = Some(BlockId(index + 1));
+            self.emit_block(BlockId(index), function.result, next, None);
         }
         self.indent -= 1;
         self.line(format_args!("}}\n"));
+    }
+
+    pub(super) fn emit_block(
+        &mut self,
+        id: BlockId,
+        result: Type,
+        next: Option<BlockId>,
+        clone: Option<ScanClone<'_>>,
+    ) {
+        let block = &self.module.blocks[id.0];
+        self.steps(block.code.clone());
+        let label =
+            |id: BlockId| clone.map_or_else(|| format!("b{}", id.0), |clone| clone.label(id));
+        match block.exit {
+            Exit::Jump(target) if Some(target) == next => {}
+            Exit::Jump(target) => self.line(format_args!("goto {};", label(target))),
+            Exit::Branch(cond, yes, no) => self.line(format_args!(
+                "if ({}) goto {}; else goto {};",
+                t(cond),
+                label(yes),
+                label(no)
+            )),
+            Exit::Present {
+                input,
+                alias,
+                yes,
+                no,
+                ..
+            } => {
+                let known_table = match (input, clone) {
+                    (Presence::Scan { scan, .. }, Some(clone)) if scan == clone.scan => {
+                        Some(clone.table)
+                    }
+                    _ => None,
+                };
+                self.present(
+                    input,
+                    alias,
+                    &label(yes),
+                    &label(no),
+                    Site::Flow(block.origin),
+                    known_table,
+                );
+            }
+            Exit::ScanStart { scan, next } => self.scan_start(scan, next),
+            Exit::ScanNext { scan, row, end } => {
+                if let Some(small) = &self.module.world_use.scans[scan].small {
+                    self.small_scan(scan, small, row, end, result);
+                } else {
+                    self.scan_next(scan, row, end);
+                }
+            }
+            Exit::Return(Some(value)) if result != Type::Unit => {
+                self.line(format_args!("return {};", t(value)))
+            }
+            Exit::Return(_) => self.line(format_args!("return;")),
+        }
     }
 
     fn steps(&mut self, range: std::ops::Range<usize>) {
@@ -336,8 +443,17 @@ impl C<'_, '_> {
                     self.line(format_args!("{} = {value};", t(*out)));
                 }
                 Op::Read { out, place, .. } => {
+                    let site = Site::Value(self.module.places[place.0].origin);
                     let place = self.address(*place);
                     let ty = self.module.ty(*out);
+                    self.loan_checks(
+                        site,
+                        AccessMode::Read,
+                        None,
+                        &format!("&{place}"),
+                        ty,
+                        false,
+                    );
                     if self.module.views[out.0] {
                         self.line(format_args!("{} = &{place};", t(*out)));
                     } else {
@@ -351,6 +467,23 @@ impl C<'_, '_> {
                             ));
                         }
                     }
+                }
+                Op::Borrow(out, place, site) => {
+                    let pointer = t(*out);
+                    self.line(format_args!("{pointer} = &{};", self.address(*place)));
+                    let mode = if self.module.references[out.0] == Storage::Exclusive {
+                        AccessMode::Write
+                    } else {
+                        AccessMode::Read
+                    };
+                    self.loan_checks(
+                        Site::Value(*site),
+                        mode,
+                        None,
+                        &pointer,
+                        self.module.ty(*out),
+                        false,
+                    );
                 }
                 Op::TakeField(out, base, field) => {
                     let ty = self.module.ty(*base);
@@ -395,7 +528,7 @@ impl C<'_, '_> {
                     self.indent -= 1;
                     self.line(format_args!("}}"));
                 }
-                Op::Call(out, func, range, _) => {
+                Op::Call(out, func, range, site) => {
                     let args = &self.module.args[range.clone()];
                     let mut call = format!("f{}(", func.index());
                     for (i, &arg) in args.iter().enumerate() {
@@ -403,6 +536,15 @@ impl C<'_, '_> {
                             call.push_str(", ");
                         }
                         write!(call, "{}", t(arg)).unwrap();
+                    }
+                    for (i, param) in self.module.loans.parameters[func.index()]
+                        .iter()
+                        .enumerate()
+                    {
+                        if i != 0 || !args.is_empty() {
+                            call.push_str(", ");
+                        }
+                        self.loan_argument(&mut call, *site, *param);
                     }
                     if self.module.ty(*out) == Type::Unit {
                         self.line(format_args!("{call});"));
@@ -432,14 +574,26 @@ impl C<'_, '_> {
                     self.line(format_args!("l{} = {};", local.index(), t(*temp)))
                 }
                 Op::Store(place, temp) => {
+                    let site = Site::Value(self.module.places[place.0].origin);
                     let place = self.address(*place);
-                    self.drop_value(self.module.ty(*temp), &place);
+                    let ty = self.module.ty(*temp);
+                    self.loan_checks(
+                        site,
+                        AccessMode::Write,
+                        None,
+                        &format!("&{place}"),
+                        ty,
+                        false,
+                    );
+                    self.drop_value(ty, &place);
                     self.line(format_args!("{place} = {};", t(*temp)));
                 }
                 Op::Drop(temp) => self.drop_value(self.module.ty(*temp), &t(*temp)),
                 Op::EndLocal(id) => {
                     let local = id.index();
-                    self.drop_value(self.module.local_types[local], &format!("l{local}"));
+                    if self.module.storage[local] == Storage::Value {
+                        self.drop_value(self.module.local_types[local], &format!("l{local}"));
+                    }
                 }
             }
         }
@@ -499,7 +653,14 @@ impl C<'_, '_> {
         let mut path = Vec::new();
         let mut result = loop {
             match self.module.places[id.0].address {
-                Address::Local(local) => break format!("l{}", local.index()),
+                Address::Local(local) => {
+                    let index = local.index();
+                    break if self.module.storage[index] == Storage::Value {
+                        format!("l{index}")
+                    } else {
+                        format!("(*l{index})")
+                    };
+                }
                 Address::Global(global) => break format!("g{}", global.index()),
                 Address::Field(base, field) => {
                     path.push(field);
@@ -513,7 +674,7 @@ impl C<'_, '_> {
         result
     }
 
-    fn use_type(&mut self, ty: Type) {
+    pub(super) fn use_type(&mut self, ty: Type) {
         match ty {
             Type::String => self.services.string = true,
             Type::Record(id) => self.records[id.index()].layout = true,
@@ -562,7 +723,7 @@ impl C<'_, '_> {
         }
     }
 
-    fn prepared(&self, id: ConstantId, ty: Type, initializer: bool) -> String {
+    pub(super) fn prepared(&self, id: ConstantId, ty: Type, initializer: bool) -> String {
         self.constant(&self.module.constants[id.index()], ty, initializer)
     }
 
@@ -616,7 +777,12 @@ impl C<'_, '_> {
             Constant::Duration(value) => write!(result, "UINT64_C({value})").unwrap(),
             Constant::F32(value) => result.push_str(&float(u64::from(value.to_bits()), 23, 8, "f")),
             Constant::F64(value) => result.push_str(&float(value.to_bits(), 52, 11, "")),
-            Constant::Entity(id) => write!(result, "UINT64_C({})", id.index() + 1).unwrap(),
+            Constant::Entity(id) => write!(
+                result,
+                "UINT64_C({})",
+                self.module.world.location(*id).handle()
+            )
+            .unwrap(),
             Constant::String(value) => {
                 if !initializer {
                     result.push_str("(recs_string)");
@@ -688,6 +854,15 @@ pub(super) fn c_type(ty: Type) -> String {
     }
 }
 
+fn declaration(ty: Type, storage: Storage) -> String {
+    let name = c_type(ty);
+    match storage {
+        Storage::Value => format!("{name} "),
+        Storage::Shared => format!("const {name} *"),
+        Storage::Exclusive => format!("{name} *"),
+    }
+}
+
 fn stem(ty: Type) -> String {
     match ty {
         Type::String => "string".into(),
@@ -711,14 +886,18 @@ fn equal_args(ty: Type, left: &str, right: &str) -> String {
     }
 }
 
-fn location(source: &Source<'_>, lines: &[usize], span: Span) -> String {
+pub(super) fn location(source: &Source<'_>, lines: &[usize], span: Span) -> String {
+    bytes(&location_text(source, lines, span))
+}
+
+pub(super) fn location_text(source: &Source<'_>, lines: &[usize], span: Span) -> String {
     let offset = span.start as usize;
     let line = lines.partition_point(|&start| start <= offset) - 1;
     let column = source.text()[lines[line]..offset].chars().count() + 1;
-    bytes(&format!("{}:{}:{}", source.name(), line + 1, column))
+    format!("{}:{}:{}", source.name(), line + 1, column)
 }
 
-fn bytes(text: &str) -> String {
+pub(super) fn bytes(text: &str) -> String {
     let mut result = String::from("\"");
     for b in text.bytes() {
         match b {

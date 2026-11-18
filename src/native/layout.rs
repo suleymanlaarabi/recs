@@ -37,6 +37,7 @@ impl Layout {
 pub(super) enum Error {
     Cycle,
     TooLarge(DeclId),
+    WorldTooLarge(DeclId),
 }
 
 #[derive(Default)]

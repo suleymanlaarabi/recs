@@ -1,12 +1,14 @@
-//! Native scalar compilation. Only verified low-level modules reach C emission.
+//! Native compilation. Only verified low-level modules reach C emission.
 mod codegen;
 mod ecs;
 mod guards;
 mod layout;
+mod loans;
 mod low;
 mod lower;
 mod support;
 mod verify;
+mod world;
 
 #[cfg(test)]
 mod oracle;
@@ -37,6 +39,11 @@ fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
     let ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
     let low = lower::lower(&ecs).map_err(|error| match error {
         layout::Error::Cycle => CompileError::Defect("recursive record layout".into()),
+        layout::Error::WorldTooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
+            "N009",
+            hir.declaration_info[id.index()].span,
+            "static world exceeds target storage capacity",
+        )]),
         layout::Error::TooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
             "N009",
             hir.declaration_info[id.index()].span,

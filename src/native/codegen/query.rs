@@ -1,0 +1,247 @@
+use super::c::{C, c_type};
+use super::world::{column, scan_column};
+use crate::ir::{Site, Type};
+use crate::native::low::BlockId;
+use crate::native::world::{Availability, Binding, Handles, SmallScan};
+use std::fmt::Write;
+
+#[derive(Clone, Copy)]
+pub(super) struct ScanClone<'a> {
+    pub scan: usize,
+    pub table: usize,
+    part: usize,
+    plan: &'a SmallScan,
+}
+
+impl ScanClone<'_> {
+    pub fn label(self, block: BlockId) -> String {
+        let scan = self.scan;
+        let part = self.part;
+        if block == self.plan.next {
+            format!("q{scan}_{part}_next")
+        } else if self
+            .plan
+            .blocks
+            .binary_search_by_key(&block.0, |id| id.0)
+            .is_ok()
+        {
+            format!("q{scan}_{part}_b{}", block.0)
+        } else {
+            format!("b{}", block.0)
+        }
+    }
+}
+
+impl C<'_, '_> {
+    pub(super) fn scan_locals(&mut self, id: usize) {
+        let scan = &self.module.scans[id];
+        if scan.tables.is_empty() {
+            return;
+        }
+        self.line(format_args!("uint32_t q{id}_row;"));
+        let plan = &self.module.world_use.scans[id];
+        if plan.small.is_some() {
+            return;
+        }
+        if scan.tables.len() > 1 {
+            self.line(format_args!("uint32_t q{id}_table, q{id}_count;"));
+        }
+        match plan.source {
+            Handles::Unused => {}
+            Handles::Dense(_) => self.line(format_args!("uint64_t q{id}_entities;")),
+            Handles::Indirect(_) => self.line(format_args!("const uint64_t *q{id}_entities;")),
+        }
+        for col in &plan.columns {
+            if col.availability == Availability::Never {
+                continue;
+            }
+            let name = scan_column(id, col.component);
+            if col.address {
+                let ty = c_type(Type::Record(col.component));
+                let qualifier = self.column_qualifier(col.component);
+                self.line(format_args!("{qualifier}{ty} *{name};"));
+            } else if col.availability == Availability::Mixed {
+                self.line(format_args!("bool {name};"));
+            }
+        }
+    }
+
+    pub(super) fn scan_start(&mut self, id: usize, next: BlockId) {
+        let scan = &self.module.scans[id];
+        if self.module.world_use.scans[id].small.is_some() {
+            self.line(format_args!("goto b{};", next.0));
+            return;
+        }
+        match scan.tables.as_ref() {
+            [] => self.line(format_args!("goto b{};", next.0)),
+            &[table] => {
+                self.scan_table(id, table);
+                self.line(format_args!("goto q{id}_body;"));
+            }
+            _ => {
+                self.line(format_args!("q{id}_table = 0;"));
+                self.line(format_args!("goto q{id}_setup;"));
+            }
+        }
+    }
+
+    fn scan_table(&mut self, id: usize, table: usize) {
+        let world = &self.module.world;
+        let scan = &self.module.scans[id];
+        let storage = &world.tables[table];
+        self.line(format_args!("q{id}_row = 0;"));
+        if scan.tables.len() > 1 {
+            self.line(format_args!("q{id}_count = {};", storage.entities.len()));
+        }
+        let plan = &self.module.world_use.scans[id];
+        match plan.source {
+            Handles::Unused => {}
+            Handles::Dense(_) => self.line(format_args!(
+                "q{id}_entities = UINT64_C({});",
+                world.first_handle(table).unwrap()
+            )),
+            Handles::Indirect(_) => self.line(format_args!("q{id}_entities = w{table}_entities;")),
+        }
+        for col in &plan.columns {
+            let name = scan_column(id, col.component);
+            let exists = storage.column(col.component).is_some();
+            match (col.address, col.availability, exists) {
+                (_, Availability::Never, _) | (false, Availability::Always, _) => {}
+                (true, _, true) => {
+                    let base = column(table, col.component);
+                    self.line(format_args!("{name} = {base};"));
+                }
+                (true, _, false) => self.line(format_args!("{name} = NULL;")),
+                (false, Availability::Mixed, _) => self.line(format_args!("{name} = {exists};")),
+            }
+        }
+    }
+
+    pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+        let scan = &self.module.scans[id];
+        let world = &self.module.world;
+        match scan.tables.as_ref() {
+            [] => {
+                self.line(format_args!("goto b{};", end.0));
+                return;
+            }
+            &[table] => {
+                let count = world.tables[table].entities.len();
+                self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));
+            }
+            _ => {
+                self.line(format_args!(
+                    "if (++q{id}_row == q{id}_count) goto q{id}_advance;"
+                ));
+            }
+        }
+        writeln!(self.out, "q{id}_body:;").unwrap();
+        self.bind_scan_row(id, None);
+        self.line(format_args!("goto b{};", row.0));
+        if scan.tables.len() > 1 {
+            writeln!(self.out, "q{id}_advance:;").unwrap();
+            self.line(format_args!("++q{id}_table;"));
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!("switch (q{id}_table) {{"));
+            self.indent += 1;
+            for (part, &table) in scan.tables.iter().enumerate() {
+                self.line(format_args!("case {part}:"));
+                self.indent += 1;
+                self.scan_table(id, table);
+                self.line(format_args!("goto q{id}_body;"));
+                self.indent -= 1;
+            }
+            self.line(format_args!("default: goto b{};", end.0));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    pub(super) fn small_scan(
+        &mut self,
+        id: usize,
+        plan: &SmallScan,
+        row: BlockId,
+        end: BlockId,
+        result: Type,
+    ) {
+        let scan = &self.module.scans[id];
+        for (part, &table) in scan.tables.iter().enumerate() {
+            let clone = ScanClone {
+                scan: id,
+                table,
+                part,
+                plan,
+            };
+            if part != 0 {
+                writeln!(self.out, "q{id}_{part}_start:;").unwrap();
+            }
+            self.line(format_args!("q{id}_row = 0;"));
+            self.line(format_args!("goto q{id}_{part}_body;"));
+            let next = clone.label(plan.next);
+            writeln!(self.out, "{next}:;").unwrap();
+            let after = if part + 1 == scan.tables.len() {
+                format!("b{}", end.0)
+            } else {
+                format!("q{id}_{}_start", part + 1)
+            };
+            let count = self.module.world.tables[table].entities.len();
+            self.line(format_args!("if (++q{id}_row == {count}) goto {after};"));
+            writeln!(self.out, "q{id}_{part}_body:;").unwrap();
+            self.bind_scan_row(id, Some(table));
+            self.line(format_args!("goto {};", clone.label(row)));
+            for &block in &plan.blocks {
+                writeln!(self.out, "{}:;", clone.label(block)).unwrap();
+                self.emit_block(block, result, None, Some(clone));
+            }
+        }
+    }
+
+    fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {
+        let scan = &self.module.scans[id];
+        let world = &self.module.world;
+        let plan = &self.module.world_use.scans[id];
+        match plan.source {
+            Handles::Unused => {}
+            Handles::Dense(local) => {
+                let base = table.map_or_else(
+                    || format!("q{id}_entities"),
+                    |table| format!("UINT64_C({})", world.first_handle(table).unwrap()),
+                );
+                self.line(format_args!("l{} = {base} + q{id}_row;", local.index()));
+            }
+            Handles::Indirect(local) => {
+                let base = table.map_or_else(
+                    || format!("q{id}_entities"),
+                    |table| format!("w{table}_entities"),
+                );
+                self.line(format_args!("l{} = {base}[q{id}_row];", local.index()));
+            }
+        }
+        for &(local, binding) in &scan.bindings {
+            if !self.module.world_use.locals[local.index()] {
+                continue;
+            }
+            if let Binding::Column(component) = binding {
+                let col = plan.column(component);
+                let (value, nullable) = if let Some(table) = table {
+                    if world.tables[table].column(component).is_some() {
+                        (format!("{} + q{id}_row", column(table, component)), false)
+                    } else {
+                        ("NULL".into(), true)
+                    }
+                } else {
+                    let base = scan_column(id, component);
+                    let value = match col.availability {
+                        Availability::Never => "NULL".into(),
+                        Availability::Always => format!("{base} + q{id}_row"),
+                        Availability::Mixed => format!("{base} ? {base} + q{id}_row : NULL"),
+                    };
+                    (value, col.availability != Availability::Always)
+                };
+                self.line(format_args!("l{} = {value};", local.index()));
+                self.binding_loan_checks(Site::Flow(scan.next), local, nullable);
+            }
+        }
+    }
+}

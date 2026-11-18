@@ -1,7 +1,8 @@
 mod sequence;
 use sequence::{Event, Sequence};
 
-use super::{ecs, low::*};
+use super::{ecs, low::*, world};
+mod storage;
 use crate::ir::{Builtin, Constant, Flow, LocalId, Operation, Site, Type};
 use crate::syntax::ast::{Binary, DeclId, Unary};
 use std::ops::Range;
@@ -18,7 +19,11 @@ impl<'a> Verified<'a> {
 
 pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Result<Verified<'a>> {
     let hir = ecs.hir;
-    require(module.views.len() == module.temps.len(), "view table size")?;
+    require(
+        module.views.len() == module.temps.len() && module.references.len() == module.temps.len(),
+        "temporary metadata sizes",
+    )?;
+    storage::verify(hir, module)?;
     require(
         module.startup.len() == ecs.startup.len(),
         "startup slot count",
@@ -84,7 +89,14 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         )?;
     }
     let spans = crate::ir::scope_intervals(&hir.locals);
+    let mut bindings = vec![None; hir.locals.len()];
+    for node in &hir.flows {
+        if let Flow::Bind(local, value, _) = node.kind {
+            bindings[local.index()] = Some(value);
+        }
+    }
     let mut verifier = Verifier {
+        bindings,
         ecs,
         module,
         scopes: &spans,
@@ -109,6 +121,11 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         verifier.step_used.iter().all(|&used| used),
         "unverified instructions",
     )?;
+    require(
+        super::loans::Plan::bind(hir, module) == module.loans,
+        "loan comparison plan",
+    )?;
+    storage::plans(hir, module)?;
     Ok(Verified(module))
 }
 
@@ -123,6 +140,7 @@ struct Verifier<'a, 'h> {
     ecs: &'a ecs::Module<'h>,
     module: &'a Module<'h>,
     scopes: &'a [Range<u32>],
+    bindings: Vec<Option<crate::ir::ValueId>>,
     temp_state: Vec<TempState>,
     block_scopes: Vec<Option<Option<LocalId>>>,
     step_used: Vec<bool>,
@@ -134,7 +152,7 @@ struct Verifier<'a, 'h> {
     temps: Range<usize>,
 }
 
-impl Verifier<'_, '_> {
+impl<'a> Verifier<'a, '_> {
     fn function(&mut self, owner: DeclId, function: &Function) -> Result {
         let hir = self.ecs.hir;
         let decl = get(&hir.declarations, owner.index())?;
@@ -172,12 +190,102 @@ impl Verifier<'_, '_> {
             }
             self.sequence.prepare(hir, block.origin);
             self.steps(block.code.clone(), true, &mut locals)?;
-            self.sequence.finish()?;
-            let edges = match block.exit {
-                Exit::Jump(target) => [Some(target), None],
+            let outer = self.scope;
+            let (edges, inner) = match block.exit {
+                Exit::Jump(target) => ([Some(target), None], outer),
                 Exit::Branch(condition, yes, no) => {
                     require(self.take(condition)? == Type::Bool, "branch condition type")?;
-                    [Some(yes), Some(no)]
+                    ([Some(yes), Some(no)], outer)
+                }
+                Exit::Present {
+                    input,
+                    origin,
+                    alias,
+                    yes,
+                    no,
+                } => {
+                    let Flow::Present {
+                        value,
+                        alias: expected,
+                        ..
+                    } = hir.flows[block.origin.index()].kind
+                    else {
+                        return Err("presence flow origin".into());
+                    };
+                    require(
+                        origin == value && alias == expected,
+                        "presence binding origin",
+                    )?;
+                    let value = get(&hir.values, origin.index())?;
+                    require(
+                        matches!(value.place, crate::ir::Place::Optional { .. }),
+                        "presence input type",
+                    )?;
+                    match (input, value.operation.clone()) {
+                        (Presence::Scan { scan, source }, Operation::Local(expected)) => {
+                            require(source == expected, "wrong optional local")?;
+                            self.scan_scope(function, scan, source)?;
+                        }
+                        (
+                            Presence::Scan { scan, source },
+                            Operation::Access(input, crate::ir::Key::Component(_)),
+                        ) => {
+                            require(
+                                world::entity_source(hir, &self.bindings, input)
+                                    == world::EntitySource::Row(source),
+                                "unproved row entity",
+                            )?;
+                            self.scan_scope(function, scan, source)?;
+                        }
+                        (
+                            Presence::Static(entity, found),
+                            Operation::Access(input, crate::ir::Key::Component(component)),
+                        ) => {
+                            require(
+                                world::entity_source(hir, &self.bindings, input)
+                                    == world::EntitySource::Static(entity),
+                                "unproved static entity",
+                            )?;
+                            let at = self.module.world.location(entity);
+                            let expected = self.module.world.tables[at.table]
+                                .column(component)
+                                .is_some()
+                                .then_some(at);
+                            require(found == expected, "static presence or location")?;
+                        }
+                        (
+                            Presence::Dynamic(entity),
+                            Operation::Access(_, crate::ir::Key::Component(_)),
+                        ) => {
+                            require(self.take(entity)? == Type::Entity, "presence entity type")?;
+                        }
+                        _ => return Err("presence route differs from HIR".into()),
+                    }
+                    self.sequence.see(Event::Presence(origin))?;
+                    self.bind_scope(alias, value.ty, &mut locals)?;
+                    ([Some(yes), Some(no)], self.scope)
+                }
+                Exit::ScanStart { scan, next } => {
+                    let plan = self.scan(function, scan)?;
+                    require(
+                        matches!(hir.flows[block.origin.index()].kind, Flow::QueryStart { query, next }
+                        if plan.query == query && plan.next == next),
+                        "scan start origin",
+                    )?;
+                    require(
+                        matches!(get(&self.module.blocks, next.0)?.exit, Exit::ScanNext { scan: target, .. }
+                        if scan == target),
+                        "scan starts a different iterator",
+                    )?;
+                    ([Some(next), None], outer)
+                }
+                Exit::ScanNext { scan, row, end } => {
+                    let plan = self.scan(function, scan)?;
+                    require(plan.next == block.origin, "scan iterator origin")?;
+                    for &(local, _) in &plan.bindings {
+                        self.bind_scope(local, hir.locals[local.index()].ty, &mut locals)?;
+                    }
+                    ([Some(row), Some(end)], self.scope)
                 }
                 Exit::Return(result) => {
                     let ty = result
@@ -188,16 +296,18 @@ impl Verifier<'_, '_> {
                         ty == function.result && self.scope.is_none(),
                         "return type or missing cleanup",
                     )?;
-                    [None, None]
+                    ([None, None], self.scope)
                 }
             };
-            for (edge, expected) in edges
+            self.sequence.finish()?;
+            for ((edge, expected), scope) in edges
                 .into_iter()
                 .zip(hir.reachable_successors(block.origin))
+                .zip([inner, outer])
             {
                 match (edge, expected) {
                     (Some(edge), Some(expected)) => {
-                        self.edge(function, edge, self.scope)?;
+                        self.edge(function, edge, scope)?;
                         require(
                             self.module.blocks[edge.0].origin == expected,
                             "incorrect control-flow target",
@@ -210,6 +320,37 @@ impl Verifier<'_, '_> {
             require(self.live == 0, "temporary escapes a block")?;
         }
         require(locals.next().is_none(), "unused local declaration")?;
+        Ok(())
+    }
+
+    fn scan(&self, function: &Function, scan: usize) -> Result<&'a Scan> {
+        require(function.scans.contains(&scan), "scan outside function")?;
+        get(&self.module.scans, scan)
+    }
+
+    fn scan_scope(&self, function: &Function, scan: usize, local: LocalId) -> Result {
+        self.local_scope(local)?;
+        require(
+            self.scan(function, scan)?
+                .bindings
+                .iter()
+                .any(|&(bound, _)| bound == local),
+            "operand bound by a different scan",
+        )
+    }
+
+    fn bind_scope(
+        &mut self,
+        local: LocalId,
+        ty: Type,
+        locals: &mut impl Iterator<Item = LocalId>,
+    ) -> Result {
+        let info = get(&self.ecs.hir.locals, local.index())?;
+        require(
+            locals.next() == Some(local) && self.scope == info.previous && ty == info.ty,
+            "local binding scope or type",
+        )?;
+        self.scope = Some(local);
         Ok(())
     }
 
@@ -263,7 +404,37 @@ impl Verifier<'_, '_> {
                         !view || (self.module.stable(*place) && super::lower::viewable(ty)),
                         "invalid borrowed load",
                     )?;
-                    require(self.define_read(*out, view)? == ty, "load type")?;
+                    require(
+                        *get(&self.module.references, out.0)? == Storage::Value
+                            && self.define_read(*out, view)? == ty,
+                        "load type",
+                    )?;
+                }
+                Op::Borrow(out, place, site) => {
+                    self.sequence.see(Event::Borrow(*site))?;
+                    let value = get(&self.ecs.hir.values, site.index())?;
+                    let Operation::Unary(op @ (Unary::Borrow | Unary::BorrowMut), input) =
+                        value.operation
+                    else {
+                        return Err("borrow origin".into());
+                    };
+                    let write = op == Unary::BorrowMut;
+                    let mode = if write {
+                        Storage::Exclusive
+                    } else {
+                        Storage::Shared
+                    };
+                    require(
+                        get(&self.module.places, place.0)?.origin == input,
+                        "borrow target origin",
+                    )?;
+                    let ty = self.place(*place, write)?;
+                    require(
+                        *get(&self.module.references, out.0)? == mode
+                            && self.define_read(*out, false)? == ty
+                            && ty == value.ty,
+                        "borrow type or mode",
+                    )?;
                 }
                 Op::TakeField(out, from, field) => {
                     let ty = field_type(self.module, self.take(*from)?, *field)?;
@@ -329,7 +500,9 @@ impl Verifier<'_, '_> {
                     require(args.len() == function.parameters.len(), "call arity")?;
                     for (&temp, param) in args.iter().zip(function.parameters.clone()) {
                         require(
-                            self.take(temp)? == self.module.local_types[param as usize],
+                            *get(&self.module.references, temp.0)?
+                                == self.module.storage[param as usize]
+                                && self.consume(temp)? == self.module.local_types[param as usize],
                             "call argument type",
                         )?;
                     }
@@ -379,14 +552,9 @@ impl Verifier<'_, '_> {
                 }
                 Op::Bind(local, temp) => {
                     self.sequence.see(Event::Bind(*local))?;
-                    let local_data = get(&self.ecs.hir.locals, local.index())?;
-                    require(
-                        top && locals.next() == Some(*local)
-                            && self.scope == local_data.previous
-                            && self.take(*temp)? == local_data.ty,
-                        "local binding scope or type",
-                    )?;
-                    self.scope = Some(*local);
+                    require(top, "binding in nested expression")?;
+                    let ty = self.take(*temp)?;
+                    self.bind_scope(*local, ty, locals)?;
                 }
                 Op::Store(place, temp) => {
                     self.sequence
@@ -413,6 +581,10 @@ impl Verifier<'_, '_> {
     }
 
     fn define(&mut self, temp: Temp) -> Result<Type> {
+        require(
+            *get(&self.module.references, temp.0)? == Storage::Value,
+            "only borrows can produce references",
+        )?;
         self.define_read(temp, false)
     }
 
@@ -435,13 +607,29 @@ impl Verifier<'_, '_> {
 
     fn take(&mut self, temp: Temp) -> Result<Type> {
         require(
+            *get(&self.module.references, temp.0)? == Storage::Value,
+            "reference escapes argument",
+        )?;
+        self.consume(temp)
+    }
+
+    fn consume(&mut self, temp: Temp) -> Result<Type> {
+        require(
             !*get(&self.module.views, temp.0)?,
             "borrowed value escapes observation",
         )?;
-        self.observe(temp)
+        self.use_temp(temp)
     }
 
     fn observe(&mut self, temp: Temp) -> Result<Type> {
+        require(
+            *get(&self.module.references, temp.0)? == Storage::Value,
+            "reference observed as a value",
+        )?;
+        self.use_temp(temp)
+    }
+
+    fn use_temp(&mut self, temp: Temp) -> Result<Type> {
         let state = self.temp_state.get_mut(temp.0).ok_or("temporary ID")?;
         require(
             matches!(*state, TempState::Live(region) if region == self.region),
@@ -451,6 +639,15 @@ impl Verifier<'_, '_> {
         self.live -= 1;
         self.live_views -= usize::from(self.module.views[temp.0]);
         Ok(self.module.ty(temp))
+    }
+
+    fn local_scope(&self, id: LocalId) -> Result {
+        require(
+            self.scope.is_some_and(|top| {
+                self.scopes[id.index()].contains(&self.scopes[top.index()].start)
+            }),
+            "local outside active scope",
+        )
     }
 
     fn place(&self, id: PlaceId, write: bool) -> Result<Type> {
@@ -467,12 +664,7 @@ impl Verifier<'_, '_> {
                     return Ok(ty);
                 }
                 Address::Local(id) => {
-                    require(
-                        self.scope.is_some_and(|top| {
-                            self.scopes[id.index()].contains(&self.scopes[top.index()].start)
-                        }),
-                        "local outside active scope",
-                    )?;
+                    self.local_scope(id)?;
                     require(
                         !write
                             || matches!(

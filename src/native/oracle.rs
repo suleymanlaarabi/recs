@@ -1,12 +1,14 @@
-//! Scalar execution directly on ECS IR for differential tests.
+//! Logical execution directly on ECS IR for differential tests.
+mod world;
 use super::ecs;
+use crate::ir::Origin;
 use crate::ir::{
-    Builtin, Constant, ConstantId, DeclarationKind, FieldId, Flow, Hir, LocalId, Operation, Type,
-    ValueId,
+    AccessMode, AccessRoot, Builtin, Constant, ConstantId, DeclarationKind, EffectKind, FieldId,
+    Flow, FlowId, Hir, LocalId, Operation, Place, Site, Type, ValueId,
 };
 use crate::semantic::{eval, numeric};
 use crate::source::Span;
-use crate::syntax::ast::{Assign, Binary, DeclId};
+use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,12 +39,26 @@ pub(super) struct Fault {
     pub span: Span,
 }
 
-type Frame = HashMap<LocalId, Value>;
+#[derive(Default)]
+struct Frame {
+    call: Option<ValueId>,
+    locals: HashMap<LocalId, Binding>,
+    arguments: HashMap<ValueId, Address>,
+    scans: HashMap<FlowId, std::vec::IntoIter<DeclId>>,
+}
+
+enum Binding {
+    Owned(Value),
+    Alias(Address),
+    Absent,
+}
 type Result<T> = std::result::Result<T, Fault>;
 
 pub(super) struct Machine<'a> {
     hir: &'a Hir,
     pub globals: Vec<Option<Value>>,
+    pub entities: world::Entities,
+    frames: Vec<Frame>,
 }
 
 impl<'a> Machine<'a> {
@@ -59,36 +75,60 @@ impl<'a> Machine<'a> {
                 _ => None,
             })
             .collect();
-        Self { hir, globals }
+        Self {
+            hir,
+            globals,
+            entities: world::initial(hir),
+            frames: Vec::new(),
+        }
     }
 
     pub fn startup(&mut self, module: &ecs::Module<'_>) -> Result<()> {
         for inv in &module.startup {
-            self.call(inv.work, Vec::new())?;
+            self.call(inv.work, Vec::new(), None)?;
         }
         Ok(())
     }
 
-    fn call(&mut self, id: DeclId, args: Vec<Value>) -> Result<Value> {
+    fn call(&mut self, id: DeclId, args: Vec<Binding>, site: Option<ValueId>) -> Result<Value> {
+        let decl = &self.hir.declarations[id.index()];
+        self.frames.push(Frame {
+            call: site,
+            locals: decl.parameters.clone().map(LocalId).zip(args).collect(),
+            ..Frame::default()
+        });
+        let result = self.body(id);
+        self.frames.pop();
+        result
+    }
+
+    fn frame(&self) -> &Frame {
+        self.frames.last().unwrap()
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame {
+        self.frames.last_mut().unwrap()
+    }
+
+    fn body(&mut self, id: DeclId) -> Result<Value> {
         let hir = self.hir;
         let decl = &hir.declarations[id.index()];
-        let mut frame: Frame = decl.parameters.clone().map(LocalId).zip(args).collect();
         let mut flow = decl.root.expect("oracle body");
         loop {
             let node = &hir.flows[flow.index()];
             flow = match node.kind {
                 Flow::End => {
-                    assert!(frame.is_empty());
+                    assert!(self.frame().locals.is_empty());
                     return Ok(unit());
                 }
                 Flow::Jump(next) => next,
                 Flow::Evaluate(value, next) => {
-                    self.value(value, &frame)?;
+                    self.value(value)?;
                     next
                 }
                 Flow::Bind(local, value, next) => {
-                    let value = self.value(value, &frame)?;
-                    assert!(frame.insert(local, value).is_none());
+                    let value = self.value(value)?;
+                    self.bind(local, Binding::Owned(value));
                     next
                 }
                 Flow::Assign {
@@ -97,36 +137,69 @@ impl<'a> Machine<'a> {
                     value,
                     next,
                 } => {
-                    let place = Address::of(hir, target);
+                    let place = self.address(target);
                     let value = if op == Assign::Set {
-                        self.value(value, &frame)?
+                        self.value(value)?
                     } else {
-                        let old = self.read(&place, &frame).clone();
-                        let rhs = self.value(value, &frame)?;
+                        self.check(Site::Value(target), AccessMode::Read, None, &place)?;
+                        let old = self.read(&place).clone();
+                        let rhs = self.value(value)?;
                         let ty = hir.values[target.index()].ty;
                         binary(assign_op(op), &old, &rhs, ty, node.span)?
                     };
-                    *self.write(&place, &mut frame) = value;
+                    self.check(Site::Value(target), AccessMode::Write, None, &place)?;
+                    *self.write(&place) = value;
                     next
                 }
                 Flow::Branch { condition, yes, no } => {
-                    if self.value(condition, &frame)?.truth() {
+                    if self.value(condition)?.truth() {
                         yes
                     } else {
                         no
                     }
                 }
+                Flow::Present {
+                    value,
+                    alias,
+                    yes,
+                    no,
+                } => {
+                    if let Some(address) = self.optional(value)? {
+                        self.bind_alias(Site::Flow(flow), alias, address)?;
+                        yes
+                    } else {
+                        no
+                    }
+                }
+                Flow::QueryStart { query, next } => {
+                    let matching = world::matching(hir, &self.entities, query);
+                    self.frame_mut().scans.insert(next, matching.into_iter());
+                    next
+                }
+                Flow::QueryNext {
+                    query,
+                    ref locals,
+                    row,
+                    end,
+                } => {
+                    if let Some(entity) = self.frame_mut().scans.get_mut(&flow).unwrap().next() {
+                        self.bind_row(Site::Flow(flow), query, locals.clone(), entity)?;
+                        row
+                    } else {
+                        end
+                    }
+                }
                 Flow::Leave { from, until, next } => {
-                    release(hir, &mut frame, Some(from), until);
+                    release(hir, &mut self.frame_mut().locals, Some(from), until);
                     next
                 }
                 Flow::Return(value, active) => {
                     let result = value
-                        .map(|value| self.value(value, &frame))
+                        .map(|value| self.value(value))
                         .transpose()?
                         .unwrap_or_else(unit);
-                    release(hir, &mut frame, active, None);
-                    assert!(frame.is_empty());
+                    release(hir, &mut self.frame_mut().locals, active, None);
+                    assert!(self.frame().locals.is_empty());
                     return Ok(result);
                 }
                 _ => unreachable!("unsupported oracle flow"),
@@ -134,7 +207,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn value(&mut self, id: ValueId, frame: &Frame) -> Result<Value> {
+    fn value(&mut self, id: ValueId) -> Result<Value> {
         let hir = self.hir;
         let value = &hir.values[id.index()];
         let ty = value.ty;
@@ -143,29 +216,41 @@ impl<'a> Machine<'a> {
             span: value.span,
         };
         Ok(match &value.operation {
-            Operation::Local(..) | Operation::Global(..) => {
-                self.read(&Address::of(hir, id), frame).clone()
+            Operation::Global(decl)
+                if matches!(
+                    hir.declaration_info[decl.index()].kind,
+                    DeclarationKind::Entity
+                ) =>
+            {
+                Value::Scalar(Constant::Entity(*decl))
+            }
+            Operation::Local(..) | Operation::Global(..) | Operation::Field(..)
+                if matches!(value.place, Place::Addressable { .. }) =>
+            {
+                let place = self.address(id);
+                self.check(Site::Value(id), AccessMode::Read, None, &place)?;
+                self.read(&place).clone()
             }
             Operation::Literal(value) => Value::Scalar(value.clone()),
             Operation::Default(field) => prepared(hir, hir.fields[field.index()].prepared.unwrap()),
             Operation::Field(base, field) => {
-                let Value::Record(owner, mut fields) = self.value(*base, frame)? else {
+                let Value::Record(owner, mut fields) = self.value(*base)? else {
                     unreachable!("oracle field receiver");
                 };
                 fields.swap_remove(member(hir, owner, *field))
             }
             Operation::Unary(op, arg) => {
-                let arg = self.value(*arg, frame)?;
+                let arg = self.value(*arg)?;
                 Value::Scalar(numeric::unary(*op, arg.scalar(), ty).ok_or_else(|| fault("N101"))?)
             }
             Operation::Binary(op, left, right) => {
                 let ty = hir.values[left.index()].ty;
-                let left = self.value(*left, frame)?;
-                let right = self.value(*right, frame)?;
+                let left = self.value(*left)?;
+                let right = self.value(*right)?;
                 binary(*op, &left, &right, ty, value.span)?
             }
             Operation::Cast(input) => {
-                let input = self.value(*input, frame)?;
+                let input = self.value(*input)?;
                 Value::Scalar(numeric::cast(input.scalar(), ty).ok_or_else(|| fault("N103"))?)
             }
             Operation::ShortCircuit {
@@ -173,19 +258,37 @@ impl<'a> Machine<'a> {
                 right,
                 evaluate_right_on,
             } => {
-                let left = self.value(*left, frame)?;
+                let left = self.value(*left)?;
                 if left.truth() == *evaluate_right_on {
-                    self.value(*right, frame)?
+                    self.value(*right)?
                 } else {
                     left
                 }
             }
             Operation::Call(callee, args) => {
-                let args = self.arguments(args.clone(), frame)?;
-                self.call(*callee, args)?
+                let mut bindings = Vec::with_capacity(args.len());
+                for index in args.clone() {
+                    let arg = hir.operands[index as usize];
+                    let binding = match hir.values[arg.index()].operation {
+                        Operation::Unary(op @ (Unary::Borrow | Unary::BorrowMut), input) => {
+                            let mode = if op == Unary::Borrow {
+                                AccessMode::Read
+                            } else {
+                                AccessMode::Write
+                            };
+                            let address = self.address(input);
+                            self.check(Site::Value(arg), mode, None, &address)?;
+                            self.frame_mut().arguments.insert(arg, address.clone());
+                            Binding::Alias(address)
+                        }
+                        _ => Binding::Owned(self.value(arg)?),
+                    };
+                    bindings.push(binding);
+                }
+                self.call(*callee, bindings, Some(id))?
             }
             Operation::Builtin(op, args) => {
-                let args = self.arguments(args.clone(), frame)?;
+                let args = self.arguments(args.clone())?;
                 if matches!(op, Builtin::Copy) {
                     args.into_iter().next().unwrap()
                 } else {
@@ -202,13 +305,13 @@ impl<'a> Machine<'a> {
                 let mut fields = vec![unit(); range.len()];
                 for &(field, value) in &hir.record_fields[range.start as usize..range.end as usize]
                 {
-                    fields[member(hir, owner, field)] = self.value(value, frame)?;
+                    fields[member(hir, owner, field)] = self.value(value)?;
                 }
                 Value::Record(owner, fields)
             }
             Operation::String(parts) => {
                 let mut text = String::new();
-                for value in self.arguments(parts.clone(), frame)? {
+                for value in self.arguments(parts.clone())? {
                     eval::append(&mut text, value.scalar()).unwrap();
                 }
                 Value::Scalar(Constant::String(text.into()))
@@ -217,17 +320,95 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn arguments(&mut self, args: std::ops::Range<u32>, frame: &Frame) -> Result<Vec<Value>> {
-        args.map(|arg| self.value(self.hir.operands[arg as usize], frame))
+    fn arguments(&mut self, args: std::ops::Range<u32>) -> Result<Vec<Value>> {
+        args.map(|arg| self.value(self.hir.operands[arg as usize]))
             .collect()
     }
 
-    fn read<'m>(&'m self, place: &Address, frame: &'m Frame) -> &'m Value {
+    fn bind(&mut self, local: LocalId, binding: Binding) {
+        assert!(self.frame_mut().locals.insert(local, binding).is_none());
+    }
+
+    fn bind_alias(&mut self, site: Site, local: LocalId, address: Address) -> Result<()> {
+        for mode in [AccessMode::Read, AccessMode::Write] {
+            self.check(site, mode, Some(local), &address)?;
+        }
+        self.bind(local, Binding::Alias(address));
+        Ok(())
+    }
+
+    fn optional(&mut self, id: ValueId) -> Result<Option<Address>> {
+        Ok(match self.hir.values[id.index()].operation {
+            Operation::Access(input, crate::ir::Key::Component(key)) => match self.value(input)? {
+                Value::Scalar(Constant::Entity(entity))
+                    if self
+                        .entities
+                        .get(&entity)
+                        .is_some_and(|entries| entries.contains_key(&key)) =>
+                {
+                    Some(Address {
+                        root: Root::Data(entity, key),
+                        fields: Vec::new(),
+                    })
+                }
+                _ => None,
+            },
+            Operation::Local(local) => match &self.frame().locals[&local] {
+                Binding::Alias(address) => Some(address.clone()),
+                Binding::Absent => None,
+                Binding::Owned(_) => unreachable!("owned optional binding"),
+            },
+            _ => unreachable!("invalid optional input"),
+        })
+    }
+
+    fn address(&self, mut id: ValueId) -> Address {
+        let mut fields = Vec::new();
+        loop {
+            match self.hir.values[id.index()].operation {
+                Operation::Global(global) => {
+                    fields.reverse();
+                    return Address {
+                        root: Root::Global(global),
+                        fields,
+                    };
+                }
+                Operation::Local(local) => {
+                    fields.reverse();
+                    return match &self.frame().locals[&local] {
+                        Binding::Owned(_) => Address {
+                            root: Root::Local(self.frames.len() - 1, local),
+                            fields,
+                        },
+                        Binding::Alias(address) => {
+                            let mut address = address.clone();
+                            address.fields.extend(fields);
+                            address
+                        }
+                        Binding::Absent => unreachable!("absent address"),
+                    };
+                }
+                Operation::Field(base, field) => {
+                    fields.push(field);
+                    id = base;
+                }
+                _ => unreachable!("unsupported address"),
+            }
+        }
+    }
+
+    fn read(&self, place: &Address) -> &Value {
         let mut value = match place.root {
-            Root::Local(local) => &frame[&local],
+            Root::Local(frame, local) => {
+                let Binding::Owned(value) = &self.frames[frame].locals[&local] else {
+                    unreachable!()
+                };
+                value
+            }
             Root::Global(global) => self.globals[global.index()].as_ref().unwrap(),
+            Root::Data(entity, key) => self.entities[&entity][&key].as_ref().unwrap(),
         };
-        for &field in place.fields.iter().rev() {
+        for &field in &place.fields {
             let Value::Record(owner, fields) = value else {
                 unreachable!()
             };
@@ -236,12 +417,26 @@ impl<'a> Machine<'a> {
         value
     }
 
-    fn write<'m>(&'m mut self, place: &Address, frame: &'m mut Frame) -> &'m mut Value {
+    fn write(&mut self, place: &Address) -> &mut Value {
         let mut value = match place.root {
-            Root::Local(local) => frame.get_mut(&local).unwrap(),
+            Root::Local(frame, local) => {
+                let Binding::Owned(value) = self.frames[frame].locals.get_mut(&local).unwrap()
+                else {
+                    unreachable!()
+                };
+                value
+            }
             Root::Global(global) => self.globals[global.index()].as_mut().unwrap(),
+            Root::Data(entity, key) => self
+                .entities
+                .get_mut(&entity)
+                .unwrap()
+                .get_mut(&key)
+                .unwrap()
+                .as_mut()
+                .unwrap(),
         };
-        for &field in place.fields.iter().rev() {
+        for &field in &place.fields {
             let Value::Record(owner, fields) = value else {
                 unreachable!()
             };
@@ -249,33 +444,116 @@ impl<'a> Machine<'a> {
         }
         value
     }
+
+    fn check(
+        &self,
+        site: Site,
+        mode: AccessMode,
+        alias: Option<LocalId>,
+        second: &Address,
+    ) -> Result<()> {
+        for check in &self.hir.analysis.alias_checks {
+            if (check.second.start, check.second.mode, check.second.alias) != (site, mode, alias) {
+                continue;
+            }
+            let mut frame = self.frames.len() - 1;
+            let conflicts = |frame| {
+                let frame: &Frame = &self.frames[frame];
+                let first = match (check.first.alias, check.first.start) {
+                    (Some(local), _) => match frame.locals.get(&local) {
+                        Some(Binding::Alias(address)) => Some(address),
+                        _ => None,
+                    },
+                    (None, Site::Value(site)) => frame.arguments.get(&site),
+                    _ => unreachable!("oracle loan origin"),
+                };
+                first.is_some_and(|first| first.overlaps(second))
+            };
+            let found = if let Some((root_call, mut effect)) = check.through_call {
+                while let Some((_, next)) = self.hir.analysis.effects[effect.index()].via {
+                    effect = next;
+                }
+                let EffectKind::Access(access, _) = self.hir.analysis.effects[effect.index()].kind
+                else {
+                    unreachable!("oracle access effect");
+                };
+                let mut parameter = match self.hir.analysis.accesses[access.index()].root {
+                    AccessRoot::Parameter(local) => Some(local),
+                    _ => None,
+                };
+                let mut found = false;
+                while let Some(call) = self.frames[frame].call {
+                    frame -= 1;
+                    if call == root_call && parameter.is_none() && conflicts(frame) {
+                        found = true;
+                        break;
+                    }
+                    if let Some(local) = parameter {
+                        let Some(next) = passed_parameter(self.hir, call, local) else {
+                            break;
+                        };
+                        parameter = next;
+                    }
+                }
+                found
+            } else {
+                conflicts(frame)
+            };
+            if found {
+                return Err(Fault {
+                    code: "N105",
+                    span: super::loans::span(self.hir, site),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Root {
     Global(DeclId),
-    Local(LocalId),
+    Local(usize, LocalId),
+    Data(DeclId, DeclId),
 }
 
+#[derive(Clone)]
 struct Address {
     root: Root,
     fields: Vec<FieldId>,
 }
 
 impl Address {
-    fn of(hir: &Hir, mut id: ValueId) -> Self {
-        let mut fields = Vec::new();
-        let root = loop {
-            match hir.values[id.index()].operation {
-                Operation::Global(global) => break Root::Global(global),
-                Operation::Local(local) => break Root::Local(local),
-                Operation::Field(base, field) => {
-                    fields.push(field);
-                    id = base;
-                }
-                _ => unreachable!("unsupported address"),
+    fn overlaps(&self, other: &Self) -> bool {
+        self.root == other.root
+            && (self.fields.starts_with(&other.fields) || other.fields.starts_with(&self.fields))
+    }
+}
+
+// Walk the actual pending call frames. An owned caller local stops the
+// provenance chain. A world alias or global starts an independent chain.
+fn passed_parameter(hir: &Hir, call: ValueId, parameter: LocalId) -> Option<Option<LocalId>> {
+    let Operation::Call(callee, ref args) = hir.values[call.index()].operation else {
+        unreachable!()
+    };
+    let index = parameter.0 - hir.declarations[callee.index()].parameters.start;
+    let argument = hir.operands[(args.start + index) as usize];
+    let Operation::Unary(_, mut target) = hir.values[argument.index()].operation else {
+        unreachable!()
+    };
+    loop {
+        match hir.values[target.index()].operation {
+            Operation::Field(base, _) => target = base,
+            Operation::Global(_) => return Some(None),
+            Operation::Local(local) => {
+                return match hir.locals[local.index()].origin {
+                    Origin::Parameter(PassMode::Shared | PassMode::Exclusive) => Some(Some(local)),
+                    Origin::Presence(_) | Origin::Query(..) => Some(None),
+                    _ => None,
+                };
             }
-        };
-        Self { root, fields }
+            _ => unreachable!("oracle reference argument"),
+        }
     }
 }
 
@@ -296,7 +574,12 @@ fn prepared(hir: &Hir, id: ConstantId) -> Value {
     }
 }
 
-fn release(hir: &Hir, frame: &mut Frame, mut from: Option<LocalId>, until: Option<LocalId>) {
+fn release(
+    hir: &Hir,
+    frame: &mut HashMap<LocalId, Binding>,
+    mut from: Option<LocalId>,
+    until: Option<LocalId>,
+) {
     while from != until {
         let local = from.unwrap();
         assert!(frame.remove(&local).is_some());

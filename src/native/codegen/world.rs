@@ -1,0 +1,288 @@
+use super::c::{C, c_type, t};
+use crate::ir::{LocalId, Site, Type};
+use crate::native::low::Presence;
+use crate::native::world::{Availability, ColumnUse, Initial, Route, STATIC_HANDLE_BASE, record};
+use crate::syntax::ast::DeclId;
+
+pub(super) fn column(table: usize, component: DeclId) -> String {
+    format!("w{table}_c{}", component.index())
+}
+
+impl C<'_, '_> {
+    pub(super) fn world_storage(&mut self) {
+        let world = &self.module.world;
+        let used = &self.module.world_use;
+        for (table, storage) in world.tables.iter().enumerate() {
+            for ((col, &emit), &initial) in storage
+                .columns
+                .iter()
+                .zip(&used.columns[table])
+                .zip(&used.initial[table])
+            {
+                if emit == ColumnUse::Unused {
+                    continue;
+                }
+                let ty = Type::Record(col.component);
+                self.use_type(ty);
+                let name = column(table, col.component);
+                let cty = c_type(ty);
+                let len = col.values.len();
+                if initial != Initial::Image {
+                    self.line(format_args!("static {cty} {name}[{len}];"));
+                    continue;
+                }
+                let qualifier = self.column_qualifier(col.component);
+                self.line(format_args!("static {qualifier}{cty} {name}[{len}] = {{"));
+                self.indent += 1;
+                for &value in &col.values {
+                    let value = self.prepared(value, ty, true);
+                    self.line(format_args!("{value},"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}};"));
+            }
+            if used.entity_arrays[table] {
+                self.line(format_args!(
+                    "static const uint64_t w{table}_entities[] = {{"
+                ));
+                self.indent += 1;
+                for &entity in &storage.entities {
+                    let handle = world.location(entity).handle();
+                    self.line(format_args!("UINT64_C({handle}),"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}};"));
+            }
+        }
+        if used.locations {
+            let ty = if used.location_rows {
+                "struct { uint32_t table, row; }"
+            } else {
+                "uint32_t"
+            };
+            self.line(format_args!("static const {ty} recs_locations[] = {{"));
+            self.indent += 1;
+            for &entity in &world.entities {
+                let at = world.location(entity);
+                if used.location_rows {
+                    self.line(format_args!("{{{}, {}}},", at.table, at.row));
+                } else {
+                    self.line(format_args!("{},", at.table));
+                }
+            }
+            self.indent -= 1;
+            self.line(format_args!("}};"));
+        }
+        for (index, route) in used.routes.iter().enumerate() {
+            if let Some((route, address)) = route {
+                self.route(DeclId::from_index(index), route, *address);
+            }
+        }
+    }
+
+    pub(super) fn world_constructor(&mut self) -> bool {
+        if !self
+            .module
+            .world_use
+            .initial
+            .iter()
+            .flatten()
+            .any(|&choice| choice == Initial::Repeat)
+        {
+            return false;
+        }
+        self.line(format_args!("static void recs_world_init(void) {{"));
+        self.indent += 1;
+        for (table, storage) in self.module.world.tables.iter().enumerate() {
+            for (col, &initial) in storage
+                .columns
+                .iter()
+                .zip(&self.module.world_use.initial[table])
+            {
+                if initial != Initial::Repeat {
+                    continue;
+                }
+                let ty = Type::Record(col.component);
+                let name = column(table, col.component);
+                let value = self.prepared(col.values[0], ty, true);
+                let ty = c_type(ty);
+                self.line(format_args!("const {ty} init_{name} = {value};"));
+                self.line(format_args!(
+                    "for (uint32_t row = 0; row < {}; ++row) {{",
+                    col.values.len()
+                ));
+                self.indent += 1;
+                self.line(format_args!("{name}[row] = init_{name};"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        true
+    }
+
+    pub(super) fn world_drop(&mut self) {
+        for (table, storage) in self.module.world.tables.iter().enumerate() {
+            for (col, &used) in storage
+                .columns
+                .iter()
+                .zip(&self.module.world_use.columns[table])
+            {
+                let ty = Type::Record(col.component);
+                if used != ColumnUse::Unused
+                    && !self.module.world_use.read_only(col.component)
+                    && self.module.layouts.get(ty).owned
+                {
+                    self.line(format_args!(
+                        "for (uint32_t row = 0; row < {}; ++row) {{",
+                        col.values.len()
+                    ));
+                    self.indent += 1;
+                    let name = column(table, col.component);
+                    self.drop_value(ty, &format!("{name}[row]"));
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
+            }
+        }
+    }
+
+    pub(super) fn column_qualifier(&self, component: DeclId) -> &'static str {
+        if self.module.world_use.read_only(component) {
+            "const "
+        } else {
+            ""
+        }
+    }
+
+    fn route(&mut self, component: DeclId, route: &Route, address: bool) {
+        let id = component.index();
+        let ty = if address {
+            let ty = Type::Record(component);
+            self.use_type(ty);
+            format!("{}{} *", self.column_qualifier(component), c_type(ty))
+        } else {
+            "bool".into()
+        };
+        let missing = if address { "NULL" } else { "false" };
+        self.line(format_args!(
+            "static inline {ty} recs_find_{id}(uint64_t entity) {{"
+        ));
+        self.indent += 1;
+        match route {
+            Route::Missing => {
+                self.line(format_args!("(void)entity;"));
+                self.line(format_args!("return {missing};"));
+            }
+            Route::Dense { table, first } => {
+                let len = self.module.world.tables[*table].entities.len();
+                self.line(format_args!("uint64_t row = entity - UINT64_C({first});"));
+                if address {
+                    let name = column(*table, component);
+                    self.line(format_args!("return row < {len} ? &{name}[row] : NULL;"));
+                } else {
+                    self.line(format_args!("return row < {len};"));
+                }
+            }
+            Route::Located(tables) => {
+                let len = self.module.world.entities.len();
+                self.line(format_args!(
+                    "uint64_t slot = entity - UINT64_C({STATIC_HANDLE_BASE});"
+                ));
+                self.line(format_args!("if (slot >= {len}) return {missing};"));
+                let member = if self.module.world_use.location_rows {
+                    ".table"
+                } else {
+                    ""
+                };
+                self.line(format_args!("switch (recs_locations[slot]{member}) {{"));
+                self.indent += 1;
+                for &table in tables {
+                    if address {
+                        let name = column(table, component);
+                        self.line(format_args!(
+                            "case {table}: return &{name}[recs_locations[slot].row];"
+                        ));
+                    } else {
+                        self.line(format_args!("case {table}:"));
+                    }
+                }
+                if !address {
+                    self.line(format_args!("return true;"));
+                }
+                self.line(format_args!("default: return {missing};"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    pub(super) fn present(
+        &mut self,
+        input: Presence,
+        alias: LocalId,
+        yes: &str,
+        no: &str,
+        site: Site,
+        known_table: Option<usize>,
+    ) {
+        let local = alias.index();
+        let component = record(self.module.local_types[local]);
+        let address = self.module.world_use.locals[local];
+        match input {
+            Presence::Static(_, Some(at)) => {
+                if address {
+                    let name = column(at.table, component);
+                    self.line(format_args!("l{local} = &{name}[{}];", at.row));
+                }
+            }
+            Presence::Static(_, None) => {
+                self.line(format_args!("goto {no};"));
+                return;
+            }
+            Presence::Dynamic(entity) => {
+                let find = format!("recs_find_{}({})", component.index(), t(entity));
+                if address {
+                    self.line(format_args!("l{local} = {find};"));
+                    self.line(format_args!("if (!l{local}) goto {no};"));
+                } else {
+                    self.line(format_args!("if (!{find}) goto {no};"));
+                }
+            }
+            Presence::Scan { scan, .. } if let Some(table) = known_table => {
+                if self.module.world.tables[table].column(component).is_none() {
+                    self.line(format_args!("goto {no};"));
+                    return;
+                }
+                if address {
+                    let name = column(table, component);
+                    self.line(format_args!("l{local} = {name} + q{scan}_row;"));
+                }
+            }
+            Presence::Scan { scan, .. } => {
+                let plan = self.module.world_use.scans[scan].column(component);
+                let base = scan_column(scan, component);
+                match plan.availability {
+                    Availability::Never => {
+                        self.line(format_args!("goto {no};"));
+                        return;
+                    }
+                    Availability::Mixed => self.line(format_args!("if (!{base}) goto {no};")),
+                    Availability::Always => {}
+                }
+                if address {
+                    self.line(format_args!("l{local} = {base} + q{scan}_row;"));
+                }
+            }
+        }
+        self.binding_loan_checks(site, alias, false);
+        self.line(format_args!("goto {yes};"));
+    }
+}
+
+pub(super) fn scan_column(scan: usize, component: DeclId) -> String {
+    format!("q{scan}_c{}", component.index())
+}

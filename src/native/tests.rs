@@ -457,3 +457,238 @@ fn set_inputs(oracle: &mut oracle::Machine<'_>, values: impl IntoIterator<Item =
         *slot = Some(oracle::Value::Scalar(value));
     }
 }
+
+fn declaration(hir: &crate::ir::Hir, source: &Source<'_>, name: &str) -> usize {
+    hir.declarations
+        .iter()
+        .position(|decl| {
+            decl.name
+                .is_some_and(|span| &source.text()[span.start as usize..span.end as usize] == name)
+        })
+        .unwrap()
+}
+
+#[test]
+fn static_world_scans_and_reference_writes_match_the_oracle() {
+    let source = source(
+        r#"
+struct Data(x: f64 = 1.0, y: i32 = 2, target: entity = later)
+struct Text(value: string = "seed")
+struct Missing()
+tag Active()
+prefab Seed { Data Text Active }
+first : Seed {}
+later { Data: {x: 2.0} }
+last : Seed {}
+alone { Active }
+query Scan(e: entity, d: Data, opt: ?Text)
+mut snapshot: string = "";
+mut total: f64 = 0.0;
+fn add(x: &mut f64, y: &i32) { x += y as f64; }
+fn reborrow(d: &mut Data) { add(&mut d.x, &d.y); }
+fn find(wanted: entity) -> string {
+    for e, d, opt in Scan {
+        let temporary = "row{d.x}";
+        if e != wanted { continue; }
+        if let t = opt { return "{t.value}{temporary}"; }
+        break;
+    }
+    return "absent";
+}
+fn observe(value: string) -> string { return value; }
+fn change(value: &mut string) -> string { value = "changed"; return "append"; }
+system Start in Startup {
+    if let d = first[Data] {
+        reborrow(&mut d);
+        if d.target == later { total = 1.0; }
+    }
+    for e, d, opt in Scan {
+        if let checked = e[Data] { total += checked.x; }
+        if let t = opt {
+            if e == first { t.value = "owned{d.x}"; }
+        }
+    }
+    for Active, !Data { total += 10.0; }
+    for d: Missing { total += 1000.0; }
+    for d: Data, !Active { total += d.x; }
+    if let d = first[Data] {
+        let previous = copy(d);
+        d.x = d.x + 1.0;
+        total += previous.x + d.x;
+    }
+    mut local = observe("old");
+    let captured = "{local}{change(&mut local)}";
+    let firstText = find(first);
+    let lastText = find(last);
+    let absent = find(later);
+    snapshot = "{firstText}:{lastText}:{absent}:{total}:{captured}:{local}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let mut oracle = oracle::Machine::new(&ecs);
+    oracle.startup(&ecs).unwrap();
+    let snapshot = declaration(&hir, &source, "snapshot");
+    let oracle::Value::Scalar(Constant::String(expected)) =
+        oracle.globals[snapshot].as_ref().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        expected.as_ref(),
+        "owned3row4:seedrow1:absent:26:oldappend:changed"
+    );
+    let mut code = emit_c(&source, &hir).unwrap();
+    code.insert_str(0, "#include <stdio.h>\n");
+    let startup = format!("f{}();", declaration(&hir, &source, "Start"));
+    let after_startup = code.rfind(&startup).unwrap() + startup.len();
+    code.insert_str(
+        after_startup,
+        &format!("\n    fwrite(g{snapshot}.data, 1, g{snapshot}.length, stdout);"),
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let native = success(Command::new(scratch.build(&code, opt)).output().unwrap());
+        assert_eq!(native, expected.as_bytes());
+    }
+}
+
+#[test]
+fn static_world_residual_routes_preserve_absence_and_loan_witnesses() {
+    let source = source(
+        r#"
+struct Data(x: i32 = 0, y: i32 = 0)
+tag Other()
+first { Data }
+empty {}
+other { Data Other }
+mut selection: entity = first;
+mut test: i32 = 0;
+mut result: i32 = 0;
+fn inspect(target: entity) {
+    if let second = target[Data] { second.x = 7; }
+}
+fn relay(target: entity, flag: bool) {
+    if flag { inspect(target); }
+    else { inspect(target); }
+}
+fn set(x: &mut i32) { x = 7; }
+fn pass(target: entity, own: &mut Data) {
+    set(&mut own.x);
+    if let external = target[Data] { set(&mut external.x); }
+}
+fn recurse(target: entity, depth: u32) -> unit {
+    if depth > 0 {
+        recurse(target, depth - 1);
+        return;
+    }
+    inspect(target);
+}
+fn both(x: &mut i32, y: &mut i32) { x = 8; y = 9; }
+system Start in Startup {
+    if let firstLoan = first[Data] {
+        if test == 0 {
+            if let second = selection[Data] { second.x = 3; }
+        } else if test == 1 || test == 3 {
+            relay(selection, test == 1);
+        } else if test == 4 {
+            for row: Data { row.x = 9; }
+        } else if test == 5 {
+            pass(selection, &mut firstLoan);
+        } else if test == 6 {
+            recurse(selection, 2);
+        } else {
+            if let second = selection[Data] {
+                both(&mut firstLoan.x, &mut second.y);
+            }
+        }
+        firstLoan.y = firstLoan.y + 4;
+        result = firstLoan.y;
+    }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let id = |name| crate::syntax::ast::DeclId::from_index(declaration(&hir, &source, name));
+    let code = emit_c(&source, &hir).unwrap();
+    let selection = id("selection").index();
+    let test = id("test").index();
+    let result = id("result").index();
+    let code = observable(
+        code,
+        &format!(
+            r#"int main(int argc, char **argv) {{
+            (void)argc;
+            g{selection} = strtoull(argv[1], NULL, 10);
+            g{test} = atoi(argv[2]);
+            recs_delivery_main();
+            printf("%d\n", g{result});
+        }}"#
+        ),
+    );
+    let scratch = Scratch::new();
+    let cases = [
+        (1u64 << 32, "first", 0),
+        (1u64 << 32, "first", 1),
+        (1u64 << 32, "first", 3),
+        (1u64 << 32, "first", 4),
+        (1u64 << 32, "first", 5),
+        ((1u64 << 32) | 1, "empty", 5),
+        (1u64 << 32, "first", 6),
+        ((1u64 << 32) | 1, "empty", 0),
+        ((1u64 << 32) | 2, "other", 1),
+        (1u64 << 33, "result", 0),
+        ((1u64 << 32) | 99, "result", 1),
+        (0, "result", 0),
+        ((1u64 << 32) | 2, "other", 2),
+    ];
+    for opt in OPTIMIZATIONS {
+        let bin = scratch.build(&code, opt);
+        for (handle, target, mode) in cases {
+            let mut oracle = oracle::Machine::new(&ecs);
+            oracle.globals[selection] = Some(oracle::Value::Scalar(Constant::Entity(id(target))));
+            oracle.globals[test] = Some(oracle::Value::Scalar(Constant::Int(mode)));
+            let expected = oracle.startup(&ecs);
+            let output = Command::new(&bin)
+                .args([handle.to_string(), mode.to_string()])
+                .output()
+                .unwrap();
+            if let Err(fault) = expected {
+                assert_eq!(fault.code, "N105");
+                let diagnostic = String::from_utf8(output.stderr).unwrap();
+                assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+                let line = source.text()[..fault.span.start as usize]
+                    .bytes()
+                    .filter(|&byte| byte == b'\n')
+                    .count()
+                    + 1;
+                let column = source.text()[..fault.span.start as usize]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap()
+                    .chars()
+                    .count()
+                    + 1;
+                assert!(
+                    diagnostic.contains(&format!("fixture.ecs:{line}:{column}")),
+                    "{diagnostic}"
+                );
+                assert!(
+                    diagnostic.contains("error[N105]") && diagnostic.contains("loan starts here"),
+                    "{diagnostic}"
+                );
+                if mode == 1 || mode == 3 {
+                    assert_eq!(
+                        diagnostic.matches("effect reaches this call").count(),
+                        2,
+                        "{diagnostic}"
+                    );
+                }
+            } else {
+                assert_eq!(success(output), b"4\n");
+            }
+        }
+    }
+}

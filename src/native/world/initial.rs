@@ -1,0 +1,90 @@
+use super::{Column, ColumnUse, WorldUse};
+use crate::ir::{Constant, ConstantId, Hir, Type};
+use crate::native::layout::Layouts;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::native) enum Initial {
+    #[default]
+    Image,
+    Zero,
+    Repeat,
+}
+
+// Below this size, letting the loader map the image had lower first-touch
+// latency. The repeat kernel is useful once the column is large enough.
+const REPEAT_BYTES: u64 = 1 << 20;
+
+pub(super) fn plan(hir: &Hir, layouts: &Layouts, column: &Column, usage: ColumnUse) -> Initial {
+    let layout = layouts.get(Type::Record(column.component));
+    if layout.owned {
+        return Initial::Image;
+    }
+    let first = column.values[0];
+    let zero = is_zero(hir, first);
+    if !zero
+        && (usage != ColumnUse::Scan || layout.size * (column.values.len() as u64) < REPEAT_BYTES)
+    {
+        return Initial::Image;
+    }
+    if !column
+        .values
+        .iter()
+        .all(|&row| row == first || hir.same_derived_value(first, row))
+    {
+        return Initial::Image;
+    }
+    if zero { Initial::Zero } else { Initial::Repeat }
+}
+
+fn is_zero(hir: &Hir, initial: ConstantId) -> bool {
+    let mut current = Some(initial);
+    let mut pending = Vec::new();
+    while let Some(id) = current {
+        match &hir.constants[id.index()] {
+            Constant::Unit | Constant::Bool(false) | Constant::Int(0) | Constant::Duration(0) => {}
+            Constant::F32(value) if value.to_bits() == 0 => {}
+            Constant::F64(value) if value.to_bits() == 0 => {}
+            Constant::Record { fields, .. } => pending.push(fields.clone()),
+            _ => return false,
+        }
+        current = loop {
+            let Some(fields) = pending.last_mut() else {
+                break None;
+            };
+            if let Some(field) = fields.next() {
+                break Some(hir.constant_fields[field as usize]);
+            }
+            pending.pop();
+        };
+    }
+    true
+}
+
+impl WorldUse {
+    pub(in crate::native) fn initialization(
+        &self,
+        hir: &Hir,
+        module: &crate::native::low::Module<'_>,
+    ) -> Vec<Vec<Initial>> {
+        module
+            .world
+            .tables
+            .iter()
+            .zip(&self.columns)
+            .map(|(table, used)| {
+                table
+                    .columns
+                    .iter()
+                    .zip(used)
+                    .map(|(column, &used)| {
+                        if used != ColumnUse::Unused {
+                            plan(hir, &module.layouts, column, used)
+                        } else {
+                            Initial::Image
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}

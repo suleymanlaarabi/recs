@@ -1,24 +1,46 @@
-use super::{ecs, guards, layout::Layouts, low::*};
+use super::{
+    ecs, guards,
+    layout::Layouts,
+    low::*,
+    world::{self, EntitySource},
+};
 use crate::ir::{
-    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, LocalId, Operation, Site, Type, ValueId,
+    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, LocalId, Operation, Origin, Site, Type,
+    ValueId,
 };
 use crate::source::Span;
-use crate::syntax::ast::{Assign, Binary, DeclId};
+use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
 
 pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
     let hir = ecs.hir;
     let count = hir.declarations.len();
+    let layouts = Layouts::compute(hir)?;
+    let world = world::World::plan(hir, &layouts)?;
+    let mut bindings = vec![None; hir.locals.len()];
+    for node in &hir.flows {
+        if let Flow::Bind(local, value, _) = node.kind {
+            bindings[local.index()] = Some(value);
+        }
+    }
     let mut lower = Lower {
         hir,
         blocks: vec![None; hir.flows.len()],
         work: ecs.startup.iter().map(|inv| inv.work).collect(),
         queued: vec![false; count],
         block_base: 0,
+        scans: vec![None; hir.flows.len()],
+        scan_locals: vec![None; hir.locals.len()],
+        matches: vec![None; hir.queries.len()],
+        bindings,
         place_ids: vec![None; hir.values.len()],
         place_path: Vec::new(),
         spine: Vec::new(),
         module: Module {
-            layouts: Layouts::compute(hir)?,
+            layouts,
+            world,
+            loans: super::loans::Plan::default(),
+            world_use: world::WorldUse::default(),
+            scans: Vec::new(),
             records: hir
                 .declarations
                 .iter()
@@ -26,6 +48,8 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
                 .collect(),
             field_types: hir.fields.iter().map(|field| field.ty).collect(),
             local_types: hir.locals.iter().map(|local| local.ty).collect(),
+            storage: hir.locals.iter().map(storage).collect(),
+            stable_locals: hir.locals.iter().map(stable_local).collect(),
             constants: &hir.constants,
             constant_fields: &hir.constant_fields,
             globals: (0..count).map(|_| None).collect(),
@@ -34,6 +58,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
             blocks: Vec::new(),
             steps: Vec::new(),
             temps: Vec::new(),
+            references: Vec::new(),
             places: Vec::new(),
             views: Vec::new(),
             args: Vec::new(),
@@ -51,6 +76,8 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
         lower.function(id, &mut flows, &mut code);
     }
     bind_views(&mut lower.module);
+    lower.module.loans = super::loans::Plan::bind(hir, &lower.module);
+    lower.module.world_use = world::WorldUse::plan(hir, &lower.module);
     Ok(lower.module)
 }
 
@@ -61,6 +88,10 @@ struct Lower<'a> {
     work: Vec<DeclId>,
     queued: Vec<bool>,
     block_base: usize,
+    scans: Vec<Option<usize>>,
+    scan_locals: Vec<Option<usize>>,
+    matches: Vec<Option<std::rc::Rc<[usize]>>>,
+    bindings: Vec<Option<ValueId>>,
     place_ids: Vec<Option<PlaceId>>,
     place_path: Vec<(ValueId, crate::ir::FieldId)>,
     spine: Vec<ValueId>,
@@ -72,6 +103,7 @@ impl Lower<'_> {
         let root = decl.root.expect("supported body");
         let blocks = self.module.blocks.len();
         let temps = self.module.temps.len();
+        let scans = self.module.scans.len();
         let mut locals: Vec<_> = decl.parameters.clone().map(LocalId).collect();
         self.block_base = blocks;
         let entry = self.enqueue(root, flows);
@@ -142,6 +174,85 @@ impl Lower<'_> {
                         Exit::Branch(condition, self.enqueue(yes, flows), self.enqueue(no, flows))
                     }
                 }
+                Flow::Present {
+                    value,
+                    alias,
+                    yes,
+                    no,
+                } => {
+                    let input = match self.hir.values[value.index()].operation {
+                        Operation::Access(entity, crate::ir::Key::Component(component)) => {
+                            match world::entity_source(self.hir, &self.bindings, entity) {
+                                EntitySource::Static(entity) => {
+                                    let at = self.module.world.location(entity);
+                                    let found = self.module.world.tables[at.table]
+                                        .column(component)
+                                        .is_some();
+                                    Presence::Static(entity, found.then_some(at))
+                                }
+                                EntitySource::Row(source) => self.scan_presence(source),
+                                EntitySource::Dynamic => {
+                                    Presence::Dynamic(self.value(entity, code))
+                                }
+                            }
+                        }
+                        Operation::Local(local) => self.scan_presence(local),
+                        _ => unreachable!("verified optional value"),
+                    };
+                    locals.push(alias);
+                    Exit::Present {
+                        input,
+                        origin: value,
+                        alias,
+                        yes: self.enqueue(yes, flows),
+                        no: self.enqueue(no, flows),
+                    }
+                }
+                Flow::QueryStart { query, next } => {
+                    let Flow::QueryNext { locals, .. } = &self.hir.flows[next.index()].kind else {
+                        unreachable!("verified query flow");
+                    };
+                    let scan = self.module.scans.len();
+                    let bindings = self.hir.local_lists[locals.start as usize..locals.end as usize]
+                        .iter()
+                        .map(|&local| {
+                            let Origin::Query(_, binding) = self.hir.locals[local.index()].origin
+                            else {
+                                unreachable!("verified query local");
+                            };
+                            self.scan_locals[local.index()] = Some(scan);
+                            (local, world::Binding::of(self.hir, binding))
+                        })
+                        .collect();
+                    let tables = self.matches[query.index()]
+                        .get_or_insert_with(|| self.module.world.matches(self.hir, query).into())
+                        .clone();
+                    self.module.scans.push(Scan {
+                        query,
+                        next,
+                        tables,
+                        bindings,
+                    });
+                    self.scans[next.index()] = Some(scan);
+                    Exit::ScanStart {
+                        scan,
+                        next: self.enqueue(next, flows),
+                    }
+                }
+                Flow::QueryNext { row, end, .. } => {
+                    let scan = self.scans[flow.index()].expect("query start");
+                    locals.extend(
+                        self.module.scans[scan]
+                            .bindings
+                            .iter()
+                            .map(|&(local, _)| local),
+                    );
+                    Exit::ScanNext {
+                        scan,
+                        row: self.enqueue(row, flows),
+                        end: self.enqueue(end, flows),
+                    }
+                }
                 Flow::Leave { from, until, next } => {
                     self.leave(Some(from), until, span, code);
                     Exit::Jump(self.enqueue(next, flows))
@@ -169,8 +280,16 @@ impl Lower<'_> {
             blocks: blocks..self.module.blocks.len(),
             temps: temps..self.module.temps.len(),
             locals,
+            scans: scans..self.module.scans.len(),
             entry,
         });
+    }
+
+    fn scan_presence(&self, source: LocalId) -> Presence {
+        Presence::Scan {
+            scan: self.scan_locals[source.index()].expect("active scan binding"),
+            source,
+        }
     }
 
     fn enqueue(&mut self, flow: FlowId, queue: &mut Vec<FlowId>) -> BlockId {
@@ -198,6 +317,7 @@ impl Lower<'_> {
     fn temp(&mut self, ty: Type) -> Temp {
         let temp = Temp(self.module.temps.len());
         self.module.temps.push(ty);
+        self.module.references.push(Storage::Value);
         temp
     }
 
@@ -318,6 +438,14 @@ impl Lower<'_> {
                     .prepared
                     .expect("prepared default"),
             ),
+            Operation::Global(entity)
+                if matches!(
+                    self.hir.declaration_info[entity.index()].kind,
+                    DeclarationKind::Entity
+                ) =>
+            {
+                Op::Literal(out, Constant::Entity(*entity))
+            }
             Operation::Global(global)
                 if matches!(
                     self.hir.declaration_info[global.index()].kind,
@@ -342,6 +470,14 @@ impl Lower<'_> {
             }
             Operation::Field(_, field) => {
                 Op::TakeField(out, first.expect("lowered receiver"), *field)
+            }
+            Operation::Unary(op @ (Unary::Borrow | Unary::BorrowMut), input) => {
+                self.module.references[out.0] = if *op == Unary::Borrow {
+                    Storage::Shared
+                } else {
+                    Storage::Exclusive
+                };
+                Op::Borrow(out, self.place(*input), id)
             }
             Operation::Unary(op, input) => Op::Compute {
                 out,
@@ -464,6 +600,31 @@ impl Lower<'_> {
         let start = self.module.args.len();
         self.module.args.extend(args);
         start..self.module.args.len()
+    }
+}
+
+pub(super) fn stable_local(local: &crate::ir::Local) -> bool {
+    storage(local) == Storage::Value
+        && matches!(
+            local.place,
+            crate::ir::Place::Addressable { mutable: false, .. }
+        )
+}
+
+pub(super) fn storage(local: &crate::ir::Local) -> Storage {
+    use crate::ir::Place;
+    match local.origin {
+        Origin::Parameter(PassMode::Shared) => Storage::Shared,
+        Origin::Parameter(PassMode::Exclusive) => Storage::Exclusive,
+        Origin::Presence(_) | Origin::Query(..) if matches!(local.ty, Type::Record(_)) => {
+            match local.place {
+                Place::Addressable { mutable: true, .. } | Place::Optional { mutable: true } => {
+                    Storage::Exclusive
+                }
+                _ => Storage::Shared,
+            }
+        }
+        _ => Storage::Value,
     }
 }
 
