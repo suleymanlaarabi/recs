@@ -476,3 +476,81 @@ fn native_limits_fail_at_the_unsupported_source() {
         );
     }
 }
+
+#[test]
+fn builds_and_runs_ordered_commands_without_emitting_unused_services() {
+    let scratch = Scratch::new("commands");
+    let file = "commands.ecs";
+    fs::write(
+        scratch.0.join(file),
+        r#"
+struct Item(value: i32 = 3)
+prefab Prefab { Item }
+anchor {}
+mut created: entity = anchor;
+fn check(value: i32) { 1 / value; }
+system Create in Startup {
+    created = spawn Prefab {};
+    if let item = created[Item] { check(0); }
+}
+system Delete in Startup after Create {
+    if let item = created[Item] { check(item.value); }
+    else { check(0); }
+    despawn created;
+}
+system Verify in Startup after Delete {
+    if let item = created[Item] { check(0); }
+}
+"#,
+    )
+    .unwrap();
+    for optimization in ["-O0", "-O3"] {
+        success(
+            scratch
+                .recs()
+                .args(["run", file, optimization, "--ticks", "0"])
+                .output()
+                .unwrap(),
+        );
+    }
+    success(
+        scratch
+            .recs()
+            .args(["build", file, "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let c = fs::read_to_string(scratch.0.join("commands.c")).unwrap();
+    assert!(c.contains("recs_publish_commands"));
+    assert!(!c.contains("#define RECS_COMMAND_PAYLOADS"));
+    let command_free = "static.ecs";
+    fs::write(scratch.0.join(command_free), "system Ready in Startup {}").unwrap();
+    success(
+        scratch
+            .recs()
+            .args(["build", command_free, "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let c = fs::read_to_string(scratch.0.join("static.c")).unwrap();
+    for symbol in [
+        "recs_commands",
+        "recs_payloads",
+        "recs_publish_commands",
+        "recs_slots",
+    ] {
+        assert!(!c.contains(symbol));
+    }
+
+    let migration = "migration.ecs";
+    fs::write(
+        scratch.0.join(migration),
+        "tag Mark()\nrow {}\nsystem Add in Startup { row.add(Mark); }\n",
+    )
+    .unwrap();
+    let diagnostic = error(
+        scratch.recs().args(["build", migration]).output().unwrap(),
+        "N008",
+    );
+    assert!(diagnostic.contains("migration.ecs:3:25"), "{diagnostic}");
+}

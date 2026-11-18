@@ -17,6 +17,7 @@ pub(super) enum Event {
     Store(ValueId),
     HostValue(ValueId),
     Transition(u32, Span),
+    Command(Site),
     Stop(Span),
 }
 
@@ -24,6 +25,7 @@ enum Visit {
     Expression(ValueId),
     Operands(Range<u32>),
     Fields(Range<u32>),
+    Entries(Range<u32>),
     Emit(Event),
 }
 
@@ -60,6 +62,11 @@ impl Sequence {
             }
             Flow::Present { value, .. } => value,
             Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
+            Flow::Despawn(entity, _) => {
+                self.pending
+                    .push(Visit::Emit(Event::Command(Site::Flow(flow))));
+                entity
+            }
             Flow::Stop(_) => {
                 self.expected.push(Event::Stop(node.span));
                 return;
@@ -93,6 +100,16 @@ impl Sequence {
                             .push(Visit::Expression(hir.operands[index as usize]));
                     }
                 }
+                Visit::Entries(mut entries) => {
+                    if let Some(index) = entries.next() {
+                        if !entries.is_empty() {
+                            self.pending.push(Visit::Entries(entries));
+                        }
+                        if let Some(value) = hir.entries[index as usize].value {
+                            self.pending.push(Visit::Expression(value));
+                        }
+                    }
+                }
                 Visit::Fields(mut fields) => {
                     if let Some(index) = fields.next() {
                         if !fields.is_empty() {
@@ -109,7 +126,15 @@ impl Sequence {
 
     fn expression(&mut self, hir: &Hir, id: ValueId) {
         let value = &hir.values[id.index()];
-        if value.runtime_check().is_some() && !matches!(value.operation, Operation::Access(..)) {
+        if value.runtime_check().is_some()
+            && !matches!(
+                value.operation,
+                Operation::Access(..)
+                    | Operation::Spawn(..)
+                    | Operation::Add(..)
+                    | Operation::Remove(..)
+            )
+        {
             self.pending
                 .push(Visit::Emit(Event::Check(Site::Value(id), value.span)));
         }
@@ -170,6 +195,19 @@ impl Sequence {
             {
                 self.pending.push(Visit::Emit(Event::HostValue(id)));
             }
+            Operation::Spawn(_, entries) => self.pending.extend([
+                Visit::Emit(Event::Command(Site::Value(id))),
+                Visit::Entries(entries.clone()),
+            ]),
+            Operation::Add(entity, entry) => {
+                self.pending
+                    .push(Visit::Emit(Event::Command(Site::Value(id))));
+                self.pending.extend(entry.value.map(Child));
+                self.pending.push(Child(*entity));
+            }
+            Operation::Remove(entity, _) => self
+                .pending
+                .extend([Visit::Emit(Event::Command(Site::Value(id))), Child(*entity)]),
             Operation::Record(fields) => self.pending.push(Visit::Fields(fields.clone())),
             _ => {}
         }

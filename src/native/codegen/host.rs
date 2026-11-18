@@ -31,15 +31,19 @@ impl C<'_, '_> {
         if construct {
             self.line(format_args!("recs_world_init();"));
         }
+        if self.module.commands.owns_payloads() {
+            self.line(format_args!("if (atexit(recs_discard_commands)) recs_host_error(\"cannot install command cleanup\");"));
+        }
         self.initialize_derivation();
-        for id in &plan.schedule.initial_hooks {
+        for id in &self.module.schedule.facts.initial_hooks {
             self.line(format_args!("f{}();", id.index()));
+            self.publish_commands(*id);
         }
         if let Some(cadence) = &plan.cadence {
-            let id = cadence.work.index();
             if cadence.guarded && cadence.state_dependent {
+                let condition = self.cadence_guard(cadence.work);
                 self.line(format_args!(
-                    "if (recs_guard_{id}()) recs_deadline = recs_next_deadline(0);"
+                    "if ({condition}) recs_deadline = recs_next_deadline(0);"
                 ));
             } else {
                 self.line(format_args!(
@@ -49,7 +53,11 @@ impl C<'_, '_> {
             }
         }
         self.notify(&plan.initial);
-        for &id in &plan.schedule.startup {
+        for id in self
+            .module
+            .schedule
+            .in_stage(crate::native::ecs::Stage::Startup)
+        {
             self.invocation(id, true, "0");
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(0, 0, 0);"));
@@ -66,11 +74,18 @@ impl C<'_, '_> {
         self.real_ticks();
         self.indent -= 1;
         self.line(format_args!("}}"));
-        for &id in &plan.schedule.shutdown {
+        for id in self
+            .module
+            .schedule
+            .in_stage(crate::native::ecs::Stage::Shutdown)
+        {
             self.invocation(id, true, "simulation");
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
         self.world_drop();
+        if self.module.world.dynamic && !self.module.commands.owns_payloads() {
+            self.release_command_buffers();
+        }
         for (index, global) in self.module.globals.iter().enumerate() {
             if let Some(global) = global.as_ref().filter(|g| g.mutable) {
                 self.drop_value(global.ty, &format!("g{index}"));
@@ -89,7 +104,11 @@ impl C<'_, '_> {
         ));
         self.indent += 1;
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
-        for &id in &plan.schedule.tick {
+        for id in self
+            .module
+            .schedule
+            .in_stage(crate::native::ecs::Stage::Tick)
+        {
             if let Some(cadence) = &plan.cadence
                 && cadence.work == id
             {

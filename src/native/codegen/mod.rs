@@ -1,4 +1,6 @@
 mod c;
+mod commands;
+mod dynamic_world;
 mod gcc;
 mod host;
 mod loans;

@@ -206,10 +206,11 @@ impl WorldUse {
                         columns.insert(component.index(), true);
                     }
                     Binding::Source
-                        if scan
-                            .tables
-                            .iter()
-                            .all(|&table| world.first_handle(table).is_some()) =>
+                        if !world.dynamic
+                            && scan
+                                .tables
+                                .iter()
+                                .all(|&table| world.first_handle(table).is_some()) =>
                     {
                         handles = Handles::Dense(local);
                     }
@@ -253,7 +254,9 @@ impl WorldUse {
             });
         }
         for (index, block) in module.blocks.iter().enumerate() {
-            if let Exit::ScanNext { scan, row, end } = block.exit {
+            if !world.dynamic
+                && let Exit::ScanNext { scan, row, end } = block.exit
+            {
                 let plan = &mut result.scans[scan];
                 plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
             }
@@ -275,7 +278,7 @@ impl WorldUse {
             if let Some(address) = dynamic[index] {
                 let route = match tables.as_slice() {
                     [] => Route::Missing,
-                    &[table] => {
+                    &[table] if !module.commands.grows(table) && !module.commands.erases(table) => {
                         let shifts =
                             route_shifts.get_or_insert_with(|| vec![None; world.tables.len()]);
                         match *shifts[table].get_or_insert_with(|| world.route_shift(table)) {

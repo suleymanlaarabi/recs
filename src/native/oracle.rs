@@ -1,6 +1,6 @@
 //! Logical execution directly on ECS IR for differential tests.
 pub(super) mod host;
-mod world;
+pub(super) mod world;
 use super::ecs;
 use crate::ir::Origin;
 use crate::ir::{
@@ -15,6 +15,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Value {
     Scalar(Constant),
+    Entity(world::Handle),
     Record(DeclId, Vec<Value>),
 }
 
@@ -22,8 +23,15 @@ impl Value {
     fn scalar(&self) -> &Constant {
         match self {
             Self::Scalar(value) => value,
-            Self::Record(..) => panic!("oracle expected a scalar"),
+            _ => panic!("oracle expected a scalar"),
         }
+    }
+
+    fn entity(&self) -> world::Handle {
+        let Self::Entity(handle) = self else {
+            panic!("oracle expected an entity");
+        };
+        *handle
     }
 
     fn truth(&self) -> bool {
@@ -45,7 +53,7 @@ struct Frame {
     call: Option<ValueId>,
     locals: HashMap<LocalId, Binding>,
     arguments: HashMap<ValueId, Address>,
-    scans: HashMap<FlowId, std::vec::IntoIter<DeclId>>,
+    scans: HashMap<FlowId, std::vec::IntoIter<world::Handle>>,
 }
 
 enum Binding {
@@ -59,6 +67,8 @@ pub(super) struct Machine<'a> {
     hir: &'a Hir,
     pub globals: Vec<Option<Value>>,
     pub entities: world::Entities,
+    pub handles: world::Handles,
+    commands: Vec<world::Command>,
     frames: Vec<Frame>,
     host: host::Host,
 }
@@ -66,21 +76,24 @@ pub(super) struct Machine<'a> {
 impl<'a> Machine<'a> {
     pub fn new(module: &ecs::Module<'a>) -> Self {
         let hir = module.hir;
+        let handles = world::Handles::initial(hir);
         let globals = hir
             .declarations
             .iter()
             .zip(&hir.declaration_info)
             .map(|(declaration, info)| match info.kind {
-                DeclarationKind::Global { .. } => {
-                    declaration.initial_value.map(|id| prepared(hir, id))
-                }
+                DeclarationKind::Global { .. } => declaration
+                    .initial_value
+                    .map(|id| prepared(hir, &handles, id)),
                 _ => None,
             })
             .collect();
         Self {
             hir,
             globals,
-            entities: world::initial(hir),
+            entities: world::initial(hir, &handles),
+            handles,
+            commands: Vec::new(),
             frames: Vec::new(),
             host: host::Host::new(hir),
         }
@@ -88,7 +101,7 @@ impl<'a> Machine<'a> {
 
     pub fn startup(&mut self, module: &ecs::Module<'_>) -> Result<()> {
         self.initialize(module)?;
-        for &inv in &module.schedule.startup {
+        for inv in module.schedule.in_stage(crate::native::ecs::Stage::Startup) {
             self.invoke(module, inv, true)?;
         }
         Ok(())
@@ -207,6 +220,11 @@ impl<'a> Machine<'a> {
                     assert!(self.frame().locals.is_empty());
                     return Ok(result);
                 }
+                Flow::Despawn(value, next) => {
+                    let entity = self.value(value)?.entity();
+                    self.commands.push(world::Command::Despawn(entity));
+                    next
+                }
                 Flow::Stop(next) => {
                     self.host.stopped = true;
                     next
@@ -244,7 +262,7 @@ impl<'a> Machine<'a> {
                     DeclarationKind::Entity
                 ) =>
             {
-                Value::Scalar(Constant::Entity(*decl))
+                Value::Entity(self.handles.named(*decl))
             }
             Operation::Local(..) | Operation::Global(..) | Operation::Field(..)
                 if matches!(value.place, Place::Addressable { .. }) =>
@@ -270,8 +288,13 @@ impl<'a> Machine<'a> {
                 self.host.delta
             })),
             Operation::Changed(_) => Value::Scalar(Constant::Bool(self.host.pending(id))),
+            Operation::Literal(Constant::Entity(decl)) => Value::Entity(self.handles.named(*decl)),
             Operation::Literal(value) => Value::Scalar(value.clone()),
-            Operation::Default(field) => prepared(hir, hir.fields[field.index()].prepared.unwrap()),
+            Operation::Default(field) => prepared(
+                hir,
+                &self.handles,
+                hir.fields[field.index()].prepared.unwrap(),
+            ),
             Operation::Field(base, field) => {
                 let Value::Record(owner, mut fields) = self.value(*base)? else {
                     unreachable!("oracle field receiver");
@@ -337,6 +360,26 @@ impl<'a> Machine<'a> {
                     )
                 }
             }
+            Operation::Spawn(prefab, overrides) => self.spawn(*prefab, overrides.clone())?,
+            Operation::Add(entity, entry) => {
+                let entity = self.value(*entity)?.entity();
+                let crate::ir::Key::Component(key) = entry.key else {
+                    unreachable!()
+                };
+                let payload = entry.value.map(|value| self.value(value)).transpose()?;
+                self.commands
+                    .push(world::Command::Add(entity, key, payload, value.span));
+                unit()
+            }
+            Operation::Remove(entity, key) => {
+                let entity = self.value(*entity)?.entity();
+                let crate::ir::Key::Component(key) = *key else {
+                    unreachable!()
+                };
+                self.commands
+                    .push(world::Command::Remove(entity, key, value.span));
+                unit()
+            }
             Operation::Record(range) => {
                 let Type::Record(owner) = ty else {
                     unreachable!()
@@ -379,7 +422,7 @@ impl<'a> Machine<'a> {
     fn optional(&mut self, id: ValueId) -> Result<Option<Address>> {
         Ok(match self.hir.values[id.index()].operation {
             Operation::Access(input, crate::ir::Key::Component(key)) => match self.value(input)? {
-                Value::Scalar(Constant::Entity(entity))
+                Value::Entity(entity)
                     if self
                         .entities
                         .get(&entity)
@@ -553,7 +596,7 @@ impl<'a> Machine<'a> {
 enum Root {
     Global(DeclId),
     Local(usize, LocalId),
-    Data(DeclId, DeclId),
+    Data(world::Handle, DeclId),
 }
 
 #[derive(Clone)]
@@ -600,15 +643,16 @@ fn member(hir: &Hir, owner: DeclId, field: FieldId) -> usize {
     field.index() - hir.declarations[owner.index()].fields.start as usize
 }
 
-fn prepared(hir: &Hir, id: ConstantId) -> Value {
+fn prepared(hir: &Hir, handles: &world::Handles, id: ConstantId) -> Value {
     match &hir.constants[id.index()] {
         Constant::Record { owner, fields } => Value::Record(
             *owner,
             fields
                 .clone()
-                .map(|index| prepared(hir, hir.constant_fields[index as usize]))
+                .map(|index| prepared(hir, handles, hir.constant_fields[index as usize]))
                 .collect(),
         ),
+        Constant::Entity(decl) => Value::Entity(handles.named(*decl)),
         constant => Value::Scalar(constant.clone()),
     }
 }

@@ -1,5 +1,6 @@
 //! Native compilation. Only verified low-level modules reach C emission.
 mod codegen;
+mod commands;
 mod ecs;
 mod guards;
 mod layout;
@@ -30,6 +31,18 @@ pub enum CompileError {
     Defect(String),
 }
 
+#[derive(Debug)]
+enum LowerError {
+    Layout(layout::Error),
+    Unsupported(Vec<Diagnostic>),
+}
+
+impl From<layout::Error> for LowerError {
+    fn from(error: layout::Error) -> Self {
+        Self::Layout(error)
+    }
+}
+
 /// Parse, check and translate a source file to a standalone C translation unit.
 pub fn compile(source: &Source<'_>) -> Result<String, CompileError> {
     compile_with_limit(
@@ -58,17 +71,24 @@ fn emit_with_limit(
 ) -> Result<String, CompileError> {
     let ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
     let low = lower::lower(&ecs).map_err(|error| match error {
-        layout::Error::Cycle => CompileError::Defect("recursive record layout".into()),
-        layout::Error::WorldTooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
-            "N009",
-            hir.declaration_info[id.index()].span,
-            "static world exceeds target storage capacity",
-        )]),
-        layout::Error::TooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
-            "N009",
-            hir.declaration_info[id.index()].span,
-            "record exceeds target object size",
-        )]),
+        LowerError::Unsupported(diagnostics) => CompileError::Unsupported(diagnostics),
+        LowerError::Layout(layout::Error::Cycle) => {
+            CompileError::Defect("recursive record layout".into())
+        }
+        LowerError::Layout(layout::Error::WorldTooLarge(id)) => {
+            CompileError::Unsupported(vec![Diagnostic::new(
+                "N009",
+                hir.declaration_info[id.index()].span,
+                "static world exceeds target storage capacity",
+            )])
+        }
+        LowerError::Layout(layout::Error::TooLarge(id)) => {
+            CompileError::Unsupported(vec![Diagnostic::new(
+                "N009",
+                hir.declaration_info[id.index()].span,
+                "record exceeds target object size",
+            )])
+        }
     })?;
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     Ok(codegen::emit(source, verified, max_catch_up))

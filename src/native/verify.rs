@@ -24,13 +24,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         "temporary metadata sizes",
     )?;
     storage::verify(hir, module)?;
-    for id in ecs.schedule.work().chain(
-        ecs.schedule
-            .exit_hooks
-            .iter()
-            .chain(&ecs.schedule.enter_hooks)
-            .map(|&(_, id)| id),
-    ) {
+    verify_schedule(ecs, module)?;
+    storage::commands(ecs, module)?;
+
+    for id in ecs.schedule.work().chain(ecs.schedule.hooks()) {
         require(
             get(&module.functions, id.index())?.is_some(),
             "missing scheduled function",
@@ -124,6 +121,51 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         "publication plan",
     )?;
     Ok(Verified(module))
+}
+
+fn verify_schedule(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Result {
+    use ecs::{Consumer, PublicationId};
+    let schedule = &module.schedule;
+    let facts = &ecs.hir.analysis;
+    require(
+        std::rc::Rc::ptr_eq(&ecs.schedule.points, &schedule.points)
+            && std::rc::Rc::ptr_eq(&ecs.schedule.routes, &schedule.routes)
+            && std::ptr::eq(facts, schedule.facts),
+        "execution schedule differs from verified schedule",
+    )?;
+    let mut next = 0;
+    for (rank, point) in schedule.points.iter().enumerate() {
+        let id = point.producer.0;
+        let body = &facts.bodies[id.index()];
+        require(
+            point.rank == rank
+                && schedule.publication(point.producer) == Some(PublicationId(rank))
+                && point.slot == facts.work_slots[id.index()]
+                && Some(point.kind) == body.boundary
+                && point.routes.start == next,
+            "publication owner, slot or rank",
+        )?;
+        let routes = schedule
+            .routes
+            .get(point.routes.clone())
+            .ok_or("effect route range")?;
+        let mut effects = body.effects.clone();
+        let mut effect = None;
+        for route in routes {
+            if effect != Some(route.effect) {
+                require(
+                    effects.any(|index| facts.effect_lists[index as usize] == route.effect),
+                    "publication route belongs to a different producer",
+                )?;
+                effect = Some(route.effect);
+            }
+            if let Consumer::Work(target) = route.consumer {
+                get(&schedule.points, target.0)?;
+            }
+        }
+        next = point.routes.end;
+    }
+    require(next == schedule.routes.len(), "unowned effect routes")
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +265,16 @@ impl<'a> Verifier<'a, '_> {
             let block = get(&self.module.blocks, index)?;
             require(block.owner == owner, "block belongs to another function")?;
             self.scope = self.block_scopes[index].ok_or("unreachable or out-of-order block")?;
+            if self.module.world.dynamic {
+                let loans = &hir.analysis.live_loans;
+                let start = loans.partition_point(|loan| loan.flow.index() < block.origin.index());
+                for loan in loans[start..]
+                    .iter()
+                    .take_while(|loan| loan.flow == block.origin)
+                {
+                    self.local_scope(loan.alias)?;
+                }
+            }
             self.region = index;
             self.live = 0;
             for step in get(hir.flows.as_slice(), block.origin.index())?
@@ -278,7 +330,7 @@ impl<'a> Verifier<'a, '_> {
                         .column(component)
                         .is_some();
                     require(
-                        location == found.then_some(at),
+                        location == found.then_some(at) && !self.module.commands.erases(at.table),
                         "static presence or location",
                     )?;
                     self.sequence.see(Event::Presence(origin))?;
@@ -512,6 +564,62 @@ impl<'a> Verifier<'a, '_> {
                         "derived load origin",
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::Command {
+                    site,
+                    command,
+                    out,
+                    target,
+                    payload,
+                } => {
+                    self.sequence.see(Event::Command(*site))?;
+                    require(
+                        self.module.commands.sites.get(site) == Some(command)
+                            && step.span == super::loans::span(self.ecs.hir, *site),
+                        "command origin",
+                    )?;
+                    let plan = get(&self.module.commands.commands, command.0)?;
+                    use super::commands::Action;
+                    let spawn = matches!(plan.action, Action::Spawn { .. });
+                    require(spawn == target.is_none(), "command receiver presence")?;
+                    if let Some(target) = target {
+                        require(self.take(*target)? == Type::Entity, "command receiver type")?;
+                    }
+                    match out {
+                        Some(temp) => {
+                            require(
+                                !matches!(plan.action, Action::Despawn { .. })
+                                    && self.define(*temp)?
+                                        == if spawn { Type::Entity } else { Type::Unit },
+                                "command result type",
+                            )?;
+                        }
+                        None => require(
+                            matches!(plan.action, Action::Despawn { .. }),
+                            "missing command result",
+                        )?,
+                    }
+                    let args = self
+                        .module
+                        .payloads
+                        .get(payload.clone())
+                        .ok_or("payload references")?;
+                    require(args.len() == plan.fields.len(), "payload field count")?;
+                    let mut fields = Vec::with_capacity(args.len());
+                    for &(component, temp) in args {
+                        require(
+                            self.take(temp)? == Type::Record(component),
+                            "typed payload transfer",
+                        )?;
+                        fields.push(component);
+                    }
+                    fields.sort_unstable_by_key(|id| id.index());
+                    require(
+                        fields
+                            .into_iter()
+                            .eq(plan.fields.iter().map(|field| field.component)),
+                        "payload fields differ from command plan",
+                    )?;
                 }
                 Op::Stop => self.sequence.see(Event::Stop(step.span))?,
                 Op::Transition(variant) => {

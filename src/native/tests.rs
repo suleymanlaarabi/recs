@@ -655,25 +655,25 @@ system Start in Startup {
     );
     let scratch = Scratch::new();
     let cases = [
-        (1u64 << 32, "first", 0),
-        (1u64 << 32, "first", 1),
-        (1u64 << 32, "first", 3),
-        (1u64 << 32, "first", 4),
-        (1u64 << 32, "first", 5),
-        ((1u64 << 32) | 1, "empty", 5),
-        (1u64 << 32, "first", 6),
-        ((1u64 << 32) | 1, "empty", 0),
-        ((1u64 << 32) | 2, "other", 1),
-        (1u64 << 33, "result", 0),
-        ((1u64 << 32) | 99, "result", 1),
-        (0, "result", 0),
-        ((1u64 << 32) | 2, "other", 2),
+        (1u64 << 32, 0),
+        (1u64 << 32, 1),
+        (1u64 << 32, 3),
+        (1u64 << 32, 4),
+        (1u64 << 32, 5),
+        ((1u64 << 32) | 1, 5),
+        (1u64 << 32, 6),
+        ((1u64 << 32) | 1, 0),
+        ((1u64 << 32) | 2, 1),
+        (1u64 << 33, 0),
+        ((1u64 << 32) | 99, 1),
+        (0, 0),
+        ((1u64 << 32) | 2, 2),
     ];
     for opt in OPTIMIZATIONS {
         let bin = scratch.build(&code, opt);
-        for (handle, target, mode) in cases {
+        for (handle, mode) in cases {
             let mut oracle = oracle::Machine::new(&ecs);
-            oracle.globals[selection] = Some(oracle::Value::Scalar(Constant::Entity(id(target))));
+            oracle.globals[selection] = Some(oracle::Value::Entity(oracle::world::Handle(handle)));
             oracle.globals[test] = Some(oracle::Value::Scalar(Constant::Int(mode)));
             let expected = oracle.startup(&ecs);
             let output = Command::new(&bin)
@@ -797,3 +797,5 @@ system Start in Startup {
 }
 
 mod host;
+
+mod commands;

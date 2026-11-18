@@ -2,7 +2,7 @@ use super::c::{C, c_type, t};
 use crate::ir::{LocalId, Site, Type};
 use crate::native::low::Presence;
 use crate::native::world::{
-    Availability, ColumnUse, Initial, Location, Route, STATIC_HANDLE_BASE, record,
+    Availability, Column, ColumnUse, Initial, Location, Route, STATIC_HANDLE_BASE, record,
 };
 use crate::syntax::ast::DeclId;
 
@@ -10,11 +10,19 @@ pub(super) fn column(table: usize, component: DeclId) -> String {
     format!("w{table}_c{}", component.index())
 }
 
+pub(super) fn entity_array(table: usize) -> String {
+    format!("w{table}_entities")
+}
+
 impl C<'_, '_> {
     pub(super) fn world_storage(&mut self) {
         let world = &self.module.world;
         let used = &self.module.world_use;
         for (table, storage) in world.tables.iter().enumerate() {
+            if world.dynamic {
+                self.dynamic_columns(table);
+                continue;
+            }
             for ((col, &emit), &initial) in storage
                 .columns
                 .iter()
@@ -24,39 +32,15 @@ impl C<'_, '_> {
                 if emit == ColumnUse::Unused {
                     continue;
                 }
-                let ty = Type::Record(col.component);
-                self.use_type(ty);
                 let name = column(table, col.component);
-                let cty = c_type(ty);
-                let len = col.values.len();
-                if initial != Initial::Image {
-                    self.line(format_args!("static {cty} {name}[{len}];"));
-                    continue;
-                }
                 let qualifier = self.column_qualifier(col.component);
-                self.line(format_args!("static {qualifier}{cty} {name}[{len}] = {{"));
-                self.indent += 1;
-                for &value in &col.values {
-                    let value = self.prepared(value, ty, true);
-                    self.line(format_args!("{value},"));
-                }
-                self.indent -= 1;
-                self.line(format_args!("}};"));
+                self.column_image(col, &name, qualifier, initial);
             }
             if used.entity_arrays[table] {
-                self.line(format_args!(
-                    "static const uint64_t w{table}_entities[] = {{"
-                ));
-                self.indent += 1;
-                for &entity in &storage.entities {
-                    let handle = world.location(entity).handle();
-                    self.line(format_args!("UINT64_C({handle}),"));
-                }
-                self.indent -= 1;
-                self.line(format_args!("}};"));
+                self.entity_image(table, &entity_array(table), "const ");
             }
         }
-        if used.locations {
+        if used.locations && !world.dynamic {
             let ty = if used.location_rows {
                 "struct { uint32_t table, row; }"
             } else {
@@ -80,6 +64,43 @@ impl C<'_, '_> {
                 self.route(DeclId::from_index(index), route, *address);
             }
         }
+    }
+
+    pub(super) fn column_image(
+        &mut self,
+        col: &Column,
+        name: &str,
+        qualifier: &str,
+        initial: Initial,
+    ) {
+        let ty = Type::Record(col.component);
+        self.use_type(ty);
+        let cty = c_type(ty);
+        let len = col.values.len();
+        if initial != Initial::Image {
+            self.line(format_args!("static {cty} {name}[{len}];"));
+            return;
+        }
+        self.line(format_args!("static {qualifier}{cty} {name}[{len}] = {{"));
+        self.indent += 1;
+        for &value in &col.values {
+            let value = self.prepared(value, ty, true);
+            self.line(format_args!("{value},"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}};"));
+    }
+
+    pub(super) fn entity_image(&mut self, table: usize, name: &str, qualifier: &str) {
+        let world = &self.module.world;
+        self.line(format_args!("static {qualifier}uint64_t {name}[] = {{"));
+        self.indent += 1;
+        for &entity in &world.tables[table].entities {
+            let handle = world.location(entity).handle();
+            self.line(format_args!("UINT64_C({handle}),"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}};"));
     }
 
     pub(super) fn world_constructor(&mut self) -> bool {
@@ -125,6 +146,10 @@ impl C<'_, '_> {
     }
 
     pub(super) fn world_drop(&mut self) {
+        if self.module.world.dynamic {
+            self.dynamic_world_drop();
+            return;
+        }
         for (table, storage) in self.module.world.tables.iter().enumerate() {
             for (col, &used) in storage
                 .columns
@@ -200,24 +225,32 @@ impl C<'_, '_> {
                 }
             }
             Route::Located(tables) => {
-                let len = self.module.world.entities.len();
-                self.line(format_args!(
-                    "uint64_t slot = entity - UINT64_C({STATIC_HANDLE_BASE});"
-                ));
-                self.line(format_args!("if (slot >= {len}) return {missing};"));
-                let member = if self.module.world_use.location_rows {
-                    ".table"
+                let row = if self.module.world.dynamic {
+                    self.line(format_args!(
+                        "const recs_slot *slot = recs_live_slot(entity);"
+                    ));
+                    self.line(format_args!("if (!slot) return {missing};"));
+                    self.line(format_args!("switch (slot->table) {{"));
+                    "slot->row"
                 } else {
-                    ""
+                    let len = self.module.world.entities.len();
+                    self.line(format_args!(
+                        "uint64_t slot = entity - UINT64_C({STATIC_HANDLE_BASE});"
+                    ));
+                    self.line(format_args!("if (slot >= {len}) return {missing};"));
+                    let member = if self.module.world_use.location_rows {
+                        ".table"
+                    } else {
+                        ""
+                    };
+                    self.line(format_args!("switch (recs_locations[slot]{member}) {{"));
+                    "recs_locations[slot].row"
                 };
-                self.line(format_args!("switch (recs_locations[slot]{member}) {{"));
                 self.indent += 1;
                 for &table in tables {
                     if address {
                         let name = column(table, component);
-                        self.line(format_args!(
-                            "case {table}: return &{name}[recs_locations[slot].row];"
-                        ));
+                        self.line(format_args!("case {table}: return &{name}[{row}];"));
                     } else {
                         self.line(format_args!("case {table}:"));
                     }

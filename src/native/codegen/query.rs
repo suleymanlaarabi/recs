@@ -45,6 +45,8 @@ impl C<'_, '_> {
         }
         if scan.tables.len() > 1 {
             self.line(format_args!("uint32_t q{id}_table, q{id}_count;"));
+        } else if self.module.world.dynamic {
+            self.line(format_args!("uint32_t q{id}_count;"));
         }
         match plan.source {
             Handles::Unused => {}
@@ -72,6 +74,10 @@ impl C<'_, '_> {
             self.line(format_args!("goto b{};", next.0));
             return;
         }
+        if self.module.world.dynamic && scan.tables.len() == 1 {
+            self.line(format_args!("goto q{id}_setup;"));
+            return;
+        }
         match scan.tables.as_ref() {
             [] => self.line(format_args!("goto b{};", next.0)),
             &[table] => {
@@ -91,7 +97,12 @@ impl C<'_, '_> {
         let storage = &world.tables[table];
         self.line(format_args!("q{id}_row = 0;"));
         if scan.tables.len() > 1 {
-            self.line(format_args!("q{id}_count = {};", storage.entities.len()));
+            if world.dynamic {
+                self.line(format_args!("q{id}_count = w{table}_count;"));
+                self.line(format_args!("if (!q{id}_count) goto q{id}_advance;"));
+            } else {
+                self.line(format_args!("q{id}_count = {};", storage.entities.len()));
+            }
         }
         let plan = &self.module.world_use.scans[id];
         match plan.source {
@@ -122,7 +133,11 @@ impl C<'_, '_> {
         let world = &self.module.world;
         match scan.tables.as_ref() {
             &[table] => {
-                let count = world.tables[table].entities.len();
+                let count = if world.dynamic {
+                    format!("q{id}_count")
+                } else {
+                    world.tables[table].entities.len().to_string()
+                };
                 self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));
             }
             _ => {
@@ -134,6 +149,15 @@ impl C<'_, '_> {
         writeln!(self.out, "q{id}_body:;").unwrap();
         self.bind_scan_row(id, None);
         self.line(format_args!("goto b{};", row.0));
+        if let &[table] = scan.tables.as_ref()
+            && world.dynamic
+        {
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!("q{id}_count = w{table}_count;"));
+            self.line(format_args!("if (!q{id}_count) goto b{};", end.0));
+            self.scan_table(id, table);
+            self.line(format_args!("goto q{id}_body;"));
+        }
         if scan.tables.len() > 1 {
             writeln!(self.out, "q{id}_advance:;").unwrap();
             self.line(format_args!("++q{id}_table;"));

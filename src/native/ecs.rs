@@ -1,91 +1,162 @@
-use crate::ir::{Boundary, EffectKind, Hir, Phase, SlotKind};
+mod routes;
+
+use crate::ir::{Analysis, Boundary, Effect, EffectKind, Hir, Phase, Site, SlotId, SlotKind};
 use crate::syntax::ast::DeclId;
+pub(super) use routes::Consumer;
 
-/// Execution roots and publication boundaries from the verified schedule.
-pub(super) struct Module<'a> {
-    pub hir: &'a Hir,
-    pub schedule: Schedule,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct WorkId(pub DeclId);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct PublicationId(pub usize);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Publication {
+    pub producer: WorkId,
+    pub slot: Option<SlotId>,
+    pub rank: usize,
+    pub kind: Boundary,
+    pub routes: std::ops::Range<usize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Schedule {
-    pub startup: Vec<DeclId>,
-    pub tick: Vec<DeclId>,
-    pub shutdown: Vec<DeclId>,
-    pub initial_hooks: Vec<DeclId>,
-    pub exit_hooks: Vec<(u32, DeclId)>,
-    pub enter_hooks: Vec<(u32, DeclId)>,
+/// Retain the verified schedule and facts in their original indexed tables.
+#[derive(Clone)]
+pub(super) struct Schedule<'a> {
+    pub facts: &'a Analysis,
+    pub points: std::rc::Rc<[Publication]>,
+    pub routes: std::rc::Rc<[routes::Route]>,
+    by_producer: std::rc::Rc<[Option<PublicationId>]>,
 }
 
-impl Schedule {
-    pub fn from_hir(hir: &Hir) -> Self {
-        let analysis = &hir.analysis;
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Stage {
+    Startup,
+    Tick,
+    Shutdown,
+}
+
+impl<'a> Schedule<'a> {
+    fn new(hir: &'a Hir) -> Self {
+        let facts = &hir.analysis;
         let mut schedule = Self {
-            initial_hooks: analysis.initial_hooks.clone(),
-            ..Self::default()
+            facts,
+            points: [].into(),
+            routes: [].into(),
+            by_producer: [].into(),
         };
-        for route in &analysis.hook_routes {
-            let hooks = if route.entering {
-                &mut schedule.enter_hooks
-            } else {
-                &mut schedule.exit_hooks
-            };
-            hooks.push((route.variant, route.hook));
-        }
-        let mut adjacent = analysis.adjacent.iter().peekable();
-        for phase in &analysis.phases {
-            let work = match phase.phase {
-                Phase::Startup => &mut schedule.startup,
-                Phase::Shutdown => &mut schedule.shutdown,
-                _ => &mut schedule.tick,
-            };
-            append(hir, work, phase.slots.clone());
-            // Adjacent slots are between lifecycle phases, even after Startup.
-            if adjacent.peek().is_some_and(|entry| entry.0 == phase.phase) {
-                append(hir, &mut schedule.tick, adjacent.next().unwrap().1.clone());
+        let mut points = Vec::new();
+        let mut by_producer = vec![None; facts.bodies.len()];
+        for id in schedule
+            .work()
+            .chain(schedule.hooks())
+            .chain(facts.event_routes.iter().map(|&(_, consumer)| consumer))
+        {
+            if by_producer[id.index()].is_some() {
+                continue;
             }
+            let rank = points.len();
+            by_producer[id.index()] = Some(PublicationId(rank));
+            points.push(Publication {
+                producer: WorkId(id),
+                slot: facts.work_slots[id.index()],
+                rank,
+                routes: 0..0,
+                kind: facts.bodies[id.index()]
+                    .boundary
+                    .expect("verified boundary"),
+            });
         }
+        schedule.by_producer = by_producer.into();
+        schedule.routes = routes::bind(hir, &schedule, &mut points).into();
+        schedule.points = points.into();
         schedule
     }
 
-    pub fn work(&self) -> impl Iterator<Item = DeclId> + '_ {
-        self.startup
+    pub fn publication(&self, work: WorkId) -> Option<PublicationId> {
+        self.by_producer[work.0.index()]
+    }
+
+    pub fn in_stage(&self, stage: Stage) -> impl Iterator<Item = DeclId> + 'a {
+        let facts = self.facts;
+        self.ranges()
+            .filter(move |&(kind, _)| kind == stage)
+            .flat_map(move |(_, slots)| Self::slot_work(facts, slots))
+    }
+
+    pub fn work(&self) -> impl Iterator<Item = DeclId> + 'a {
+        let facts = self.facts;
+        self.ranges()
+            .flat_map(move |(_, slots)| Self::slot_work(facts, slots))
+    }
+
+    pub fn hooks(&self) -> impl Iterator<Item = DeclId> + 'a {
+        self.facts.hook_routes.iter().map(|route| route.hook)
+    }
+
+    fn ranges(&self) -> impl Iterator<Item = (Stage, std::ops::Range<u32>)> + 'a {
+        let facts = self.facts;
+        let mut adjacent = facts.adjacent.iter().peekable();
+        facts.phases.iter().flat_map(move |phase| {
+            let stage = match phase.phase {
+                Phase::Startup => Stage::Startup,
+                Phase::Shutdown => Stage::Shutdown,
+                _ => Stage::Tick,
+            };
+            let next = adjacent.next_if(|entry| entry.0 == phase.phase);
+            [(stage, phase.slots.clone())]
+                .into_iter()
+                .chain(next.map(|(_, slots)| (Stage::Tick, slots.clone())))
+        })
+    }
+
+    fn slot_work(
+        facts: &'a Analysis,
+        slots: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = DeclId> + 'a {
+        slots.flat_map(move |index| {
+            let slot = &facts.slots[index as usize];
+            match &slot.kind {
+                SlotKind::Work(id) => std::slice::from_ref(id),
+                SlotKind::CadenceGroup(_) => {
+                    &facts.members[slot.members.start as usize..slot.members.end as usize]
+                }
+            }
             .iter()
-            .chain(&self.tick)
-            .chain(&self.shutdown)
             .copied()
+        })
     }
 }
 
-fn append(hir: &Hir, work: &mut Vec<DeclId>, slots: std::ops::Range<u32>) {
-    for index in slots {
-        let slot = &hir.analysis.slots[index as usize];
-        match slot.kind {
-            SlotKind::Work(id) => work.push(id),
-            SlotKind::CadenceGroup(_) => work.extend(
-                hir.analysis.members[slot.members.start as usize..slot.members.end as usize]
-                    .iter()
-                    .copied(),
-            ),
-        }
-    }
+pub(super) struct Module<'a> {
+    pub hir: &'a Hir,
+    pub schedule: Schedule<'a>,
 }
 
 impl<'a> Module<'a> {
     pub fn new(hir: &'a Hir) -> Result<Self, Vec<crate::source::Diagnostic>> {
         super::support::check(hir)?;
-        let schedule = Schedule::from_hir(hir);
-        debug_assert!(
-            schedule.work().all(|id| {
-                hir.analysis.bodies[id.index()].boundary == Some(Boundary::Invocation)
-            })
-        );
-        Ok(Self { hir, schedule })
+        Ok(Self {
+            hir,
+            schedule: Schedule::new(hir),
+        })
     }
 
     pub fn effects(&self, id: DeclId) -> impl Iterator<Item = EffectKind> + '_ {
+        self.body_effects(id).map(|effect| effect.kind)
+    }
+
+    pub fn body_effects(&self, id: DeclId) -> impl Iterator<Item = &Effect> + '_ {
         self.hir
             .effects(self.hir.analysis.bodies[id.index()].effects.clone())
-            .map(|effect| effect.kind)
+    }
+
+    pub fn command_sites(&self) -> impl Iterator<Item = Site> + '_ {
+        self.schedule
+            .points
+            .iter()
+            .flat_map(|point| self.body_effects(point.producer.0))
+            .filter_map(|effect| {
+                matches!(effect.kind, EffectKind::Structure(_)).then_some(effect.site)
+            })
     }
 }

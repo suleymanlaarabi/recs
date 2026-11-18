@@ -57,14 +57,16 @@ pub(super) struct World {
     pub entities: Vec<DeclId>,
     pub locations: Vec<Option<Location>>,
     pub tables: Vec<Table>,
+    pub dynamic: bool,
 }
 
 impl World {
-    pub fn plan(hir: &Hir, layouts: &Layouts) -> Result<Self, Error> {
+    pub fn plan(hir: &Hir, layouts: &Layouts, dynamic: bool) -> Result<Self, Error> {
         let mut world = Self {
             entities: Vec::new(),
             locations: vec![None; hir.declarations.len()],
             tables: Vec::new(),
+            dynamic,
         };
         let mut archetypes = BTreeMap::new();
         let mut entries = Vec::new();
@@ -90,27 +92,7 @@ impl World {
             entries.sort_unstable_by_key(|(key, _)| key.index());
             signature.clear();
             signature.extend(entries.iter().map(|(key, _)| key.index()));
-            let table = match archetypes.get(&signature) {
-                Some(&table) => table,
-                None => {
-                    let columns = entries
-                        .iter()
-                        .filter(|(_, initial)| initial.is_some())
-                        .map(|&(component, _)| Column {
-                            component,
-                            values: Vec::new(),
-                        })
-                        .collect();
-                    let table = world.tables.len();
-                    world.tables.push(Table {
-                        signature: signature.iter().copied().map(DeclId::from_index).collect(),
-                        entities: Vec::new(),
-                        columns,
-                    });
-                    archetypes.insert(signature.clone(), table);
-                    table
-                }
-            };
+            let table = world.intern_table(hir, &mut archetypes, &signature);
             let storage = &mut world.tables[table];
             let row = storage.entities.len() as u32;
             for (column, (_, value)) in storage
@@ -137,6 +119,39 @@ impl World {
             }
         }
         Ok(world)
+    }
+
+    pub fn intern_table(
+        &mut self,
+        hir: &Hir,
+        archetypes: &mut BTreeMap<Vec<usize>, usize>,
+        signature: &[usize],
+    ) -> usize {
+        if let Some(&table) = archetypes.get(signature) {
+            return table;
+        }
+        let table = self.tables.len();
+        let signature: Vec<_> = signature.iter().copied().map(DeclId::from_index).collect();
+        let columns = signature
+            .iter()
+            .filter_map(|&component| {
+                matches!(
+                    hir.declaration_info[component.index()].kind,
+                    DeclarationKind::Component
+                )
+                .then_some(Column {
+                    component,
+                    values: Vec::new(),
+                })
+            })
+            .collect();
+        archetypes.insert(signature.iter().map(|id| id.index()).collect(), table);
+        self.tables.push(Table {
+            signature,
+            entities: Vec::new(),
+            columns,
+        });
+        table
     }
 
     pub fn location(&self, entity: DeclId) -> Location {
@@ -195,6 +210,7 @@ impl Binding {
 pub(super) enum EntitySource {
     Static(DeclId),
     Row(LocalId),
+    Spawn(ValueId),
     Dynamic,
 }
 
@@ -207,6 +223,7 @@ pub(super) fn entity_source(
     loop {
         match hir.values[id.index()].operation {
             Operation::Literal(Constant::Entity(entity)) => return EntitySource::Static(entity),
+            Operation::Spawn(..) => return EntitySource::Spawn(id),
             Operation::Global(decl) => {
                 return match hir.declaration_info[decl.index()].kind {
                     DeclarationKind::Entity => EntitySource::Static(decl),

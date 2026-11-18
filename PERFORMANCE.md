@@ -615,3 +615,45 @@ in rustc for the separate Rust object. The executables were 17,384 and
 6.2 MiB according to `VmHWM`. The layout uses static storage and neither
 constructor allocates a heap buffer. Build measurements exclude the shared
 harness and report C emission separately.
+
+## Native ordered command phase
+
+The sequential host reuses one header vector and one byte arena across publication owners. A command header stores the receiver and any needed opcode, source location, and payload offset. Each typed payload has a compile-time size and alignment. A batch with reserved capacity makes no allocation for its command headers or payloads. Evaluating a payload expression can still allocate, for example when it interpolates a string.
+
+The entity slot is 12 bytes on the supported target. It stores a generation and a table and row, or a free-list link in a reusable slot. Reservation uses a free slot or appends one. Despawn checks the slot index, generation, and state. The known-table path calls its typed row removal directly. Compaction copies the last row only when the removed row precedes it and updates one location. Publishing a spawn uses the reserved index directly and writes the handle and component columns in place. A scan binds its count and columns before traversing a table. An unrelated table needs no row-to-handle array unless a scan or a possible despawn uses it.
+
+### Matched release run
+
+Generate one fixture for each of 16 and 4096 anchors by appending one `anchor<i> { Anchor }` declaration for each index starting at zero.
+
+```ecs
+struct Item(value: u64)
+tag Anchor()
+prefab Seed { Item: {1u64} }
+mut total: u64 = 0u64;
+system Create {
+    for Anchor { spawn Seed { Item: {1u64} }; }
+}
+system Count after Create {
+    for e: entity, item: Item { total += item.value; despawn e; }
+}
+```
+
+Emit C with `recs build fixture.ecs --emit=c`. Build both translations with GCC using the [native target flags](src/native/codegen/target.rs), `-O3`, and `-lm`. For the hand-written C comparison, replace the two emitted work bodies with `for` loops. Bind the count once in each loop and bind the item and entity columns before the second loop. The first body calls `recs_reserve` and `recs_enqueue` with an eight-byte aligned payload and assigns its value to 1. The second checks the addition with `__builtin_add_overflow`, stores the sum, and calls `recs_append` with the current entity. Keep the same source sites, command buffers, application helpers, and host. Use `RECS_TEST_BOUNDARY` at shutdown to check `total == anchors * ticks`.
+
+Runs used GCC 16.2.1 on a Core Ultra 9 185H pinned to CPU 3. Each timed process applied 8,388,608 spawn and despawn pairs. Use `--ticks 524288` for 16 anchors and `--ticks 2048` for 4096. The table reports medians of nine timed processes after one warm-up and seven standalone GCC builds. Time per pair includes the host and both publication boundaries.
+
+| Anchors | Work bodies | ns per pair | GCC build ms | Executable bytes |
+| ---: | --- | ---: | ---: | ---: |
+| 16 | Generated | 8.56 | 135.5 | 22,408 |
+| 16 | Hand-written C | 9.39 | 141.2 | 22,408 |
+| 4096 | Generated | 9.04 | 151.3 | 71,368 |
+| 4096 | Hand-written C | 9.71 | 147.4 | 71,368 |
+
+This comparison isolates the work bodies while using the same storage and publication implementation. It measures plain payloads and one known destination table. The build times include linking. Wrapping `realloc` with `-Wl,--wrap=realloc` recorded 8 growth calls during the first tick at 16 anchors and 40 at 4096 anchors. The second tick added zero calls in both cases.
+
+### GCC code and cache behavior
+
+The release disassembly shows a capacity comparison in each append path and cold calls for growth. Payload alignment uses integer arithmetic with constants. The growth helper takes byte counts and calls `realloc`. A first relocation from a compiled image copies the live prefix. The fixed element strides compile into the callers.
+
+At publication the header loop walks contiguous records and branches on the opcode. Spawn writes one handle, one payload value, and the reserved slot's row and table. Despawn checks liveness and branches for last-row removal and generation retirement. The measured despawn is bound to the item table, so the anchor table has a constant row count and no reverse handle array. Freed indices are reused through the slot array. The dynamic buffers track their own high water marks. The compiled slot and column images scale with the initial world. Hardware performance events were denied by the kernel, so these locality and branch observations come from generated C and disassembly. The run provides no measured branch-miss or cache-miss rates.

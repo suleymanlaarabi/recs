@@ -11,30 +11,51 @@ use crate::ir::{
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
 
-pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
+pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::LowerError> {
+    let mut command_sites: Vec<_> = ecs.command_sites().collect();
+    command_sites.sort_unstable_by_key(super::commands::site_order);
+    command_sites.dedup();
+    let mut module = lower_bodies(ecs, &command_sites)?;
+    if module.world.dynamic
+        && !module
+            .steps
+            .iter()
+            .any(|step| matches!(step.op, Op::Command { .. }))
+    {
+        // An empty scan or known branch can eliminate the final command site.
+        module = lower_bodies(ecs, &[])?;
+    }
+    let hir = ecs.hir;
+    module.host = super::publication::Plan::bind(ecs, &module);
+    bind_views(&mut module);
+    module.loans = super::loans::Plan::bind(hir, &module);
+    module.world_use = world::WorldUse::plan(hir, &module);
+    Ok(module)
+}
+
+fn lower_bodies<'a>(
+    ecs: &ecs::Module<'a>,
+    command_sites: &[Site],
+) -> Result<Module<'a>, super::LowerError> {
     let hir = ecs.hir;
     let count = hir.declarations.len();
     let layouts = Layouts::compute(hir)?;
-    let world = world::World::plan(hir, &layouts)?;
+    let mut world = world::World::plan(hir, &layouts, !command_sites.is_empty())?;
     let mut bindings = vec![None; hir.locals.len()];
     for node in &hir.flows {
         if let Flow::Bind(local, value, _) = node.kind {
             bindings[local.index()] = Some(value);
         }
     }
+    let commands =
+        super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, &bindings)?;
     let mut lower = Lower {
         hir,
         blocks: vec![None; hir.flows.len()],
         work: ecs
             .schedule
             .work()
-            .chain(
-                ecs.schedule
-                    .exit_hooks
-                    .iter()
-                    .chain(&ecs.schedule.enter_hooks)
-                    .map(|&(_, id)| id),
-            )
+            .chain(ecs.schedule.hooks())
             .chain(
                 hir.declaration_info
                     .iter()
@@ -53,6 +74,9 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
         place_path: Vec::new(),
         spine: Vec::new(),
         module: Module {
+            schedule: ecs.schedule.clone(),
+            commands,
+            payloads: Vec::new(),
             layouts,
             world,
             loans: super::loans::Plan::default(),
@@ -92,10 +116,6 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
         cursor += 1;
         lower.function(id, &mut flows, &mut code);
     }
-    lower.module.host = super::publication::Plan::bind(ecs, &lower.module);
-    bind_views(&mut lower.module);
-    lower.module.loans = super::loans::Plan::bind(hir, &lower.module);
-    lower.module.world_use = world::WorldUse::plan(hir, &lower.module);
     Ok(lower.module)
 }
 
@@ -271,6 +291,12 @@ impl Lower<'_> {
                     self.leave(Some(from), until, span, code);
                     Exit::Jump(self.enqueue(next, flows))
                 }
+                Flow::Despawn(entity, next) => {
+                    let target = self.value(entity, code);
+                    let op = self.command(Site::Flow(flow), None, Some(target), Vec::new());
+                    push(code, span, op);
+                    Exit::Jump(self.enqueue(next, flows))
+                }
                 Flow::Transition(_, variant, next) => {
                     push(code, span, Op::Transition(variant));
                     Exit::Jump(self.enqueue(next, flows))
@@ -320,7 +346,12 @@ impl Lower<'_> {
         let input = match self.hir.values[value.index()].operation {
             Operation::Access(entity, crate::ir::Key::Component(component)) => {
                 match world::entity_source(self.hir, &self.bindings, entity) {
-                    EntitySource::Static(entity) => {
+                    EntitySource::Static(entity)
+                        if !self
+                            .module
+                            .commands
+                            .erases(self.module.world.location(entity).table) =>
+                    {
                         let at = self.module.world.location(entity);
                         let found = self.module.world.tables[at.table]
                             .column(component)
@@ -337,7 +368,9 @@ impl Lower<'_> {
                         };
                     }
                     EntitySource::Row(source) => self.scan_presence(source),
-                    EntitySource::Dynamic => Presence::Dynamic(self.value(entity, code)),
+                    EntitySource::Dynamic | EntitySource::Static(_) | EntitySource::Spawn(_) => {
+                        Presence::Dynamic(self.value(entity, code))
+                    }
                 }
             }
             Operation::Local(local) => self.scan_presence(local),
@@ -623,6 +656,33 @@ impl Lower<'_> {
                     Op::Interpolate(out, self.arguments(parts.clone(), code))
                 }
             }
+            Operation::Spawn(_, entries) => {
+                let mut payload = Vec::new();
+                for index in entries.clone() {
+                    let entry = self.hir.entries[index as usize];
+                    if let Some(value) = entry.value {
+                        let crate::ir::Key::Component(component) = entry.key else {
+                            unreachable!("native spawn relation");
+                        };
+                        payload.push((component, self.value(value, code)));
+                    }
+                }
+                self.command(site, Some(out), None, payload)
+            }
+            Operation::Add(entity, entry) => {
+                let target = self.value(*entity, code);
+                let crate::ir::Key::Component(component) = entry.key else {
+                    unreachable!("native add relation");
+                };
+                let payload = entry
+                    .value
+                    .map(|value| (component, self.value(value, code)));
+                self.command(site, Some(out), Some(target), payload.into_iter().collect())
+            }
+            Operation::Remove(entity, _) => {
+                let target = self.value(*entity, code);
+                self.command(site, Some(out), Some(target), Vec::new())
+            }
             Operation::Record(fields) => {
                 let mut evaluated = Vec::with_capacity(fields.len());
                 for index in fields.clone() {
@@ -637,6 +697,24 @@ impl Lower<'_> {
         };
         push(code, span, op);
         out
+    }
+
+    fn command(
+        &mut self,
+        site: Site,
+        out: Option<Temp>,
+        target: Option<Temp>,
+        payload: Vec<(DeclId, Temp)>,
+    ) -> Op {
+        let start = self.module.payloads.len();
+        self.module.payloads.extend(payload);
+        Op::Command {
+            site,
+            command: self.module.commands.sites[&site],
+            out,
+            target,
+            payload: start..self.module.payloads.len(),
+        }
     }
 
     fn static_text(&self, parts: std::ops::Range<u32>) -> Option<Box<str>> {

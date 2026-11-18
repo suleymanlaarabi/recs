@@ -20,7 +20,8 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         )?;
     }
     require(
-        world.locations.len() == hir.declarations.len(),
+        world.locations.len() == hir.declarations.len()
+            && world.tables.len() < (u32::MAX - 2) as usize,
         "static location table size",
     )?;
     let mut entities = world.entities.iter();
@@ -76,7 +77,7 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
     require(entities.next().is_none(), "unused static entity")?;
     for (table, rows) in world.tables.iter().zip(next_row) {
         require(
-            rows > 0
+            (world.dynamic || rows > 0)
                 && rows as usize == table.entities.len()
                 && table
                     .signature
@@ -98,7 +99,7 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
                         col.component == key
                             && col.values.len() == rows as usize
                             && module.layouts.get(Type::Record(key)).size
-                                <= i64::MAX as u64 / u64::from(rows),
+                                <= i64::MAX as u64 / u64::from(rows.max(1)),
                         "invalid component column",
                     )?;
                 }
@@ -179,4 +180,37 @@ pub(super) fn plans(hir: &Hir, module: &Module<'_>) -> Result {
         }
     }
     Ok(())
+}
+
+pub(super) fn commands(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Result {
+    if !module.world.dynamic {
+        return require(
+            module.commands == crate::native::commands::Plan::default()
+                && module.payloads.is_empty(),
+            "unused command service",
+        );
+    }
+    let mut sites: Vec<_> = ecs.command_sites().collect();
+    sites.sort_unstable_by_key(crate::native::commands::site_order);
+    sites.dedup();
+    require(
+        !sites.is_empty(),
+        "command service without publication effects",
+    )?;
+    let hir = ecs.hir;
+    let mut bindings = vec![None; hir.locals.len()];
+    for node in &hir.flows {
+        if let Flow::Bind(local, value, _) = node.kind {
+            bindings[local.index()] = Some(value);
+        }
+    }
+    let mut world =
+        world::World::plan(hir, &module.layouts, true).map_err(|_| "invalid command world")?;
+    let plan =
+        crate::native::commands::Plan::bind(ecs, &mut world, &module.layouts, &sites, &bindings)
+            .map_err(|_| "invalid command plan")?;
+    require(
+        world == module.world && plan == module.commands,
+        "world or typed command plan",
+    )
 }

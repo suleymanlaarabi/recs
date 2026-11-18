@@ -125,3 +125,13 @@ The image pins the repository snapshot for GCC 16.2.1, GNU ld 2.47, glibc
 2.44, and Rust 1.100.0. The [native CI job](.github/workflows/native.yml)
 uses the same command. The [performance acceptance results](PERFORMANCE.md#matched-direct-rust-acceptance)
 cover the generated hot paths.
+
+## Native ordered command acceptance
+
+| Scenario | Acceptance evidence |
+| --- | --- |
+| N01 · Evaluation and control flow | The native binary and the Rust oracle agree at `-O0` and `-O3`. Prefab overrides evaluate once in source order. Calls, `return`, `break`, and `continue` leave queued work at the caller's publication. Initial and transition hooks publish structural work after each body. A false invocation guard can still issue commands. |
+| N06 · Handles and faults | A reserved handle is absent from reads and scans. A spawn earlier in the stream makes its receiver available to a subsequent replacement. Repeated despawn and absent removal on a live entity succeed. Reissue increments the generation and a slot at its maximum generation is retired. A stale component command reports `N106` at its source location and preserves earlier writes and applied commands. Pending owned payloads are released on fault. |
+| CLI and static world | `recs build` emits a standalone translation unit and `recs run` executes a known-table spawn and despawn at both optimization levels. A program with all command sites eliminated omits command and location storage. A potentially migrating component command reports `N008` at the command. Existing static-world and host regressions pass. |
+
+The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/native_cli.rs) run in the clean GCC acceptance suite. The suite also recompiles generated C and runs native differential tests under address and undefined-behavior sanitizers.

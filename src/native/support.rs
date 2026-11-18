@@ -1,6 +1,4 @@
-use crate::ir::{
-    AccessRoot, Clock, DeclarationKind as Decl, EffectKind, Flow, Hir, Operation, Trigger, Type,
-};
+use crate::ir::{AccessRoot, Clock, DeclarationKind as Decl, EffectKind, Flow, Hir, Trigger, Type};
 use crate::source::{Diagnostic, Diagnostics};
 use crate::syntax::ast::{DeclId, Filter};
 
@@ -154,30 +152,11 @@ pub(super) fn check(hir: &Hir) -> Result<(), Vec<Diagnostic>> {
         if errors.is_saturated() {
             break;
         }
-        let feature = match node.kind {
-            Flow::Emit(..) => Some(("N007", "native event delivery is unsupported")),
-            Flow::Despawn(..) => Some((
-                "N008",
-                "structural commands are unsupported by the native backend",
-            )),
-            _ => None,
-        };
-        if let Some((code, message)) = feature {
-            errors.push(Diagnostic::new(code, node.span, message));
-        }
-    }
-    for value in &hir.values {
-        if errors.is_saturated() {
-            break;
-        }
-        if matches!(
-            value.operation,
-            Operation::Spawn(..) | Operation::Add(..) | Operation::Remove(..)
-        ) {
+        if matches!(node.kind, Flow::Emit(..)) {
             errors.push(Diagnostic::new(
-                "N008",
-                value.span,
-                "structural commands are unsupported by the native backend",
+                "N007",
+                node.span,
+                "native event delivery is unsupported",
             ));
         }
     }

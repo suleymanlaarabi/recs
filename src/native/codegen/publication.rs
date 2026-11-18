@@ -84,15 +84,15 @@ impl C<'_, '_> {
                 self.line(format_args!("if (recs_transition_conflict) recs_fail(\"R012\", recs_transition_conflict, \"conflicting state transition requests\");"));
             }
             self.line(format_args!("recs_transition_pending = false;"));
-            self.hooks(&plan.schedule.exit_hooks);
+            self.hooks(false);
             self.line(format_args!("recs_state = destination;"));
-            self.hooks(&plan.schedule.enter_hooks);
+            self.hooks(true);
             if let Some(cadence) = &plan.cadence
                 && cadence.guarded
                 && cadence.state_dependent
             {
-                let id = cadence.work.index();
-                self.line(format_args!("if (recs_guard_{id}()) {{"));
+                let condition = self.cadence_guard(cadence.work);
+                self.line(format_args!("if ({condition}) {{"));
                 self.indent += 1;
                 self.line(format_args!(
                     "if (!recs_deadline) recs_deadline = recs_next_deadline(simulation);"
@@ -107,6 +107,16 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+    }
+
+    pub(super) fn cadence_guard(&mut self, work: DeclId) -> String {
+        let call = format!("recs_guard_{}()", work.index());
+        if !self.module.host.guard_commands[work.index()] {
+            return call;
+        }
+        self.line(format_args!("const bool cadence_active = {call};"));
+        self.publish_commands(work);
+        "cadence_active".into()
     }
 
     fn derivation_helpers(&mut self, derive: &Derivation) {
@@ -214,13 +224,20 @@ impl C<'_, '_> {
         }
     }
 
-    fn hooks(&mut self, hooks: &[(u32, DeclId)]) {
-        if hooks.is_empty() {
-            return;
-        }
+    fn hooks(&mut self, entering: bool) {
         let mut variants = BTreeMap::<_, Vec<_>>::new();
-        for &(variant, id) in hooks {
-            variants.entry(variant).or_default().push(id);
+        for route in self
+            .module
+            .schedule
+            .facts
+            .hook_routes
+            .iter()
+            .filter(|route| route.entering == entering)
+        {
+            variants.entry(route.variant).or_default().push(route.hook);
+        }
+        if variants.is_empty() {
+            return;
         }
         self.line(format_args!("switch (recs_state) {{"));
         self.indent += 1;
@@ -229,6 +246,7 @@ impl C<'_, '_> {
             self.indent += 1;
             for hook in hooks {
                 self.line(format_args!("f{}();", hook.index()));
+                self.publish_commands(hook);
             }
             self.line(format_args!("break;"));
             self.indent -= 1;
@@ -380,14 +398,14 @@ impl C<'_, '_> {
         }
         let publish_after_guard = guarded && plan.guard_publishes[index];
         if !publish_after_guard {
-            self.publish(&plan.stages[index], clock);
+            self.publish(id, clock);
         }
         if guarded {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
         if publish_after_guard {
-            self.publish(&plan.stages[index], clock);
+            self.publish(id, clock);
         }
         if reaction {
             if plan.feedback {
@@ -398,8 +416,10 @@ impl C<'_, '_> {
         }
     }
 
-    fn publish(&mut self, stages: &Stages, clock: &str) {
+    fn publish(&mut self, id: DeclId, clock: &str) {
         let plan = &self.module.host;
+        let stages = plan.for_work(&self.module.schedule, id);
+        self.publish_commands(id);
         if !plan.requests || stages.destinations.is_empty() {
             self.notify(stages);
             return;
@@ -412,7 +432,7 @@ impl C<'_, '_> {
         self.indent += 1;
         self.line(format_args!("recs_commit({destination}, {clock});"));
         let mut changed = plan.transition.clone();
-        changed.merge(stages.clone());
+        changed.merge_observers(stages.clone());
         let distinct = changed.derive != stages.derive || changed.groups != stages.groups;
         if distinct {
             self.notify(&changed);

@@ -73,6 +73,7 @@ pub(super) struct Cadence {
 
 #[derive(Clone, Default, Debug, Eq, PartialEq)]
 pub(super) struct Stages {
+    pub structure: bool,
     pub destinations: Vec<u32>,
     pub derive: bool,
     pub groups: Vec<usize>,
@@ -80,9 +81,9 @@ pub(super) struct Stages {
 
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct Plan {
-    pub schedule: ecs::Schedule,
     pub stages: Vec<Stages>,
     pub guard_publishes: Vec<bool>,
+    pub guard_commands: Vec<bool>,
     pub initial: Stages,
     pub transition: Stages,
     pub requests: bool,
@@ -98,13 +99,20 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub fn for_work(&self, schedule: &ecs::Schedule<'_>, work: DeclId) -> &Stages {
+        &self.stages[schedule
+            .publication(ecs::WorkId(work))
+            .expect("publication owner")
+            .0]
+    }
+
     pub fn bind(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Self {
         let hir = ecs.hir;
         let mut plan = Self {
-            schedule: ecs.schedule.clone(),
             tick_period: hir.analysis.defaults.tick_period_ns,
-            stages: vec![Stages::default(); hir.declarations.len()],
+            stages: vec![Stages::default(); ecs.schedule.points.len()],
             guard_publishes: vec![false; hir.declarations.len()],
+            guard_commands: vec![false; hir.declarations.len()],
             ..Self::default()
         };
         for (index, function) in module.functions.iter().enumerate() {
@@ -153,6 +161,7 @@ impl Plan {
             .map(|sub| (sub.site.index(), sub))
             .collect();
         let mut watched = BTreeSet::new();
+        let mut emitted_commands = std::collections::HashSet::new();
         for step in &module.steps {
             match step.op {
                 Op::Observe(_, id) => {
@@ -186,9 +195,19 @@ impl Plan {
                         }
                     }
                 }
+                Op::Command { site, out, .. } => {
+                    emitted_commands.insert(site);
+                    if let Some(guard) = out.and_then(|out| guards[out.0]) {
+                        plan.guard_publishes[guard] = true;
+                        plan.guard_commands[guard] = true;
+                    }
+                }
                 Op::Transition(..) => plan.requests = true,
                 Op::Call(out, callee, ..) => {
                     if let Some(guard) = guards[out.0] {
+                        plan.guard_commands[guard] |= ecs
+                            .effects(callee)
+                            .any(|kind| matches!(kind, EffectKind::Structure(_)));
                         plan.guard_publishes[guard] |= ecs.effects(callee).any(|kind| {
                             matches!(
                                 kind,
@@ -196,6 +215,7 @@ impl Plan {
                                     | EffectKind::Access(_, AccessMode::Write)
                             )
                         });
+                        plan.guard_publishes[guard] |= plan.guard_commands[guard];
                     }
                 }
                 Op::Derived(..) => plan.derive.as_mut().unwrap().reads = true,
@@ -242,8 +262,11 @@ impl Plan {
         }
         let stages = |id| {
             let mut stages = Stages::default();
-            for kind in ecs.effects(id) {
-                match kind {
+            for effect in ecs.body_effects(id) {
+                match effect.kind {
+                    EffectKind::Structure(_) if emitted_commands.contains(&effect.site) => {
+                        stages.structure = true;
+                    }
                     EffectKind::Transition(_, variant) => {
                         insert(&mut stages.destinations, variant);
                     }
@@ -262,20 +285,18 @@ impl Plan {
             }
             stages
         };
-        for id in plan.schedule.work() {
-            plan.stages[id.index()] = stages(id);
-            plan.conflicts |= plan.stages[id.index()].destinations.len() > 1;
+        for (index, point) in ecs.schedule.points.iter().enumerate() {
+            let bound = stages(point.producer.0);
+            plan.conflicts |= bound.destinations.len() > 1;
+            plan.stages[index] = bound;
         }
-        for &id in &plan.schedule.initial_hooks {
-            plan.initial.merge(stages(id));
+        for &id in &hir.analysis.initial_hooks {
+            plan.initial
+                .merge_observers(plan.for_work(&ecs.schedule, id).clone());
         }
-        for &(_, id) in plan
-            .schedule
-            .exit_hooks
-            .iter()
-            .chain(&plan.schedule.enter_hooks)
-        {
-            plan.transition.merge(stages(id));
+        for route in &hir.analysis.hook_routes {
+            plan.transition
+                .merge_observers(plan.for_work(&ecs.schedule, route.hook).clone());
         }
         plan.feedback = plan
             .reaction
@@ -310,7 +331,7 @@ impl Stages {
         }
     }
 
-    pub fn merge(&mut self, other: Self) {
+    pub fn merge_observers(&mut self, other: Self) {
         self.derive |= other.derive;
         for group in other.groups {
             self.include(Signal::Reaction(group));

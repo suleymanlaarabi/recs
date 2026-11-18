@@ -22,7 +22,9 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
         Site::Value(id) => {
             let value = &hir.values[id.index()];
             match value.runtime_check() {
-                None => Guard::None,
+                None | Some(RuntimeCheck::SpawnAtPublication | RuntimeCheck::AddAtPublication) => {
+                    Guard::None
+                }
                 Some(RuntimeCheck::CheckedArithmetic) => arithmetic(
                     matches!(
                         value.operation,

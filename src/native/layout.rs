@@ -108,7 +108,7 @@ impl Layouts {
     }
 }
 
-fn align_up(size: u64, align: u64) -> Option<u64> {
+pub(super) fn align_up(size: u64, align: u64) -> Option<u64> {
     size.checked_add(align - 1)
         .map(|end| end & !(align - 1))
         .filter(|&end| end <= i64::MAX as u64)

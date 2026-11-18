@@ -127,7 +127,7 @@ impl Machine<'_> {
                 self.host.simulation = self.add_clock(self.host.simulation, period)?;
                 self.host.real = self.host.simulation;
             }
-            for &id in &module.schedule.tick {
+            for id in module.schedule.in_stage(crate::native::ecs::Stage::Tick) {
                 if let Some(cadence) = self.hir.analysis.cadences[id.index()] {
                     self.host.delta = cadence.period_ns;
                     for _ in 0..budget {
@@ -149,7 +149,10 @@ impl Machine<'_> {
             }
             observe(self.boundary(1), self);
         }
-        for &id in &module.schedule.shutdown {
+        for id in module
+            .schedule
+            .in_stage(crate::native::ecs::Stage::Shutdown)
+        {
             self.invoke(module, id, true)?;
         }
         observe(self.boundary(2), self);
@@ -161,8 +164,9 @@ impl Machine<'_> {
             let value = self.derived()?;
             self.host.published = Some(value);
         }
-        for &id in &module.schedule.initial_hooks {
+        for &id in &module.schedule.facts.initial_hooks {
             self.call(id, Vec::new(), None)?;
+            self.publish_commands()?;
         }
         self.update_cadence(true)?;
         self.notify()
@@ -210,7 +214,9 @@ impl Machine<'_> {
         };
         let id = DeclId::from_index(raw);
         if self.state_cadence(id) {
-            if !self.guard(id)? {
+            let active = self.guard(id)?;
+            self.publish_commands()?;
+            if !active {
                 self.host.deadline = None;
                 return Ok(());
             }
@@ -253,20 +259,37 @@ impl Machine<'_> {
     }
 
     fn publish(&mut self, module: &ecs::Module<'_>) -> Result<()> {
+        self.publish_commands()?;
         let mut destinations = std::mem::take(&mut self.host.requests).into_iter();
         if let Some((destination, _)) = destinations.next() {
             if let Some((_, span)) = destinations.find(|&(variant, _)| variant != destination) {
                 return Err(Fault { code: "R012", span });
             }
-            for &(variant, id) in &module.schedule.exit_hooks {
+            for route in module
+                .schedule
+                .facts
+                .hook_routes
+                .iter()
+                .filter(|route| !route.entering)
+            {
+                let (variant, id) = (route.variant, route.hook);
                 if variant == self.host.state {
                     self.call(id, Vec::new(), None)?;
+                    self.publish_commands()?;
                 }
             }
             self.host.state = destination;
-            for &(variant, id) in &module.schedule.enter_hooks {
+            for route in module
+                .schedule
+                .facts
+                .hook_routes
+                .iter()
+                .filter(|route| route.entering)
+            {
+                let (variant, id) = (route.variant, route.hook);
                 if variant == destination {
                     self.call(id, Vec::new(), None)?;
+                    self.publish_commands()?;
                 }
             }
             self.update_cadence(false)?;
@@ -289,7 +312,7 @@ impl Machine<'_> {
         if derived_subscribed {
             let next = self.derived()?;
             let previous = self.host.published.as_ref().unwrap();
-            if !equal(next.scalar(), previous.scalar()) {
+            if !equal(&next, previous) {
                 self.host.published = Some(next);
                 for (group, sources) in &self.host.groups {
                     if sources.iter().any(|source| self.is_derived(source)) {
@@ -348,15 +371,14 @@ impl Machine<'_> {
     }
 }
 
-fn equal(left: &Constant, right: &Constant) -> bool {
+fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        (Constant::F32(a), Constant::F32(b)) => a.to_bits() == b.to_bits(),
-        (Constant::F64(a), Constant::F64(b)) => a.to_bits() == b.to_bits(),
-        (Constant::Bool(a), Constant::Bool(b)) => a == b,
-        (Constant::Int(a), Constant::Int(b)) => a == b,
-        (Constant::Duration(a), Constant::Duration(b)) => a == b,
-        (Constant::Entity(a), Constant::Entity(b)) => a == b,
-        (Constant::String(a), Constant::String(b)) => a == b,
-        _ => unreachable!("supported derived result"),
+        (Value::Scalar(Constant::F32(a)), Value::Scalar(Constant::F32(b))) => {
+            a.to_bits() == b.to_bits()
+        }
+        (Value::Scalar(Constant::F64(a)), Value::Scalar(Constant::F64(b))) => {
+            a.to_bits() == b.to_bits()
+        }
+        _ => left == right,
     }
 }

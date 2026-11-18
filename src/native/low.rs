@@ -120,6 +120,13 @@ pub(super) enum Op {
     Time(Temp, bool, ValueId),
     Observe(Temp, ValueId),
     Derived(Temp, DeclId, ValueId),
+    Command {
+        site: Site,
+        command: super::commands::CommandId,
+        out: Option<Temp>,
+        target: Option<Temp>,
+        payload: Range<usize>,
+    },
     Transition(u32),
     Stop,
 }
@@ -213,6 +220,9 @@ pub(super) struct Global {
 }
 
 pub(super) struct Module<'a> {
+    pub schedule: super::ecs::Schedule<'a>,
+    pub commands: super::commands::Plan,
+    pub payloads: Vec<(DeclId, Temp)>,
     pub layouts: super::layout::Layouts,
     pub records: Vec<Range<u32>>,
     pub field_types: Vec<Type>,

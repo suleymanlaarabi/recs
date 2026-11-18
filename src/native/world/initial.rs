@@ -19,7 +19,9 @@ pub(super) fn plan(hir: &Hir, layouts: &Layouts, column: &Column, usage: ColumnU
     if layout.owned {
         return Initial::Image;
     }
-    let first = column.values[0];
+    let Some(&first) = column.values.first() else {
+        return Initial::Image;
+    };
     let zero = is_zero(hir, first);
     if !zero
         && (usage != ColumnUse::Scan || layout.size * (column.values.len() as u64) < REPEAT_BYTES)

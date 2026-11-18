@@ -225,7 +225,13 @@ impl C<'_, '_> {
     }
 
     fn program(&mut self) {
+        if self.module.world.dynamic {
+            self.dynamic_storage();
+        }
         self.world_storage();
+        if self.module.world.dynamic {
+            self.command_helpers();
+        }
         let construct = self.world_constructor();
         for (index, global) in self.module.globals.iter().enumerate() {
             let Some(global) = global else {
@@ -643,6 +649,19 @@ impl C<'_, '_> {
                     self.line(format_args!("{} = recs_eligible_{group};", t(*out)));
                 }
                 Op::Derived(out, _, _) => self.load_derived(*out),
+                Op::Command {
+                    command,
+                    out,
+                    target,
+                    payload,
+                    ..
+                } => self.enqueue_command(
+                    *command,
+                    *out,
+                    *target,
+                    &self.module.payloads[payload.clone()],
+                    step.span,
+                ),
                 Op::Transition(variant) => self.request_transition(*variant, step.span),
                 Op::Stop => self.line(format_args!("recs_stop = 1;")),
                 Op::Drop(temp) => self.drop_value(self.module.ty(*temp), &t(*temp)),
