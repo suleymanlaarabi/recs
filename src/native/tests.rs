@@ -1,0 +1,457 @@
+use super::{Artifact, Optimization, ecs, emit_c, lower, oracle, publish, verify};
+use crate::{
+    ir::Constant,
+    source::{FileId, Source},
+};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("recs-native-test-{}-{id}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn build(&self, code: &str, opt: Optimization) -> PathBuf {
+        let input = self.0.join("input.ecs");
+        let output = self.0.join(format!("program-{opt:?}"));
+        fs::write(&input, "").unwrap();
+        publish(&input, &output, Artifact::Executable, opt, code).unwrap();
+        output
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn source(text: &str) -> Source<'_> {
+    Source::new(FileId(0), "fixture.ecs", text).unwrap()
+}
+
+fn observable(mut c: String, main: &str) -> String {
+    c.insert_str(0, "#define main recs_delivery_main\n");
+    c.push_str("\n#undef main\n#include <stdio.h>\n#include <stdlib.h>\n#include <inttypes.h>\n");
+    c.push_str(main);
+    c
+}
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    output.stdout
+}
+
+const OPTIMIZATIONS: [Optimization; 2] = [Optimization::O0, Optimization::O3];
+
+#[test]
+fn scalar_startup_matches_oracle_at_both_optimization_levels() {
+    let source = source(
+        r#"
+struct Label(text: string = "default")
+struct Outer(number: i32, label: Label)
+struct Empty()
+struct Padding(small: u8, wide: i64, last: Empty)
+mut log: i64 = 0;
+mut text: string = "";
+const defaultLabel = Label {};
+const padding = Padding {1u8, 6i64, Empty {}};
+fn mark(value: i32) -> i32 {
+    log = log * 10 + (value as i64);
+    return value;
+}
+fn bump() -> i64 {
+    log = 10;
+    return 2;
+}
+fn factorial(n: i32) -> i32 {
+    if n <= 1 { return 1; }
+    return n * factorial(n - 1);
+}
+fn use_args(a: i32, b: i32) -> i32 { return a + b; }
+fn transfer(value: Outer) -> Outer {
+    let clone = copy(value);
+    return clone;
+}
+fn packed() -> Outer {
+    return Outer {label: Label { "{mark(6)}" }, number: mark(7)};
+}
+fn tail(value: string) {}
+system Prepare in Startup {
+    log = 3;
+    log += bump();
+    let previous = log;
+    let sum = use_args(mark(1), mark(2)) + mark(3);
+    let skipped = false && mark(9) == 0;
+    let taken = false || (mark(4) == 4 && mark(5) == 5);
+    mut item = packed();
+    let clone = transfer(item);
+    item.label.text = "changed";
+    tail(clone.label.text);
+    let first = clone.label.text;
+    let copyText = "{first}{""}";
+    let same = first == copyText;
+    let returned = packed().label.text;
+    let order = log;
+    mut remaining = 3;
+    while remaining > 0 {
+        let loopText = "loop{remaining}";
+        remaining -= min(remaining, 1);
+        if remaining == 2 { continue; }
+        if remaining == 0 { break; }
+        if loopText == "loop2" { log = 42; }
+    }
+    let zero = Empty {};
+    let other = Empty {};
+    if zero == other && defaultLabel.text == "default" && same {
+        text = "{previous}:{sum}:{factorial(6)}:{skipped}:{taken}:{first}:{returned}:{item.label.text}:{padding.wide}:{order}:{log}";
+    }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let mut oracle = oracle::Machine::new(&ecs);
+    oracle.startup(&ecs).unwrap();
+    let oracle::Value::Scalar(Constant::String(expected)) = oracle.globals[5].as_ref().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        expected.as_ref(),
+        "5:6:720:false:true:6:6:changed:6:5123456767:42"
+    );
+    let c = emit_c(&source, &hir).unwrap();
+    assert_eq!(c, emit_c(&source, &hir).unwrap());
+    assert!(c.contains("recs_join") && c.contains("offsetof"));
+    let scratch = Scratch::new();
+    let harness = observable(
+        c,
+        r#"
+int main(void) {
+    f15();
+    fwrite(g5.data, 1, g5.length, stdout);
+    recs_drop_string(g5);
+    return 0;
+}
+"#,
+    );
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(Command::new(scratch.build(&harness, opt)).output().unwrap()),
+            expected.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn dynamic_arithmetic_and_cast_faults_match_oracle_locations() {
+    let source = source(
+        r#"
+mut mode: i32 = 0;
+mut a: i64 = 0;
+mut b: i64 = 0;
+mut x: f64 = 0.0;
+mut actual: i64 = 0;
+fn calculate(mode: i32, a: i64, b: i64, x: f64) -> i64 {
+    if mode == 0 { return a / b; }
+    if mode == 1 { return a % b; }
+    if mode == 2 { return a + b; }
+    if mode == 3 { return -(a); }
+    if mode == 4 { return (a as i8) as i64; }
+    if mode == 5 { return (x as i8) as i64; }
+    if mode == 6 { return ((b as u16) * (a as u16)) as i64; }
+    if mode == 7 { return ((a as duration) + (b as duration)) as i64; }
+    if mode == 8 { return ((x as u64) % 10u64) as i64; }
+    return a - b;
+}
+system Test in Startup { actual = calculate(mode, a, b, x); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let scratch = Scratch::new();
+    let c = observable(
+        emit_c(&source, &hir).unwrap(),
+        r#"
+int main(int argc, char **argv) {
+    if (argc != 5) return 2;
+    g0 = (int32_t)strtol(argv[1], NULL, 10);
+    g1 = (int64_t)strtoll(argv[2], NULL, 10);
+    g2 = (int64_t)strtoll(argv[3], NULL, 10);
+    g3 = strtod(argv[4], NULL);
+    recs_delivery_main();
+    printf("%" PRId64, g4);
+    return 0;
+}
+"#,
+    );
+    let samples = [
+        (0, i64::MIN, -1, 0.0),
+        (0, 42, 0, 0.0),
+        (0, -3, 2, 0.0),
+        (1, i64::MIN, -1, 0.0),
+        (1, 42, 0, 0.0),
+        (1, -3, 2, 0.0),
+        (2, i64::MAX, 1, 0.0),
+        (3, i64::MIN, 0, 0.0),
+        (4, 128, 0, 0.0),
+        (4, -128, 0, 0.0),
+        (4, -129, 0, 0.0),
+        (5, 0, 0, f64::NAN),
+        (5, 0, 0, f64::INFINITY),
+        (5, 0, 0, -128.75),
+        (5, 0, 0, -129.0),
+        (5, 0, 0, 128.0),
+        (5, 0, 0, 127.99),
+        (6, 65535, 65535, 0.0),
+        (6, 9, 11, 0.0),
+        (7, -1, 0, 0.0),
+        (7, i64::MAX, 1, 0.0),
+        (8, 0, 0, 18446744073709551616.0),
+        (8, 0, 0, 18446744073709549568.0),
+        (8, 0, 0, -0.9),
+        (9, i64::MIN, 1, 0.0),
+    ];
+    for opt in OPTIMIZATIONS {
+        let program = scratch.build(&c, opt);
+        for (mode, a, b, x) in samples {
+            let args = [
+                mode.to_string(),
+                a.to_string(),
+                b.to_string(),
+                x.to_string(),
+            ];
+            let mut oracle = oracle::Machine::new(&ecs);
+            set_inputs(
+                &mut oracle,
+                [
+                    Constant::Int(mode.into()),
+                    Constant::Int(a.into()),
+                    Constant::Int(b.into()),
+                    Constant::F64(x),
+                ],
+            );
+            let expected = oracle.startup(&ecs);
+            let output = Command::new(&program).args(&args).output().unwrap();
+            match expected {
+                Ok(()) => {
+                    let oracle::Value::Scalar(Constant::Int(value)) =
+                        oracle.globals[4].as_ref().unwrap()
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(success(output), value.to_string().as_bytes(), "{args:?}");
+                }
+                Err(fault) => {
+                    assert_eq!(output.status.code(), Some(1), "{args:?}");
+                    assert!(output.stdout.is_empty());
+                    let diagnostic = String::from_utf8(output.stderr).unwrap();
+                    let prefix = &source.text()[..fault.span.start as usize];
+                    let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                    let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+                    assert!(
+                        diagnostic.starts_with(&format!("error[{}]", fault.code)),
+                        "{args:?} {diagnostic}"
+                    );
+                    assert!(
+                        diagnostic.contains(&format!("fixture.ecs:{line}:{column}\n")),
+                        "{args:?} {diagnostic}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn string_formatting_matches_prepared_values_and_runtime_inputs() {
+    let text = r#"
+mut wide: f64 = 0.0;
+mut narrow: f32 = 0.0f32;
+mut nanos: duration = 0ns;
+mut line: string = "";
+const prepared = "{-9223372036854775808i64}:{18446744073709551615u64}:{true}:{8ms}";
+fn format(wide: f64, narrow: f32, nanos: duration) -> string {
+    return "{prepared}:{wide}:{narrow}:{nanos.seconds()}:{nanos}:a\0é:{sqrt(min(wide, -0.0))}:{max(narrow, -0.0f32)}:{narrow % 3.0f32}";
+}
+system Format in Startup {
+    line = format(wide, narrow, nanos);
+    if "a\0é" == "a\0A" {
+        line = "incorrect equality";
+    }
+}
+"#.replace("\\0", "\0");
+    let source = source(&text);
+    let hir = crate::lower(&source).unwrap();
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let scratch = Scratch::new();
+    let c = observable(
+        emit_c(&source, &hir).unwrap(),
+        r#"
+#include <string.h>
+int main(void) {
+    uint64_t wide, nanos;
+    uint32_t narrow;
+    while (scanf("%" SCNx64 " %" SCNx32 " %" SCNx64, &wide, &narrow, &nanos) == 3) {
+        memcpy(&g0, &wide, sizeof wide);
+        memcpy(&g1, &narrow, sizeof narrow);
+        g2 = nanos;
+        f6();
+        fwrite(g3.data, 1, g3.length, stdout);
+        putchar('\n');
+    }
+    recs_drop_string(g3);
+    return 0;
+}
+"#,
+    );
+    let boundary = [
+        (0, 0, 0),
+        (1, 1, 1),
+        (f64::MAX.to_bits(), f32::MAX.to_bits(), u64::MAX),
+        ((-0.0f64).to_bits(), (-0.0f32).to_bits(), 999_999_999),
+        (
+            f64::INFINITY.to_bits(),
+            f32::NEG_INFINITY.to_bits(),
+            1_000_000_001,
+        ),
+        (
+            f64::NAN.to_bits(),
+            f32::NAN.to_bits(),
+            17_234_192_992_283_308_177,
+        ),
+    ];
+    let mut random = 0x2c0a_cd9c_6dbc_fd31u64;
+    let mut samples: Vec<_> = boundary.into_iter().collect();
+    for exponent in 1..2047u64 {
+        let power = exponent << 52;
+        let small = ((exponent % 254 + 1) as u32) << 23;
+        samples.push((power - 1, small - 1, exponent));
+        samples.push((power, small, exponent));
+        samples.push((power + 1, small + 1, exponent));
+    }
+    for _ in 0..1024 {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        samples.push((random, (random >> 30) as u32, random.rotate_left(29)));
+    }
+    let mut input = String::new();
+    let mut expected = Vec::new();
+    for (a, b, n) in samples {
+        writeln!(input, "{a:x} {b:x} {n:x}").unwrap();
+        let mut oracle = oracle::Machine::new(&ecs);
+        set_inputs(
+            &mut oracle,
+            [
+                Constant::F64(f64::from_bits(a)),
+                Constant::F32(f32::from_bits(b)),
+                Constant::Duration(n),
+            ],
+        );
+        oracle.startup(&ecs).unwrap();
+        let oracle::Value::Scalar(Constant::String(text)) = oracle.globals[3].as_ref().unwrap()
+        else {
+            panic!()
+        };
+        expected.push(text.clone());
+    }
+    let input_file = scratch.0.join("samples");
+    fs::write(&input_file, input).unwrap();
+    for opt in OPTIMIZATIONS {
+        let program = scratch.build(&c, opt);
+        let output = success(
+            Command::new(program)
+                .env("LC_ALL", "de_DE.UTF-8")
+                .stdin(fs::File::open(&input_file).unwrap())
+                .output()
+                .unwrap(),
+        );
+        let output = std::str::from_utf8(&output).unwrap();
+        assert_eq!(output.lines().count(), expected.len());
+        for (i, (line, expected)) in output.lines().zip(&expected).enumerate() {
+            assert_eq!(line, expected.as_ref(), "format input {i}");
+        }
+    }
+}
+
+#[test]
+fn verifies_types_cleanup_edges_and_required_guards_before_emission() {
+    let source = source(
+        r#"
+mut input: i32 = 1;
+fn calculate(x: i32) -> i32 {
+    let owned = "x{x}";
+    if x == 0 { return 1; }
+    return 10 / x;
+}
+system Execute in Startup { calculate(input); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let ecs = ecs::Module::new(&hir).unwrap();
+    for expected in [
+        "missing guard",
+        "missing cleanup",
+        "outside function",
+        "alignment",
+    ] {
+        let mut low = lower::lower(&ecs).unwrap();
+        assert!(verify::verify(&ecs, &low).is_ok());
+        match expected {
+            "missing guard" => {
+                for step in &mut low.steps {
+                    if let super::low::Op::Compute { guard, .. } = &mut step.op
+                        && matches!(guard, super::low::Guard::Division { .. })
+                    {
+                        *guard = super::low::Guard::None;
+                    }
+                }
+            }
+            "missing cleanup" => {
+                let block = low
+                    .blocks
+                    .iter_mut()
+                    .find(|block| {
+                        matches!(block.exit, super::low::Exit::Return(Some(_)))
+                            && matches!(
+                                low.steps[block.code.end - 1].op,
+                                super::low::Op::EndLocal(_)
+                            )
+                    })
+                    .unwrap();
+                block.code.end -= 1;
+            }
+            "outside function" => {
+                let entry = low.functions[2].as_ref().unwrap().entry;
+                low.blocks[entry.0].exit = super::low::Exit::Jump(super::low::BlockId(usize::MAX));
+            }
+            "alignment" => low.places[0].align *= 2,
+            _ => unreachable!(),
+        }
+        let error = verify::verify(&ecs, &low).err().unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+fn set_inputs(oracle: &mut oracle::Machine<'_>, values: impl IntoIterator<Item = Constant>) {
+    for (slot, value) in oracle.globals.iter_mut().zip(values) {
+        *slot = Some(oracle::Value::Scalar(value));
+    }
+}

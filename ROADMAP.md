@@ -1,49 +1,30 @@
-# Roadmap — Compilateur RECS avec LLVM
+# RECS Compiler Roadmap
 
-## Objectif et périmètre
+## Goals and scope
 
-Implémenter entièrement le langage décrit dans [rfc.md](rfc.md), depuis les fichiers `.ecs` jusqu'à un exécutable natif produit avec LLVM, avec un runtime ECS, des diagnostics exploitables et des optimisations qui préservent la sémantique.
+Implement the full language in [rfc.md](rfc.md), from `.ecs` source to a Linux x86-64 AOT executable. Provide the ECS runtime, source diagnostics and optimizations that preserve observable behavior.
 
-The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. See the [parser grammar and syntax checks](SYNTAX.md) and the [frontend plan](PLAN.md). Native code generation and execution are pending.
+The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. See the [grammar](SYNTAX.md) and [frontend conformance evidence](CONFORMANCE.md). The [native implementation plan](PLAN.md) details phase 2.
 
-La cible de compilation est Linux x86-64 en compilation anticipée (AOT). Le contrat du langage est fixé dans la RFC ; les quatre phases réalisent sa totalité, y compris contraintes de relations, états, réactivité, chaînes et temps.
+The four phases are sequential. Each phase is complete when its exit criteria pass. The checklists track implementation status.
 
-Les quatre phases sont séquentielles. Une phase est terminée lorsque ses critères de sortie sont vérifiés ; les cases suivantes constituent le suivi d'implémentation, pas des fonctionnalités déjà présentes.
-
-## Architecture cible
+## Target architecture
 
 ```text
-Source .ecs
-    → tokens et AST avec positions source
-    → HIR : noms résolus, types, emprunts et effets
-    → IR ECS : requêtes, relations, commandes, événements, états, réactivité et temps
-    → transformations ECS et choix de représentation mémoire
-    → low-level IR with typed memory operations, branches and explicit runtime calls
-    → LLVM IR vérifiée
-    → optimisations LLVM
-    → objet natif
-    → édition de liens avec le runtime
-    → exécutable
+.ecs source
+    → tokens and AST with source spans
+    → verified HIR with types, loans and effects
+    → ECS IR with queries, commands, scheduling and publication
+    → ECS transformations and storage selection
+    → verified low-level RECS IR with typed memory operations and explicit checks
+    → readable C11 source with the required C runtime services
+    → GCC compilation to a native object
+    → GCC driver links the native executable
 ```
 
-Le frontend et les analyses ECS sont écrits en Rust. LLVM assure les optimisations de bas niveau et la génération machine ; les preuves de disjonction des requêtes, les publications d'événements et les dépendances ECS restent à la charge de RECS. La génération d'IR et celle des objets suivent les mécanismes documentés dans les tutoriels officiels [LLVM IR](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl03.html) et [code objet](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html).
+Rust implements the frontend, ECS analysis, lowering and test oracle. A private code generation interface takes a verified low-level RECS module and a target configuration. The C backend emits a standalone translation unit. The GCC driver compiles and links it. Clang is optional for LLVM IR inspection. RECS owns storage, checks, schedule, publication and specialization decisions.
 
-Organisation du compilateur dans le package existant :
-
-```text
-src/
-  main.rs                 CLI et codes de sortie
-  lib.rs                  API du compilateur pour les tests
-  source/                 fichiers, positions et diagnostics
-  syntax/                 lexer, parser et AST
-  semantic/               résolution, types, emprunts et effets
-  ir/                     HIR, IR ECS et IR bas niveau
-  passes/                 analyses et transformations
-  codegen/                génération LLVM et édition de liens
-  runtime/                monde ECS, commandes, états, abonnements, horloges et ordonnanceur
- tests/                   conformité, diagnostics et exécution native
- benches/                 compilation et workloads ECS
-```
+The existing Rust package contains the compiler. Its `codegen` module owns C emission and the toolchain driver. The `runtime` sources provide reusable C services. Include service fragments based on program effects, so a generated file carries the implementation it needs.
 
 Use typed IDs and compact tables in the compiler. Intern names in the frontend and carry resolved types, exact fields and operation facts through ECS lowering. Lower the facts into native constants, direct operations and compact plans for [closed-world execution](rfc.md#closed-world-compilation). Use runtime tables for actual world state, such as entity locations and table matches. Keep frontend names and declarations in the compiler and put source diagnostic details on cold paths. The interpreter may use compiler tables for the test oracle. If a separate tooling or host interface is specified, keep its descriptors at that boundary and preserve the generated fast paths.
 
@@ -94,7 +75,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Détecter requêtes impossibles, références inconnues, héritages cycliques et contraintes d'ordre cycliques.
 - [x] Vérifier conditions d'état, destinations de transition, durées positives, contexte temporel, interpolation et comparabilité des résultats dérivés.
 - [x] Inférer les lectures des fonctions pures, rejeter les effets interdits dans `derive` et les cycles de calcul/réaction prouvés ; conserver les obligations dynamiques.
-- [x] Représenter séparément les conflits mémoire, les dépendances de valeurs, les déclencheurs et les contraintes temporelles dans une HIR vérifiable, indépendante de LLVM.
+- [x] Represent memory conflicts, value dependencies, triggers and timing constraints separately in verifiable, backend-independent HIR.
 
 ### Critères de sortie
 
@@ -103,53 +84,38 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Chaque règle de la RFC est représentée par un cas de conformité ; aucune sémantique supplémentaire n'est inventée par le backend.
 - [x] Les effets transitifs, déclencheurs, dépendances réactives et obligations d'emprunt sont inspectables dans une sortie HIR ; les erreurs de cycle, pureté, transition et durée ont des diagnostics dédiés.
 
-## Phase 2 — Produire un premier programme natif avec LLVM
+## Phase 2 — Produce the first native program through C
 
-**Résultat attendu :** compiler et exécuter un monde ECS simple de bout en bout, avec une exécution séquentielle de référence.
+Compile and run a simple sequential ECS world end to end. The [implementation plan](PLAN.md) breaks this phase into four deliverable steps.
 
-### 2.1. Intégration LLVM et chaîne native
+### 2.1. C code generation and native toolchain
 
-- [ ] Choisir et verrouiller une version LLVM prise en charge et l'interface Rust correspondante. Vérifier sa compatibilité réelle par un petit programme ; ne pas supposer qu'un binding prend en charge la version locale.
-- [ ] Isoler l'intégration LLVM dans `codegen` ; encapsuler la propriété des contextes, modules et builders ainsi que les appels non sûrs.
-- [ ] Define the target, `DataLayout` and calling convention. Compute sizes, alignments, field offsets and strides during lowering for the chosen layout. Keep the compiler's layout tables out of the executable's operation paths.
-- [ ] Abaisser la HIR et l'IR ECS vers des blocs explicites, puis générer l'IR LLVM.
-- [ ] Générer opérations arithmétiques, branches, boucles, appels, retours, accès aux champs et vérifications requises par le langage.
-- [ ] Vérifier les modules LLVM avant et après les transformations, et remonter les erreurs comme défauts du compilateur.
-- [ ] Émettre `.ll`, `.o` et exécutable ; lancer le linker avec des arguments structurés et transmettre ses diagnostics.
-- [ ] Define an explicit ABI between generated code and Rust runtime services with guaranteed memory layouts. Pass typed operands, bound columns or explicit byte counts and alignments to helpers. Keep helpers independent of a component registry and bind type-specific operations before lowering to LLVM.
-- [ ] Link runtime services by program need. Use whole-program effects to omit unused subsystem code, startup work and state. Check the linked binary and startup of a minimal program as features are added.
+- [ ] Verify the Linux x86-64 target and GCC toolchain with a smoke program. Document the reference version, compile and link commands, and clean build procedure.
+- [ ] Lower the verified HIR and ECS IR to typed low-level RECS IR with explicit evaluation order, control flow, memory operations, lifetime boundaries and residual checks. Verify the lowered module before emission.
+- [ ] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
+- [ ] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
+- [ ] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
 
-### 2.2. Runtime ECS minimal
+### 2.2. Minimal ECS runtime
 
-- [ ] Store components in contiguous typed archetype columns and encode tags as presence without per-row payload. Emit descriptors for known table layouts. Keep runtime descriptors focused on actual table membership and column storage.
-- [ ] Gérer les entités par index et génération, avec une règle explicite pour l'épuisement ou le débordement des générations.
-- [ ] Lower prepared defaults, prefabs and initial values to native data and typed initialization. Reserve all static handles before materializing those values. Preserve independent owned values and validate the initial world before hooks.
-- [ ] Implémenter variables globales, structures valeurs, constantes et chaînes avec les règles de la phase 1 ; générer interpolation et libération des chaînes sans fuite.
-- [ ] Compile named and local query plans. Bind columns, exclusions and optional presence for new tables once, update the matched table lists, and generate contiguous loops over bound columns. Reuse the compiled matches for known tables.
-- [ ] Implement `entity[Component]`, assignment, `&`, `&mut`, value and reference parameters, and `copy`. Generate direct typed field access and value handling. Preserve independent copies, immediate writes and borrow lifetimes. Check liveness, presence and aliasing only where those facts remain dynamic.
-- [ ] Exécuter les systèmes et fonctions dans un ordre séquentiel valide ; respecter les premières contraintes de phases et d'ordre.
-- [ ] Implémenter initialisation, boucle hôte sans attente active, départs ciblés à `16ms` configurables, avance monotone de simulation, `stop` et signaux demandant un arrêt après le tick ; exécuter `Shutdown` une fois et libérer le monde. Une erreur fatale ne passe pas par `Shutdown`.
-- [ ] Prévoir dès cette ABI l'avance explicite de simulation et l'injection d'une horloge réelle de test, sans exposer de lecture temporelle implicite dans les calculs.
-- [ ] Exécuter un premier état avec condition, transition et hooks, une dérivation scalaire et une réaction, ainsi qu'un système périodique à pas fixe ; garder le suivi simple et séquentiel avant la couverture complète de phase 3.
+- [ ] Store components in contiguous typed archetype columns. Encode tags as table presence. Precompute known table layouts and matches for named and local queries, including exclusions. Resolve optional column presence before the row loop. Create runtime tables and bind new matches in phase 3 when structural commands require them.
+- [ ] Use index and generation handles with a defined retirement rule. Reserve every static handle before materializing prepared defaults, prefabs and initial values. Preserve independent ownership and validate the world before hooks.
+- [ ] Lower `entity[Component]`, assignment, `&`, `&mut`, value and reference parameters, and `copy` to typed access and value operations. Preserve immediate writes, borrow lifetime and dynamic liveness, presence and alias checks.
+- [ ] Execute the compiled sequential schedule. Implement startup, an injectable monotonic host clock, configurable 16 ms tick starts without busy waiting, explicit simulation advancement, and normal shutdown on `stop` or signals. Fatal faults bypass `Shutdown`.
+- [ ] Run one state machine with a condition, transition and hooks, one scalar derivation with fixed global dependencies, one change reaction, and one fixed-step simulation system. Use the publication and scheduling semantics of the RFC for this subset. Diagnose valid constructs outside native phase 2 support at the source.
 
-### 2.3. Outils et oracle de conformité
+### 2.3. Tools, oracle and acceptance
 
-- [ ] Ajouter `recs build`, `recs run`, `--emit=llvm-ir`, `--emit=obj`, `--tick-period D` et `--ticks N` ; transmettre ces deux dernières options aux exécutables. Le mode fini avance les deux horloges virtuelles sans attente ; couvrir zéro tick et arrêt anticipé.
-- [ ] Fournir un mode de test qui extrait l'état du monde par identifiants stables, sans dépendre de l'ordre physique des lignes.
-- [ ] Construire un interpréteur séquentiel minimal de l'IR ECS pour les tests ; l'étendre avec chaque fonctionnalité de la phase 3.
-- [ ] Comparer les états produits par l'interpréteur et les exécutables natifs, indépendamment de leur disposition mémoire.
-- [ ] Measure dense scans, point access and assignment from the first native runtime. Compare with direct native Rust using the same layout, data, checks and observable effects. Inspect release LLVM IR and machine code, including helpers. Confirm typed stores, no runtime lookup of type properties, and no invariant resolution or traversal allocation in the row loop. Compare proved and dynamic paths to confirm required checks survive.
-- [ ] Ajouter une horloge virtuelle et des traces de transitions, réactions et échéances à l'oracle ; les tests temporels ne doivent pas dépendre de délais d'attente réels.
-- [ ] Couvrir les erreurs d'exécution et l'indisponibilité de LLVM ou du linker par des diagnostics et codes de sortie définis.
+- [ ] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance both virtual clocks without waiting.
+- [ ] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
+- [ ] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
-### Critères de sortie
+### Exit criteria
 
-- [ ] Un programme autonome avec composants, prefab, entités, requête, fonction et systèmes devient un exécutable natif.
-- [ ] Pour les programmes de test insensibles à l’ordre de parcours, un nombre fixé de ticks et des avances temporelles identiques donnent le même état que l’oracle. Un exemple minimal démontre aussi état, dérivation, réaction et échéance native.
-- [ ] Les accès absents et les handles invalides respectent le contrat défini.
-- [ ] Native initialization, access and assignment pass the generated-code checks in phase 2.3. Their execution requires no component registration or type registry.
-- [ ] L'IR LLVM passe le vérificateur et les exécutables fonctionnent en modes non optimisé et optimisé.
-- [ ] La chaîne est reproductible depuis un environnement propre avec les versions requises documentées.
+- [ ] A dedicated example with components, prefabs, entities, queries, functions and systems compiles and runs. It demonstrates state, derivation, reaction and a native deadline.
+- [ ] Native and oracle states and traces agree for order-insensitive fixtures in `-O0` and `-O3`. Required dynamic checks and precise source diagnostics survive both modes.
+- [ ] Generated code passes the inspection and benchmark criteria. Correct avoidable overhead and document reproducible differences from direct Rust.
+- [ ] The native toolchain is reproducible in a clean GCC environment. The emitted C file recompiles independently with the documented command.
 
 ## Phase 3 — Couvrir toute la sémantique ECS de la RFC
 
@@ -159,7 +125,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 - [ ] Lower `spawn`, `add`, `remove` and `despawn` to deferred operations with their compiled payload layouts and value operations. Preserve command order across different command types. Bind the required copy, move, drop and notification work and omit unused paths. Resolve presence at publication where earlier commands can change it, including the in-place replacement and absent removal cases.
 - [ ] Réserver les handles de `spawn` et appliquer la visibilité des entités définie par la RFC.
-- [ ] Compile known source and destination layouts into migration plans. For a runtime composition, bind the table's columns and query matches at creation and bind each remaining transition plan at first use. Reuse plans for repeated migrations, including last-row moves and location repair. Select cleanup for `despawn` from the actual table and the affected relation indexes. Avoid per-command heap allocation for fixed-size payloads when the command buffer already has capacity.
+- [ ] Extend the static archetype plans from phase 2 to tables created by structural commands. Compile known source and destination layouts into migration plans. For a runtime composition, bind the table's columns and query matches at creation and bind each remaining transition plan at first use. Reuse plans for repeated migrations, including last-row moves and location repair. Select cleanup for `despawn` from the actual table and the affected relation indexes. Avoid per-command heap allocation for fixed-size payloads when the command buffer already has capacity.
 - [ ] Garantir qu'aucun emprunt actif ne traverse une publication qui déplace ses données.
 - [ ] Implémenter relations simples et relations avec données, index des sources et des cibles, et requêtes sur les paires. Garder l’identité des cibles hors des signatures de table. Abaisser les accès et commandes de paire, puis vérifier valeurs par défaut, emprunts, notifications et cibles créées ou supprimées dans le même lot.
 - [ ] Bind the deletion, multiplicity, `exclusive` and `acyclic` paths to the relation declaration. Validate dynamic targets and required graph constraints against the preceding commands, including cycles introduced within a batch.
@@ -293,12 +259,12 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Tester avec plusieurs nombres de workers, des ordonnancements variés et des collisions de cibles.
 - [ ] Paralléliser les dérivations et réactions indépendantes sans double calcul, réveil perdu ou acquittement prématuré ; protéger les abonnements et respecter les barrières d'états et de temps.
 
-### 4.3. Optimisations LLVM et observabilité
+### 4.3. Native optimization and observability
 
-- [ ] Configurer les pipelines de passes LLVM selon les niveaux d'optimisation du compilateur.
+- [ ] Configure GCC optimization flags for the supported build modes. Preserve the language's numeric and effect semantics.
 - [ ] Exposer des boucles vectorisables avec des accès réguliers et traiter correctement les queues de boucles.
 - [ ] Prouver et éliminer les contrôles redondants, par exemple le risque de passer sous zéro dans `hp.value -= min(hp.value, hit.damage)`. Vérifier dans l’IR ou le code machine les accès directs, les contrôles déplacés hors boucle et les cas dynamiques qui les conservent.
-- [ ] N'émettre les attributs d'alias, d'alignement et arithmétiques que lorsque leurs préconditions sont prouvées ; une annotation incorrecte peut invalider le programme. Voir le [manuel LLVM IR](https://llvm.org/docs/LangRef.html).
+- [ ] Carry proved alias, alignment and range facts into C code. Emit assumptions only where their preconditions hold, and verify their effect in machine code.
 - [ ] Rapporter les décisions de spécialisation, fusion, vectorisation, parallélisation et leurs motifs de refus.
 - [ ] Générer les informations de débogage reliant fonctions et instructions natives aux sources ECS.
 - [ ] Afficher les graphes et IR de diagnostic sans rendre leur format interne partie de l'API du langage.
@@ -306,7 +272,7 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 
 ### 4.4. Validation des performances et livraison
 
-- [ ] Mesurer séparément parsing, analyse, transformations ECS, génération LLVM, passes et édition de liens.
+- [ ] Measure parsing, analysis, ECS transformations, C emission, GCC compilation and linking separately.
 - [ ] Mesurer temps de tick, débit, latence, mémoire, allocations et taille des binaires à charge identique.
 - [ ] Couvrir scans denses, accès ponctuels, relations, mutations structurelles, événements avec collisions et mondes mixtes, sur plusieurs tailles jusqu'aux millions d'entités.
 - [ ] Separate cold table and transition creation from steady scans, point writes, replacement, insertion, removal and cleanup. Vary live entities, touched columns and unused declarations independently. Check that unused declarations add no execution work. Record time and allocations per operation, cycles, branch misses and cache misses where available. Report the impact on compilation time and executable size.
@@ -319,7 +285,7 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Mesurer les dérivations avec une écriture sur une ligne, puis une source globale fixe partagée. Vérifier le nombre de recalculs en activité et en pause, y compris une valeur qui change puis revient entre deux créneaux.
 - [ ] Mesurer les entrées actives, la capacité et la mémoire du suivi pendant une longue session avec entités détruites et indices réutilisés. Inclure un consommateur suspendu pendant des écritures répétées sur la même ligne et comparer le suivi fin à une stratégie conservatrice correcte.
 - [ ] Mesurer surcharge temporelle, dette, coût des échéanciers et sauvegardes regroupées ; distinguer exactitude du temps simulé et latence réelle de l'hôte.
-- [ ] Ajouter une CI pour la conformité, les diagnostics, le backend LLVM, les tests natifs et les vérifications mémoire prises en charge.
+- [ ] Add CI for conformance, diagnostics, the C backend, native tests and supported memory checks.
 - [ ] Livrer CLI, aide, exemples autonomes, instructions d'installation, versions compatibles et procédure de construction depuis zéro.
 - [ ] Tenir une matrice reliant chaque garantie de la RFC à son implémentation, ses tests et, pour les optimisations, ses mesures.
 
@@ -333,4 +299,4 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 
 ## Définition finale de « terminé »
 
-Les quatre phases sont achevées lorsque la matrice de conformité couvre toute la RFC, que les programmes valides deviennent des exécutables LLVM corrects, que les programmes invalides obtiennent des diagnostics définis et que les optimisations préservent le contrat du langage. Aucune fonctionnalité décrite dans la RFC ne peut être reportée pour déclarer le compilateur terminé.
+The four phases are complete when the conformance matrix covers every RFC feature, valid programs become correct native executables, invalid programs produce defined diagnostics, and optimizations preserve the language contract.

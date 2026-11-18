@@ -1,0 +1,6 @@
+static __attribute__((cold, noreturn)) void recs_fail(
+    const char *code, const char *location, const char *message)
+{
+    fprintf(stderr, "error[%s] \342\200\224 %s\n  --> %s\n", code, message, location);
+    exit(1);
+}

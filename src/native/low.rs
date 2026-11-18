@@ -1,0 +1,169 @@
+use crate::ir::{Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, Site, Type, ValueId};
+use crate::source::Span;
+use crate::syntax::ast::{Binary, DeclId, Unary};
+use std::ops::Range;
+
+macro_rules! id {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(super) struct $name(pub usize);
+    };
+}
+id!(BlockId);
+id!(Temp);
+id!(PlaceId);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Address {
+    Local(LocalId),
+    Global(DeclId),
+    Field(PlaceId, FieldId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place {
+    pub address: Address,
+    pub origin: ValueId,
+    pub ty: Type,
+    pub align: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Scalar {
+    Unary(Unary, Temp),
+    Binary(Binary, Temp, Temp),
+    Cast(Temp),
+    Builtin(Builtin, Temp, Option<Temp>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Guard {
+    None,
+    Overflow,
+    Division { signed_min: Option<u8> },
+    Conversion(CastBounds),
+    Proven(Site),
+    InfallibleCast,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CastBounds {
+    Integer {
+        below: Option<i128>,
+        above: Option<u64>,
+        signed_input: bool,
+    },
+    Float {
+        lower: i128,
+        inclusive: bool,
+        upper_power: u8,
+        narrow: bool,
+    },
+}
+
+#[derive(Debug)]
+pub(super) enum Op {
+    Literal(Temp, Constant),
+    Prepared(Temp, ConstantId),
+    Read {
+        out: Temp,
+        place: PlaceId,
+        old: bool,
+    },
+    TakeField(Temp, Temp, FieldId),
+    Compute {
+        out: Temp,
+        scalar: Scalar,
+        guard: Guard,
+        site: Site,
+    },
+    ShortCircuit {
+        site: ValueId,
+        out: Temp,
+        left: Temp,
+        on: bool,
+        right: Range<usize>,
+        result: Temp,
+    },
+    Call(Temp, DeclId, Range<usize>, ValueId),
+    Interpolate(Temp, Range<usize>),
+    Record(Temp, Range<usize>),
+    Bind(LocalId, Temp),
+    Store(PlaceId, Temp),
+    Drop(Temp),
+    EndLocal(LocalId),
+}
+
+#[derive(Debug)]
+pub(super) struct Step {
+    pub span: Span,
+    pub op: Op,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Exit {
+    Jump(BlockId),
+    Branch(Temp, BlockId, BlockId),
+    Return(Option<Temp>),
+}
+
+pub(super) struct Block {
+    pub owner: DeclId,
+    pub origin: FlowId,
+    pub code: Range<usize>,
+    pub exit: Exit,
+}
+
+pub(super) struct Function {
+    pub result: Type,
+    pub parameters: Range<u32>,
+    pub blocks: Range<usize>,
+    pub temps: Range<usize>,
+    pub locals: Vec<LocalId>,
+    pub entry: BlockId,
+}
+
+pub(super) struct Global {
+    pub ty: Type,
+    pub mutable: bool,
+    pub initial: ConstantId,
+}
+
+pub(super) struct Module<'a> {
+    pub layouts: super::layout::Layouts,
+    pub records: Vec<Range<u32>>,
+    pub field_types: Vec<Type>,
+    pub local_types: Vec<Type>,
+    pub constants: &'a [Constant],
+    pub constant_fields: &'a [ConstantId],
+    pub globals: Vec<Option<Global>>,
+    pub functions: Vec<Option<Function>>,
+    pub startup: Vec<DeclId>,
+    pub blocks: Vec<Block>,
+    pub steps: Vec<Step>,
+    pub temps: Vec<Type>,
+    pub places: Vec<Place>,
+    pub views: Vec<bool>,
+    pub args: Vec<Temp>,
+    pub fields: Vec<(FieldId, Temp)>,
+}
+
+impl Module<'_> {
+    pub fn stable(&self, mut id: PlaceId) -> bool {
+        loop {
+            match self.places[id.0].address {
+                Address::Local(_) => return true,
+                Address::Global(id) => {
+                    return self.globals[id.index()]
+                        .as_ref()
+                        .is_some_and(|global| !global.mutable);
+                }
+                Address::Field(base, _) => id = base,
+            }
+        }
+    }
+
+    pub fn ty(&self, temp: Temp) -> Type {
+        self.temps[temp.0]
+    }
+}

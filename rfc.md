@@ -1,6 +1,6 @@
 # RFC 0001 — Langage ECS
 
-RECS est un langage ECS compilé en code natif avec LLVM. Cette RFC définit son comportement final ; [ROADMAP.md](ROADMAP.md) décrit son implémentation.
+RECS is an ECS language compiled ahead of time to native code. This RFC defines its language and execution guarantees. The [roadmap](ROADMAP.md) describes its implementation.
 
 Le compilateur prépare les accès mémoire, les dépendances et l’ordre des systèmes. Le programmeur décrit le comportement du monde avec des requêtes et des accès ordinaires.
 
@@ -881,7 +881,7 @@ Le compilateur peut fusionner les parcours sur les tables communes si la dépend
 ## Compilation
 
 ```text
-RECS source → typed IR → ECS analysis and lowering → LLVM → native code
+RECS source → typed IR → ECS analysis and lowering → native code
 ```
 
 ### Closed-world compilation
@@ -907,7 +907,7 @@ Entity compositions can change during execution. A table describes a composition
 
 `Movable` binds its `Position` and `Velocity` columns before the row loop. Optional column presence and other table-invariant filters are resolved at the same boundary. The loop walks contiguous slices with no per-row column lookup or allocation for traversal. Where composition is proven, the executable can address the column directly. A dynamic handle can require its table's column map. That map answers where the component is stored in the current table.
 
-Bound the number of generated variants. Share typed kernels that accept bound columns when cloning a loop would cost more in code size or compilation time. RECS can split fields when access patterns benefit and preserve full-value and migration semantics. Pass proved alignment, alias and range facts to LLVM. Apply fusion, SIMD and parallel execution when they preserve effects, errors and numerical rules. Small batches use a local path when worker dispatch would cost more.
+Bound the number of generated variants. Share typed kernels that accept bound columns when cloning a loop would cost more in code size or compilation time. RECS can split fields when access patterns benefit and preserve full-value and migration semantics. Use proved alignment, alias and range facts during native code generation. Apply fusion, SIMD and parallel execution when they preserve effects, errors and numerical rules. Small batches use a local path when worker dispatch would cost more.
 
 ## Garanties
 

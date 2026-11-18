@@ -132,7 +132,7 @@ impl Verify<'_, '_> {
 }
 
 // Euler intervals allow all exits to check ancestry without walking parent chains.
-fn scope_intervals(locals: &[Local]) -> Vec<Range<u32>> {
+pub(crate) fn scope_intervals(locals: &[Local]) -> Vec<Range<u32>> {
     const NONE: u32 = u32::MAX;
     let mut children = vec![NONE; locals.len()];
     let mut siblings = vec![NONE; locals.len()];

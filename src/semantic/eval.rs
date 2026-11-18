@@ -253,7 +253,7 @@ impl Evaluator {
     }
 }
 
-fn append(output: &mut String, value: &Constant) -> Option<()> {
+pub(crate) fn append(output: &mut String, value: &Constant) -> Option<()> {
     use std::fmt::Write;
     match value {
         Constant::String(value) => output.push_str(value),

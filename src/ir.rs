@@ -16,6 +16,7 @@ mod dump;
 mod verify;
 pub use analysis::*;
 pub use verify::VerificationError;
+pub(crate) use verify::scope_intervals;
 
 ids!(ValueId, FieldId, LocalId, QueryId, FlowId, ConstantId);
 

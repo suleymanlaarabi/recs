@@ -1,0 +1,147 @@
+//! Check that observable work stays in its source execution order.
+use crate::ir::{Flow, FlowId, Hir, LocalId, Operation, Site, ValueId};
+use crate::source::Span;
+use crate::syntax::ast::Assign;
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Event {
+    Check(Site, Span),
+    Call(ValueId),
+    ShortEnter(ValueId, bool),
+    ShortLeave(ValueId),
+    Bind(LocalId),
+    ReadOld(ValueId),
+    Store(ValueId),
+}
+
+enum Visit {
+    Expression(ValueId),
+    Operands(Range<u32>),
+    Fields(Range<u32>),
+    Emit(Event),
+}
+
+#[derive(Default)]
+pub(super) struct Sequence {
+    pending: Vec<Visit>,
+    expected: Vec<Event>,
+    cursor: usize,
+}
+
+impl Sequence {
+    pub fn prepare(&mut self, hir: &Hir, flow: FlowId) {
+        self.expected.clear();
+        self.cursor = 0;
+        let node = &hir.flows[flow.index()];
+        let root = match node.kind {
+            Flow::Evaluate(value, _) | Flow::Return(Some(value), _) => value,
+            Flow::Bind(local, value, _) => {
+                self.pending.push(Visit::Emit(Event::Bind(local)));
+                value
+            }
+            Flow::Assign {
+                target, op, value, ..
+            } => {
+                if op != Assign::Set {
+                    self.expected.push(Event::ReadOld(target));
+                }
+                self.pending.push(Visit::Emit(Event::Store(target)));
+                if node.kind.runtime_check(hir).is_some() {
+                    self.pending
+                        .push(Visit::Emit(Event::Check(Site::Flow(flow), node.span)));
+                }
+                value
+            }
+            Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
+            _ => return,
+        };
+        self.pending.push(Visit::Expression(root));
+        while let Some(visit) = self.pending.pop() {
+            match visit {
+                Visit::Emit(event) => self.expected.push(event),
+                Visit::Operands(mut operands) => {
+                    if let Some(index) = operands.next() {
+                        if !operands.is_empty() {
+                            self.pending.push(Visit::Operands(operands));
+                        }
+                        self.pending
+                            .push(Visit::Expression(hir.operands[index as usize]));
+                    }
+                }
+                Visit::Fields(mut fields) => {
+                    if let Some(index) = fields.next() {
+                        if !fields.is_empty() {
+                            self.pending.push(Visit::Fields(fields));
+                        }
+                        self.pending
+                            .push(Visit::Expression(hir.record_fields[index as usize].1));
+                    }
+                }
+                Visit::Expression(id) => self.expression(hir, id),
+            }
+        }
+    }
+
+    fn expression(&mut self, hir: &Hir, id: ValueId) {
+        let value = &hir.values[id.index()];
+        if value.runtime_check().is_some() {
+            self.pending
+                .push(Visit::Emit(Event::Check(Site::Value(id), value.span)));
+        }
+        use Visit::Expression as Child;
+        match &value.operation {
+            Operation::Unary(_, arg) | Operation::Cast(arg) | Operation::Field(arg, _) => {
+                self.pending.push(Child(*arg));
+            }
+            Operation::Binary(_, left, right) => self.pending.extend([Child(*right), Child(*left)]),
+            Operation::ShortCircuit {
+                left,
+                right,
+                evaluate_right_on,
+            } => {
+                if let Some(flag) = hir.known_bool(*left) {
+                    self.pending.push(Child(if flag == *evaluate_right_on {
+                        *right
+                    } else {
+                        *left
+                    }));
+                } else {
+                    self.pending.extend([
+                        Visit::Emit(Event::ShortLeave(id)),
+                        Child(*right),
+                        Visit::Emit(Event::ShortEnter(id, *evaluate_right_on)),
+                        Child(*left),
+                    ]);
+                }
+            }
+            Operation::Call(_, args) => self
+                .pending
+                .extend([Visit::Emit(Event::Call(id)), Visit::Operands(args.clone())]),
+            Operation::Builtin(_, args) | Operation::String(args) => {
+                self.pending.push(Visit::Operands(args.clone()))
+            }
+            Operation::Record(fields) => self.pending.push(Visit::Fields(fields.clone())),
+            _ => {}
+        }
+    }
+
+    pub fn see(&mut self, event: Event) -> Result<(), String> {
+        let expected = self.expected.get(self.cursor);
+        if expected == Some(&event) {
+            self.cursor += 1;
+            Ok(())
+        } else {
+            Err(format!(
+                "operation order: expected {expected:?}, found {event:?}"
+            ))
+        }
+    }
+
+    pub fn finish(&self) -> Result<(), String> {
+        match self.expected.get(self.cursor) {
+            None => Ok(()),
+            Some(event) => Err(format!("missing ordered operation {event:?}")),
+        }
+    }
+}

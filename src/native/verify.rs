@@ -1,0 +1,626 @@
+mod sequence;
+use sequence::{Event, Sequence};
+
+use super::{ecs, low::*};
+use crate::ir::{Builtin, Constant, Flow, LocalId, Operation, Site, Type};
+use crate::syntax::ast::{Binary, DeclId, Unary};
+use std::ops::Range;
+
+type Result<T = ()> = std::result::Result<T, String>;
+
+pub(super) struct Verified<'a>(&'a Module<'a>);
+
+impl<'a> Verified<'a> {
+    pub fn module(self) -> &'a Module<'a> {
+        self.0
+    }
+}
+
+pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Result<Verified<'a>> {
+    let hir = ecs.hir;
+    require(module.views.len() == module.temps.len(), "view table size")?;
+    require(
+        module.startup.len() == ecs.startup.len(),
+        "startup slot count",
+    )?;
+    for (id, inv) in module.startup.iter().zip(&ecs.startup) {
+        require(
+            *id == inv.work
+                && inv.publication == crate::ir::Boundary::Invocation
+                && hir.analysis.bodies[id.index()].publication_empty,
+            || format!("invalid scalar publication at byte {}", inv.span.start),
+        )?;
+        require(
+            module
+                .functions
+                .get(id.index())
+                .is_some_and(Option::is_some),
+            "missing startup function",
+        )?;
+    }
+    for (index, place) in module.places.iter().enumerate() {
+        let source = get(&hir.values, place.origin.index())?;
+        let (ty, aligned) = match place.address {
+            Address::Local(id) => {
+                require(
+                    matches!(source.operation, Operation::Local(local) if local == id),
+                    "local address origin",
+                )?;
+                (*get(&module.local_types, id.index())?, true)
+            }
+            Address::Global(id) => {
+                require(
+                    matches!(source.operation, Operation::Global(global) if global == id),
+                    "global address origin",
+                )?;
+                (global(module, id)?.ty, true)
+            }
+            Address::Field(base, field) => {
+                require(base.0 < index, "cyclic field address")?;
+                let base = module.places[base.0];
+                require(
+                    matches!(source.operation, Operation::Field(receiver, member)
+                    if receiver == base.origin && member == field),
+                    "field address origin",
+                )?;
+                let ty = field_type(module, base.ty, field)?;
+                let align = module.layouts.get(ty).align;
+                let offset = *get(&module.layouts.offsets, field.index())?;
+                require(
+                    offset
+                        .checked_add(module.layouts.get(ty).size)
+                        .is_some_and(|end| end <= module.layouts.get(base.ty).size),
+                    "field outside record",
+                )?;
+                (ty, base.align >= align && offset % align == 0)
+            }
+        };
+        require(
+            place.ty == source.ty
+                && place.ty == ty
+                && aligned
+                && place.align == module.layouts.get(ty).align,
+            "place type or alignment",
+        )?;
+    }
+    let spans = crate::ir::scope_intervals(&hir.locals);
+    let mut verifier = Verifier {
+        ecs,
+        module,
+        scopes: &spans,
+        temp_state: vec![TempState::Unused; module.temps.len()],
+        block_scopes: vec![None; module.blocks.len()],
+        step_used: vec![false; module.steps.len()],
+        region: 0,
+        live: 0,
+        live_views: 0,
+        scope: None,
+        sequence: Sequence::default(),
+        temps: 0..0,
+    };
+    for (index, func) in module.functions.iter().enumerate() {
+        if let Some(func) = func {
+            verifier
+                .function(DeclId::from_index(index), func)
+                .map_err(|error| format!("declaration {index}: {error}"))?;
+        }
+    }
+    require(
+        verifier.step_used.iter().all(|&used| used),
+        "unverified instructions",
+    )?;
+    Ok(Verified(module))
+}
+
+#[derive(Clone, Copy)]
+enum TempState {
+    Unused,
+    Live(usize),
+    Consumed,
+}
+
+struct Verifier<'a, 'h> {
+    ecs: &'a ecs::Module<'h>,
+    module: &'a Module<'h>,
+    scopes: &'a [Range<u32>],
+    temp_state: Vec<TempState>,
+    block_scopes: Vec<Option<Option<LocalId>>>,
+    step_used: Vec<bool>,
+    region: usize,
+    live: usize,
+    live_views: usize,
+    scope: Option<LocalId>,
+    sequence: Sequence,
+    temps: Range<usize>,
+}
+
+impl Verifier<'_, '_> {
+    fn function(&mut self, owner: DeclId, function: &Function) -> Result {
+        let hir = self.ecs.hir;
+        let decl = get(&hir.declarations, owner.index())?;
+        require(
+            function.parameters == decl.parameters
+                && function.result == decl.result.unwrap_or(Type::Unit),
+            "function signature",
+        )?;
+        require(
+            function.blocks.start == function.entry.0,
+            "entry does not start function",
+        )?;
+        let entry = get(&self.module.blocks, function.entry.0)?;
+        require(Some(entry.origin) == decl.root, "entry origin")?;
+        let parameter = function.parameters.clone().next_back().map(LocalId);
+        self.edge(function, function.entry, parameter)?;
+        self.temps = function.temps.clone();
+        let mut locals = function.locals.iter().copied();
+        for parameter in function.parameters.clone() {
+            require(locals.next() == Some(LocalId(parameter)), "parameter order")?;
+        }
+        for index in function.blocks.clone() {
+            let block = get(&self.module.blocks, index)?;
+            require(block.owner == owner, "block belongs to another function")?;
+            self.scope = self.block_scopes[index].ok_or("unreachable or out-of-order block")?;
+            self.region = index;
+            self.live = 0;
+            for step in get(hir.flows.as_slice(), block.origin.index())?
+                .kind
+                .successors()
+                .into_iter()
+                .flatten()
+            {
+                get(&hir.flows, step.index())?;
+            }
+            self.sequence.prepare(hir, block.origin);
+            self.steps(block.code.clone(), true, &mut locals)?;
+            self.sequence.finish()?;
+            let edges = match block.exit {
+                Exit::Jump(target) => [Some(target), None],
+                Exit::Branch(condition, yes, no) => {
+                    require(self.take(condition)? == Type::Bool, "branch condition type")?;
+                    [Some(yes), Some(no)]
+                }
+                Exit::Return(result) => {
+                    let ty = result
+                        .map(|temp| self.take(temp))
+                        .transpose()?
+                        .unwrap_or(Type::Unit);
+                    require(
+                        ty == function.result && self.scope.is_none(),
+                        "return type or missing cleanup",
+                    )?;
+                    [None, None]
+                }
+            };
+            for (edge, expected) in edges
+                .into_iter()
+                .zip(hir.reachable_successors(block.origin))
+            {
+                match (edge, expected) {
+                    (Some(edge), Some(expected)) => {
+                        self.edge(function, edge, self.scope)?;
+                        require(
+                            self.module.blocks[edge.0].origin == expected,
+                            "incorrect control-flow target",
+                        )?;
+                    }
+                    (None, None) => {}
+                    _ => return Err("control-flow shape".into()),
+                }
+            }
+            require(self.live == 0, "temporary escapes a block")?;
+        }
+        require(locals.next().is_none(), "unused local declaration")?;
+        Ok(())
+    }
+
+    fn edge(&mut self, function: &Function, target: BlockId, scope: Option<LocalId>) -> Result {
+        require(
+            function.blocks.contains(&target.0),
+            "target outside function",
+        )?;
+        let slot = self
+            .block_scopes
+            .get_mut(target.0)
+            .ok_or("invalid target")?;
+        let expected = slot.get_or_insert(scope);
+        require(*expected == scope, "inconsistent scope on edge")
+    }
+
+    fn steps(
+        &mut self,
+        range: Range<usize>,
+        top: bool,
+        locals: &mut impl Iterator<Item = LocalId>,
+    ) -> Result {
+        // Inner ranges are stored before their parent. This also rules out recursive regions.
+        for index in range {
+            let step = get(&self.module.steps, index)?;
+            let used = &mut self.step_used[index];
+            require(
+                !std::mem::replace(used, true),
+                "overlapping instruction ranges",
+            )?;
+            match &step.op {
+                Op::Literal(out, constant) => {
+                    let ty = self.define(*out)?;
+                    require(constant_matches(constant, ty), "literal type")?;
+                }
+                Op::Prepared(out, id) => {
+                    let ty = self.define(*out)?;
+                    require(
+                        constant_matches(get(self.module.constants, id.index())?, ty),
+                        "prepared type",
+                    )?;
+                }
+                Op::Read { out, place, old } => {
+                    if *old {
+                        self.sequence
+                            .see(Event::ReadOld(get(&self.module.places, place.0)?.origin))?;
+                    }
+                    let ty = self.place(*place, false)?;
+                    let view = *get(&self.module.views, out.0)?;
+                    require(
+                        !view || (self.module.stable(*place) && super::lower::viewable(ty)),
+                        "invalid borrowed load",
+                    )?;
+                    require(self.define_read(*out, view)? == ty, "load type")?;
+                }
+                Op::TakeField(out, from, field) => {
+                    let ty = field_type(self.module, self.take(*from)?, *field)?;
+                    require(self.define(*out)? == ty, "field move type")?;
+                }
+                Op::Compute {
+                    out,
+                    scalar,
+                    guard,
+                    site,
+                } => {
+                    let ty = *get(&self.module.temps, out.0)?;
+                    self.scalar(*scalar, ty, *guard, *site)?;
+                    self.define(*out)?;
+                    if *guard != Guard::None {
+                        self.sequence.see(Event::Check(*site, step.span))?;
+                    }
+                }
+                Op::ShortCircuit {
+                    site,
+                    out,
+                    left,
+                    right,
+                    result,
+                    on,
+                } => {
+                    self.sequence.see(Event::ShortEnter(*site, *on))?;
+                    require(
+                        right.end <= index && right.start < right.end,
+                        "invalid short-circuit region",
+                    )?;
+                    require(self.take(*left)? == Type::Bool, "short-circuit input type")?;
+                    let parent = self.region;
+                    let live = self.live;
+                    self.region = self.module.blocks.len() + index;
+                    self.steps(right.clone(), false, locals)?;
+                    require(
+                        self.take(*result)? == Type::Bool && self.live == live,
+                        "short-circuit result or cleanup",
+                    )?;
+                    self.region = parent;
+                    self.sequence.see(Event::ShortLeave(*site))?;
+                    require(
+                        self.define(*out)? == Type::Bool,
+                        "short-circuit output type",
+                    )?;
+                }
+                Op::Call(out, callee, range, site) => {
+                    self.sequence.see(Event::Call(*site))?;
+                    require(
+                        matches!(get(&self.ecs.hir.values, site.index())?.operation,
+                        Operation::Call(target, _) if target == *callee),
+                        "call target differs from HIR",
+                    )?;
+                    let function = get(&self.module.functions, callee.index())?
+                        .as_ref()
+                        .ok_or("missing callee")?;
+                    let args = self
+                        .module
+                        .args
+                        .get(range.clone())
+                        .ok_or("call arguments")?;
+                    require(args.len() == function.parameters.len(), "call arity")?;
+                    for (&temp, param) in args.iter().zip(function.parameters.clone()) {
+                        require(
+                            self.take(temp)? == self.module.local_types[param as usize],
+                            "call argument type",
+                        )?;
+                    }
+                    require(self.define(*out)? == function.result, "call result type")?;
+                }
+                Op::Interpolate(out, range) => {
+                    let args = self
+                        .module
+                        .args
+                        .get(range.clone())
+                        .ok_or("interpolation operands")?;
+                    for &temp in args {
+                        let ty = self.observe(temp)?;
+                        require(
+                            ty.is_numeric() || matches!(ty, Type::Bool | Type::String),
+                            "interpolation operand type",
+                        )?;
+                    }
+                    require(
+                        self.define(*out)? == Type::String,
+                        "interpolation result type",
+                    )?;
+                }
+                Op::Record(out, range) => {
+                    let ty = self.define(*out)?;
+                    let Type::Record(record) = ty else {
+                        return Err("record result type".into());
+                    };
+                    let expected = &self.module.records[record.index()];
+                    let fields = self
+                        .module
+                        .fields
+                        .get(range.clone())
+                        .ok_or("record operands")?;
+                    require(fields.len() == expected.len(), "record field count")?;
+                    let mut seen = vec![false; fields.len()];
+                    for &(field, temp) in fields {
+                        let member = field_type(self.module, ty, field)?;
+                        require(
+                            !std::mem::replace(
+                                &mut seen[field.index() - expected.start as usize],
+                                true,
+                            ) && self.take(temp)? == member,
+                            "duplicate field or field operand type",
+                        )?;
+                    }
+                }
+                Op::Bind(local, temp) => {
+                    self.sequence.see(Event::Bind(*local))?;
+                    let local_data = get(&self.ecs.hir.locals, local.index())?;
+                    require(
+                        top && locals.next() == Some(*local)
+                            && self.scope == local_data.previous
+                            && self.take(*temp)? == local_data.ty,
+                        "local binding scope or type",
+                    )?;
+                    self.scope = Some(*local);
+                }
+                Op::Store(place, temp) => {
+                    self.sequence
+                        .see(Event::Store(get(&self.module.places, place.0)?.origin))?;
+                    require(
+                        top && self.live_views == 0
+                            && self.place(*place, true)? == self.take(*temp)?,
+                        "store type",
+                    )?;
+                }
+                Op::Drop(temp) => {
+                    self.take(*temp)?;
+                }
+                Op::EndLocal(local) => {
+                    require(
+                        top && self.live_views == 0 && self.scope == Some(*local),
+                        "cleanup order",
+                    )?;
+                    self.scope = self.ecs.hir.locals[local.index()].previous;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn define(&mut self, temp: Temp) -> Result<Type> {
+        self.define_read(temp, false)
+    }
+
+    fn define_read(&mut self, temp: Temp, view: bool) -> Result<Type> {
+        require(
+            *get(&self.module.views, temp.0)? == view,
+            "only loads can produce views",
+        )?;
+        require(self.temps.contains(&temp.0), "temporary outside function")?;
+        let state = self.temp_state.get_mut(temp.0).ok_or("temporary ID")?;
+        require(
+            matches!(state, TempState::Unused),
+            "temporary defined twice",
+        )?;
+        *state = TempState::Live(self.region);
+        self.live += 1;
+        self.live_views += usize::from(view);
+        Ok(self.module.ty(temp))
+    }
+
+    fn take(&mut self, temp: Temp) -> Result<Type> {
+        require(
+            !*get(&self.module.views, temp.0)?,
+            "borrowed value escapes observation",
+        )?;
+        self.observe(temp)
+    }
+
+    fn observe(&mut self, temp: Temp) -> Result<Type> {
+        let state = self.temp_state.get_mut(temp.0).ok_or("temporary ID")?;
+        require(
+            matches!(*state, TempState::Live(region) if region == self.region),
+            "uninitialized, consumed or out-of-scope temporary",
+        )?;
+        *state = TempState::Consumed;
+        self.live -= 1;
+        self.live_views -= usize::from(self.module.views[temp.0]);
+        Ok(self.module.ty(temp))
+    }
+
+    fn place(&self, id: PlaceId, write: bool) -> Result<Type> {
+        let ty = get(&self.module.places, id.0)?.ty;
+        let mut address = id;
+        loop {
+            match self.module.places[address.0].address {
+                Address::Field(base, _) => address = base,
+                Address::Global(id) => {
+                    require(
+                        !write || global(self.module, id)?.mutable,
+                        "write to immutable global",
+                    )?;
+                    return Ok(ty);
+                }
+                Address::Local(id) => {
+                    require(
+                        self.scope.is_some_and(|top| {
+                            self.scopes[id.index()].contains(&self.scopes[top.index()].start)
+                        }),
+                        "local outside active scope",
+                    )?;
+                    require(
+                        !write
+                            || matches!(
+                                self.ecs.hir.locals[id.index()].place,
+                                crate::ir::Place::Addressable { mutable: true, .. }
+                            ),
+                        "write to immutable local",
+                    )?;
+                    return Ok(ty);
+                }
+            }
+        }
+    }
+
+    fn scalar(&mut self, scalar: Scalar, out: Type, guard: Guard, site: Site) -> Result {
+        let hir = self.ecs.hir;
+        match site {
+            Site::Flow(id) => {
+                let flow = &get(&hir.flows, id.index())?.kind;
+                let Flow::Assign { op, target, .. } = *flow else {
+                    return Err("invalid assignment proof site".into());
+                };
+                require(
+                    matches!(scalar, Scalar::Binary(bin, ..) if Some(bin) == super::lower::assignment(op)),
+                    "compound operation origin",
+                )?;
+                require(out == hir.values[target.index()].ty, "compound result type")?;
+            }
+            Site::Value(id) => {
+                let value = get(&hir.values, id.index())?;
+                require(value.ty == out, "scalar result differs from HIR")?;
+                let matches = match (&value.operation, scalar) {
+                    (Operation::Unary(expected, _), Scalar::Unary(actual, _)) => {
+                        *expected == actual
+                    }
+                    (Operation::Binary(expected, ..), Scalar::Binary(actual, ..)) => {
+                        *expected == actual
+                    }
+                    (Operation::Cast(input), Scalar::Cast(actual)) => {
+                        *get(&self.module.temps, actual.0)? == hir.values[input.index()].ty
+                    }
+                    (Operation::Builtin(expected, _), Scalar::Builtin(actual, ..)) => {
+                        std::mem::discriminant(expected) == std::mem::discriminant(&actual)
+                    }
+                    _ => false,
+                };
+                require(matches, "scalar operation differs from HIR")?;
+            }
+            _ => return Err("invalid scalar origin".into()),
+        }
+        require(
+            guard == super::guards::for_site(hir, site),
+            "missing guard or invalid proof",
+        )?;
+        let valid = match scalar {
+            Scalar::Unary(Unary::Not, arg) => self.take(arg)? == Type::Bool && out == Type::Bool,
+            Scalar::Unary(Unary::Negate, arg) => self.take(arg)? == out && out.is_numeric(),
+            Scalar::Unary(..) => false,
+            Scalar::Binary(op, a, b) => {
+                let (a, b) = if matches!(op, Binary::Equal | Binary::NotEqual) {
+                    (self.observe(a)?, self.observe(b)?)
+                } else {
+                    (self.take(a)?, self.take(b)?)
+                };
+                a == b
+                    && match op {
+                        Binary::Equal | Binary::NotEqual => out == Type::Bool,
+                        Binary::Less
+                        | Binary::LessEqual
+                        | Binary::Greater
+                        | Binary::GreaterEqual => a.is_numeric() && out == Type::Bool,
+                        Binary::And | Binary::Or => false,
+                        _ => a.is_numeric() && out == a,
+                    }
+            }
+            Scalar::Cast(arg) => self.take(arg)?.is_numeric() && out.is_numeric(),
+            Scalar::Builtin(op, arg, extra) => {
+                let a = self.take(arg)?;
+                let b = extra.map(|temp| self.take(temp)).transpose()?;
+                match op {
+                    Builtin::Min | Builtin::Max => a == out && a.is_numeric() && b == Some(a),
+                    Builtin::Sqrt => a == out && matches!(a, Type::Float { .. }) && b.is_none(),
+                    Builtin::Seconds => {
+                        a == Type::Duration && out == (Type::Float { bits: 64 }) && b.is_none()
+                    }
+                    Builtin::Copy => false,
+                }
+            }
+        };
+        require(valid, "scalar operand types")
+    }
+}
+
+fn global<'a>(module: &'a Module<'_>, id: DeclId) -> Result<&'a Global> {
+    get(&module.globals, id.index())?
+        .as_ref()
+        .ok_or_else(|| "missing global".into())
+}
+
+fn field_type(module: &Module<'_>, ty: Type, field: crate::ir::FieldId) -> Result<Type> {
+    let Type::Record(owner) = ty else {
+        return Err("field receiver type".into());
+    };
+    let range = get(&module.records, owner.index())?;
+    require(
+        range.contains(&(field.index() as u32)),
+        "field belongs to another record",
+    )?;
+    Ok(*get(&module.field_types, field.index())?)
+}
+
+fn constant_matches(value: &Constant, ty: Type) -> bool {
+    match (value, ty) {
+        (Constant::Unit, Type::Unit)
+        | (Constant::Bool(_), Type::Bool)
+        | (Constant::String(_), Type::String)
+        | (Constant::F32(_), Type::Float { bits: 32 })
+        | (Constant::F64(_), Type::Float { bits: 64 })
+        | (Constant::Duration(_), Type::Duration)
+        | (Constant::Entity(_), Type::Entity) => true,
+        (Constant::Int(value), Type::Int { signed, bits }) => {
+            let (min, max) = crate::ir::integer_bounds(signed, bits);
+            (min..=max).contains(value)
+        }
+        (Constant::Record { owner, .. }, Type::Record(id)) => *owner == id,
+        _ => false,
+    }
+}
+
+fn get<T>(table: &[T], index: usize) -> Result<&T> {
+    table
+        .get(index)
+        .ok_or_else(|| format!("invalid ID {index}"))
+}
+
+trait Message {
+    fn message(self) -> String;
+}
+impl Message for &str {
+    fn message(self) -> String {
+        self.into()
+    }
+}
+impl<F: FnOnce() -> String> Message for F {
+    fn message(self) -> String {
+        self()
+    }
+}
+fn require(valid: bool, error: impl Message) -> Result {
+    if valid { Ok(()) } else { Err(error.message()) }
+}

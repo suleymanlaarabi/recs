@@ -1,0 +1,525 @@
+use super::{ecs, guards, layout::Layouts, low::*};
+use crate::ir::{
+    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, LocalId, Operation, Site, Type, ValueId,
+};
+use crate::source::Span;
+use crate::syntax::ast::{Assign, Binary, DeclId};
+
+pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
+    let hir = ecs.hir;
+    let count = hir.declarations.len();
+    let mut lower = Lower {
+        hir,
+        blocks: vec![None; hir.flows.len()],
+        work: ecs.startup.iter().map(|inv| inv.work).collect(),
+        queued: vec![false; count],
+        block_base: 0,
+        place_ids: vec![None; hir.values.len()],
+        place_path: Vec::new(),
+        spine: Vec::new(),
+        module: Module {
+            layouts: Layouts::compute(hir)?,
+            records: hir
+                .declarations
+                .iter()
+                .map(|decl| decl.fields.clone())
+                .collect(),
+            field_types: hir.fields.iter().map(|field| field.ty).collect(),
+            local_types: hir.locals.iter().map(|local| local.ty).collect(),
+            constants: &hir.constants,
+            constant_fields: &hir.constant_fields,
+            globals: (0..count).map(|_| None).collect(),
+            functions: (0..count).map(|_| None).collect(),
+            startup: ecs.startup.iter().map(|inv| inv.work).collect(),
+            blocks: Vec::new(),
+            steps: Vec::new(),
+            temps: Vec::new(),
+            places: Vec::new(),
+            views: Vec::new(),
+            args: Vec::new(),
+            fields: Vec::new(),
+        },
+    };
+    for &id in &lower.work {
+        lower.queued[id.index()] = true;
+    }
+    let mut flows = Vec::new();
+    let mut code = Vec::new();
+    let mut cursor = 0;
+    while let Some(&id) = lower.work.get(cursor) {
+        cursor += 1;
+        lower.function(id, &mut flows, &mut code);
+    }
+    bind_views(&mut lower.module);
+    Ok(lower.module)
+}
+
+struct Lower<'a> {
+    hir: &'a Hir,
+    module: Module<'a>,
+    blocks: Vec<Option<BlockId>>,
+    work: Vec<DeclId>,
+    queued: Vec<bool>,
+    block_base: usize,
+    place_ids: Vec<Option<PlaceId>>,
+    place_path: Vec<(ValueId, crate::ir::FieldId)>,
+    spine: Vec<ValueId>,
+}
+
+impl Lower<'_> {
+    fn function(&mut self, id: DeclId, flows: &mut Vec<FlowId>, code: &mut Vec<Step>) {
+        let decl = &self.hir.declarations[id.index()];
+        let root = decl.root.expect("supported body");
+        let blocks = self.module.blocks.len();
+        let temps = self.module.temps.len();
+        let mut locals: Vec<_> = decl.parameters.clone().map(LocalId).collect();
+        self.block_base = blocks;
+        let entry = self.enqueue(root, flows);
+        let mut cursor = 0;
+        while let Some(&flow) = flows.get(cursor) {
+            cursor += 1;
+            let node = &self.hir.flows[flow.index()];
+            let span = node.span;
+            let exit = match node.kind {
+                Flow::End => Exit::Return(None),
+                Flow::Jump(next) => Exit::Jump(self.enqueue(next, flows)),
+                Flow::Evaluate(value, next) => {
+                    let result = self.value(value, code);
+                    push(code, span, Op::Drop(result));
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Bind(local, value, next) => {
+                    let result = self.value(value, code);
+                    push(code, span, Op::Bind(local, result));
+                    locals.push(local);
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Assign {
+                    target,
+                    op,
+                    value,
+                    next,
+                } => {
+                    let place = self.place(target);
+                    let result = if let Some(binary) = assignment(op) {
+                        let ty = self.module.places[place.0].ty;
+                        let old = self.temp(ty);
+                        push(
+                            code,
+                            span,
+                            Op::Read {
+                                out: old,
+                                place,
+                                old: true,
+                            },
+                        );
+                        let rhs = self.value(value, code);
+                        let out = self.temp(ty);
+                        let site = Site::Flow(flow);
+                        let guard = guards::for_site(self.hir, site);
+                        push(
+                            code,
+                            span,
+                            Op::Compute {
+                                out,
+                                scalar: Scalar::Binary(binary, old, rhs),
+                                guard,
+                                site,
+                            },
+                        );
+                        out
+                    } else {
+                        self.value(value, code)
+                    };
+                    push(code, span, Op::Store(place, result));
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Branch { condition, yes, no } => {
+                    if let Some(flag) = self.hir.known_bool(condition) {
+                        Exit::Jump(self.enqueue(if flag { yes } else { no }, flows))
+                    } else {
+                        let condition = self.value(condition, code);
+                        Exit::Branch(condition, self.enqueue(yes, flows), self.enqueue(no, flows))
+                    }
+                }
+                Flow::Leave { from, until, next } => {
+                    self.leave(Some(from), until, span, code);
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Return(value, active) => {
+                    let result = value.map(|value| self.value(value, code));
+                    self.leave(active, None, span, code);
+                    Exit::Return(result)
+                }
+                _ => unreachable!("native support excludes this flow"),
+            };
+            let start = self.module.steps.len();
+            self.module.steps.append(code);
+            self.module.blocks.push(Block {
+                owner: id,
+                origin: flow,
+                code: start..self.module.steps.len(),
+                exit,
+            });
+        }
+        flows.clear();
+        self.module.functions[id.index()] = Some(Function {
+            result: decl.result.unwrap_or(Type::Unit),
+            parameters: decl.parameters.clone(),
+            blocks: blocks..self.module.blocks.len(),
+            temps: temps..self.module.temps.len(),
+            locals,
+            entry,
+        });
+    }
+
+    fn enqueue(&mut self, flow: FlowId, queue: &mut Vec<FlowId>) -> BlockId {
+        *self.blocks[flow.index()].get_or_insert_with(|| {
+            let block = BlockId(self.block_base + queue.len());
+            queue.push(flow);
+            block
+        })
+    }
+
+    fn leave(
+        &self,
+        mut from: Option<LocalId>,
+        until: Option<LocalId>,
+        span: Span,
+        code: &mut Vec<Step>,
+    ) {
+        while from != until {
+            let local = from.expect("valid lexical scope");
+            push(code, span, Op::EndLocal(local));
+            from = self.hir.locals[local.index()].previous;
+        }
+    }
+
+    fn temp(&mut self, ty: Type) -> Temp {
+        let temp = Temp(self.module.temps.len());
+        self.module.temps.push(ty);
+        temp
+    }
+
+    fn global(&mut self, id: DeclId) {
+        let DeclarationKind::Global { mutable } = self.hir.declaration_info[id.index()].kind else {
+            unreachable!("supported global");
+        };
+        self.module.globals[id.index()].get_or_insert_with(|| {
+            let decl = &self.hir.declarations[id.index()];
+            Global {
+                ty: decl.result.expect("typed global"),
+                mutable,
+                initial: decl.initial_value.expect("prepared global"),
+            }
+        });
+    }
+
+    fn place(&mut self, mut id: ValueId) -> PlaceId {
+        let mut base = loop {
+            if let Some(place) = self.place_ids[id.index()] {
+                break place;
+            }
+            let value = &self.hir.values[id.index()];
+            let address = match value.operation {
+                Operation::Local(local) => Address::Local(local),
+                Operation::Global(global) => {
+                    self.global(global);
+                    Address::Global(global)
+                }
+                Operation::Field(base, field) => {
+                    self.place_path.push((id, field));
+                    id = base;
+                    continue;
+                }
+                _ => unreachable!("supported place"),
+            };
+            break self.add_place(id, address);
+        };
+        while let Some((id, field)) = self.place_path.pop() {
+            base = self.add_place(id, Address::Field(base, field));
+        }
+        base
+    }
+
+    fn add_place(&mut self, id: ValueId, address: Address) -> PlaceId {
+        let ty = self.hir.values[id.index()].ty;
+        let place = PlaceId(self.module.places.len());
+        self.module.places.push(Place {
+            address,
+            origin: id,
+            ty,
+            align: self.module.layouts.get(ty).align,
+        });
+        self.place_ids[id.index()] = Some(place);
+        place
+    }
+
+    fn value(&mut self, mut id: ValueId, code: &mut Vec<Step>) -> Temp {
+        // The frontend accepts long left-associative expressions without
+        // nesting them on the call stack. Preserve that property here.
+        let mark = self.spine.len();
+        loop {
+            let value = &self.hir.values[id.index()];
+            let child = match value.operation {
+                Operation::Binary(_, first, _) | Operation::Cast(first) => first,
+                Operation::ShortCircuit {
+                    left,
+                    right,
+                    evaluate_right_on,
+                } => {
+                    if let Some(flag) = self.hir.known_bool(left) {
+                        id = if flag == evaluate_right_on {
+                            right
+                        } else {
+                            left
+                        };
+                        continue;
+                    }
+                    left
+                }
+                Operation::Field(base, _) if matches!(value.place, crate::ir::Place::Owned) => base,
+                _ => break,
+            };
+            self.spine.push(id);
+            id = child;
+        }
+        let mut result = self.value_step(id, None, code);
+        while self.spine.len() > mark {
+            let parent = self.spine.pop().unwrap();
+            result = self.value_step(parent, Some(result), code);
+        }
+        result
+    }
+
+    fn value_step(&mut self, id: ValueId, first: Option<Temp>, code: &mut Vec<Step>) -> Temp {
+        let value = &self.hir.values[id.index()];
+        match &value.operation {
+            Operation::Builtin(Builtin::Copy, args) => {
+                return self.value(self.hir.operands[args.start as usize], code);
+            }
+            Operation::String(parts) if parts.len() == 1 => {
+                let part = self.hir.operands[parts.start as usize];
+                if self.hir.values[part.index()].ty == Type::String {
+                    return self.value(part, code);
+                }
+            }
+            _ => {}
+        }
+        let out = self.temp(value.ty);
+        let span = value.span;
+        let site = Site::Value(id);
+        let guard = guards::for_site(self.hir, site);
+        let op = match &value.operation {
+            Operation::Literal(literal) => Op::Literal(out, literal.clone()),
+            Operation::Default(field) => Op::Prepared(
+                out,
+                self.hir.fields[field.index()]
+                    .prepared
+                    .expect("prepared default"),
+            ),
+            Operation::Global(global)
+                if matches!(
+                    self.hir.declaration_info[global.index()].kind,
+                    DeclarationKind::Global { mutable: false }
+                ) =>
+            {
+                Op::Prepared(
+                    out,
+                    self.hir.declarations[global.index()]
+                        .initial_value
+                        .expect("prepared constant"),
+                )
+            }
+            Operation::Local(_) | Operation::Global(_) | Operation::Field(_, _)
+                if matches!(value.place, crate::ir::Place::Addressable { .. }) =>
+            {
+                Op::Read {
+                    out,
+                    place: self.place(id),
+                    old: false,
+                }
+            }
+            Operation::Field(_, field) => {
+                Op::TakeField(out, first.expect("lowered receiver"), *field)
+            }
+            Operation::Unary(op, input) => Op::Compute {
+                out,
+                scalar: Scalar::Unary(*op, self.value(*input, code)),
+                guard,
+                site,
+            },
+            Operation::Binary(op, _, b) => Op::Compute {
+                out,
+                scalar: Scalar::Binary(
+                    *op,
+                    first.expect("lowered left operand"),
+                    self.value(*b, code),
+                ),
+                guard,
+                site,
+            },
+            Operation::Cast(_) => Op::Compute {
+                out,
+                scalar: Scalar::Cast(first.expect("lowered cast operand")),
+                guard,
+                site,
+            },
+            Operation::ShortCircuit {
+                right,
+                evaluate_right_on,
+                ..
+            } => {
+                let left = first.expect("lowered left operand");
+                let mut nested = Vec::new();
+                let result = self.value(*right, &mut nested);
+                let start = self.module.steps.len();
+                self.module.steps.append(&mut nested);
+                Op::ShortCircuit {
+                    site: id,
+                    out,
+                    left,
+                    on: *evaluate_right_on,
+                    right: start..self.module.steps.len(),
+                    result,
+                }
+            }
+            Operation::Call(callee, args) => {
+                if !std::mem::replace(&mut self.queued[callee.index()], true) {
+                    self.work.push(*callee);
+                }
+                Op::Call(out, *callee, self.arguments(args.clone(), code), id)
+            }
+            Operation::Builtin(op, args) => {
+                let mut args = args.clone().map(|arg| self.hir.operands[arg as usize]);
+                let left = self.value(args.next().expect("builtin operand"), code);
+                let right = args.next().map(|arg| self.value(arg, code));
+                Op::Compute {
+                    out,
+                    scalar: Scalar::Builtin(*op, left, right),
+                    guard,
+                    site,
+                }
+            }
+            Operation::String(parts) => {
+                if let Some(literal) = self.static_text(parts.clone()) {
+                    Op::Literal(out, Constant::String(literal))
+                } else {
+                    Op::Interpolate(out, self.arguments(parts.clone(), code))
+                }
+            }
+            Operation::Record(fields) => {
+                let mut evaluated = Vec::with_capacity(fields.len());
+                for index in fields.clone() {
+                    let (field, value) = self.hir.record_fields[index as usize];
+                    evaluated.push((field, self.value(value, code)));
+                }
+                let start = self.module.fields.len();
+                self.module.fields.extend(evaluated);
+                Op::Record(out, start..self.module.fields.len())
+            }
+            _ => unreachable!("native support excludes this operation"),
+        };
+        push(code, span, op);
+        out
+    }
+
+    fn static_text(&self, parts: std::ops::Range<u32>) -> Option<Box<str>> {
+        let parts = parts.map(|index| {
+            let id = self.hir.operands[index as usize];
+            match &self.hir.values[id.index()].operation {
+                Operation::Literal(value) => Some(value),
+                Operation::Global(id)
+                    if matches!(
+                        self.hir.declaration_info[id.index()].kind,
+                        DeclarationKind::Global { mutable: false }
+                    ) =>
+                {
+                    Some(
+                        &self.hir.constants
+                            [self.hir.declarations[id.index()].initial_value?.index()],
+                    )
+                }
+                _ => None,
+            }
+        });
+        if parts.clone().any(|part| part.is_none()) {
+            return None;
+        }
+        let mut text = String::new();
+        for part in parts.flatten() {
+            crate::semantic::eval::append(&mut text, part)?;
+        }
+        Some(text.into_boxed_str())
+    }
+
+    fn arguments(
+        &mut self,
+        args: std::ops::Range<u32>,
+        code: &mut Vec<Step>,
+    ) -> std::ops::Range<usize> {
+        let args: Vec<_> = args
+            .map(|index| self.value(self.hir.operands[index as usize], code))
+            .collect();
+        let start = self.module.args.len();
+        self.module.args.extend(args);
+        start..self.module.args.len()
+    }
+}
+
+fn push(code: &mut Vec<Step>, span: Span, op: Op) {
+    code.push(Step { span, op });
+}
+
+pub(super) fn assignment(op: Assign) -> Option<Binary> {
+    Some(match op {
+        Assign::Set => return None,
+        Assign::Add => Binary::Add,
+        Assign::Subtract => Binary::Subtract,
+        Assign::Multiply => Binary::Multiply,
+        Assign::Divide => Binary::Divide,
+        Assign::Remainder => Binary::Remainder,
+    })
+}
+
+/// Comparing and formatting can read stable owned values without touching
+/// their reference counts. Scalar calls cannot mutate a caller's locals.
+fn bind_views(module: &mut Module<'_>) {
+    module.views.resize(module.temps.len(), false);
+    for step in &module.steps {
+        let args = match &step.op {
+            Op::Interpolate(_, args) => &module.args[args.clone()],
+            Op::Compute {
+                scalar: Scalar::Binary(Binary::Equal | Binary::NotEqual, left, right),
+                ..
+            } => {
+                module.views[left.0] = viewable(module.ty(*left));
+                module.views[right.0] = viewable(module.ty(*right));
+                continue;
+            }
+            _ => continue,
+        };
+        for &arg in args {
+            module.views[arg.0] = viewable(module.ty(arg));
+        }
+    }
+    for step in &module.steps {
+        let (out, stable) = match step.op {
+            Op::Read { out, place, .. } if module.views[out.0] => (out, module.stable(place)),
+            Op::Literal(out, _)
+            | Op::Prepared(out, _)
+            | Op::TakeField(out, ..)
+            | Op::Compute { out, .. }
+            | Op::ShortCircuit { out, .. }
+            | Op::Call(out, ..)
+            | Op::Interpolate(out, _)
+            | Op::Record(out, _) => (out, false),
+            _ => continue,
+        };
+        module.views[out.0] = stable;
+    }
+}
+
+pub(super) fn viewable(ty: Type) -> bool {
+    matches!(ty, Type::String | Type::Record(_))
+}

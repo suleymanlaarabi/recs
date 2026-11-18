@@ -105,7 +105,7 @@ fn duration(text: &str, power: i64) -> Option<u64> {
     value.checked_mul(10u64.checked_pow(scale as u32)?)
 }
 
-pub(super) fn cast(value: &Constant, ty: Type) -> Option<Constant> {
+pub(crate) fn cast(value: &Constant, ty: Type) -> Option<Constant> {
     use Constant::*;
     match (value, ty) {
         (Int(value), Type::Float { bits: 32 }) => Some(F32(*value as f32)),
@@ -123,7 +123,7 @@ pub(super) fn cast(value: &Constant, ty: Type) -> Option<Constant> {
     }
 }
 
-pub(super) fn unary(op: Unary, value: &Constant, ty: Type) -> Option<Constant> {
+pub(crate) fn unary(op: Unary, value: &Constant, ty: Type) -> Option<Constant> {
     match (op, value) {
         (Unary::Not, Constant::Bool(value)) => Some(Constant::Bool(!value)),
         (Unary::Negate, Constant::Int(value)) => integer(value.checked_neg()?, ty),
@@ -133,7 +133,7 @@ pub(super) fn unary(op: Unary, value: &Constant, ty: Type) -> Option<Constant> {
     }
 }
 
-pub(super) fn binary(op: Binary, left: &Constant, right: &Constant, ty: Type) -> Option<Constant> {
+pub(crate) fn binary(op: Binary, left: &Constant, right: &Constant, ty: Type) -> Option<Constant> {
     use Binary::*;
     use Constant::*;
     macro_rules! arithmetic {
@@ -209,7 +209,7 @@ fn seconds(nanos: u64) -> f64 {
     f64::from_bits(((exponent + 1022) as u64 * (1 << 52)) + significand)
 }
 
-pub(super) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) -> Option<Constant> {
+pub(crate) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) -> Option<Constant> {
     macro_rules! extremum {
         ($left:expr, $right:expr, $min:expr) => {{
             let (left, right, min) = (*$left, *$right, $min);

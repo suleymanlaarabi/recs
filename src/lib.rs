@@ -7,6 +7,7 @@ pub mod syntax;
 pub use syntax::parse;
 
 pub mod ir;
+pub mod native;
 pub mod semantic;
 
 pub use semantic::analyze;

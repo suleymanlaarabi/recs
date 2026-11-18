@@ -122,3 +122,150 @@ At 100,000 branches, the delivered CLI uses 16% fewer cycles and 87% fewer branc
 - Conflict buckets group compatible phases and shared resources. The first-field partition keeps the distinct-field workload at zero examined pairs. In the ordered workload, each full group of 16 writers contributes 120 candidates. Reachability visits relevant edges and keeps a bounded cache. Independent work contributes zero candidate pairs. A fully overlapping resource may still require quadratic candidate examination. Invalid programs stop conflict examination once the diagnostic limit marker has been produced.
 - Summary propagation scales with stored effects as well as functions and calls. A group of 16 functions with 16 conditional origins can retain those origins in every summary. The verifier walks those effects and their stored provenance, keeping verification proportional to the delivered HIR.
 - Some valid end-to-end workloads take longer than the phase 3 CLI. The verification column shows the extra successful-path scan. The larger changes and their cost are visible in the matched CLI and staged tables.
+
+## Native scalar phase
+
+### Reference build
+
+The phase 1 smoke test compiled, linked and ran on Linux x86-64 with GCC
+16.2.1 20260810 targeting `x86_64-pc-linux-gnu`, GNU ld 2.47 and glibc 2.44.
+It exercises fixed-width and padded record layouts, runtime overflow,
+signed zero, infinities, NaN, `clock_gettime` and absolute `clock_nanosleep`.
+GCC was configured for PIE by default. The driver uses generic x86-64
+instructions and tuning, IEEE arithmetic and separate compile and link
+invocations. [Smoke source](tests/support/native-toolchain.c)
+
+Run from the repository root with an empty scratch directory.
+
+```sh
+scratch=$(mktemp -d)
+flags='-std=c11 -march=x86-64 -mtune=generic -fno-fast-math -ffp-contract=off -fexcess-precision=standard -fno-math-errno'
+gcc $flags -O3 -c tests/support/native-toolchain.c -o "$scratch/smoke.o"
+gcc "$scratch/smoke.o" -lm -o "$scratch/smoke"
+"$scratch/smoke"
+
+cargo build --release --target-dir "$scratch/target"
+recs="$scratch/target/release/recs"
+cat > "$scratch/scalar.ecs" <<'ECS'
+mut remaining: u32 = 0;
+mut total: u64 = 0;
+fn accumulate(remaining: u32, total: u64) -> u64 {
+    mut count = remaining;
+    mut sum = total;
+    while count > 0 {
+        sum += count as u64;
+        count -= min(count, 1);
+    }
+    return sum;
+}
+system Accumulate in Startup {
+    total = accumulate(remaining, total);
+}
+ECS
+"$recs" build "$scratch/scalar.ecs"
+"$scratch/scalar"
+"$recs" build "$scratch/scalar.ecs" --emit=obj -O0
+gcc "$scratch/scalar.o" -lm -o "$scratch/from-object"
+"$scratch/from-object"
+PATH= "$recs" build "$scratch/scalar.ecs" --emit=c
+gcc $flags -O3 -c "$scratch/scalar.c" -o "$scratch/from-c.o"
+gcc "$scratch/from-c.o" -lm -o "$scratch/from-c"
+"$scratch/from-c"
+cargo test --release --target-dir "$scratch/target"
+```
+
+### Matched scalar measurements
+
+The machine had an Intel Core Ultra 9 185H, 18 MiB aggregate L2 and 24 MiB
+L3. CPU affinity permitted logical CPUs 0–21, and measurements ran on
+CPU 4. Each pair alternated execution order. The first pair warmed up the
+workload, and the table reports eight samples. GCC build time includes the
+separate compile and link processes on the same CPU. Byte counts are
+unstripped and include the measurement harness.
+
+The scalar harness supplies `remaining=100000000` and `total=11` from
+argv, invokes the startup entry and checks the printed result
+`5000000050000011`. To reproduce it, prepend `#define main recs_startup`
+to the emitted C and append an entry after `#undef main` that parses
+argv into `g0` and `g1`, calls `recs_startup()` and prints `g1`. The
+direct C case uses the same globals, entry and overflow diagnostic.
+Its startup body is equivalent to the following.
+
+```c
+uint32_t count = g0;
+uint64_t sum = g1;
+while (count != 0) {
+    if (__builtin_add_overflow(sum, (uint64_t)count, &sum))
+        recs_fail("N101", scalar_assignment_location, "integer overflow");
+    --count;
+}
+g1 = sum;
+```
+
+| Workload | Implementation | Run ms median [min, max] | GCC ms median [min, max] | C / object / executable bytes |
+| --- | --- | ---: | ---: | ---: |
+| Checked sum | RECS | 32.09 [31.35, 61.44] | 39.01 [37.26, 63.34] | 2,975 / 3,488 / 16,376 |
+| Checked sum | Direct C | 31.58 [31.04, 62.75] | 35.81 [31.91, 53.66] | 925 / 2,848 / 16,296 |
+| Binary64 text | Libc round-trip prototype | 184.26 [181.54, 185.90] | 84.32 [83.14, 85.66] | 5,926 / 6,248 / 16,432 |
+| Binary64 text | Integer intervals | 46.36 [45.56, 46.74] | 189.78 [186.94, 193.24] | 9,583 / 9,752 / 20,376 |
+| Exact seconds | Wide division | 90.33 [90.13, 90.71] | 44.94 [43.83, 46.01] | 1,577 / 2,432 / 16,184 |
+| Exact seconds | Split constant divisions | 50.31 [50.19, 50.66] | 43.30 [42.27, 44.54] | 1,857 / 2,376 / 16,144 |
+
+The numeric helper harnesses start with the xorshift64 seed
+`2c0acd9c6dbcfd31` and update the state with shifts `<<13, >>7, <<17`.
+The text harness formats 50,000 successive states interpreted as binary64.
+It formats into a stack buffer and updates a checksum with
+`33*checksum + 257*length + 7*middle_byte + last_byte`, yielding
+`fa704416bbde7704`. The libc prototype searched significant-digit counts
+with `snprintf` and parsed the candidates back with `strtod`. The seconds
+harness converts 10 million states shifted right by `i % 64` and updates
+a checksum with `33*checksum + result_bits`, yielding
+`81d73a912f00825b`. The wide case divides the scaled numerator by
+`1000000000` as an unsigned 128-bit value, then rounds from the remainder.
+The numeric timings use `CLOCK_MONOTONIC` around the loops.
+
+Five additional alternating passes used `perf_event_open` with
+user-space hardware counters. Each listed counter ran for the full
+enabled period. Cache counts are whole-process misses and include
+startup. The scalar wall-time spread makes a throughput difference
+between the two loops hard to distinguish.
+
+| Implementation | Cycles | Branches | Branch misses | Cache misses |
+| --- | ---: | ---: | ---: | ---: |
+| RECS checked sum | 145,722,637 | 200,045,657 | 3,609 | 5,954 |
+| Direct C checked sum | 145,709,433 | 200,045,738 | 3,653 | 7,685 |
+| Libc round-trip prototype | 880,558,764 | 466,054,313 | 6,947,650 | 7,466 |
+| Integer intervals | 224,022,826 | 116,861,966 | 1,674,993 | 6,937 |
+| Wide seconds division | 438,169,699 | 107,358,999 | 6,703,764 | 7,288 |
+| Split seconds divisions | 249,433,339 | 48,296,735 | 1,830,351 | 6,664 |
+
+### Generated code
+
+- Inspect the linked kernel with `objdump -drwC`. GCC keeps the sum and
+  count in registers and emits an `add` with a carry branch and a
+  `sub` with a loop branch. The bound `min(count, 1)` and the proven
+  subtraction introduce no extra hot instruction. There are no calls,
+  allocations or memory accesses in the loop. The carry branch reaches a
+  cold helper which formats the diagnostic on stderr and exits. The RECS
+  executable is 80 bytes larger than the matched direct case.
+- The initial seconds helper called `__udivmodti4`, which contains
+  general-width checks and hardware division. After cancelling the common
+  power of two, GCC implements the two constant divisions with multiply
+  and shift. The linked split path has no division helper call.
+- The integer-interval formatter uses bounded stack arrays and integer
+  comparisons. It replaces the repeated libc decimal conversions.
+  Its variable digit quotient uses a hardware divide and the limb loops
+  still scan the live limbs. The speedup comes with a larger formatter
+  and higher C compile time. A one-pass alternative for the rounding
+  distance showed no timing gain across paired samples, so the shared
+  copy and subtract implementation was kept.
+- String literals use length-tagged static bytes. Dynamic interpolation
+  sizes its parts and allocates once. Stable local and immutable
+  aggregate reads used only for formatting or equality can pass views,
+  and value moves transfer ownership without a retain. Value copies
+  can share immutable UTF-8 bytes. Overwriting one copy changes its
+  descriptor. The last owning reference frees the buffer.
+- Unit and empty records use a byte. Record size includes tail padding
+  and is the C array stride. Field offsets and aggregate alignment are
+  computed before emission and asserted in C. The scalar executable
+  needs no world tables or host clocks.

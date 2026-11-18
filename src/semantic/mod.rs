@@ -1,10 +1,10 @@
 //! Name resolution, type checking and initial-world preparation.
 mod analysis;
 mod body;
-mod eval;
+pub(crate) mod eval;
 mod expr;
 mod graph;
-mod numeric;
+pub(crate) mod numeric;
 mod projection;
 mod query;
 mod world;
