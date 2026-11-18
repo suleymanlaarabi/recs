@@ -1,7 +1,10 @@
 mod c;
 mod gcc;
+mod host;
 mod loans;
+mod publication;
 mod query;
+mod runner;
 mod scalar;
 mod world;
 
@@ -10,7 +13,9 @@ mod target;
 use super::verify::Verified;
 use crate::source::Source;
 
-pub(super) fn emit(source: &Source<'_>, module: Verified<'_>) -> String {
-    c::emit(source, module, &target::LINUX_X86_64)
+pub(super) fn emit(source: &Source<'_>, module: Verified<'_>, max_catch_up: u32) -> String {
+    c::emit(source, module, &target::LINUX_X86_64, max_catch_up)
 }
 pub use gcc::{Artifact, BuildError, Optimization, publish};
+
+pub use runner::Runner;

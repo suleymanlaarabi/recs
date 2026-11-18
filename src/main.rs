@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
+use std::num::NonZeroU32;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -9,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Optimization};
 use recs::source::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, Span, render_diagnostics};
 use recs::{analyze, parse};
 
-const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O3]";
+const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O3] [--max-catch-up N]\n       recs run <file> [-O0|-O3] [--max-catch-up N] [--ticks N] [--tick-period D]";
 const FILE: FileId = FileId(0);
 
 fn main() -> ExitCode {
@@ -18,7 +20,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     match compile(path, action) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(()) => ExitCode::FAILURE,
     }
 }
@@ -34,6 +36,8 @@ enum Action {
         destination: Option<OsString>,
         artifact: Artifact,
         optimization: Optimization,
+        max_catch_up: Option<NonZeroU32>,
+        run: Option<Vec<OsString>>,
     },
 }
 
@@ -56,23 +60,46 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             }
             Action::Check(emit)
         }
-        "build" => {
+        mode @ ("build" | "run") => {
+            let run = mode == "run";
+            let mut runtime_args = Vec::new();
+            let mut ticks = false;
+            let mut period = false;
+            let mut max_catch_up = None;
             let mut destination = None;
             let mut artifact = None;
             let mut optimization = None;
             while let Some(flag) = args.next() {
                 match flag.to_str()? {
-                    "-o" if destination.is_none() => {
+                    "-o" if !run && destination.is_none() => {
                         let output = args.next()?;
                         if output.is_empty() || output.as_encoded_bytes().starts_with(b"-") {
                             return None;
                         }
                         destination = Some(output);
                     }
-                    "--emit=c" if artifact.is_none() => artifact = Some(Artifact::C),
-                    "--emit=obj" if artifact.is_none() => artifact = Some(Artifact::Object),
+                    "--emit=c" if !run && artifact.is_none() => artifact = Some(Artifact::C),
+                    "--emit=obj" if !run && artifact.is_none() => artifact = Some(Artifact::Object),
                     "-O0" if optimization.is_none() => optimization = Some(Optimization::O0),
                     "-O3" if optimization.is_none() => optimization = Some(Optimization::O3),
+                    "--max-catch-up" if max_catch_up.is_none() => {
+                        let value = args.next()?;
+                        let value = value.to_str()?;
+                        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return None;
+                        }
+                        max_catch_up = Some(value.parse().ok()?);
+                    }
+                    "--ticks" if run && !ticks => {
+                        ticks = true;
+                        runtime_args.push(flag);
+                        runtime_args.push(args.next()?);
+                    }
+                    "--tick-period" if run && !period => {
+                        period = true;
+                        runtime_args.push(flag);
+                        runtime_args.push(args.next()?);
+                    }
                     _ => return None,
                 }
             }
@@ -80,6 +107,8 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 destination,
                 artifact: artifact.unwrap_or_default(),
                 optimization: optimization.unwrap_or_default(),
+                max_catch_up,
+                run: run.then_some(runtime_args),
             }
         }
         _ => return None,
@@ -87,7 +116,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
     Some((path, action))
 }
 
-fn compile(path: OsString, action: Action) -> Result<(), ()> {
+fn compile(path: OsString, action: Action) -> Result<u8, ()> {
+    let runner = matches!(action, Action::Build { run: Some(_), .. })
+        .then(native::Runner::start)
+        .transpose()
+        .map_err(|error| eprintln!("{error}"))?;
     let name = path.to_string_lossy();
     let bytes = read_source(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::FileTooLarge {
@@ -119,15 +152,20 @@ fn compile(path: OsString, action: Action) -> Result<(), ()> {
     })?;
     let source = Source::new(FILE, &name, &text).map_err(|_| report_size(&name))?;
     match action {
-        Action::Check(emit) => check(&source, emit),
+        Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
             destination,
             artifact,
             optimization,
+            max_catch_up,
+            run,
         } => {
             let input = Path::new(&path);
-            let destination = destination.map_or_else(|| artifact.destination(input), Into::into);
-            let c = native::compile(&source).map_err(|error| match error {
+            let c = match max_catch_up {
+                Some(limit) => native::compile_with_limit(&source, limit),
+                None => native::compile(&source),
+            }
+            .map_err(|error| match error {
                 CompileError::Frontend(diagnostics) | CompileError::Unsupported(diagnostics) => {
                     report(&source, &diagnostics)
                 }
@@ -135,8 +173,20 @@ fn compile(path: OsString, action: Action) -> Result<(), ()> {
                     eprintln!("error[N010] — native compiler defect: {error}")
                 }
             })?;
-            native::publish(input, &destination, artifact, optimization, &c)
-                .map_err(|error| eprintln!("{error}"))
+            if let (Some(runner), Some(arguments)) = (runner, run) {
+                let status = runner
+                    .run(optimization, &c, &arguments)
+                    .map_err(|error| eprintln!("{error}"))?;
+                Ok(status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
+            } else {
+                let destination =
+                    destination.map_or_else(|| artifact.destination(input), Into::into);
+                native::publish(input, &destination, artifact, optimization, &c)
+                    .map_err(|error| eprintln!("{error}"))?;
+                Ok(0)
+            }
         }
     }
 }

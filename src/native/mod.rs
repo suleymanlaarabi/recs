@@ -6,6 +6,7 @@ mod layout;
 mod loans;
 mod low;
 mod lower;
+mod publication;
 mod support;
 mod verify;
 mod world;
@@ -15,7 +16,7 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{Artifact, BuildError, Optimization, publish};
+pub use codegen::{Artifact, BuildError, Optimization, Runner, publish};
 
 use crate::{
     ir::Hir,
@@ -31,11 +32,30 @@ pub enum CompileError {
 
 /// Parse, check and translate a source file to a standalone C translation unit.
 pub fn compile(source: &Source<'_>) -> Result<String, CompileError> {
-    let hir = crate::lower(source).map_err(CompileError::Frontend)?;
-    emit_c(source, &hir)
+    compile_with_limit(
+        source,
+        std::num::NonZeroU32::new(crate::ir::ExecutionDefaults::default().max_catch_up).unwrap(),
+    )
 }
 
+pub fn compile_with_limit(
+    source: &Source<'_>,
+    max_catch_up: std::num::NonZeroU32,
+) -> Result<String, CompileError> {
+    let hir = crate::lower(source).map_err(CompileError::Frontend)?;
+    emit_with_limit(source, &hir, max_catch_up.get())
+}
+
+#[cfg(test)]
 fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
+    emit_with_limit(source, hir, hir.analysis.defaults.max_catch_up)
+}
+
+fn emit_with_limit(
+    source: &Source<'_>,
+    hir: &Hir,
+    max_catch_up: u32,
+) -> Result<String, CompileError> {
     let ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
     let low = lower::lower(&ecs).map_err(|error| match error {
         layout::Error::Cycle => CompileError::Defect("recursive record layout".into()),
@@ -51,5 +71,5 @@ fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
         )]),
     })?;
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
-    Ok(codegen::emit(source, verified))
+    Ok(codegen::emit(source, verified, max_catch_up))
 }

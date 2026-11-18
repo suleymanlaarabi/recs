@@ -1,0 +1,386 @@
+use super::*;
+use crate::native::emit_with_limit;
+use crate::native::oracle::host::{Boundary, Time};
+
+const SCHEDULE: &str = r#"
+state Mode { Initial, Paused, Running, Closed }
+mut raw = 0;
+mut pulse = 0;
+mut tick = 0;
+mut trace = "";
+derive Text = "value {raw}";
+
+fn set(dst: &mut i32, value: i32) {
+    dst = value;
+}
+fn forward(dst: &mut i32, value: i32) {
+    set(&mut dst, value);
+}
+fn elapsed() -> duration {
+    if time.delta.seconds() <= 0.0 { return 0ns; }
+    return time.elapsed;
+}
+
+on enter Mode.Initial as First {
+    trace = "initial [{Text}]";
+}
+on enter Mode.Initial as Second after First {
+    trace = "{trace} second";
+}
+on exit Mode.Initial {
+    trace = "{trace} exit={Mode.Initial} [{Text}]";
+}
+on enter Mode.Paused {
+    trace = "{trace} paused={Mode.Paused}";
+}
+on enter Mode.Running {
+    trace = "{trace} running={Mode.Running}";
+}
+on enter Mode.Closed {
+    trace = "{trace} closed={Mode.Closed}";
+}
+system Start in Startup {
+    forward(&mut raw, 1);
+    trace = "{trace} saw [{Text}]";
+    forward(&mut raw, 0);
+    transition Mode.Initial;
+}
+system Notify when !Mode.Paused && changed (Text, pulse) before Advance {
+    trace = "{trace} notify [{Text}]";
+}
+system Advance every 4ns when Mode.Initial || Mode.Running {
+    let at = elapsed();
+    trace = "{trace} step {at}";
+    let next = raw + 1;
+    forward(&mut raw, next);
+    if Mode.Initial {
+        transition Mode.Initial;
+        transition Mode.Paused;
+        transition Mode.Paused;
+    }
+}
+system Resume after Advance {
+    if Mode.Paused && tick == 1 {
+        let current = pulse;
+        forward(&mut pulse, current);
+        transition Mode.Running;
+    }
+}
+phase Render after Update
+system Between after Update before Render {
+    trace = "{trace} adjacent";
+}
+system Frame in Render {
+    tick += 1;
+    trace = "{trace} frame {tick}";
+    if tick == 4 { stop; }
+}
+phase Present after Render
+system Swap in Present {
+    trace = "{trace} swap";
+}
+system End in Shutdown {
+    trace = "{trace} end";
+    transition Mode.Closed;
+}
+"#;
+
+fn snapshot(
+    expected: &mut String,
+    boundary: Boundary,
+    machine: &oracle::Machine<'_>,
+    observed: usize,
+) {
+    let Some(oracle::Value::Scalar(Constant::String(trace))) = &machine.globals[observed] else {
+        panic!("missing trace");
+    };
+    writeln!(
+        expected,
+        "{} {} {} {trace}",
+        boundary.kind, boundary.simulation, boundary.real
+    )
+    .unwrap();
+}
+
+fn instrument(code: &str, trace: usize, fixture: &str) -> String {
+    format!(
+        "#define RECS_TEST_BOUNDARY(k, s, r) fixture_boundary(k, s, r)\n\
+         static void fixture_boundary(int, unsigned long, unsigned long);\n\
+         {code}\n#include <inttypes.h>\n\
+         static void fixture_boundary(int kind, uint64_t simulation, uint64_t real) {{\n\
+             printf(\"%d %\" PRIu64 \" %\" PRIu64 \" \", kind, simulation, real);\n\
+             fwrite(g{trace}.data, 1, g{trace}.length, stdout);\n\
+             putchar('\\n');\n\
+         }}\n{fixture}"
+    )
+}
+
+#[test]
+fn schedule_publications_and_deadline_debt_match_oracle() {
+    let source = source(SCHEDULE);
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let trace = declaration(&hir, &source, "trace");
+    let code = emit_with_limit(&source, &hir, 1).unwrap();
+    let scratch = Scratch::new();
+    let times = [50, 100, 113, 145, 155, 165];
+    let injected = r#"
+static uint64_t recs_now(void) {
+    static const uint64_t samples[] = {50, 100, 113, 145, 155, 165};
+    static size_t read;
+    if (read == sizeof samples / sizeof *samples) exit(90);
+    return samples[read++];
+}
+static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
+    static const uint64_t targets[] = {110, 123, 155, 165};
+    static size_t sleep;
+    (void)signals;
+    if (sleep == sizeof targets / sizeof *targets || targets[sleep++] != target) exit(91);
+    return recs_now();
+}
+"#;
+    for (time, args, injected) in [
+        (Time::Finite(0), &["--ticks", "0"][..], ""),
+        (
+            Time::Finite(10),
+            &["--ticks", "10", "--tick-period", "10ns"][..],
+            "",
+        ),
+        (
+            Time::Injected(&times),
+            &["--tick-period", "10ns"][..],
+            injected,
+        ),
+    ] {
+        let mut expected = String::new();
+        let mut machine = oracle::Machine::new(&module);
+        machine
+            .run(&module, time, 10, 1, |boundary, machine| {
+                snapshot(&mut expected, boundary, machine, trace);
+            })
+            .unwrap();
+        let harness = instrument(&code, trace, injected);
+        let harness = if injected.is_empty() {
+            harness
+        } else {
+            format!("#define RECS_TEST_CLOCK\n{harness}")
+        };
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&harness, opt))
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
+        }
+        if args.contains(&"10ns") {
+            let final_line = expected.lines().last().unwrap();
+            assert!(final_line.contains("initial [value 0] second saw [value 1] notify [value 0] step 4ns exit=true [value 1] paused=true"));
+            assert_eq!(final_line.matches("notify").count(), 3);
+            assert!(final_line.ends_with("frame 4 swap end closed=true"));
+        }
+    }
+}
+
+#[test]
+fn publications_distinguish_equal_global_writes_from_equal_derived_results() {
+    let source = source(
+        r#"
+struct Pair(x: i32 = 0, y: i32 = 0)
+mut raw = Pair {};
+mut flag = 0;
+mut pulse = 0;
+mut trace = "";
+derive Number = (raw.x as f64) * 0.0;
+
+fn set(dst: &mut i32, value: i32) { dst = value; }
+fn restore() { set(&mut raw.x, -1); Number; set(&mut raw.x, 1); }
+system Work {
+    flag += 1;
+    if flag == 1 { restore(); }
+    if flag == 2 { set(&mut raw.y, -1); }
+    if flag == 3 { set(&mut raw.x, -1); }
+}
+fn skip() -> bool {
+    if flag == 4 { let current = pulse; set(&mut pulse, current); }
+    return false;
+}
+system Skip when skip() after Work before Sample {}
+system Sample when changed (Number, pulse) after Work { trace = "{trace} notified"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let trace = declaration(&hir, &source, "trace");
+    let mut machine = oracle::Machine::new(&module);
+    let mut expected = String::new();
+    machine
+        .run(
+            &module,
+            Time::Finite(4),
+            16_000_000,
+            8,
+            |boundary, machine| {
+                snapshot(&mut expected, boundary, machine, trace);
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        expected
+            .lines()
+            .map(|line| line.matches("notified").count())
+            .collect::<Vec<_>>(),
+        [0, 1, 1, 2, 3, 3]
+    );
+    let code = emit_c(&source, &hir).unwrap();
+    let harness = instrument(&code, trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "4"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
+    }
+}
+
+#[test]
+fn publication_and_deadline_faults_preserve_prior_effects_and_skip_shutdown() {
+    for (text, code, at, period, remaining) in [
+        (
+            r#"
+state Mode { A, B, C }
+mut conflict = true;
+mut trace = "initial";
+on exit Mode.A { trace = "unexpected exit"; }
+system Work {
+    transition Mode.B;
+    if conflict { transition Mode.C; }
+    trace = "body completed";
+}
+system End in Shutdown { trace = "unexpected shutdown"; }
+"#,
+            "R012",
+            "transition Mode.C",
+            "1ns",
+            "body completed",
+        ),
+        (
+            r#"
+mut trace = "initial";
+system Work every 18446744073709551615ns { trace = "deadline"; }
+system End in Shutdown { trace = "unexpected shutdown"; }
+"#,
+            "R011",
+            "18446744073709551615ns",
+            "18446744073709551615ns",
+            "deadline",
+        ),
+        (
+            r#"
+state Mode { A, B }
+mut raw = 0;
+mut trace = "initial";
+on enter Mode.B {
+    trace = "entry";
+    raw = 1;
+    trace = "unexpected completion";
+}
+system Watch when Mode.A && changed raw { transition Mode.B; }
+system End in Shutdown { trace = "unexpected shutdown"; }
+"#,
+            "R013",
+            "raw = 1",
+            "1ns",
+            "entry",
+        ),
+    ] {
+        let source = source(text);
+        let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let module = ecs::Module::new(&hir).unwrap();
+        let mut machine = oracle::Machine::new(&module);
+        let period_ns = period.strip_suffix("ns").unwrap().parse().unwrap();
+        let mut seen = vec![];
+        let fault = machine
+            .run(&module, Time::Finite(1), period_ns, 8, |boundary, _| {
+                seen.push(boundary.kind)
+            })
+            .unwrap_err();
+        assert_eq!(seen, [0]);
+        assert_eq!(fault.code, code);
+        assert_eq!(fault.span.start as usize, text.find(at).unwrap());
+        let trace = declaration(&hir, &source, "trace");
+        let output = emit_c(&source, &hir).unwrap();
+        let fixture = format!(
+            r#"
+static void fixture_exit(void) {{
+    fwrite(g{trace}.data, 1, g{trace}.length, stdout);
+    putchar('\n');
+}}
+"#
+        );
+        let harness = instrument(&output, trace, &fixture).replace(
+            "static void fixture_boundary(int, unsigned long, unsigned long);",
+            "static void fixture_exit(void);\nstatic void fixture_boundary(int, unsigned long, unsigned long);",
+        ).replace(
+            "printf(\"%d %",
+            "if (kind == 0) atexit(fixture_exit);\nprintf(\"%d %",
+        );
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&harness, opt))
+                .args(["--ticks", "1", "--tick-period", period])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("0 0 0 initial\n{remaining}\n")
+            );
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains(&format!("error[{code}]")), "{error}");
+            let offset = fault.span.start as usize;
+            let line = text[..offset].bytes().filter(|&ch| ch == b'\n').count() + 1;
+            let column = text[..offset].rsplit('\n').next().unwrap().len() + 1;
+            let location = format!("fixture.ecs:{line}:{column}");
+            assert!(error.contains(&location), "{error}");
+        }
+    }
+}
+
+#[test]
+fn signal_latched_on_entry_finishes_an_injected_tick() {
+    let source = source(
+        r#"
+mut trace = "";
+system First { trace = "a"; }
+system Last after First { trace = "{trace}b"; }
+system Close in Shutdown { trace = "{trace}c"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let trace = declaration(&hir, &source, "trace");
+    let code = instrument(
+        &emit_c(&source, &hir).unwrap(),
+        trace,
+        r#"
+static uint64_t recs_now(void) {
+    static uint64_t clock = 25;
+    return clock++;
+}
+static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
+    (void)signals;
+    return target;
+}
+"#,
+    );
+    let harness =
+        format!("#define RECS_TEST_CLOCK\n#define RECS_TEST_TICK_ENTRY() raise(SIGTERM)\n{code}");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--tick-period", "4ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), b"0 0 0 \n1 4 5 ab\n2 4 5 abc\n");
+    }
+}

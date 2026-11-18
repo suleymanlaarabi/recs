@@ -25,7 +25,24 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     let mut lower = Lower {
         hir,
         blocks: vec![None; hir.flows.len()],
-        work: ecs.startup.iter().map(|inv| inv.work).collect(),
+        work: ecs
+            .schedule
+            .work()
+            .chain(
+                ecs.schedule
+                    .exit_hooks
+                    .iter()
+                    .chain(&ecs.schedule.enter_hooks)
+                    .map(|&(_, id)| id),
+            )
+            .chain(
+                hir.declaration_info
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, decl)| matches!(decl.kind, DeclarationKind::Derive))
+                    .map(|(i, _)| DeclId::from_index(i)),
+            )
+            .collect(),
         queued: vec![false; count],
         block_base: 0,
         scans: vec![None; hir.flows.len()],
@@ -54,7 +71,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
             constant_fields: &hir.constant_fields,
             globals: (0..count).map(|_| None).collect(),
             functions: (0..count).map(|_| None).collect(),
-            startup: ecs.startup.iter().map(|inv| inv.work).collect(),
+            host: super::publication::Plan::default(),
             blocks: Vec::new(),
             steps: Vec::new(),
             temps: Vec::new(),
@@ -75,6 +92,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
         cursor += 1;
         lower.function(id, &mut flows, &mut code);
     }
+    lower.module.host = super::publication::Plan::bind(ecs, &lower.module);
     bind_views(&mut lower.module);
     lower.module.loans = super::loans::Plan::bind(hir, &lower.module);
     lower.module.world_use = world::WorldUse::plan(hir, &lower.module);
@@ -100,13 +118,30 @@ struct Lower<'a> {
 impl Lower<'_> {
     fn function(&mut self, id: DeclId, flows: &mut Vec<FlowId>, code: &mut Vec<Step>) {
         let decl = &self.hir.declarations[id.index()];
-        let root = decl.root.expect("supported body");
+        let derived = matches!(
+            self.hir.declaration_info[id.index()].kind,
+            DeclarationKind::Derive
+        );
+        let expression = if derived { decl.value } else { decl.condition };
         let blocks = self.module.blocks.len();
         let temps = self.module.temps.len();
         let scans = self.module.scans.len();
         let mut locals: Vec<_> = decl.parameters.clone().map(LocalId).collect();
         self.block_base = blocks;
-        let entry = self.enqueue(root, flows);
+        let entry = decl
+            .root
+            .map_or(BlockId(blocks), |root| self.enqueue(root, flows));
+        let expression = expression.map(|origin| {
+            let result = self.value(origin, code);
+            let start = self.module.steps.len();
+            self.module.steps.append(code);
+            Expression {
+                origin,
+                temps: temps..self.module.temps.len(),
+                code: start..self.module.steps.len(),
+                result,
+            }
+        });
         let mut cursor = 0;
         while let Some(&flow) = flows.get(cursor) {
             cursor += 1;
@@ -236,6 +271,14 @@ impl Lower<'_> {
                     self.leave(Some(from), until, span, code);
                     Exit::Jump(self.enqueue(next, flows))
                 }
+                Flow::Transition(_, variant, next) => {
+                    push(code, span, Op::Transition(variant));
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Stop(next) => {
+                    push(code, span, Op::Stop);
+                    Exit::Jump(self.enqueue(next, flows))
+                }
                 Flow::Return(value, active) => {
                     let result = value.map(|value| self.value(value, code));
                     self.leave(active, None, span, code);
@@ -254,6 +297,7 @@ impl Lower<'_> {
         }
         flows.clear();
         self.module.functions[id.index()] = Some(Function {
+            expression,
             result: decl.result.unwrap_or(Type::Unit),
             parameters: decl.parameters.clone(),
             blocks: blocks..self.module.blocks.len(),
@@ -483,6 +527,17 @@ impl Lower<'_> {
                         .expect("prepared constant"),
                 )
             }
+            Operation::Global(global)
+                if matches!(
+                    self.hir.declaration_info[global.index()].kind,
+                    DeclarationKind::Derive
+                ) =>
+            {
+                Op::Derived(out, *global, id)
+            }
+            Operation::Variant { index, .. } => Op::State(out, *index, id),
+            Operation::Time { elapsed } => Op::Time(out, *elapsed, id),
+            Operation::Changed(_) => Op::Observe(out, id),
             Operation::Local(_) | Operation::Global(_) | Operation::Field(_, _)
                 if matches!(value.place, crate::ir::Place::Addressable { .. }) =>
             {
@@ -693,6 +748,7 @@ fn bind_views(module: &mut Module<'_>) {
             Op::Read { out, place, .. } if module.views[out.0] => (out, module.stable(place)),
             Op::Literal(out, _)
             | Op::Prepared(out, _)
+            | Op::Derived(out, ..)
             | Op::TakeField(out, ..)
             | Op::Compute { out, .. }
             | Op::ShortCircuit { out, .. }

@@ -163,14 +163,14 @@ system Accumulate in Startup {
 }
 ECS
 "$recs" build "$scratch/scalar.ecs"
-"$scratch/scalar"
+"$scratch/scalar" --ticks 0
 "$recs" build "$scratch/scalar.ecs" --emit=obj -O0
 gcc "$scratch/scalar.o" -lm -o "$scratch/from-object"
-"$scratch/from-object"
+"$scratch/from-object" --ticks 0
 PATH= "$recs" build "$scratch/scalar.ecs" --emit=c
 gcc $flags -O3 -c "$scratch/scalar.c" -o "$scratch/from-c.o"
 gcc "$scratch/from-c.o" -lm -o "$scratch/from-c"
-"$scratch/from-c"
+"$scratch/from-c" --ticks 0
 cargo test --release --target-dir "$scratch/target"
 ```
 
@@ -428,3 +428,100 @@ Both linked executables were 17,128 bytes. GCC compile times were
 67.0 ms shared and 61.4 ms specialized. Specialization is limited to
 two tables with at most 16 rows each, mixed presence, and a small body
 with no nested scan. Shared loops cover larger and nested scans.
+
+## Native sequential host phase
+
+The generated schedule calls work at its compiled slot. Type, query and subscription
+identities are resolved during lowering. A watched direct assignment emits a typed store
+and a flag update. A store through a reference uses a flag update without an address
+test when all call routes write the same signal. Mixed routes compare the address
+against the exact candidate fields. Publication consumes only the flags relevant to
+that invocation and its possible transition hooks. A derivation used only as a
+reaction source retains one published value. If it is also read in a body, it keeps
+a current value and refreshes it on the first read after invalidation.
+
+### Measured cadence and publication
+
+The workload and its equivalent C reference use the same host options, finite clock,
+catch-up budget of eight, integer checks, publication order and shutdown result sink.
+The reference spells out the checked increment, parity comparison, publication and
+deadline increment as direct C statements. It stages each checked addition in a local
+before committing the result. A tick period of 17 ns keeps the one-nanosecond cadence
+in debt. The sink prints the two counters after shutdown and checks `8 * ticks` and
+`ticks` on each execution. The scalar workloads allocate no heap storage in the tick
+or publication paths.
+
+```ecs
+mut total: u64 = 0;
+mut noticed: u64 = 0;
+derive Parity = total % 2u64;
+system Steps every 1ns before Notice { total += 1; }
+system Notice when changed Parity { noticed += 1; }
+system Report in Shutdown { total; noticed; }
+```
+
+Run with `--ticks N --tick-period 17ns`. Use `--emit=c` and insert the test sink as
+`RECS_TEST_BOUNDARY` for boundary 2. Compile and link both translation units using
+the [reference commands](#reference-build) at `-O3`. The reference keeps the emitted
+host and replaces the cadence body and reaction slot with the following code. It starts
+`published` at zero and `eligible` at true. Here `checked_inc` checks overflow and
+reports at the corresponding source position, leaving its input unchanged on failure.
+
+```c
+/* At each due deadline, inside the same budget loop. */
+total = checked_inc(total);
+uint64_t parity = total % UINT64_C(2);
+if (parity != published) {
+    eligible = true;
+    published = parity;
+}
+deadline = checked_inc(deadline);
+
+/* At the reaction slot, after the group. */
+if (eligible) {
+    noticed = checked_inc(noticed);
+    eligible = false;
+}
+```
+
+GCC 16.2.1 ran on logical CPU 4 of an Intel Core Ultra 9 185H with the generic x86-64
+target. Times are medians with min–max ranges. Execution includes process startup
+and the checked result sink. Timed execution used 3 warm-up pairs and 31 measured
+pairs, with the order shuffled within each pair. GCC plus link used one warm-up pair
+and ten measured pairs. `build --emit=c` took 1.006 ms [0.854–1.517] over 31 samples,
+including CLI startup and publication of the C file.
+
+| Workload | Generated C | Direct C |
+| --- | ---: | ---: |
+| 0 ticks | 0.281 ms [0.260–0.493] | 0.281 ms [0.266–0.406] |
+| 2,000 ticks | 0.287 ms [0.273–0.502] | 0.285 ms [0.267–0.296] |
+| 2,000,000 ticks | 9.050 ms [8.934–9.394] | 11.158 ms [11.011–11.618] |
+| GCC plus link | 92.688 ms [90.247–112.450] | 84.760 ms [82.964–140.498] |
+| C / object / executable bytes | 11,162 / 11,784 / 21,208 | 10,077 / 10,776 / 17,064 |
+
+Separate runs measured user-space hardware events with `perf_event_open` for
+`cycles`, `branch-misses` and `cache-misses`. Counters covered the process from
+`exec` to exit, with three warm-up pairs and 21 sample pairs in shuffled order.
+
+| Events at 2,000,000 ticks | Generated C | Direct C |
+| --- | ---: | ---: |
+| Cycles | 42,346,154 [42,311,879–43,004,830] | 52,355,639 [52,336,597–54,267,512] |
+| Branch misses | 2,860 [2,621–2,983] | 2,854 [2,786–2,947] |
+| Cache misses | 1,069 [691–4,838] | 1,050 [716–2,834] |
+
+With `objdump -drwC`, the release cadence uses an unrolled bound, deadline comparisons,
+and cold carry branches for the checked additions. GCC inlines the parity publication
+and holds intermediate values in registers across several steps. The direct C form
+leaves more stores in the loop. The generated variant builds more slowly and produces
+more code on this workload. Branch and cache counts overlap between the two variants.
+
+The [native example](examples/native-host.ecs) adds a typed query, owned strings, and
+a state-dependent deadline. Its GCC output has direct calls or inlined bodies for
+known work. The one-row query has a direct column location. The state check and active
+deadline test remain on the scheduler path. String refresh and publication retain
+reference counting, a length and pointer check, and a content comparison when needed.
+Inspection of the join helper shows the allocation, length checks and byte copies for
+the interpolation. The finite clock path skips the monotonic clock and sleep calls.
+The real wait checks the current time first and enters `pselect` only while early.
+GCC AddressSanitizer and UndefinedBehaviorSanitizer ran the example with zero and five
+virtual ticks.

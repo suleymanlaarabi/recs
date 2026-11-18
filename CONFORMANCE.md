@@ -76,3 +76,29 @@ These scenarios specify expected execution for the native roadmap. Use stable en
 | Verified handoff and admission | A corrupt static row fails low-level verification. Native support reports a changed term in an unused named query at its source location. |
 
 The [native tests](src/native/tests.rs) compare execution with the [logical world oracle](src/native/oracle.rs) at `-O0` and `-O3`. The oracle stores values by entity declaration and component identity and evaluates reference conflicts with logical field paths. GCC AddressSanitizer and UndefinedBehaviorSanitizer also ran the owned-value fixture and the fatal alias fixture. The fatal fixture exited with `N105`.
+
+## Native sequential host evidence
+
+| Scenario | Executed contract |
+| --- | --- |
+| N09 · Transitions | The initial hooks run in their compiled order. Exit hooks see the old state and entry hooks see the new state. Requests for the current variant have no effect. Identical destinations coalesce. A conflict reports the second request's location before any exits, preserves prior writes, and bypasses shutdown. |
+| N11 · Derived values | A write through a forwarded reference invalidates the cache. An intervening read sees the new result. Restoring the result before publication produces no new notification. The floating-point fixture distinguishes positive and negative zero by bits. The string fixture compares UTF-8 contents. |
+| N12 · Reactions | A list combines notifications from a global and a derivation. A write of an equal value to the global still notifies. Work arriving after the compiled slot or while inactive remains pending. The next compatible invocation coalesces it with other pending work. |
+| N13 and N14 · Deadlines | A catch-up budget of one preserves debt and runs adjacent and later phase work. A late step deactivates its cadence and drops old debt. Reactivation sets the deadline from the frozen host clock. Deadline overflow reports the period's source location. |
+| N15 · Host lifecycle | Finite and injected clocks compare complete startup, tick and shutdown traces. Injected sleeps check their target even after an overrun. A signal at the start of an engaged tick allows all its work to complete. Readiness handshakes exercise signals to the executable, wrapper and terminal process group while the host sleeps. Both CLI entry points run the example. |
+| Admission | The event example and a function that emits an unused event pass `recs check` and receive native support diagnostics during `recs build`. |
+
+The [host differential tests](src/native/tests/host.rs) check the same observations
+against a logical Rust execution at `-O0` and `-O3`. The [CLI tests](tests/native_cli.rs)
+check runtime argument parsing, exit status and temporary cleanup. Boundary snapshots
+and injected time are enabled only by the C test harness.
+
+```sh
+cargo build --release
+recs=target/release/recs
+scratch=$(mktemp -d)
+"$recs" build examples/native-host.ecs -o "$scratch/host"
+"$scratch/host" --ticks 3 --tick-period 8ms
+"$recs" run examples/native-host.ecs --ticks 3 --tick-period 8ms --max-catch-up 2
+cargo test --release
+```

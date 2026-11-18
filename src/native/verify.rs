@@ -24,23 +24,16 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         "temporary metadata sizes",
     )?;
     storage::verify(hir, module)?;
-    require(
-        module.startup.len() == ecs.startup.len(),
-        "startup slot count",
-    )?;
-    for (id, inv) in module.startup.iter().zip(&ecs.startup) {
+    for id in ecs.schedule.work().chain(
+        ecs.schedule
+            .exit_hooks
+            .iter()
+            .chain(&ecs.schedule.enter_hooks)
+            .map(|&(_, id)| id),
+    ) {
         require(
-            *id == inv.work
-                && inv.publication == crate::ir::Boundary::Invocation
-                && hir.analysis.bodies[id.index()].publication_empty,
-            || format!("invalid scalar publication at byte {}", inv.span.start),
-        )?;
-        require(
-            module
-                .functions
-                .get(id.index())
-                .is_some_and(Option::is_some),
-            "missing startup function",
+            get(&module.functions, id.index())?.is_some(),
+            "missing scheduled function",
         )?;
     }
     for (index, place) in module.places.iter().enumerate() {
@@ -126,6 +119,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         "loan comparison plan",
     )?;
     storage::plans(hir, module)?;
+    require(
+        super::publication::Plan::bind(ecs, module) == module.host,
+        "publication plan",
+    )?;
     Ok(Verified(module))
 }
 
@@ -165,15 +162,63 @@ impl<'a> Verifier<'a, '_> {
             function.blocks.start == function.entry.0,
             "entry does not start function",
         )?;
-        let entry = get(&self.module.blocks, function.entry.0)?;
-        require(Some(entry.origin) == decl.root, "entry origin")?;
-        let parameter = function.parameters.clone().next_back().map(LocalId);
-        self.edge(function, function.entry, parameter)?;
-        self.temps = function.temps.clone();
+        let derived = matches!(
+            hir.declaration_info[owner.index()].kind,
+            crate::ir::DeclarationKind::Derive
+        );
+        let expected = if derived { decl.value } else { decl.condition };
+        require(
+            function.expression.as_ref().map(|expr| expr.origin) == expected,
+            "scheduled expression origin",
+        )?;
+        if let Some(root) = decl.root {
+            let entry = get(&self.module.blocks, function.entry.0)?;
+            require(entry.origin == root, "entry origin")?;
+            let parameter = function.parameters.clone().next_back().map(LocalId);
+            self.edge(function, function.entry, parameter)?;
+        } else {
+            require(
+                derived && function.blocks.is_empty(),
+                "missing function body",
+            )?;
+        }
+
         let mut locals = function.locals.iter().copied();
         for parameter in function.parameters.clone() {
             require(locals.next() == Some(LocalId(parameter)), "parameter order")?;
         }
+        let mut body_temps = function.temps.clone();
+        if let Some(expr) = &function.expression {
+            require(
+                expr.temps.start == body_temps.start
+                    && expr.temps.start < expr.temps.end
+                    && expr.temps.end <= body_temps.end,
+                "scheduled expression temporary range",
+            )?;
+            self.temps = expr.temps.clone();
+            body_temps.start = expr.temps.end;
+            require(
+                function.parameters.is_empty(),
+                "scheduled expression parameters",
+            )?;
+            self.scope = None;
+            self.region = self.module.blocks.len();
+            self.live = 0;
+            self.live_views = 0;
+            self.sequence.prepare_expression(hir, expr.origin);
+            self.steps(expr.code.clone(), true, &mut std::iter::empty())?;
+            let ty = self.take(expr.result)?;
+            require(
+                ty == if derived { function.result } else { Type::Bool },
+                "scheduled expression type",
+            )?;
+            require(
+                self.live == 0 && self.scope.is_none(),
+                "scheduled expression cleanup",
+            )?;
+            self.sequence.finish()?;
+        }
+        self.temps = body_temps;
         for index in function.blocks.clone() {
             let block = get(&self.module.blocks, index)?;
             require(block.owner == owner, "block belongs to another function")?;
@@ -422,6 +467,56 @@ impl<'a> Verifier<'a, '_> {
                 "overlapping instruction ranges",
             )?;
             match &step.op {
+                Op::State(out, variant, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == Type::Bool
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Variant { index, .. } if index == *variant),
+                        "state predicate origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::Time(out, elapsed, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == Type::Duration
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Time { elapsed: e } if e == *elapsed),
+                        "time origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::Observe(out, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == Type::Bool
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Changed(_)),
+                        "reaction predicate origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::Derived(out, decl, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == value.ty
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Global(global) if global == *decl)
+                            && self
+                                .module
+                                .functions
+                                .get(decl.index())
+                                .and_then(Option::as_ref)
+                                .is_some_and(|f| f.result == value.ty && f.blocks.is_empty()),
+                        "derived load origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::Stop => self.sequence.see(Event::Stop(step.span))?,
+                Op::Transition(variant) => {
+                    self.sequence.see(Event::Transition(*variant, step.span))?
+                }
                 Op::Literal(out, constant) => {
                     let ty = self.define(*out)?;
                     require(constant_matches(constant, ty), "literal type")?;

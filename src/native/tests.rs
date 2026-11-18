@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
     g1 = (int64_t)strtoll(argv[2], NULL, 10);
     g2 = (int64_t)strtoll(argv[3], NULL, 10);
     g3 = strtod(argv[4], NULL);
-    recs_delivery_main();
+    recs_delivery_main(3, (char *[]){"program", "--ticks", "0"});
     printf("%" PRId64, g4);
     return 0;
 }
@@ -553,7 +553,7 @@ system Start in Startup {
         !code.contains("recs_find_"),
         "dead accesses must omit location routes"
     );
-    code.insert_str(0, "#include <stdio.h>\n");
+    // The host prelude already includes stdio.
     let startup = format!("f{}();", declaration(&hir, &source, "Start"));
     let after_startup = code.rfind(&startup).unwrap() + startup.len();
     code.insert_str(
@@ -562,7 +562,12 @@ system Start in Startup {
     );
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
-        let native = success(Command::new(scratch.build(&code, opt)).output().unwrap());
+        let native = success(
+            Command::new(scratch.build(&code, opt))
+                .args(["--ticks", "0"])
+                .output()
+                .unwrap(),
+        );
         assert_eq!(native, expected.as_bytes());
     }
 }
@@ -636,7 +641,7 @@ system Start in Startup {
             (void)argc;
             g{selection} = strtoull(argv[1], NULL, 10);
             g{test} = atoi(argv[2]);
-            recs_delivery_main();
+            recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
             printf("%d\n", g{result});
         }}"#
         ),
@@ -705,3 +710,5 @@ system Start in Startup {
         }
     }
 }
+
+mod host;

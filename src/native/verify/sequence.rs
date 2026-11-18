@@ -15,6 +15,9 @@ pub(super) enum Event {
     Bind(LocalId),
     ReadOld(ValueId),
     Store(ValueId),
+    HostValue(ValueId),
+    Transition(u32, Span),
+    Stop(Span),
 }
 
 enum Visit {
@@ -57,8 +60,26 @@ impl Sequence {
             }
             Flow::Present { value, .. } => value,
             Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
+            Flow::Stop(_) => {
+                self.expected.push(Event::Stop(node.span));
+                return;
+            }
+            Flow::Transition(_, variant, _) => {
+                self.expected.push(Event::Transition(variant, node.span));
+                return;
+            }
             _ => return,
         };
+        self.walk(hir, root);
+    }
+
+    pub fn prepare_expression(&mut self, hir: &Hir, root: ValueId) {
+        self.expected.clear();
+        self.cursor = 0;
+        self.walk(hir, root);
+    }
+
+    fn walk(&mut self, hir: &Hir, root: ValueId) {
         self.pending.push(Visit::Expression(root));
         while let Some(visit) = self.pending.pop() {
             match visit {
@@ -137,6 +158,17 @@ impl Sequence {
                 .extend([Visit::Emit(Event::Call(id)), Visit::Operands(args.clone())]),
             Operation::Builtin(_, args) | Operation::String(args) => {
                 self.pending.push(Visit::Operands(args.clone()))
+            }
+            Operation::Changed(_) | Operation::Time { .. } | Operation::Variant { .. } => {
+                self.pending.push(Visit::Emit(Event::HostValue(id)));
+            }
+            Operation::Global(decl)
+                if matches!(
+                    hir.declaration_info[decl.index()].kind,
+                    crate::ir::DeclarationKind::Derive
+                ) =>
+            {
+                self.pending.push(Visit::Emit(Event::HostValue(id)));
             }
             Operation::Record(fields) => self.pending.push(Visit::Fields(fields.clone())),
             _ => {}

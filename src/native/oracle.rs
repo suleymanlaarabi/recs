@@ -1,4 +1,5 @@
 //! Logical execution directly on ECS IR for differential tests.
+pub(super) mod host;
 mod world;
 use super::ecs;
 use crate::ir::Origin;
@@ -59,6 +60,7 @@ pub(super) struct Machine<'a> {
     pub globals: Vec<Option<Value>>,
     pub entities: world::Entities,
     frames: Vec<Frame>,
+    host: host::Host,
 }
 
 impl<'a> Machine<'a> {
@@ -80,12 +82,14 @@ impl<'a> Machine<'a> {
             globals,
             entities: world::initial(hir),
             frames: Vec::new(),
+            host: host::Host::new(hir),
         }
     }
 
     pub fn startup(&mut self, module: &ecs::Module<'_>) -> Result<()> {
-        for inv in &module.startup {
-            self.call(inv.work, Vec::new(), None)?;
+        self.initialize(module)?;
+        for &inv in &module.schedule.startup {
+            self.invoke(module, inv, true)?;
         }
         Ok(())
     }
@@ -149,6 +153,7 @@ impl<'a> Machine<'a> {
                     };
                     self.check(Site::Value(target), AccessMode::Write, None, &place)?;
                     *self.write(&place) = value;
+                    self.record_write(place, node.span)?;
                     next
                 }
                 Flow::Branch { condition, yes, no } => {
@@ -202,9 +207,26 @@ impl<'a> Machine<'a> {
                     assert!(self.frame().locals.is_empty());
                     return Ok(result);
                 }
+                Flow::Stop(next) => {
+                    self.host.stopped = true;
+                    next
+                }
+                Flow::Transition(_, variant, next) => {
+                    if variant != self.host.state {
+                        self.host.requests.push((variant, node.span));
+                    }
+                    next
+                }
                 _ => unreachable!("unsupported oracle flow"),
             };
         }
+    }
+
+    fn standalone(&mut self, id: ValueId) -> Result<Value> {
+        self.frames.push(Frame::default());
+        let result = self.value(id);
+        self.frames.pop();
+        result
     }
 
     fn value(&mut self, id: ValueId) -> Result<Value> {
@@ -231,6 +253,23 @@ impl<'a> Machine<'a> {
                 self.check(Site::Value(id), AccessMode::Read, None, &place)?;
                 self.read(&place).clone()
             }
+            Operation::Global(decl)
+                if matches!(
+                    hir.declaration_info[decl.index()].kind,
+                    DeclarationKind::Derive
+                ) =>
+            {
+                self.derived()?
+            }
+            Operation::Variant { index, .. } => {
+                Value::Scalar(Constant::Bool(self.host.state == *index))
+            }
+            Operation::Time { elapsed } => Value::Scalar(Constant::Duration(if *elapsed {
+                self.host.elapsed
+            } else {
+                self.host.delta
+            })),
+            Operation::Changed(_) => Value::Scalar(Constant::Bool(self.host.pending(id))),
             Operation::Literal(value) => Value::Scalar(value.clone()),
             Operation::Default(field) => prepared(hir, hir.fields[field.index()].prepared.unwrap()),
             Operation::Field(base, field) => {

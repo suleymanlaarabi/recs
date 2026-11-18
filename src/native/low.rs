@@ -116,6 +116,12 @@ pub(super) enum Op {
     Store(PlaceId, Temp),
     Drop(Temp),
     EndLocal(LocalId),
+    State(Temp, u32, ValueId),
+    Time(Temp, bool, ValueId),
+    Observe(Temp, ValueId),
+    Derived(Temp, DeclId, ValueId),
+    Transition(u32),
+    Stop,
 }
 
 #[derive(Debug)]
@@ -182,7 +188,15 @@ pub(super) struct Block {
     pub exit: Exit,
 }
 
+pub(super) struct Expression {
+    pub origin: ValueId,
+    pub temps: Range<usize>,
+    pub code: Range<usize>,
+    pub result: Temp,
+}
+
 pub(super) struct Function {
+    pub expression: Option<Expression>,
     pub result: Type,
     pub parameters: Range<u32>,
     pub blocks: Range<usize>,
@@ -213,7 +227,7 @@ pub(super) struct Module<'a> {
     pub constant_fields: &'a [ConstantId],
     pub globals: Vec<Option<Global>>,
     pub functions: Vec<Option<Function>>,
-    pub startup: Vec<DeclId>,
+    pub host: super::publication::Plan,
     pub blocks: Vec<Block>,
     pub steps: Vec<Step>,
     pub temps: Vec<Type>,

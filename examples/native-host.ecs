@@ -1,0 +1,53 @@
+struct Position(x: i32 = 0)
+prefab Marker { Position: {} }
+point : Marker {}
+query Points(p: Position)
+
+state Mode { Idle, Running }
+mut total = 0;
+mut elapsed: duration = 0ns;
+mut display = "";
+mut trace = "";
+
+derive Label = "Total: {total}";
+
+fn increment(value: &mut i32) {
+    value += 1;
+}
+
+fn sample() -> duration {
+    time.delta.seconds();
+    return time.elapsed;
+}
+
+on enter Mode.Idle {
+    trace = "idle";
+}
+
+on exit Mode.Idle {
+    trace = "{trace}/exit";
+}
+
+on enter Mode.Running {
+    trace = "{trace}/run";
+}
+
+system Begin in Startup {
+    transition Mode.Running;
+}
+
+system Advance every 4ms when Mode.Running before Display {
+    for p in Points {
+        increment(&mut p.x);
+        total += p.x;
+    }
+    elapsed = sample();
+}
+
+system Display when Mode.Running && changed Label {
+    display = Label;
+}
+
+system End in Shutdown {
+    trace = "{trace}/{display}/{elapsed}";
+}

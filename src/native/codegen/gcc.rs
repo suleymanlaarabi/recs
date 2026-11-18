@@ -2,7 +2,10 @@ use super::target::LINUX_X86_64;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::{
+    fs::{DirBuilderExt, MetadataExt},
+    process::CommandExt,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +46,7 @@ pub enum BuildError {
     StartGcc(io::Error),
     Compile(Output),
     Link(Output),
+    Run(io::Error),
 }
 
 impl fmt::Display for BuildError {
@@ -53,6 +57,7 @@ impl fmt::Display for BuildError {
             Self::MissingGcc => write!(out, "error[N022] — GCC was not found on PATH"),
             Self::StartGcc(error) => write!(out, "error[N023] — cannot start GCC: {error}"),
             Self::Compile(output) => gcc_error(out, "N024", "C compilation", output),
+            Self::Run(error) => write!(out, "error[N026] — cannot run executable: {error}"),
             Self::Link(output) => gcc_error(out, "N025", "link", output),
         }
     }
@@ -96,9 +101,22 @@ pub fn publish(
         .unwrap_or(Path::new("."));
     reject_alias(source, destination)?;
     let stage = Stage::new(&parent.canonicalize()?)?;
+    let staged = compile_artifact(&stage, artifact, optimization, c, false)?;
+    reject_alias(source, destination)?;
+    fs::rename(staged, destination)?;
+    Ok(())
+}
+
+pub(super) fn compile_artifact(
+    stage: &Stage,
+    artifact: Artifact,
+    optimization: Optimization,
+    c: &str,
+    isolated: bool,
+) -> Result<PathBuf, BuildError> {
     let translation_unit = stage.0.join("unit.c");
     fs::write(&translation_unit, c)?;
-    let staged = match artifact {
+    Ok(match artifact {
         Artifact::C => translation_unit,
         Artifact::Object | Artifact::Executable => {
             let object = stage.0.join("unit.o");
@@ -106,13 +124,16 @@ pub fn publish(
                 Optimization::O0 => "-O0",
                 Optimization::O3 => "-O3",
             };
-            let output = gcc(Command::new("gcc")
-                .args(LINUX_X86_64.c_flags)
-                .arg(opt)
-                .arg("-c")
-                .arg(&translation_unit)
-                .arg("-o")
-                .arg(&object))?;
+            let output = gcc(
+                Command::new("gcc")
+                    .args(LINUX_X86_64.c_flags)
+                    .arg(opt)
+                    .arg("-c")
+                    .arg(&translation_unit)
+                    .arg("-o")
+                    .arg(&object),
+                isolated,
+            )?;
             if !output.status.success() {
                 return Err(BuildError::Compile(output));
             }
@@ -120,21 +141,21 @@ pub fn publish(
                 object
             } else {
                 let executable = stage.0.join("program");
-                let output = gcc(Command::new("gcc")
-                    .arg(&object)
-                    .arg("-lm")
-                    .arg("-o")
-                    .arg(&executable))?;
+                let output = gcc(
+                    Command::new("gcc")
+                        .arg(&object)
+                        .arg("-lm")
+                        .arg("-o")
+                        .arg(&executable),
+                    isolated,
+                )?;
                 if !output.status.success() {
                     return Err(BuildError::Link(output));
                 }
                 executable
             }
         }
-    };
-    reject_alias(source, destination)?;
-    fs::rename(staged, destination)?;
-    Ok(())
+    })
 }
 
 fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
@@ -148,7 +169,11 @@ fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
     }
 }
 
-fn gcc(command: &mut Command) -> Result<Output, BuildError> {
+fn gcc(command: &mut Command, isolated: bool) -> Result<Output, BuildError> {
+    if isolated {
+        // The run wrapper queues terminal stop requests during compilation.
+        command.process_group(0);
+    }
     command.output().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             BuildError::MissingGcc
@@ -158,10 +183,10 @@ fn gcc(command: &mut Command) -> Result<Output, BuildError> {
     })
 }
 
-struct Stage(PathBuf);
+pub(super) struct Stage(PathBuf);
 
 impl Stage {
-    fn new(parent: &Path) -> io::Result<Self> {
+    pub(super) fn new(parent: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
