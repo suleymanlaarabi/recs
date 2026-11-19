@@ -865,3 +865,25 @@ empty-publication tick recorded 7.53 cycles. In the same fixture, ticks with
 observed and unobserved global writes recorded 8.53 and 8.27 cycles and made
 zero allocation calls. The observed path sets a pending bit and reaches the
 compiled consumer. The unobserved path emits only its store.
+
+## Native event batches
+
+The release fixture emits 4,096 `u32` payloads per tick and has two ordered
+consumers. Each payload is the row index plus a seed incremented modulo 32.
+The direct C fixture uses one fixed-size array, fills it in the same order
+and performs two checked `u64` sums in separate passes. Both run 8,000 finite
+ticks with a period of 1 ns and produce 67,600,384,000 in each accumulator.
+
+| GCC 16.2.1 at `-O3` | Median wall time | Median GCC build | Executable bytes |
+| --- | ---: | ---: | ---: |
+| Generated C | 67.0 ms | 217.7 ms | 21,704 |
+| Direct C with the same host and a fixed buffer | 39.2 ms | 169.9 ms | 17,264 |
+
+Wall times are medians of six runs after warm-up. Build times are medians of
+five builds. Moving growth to a cold helper reduced the generated median
+from 84.3 ms to 67.0 ms. In the final assembly, the fill loop loads the
+batch pointer once, tests capacity and writes the count and typed payload
+per event. Allocation and copying are on cold growth paths. Publication
+enqueues one pointer per recipient. The final reader recycles the buffer.
+The direct loop has a fixed capacity and makes no queue or reference-count
+updates. Hardware counters were unavailable on this host.

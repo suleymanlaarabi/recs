@@ -130,7 +130,7 @@ pub(super) enum Op {
     Store(PlaceId, Temp),
     Drop(Temp),
     EndLocal(LocalId),
-    State(Temp, u32, ValueId),
+    State(Temp, DeclId, u32, ValueId),
     Time(Temp, bool, ValueId),
     Observe(Temp, ValueId),
     Derived(Temp, DeclId, ValueId),
@@ -141,7 +141,8 @@ pub(super) enum Op {
         target: Option<Temp>,
         payload: Range<usize>,
     },
-    Transition(u32),
+    Emit(DeclId, Range<usize>),
+    Transition(DeclId, u32),
     Stop,
 }
 

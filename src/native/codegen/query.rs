@@ -1,4 +1,4 @@
-use super::c::{C, c_type};
+use super::c::{C, c_type, t};
 use super::world::{column, scan_column};
 use crate::ir::{Site, Type};
 use crate::native::low::BlockId;
@@ -43,6 +43,7 @@ impl C<'_, '_> {
             return;
         }
         self.line(format_args!("uint32_t q{id}_row;"));
+        self.change_scan_locals(id);
         let plan = &self.module.world_use.scans[id];
         if plan.small.is_some() {
             return;
@@ -78,6 +79,7 @@ impl C<'_, '_> {
 
     pub(super) fn scan_start(&mut self, id: usize, next: BlockId) {
         let scan = &self.module.scans[id];
+        self.begin_change_scan(id, scan.tables.is_empty());
         if scan.pair_driver && (!scan.tables.is_empty() || self.module.commands.creates_tables()) {
             self.line(format_args!("goto q{id}_setup;"));
             return;
@@ -123,6 +125,7 @@ impl C<'_, '_> {
                 self.line(format_args!("q{id}_count = {};", storage.entities.len()));
             }
         }
+        self.bind_change_table(id, table);
         let plan = &self.module.world_use.scans[id];
         match plan.source {
             Handles::Unused => {}
@@ -148,12 +151,16 @@ impl C<'_, '_> {
         }
     }
 
-    pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+    pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId, repeat: BlockId) {
         if self.module.scans[id].pair_driver {
-            self.pair_driver_next(id, row, end);
+            self.pair_driver_next(id, row, end, repeat);
             return;
         }
         self.pair_scan_advance(id);
+        if self.module.host.changed_scans.contains_key(&id) {
+            self.changed_scan_next(id, row, end, repeat);
+            return;
+        }
         if self.module.commands.migrates() {
             self.line(format_args!(
                 "if (++q{id}_row == q{id}_count) goto q{id}_advance;"
@@ -161,6 +168,7 @@ impl C<'_, '_> {
             writeln!(self.out, "q{id}_body:;").unwrap();
             self.pair_scan_body(id);
             self.bind_scan_row(id, None);
+            self.row_guard(id, &format!("b{}", repeat.0));
             self.line(format_args!("goto b{};", row.0));
             writeln!(self.out, "q{id}_advance:;").unwrap();
             self.line(format_args!("++q{id}_table;"));
@@ -187,6 +195,7 @@ impl C<'_, '_> {
         writeln!(self.out, "q{id}_body:;").unwrap();
         self.pair_scan_body(id);
         self.bind_scan_row(id, None);
+        self.row_guard(id, &format!("b{}", repeat.0));
         self.line(format_args!("goto b{};", row.0));
         if let &[table] = scan.tables.as_ref()
             && world.dynamic
@@ -213,6 +222,51 @@ impl C<'_, '_> {
             self.line(format_args!("default: goto b{};", end.0));
             self.indent -= 1;
             self.line(format_args!("}}"));
+        }
+    }
+
+    fn changed_scan_next(&mut self, id: usize, row: BlockId, end: BlockId, repeat: BlockId) {
+        let scan = &self.module.scans[id];
+        let count = match scan.tables.as_ref() {
+            [table] if !self.module.world.dynamic => {
+                self.module.world.tables[*table].entities.len().to_string()
+            }
+            _ => format!("q{id}_count"),
+        };
+        writeln!(self.out, "q{id}_changed_next:;").unwrap();
+        self.advance_change_row(id, &count);
+        writeln!(self.out, "q{id}_body:;").unwrap();
+        self.filter_change_row(id);
+        self.pair_scan_body(id);
+        self.bind_scan_row(id, None);
+        self.row_guard(id, &format!("b{}", repeat.0));
+        self.line(format_args!("goto b{};", row.0));
+        writeln!(self.out, "q{id}_advance:;").unwrap();
+        if scan.tables.len() > 1 {
+            self.line(format_args!("++q{id}_table;"));
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!("switch (q{id}_table) {{"));
+            self.indent += 1;
+            for (part, &table) in scan.tables.iter().enumerate() {
+                self.line(format_args!("case {part}:"));
+                self.indent += 1;
+                self.scan_table(id, table);
+                self.line(format_args!("goto q{id}_body;"));
+                self.indent -= 1;
+            }
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        writeln!(self.out, "q{id}_done:;").unwrap();
+        self.line(format_args!("goto b{};", end.0));
+        if let [table] = scan.tables.as_ref()
+            && self.module.world.dynamic
+        {
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!("q{id}_count = w{table}_count;"));
+            self.line(format_args!("if (!q{id}_count) goto q{id}_done;"));
+            self.scan_table(id, *table);
+            self.line(format_args!("goto q{id}_body;"));
         }
     }
 
@@ -248,12 +302,27 @@ impl C<'_, '_> {
             self.line(format_args!("if (++q{id}_row == {count}) goto {after};"));
             writeln!(self.out, "q{id}_{part}_body:;").unwrap();
             self.bind_scan_row(id, Some(table));
+            self.row_guard(id, &next);
             self.line(format_args!("goto {};", clone.label(row)));
             for &block in &plan.blocks {
                 writeln!(self.out, "{}:;", clone.label(block)).unwrap();
                 self.emit_block(block, result, None, Some(clone));
             }
         }
+    }
+
+    pub(super) fn row_guard(&mut self, scan: usize, repeat: &str) {
+        let Some(&owner) = self.module.host.row_guards.get(&scan) else {
+            return;
+        };
+        let guard = self.module.functions[owner]
+            .as_ref()
+            .unwrap()
+            .expression
+            .as_ref()
+            .unwrap();
+        self.steps(guard.code.clone());
+        self.line(format_args!("if (!{}) goto {repeat};", t(guard.result)));
     }
 
     fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {

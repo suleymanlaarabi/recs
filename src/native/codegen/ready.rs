@@ -1,0 +1,153 @@
+//! Walk ready work in compiled rank order between mandatory slots.
+use super::c::C;
+use crate::ir::SlotKind;
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+impl C<'_, '_> {
+    pub(super) fn ready_storage(&mut self) {
+        let plan = &self.module.host;
+        let Some(last) = plan.ready_slots.values().max() else {
+            return;
+        };
+        let words = *last as usize / 64 + 1;
+        let mut initial = BTreeMap::<u32, u64>::new();
+        for (&work, &rank) in &plan.ready_slots {
+            if plan.reactions.contains_key(&work)
+                && !plan.handlers.contains_key(&work)
+                && !plan.ready_activation.contains_key(&work)
+            {
+                *initial.entry(rank / 64).or_default() |= 1u64 << (rank % 64);
+            }
+        }
+        self.line(format_args!("static uint64_t recs_ready[{words}] = {{"));
+        self.indent += 1;
+        if initial.is_empty() {
+            self.line(format_args!("0,"));
+        }
+        for (index, bits) in initial {
+            self.line(format_args!("[{index}] = UINT64_C({bits}),"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}};"));
+        for work in plan.ready_activation.keys() {
+            self.line(format_args!("static bool recs_active_{work};"));
+        }
+        self.out.push_str(include_str!("../runtime/ready.c"));
+    }
+
+    pub(super) fn ready_helpers(&mut self) {
+        let plan = &self.module.host;
+        for (&work, activation) in &plan.ready_activation {
+            self.line(format_args!("static void recs_activate_{work}(void) {{"));
+            self.indent += 1;
+            let active = self.emit_activation(activation);
+            self.line(format_args!("recs_active_{work} = {active};"));
+            let pending = self.pending_reaction(work);
+            self.line(format_args!("if ({active} && ({pending})) {{"));
+            self.indent += 1;
+            self.set_ready(work, true);
+            self.indent -= 1;
+            self.line(format_args!("}} else {{"));
+            self.indent += 1;
+            self.set_ready(work, false);
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    pub(super) fn initialize_ready(&mut self) {
+        for work in self.module.host.ready_activation.keys() {
+            self.line(format_args!("recs_activate_{work}();"));
+        }
+    }
+
+    pub(super) fn pending_reaction(&self, work: usize) -> String {
+        self.module.host.reactions[&work]
+            .iter()
+            .map(|group| format!("recs_eligible_{group}"))
+            .collect::<Vec<_>>()
+            .join(" || ")
+    }
+
+    pub(super) fn run_slots(&mut self, slots: Range<u32>) {
+        let facts = self.module.schedule.facts;
+        let plan = &self.module.host;
+        let mut pending = None;
+        for rank in slots.clone() {
+            let slot = facts.slots[rank as usize].kind;
+            if matches!(slot, SlotKind::Work(work) if plan.ready_slots.contains_key(&work.index()))
+            {
+                pending.get_or_insert(rank);
+                continue;
+            }
+            if let Some(first) = pending.take() {
+                self.run_ready(first..rank);
+            }
+            match slot {
+                SlotKind::Work(id) => self.invocation(id),
+                SlotKind::CadenceGroup(_) => self.cadence_group(plan.slot_groups[&rank], None),
+            }
+        }
+        if let Some(first) = pending {
+            self.run_ready(first..slots.end);
+        }
+    }
+
+    fn run_ready(&mut self, ranks: Range<u32>) {
+        let first = ranks.start;
+        let end = ranks.end;
+        if ranks.len() == 1 {
+            let SlotKind::Work(id) = self.module.schedule.facts.slots[first as usize].kind else {
+                unreachable!("indexed work slot");
+            };
+            self.invocation(id);
+            return;
+        }
+        self.line(format_args!("for (size_t rank = recs_next_ready({first}, {end}); rank < {end}; rank = recs_next_ready(rank + 1, {end})) {{"));
+        self.indent += 1;
+        self.line(format_args!("switch (rank) {{"));
+        self.indent += 1;
+        for rank in ranks {
+            let SlotKind::Work(id) = self.module.schedule.facts.slots[rank as usize].kind else {
+                unreachable!("indexed work slot");
+            };
+            self.line(format_args!("case {rank}:"));
+            self.indent += 1;
+            self.invocation(id);
+            self.line(format_args!("break;"));
+            self.indent -= 1;
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    pub(super) fn set_ready(&mut self, work: usize, ready: bool) {
+        if let Some(rank) = self.module.host.ready_slots.get(&work) {
+            let action = if ready { "set" } else { "clear" };
+            self.line(format_args!("recs_{action}_ready({rank});"));
+        }
+    }
+
+    pub(super) fn wake_reaction(&mut self, group: usize) {
+        self.line(format_args!("recs_eligible_{group} = true;"));
+        let owner = self.module.host.group_owners[group];
+        let plan = &self.module.host;
+        if !plan.handlers.contains_key(&owner) {
+            let guarded = plan.ready_activation.contains_key(&owner);
+            if guarded {
+                self.line(format_args!("if (recs_active_{owner}) {{"));
+                self.indent += 1;
+            }
+            self.set_ready(owner, true);
+            if guarded {
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
+    }
+}

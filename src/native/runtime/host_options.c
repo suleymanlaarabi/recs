@@ -2,6 +2,9 @@ typedef struct {
     uint64_t ticks;
     uint64_t period;
     bool finite;
+#ifdef RECS_MAX_CATCH_UP
+    bool report_lag;
+#endif
 } recs_options;
 
 static bool recs_digit(char ch)
@@ -87,7 +90,14 @@ static bool recs_period(const char *text, uint64_t *result)
 static bool recs_parse_options(int argc, char **argv, recs_options *options)
 {
     bool period_given = false;
-    for (int i = 1; i < argc && i < INT_MAX - 1; i += 2) {
+    for (int i = 1; i < argc && i < INT_MAX - 1;) {
+#ifdef RECS_MAX_CATCH_UP
+        if (!options->report_lag && strcmp(argv[i], "--report-lag") == 0) {
+            options->report_lag = true;
+            ++i;
+            continue;
+        }
+#endif
         if (i + 1 == argc) return false;
         if (!options->finite && strcmp(argv[i], "--ticks") == 0) {
             if (!recs_u64(argv[i + 1], &options->ticks)) return false;
@@ -98,6 +108,7 @@ static bool recs_parse_options(int argc, char **argv, recs_options *options)
         } else {
             return false;
         }
+        i += 2;
     }
     return true;
 }

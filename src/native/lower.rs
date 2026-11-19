@@ -162,6 +162,9 @@ impl Lower<'_> {
         let temps = self.module.temps.len();
         let scans = self.module.scans.len();
         let mut locals: Vec<_> = decl.parameters.clone().map(LocalId).collect();
+        if let Some(crate::ir::Trigger::Event(_, local)) = decl.trigger {
+            locals.push(local);
+        }
         self.block_base = blocks;
         let entry = decl
             .root
@@ -318,8 +321,13 @@ impl Lower<'_> {
                     push(code, span, op);
                     Exit::Jump(self.enqueue(next, flows))
                 }
-                Flow::Transition(_, variant, next) => {
-                    push(code, span, Op::Transition(variant));
+                Flow::Emit(event, ref values, next) => {
+                    let args = self.arguments(values.clone(), code);
+                    push(code, span, Op::Emit(event, args));
+                    Exit::Jump(self.enqueue(next, flows))
+                }
+                Flow::Transition(state, variant, next) => {
+                    push(code, span, Op::Transition(state, variant));
                     Exit::Jump(self.enqueue(next, flows))
                 }
                 Flow::Stop(next) => {
@@ -331,7 +339,6 @@ impl Lower<'_> {
                     self.leave(active, None, span, code);
                     Exit::Return(result)
                 }
-                _ => unreachable!("native support excludes this flow"),
             };
             let start = self.module.steps.len();
             self.module.steps.append(code);
@@ -619,7 +626,7 @@ impl Lower<'_> {
             {
                 Op::Derived(out, *global, id)
             }
-            Operation::Variant { index, .. } => Op::State(out, *index, id),
+            Operation::Variant { state, index } => Op::State(out, *state, *index, id),
             Operation::Time { elapsed } => Op::Time(out, *elapsed, id),
             Operation::Changed(_) => Op::Observe(out, id),
             Operation::Local(_) | Operation::Global(_) | Operation::Field(_, _)
@@ -835,7 +842,7 @@ pub(super) fn stable_local(local: &crate::ir::Local) -> bool {
 pub(super) fn storage(local: &crate::ir::Local) -> Storage {
     use crate::ir::Place;
     match local.origin {
-        Origin::Parameter(PassMode::Shared) => Storage::Shared,
+        Origin::Parameter(PassMode::Shared) | Origin::Event(_) => Storage::Shared,
         Origin::Parameter(PassMode::Exclusive) => Storage::Exclusive,
         Origin::Presence(_) | Origin::Query(..) if matches!(local.ty, Type::Record(_)) => {
             match local.place {

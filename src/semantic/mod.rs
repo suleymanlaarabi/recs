@@ -695,6 +695,7 @@ impl Checker<'_, '_> {
                 }
             }
             Decl::System { schedule, body, .. } | Decl::Handler { schedule, body, .. } => {
+                self.schedule(id, schedule);
                 if let Decl::Handler { trigger, .. } = node.kind {
                     self.hir.declarations[index].trigger = match trigger {
                         ast::Trigger::Event { event, binding } => self
@@ -726,10 +727,26 @@ impl Checker<'_, '_> {
                         }),
                     };
                 }
-                self.schedule(id, schedule);
                 let end = self.flow(node.span, Flow::End);
-                let start = self.flow(node.span, Flow::End);
-                self.block(body, start, end);
+                let end = match self.hir.declarations[index].trigger {
+                    Some(ir::Trigger::Event(_, local)) => self.flow(
+                        node.span,
+                        Flow::Leave {
+                            from: local,
+                            until: self.hir.locals[local.index()].previous,
+                            next: end,
+                        },
+                    ),
+                    _ => end,
+                };
+                let start = if let Some(query) = self.hir.declarations[index].query {
+                    let locals = self.hir.declarations[index].row_locals.clone();
+                    self.system_rows(node.span, body, query, locals, end)
+                } else {
+                    let start = self.flow(node.span, Flow::End);
+                    self.block(body, start, end);
+                    start
+                };
                 self.hir.declarations[index].root = Some(start);
             }
             Decl::Phase { cadence, order, .. } => self.schedule(

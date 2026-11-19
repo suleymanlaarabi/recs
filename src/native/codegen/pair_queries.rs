@@ -15,7 +15,13 @@ impl C<'_, '_> {
         self.line(format_args!("uint32_t q{id}_p{};", term.index));
     }
 
-    pub(super) fn pair_driver_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+    pub(super) fn pair_driver_next(
+        &mut self,
+        id: usize,
+        row: BlockId,
+        end: BlockId,
+        repeat: BlockId,
+    ) {
         let scan = &self.module.scans[id];
         let term = scan.pairs[0];
         let relation = term.relation.index();
@@ -54,6 +60,7 @@ impl C<'_, '_> {
                 self.bind_pair_row(id, local, binding);
             }
         }
+        self.row_guard(id, &format!("b{}", repeat.0));
         self.line(format_args!("goto b{};", row.0));
     }
 

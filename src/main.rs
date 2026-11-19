@@ -11,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Optimization};
 use recs::source::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, Span, render_diagnostics};
 use recs::{analyze, parse};
 
-const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O3] [--max-catch-up N]\n       recs run <file> [-O0|-O3] [--max-catch-up N] [--ticks N] [--tick-period D]";
+const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
 const FILE: FileId = FileId(0);
 
 fn main() -> ExitCode {
@@ -37,6 +37,7 @@ enum Action {
         artifact: Artifact,
         optimization: Optimization,
         max_catch_up: Option<NonZeroU32>,
+        max_transition_waves: Option<NonZeroU32>,
         run: Option<Vec<OsString>>,
     },
 }
@@ -65,7 +66,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut runtime_args = Vec::new();
             let mut ticks = false;
             let mut period = false;
+            let mut report_lag = false;
             let mut max_catch_up = None;
+            let mut max_transition_waves = None;
             let mut destination = None;
             let mut artifact = None;
             let mut optimization = None;
@@ -83,12 +86,14 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                     "-O0" if optimization.is_none() => optimization = Some(Optimization::O0),
                     "-O3" if optimization.is_none() => optimization = Some(Optimization::O3),
                     "--max-catch-up" if max_catch_up.is_none() => {
-                        let value = args.next()?;
-                        let value = value.to_str()?;
-                        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                            return None;
-                        }
-                        max_catch_up = Some(value.parse().ok()?);
+                        max_catch_up = Some(positive_limit(args.next()?)?);
+                    }
+                    "--max-transition-waves" if max_transition_waves.is_none() => {
+                        max_transition_waves = Some(positive_limit(args.next()?)?);
+                    }
+                    "--report-lag" if run && !report_lag => {
+                        report_lag = true;
+                        runtime_args.push(flag);
                     }
                     "--ticks" if run && !ticks => {
                         ticks = true;
@@ -108,12 +113,21 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 artifact: artifact.unwrap_or_default(),
                 optimization: optimization.unwrap_or_default(),
                 max_catch_up,
+                max_transition_waves,
                 run: run.then_some(runtime_args),
             }
         }
         _ => return None,
     };
     Some((path, action))
+}
+
+fn positive_limit(value: OsString) -> Option<NonZeroU32> {
+    let value = value.to_str()?;
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn compile(path: OsString, action: Action) -> Result<u8, ()> {
@@ -158,21 +172,18 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             artifact,
             optimization,
             max_catch_up,
+            max_transition_waves,
             run,
         } => {
             let input = Path::new(&path);
-            let c = match max_catch_up {
-                Some(limit) => native::compile_with_limit(&source, limit),
-                None => native::compile(&source),
-            }
-            .map_err(|error| match error {
-                CompileError::Frontend(diagnostics) | CompileError::Unsupported(diagnostics) => {
-                    report(&source, &diagnostics)
-                }
-                CompileError::Defect(error) => {
-                    eprintln!("error[N010] — native compiler defect: {error}")
-                }
-            })?;
+            let c = native::compile_with_limits(&source, max_catch_up, max_transition_waves)
+                .map_err(|error| match error {
+                    CompileError::Frontend(diagnostics)
+                    | CompileError::Unsupported(diagnostics) => report(&source, &diagnostics),
+                    CompileError::Defect(error) => {
+                        eprintln!("error[N010] — native compiler defect: {error}")
+                    }
+                })?;
             if let (Some(runner), Some(arguments)) = (runner, run) {
                 let status = runner
                     .run(optimization, &c, &arguments)

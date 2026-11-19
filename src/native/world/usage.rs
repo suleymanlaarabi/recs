@@ -320,7 +320,9 @@ impl WorldUse {
                 && module.scans[scan].pairs.is_empty()
             {
                 let plan = &mut result.scans[scan];
-                plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
+                if !hir.queries[module.scans[scan].query.index()].changed {
+                    plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
+                }
             }
         }
         let mut candidates: Vec<Vec<_>> = (0..dynamic.len()).map(|_| Vec::new()).collect();

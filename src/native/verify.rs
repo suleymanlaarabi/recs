@@ -240,10 +240,15 @@ impl<'a> Verifier<'a, '_> {
             function.expression.as_ref().map(|expr| expr.origin) == expected,
             "scheduled expression origin",
         )?;
+        let event_local = match decl.trigger {
+            Some(crate::ir::Trigger::Event(_, local)) => Some(local),
+            _ => None,
+        };
         if let Some(root) = decl.root {
             let entry = get(&self.module.blocks, function.entry.0)?;
             require(entry.origin == root, "entry origin")?;
-            let parameter = function.parameters.clone().next_back().map(LocalId);
+            let parameter =
+                event_local.or_else(|| function.parameters.clone().next_back().map(LocalId));
             self.edge(function, function.entry, parameter)?;
         } else {
             require(
@@ -255,6 +260,9 @@ impl<'a> Verifier<'a, '_> {
         let mut locals = function.locals.iter().copied();
         for parameter in function.parameters.clone() {
             require(locals.next() == Some(LocalId(parameter)), "parameter order")?;
+        }
+        if let Some(local) = event_local {
+            require(locals.next() == Some(local), "event binding order")?;
         }
         let mut body_temps = function.temps.clone();
         if let Some(expr) = &function.expression {
@@ -270,7 +278,11 @@ impl<'a> Verifier<'a, '_> {
                 function.parameters.is_empty(),
                 "scheduled expression parameters",
             )?;
-            self.scope = None;
+            self.scope = decl
+                .row_locals
+                .clone()
+                .next_back()
+                .map(|row| hir.local_lists[row as usize]);
             self.region = self.module.blocks.len();
             self.live = 0;
             self.live_views = 0;
@@ -282,7 +294,13 @@ impl<'a> Verifier<'a, '_> {
                 "scheduled expression type",
             )?;
             require(
-                self.live == 0 && self.scope.is_none(),
+                self.live == 0
+                    && self.scope
+                        == decl
+                            .row_locals
+                            .clone()
+                            .next_back()
+                            .map(|row| hir.local_lists[row as usize]),
                 "scheduled expression cleanup",
             )?;
             self.sequence.finish()?;
@@ -585,12 +603,12 @@ impl<'a> Verifier<'a, '_> {
                 "overlapping instruction ranges",
             )?;
             match &step.op {
-                Op::State(out, variant, id) => {
+                Op::State(out, machine, variant, id) => {
                     let value = get(&self.ecs.hir.values, id.index())?;
                     require(
                         self.define(*out)? == Type::Bool
                             && value.span == step.span
-                            && matches!(value.operation, Operation::Variant { index, .. } if index == *variant),
+                            && matches!(value.operation, Operation::Variant { state, index } if (state, index) == (*machine, *variant)),
                         "state predicate origin",
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
@@ -684,10 +702,22 @@ impl<'a> Verifier<'a, '_> {
                         "payload fields differ from command plan",
                     )?;
                 }
-                Op::Stop => self.sequence.see(Event::Stop(step.span))?,
-                Op::Transition(variant) => {
-                    self.sequence.see(Event::Transition(*variant, step.span))?
+                Op::Emit(event, args) => {
+                    let record = get(&self.module.records, event.index())?;
+                    let args = self.module.args.get(args.clone()).ok_or("event operands")?;
+                    require(top && args.len() == record.len(), "event operand count")?;
+                    for (&temp, field) in args.iter().zip(record.clone()) {
+                        require(
+                            self.take(temp)? == self.module.field_types[field as usize],
+                            "event field type",
+                        )?;
+                    }
+                    self.sequence.see(Event::Emit(*event, step.span))?;
                 }
+                Op::Stop => self.sequence.see(Event::Stop(step.span))?,
+                Op::Transition(machine, variant) => self
+                    .sequence
+                    .see(Event::Transition(*machine, *variant, step.span))?,
                 Op::Literal(out, constant) => {
                     let ty = self.define(*out)?;
                     require(constant_matches(constant, ty), "literal type")?;

@@ -34,18 +34,27 @@ pub enum CompileError {
 
 /// Parse, check and translate a source file to a standalone C translation unit.
 pub fn compile(source: &Source<'_>) -> Result<String, CompileError> {
-    compile_with_limit(
-        source,
-        std::num::NonZeroU32::new(crate::ir::ExecutionDefaults::default().max_catch_up).unwrap(),
-    )
+    compile_with_limits(source, None, None)
 }
 
 pub fn compile_with_limit(
     source: &Source<'_>,
     max_catch_up: std::num::NonZeroU32,
 ) -> Result<String, CompileError> {
-    let hir = crate::lower(source).map_err(CompileError::Frontend)?;
-    emit_with_limit(source, &hir, max_catch_up.get())
+    compile_with_limits(source, Some(max_catch_up), None)
+}
+
+pub fn compile_with_limits(
+    source: &Source<'_>,
+    max_catch_up: Option<std::num::NonZeroU32>,
+    max_transition_waves: Option<std::num::NonZeroU32>,
+) -> Result<String, CompileError> {
+    let mut hir = crate::lower(source).map_err(CompileError::Frontend)?;
+    if let Some(limit) = max_transition_waves {
+        hir.analysis.defaults.max_transition_waves = limit.get();
+    }
+    let catch_up = max_catch_up.map_or(hir.analysis.defaults.max_catch_up, |limit| limit.get());
+    emit_with_limit(source, &hir, catch_up)
 }
 
 #[cfg(test)]
@@ -72,6 +81,47 @@ fn emit_with_limit(
             "record exceeds target object size",
         )]),
     })?;
+    let mut unsupported_changes = crate::source::Diagnostics::default();
+    for scan in &low.scans {
+        for raw in hir.queries[scan.query.index()].terms.clone() {
+            let term = hir.terms[raw as usize];
+            if term.filter == crate::syntax::ast::Filter::Changed
+                && (low.commands.migrates()
+                    || matches!(term.selector, crate::ir::Match::Pair { .. }))
+            {
+                unsupported_changes.push(Diagnostic::new(
+                    "N006",
+                    term.span,
+                    "native changed queries require component storage without archetype migration",
+                ));
+            }
+        }
+    }
+    if !unsupported_changes.is_empty() {
+        return Err(CompileError::Unsupported(unsupported_changes.finish()));
+    }
+    let event_guard_errors: Vec<_> = low
+        .host
+        .handlers
+        .keys()
+        .filter_map(|&handler| {
+            if low.host.guard_publishes[handler] {
+                let condition = hir.declarations[handler]
+                    .condition
+                    .expect("effectful event guard");
+                Some(Diagnostic::new(
+                    "N004",
+                    hir.values[condition.index()].span,
+                    "native event eligibility requires a read-only condition without changed queries",
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !event_guard_errors.is_empty() {
+        return Err(CompileError::Unsupported(event_guard_errors));
+    }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     Ok(codegen::emit(source, verified, max_catch_up))
 }

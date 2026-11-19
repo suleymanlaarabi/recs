@@ -60,7 +60,9 @@ impl Layouts {
         for (index, info) in hir.declaration_info.iter().enumerate() {
             if !matches!(
                 info.kind,
-                DeclarationKind::Component | DeclarationKind::Relation { .. }
+                DeclarationKind::Component
+                    | DeclarationKind::Relation { .. }
+                    | DeclarationKind::Event
             ) || result.records[index].is_some()
             {
                 continue;

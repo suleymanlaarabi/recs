@@ -17,12 +17,20 @@ impl C<'_, '_> {
             "if (!recs_parse_options(argc, argv, &options)) {{"
         ));
         self.indent += 1;
+        let lag = if plan.timers.is_empty() {
+            ""
+        } else {
+            " [--report-lag]"
+        };
         self.line(format_args!(
-            r#"fputs("Usage: program [--ticks N] [--tick-period D]\n", stderr);"#
+            r#"fputs("Usage: program [--ticks N] [--tick-period D]{lag}\n", stderr);"#
         ));
         self.line(format_args!("return 2;"));
         self.indent -= 1;
         self.line(format_args!("}}"));
+        if !plan.timers.is_empty() {
+            self.line(format_args!("recs_report_lag = options.report_lag;"));
+        }
         self.line(format_args!("sigset_t signals;"));
         self.line(format_args!("recs_install_signals(&signals);"));
         self.line(format_args!(
@@ -36,29 +44,32 @@ impl C<'_, '_> {
         }
         self.initialize_derivation();
         for id in &self.module.schedule.facts.initial_hooks {
+            if let Some(span) = plan.cascading_hooks.get(&id.index()) {
+                let site = super::c::location(self.source, &self.lines, *span);
+                self.line(format_args!("recs_transition_hook = {site};"));
+            }
+            self.begin_changes(*id);
             self.line(format_args!("f{}();", id.index()));
+            self.ack_changes(*id);
+            if plan.cascading_hooks.contains_key(&id.index()) {
+                self.line(format_args!("recs_transition_hook = NULL;"));
+            }
             self.publish_commands(*id);
         }
-        if let Some(cadence) = &plan.cadence {
-            if cadence.guarded && cadence.state_dependent {
-                let condition = self.cadence_guard(cadence.work);
-                self.line(format_args!(
-                    "if ({condition}) recs_deadline = recs_next_deadline(0);"
-                ));
-            } else {
-                self.line(format_args!(
-                    "recs_deadline = UINT64_C({});",
-                    cadence.period
-                ));
-            }
+        let mut initial = plan.initial.clone();
+        if initial.transitions && !plan.machines.is_empty() {
+            self.state_waves(false);
+            initial.merge_observers(plan.transition.clone());
         }
-        self.notify(&plan.initial);
+        self.initialize_cadences();
+        self.initialize_ready();
+        self.publish_observers(&initial);
         for id in self
             .module
             .schedule
             .in_stage(crate::native::ecs::Stage::Startup)
         {
-            self.invocation(id, true, "0");
+            self.invocation(id);
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(0, 0, 0);"));
         self.line(format_args!("uint64_t simulation = 0, real = 0;"));
@@ -79,9 +90,14 @@ impl C<'_, '_> {
             .schedule
             .in_stage(crate::native::ecs::Stage::Shutdown)
         {
-            self.invocation(id, true, "simulation");
+            self.invocation(id);
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
+        self.drop_events();
+        self.drop_changes();
+        if !plan.cascading_hooks.is_empty() {
+            self.line(format_args!("free(recs_transition_notes);"));
+        }
         self.world_drop();
         if self.module.world.dynamic && !self.module.commands.owns_payloads() {
             self.release_command_buffers();
@@ -98,25 +114,13 @@ impl C<'_, '_> {
     }
 
     fn host_tick(&mut self) {
-        let plan = &self.module.host;
         self.line(format_args!(
             "static void recs_tick(uint64_t simulation, uint64_t real) {{"
         ));
         self.indent += 1;
+        self.freeze_cadence_clocks();
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
-        for id in self
-            .module
-            .schedule
-            .in_stage(crate::native::ecs::Stage::Tick)
-        {
-            if let Some(cadence) = &plan.cadence
-                && cadence.work == id
-            {
-                self.cadence();
-            } else {
-                self.invocation(id, true, "simulation");
-            }
-        }
+        self.tick_phases();
         self.line(format_args!("RECS_TEST_BOUNDARY(1, simulation, real);"));
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -159,31 +163,6 @@ impl C<'_, '_> {
         self.line(format_args!("real = start - initial;"));
         self.line(format_args!("previous = start;"));
         self.line(format_args!("recs_tick(simulation, real);"));
-        self.indent -= 1;
-        self.line(format_args!("}}"));
-    }
-
-    fn cadence(&mut self) {
-        let cadence = self.module.host.cadence.as_ref().unwrap();
-        let active = if cadence.state_dependent {
-            "recs_deadline && "
-        } else {
-            ""
-        };
-        self.line(format_args!("for (uint32_t steps = 0; steps < RECS_MAX_CATCH_UP && {active}recs_deadline <= simulation; ++steps) {{"));
-        self.indent += 1;
-        if cadence.elapsed {
-            self.line(format_args!("recs_elapsed = recs_deadline;"));
-        }
-        self.invocation(cadence.work, !cadence.state_dependent, "simulation");
-        let active = if cadence.state_dependent {
-            "if (recs_deadline) "
-        } else {
-            ""
-        };
-        self.line(format_args!(
-            "{active}recs_deadline = recs_next_deadline(recs_deadline);"
-        ));
         self.indent -= 1;
         self.line(format_args!("}}"));
     }

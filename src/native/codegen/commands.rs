@@ -92,6 +92,12 @@ impl C<'_, '_> {
                     self.spawn_row(*table, &command.action);
                     self.apply_fields(id, command, *table, "row", false);
                     self.publish_row(*table);
+                    let tracked: Vec<_> = self.change_columns(*table).collect();
+                    for component in tracked {
+                        self.line(format_args!(
+                            "recs_mark_change(&recs_versions_{table}_{component}, row, cmd.site);"
+                        ));
+                    }
                 }
                 self.apply_spawn_pairs(pairs);
             }
@@ -177,6 +183,12 @@ impl C<'_, '_> {
         }
         for (field, component) in fields {
             let ty = field.key.ty();
+            let key = component.index();
+            if replace && self.module.host.versioned.contains(&key) {
+                self.line(format_args!(
+                    "recs_mark_change(&recs_versions_{table}_{key}, {row}, cmd.site);"
+                ));
+            }
             let input = format!("payload->{}", field.key.name());
             if self.uses_column(table, component) {
                 let output = if self.module.commands.migrates() {
@@ -220,6 +232,12 @@ impl C<'_, '_> {
             ));
             self.indent += 1;
             self.line(format_args!("const uint32_t last = --w{table}_count;"));
+            let tracked: Vec<_> = self.change_columns(table).collect();
+            for component in tracked {
+                self.line(format_args!(
+                    "recs_erase_change_row(&recs_versions_{table}_{component}, row, last);"
+                ));
+            }
             for (col, &used) in storage
                 .columns
                 .iter()
@@ -358,15 +376,23 @@ impl C<'_, '_> {
     }
 
     pub(super) fn publish_commands(&mut self, id: DeclId) {
-        if self
-            .module
-            .host
-            .for_work(&self.module.schedule, id)
-            .structure
-        {
+        let stages = self.module.host.for_work(&self.module.schedule, id);
+        if !stages.structure {
+            return;
+        }
+        if stages.structure_derives.is_empty() {
             self.line(format_args!(
                 "if (recs_command_count) recs_publish_commands();"
             ));
+            return;
         }
+        self.line(format_args!("if (recs_command_count) {{"));
+        self.indent += 1;
+        self.line(format_args!("recs_publish_commands();"));
+        for id in &stages.structure_derives {
+            self.line(format_args!("recs_derive_status_{id} = 1;"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 }

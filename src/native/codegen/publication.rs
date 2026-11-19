@@ -1,5 +1,5 @@
 //! Emit state, derivations and effect-bound publication stages.
-use super::c::{C, c_type, location, t};
+use super::c::{C, c_type, t};
 use crate::ir::Type;
 use crate::native::{
     low::Temp,
@@ -7,42 +7,31 @@ use crate::native::{
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
-use std::collections::BTreeMap;
 
 impl C<'_, '_> {
     pub(super) fn host_storage(&mut self) {
         let plan = &self.module.host;
-        if plan.requests {
-            self.line(format_args!("static uint32_t recs_state;"));
+        self.cadence_storage();
+        self.state_storage();
+        self.ready_storage();
+        if !plan.feedback.is_empty() {
+            self.line(format_args!("static uint32_t recs_reacting;"));
         }
-        if plan.feedback {
-            self.line(format_args!("static bool recs_reacting;"));
-        }
-        if plan.requests {
-            self.line(format_args!("static bool recs_transition_pending;"));
-        }
-        if plan.requests && plan.conflicts {
-            self.line(format_args!("static uint32_t recs_destination;"));
-            self.line(format_args!("static const char *recs_transition_conflict;"));
-        }
-        if let Some(cadence) = &plan.cadence {
-            self.line(format_args!("static uint64_t recs_deadline;"));
-            if cadence.elapsed {
-                self.line(format_args!("static uint64_t recs_elapsed;"));
-            }
-        }
-        if let Some(derive) = &plan.derive {
+        for derive in plan
+            .derives
+            .values()
+            .filter(|derive| derive.reads || !derive.groups.is_empty())
+        {
+            let id = derive.id.index();
             let ty = c_type(derive.ty);
             self.use_type(derive.ty);
+            self.line(format_args!("static {ty} recs_derived_{id};"));
+            self.line(format_args!("static uint8_t recs_derive_status_{id} = 1;"));
             if derive.reads {
-                self.line(format_args!("static {ty} recs_derived;"));
-                self.line(format_args!("static {ty} recs_observe(void);"));
+                self.line(format_args!("static {ty} recs_observe_{id}(void);"));
             }
-            if derive.invalidated {
-                self.line(format_args!("static uint8_t recs_derive_status;"));
-                if !derive.groups.is_empty() {
-                    self.line(format_args!("static {ty} recs_published;"));
-                }
+            if derive.invalidated && !derive.groups.is_empty() {
+                self.line(format_args!("static {ty} recs_published_{id};"));
             }
         }
         for group in plan.changed.values() {
@@ -55,98 +44,56 @@ impl C<'_, '_> {
 
     pub(super) fn host_helpers(&mut self) {
         let plan = &self.module.host;
-        if let Some(derive) = &plan.derive {
+        for derive in plan
+            .derives
+            .values()
+            .filter(|derive| derive.reads || !derive.groups.is_empty())
+        {
             self.derivation_helpers(derive);
         }
-        if let Some(cadence) = &plan.cadence {
-            let period = cadence.period;
-            self.line(format_args!(
-                "static inline uint64_t recs_next_deadline(uint64_t origin) {{"
-            ));
-            self.indent += 1;
-            self.line(format_args!("uint64_t next;"));
-            self.fail_if(
-                &format!("__builtin_add_overflow(origin, UINT64_C({period}), &next)"),
-                "R011",
-                "simulation deadline overflow",
-                cadence.span,
-            );
-            self.line(format_args!("return next;"));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-        }
-        if plan.requests {
-            self.line(format_args!(
-                "static inline void recs_commit(uint32_t destination, uint64_t simulation) {{"
-            ));
-            self.indent += 1;
-            if plan.conflicts {
-                self.line(format_args!("if (recs_transition_conflict) recs_fail(\"R012\", recs_transition_conflict, \"conflicting state transition requests\");"));
-            }
-            self.line(format_args!("recs_transition_pending = false;"));
-            self.hooks(false);
-            self.line(format_args!("recs_state = destination;"));
-            self.hooks(true);
-            if let Some(cadence) = &plan.cadence
-                && cadence.guarded
-                && cadence.state_dependent
-            {
-                let condition = self.cadence_guard(cadence.work);
-                self.line(format_args!("if ({condition}) {{"));
-                self.indent += 1;
-                self.line(format_args!(
-                    "if (!recs_deadline) recs_deadline = recs_next_deadline(simulation);"
-                ));
-                self.indent -= 1;
-                self.line(format_args!("}} else {{"));
-                self.indent += 1;
-                self.line(format_args!("recs_deadline = 0;"));
-                self.indent -= 1;
-                self.line(format_args!("}}"));
-            }
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-        }
-    }
-
-    pub(super) fn cadence_guard(&mut self, work: DeclId) -> String {
-        let call = format!("recs_guard_{}()", work.index());
-        if !self.module.host.guard_commands[work.index()] {
-            return call;
-        }
-        self.line(format_args!("const bool cadence_active = {call};"));
-        self.publish_commands(work);
-        "cadence_active".into()
+        self.cadence_helpers();
+        self.ready_helpers();
+        self.state_routes();
     }
 
     fn derivation_helpers(&mut self, derive: &Derivation) {
         let id = derive.id.index();
         let ty = derive.ty;
         let subscribed = derive.invalidated && !derive.groups.is_empty();
-        if derive.reads && derive.invalidated {
-            self.line(format_args!("static inline void recs_refresh(void) {{"));
-            self.indent += 1;
-            self.line(format_args!("if (recs_derive_status == 1) {{"));
-            self.indent += 1;
-            self.line(format_args!("{} next = f{id}();", c_type(ty)));
-            self.drop_value(ty, "recs_derived");
-            self.line(format_args!("recs_derived = next;"));
-            // Zero is published, one requires a refresh, two was read since the last publication.
-            let fresh = if subscribed { 2 } else { 0 };
-            self.line(format_args!("recs_derive_status = {fresh};"));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
+        let cache = format!("recs_derived_{id}");
+        let published = format!("recs_published_{id}");
+        self.line(format_args!(
+            "static inline void recs_refresh_{id}(void) {{"
+        ));
+        self.indent += 1;
+        if self.module.host.cycle_checks.contains(&id) {
+            self.fail_if(
+                &format!("recs_derive_status_{id} == 3"),
+                "R015",
+                "cyclic derivation dependency",
+                derive.span,
+            );
         }
+        self.line(format_args!("if (recs_derive_status_{id} != 1) return;"));
+        if self.module.host.cycle_checks.contains(&id) {
+            self.line(format_args!("recs_derive_status_{id} = 3;"));
+        }
+        self.line(format_args!("{} next = f{id}();", c_type(ty)));
+        self.drop_value(ty, &cache);
+        self.line(format_args!("{cache} = next;"));
+        let fresh = if subscribed { 2 } else { 0 };
+        self.line(format_args!("recs_derive_status_{id} = {fresh};"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
         if derive.reads {
-            self.line(format_args!("static {} recs_observe(void) {{", c_type(ty)));
+            self.line(format_args!(
+                "static {} recs_observe_{id}(void) {{",
+                c_type(ty)
+            ));
             self.indent += 1;
-            if derive.invalidated {
-                self.line(format_args!("recs_refresh();"));
-            }
-            self.retain_value(ty, "recs_derived");
-            self.line(format_args!("return recs_derived;"));
+            self.line(format_args!("recs_refresh_{id}();"));
+            self.retain_value(ty, &cache);
+            self.line(format_args!("return {cache};"));
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
@@ -154,128 +101,68 @@ impl C<'_, '_> {
             return;
         }
         self.line(format_args!(
-            "static inline void recs_compare_derived(void) {{"
+            "static inline void recs_compare_derived_{id}(void) {{"
         ));
         self.indent += 1;
-        self.line(format_args!("if (!recs_derive_status) return;"));
-        let next = if derive.reads {
-            self.line(format_args!("recs_refresh();"));
-            "recs_derived"
-        } else {
-            self.line(format_args!("{} next = f{id}();", c_type(ty)));
-            "next"
-        };
-        let equal = self.derived_equal(ty, next);
+        self.line(format_args!("if (!recs_derive_status_{id}) return;"));
+        self.line(format_args!("recs_refresh_{id}();"));
+        let equal = self.derived_equal(ty, &cache, &published);
         self.line(format_args!("if (!({equal})) {{"));
         self.indent += 1;
-        for group in &derive.groups {
-            self.line(format_args!("recs_eligible_{group} = true;"));
+        for (group, fields) in &derive.groups {
+            if fields.is_empty() {
+                self.wake_reaction(*group);
+            } else {
+                let ty = self.module.field_types[fields.last().unwrap().index()];
+                let fields = field_suffix(fields);
+                let equal = self.derived_equal(
+                    ty,
+                    &format!("{cache}{fields}"),
+                    &format!("{published}{fields}"),
+                );
+                self.line(format_args!("if (!({equal})) {{"));
+                self.indent += 1;
+                self.wake_reaction(*group);
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
         }
-        self.drop_value(ty, "recs_published");
-        if derive.reads {
-            self.retain_value(ty, next);
-        }
-        self.line(format_args!("recs_published = {next};"));
+        self.drop_value(derive.ty, &published);
+        self.retain_value(derive.ty, &cache);
+        self.line(format_args!("{published} = {cache};"));
         self.indent -= 1;
-        if !derive.reads && self.module.layouts.get(ty).owned {
-            self.line(format_args!("}} else {{"));
-            self.indent += 1;
-            self.drop_value(ty, next);
-            self.indent -= 1;
-        }
         self.line(format_args!("}}"));
-        self.line(format_args!("recs_derive_status = 0;"));
+        self.line(format_args!("recs_derive_status_{id} = 0;"));
         self.indent -= 1;
         self.line(format_args!("}}"));
     }
 
     pub(super) fn initialize_derivation(&mut self) {
-        let Some(derive) = &self.module.host.derive else {
-            return;
-        };
-        let id = derive.id.index();
-        match (
-            derive.reads,
-            derive.invalidated && !derive.groups.is_empty(),
-        ) {
-            (true, subscribed) => {
-                self.line(format_args!("recs_derived = f{id}();"));
-                if subscribed {
-                    self.retain_value(derive.ty, "recs_derived");
-                    self.line(format_args!("recs_published = recs_derived;"));
-                }
+        for (&id, derive) in self
+            .module
+            .host
+            .derives
+            .iter()
+            .filter(|(_, derive)| !derive.groups.is_empty())
+        {
+            self.line(format_args!("recs_refresh_{id}();"));
+            if derive.invalidated {
+                self.retain_value(derive.ty, &format!("recs_derived_{id}"));
+                self.line(format_args!("recs_published_{id} = recs_derived_{id};"));
+                self.line(format_args!("recs_derive_status_{id} = 0;"));
             }
-            (false, true) => self.line(format_args!("recs_published = f{id}();")),
-            (false, false) if self.module.layouts.get(derive.ty).owned => {
-                self.drop_value(derive.ty, &format!("f{id}()"));
-            }
-            (false, false) => self.line(format_args!("(void)f{id}();")),
         }
     }
 
     pub(super) fn drop_derivation(&mut self) {
-        if let Some(derive) = &self.module.host.derive {
-            if derive.reads {
-                self.drop_value(derive.ty, "recs_derived");
+        for (&id, derive) in &self.module.host.derives {
+            if derive.reads || !derive.groups.is_empty() {
+                self.drop_value(derive.ty, &format!("recs_derived_{id}"));
             }
             if derive.invalidated && !derive.groups.is_empty() {
-                self.drop_value(derive.ty, "recs_published");
+                self.drop_value(derive.ty, &format!("recs_published_{id}"));
             }
         }
-    }
-
-    fn hooks(&mut self, entering: bool) {
-        let mut variants = BTreeMap::<_, Vec<_>>::new();
-        for route in self
-            .module
-            .schedule
-            .facts
-            .hook_routes
-            .iter()
-            .filter(|route| route.entering == entering)
-        {
-            variants.entry(route.variant).or_default().push(route.hook);
-        }
-        if variants.is_empty() {
-            return;
-        }
-        self.line(format_args!("switch (recs_state) {{"));
-        self.indent += 1;
-        for (variant, hooks) in variants {
-            self.line(format_args!("case UINT32_C({variant}):"));
-            self.indent += 1;
-            for hook in hooks {
-                self.line(format_args!("f{}();", hook.index()));
-                self.publish_commands(hook);
-            }
-            self.line(format_args!("break;"));
-            self.indent -= 1;
-        }
-        self.indent -= 1;
-        self.line(format_args!("}}"));
-    }
-
-    pub(super) fn request_transition(&mut self, variant: u32, span: Span) {
-        self.line(format_args!("if (recs_state != UINT32_C({variant})) {{"));
-        self.indent += 1;
-        if self.module.host.conflicts {
-            let at = location(self.source, &self.lines, span);
-            self.line(format_args!(
-                "if (recs_transition_pending && recs_destination != UINT32_C({variant})) {{"
-            ));
-            self.indent += 1;
-            self.line(format_args!(
-                "if (!recs_transition_conflict) recs_transition_conflict = {at};"
-            ));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-        }
-        if self.module.host.conflicts {
-            self.line(format_args!("recs_destination = UINT32_C({variant});"));
-        }
-        self.line(format_args!("recs_transition_pending = true;"));
-        self.indent -= 1;
-        self.line(format_args!("}}"));
     }
 
     pub(super) fn store_notifications(&mut self, place: usize, address: &str, span: Span) {
@@ -297,20 +184,39 @@ impl C<'_, '_> {
                 self.line(format_args!("if ({tests}) {{"));
                 self.indent += 1;
             }
-            let subscribed = match write.signal {
-                Signal::Derivation => !self.module.host.derive.as_ref().unwrap().groups.is_empty(),
-                Signal::Reaction(_) => true,
+            let host = &self.module.host;
+            let mut feedback = std::collections::BTreeSet::new();
+            let mut check = |group| {
+                let owner = host.group_owners[group];
+                if host.feedback.contains(&owner) {
+                    feedback.insert(owner);
+                }
             };
-            if self.module.host.feedback && subscribed {
+            match write.signal {
+                Signal::Derivation(id) => {
+                    for &(group, _) in &host.derives[&id].groups {
+                        check(group);
+                    }
+                }
+                Signal::Reaction(group) => check(group),
+                Signal::Version(_) => {}
+            }
+            if !write.data && !feedback.is_empty() {
+                let matches = feedback
+                    .into_iter()
+                    .map(|owner| format!("recs_reacting == UINT32_C({})", owner + 1))
+                    .collect::<Vec<_>>()
+                    .join(" || ");
                 self.fail_if(
-                    "recs_reacting",
+                    &matches,
                     "R013",
                     "reaction wrote one of its own sources",
                     span,
                 );
             }
             match write.signal {
-                Signal::Derivation => self.line(format_args!("recs_derive_status = 1;")),
+                Signal::Version(resource) => self.touch_change(resource, address, span),
+                Signal::Derivation(id) => self.line(format_args!("recs_derive_status_{id} = 1;")),
                 Signal::Reaction(group) => self.line(format_args!("recs_written_{group} = true;")),
             }
             if conditional {
@@ -329,122 +235,173 @@ impl C<'_, '_> {
         name
     }
 
-    fn derived_equal(&mut self, ty: Type, next: &str) -> String {
-        match ty {
-            Type::Float { .. } => format!("memcmp(&{next}, &recs_published, sizeof {next}) == 0"),
-            Type::String => {
-                self.use_equal(ty);
-                format!("recs_equal_string({next}, recs_published)")
-            }
-            _ => format!("{next} == recs_published"),
+    fn derived_equal(&mut self, ty: Type, left: &str, right: &str) -> String {
+        let mut pending = vec![(ty, left.to_owned(), right.to_owned())];
+        let mut tests = Vec::new();
+        while let Some((ty, left, right)) = pending.pop() {
+            let test = match ty {
+                Type::Record(owner) => {
+                    for field in self.module.records[owner.index()].clone().rev() {
+                        pending.push((
+                            self.module.field_types[field as usize],
+                            format!("{left}.m{field}"),
+                            format!("{right}.m{field}"),
+                        ));
+                    }
+                    continue;
+                }
+                Type::Float { .. } => format!("memcmp(&{left}, &{right}, sizeof {left}) == 0"),
+                Type::String => {
+                    self.use_equal(ty);
+                    format!("recs_equal_string({left}, {right})")
+                }
+                _ => format!("{left} == {right}"),
+            };
+            tests.push(test);
+        }
+        if tests.is_empty() {
+            "true".into()
+        } else {
+            tests.join(" && ")
         }
     }
 
-    pub(super) fn load_derived(&mut self, out: Temp) {
-        self.line(format_args!("{} = recs_observe();", t(out)));
+    pub(super) fn load_derived(&mut self, out: Temp, id: DeclId) {
+        self.line(format_args!("{} = recs_observe_{}();", t(out), id.index()));
     }
 
     pub(super) fn notify(&mut self, stages: &Stages) {
-        if stages.derive
-            && self
-                .module
-                .host
-                .derive
-                .as_ref()
-                .is_some_and(|derive| derive.invalidated && !derive.groups.is_empty())
-        {
-            self.line(format_args!("recs_compare_derived();"));
+        for id in &stages.derives {
+            let derive = &self.module.host.derives[id];
+            if derive.invalidated && !derive.groups.is_empty() {
+                self.line(format_args!("recs_compare_derived_{id}();"));
+            }
         }
-        for group in &stages.groups {
-            self.line(format_args!(
-                "recs_eligible_{group} |= recs_written_{group};"
-            ));
+        for &group in &stages.groups {
+            self.line(format_args!("if (recs_written_{group}) {{"));
+            self.indent += 1;
+            self.wake_reaction(group);
             self.line(format_args!("recs_written_{group} = false;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
         }
     }
 
-    pub(super) fn invocation(&mut self, id: DeclId, guard: bool, clock: &str) {
+    pub(super) fn invocation(&mut self, id: DeclId) {
         let plan = &self.module.host;
         let index = id.index();
-        let reaction = plan.reaction == Some(id);
-        let guarded = guard
-            && self.module.functions[index]
-                .as_ref()
-                .unwrap()
-                .expression
-                .is_some();
-        if reaction {
-            let pending = plan
-                .changed
-                .values()
-                .map(|group| format!("recs_eligible_{group}"))
-                .collect::<Vec<_>>()
-                .join(" || ");
-            self.line(format_args!("if ({pending}) {{"));
+        if let Some(&(event, _, _)) = plan.handlers.get(&index) {
+            self.invoke_handler(id, event);
+            return;
+        }
+        let reaction = plan.reactions.get(&index);
+        let function = self.module.functions[index].as_ref().unwrap();
+        let guarded = function.expression.is_some()
+            && plan.row_guards.get(&function.scans.start) != Some(&index);
+        if reaction.is_some() {
+            let pending = self.pending_reaction(index);
+            let active = if plan.ready_activation.contains_key(&index) {
+                format!("recs_active_{index} && ")
+            } else {
+                String::new()
+            };
+            self.line(format_args!("if ({active}({pending})) {{"));
             self.indent += 1;
-            if plan.feedback {
-                self.line(format_args!("recs_reacting = true;"));
+            if plan.feedback.contains(&index) {
+                self.line(format_args!("recs_reacting = UINT32_C({});", index + 1));
             }
         }
+        self.begin_changes(id);
         if guarded {
             self.line(format_args!("if (recs_guard_{index}()) {{"));
             self.indent += 1;
         }
+        if plan
+            .timers
+            .get(&index)
+            .is_some_and(|timer| timer.clock == crate::ir::Clock::RealTime)
+        {
+            self.line(format_args!("recs_timer_{index}.last = real;"));
+        }
         self.line(format_args!("f{index}();"));
-        if reaction {
-            for group in plan.changed.values() {
+        self.ack_changes(id);
+        if let Some(groups) = reaction {
+            self.set_ready(index, false);
+            for group in groups {
                 self.line(format_args!("recs_eligible_{group} = false;"));
             }
         }
         let publish_after_guard = guarded && plan.guard_publishes[index];
         if !publish_after_guard {
-            self.publish(id, clock);
+            self.publish(id);
         }
         if guarded {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
-        if publish_after_guard {
-            self.publish(id, clock);
+        if guarded {
+            self.ack_changes(id);
         }
-        if reaction {
-            if plan.feedback {
-                self.line(format_args!("recs_reacting = false;"));
+        if publish_after_guard {
+            self.publish(id);
+        }
+        if reaction.is_some() {
+            if plan.feedback.contains(&index) {
+                self.line(format_args!("recs_reacting = 0;"));
             }
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
     }
 
-    fn publish(&mut self, id: DeclId, clock: &str) {
+    pub(super) fn publish(&mut self, id: DeclId) {
         let plan = &self.module.host;
         let stages = plan.for_work(&self.module.schedule, id);
         self.publish_commands(id);
-        if !plan.requests || stages.destinations.is_empty() {
-            self.notify(stages);
+        if plan.machines.is_empty() || !stages.transitions {
+            self.publish_observers(stages);
             return;
         }
-        let destination = match stages.destinations.as_slice() {
-            [only] => format!("UINT32_C({only})"),
-            _ => "recs_destination".into(),
-        };
-        self.line(format_args!("if (recs_transition_pending) {{"));
+        self.line(format_args!("if (recs_state_count) {{"));
         self.indent += 1;
-        self.line(format_args!("recs_commit({destination}, {clock});"));
+        self.state_waves(true);
+        if self.has_state_cadences() {
+            self.line(format_args!("recs_update_timers();"));
+        }
         let mut changed = plan.transition.clone();
         changed.merge_observers(stages.clone());
-        let distinct = changed.derive != stages.derive || changed.groups != stages.groups;
+        let distinct = changed.derives != stages.derives
+            || changed.groups != stages.groups
+            || changed.events != stages.events
+            || changed.changes != stages.changes;
         if distinct {
-            self.notify(&changed);
+            self.publish_observers(&changed);
             self.indent -= 1;
             self.line(format_args!("}} else {{"));
             self.indent += 1;
-            self.notify(stages);
+            self.publish_observers(stages);
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
         if !distinct {
-            self.notify(stages);
+            self.publish_observers(stages);
         }
     }
+
+    pub(super) fn publish_observers(&mut self, stages: &Stages) {
+        if stages.changes {
+            self.line(format_args!("recs_publish_changes();"));
+        }
+        self.notify(stages);
+        self.publish_events(&stages.events);
+    }
+}
+
+fn field_suffix(fields: &[crate::ir::FieldId]) -> String {
+    use std::fmt::Write;
+    let mut suffix = String::new();
+    for field in fields {
+        write!(suffix, ".m{}", field.index()).unwrap();
+    }
+    suffix
 }

@@ -33,6 +33,30 @@ impl Checker<'_, '_> {
         )
     }
 
+    pub(super) fn system_rows(
+        &mut self,
+        span: Span,
+        body: BlockId,
+        query: ir::QueryId,
+        locals: std::ops::Range<u32>,
+        end: FlowId,
+    ) -> FlowId {
+        let next = self.flow(span, Flow::End);
+        let row = self.flow(span, Flow::End);
+        let cleanup = self.leaving(span, next, self.scope.marks.len() - 1);
+        self.block(body, row, cleanup);
+        self.patch(
+            next,
+            Flow::QueryNext {
+                query,
+                locals,
+                row,
+                end,
+            },
+        );
+        self.flow(span, Flow::QueryStart { query, next })
+    }
+
     pub(super) fn block(&mut self, id: BlockId, start: FlowId, end: FlowId) {
         self.scope.enter();
         self.block_in_scope(id, start, end);

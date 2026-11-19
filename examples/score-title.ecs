@@ -1,0 +1,11 @@
+mut score: u32 = 0;
+mut title = "";
+derive Title = "Score: {score}";
+
+system Award {
+    score += 1;
+}
+
+system FormatTitle when changed Title after Award {
+    title = Title;
+}

@@ -1,19 +1,60 @@
 //! Propagate concrete global paths through the lowered reference arguments.
 use super::{Path, Plan, Signal, Write};
-use crate::ir::FieldId;
+use crate::ir::{FieldId, Hir, Origin, Type};
 use crate::native::low::*;
-use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+enum Target {
+    Global(Path),
+    Data(Path),
+}
+
+impl Target {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Global(path) | Self::Data(path) => path,
+        }
+    }
+
+    fn index<'a>(
+        &self,
+        global: &'a [&[(&Path, Signal)]],
+        data: &'a [&[(&Path, Signal)]],
+    ) -> &'a [(&'a Path, Signal)] {
+        let index = self.path().global.index();
+        match self {
+            Self::Global(_) => global[index],
+            Self::Data(_) => data[index],
+        }
+    }
+}
+
 impl Plan {
-    pub(super) fn bind_writes(&mut self, module: &Module<'_>, by_global: &[Vec<(&Path, Signal)>]) {
-        // Only exact paths overlapping a watched global can carry a notification.
-        // Collapse disjoint arguments to one entry, including locals and world rows.
-        let classify = |global: DeclId, fields: Vec<FieldId>| {
-            by_global[global.index()]
+    pub(super) fn bind_writes(
+        &mut self,
+        hir: &Hir,
+        module: &Module<'_>,
+        by_global: &[Vec<(&Path, Signal)>],
+        by_data: &[Vec<(&Path, Signal)>],
+    ) {
+        let by_global: Vec<_> = by_global.iter().map(Vec::as_slice).collect();
+        let by_data: Vec<_> = by_data.iter().map(Vec::as_slice).collect();
+        let classify = |target: Target| {
+            target
+                .index(&by_global, &by_data)
                 .iter()
-                .any(|(path, _)| path.overlaps(&fields))
-                .then_some(Path { global, fields })
+                .any(|(path, _)| path.overlaps(&target.path().fields))
+                .then_some(target)
+        };
+        let data = |local: crate::ir::LocalId, fields: Vec<FieldId>| {
+            let local = &hir.locals[local.index()];
+            match (local.origin, local.ty) {
+                (Origin::Query(..) | Origin::Presence(_), Type::Record(global)) => {
+                    classify(Target::Data(Path { global, fields }))
+                }
+                _ => None,
+            }
         };
         let mut borrows = vec![None; module.temps.len()];
         for step in &module.steps {
@@ -25,8 +66,8 @@ impl Plan {
         let mut edges = vec![Vec::new(); routes.len()];
         let mut pending = VecDeque::new();
         let enqueue = |param: usize,
-                       route: Option<Path>,
-                       routes: &mut [BTreeSet<Option<Path>>],
+                       route: Option<Target>,
+                       routes: &mut [BTreeSet<Option<Target>>],
                        pending: &mut VecDeque<_>| {
             if routes[param].insert(route.clone()) {
                 pending.push_back((param, route));
@@ -43,23 +84,29 @@ impl Plan {
                     let place = borrows[arg.0].expect("exclusive argument");
                     let (base, fields) = root(module, place);
                     let route = match base {
-                        Address::Global(global) => classify(global, fields),
+                        Address::Global(global) => {
+                            classify(Target::Global(Path { global, fields }))
+                        }
                         Address::Local(local)
-                            if module.storage[local.index()] == Storage::Exclusive =>
+                            if matches!(hir.locals[local.index()].origin, Origin::Parameter(_)) =>
                         {
                             edges[local.index()].push((param, fields));
                             continue;
                         }
-                        _ => None,
+                        Address::Local(local) => data(local, fields),
+                        Address::Field(..) => unreachable!(),
                     };
                     enqueue(param, route, &mut routes, &mut pending);
                 }
             }
         }
-        let extend = |route: &Path, fields: &[FieldId]| {
-            let mut path = route.fields.clone();
-            path.extend(fields);
-            classify(route.global, path)
+        let extend = |route: &Target, fields: &[FieldId]| {
+            let mut route = route.clone();
+            let path = match &mut route {
+                Target::Global(path) | Target::Data(path) => path,
+            };
+            path.fields.extend(fields);
+            classify(route)
         };
         while let Some((from, route)) = pending.pop_front() {
             for (to, fields) in &edges[from] {
@@ -72,25 +119,32 @@ impl Plan {
                 continue;
             };
             let (base, fields) = root(module, place);
-            let mut signals = BTreeMap::<Signal, Vec<Path>>::new();
-            let mut add = |target: Path| {
-                for &(path, signal) in &by_global[target.global.index()] {
-                    if path.overlaps(&target.fields) {
-                        let addresses = signals.entry(signal).or_default();
-                        if addresses.last() != Some(&target) {
-                            addresses.push(target.clone());
+            let mut signals = BTreeMap::<Signal, (bool, Vec<Path>)>::new();
+            let mut add = |target: Target| {
+                for &(path, signal) in target.index(&by_global, &by_data) {
+                    if path.overlaps(&target.path().fields) {
+                        let (data, addresses) = signals.entry(signal).or_default();
+                        match &target {
+                            Target::Global(path) if addresses.last() != Some(path) => {
+                                addresses.push(path.clone());
+                            }
+                            Target::Data(_) => *data = true,
+                            _ => {}
                         }
                     }
                 }
             };
             let total = match base {
                 Address::Global(global) => {
-                    if let Some(path) = classify(global, fields) {
+                    if let Some(path) = classify(Target::Global(Path { global, fields })) {
                         add(path);
                     }
                     1
                 }
                 Address::Local(local) => {
+                    if let Some(path) = data(local, fields.clone()) {
+                        add(path);
+                    }
                     let candidates = &routes[local.index()];
                     for route in candidates.iter().flatten() {
                         if let Some(target) = extend(route, &fields) {
@@ -104,11 +158,15 @@ impl Plan {
             if !signals.is_empty() {
                 let writes = signals
                     .into_iter()
-                    .map(|(signal, mut compare)| {
-                        if compare.len() == total {
+                    .map(|(signal, (data, mut compare))| {
+                        if data || compare.len() == total {
                             compare.clear();
                         }
-                        Write { signal, compare }
+                        Write {
+                            signal,
+                            compare,
+                            data,
+                        }
                     })
                     .collect();
                 self.writes.insert(place.0, writes);

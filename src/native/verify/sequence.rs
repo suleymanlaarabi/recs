@@ -1,7 +1,7 @@
 //! Check that observable work stays in its source execution order.
 use crate::ir::{Flow, FlowId, Hir, LocalId, Operation, Site, ValueId};
 use crate::source::Span;
-use crate::syntax::ast::Assign;
+use crate::syntax::ast::{Assign, DeclId};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,8 +16,9 @@ pub(super) enum Event {
     ReadOld(ValueId),
     Store(ValueId),
     HostValue(ValueId),
-    Transition(u32, Span),
+    Transition(DeclId, u32, Span),
     Command(Site),
+    Emit(DeclId, Span),
     Stop(Span),
 }
 
@@ -71,8 +72,16 @@ impl Sequence {
                 self.expected.push(Event::Stop(node.span));
                 return;
             }
-            Flow::Transition(_, variant, _) => {
-                self.expected.push(Event::Transition(variant, node.span));
+            Flow::Emit(event, ref args, _) => {
+                self.pending
+                    .push(Visit::Emit(Event::Emit(event, node.span)));
+                self.pending.push(Visit::Operands(args.clone()));
+                self.finish_walk(hir);
+                return;
+            }
+            Flow::Transition(machine, variant, _) => {
+                self.expected
+                    .push(Event::Transition(machine, variant, node.span));
                 return;
             }
             _ => return,
@@ -88,6 +97,10 @@ impl Sequence {
 
     fn walk(&mut self, hir: &Hir, root: ValueId) {
         self.pending.push(Visit::Expression(root));
+        self.finish_walk(hir);
+    }
+
+    fn finish_walk(&mut self, hir: &Hir) {
         while let Some(visit) = self.pending.pop() {
             match visit {
                 Visit::Emit(event) => self.expected.push(event),

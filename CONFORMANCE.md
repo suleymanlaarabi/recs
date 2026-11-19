@@ -166,3 +166,14 @@ diagnostic spans. The [clean GCC script](tests/support/native-acceptance.sh)
 also compiles the relation program through the CLI and from standalone C. Its
 AddressSanitizer and UndefinedBehaviorSanitizer runs include relation,
 migration, ownership, and loan paths.
+
+## Native event, state, change and cadence coverage
+
+| Contract | Native evidence |
+| --- | --- |
+| Event publication and state waves | The native host fixture observes old states in exits, new states in entries, and final-state event eligibility. Two handlers receive the same payload batch at their own phase slots. The CLI fixture checks the configured wave limit and division failure in an unconsumed emission. |
+| Component change windows | Two consumers use one named query through a function. The fixtures cover empty windows, sparse and dense writes, repeated scans, despawn compaction and generation reuse. |
+| Derivation invalidation | A chain reads a selected entity. The fixture observes an intermediate result inside the producer, a coalesced publication, a new target, and source removal. |
+| Cadences and row systems | Native cases cover tied simulation deadlines, debt across ticks and phases, real-time coalescing, and guarded row systems integrating a shared step in `f32`. |
+
+The fixtures compile with GCC at `-O0` and `-O3`. [Native host tests](src/native/tests/host.rs) · [Native CLI tests](tests/native_cli.rs)

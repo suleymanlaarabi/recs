@@ -68,7 +68,7 @@ impl Pass<'_> {
             if let Some(query) = decl.query
                 && !matches!(
                     self.hir.declaration_info[owner].kind,
-                    DeclarationKind::Query
+                    DeclarationKind::Query | DeclarationKind::System
                 )
             {
                 self.scan(owner, query, site);

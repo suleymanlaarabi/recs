@@ -78,14 +78,6 @@ impl Pass<'_> {
                 _ => {}
             }
         }
-        for (index, declaration) in self.hir.declarations.iter().enumerate() {
-            if let Some(root) = declaration.root {
-                for &local in slice(&self.hir.local_lists, declaration.row_locals.clone()) {
-                    definitions[local.index()] =
-                        Some((Site::Declaration(DeclId::from_index(index)), root));
-                }
-            }
-        }
         definitions
     }
 
@@ -252,6 +244,9 @@ impl Pass<'_> {
         // A row system binds its loans before evaluating the per-row guard.
         // A guard-only loan ends at its last use in that expression.
         for declaration in &self.hir.declarations {
+            if declaration.root.is_some() {
+                continue;
+            }
             let locals = slice(&self.hir.local_lists, declaration.row_locals.clone());
             active.clear();
             for &local in locals {
@@ -270,6 +265,13 @@ impl Pass<'_> {
             if let Some(declaration) = self.hir.declarations.get(owner)
                 && let Some(root) = declaration.root
             {
+                let entry = match self.hir.flows[root.index()].kind {
+                    Flow::QueryStart { next, .. } => match self.hir.flows[next.index()].kind {
+                        Flow::QueryNext { row, .. } => row,
+                        _ => unreachable!("query iterator"),
+                    },
+                    _ => root,
+                };
                 for pos in range.clone() {
                     if let Some(local) = used(self.events[pos]) {
                         last_use.insert(local, pos);
@@ -277,7 +279,7 @@ impl Pass<'_> {
                 }
                 for &local in slice(&self.hir.local_lists, declaration.row_locals.clone()) {
                     if let Some(loan) = loans[local.index()] {
-                        if live.contains(&(root.index(), local)) {
+                        if live.contains(&(entry.index(), local)) {
                             active.push((loan, usize::MAX));
                         } else if let Some(&end) = last_use.get(&local) {
                             self.loan_end(local, end);

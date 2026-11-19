@@ -164,30 +164,12 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 #[test]
-fn checks_unsupported_constructs_in_unused_bodies_after_frontend_verification() {
+fn native_subset_is_checked_after_frontend_verification() {
     let scratch = Scratch::new("support");
     let file = "unused.ecs";
     fs::write(
         scratch.0.join(file),
-        "event Notice(value: i32)\nfn unused() { emit Notice(1); }\nsystem Start in Startup {}\n",
-    )
-    .unwrap();
-    success(scratch.recs().args(["check", file]).output().unwrap());
-    let message = error(
-        scratch
-            .recs()
-            .args(["build", file, "--emit=c"])
-            .output()
-            .unwrap(),
-        "N007",
-    );
-    assert!(message.contains("unused.ecs:2:15"));
-    assert!(message.contains("error[N004]"));
-    assert!(!scratch.0.join("unused.c").exists());
-
-    fs::write(
-        scratch.0.join(file),
-        "struct Data(x: i32)\nquery Pending(d: changed Data)\nsystem Start in Startup {}\n",
+        "struct Data(x: i32)\nquery Pending(d: changed Data)\nitem {}\nsystem Start in Startup { item.add(Data, {1}); for d in Pending { d.x; } }\n",
     )
     .unwrap();
     success(scratch.recs().args(["check", file]).output().unwrap());
@@ -391,16 +373,15 @@ fn native_support_covers_the_existing_event_example() {
     let scratch = Scratch::new("events");
     fs::write(scratch.0.join("main.ecs"), include_str!("../main.ecs")).unwrap();
     success(scratch.recs().args(["check", "main.ecs"]).output().unwrap());
-    let diagnostics = error(
-        scratch
-            .recs()
-            .args(["build", "main.ecs", "--emit=c"])
-            .output()
-            .unwrap(),
-        "N004",
-    );
-    assert!(diagnostics.contains("native event delivery is unsupported"));
-    assert!(!scratch.0.join("main.c").exists());
+    for optimization in ["-O0", "-O3"] {
+        success(
+            scratch
+                .recs()
+                .args(["run", "main.ecs", optimization, "--ticks", "12"])
+                .output()
+                .unwrap(),
+        );
+    }
 }
 
 #[test]
@@ -408,46 +389,14 @@ fn native_limits_fail_at_the_unsupported_source() {
     let scratch = Scratch::new("native-limits");
     for (program, code, unsupported) in [
         (
-            "state First { A }\nstate Second { B }",
-            "N012",
-            "state Second",
-        ),
-        (
-            "derive First = true;\nderive Second = false;",
-            "N013",
-            "derive Second",
-        ),
-        (
-            "state Mode { On }\nderive Active = Mode.On;",
-            "N013",
-            "Mode.On",
-        ),
-        (
-            "state Mode { A, B }\non enter Mode.A { if false { transition Mode.B; } }",
-            "N012",
-            "transition Mode.B",
-        ),
-        (
-            "struct Data(x: i32)\nsystem Each for (d: Data) {}",
+            "struct Data(x: i32)\nsystem Each for (d: Data) when changed d {}",
             "N002",
-            "system Each",
-        ),
-        ("phase Timed every 2ms after Update", "N011", "phase Timed"),
-        ("system Sample every 2ms using real_time {}", "N011", "2ms"),
-        (
-            "system First every 2ms {}\nsystem Second every 3ms {}",
-            "N011",
-            "3ms",
+            "d {}",
         ),
         (
-            "mut input = 0;\nsystem Sample every 2ms when changed input {}",
-            "N011",
-            "2ms",
-        ),
-        (
-            "mut input = 0;\nsystem First when changed input {}\nsystem Second when changed input {}",
-            "N014",
-            "system Second",
+            "struct Data(x: i32)\nderive View for (d: Data) { value = d.x; }",
+            "N004",
+            "derive View",
         ),
     ] {
         fs::write(scratch.0.join("limits.ecs"), program).unwrap();
@@ -577,4 +526,56 @@ system Verify in Startup after Delete {
         let c = fs::read_to_string(scratch.0.join(migration).with_extension("c")).unwrap();
         assert_eq!(c.contains("recs_resolve_edge"), seed.is_empty());
     }
+}
+
+#[test]
+fn transition_limit_and_unconsumed_event_arguments_keep_source_locations() {
+    let scratch = Scratch::new("publication-limits");
+    fs::write(
+        scratch.0.join("cycle.ecs"),
+        "state Mode { A, B }\non enter Mode.A { transition Mode.B; }\non enter Mode.B { transition Mode.A; }\n",
+    )
+    .unwrap();
+    let output = scratch
+        .recs()
+        .args([
+            "run",
+            "cycle.ecs",
+            "--max-transition-waves",
+            "1",
+            "--ticks",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let diagnostic = error(output, "R014");
+    assert!(diagnostic.contains("cycle.ecs:3:19"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("via state hook at cycle.ecs:2:1"),
+        "{diagnostic}"
+    );
+
+    fs::write(
+        scratch.0.join("emit.ecs"),
+        "event Unused(value: i32)\nsystem Send in Startup { emit Unused(1 / 0); }\n",
+    )
+    .unwrap();
+    success(
+        scratch
+            .recs()
+            .args(["build", "emit.ecs", "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let generated = fs::read_to_string(scratch.0.join("emit.c")).unwrap();
+    assert!(!generated.contains("recs_event_queue"));
+    let diagnostic = error(
+        scratch
+            .recs()
+            .args(["run", "emit.ecs", "--ticks", "0"])
+            .output()
+            .unwrap(),
+        "N102",
+    );
+    assert!(diagnostic.contains("emit.ecs:2:"), "{diagnostic}");
 }

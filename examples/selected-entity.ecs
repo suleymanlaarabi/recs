@@ -1,0 +1,23 @@
+struct Health(value: u32)
+first { Health: {100} }
+second { Health: {75} }
+
+mut selected = first;
+mut label = "";
+
+fn selected_health() -> u32 {
+    if let health = selected[Health] {
+        return health.value;
+    }
+    return 0;
+}
+
+derive Title = "Health: {selected_health()}";
+
+system Select in Startup {
+    selected = second;
+}
+
+system FormatSelection when changed (selected, Title) {
+    label = Title;
+}

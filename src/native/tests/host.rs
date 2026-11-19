@@ -384,3 +384,306 @@ static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
         assert_eq!(success(output), b"0 0 0 \n1 4 5 ab\n2 4 5 abc\n");
     }
 }
+
+#[test]
+fn state_waves_publish_hooks_before_freezing_event_eligibility() {
+    let source = source(
+        r#"
+state Game { Menu, Loading, Running, Paused }
+state Link { Down, Up }
+mut trace = "";
+mut tick = 0;
+struct Health(value: i32)
+player { Health: {10} }
+event Hit(target: entity, damage: i32, label: string)
+phase Render after Update
+
+on enter Game.Menu as Initial { transition Game.Loading; transition Link.Up; }
+on exit Game.Menu as ExitGame { trace = "{trace} exit:{Game.Menu}/{Link.Down}"; }
+on exit Link.Down as ExitLink after ExitGame { trace = "{trace} link:{Game.Menu}"; }
+on enter Game.Loading as Load {
+    trace = "{trace} load:{Link.Up}";
+    transition Game.Running;
+    emit Hit(player, 2, "{trace}");
+}
+on enter Link.Up as LinkReady after Load {}
+on enter Game.Running as Launch { trace = "{trace} launch"; }
+
+system Produce in Update after Mirror {
+    if tick == 0 {
+        emit Hit(player, 3, "first");
+        emit Hit(player, 1, "second");
+    }
+    tick += 1;
+}
+on Hit(hit) as Apply in Render when Game.Running && Link.Up {
+    if let life = hit.target[Health] {
+        life.value -= hit.damage;
+        trace = "{trace} HP={life.value}";
+    }
+    if hit.label == "first" {
+        emit Hit(player, 1, "deferred");
+        transition Game.Paused;
+    }
+}
+on Hit(hit) as Mirror in Update when Game.Running {
+    trace = "{trace} saw={hit.damage}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "2", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().last().unwrap(),
+            "2 2 2  exit:true/true link:true load:true launch saw=2 HP=8 HP=5 HP=4 saw=3 saw=1"
+        );
+    }
+}
+
+#[test]
+fn cadence_groups_and_periodic_phases_preserve_order_and_debt() {
+    let source = source(
+        r#"
+phase Steps every 5ns after Update
+phase Render after Steps
+mut trace = "";
+fn timing() -> string { return "{time.elapsed}/{time.delta}"; }
+system Slow every 3ns before Fast { trace = "{trace} S{timing()}"; }
+system Fast every 2ns { trace = "{trace} F{timing()}"; }
+system Real every 3ns using real_time after Slow { trace = "{trace} R{timing()}"; }
+system Predict in Steps { trace = "{trace} P{timing()}"; }
+system Apply in Steps after Predict { trace = "{trace} A{timing()}"; }
+system Draw in Render { trace = "{trace} D"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_with_limit(&source, &hir, 2).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "2", "--tick-period", "7ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().last().unwrap(),
+            "2 14 14  F2ns/2ns S3ns/3ns F4ns/2ns S6ns/3ns R7ns/7ns P5ns/5ns A5ns/5ns D F6ns/2ns F8ns/2ns S9ns/3ns R14ns/7ns P10ns/5ns A10ns/5ns D"
+        );
+    }
+}
+
+#[test]
+fn static_change_windows_share_a_cursor_through_functions_and_freeze_each_pass() {
+    let source = source(
+        r#"
+struct Data(x: i32)
+tag Flag()
+a { Data: {1} }
+b { Data: {2} }
+c { Data: {3} }
+d { Data: {4} }
+e { Flag Data: {5} }
+query Pending(row: changed Data)
+mut tick = 0;
+mut trace = "";
+fn tally() -> i32 {
+    mut total = 0;
+    for row in Pending { total += row.x; }
+    return total;
+}
+fn store(x: &mut i32, next: i32) { x = next; }
+system Write {
+    tick += 1;
+    if tick == 2 { if let row = a[Data] { store(&mut row.x, 10); } }
+    if tick == 4 { for row: Data { row.x += 1; } }
+}
+system Observe after Write {
+    let count = tally();
+    if tick == 2 { if let row = b[Data] { row.x = 20; } }
+    trace = "{trace} {count}/{tally()}";
+}
+system Independent after Observe {
+    if tick == 1 || tick >= 4 {
+        trace = "{trace} [{tally()}]";
+    }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "5", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().last().unwrap(),
+            "2 5 5  15/15 [15] 10/10 20/20 47/47 [47] 0/0 [0]"
+        );
+    }
+}
+
+#[test]
+fn a_physics_phase_shares_its_step_with_guarded_row_systems() {
+    let source = source(
+        r#"
+struct Position(x: f32)
+struct Velocity(x: f32)
+phase Physics every 5ms after Update
+slow { Position: {0.0} Velocity: {0.0} }
+body { Position: {0.0} Velocity: {100.0} }
+mut trace = "";
+fn step() -> f32 { return time.delta.seconds() as f32; }
+system Advance in Physics for (pos: Position, vel: Velocity) when vel.x > 0.0 {
+    pos.x += vel.x * step();
+}
+system Sample in Shutdown {
+    if let pos = body[Position] { trace = "{pos.x}"; }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "1", "--tick-period", "20ms"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output.lines().last().unwrap(), "2 20000000 20000000 2");
+    }
+}
+
+#[test]
+fn selected_derived_values_refresh_before_reads_and_notify_after_publication() {
+    let source = source(
+        r#"
+struct Health(value: i32)
+first { Health: {3} }
+second { Health: {7} }
+mut selected = first;
+mut tick = 0;
+mut trace = "";
+fn read_health() -> i32 {
+    if let health = selected[Health] { return health.value; }
+    return 0;
+}
+derive Current = read_health();
+derive Double = Current * 2;
+derive Text = "HP {Double}";
+system Edit {
+    tick += 1;
+    if tick == 1 {
+        if let health = first[Health] {
+            health.value = 4;
+            trace = "{trace} during={Text}";
+            health.value = 3;
+        }
+    }
+    if tick == 2 { selected = second; }
+    if tick == 3 { second.remove(Health); }
+}
+system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "4", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().last().unwrap(),
+            "2 4 4  during=HP 8 watch=HP 6 watch=HP 14 watch=HP 0"
+        );
+    }
+}
+
+#[test]
+fn changed_rows_survive_compaction_and_new_generations_start_fresh() {
+    let source = source(
+        r#"
+struct Data(x: i32 = 5)
+prefab Seed { Data }
+first : Seed {}
+second : Seed {}
+query Pending(row: changed Data)
+mut tick = 0;
+mut trace = "";
+system Edit {
+    tick += 1;
+    if tick == 2 {
+        if let row = first[Data] { row.x = 99; }
+        if let row = second[Data] { row.x = 9; }
+        despawn first;
+    }
+    if tick == 3 { spawn Seed {}; }
+}
+system Watch after Edit {
+    mut sum = 0;
+    for row in Pending { sum += row.x; }
+    trace = "{trace} {sum}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "4", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output.lines().last().unwrap(), "2 4 4  10 9 5 0");
+    }
+}
+
+#[test]
+fn a_handler_defers_its_own_new_batch_until_the_next_slot() {
+    let source = source(
+        r#"
+event Step(value: i32)
+mut trace = "";
+system Start in Startup { emit Step(1); emit Step(2); }
+on Step(step) {
+    trace = "{trace} {step.value}";
+    if step.value < 3 { emit Step(step.value + 2); }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "2", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            ["0 0 0 ", "1 1 1  1 2", "1 2 2  1 2 3 4", "2 2 2  1 2 3 4"]
+        );
+    }
+}

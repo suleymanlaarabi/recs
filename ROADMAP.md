@@ -146,24 +146,30 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.3. Événements et changements
 
-- [ ] Générer les listes de destinataires et les tampons typés d’événements. Partager chaque lot par référence entre consommateurs. Pour un événement sans consommateur, conserver les effets et erreurs de ses arguments et éliminer le tampon.
+**Native status.** Typed event batches, frozen eligibility and captured delivery run in the native backend. Changed queries support component rows in static and dynamic tables with per-consumer cursors and sparse or dense traversal. Spawn, in-place replacement and despawn update their version indexes. Version tracking across archetype migrations and for relations is pending.
+
+- [x] Générer les listes de destinataires et les tampons typés d’événements. Partager chaque lot par référence entre consommateurs. Pour un événement sans consommateur, conserver les effets et erreurs de ses arguments et éliminer le tampon.
 - [ ] Appliquer les commandes structurelles puis les transitions/hooks avant publication des événements du producteur ; figer l'éligibilité des consommateurs pour chaque lot, conformément à la RFC.
-- [ ] Gérer plusieurs producteurs et consommateurs, l'ordre des lots, les événements sans consommateur et leur libération après les dernières lectures. Conserver les lots par consommateur jusqu'au prochain créneau de sa phase, sans changer leur éligibilité ; libérer les attentes restantes après `Shutdown`.
-- [ ] Capturer les lots à l’entrée du handler, exécuter chaque événement dans l’ordre avec écritures immédiatement visibles, puis publier une fois par lot ; reporter tout lot reçu après la capture. Traiter tous les événements capturés sans plafond global d’invocations.
-- [ ] Respecter les conflits entre événements visant une même entité ; ne pas paralléliser ces écritures par simple découpage du tampon.
+- [x] Gérer plusieurs producteurs et consommateurs, l'ordre des lots, les événements sans consommateur et leur libération après les dernières lectures. Conserver les lots par consommateur jusqu'au prochain créneau de sa phase, sans changer leur éligibilité ; libérer les attentes restantes après `Shutdown`.
+- [x] Capturer les lots à l’entrée du handler, exécuter chaque événement dans l’ordre avec écritures immédiatement visibles, puis publier une fois par lot ; reporter tout lot reçu après la capture. Traiter tous les événements capturés sans plafond global d’invocations.
+- [x] Respecter les conflits entre événements visant une même entité ; ne pas paralléliser ces écritures par simple découpage du tampon.
 - [ ] Suivre uniquement les données observées. Figer la fenêtre `changed` à l’entrée du corps ou du lot et garder un curseur par consommateur et requête. Au succès, avancer les requêtes parcourues jusqu’à cette borne, en laissant les écritures de la publication courante pour le passage suivant.
 - [ ] Indexer au plus la dernière version publiée par ligne vivante et composant suivi. Tester le résultat vide, les fenêtres rares et denses, les migrations, la suppression et la réutilisation d’un index d’entité. Vérifier qu’un consommateur suspendu conserve les changements sans retenir les écritures intermédiaires.
 - [ ] Inclure mutations via fonctions, accès directs, relations, ajouts et publications dans ce suivi. Rendre les écritures immédiatement lisibles dans le corps courant, sans déclencher de réaction avant publication ; conserver la composition des requêtes jusqu'à celle-ci.
 
 ### 3.4. États et transitions
 
-- [ ] Implémenter plusieurs machines globales indépendantes, leurs états initiaux et les conditions composées d'activation.
-- [ ] Compile ordered exit and entry hook routes per machine and variant. Dispatch only the routes required by each publication wave. Preserve exit/commit/enter order, per-hook command publication and intermediate observations.
-- [ ] Regrouper les demandes identiques et diagnostiquer les destinations contradictoires d’une même vague, même entre hooks ordonnés ; respecter les publications de producteurs distincts explicitement ordonnés.
-- [ ] Regrouper les demandes de tous les hooks dans la vague suivante ; vérifier ses contradictions avant les sorties, exécuter toutes les sorties puis tous les changements d’état puis toutes les entrées. Appliquer les commandes à la fin de chaque hook, différer notifications et éligibilité des événements jusqu’aux états finaux ; couvrir aussi les hooks initiaux et la limite de 1 024 vagues par publication, configurable par `--max-transition-waves N`.
+**Native status.** State waves dispatch compiled hook routes, preserve intermediate hook observations and report conflicts and wave limits. Final-state activation updates are indexed for direct state predicates in cadence and reaction conditions.
+
+- [x] Implémenter plusieurs machines globales indépendantes, leurs états initiaux et les conditions composées d'activation.
+- [x] Compile ordered exit and entry hook routes per machine and variant. Dispatch only the routes required by each publication wave. Preserve exit/commit/enter order, per-hook command publication and intermediate observations.
+- [x] Regrouper les demandes identiques et diagnostiquer les destinations contradictoires d’une même vague, même entre hooks ordonnés ; respecter les publications de producteurs distincts explicitement ordonnés.
+- [x] Regrouper les demandes de tous les hooks dans la vague suivante ; vérifier ses contradictions avant les sorties, exécuter toutes les sorties puis tous les changements d’état puis toutes les entrées. Appliquer les commandes à la fin de chaque hook, différer notifications et éligibilité des événements jusqu’aux états finaux ; couvrir aussi les hooks initiaux et la limite de 1 024 vagues par publication, configurable par `--max-transition-waves N`.
 - [ ] Indexer les conditions par machine d’état. Réévaluer les conditions affectées, actualiser les réactions et échéanciers concernés et préserver les lots d’événements déjà acceptés.
 
 ### 3.5. Dérivations et réactivité pour la présentation
+
+**Native status.** Global derived values and reactions run with typed caches, immediate invalidation and comparisons at publication. World-dependent calculations use conservative invalidation. Ordinary row systems and row guards run in batches. Projection storage, per-row reactions and precise dynamic subscriptions are pending.
 
 - [ ] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
 - [ ] Générer les composants calculés de `derive ... for (...)`, leurs champs inférés et leurs filtres. Les alias et paramètres en lecture désignent la projection et relisent son cache à jour. Générer au besoin un réemprunt temporaire en lecture des sources actives. Refuser les mutations explicites et les projections relationnelles à plusieurs lignes par entité.
@@ -183,11 +189,13 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.6. Horloges et systèmes périodiques
 
-- [ ] Implémenter les accumulateurs de simulation, les échéances en durées entières, `duration.seconds()` et le contexte `time.delta`/`time.elapsed` transmis aux fonctions ; comparer une intégration physique en `f32` à son résultat attendu.
-- [ ] Exécuter les phases dans leur ordre, puis leurs échéances chronologiquement par horloge ; les phases suivantes voient le dernier état publié même si une dette reste dans une phase précédente.
-- [ ] Répéter tout le graphe d'une phase périodique par pas avec un contexte temporel commun, places fixes et publications terminées entre pas ; refuser `every` sur ses systèmes et sur les systèmes de cycle de vie.
-- [ ] Contracter les systèmes périodiques en un groupe par horloge dans chaque phase ordinaire. Indexer les échéances par date et départager les dates égales par le rang interne compilé. Appliquer les contraintes externes au groupe entier, diagnostiquer tout entrelacement impossible et reporter les échéances bloquées par le plafond de rattrapage.
-- [ ] Implémenter l'horloge monotone réelle, le regroupement des échéances manquées, le delta réel et la cadence sans dérive cumulative.
+**Native status.** Simulation and monotonic clocks execute compiled cadence groups and periodic phase schedules. The CLI accepts `--max-catch-up` and `--report-lag`. Direct state predicates control cadence activation.
+
+- [x] Implémenter les accumulateurs de simulation, les échéances en durées entières, `duration.seconds()` et le contexte `time.delta`/`time.elapsed` transmis aux fonctions ; comparer une intégration physique en `f32` à son résultat attendu.
+- [x] Exécuter les phases dans leur ordre, puis leurs échéances chronologiquement par horloge ; les phases suivantes voient le dernier état publié même si une dette reste dans une phase précédente.
+- [x] Répéter tout le graphe d'une phase périodique par pas avec un contexte temporel commun, places fixes et publications terminées entre pas ; refuser `every` sur ses systèmes et sur les systèmes de cycle de vie.
+- [x] Contracter les systèmes périodiques en un groupe par horloge dans chaque phase ordinaire. Indexer les échéances par date et départager les dates égales par le rang interne compilé. Appliquer les contraintes externes au groupe entier, diagnostiquer tout entrelacement impossible et reporter les échéances bloquées par le plafond de rattrapage.
+- [x] Implémenter l'horloge monotone réelle, le regroupement des échéances manquées, le delta réel et la cadence sans dérive cumulative.
 - [ ] Indexer les cadences par machine d’état. Après stabilisation des hooks, mettre à jour les cadences concernées par une modification d’état final. Effacer la dette à la désactivation et repartir de l’heure figée au début du tick (zéro avant le premier tick) à la réactivation, y compris pendant un rattrapage.
 - [ ] Combiner cadence et sources `changed` : consommer l'échéance sans invocation si aucune invalidation n'est en attente, sans perdre une modification pendant l'inactivité.
 - [ ] Exposer la configuration du rattrapage et les diagnostics de retard ; tester débordements, avancements nuls et grands sauts sans utiliser l'horloge murale dans les tests.
