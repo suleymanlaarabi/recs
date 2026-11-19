@@ -15,12 +15,21 @@ typedef struct {
     uint64_t hash;
 #endif
     const recs_column_ops *ops;
+#ifdef RECS_MIGRATING_CHANGES
+    bool tracked;
+#endif
+#ifdef RECS_CHANGE_ADDRESSES
+    size_t tracked_stride;
+#endif
 } recs_key;
 
 typedef struct {
     const recs_key *key;
     void *base;
     const void *image;
+#ifdef RECS_MIGRATING_CHANGES
+    recs_changed_column *versions;
+#endif
 } recs_entry;
 
 typedef struct {
@@ -33,6 +42,13 @@ typedef struct {
     const uint64_t *image;
     recs_entry *entries;
     const uint32_t *columns;
+#ifdef RECS_MIGRATING_CHANGES
+    uint32_t tracked;
+    const uint32_t *version_columns;
+#ifdef RECS_RUNTIME_ARCHETYPES
+    recs_changed_column *allocated_versions;
+#endif
+#endif
 } recs_table;
 
 typedef struct {
@@ -77,7 +93,16 @@ static __attribute__((cold, noinline)) void recs_grow_archetype(
     table->entities = RECS_GROW(table->entities, table->image, table->count, capacity, site);
     for (uint32_t i = 0; i < table->stored; ++i) {
         recs_entry *entry = &table->entries[table->columns[i]];
+#ifdef RECS_CHANGE_ADDRESSES
+        const size_t stride = entry->key->tracked_stride;
+        if (stride && entry->base)
+            recs_remove_change_address((uintptr_t)entry->base);
+#endif
         entry->base = entry->key->ops->grow(entry->base, entry->image, table->count, capacity, site);
+#ifdef RECS_CHANGE_ADDRESSES
+        if (stride)
+            recs_add_change_address(entry->base, (size_t)capacity * stride, entry->versions, entry->key->id, site);
+#endif
     }
     table->capacity = capacity;
 }
@@ -106,6 +131,10 @@ static void recs_erase_row(recs_table *table, uint32_t row)
         entry->key->ops->drop(entry->base, row);
     }
     const uint32_t last = --table->count;
+#ifdef RECS_MIGRATING_CHANGES
+    for (uint32_t i = 0; i < table->tracked; ++i)
+        recs_erase_heap_row(table->entries[table->version_columns[i]].versions, row, last);
+#endif
     if (row == last)
         return;
     for (uint32_t i = 0; i < table->stored; ++i) {
@@ -117,7 +146,8 @@ static void recs_erase_row(recs_table *table, uint32_t row)
 #endif
 
 static inline uint32_t recs_migrate(const recs_edge *edge, recs_table *source,
-    recs_slot *slot, uint64_t entity, recs_drop drop, recs_move fill_removed, const char *site)
+    recs_slot *slot, uint64_t entity, bool add, recs_drop drop, recs_move fill_removed,
+    const char *site)
 {
     recs_table *target = edge->target;
     const uint32_t to = recs_append_row(target, entity, site);
@@ -126,6 +156,21 @@ static inline uint32_t recs_migrate(const recs_edge *edge, recs_table *source,
         drop(source->entries[edge->column].base, from);
 
     const uint32_t last = --source->count;
+#ifdef RECS_MIGRATING_CHANGES
+    for (uint32_t i = 0; i < source->tracked; ++i) {
+        const uint32_t index = source->version_columns[i];
+        recs_changed_column *versions = source->entries[index].versions;
+        if (!add && index == edge->column) {
+            recs_erase_heap_row(versions, from, last);
+        } else {
+            const uint32_t output = add ? index + (index >= edge->column)
+                : index - (index > edge->column);
+            recs_transfer_heap_row(target->entries[output].versions, to, versions, from, last, site);
+        }
+    }
+#else
+    (void)add;
+#endif
     if (from == last) {
         for (uint32_t i = 0; i < edge->retained; ++i) {
             const recs_transfer *transfer = &edge->transfers[i];
@@ -152,6 +197,13 @@ static inline uint32_t recs_migrate(const recs_edge *edge, recs_table *source,
 
 static void recs_drop_table(recs_table *table)
 {
+#ifdef RECS_MIGRATING_CHANGES
+    for (uint32_t i = 0; i < table->tracked; ++i)
+        recs_drop_change_heap(table->entries[table->version_columns[i]].versions);
+#ifdef RECS_RUNTIME_ARCHETYPES
+    free(table->allocated_versions);
+#endif
+#endif
     for (uint32_t i = 0; i < table->owned; ++i) {
         const recs_entry *entry = &table->entries[table->columns[i]];
         const recs_drop drop = entry->key->ops->drop;

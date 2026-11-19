@@ -26,7 +26,10 @@ impl C<'_, '_> {
         let term = scan.pairs[0];
         let relation = term.relation.index();
         let pair = format!("q{id}_p{}", term.index);
-        if let Some(target) = term.target {
+        if term.filter == Filter::Changed {
+            writeln!(self.out, "q{id}_pair_next:;").unwrap();
+            self.changed_pair_driver(id, &pair, term, end.0);
+        } else if let Some(target) = term.target {
             let target = self.module.world.location(target).handle();
             self.line(format_args!("{pair} = recs_pair_next(&r{relation}, 1, UINT64_C({target}), r{relation}.rows[{pair} - 1].link[1].next);"));
             self.line(format_args!("goto q{id}_body;"));
@@ -62,6 +65,87 @@ impl C<'_, '_> {
         }
         self.row_guard(id, &format!("b{}", repeat.0));
         self.line(format_args!("goto b{};", row.0));
+    }
+
+    fn changed_pair_driver(
+        &mut self,
+        id: usize,
+        pair: &str,
+        term: crate::native::world::PairTerm,
+        end: usize,
+    ) {
+        let relation = term.relation.index();
+        let column = format!("r{relation}_versions");
+        let target = term
+            .target
+            .map(|target| self.module.world.location(target).handle());
+        self.line(format_args!("if (q{id}_sparse) {{"));
+        self.indent += 1;
+        if self.migrating_changes() {
+            self.line(format_args!(
+                "q{id}_heap = recs_next_heap_change(&{column}, q{id}_heap, q{id}_last);"
+            ));
+            self.line(format_args!(
+                "if (q{id}_heap == UINT32_MAX) goto q{id}_done;"
+            ));
+            self.line(format_args!("{pair} = {column}.heap[q{id}_heap] + 1;"));
+        } else {
+            self.line(format_args!("{pair} = {column}.rows[{pair} - 1].older;"));
+            self.line(format_args!(
+                "if (!{pair} || {column}.rows[{pair} - 1].version <= q{id}_last) goto q{id}_done;"
+            ));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}} else {{"));
+        self.indent += 1;
+        if let Some(target) = target {
+            self.line(format_args!("{pair} = recs_pair_next(&r{relation}, 1, UINT64_C({target}), r{relation}.rows[{pair} - 1].link[1].next);"));
+        } else {
+            self.line(format_args!("++{pair};"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.line(format_args!("goto q{id}_body;"));
+        writeln!(self.out, "q{id}_done:;").unwrap();
+        self.line(format_args!("goto b{end};"));
+        writeln!(self.out, "q{id}_setup:;").unwrap();
+        self.line(format_args!(
+            "if (q{id}_seen && !recs_changed_since(&{column}, q{id}_last)) goto q{id}_done;"
+        ));
+        self.line(format_args!(
+            "q{id}_sparse = q{id}_seen && recs_sparse_window(&{column}, r{relation}.count);"
+        ));
+        self.line(format_args!("if (q{id}_sparse) {{"));
+        self.indent += 1;
+        if self.migrating_changes() {
+            self.line(format_args!(
+                "q{id}_heap = 0; {pair} = {column}.heap[0] + 1;"
+            ));
+        } else {
+            self.line(format_args!("{pair} = {column}.newest;"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}} else {{"));
+        self.indent += 1;
+        if let Some(target) = target {
+            self.line(format_args!(
+                "{pair} = recs_pair_first(&r{relation}, 1, UINT64_C({target}));"
+            ));
+        } else {
+            self.line(format_args!("{pair} = 1;"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        writeln!(self.out, "q{id}_body:;").unwrap();
+        if let Some(target) = target {
+            self.line(format_args!("if (!{pair}) goto q{id}_done;"));
+            self.line(format_args!("if (q{id}_sparse && r{relation}.rows[{pair} - 1].endpoint[1] != UINT64_C({target})) goto q{id}_pair_next;"));
+        } else {
+            self.line(format_args!(
+                "if ({pair} > r{relation}.count) goto q{id}_done;"
+            ));
+        }
+        self.line(format_args!("if (q{id}_seen && !q{id}_sparse && recs_row_version(&{column}, {pair} - 1) <= q{id}_last) goto q{id}_pair_next;"));
     }
 
     pub(super) fn pair_scan_locals(&mut self, id: usize) {
@@ -158,13 +242,15 @@ impl C<'_, '_> {
             };
             match term.filter {
                 Filter::Excluded => self.line(format_args!("if ({find}) goto q{id}_source_next;")),
-                Filter::Required | Filter::Optional => {
+                Filter::Required | Filter::Optional | Filter::Changed => {
                     self.line(format_args!("q{id}_p{index} = {find};"));
-                    if term.filter == Filter::Required {
+                    if term.filter != Filter::Optional {
                         self.line(format_args!("if (!q{id}_p{index}) goto q{id}_source_next;"));
                     }
+                    if term.filter == Filter::Changed {
+                        self.filter_pair_change(id, *term, &format!("q{id}_source_next"));
+                    }
                 }
-                Filter::Changed => unreachable!("unsupported changed pair"),
             }
         }
         for term in scan.pairs.iter().filter(|term| wildcard(term)) {
@@ -175,13 +261,22 @@ impl C<'_, '_> {
             ));
             // Another term has no choices for this source. Advancing the
             // prefix cannot change that, so skip the entire source.
-            if term.filter == Filter::Required {
+            if term.filter != Filter::Optional {
                 self.line(format_args!("if (!q{id}_p{index}) goto q{id}_source_next;"));
             }
             if !self.module.relations[&relation].exclusive {
                 writeln!(self.out, "q{id}_resume{index}:;").unwrap();
             }
+            if term.filter == Filter::Changed {
+                self.filter_pair_change(id, *term, &format!("q{id}_step{index}"));
+            }
         }
+    }
+
+    fn filter_pair_change(&mut self, id: usize, term: crate::native::world::PairTerm, skip: &str) {
+        let index = term.index;
+        let relation = term.relation.index();
+        self.line(format_args!("if (q{id}_seen && recs_row_version(&r{relation}_versions, q{id}_p{index} - 1) <= q{id}_last) goto {skip};"));
     }
 
     pub(super) fn bind_pair_row(&mut self, id: usize, local: LocalId, binding: Binding) -> bool {

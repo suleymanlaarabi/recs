@@ -52,8 +52,21 @@ impl C<'_, '_> {
             } else {
                 String::new()
             };
+            let tracked = self.module.host.versioned.contains(&index);
+            let mut observation = String::new();
+            if self.migrating_changes() {
+                observation = format!(", {tracked}");
+                if self.change_addresses() {
+                    let stride = if self.change_address_for(index) {
+                        format!("sizeof({})", c_type(Type::Record(component)))
+                    } else {
+                        "0".into()
+                    };
+                    observation.push_str(&format!(", {stride}"));
+                }
+            }
             self.line(format_args!(
-                "static const recs_key recs_key_{index} = {{ {index}, {hash}{ops} }};"
+                "static const recs_key recs_key_{index} = {{ {index}, {hash}{ops}{observation} }};"
             ));
         }
 
@@ -91,8 +104,17 @@ impl C<'_, '_> {
                 self.line(format_args!("static recs_entry recs_entries_{id}[] = {{"));
                 self.indent += 1;
                 for (&key, image) in table.signature.iter().zip(images) {
+                    let mut versions = String::new();
+                    if self.migrating_changes() {
+                        let resource = key.index();
+                        versions = if self.module.host.versioned.contains(&resource) {
+                            format!(", &recs_versions_{id}_{resource}")
+                        } else {
+                            ", NULL".into()
+                        };
+                    }
                     self.line(format_args!(
-                        "{{ &recs_key_{}, {image}, {image} }},",
+                        "{{ &recs_key_{}, {image}, {image}{versions} }},",
                         key.index()
                     ));
                 }
@@ -129,7 +151,39 @@ impl C<'_, '_> {
             } else {
                 String::new()
             };
-            self.line(format_args!("static recs_table recs_table_{id} = {{ {id}, {len}, {len}, {width}, {stored_count}, {owned_count}, {hash}{entities}, {entities}, {entries}, {columns} }};"));
+            let observation = if self.migrating_changes() {
+                let tracked: Vec<_> = table
+                    .signature
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, key)| {
+                        self.module
+                            .host
+                            .versioned
+                            .contains(&key.index())
+                            .then_some(index)
+                    })
+                    .collect();
+                let count = tracked.len();
+                let indices = if count == 0 {
+                    "NULL".into()
+                } else {
+                    let name = format!("recs_version_columns_{id}");
+                    let indices = tracked
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.line(format_args!(
+                        "static const uint32_t {name}[] = {{ {indices} }};"
+                    ));
+                    name
+                };
+                format!(", .tracked = {count}, .version_columns = {indices}")
+            } else {
+                String::new()
+            };
+            self.line(format_args!("static recs_table recs_table_{id} = {{ {id}, {len}, {len}, {width}, {stored_count}, {owned_count}, {hash}{entities}, {entities}, {entries}, {columns}{observation} }};"));
         }
         let count = world.tables.len();
         assert_ne!(count, 0, "a migration needs an entity or spawn table");
@@ -256,8 +310,14 @@ impl C<'_, '_> {
         } else {
             ("bool".into(), "false")
         };
+        let bind = self.module.host.point_version_components.contains(&id);
+        let outputs = if bind {
+            ", recs_changed_column **versions, uint32_t *row"
+        } else {
+            ""
+        };
         self.line(format_args!(
-            "static inline {result} recs_find_{id}(uint64_t entity) {{"
+            "static inline {result} recs_find_{id}(uint64_t entity{outputs}) {{"
         ));
         self.indent += 1;
         self.line(format_args!(
@@ -271,7 +331,18 @@ impl C<'_, '_> {
             "const uint32_t index = recs_key_index(table, {id});"
         ));
         if address {
-            self.line(format_args!("return index == UINT32_MAX ? NULL : ({cty} *)table->entries[index].base + slot->row;"));
+            if bind {
+                self.line(format_args!("if (index == UINT32_MAX) return NULL;"));
+                self.line(format_args!(
+                    "const recs_entry *entry = &table->entries[index];"
+                ));
+                self.line(format_args!(
+                    "if (versions) {{ *versions = entry->versions; *row = slot->row; }}"
+                ));
+                self.line(format_args!("return ({cty} *)entry->base + slot->row;"));
+            } else {
+                self.line(format_args!("return index == UINT32_MAX ? NULL : ({cty} *)table->entries[index].base + slot->row;"));
+            }
         } else {
             self.line(format_args!("return index != UINT32_MAX;"));
         }
@@ -295,6 +366,12 @@ impl C<'_, '_> {
         }
         self.apply_fields(id, command, table, "row", false);
         self.publish_row(table);
+        let tracked: Vec<_> = self.change_columns(table).collect();
+        for component in tracked {
+            self.line(format_args!(
+                "recs_mark_change(&recs_versions_{table}_{component}, row, cmd.site);"
+            ));
+        }
     }
 
     pub(super) fn archetype_drop(&mut self) {

@@ -287,7 +287,7 @@ impl WorldUse {
                                     .then_some(term.filter)
                             })
                             .find_map(|filter| match filter {
-                                Filter::Required => Some(Availability::Always),
+                                Filter::Required | Filter::Changed => Some(Availability::Always),
                                 Filter::Excluded => Some(Availability::Never),
                                 _ => None,
                             })
@@ -391,7 +391,7 @@ impl WorldUse {
                                 Match::Component(id)
                                     if matches!(
                                         term.filter,
-                                        Filter::Required | Filter::Excluded
+                                        Filter::Required | Filter::Excluded | Filter::Changed
                                     ) =>
                                 {
                                     Some((id, term.filter))
@@ -408,6 +408,12 @@ impl WorldUse {
                     index
                 });
                 let query = &mut result.query_matches[plan.query_match];
+                if let Some(tracked) = module.host.changed_scans.get(&id) {
+                    query.columns.extend(tracked);
+                }
+                if let Some(tracked) = module.host.scan_version_columns.get(&id) {
+                    query.columns.extend(tracked);
+                }
                 for col in &plan.columns {
                     let index = col.component.index();
                     let address = col.address && col.availability != Availability::Never;

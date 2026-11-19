@@ -164,25 +164,9 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 #[test]
-fn native_subset_is_checked_after_frontend_verification() {
+fn native_build_verifies_frontend_before_lowering() {
     let scratch = Scratch::new("support");
     let file = "unused.ecs";
-    fs::write(
-        scratch.0.join(file),
-        "struct Data(x: i32)\nquery Pending(d: changed Data)\nitem {}\nsystem Start in Startup { item.add(Data, {1}); for d in Pending { d.x; } }\n",
-    )
-    .unwrap();
-    success(scratch.recs().args(["check", file]).output().unwrap());
-    let message = error(
-        scratch
-            .recs()
-            .args(["build", file, "--emit=c"])
-            .output()
-            .unwrap(),
-        "N006",
-    );
-    assert!(message.contains("unused.ecs:2:15"));
-
     fs::write(scratch.0.join(file), "fn unused() { missing(); }\n").unwrap();
     let message = error(
         scratch.recs().args(["build", file]).output().unwrap(),
@@ -231,6 +215,14 @@ fn native_example_runs_and_rejects_invalid_host_options() {
             .output()
             .unwrap(),
     );
+    let lag = Command::new(&host)
+        .args(["--ticks", "1", "--tick-period", "10s", "--report-lag"])
+        .output()
+        .unwrap();
+    let warnings = String::from_utf8(lag.stderr.clone()).unwrap();
+    success(lag);
+    assert_eq!(warnings.matches("warning[R016]").count(), 1);
+    assert!(warnings.contains("host.ecs:"));
     for (flag, value) in [
         ("--ticks", "-1"),
         ("--ticks", "18446744073709551616"),
@@ -369,15 +361,24 @@ exec "$REAL_GCC" "$@"
 }
 
 #[test]
-fn native_support_covers_the_existing_event_example() {
+fn native_event_example_leaves_the_player_at_ninety_health_after_one_tick() {
     let scratch = Scratch::new("events");
-    fs::write(scratch.0.join("main.ecs"), include_str!("../main.ecs")).unwrap();
-    success(scratch.recs().args(["check", "main.ecs"]).output().unwrap());
+    let source = concat!(
+        include_str!("../main.ecs"),
+        r#"
+mut actual = 0u32;
+system ObserveHealth in Shutdown {
+    if let health = player[Health] { actual = health.value; }
+    if actual != 90u32 { actual /= actual - actual; }
+}
+"#
+    );
+    fs::write(scratch.0.join("main.ecs"), source).unwrap();
     for optimization in ["-O0", "-O3"] {
         success(
             scratch
                 .recs()
-                .args(["run", "main.ecs", optimization, "--ticks", "12"])
+                .args(["run", "main.ecs", optimization, "--ticks", "1"])
                 .output()
                 .unwrap(),
         );

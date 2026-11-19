@@ -1,7 +1,11 @@
 // Unpublished writes are coalesced independently of the published row index.
 typedef struct {
     uint64_t version;
+#ifdef RECS_MIGRATING_CHANGES
+    uint32_t position;
+#else
     uint32_t older, newer;
+#endif
 #ifdef RECS_DYNAMIC_CHANGES
     size_t pending;
 #endif
@@ -15,8 +19,14 @@ typedef struct {
 #else
     uint64_t *pending;
 #endif
+#ifdef RECS_MIGRATING_CHANGES
+    uint32_t *heap;
+    uint64_t recent_version;
+    uint32_t count, heap_capacity, recent;
+#else
     uint64_t latest;
     uint32_t newest, recent;
+#endif
 } recs_changed_column;
 
 typedef struct {
@@ -68,8 +78,11 @@ static inline void recs_mark_change(recs_changed_column *column, uint32_t row, c
     recs_changes[recs_changes_count++] = (recs_pending_change){column, row};
 }
 
+#ifndef RECS_MIGRATING_CHANGES
 static inline void recs_erase_change_row(recs_changed_column *column, uint32_t index, uint32_t last)
 {
+    if (index >= column->capacity)
+        return;
     recs_changed_row *rows = column->rows;
     recs_changed_row *row = &rows[index];
     if (row->pending)
@@ -80,7 +93,7 @@ static inline void recs_erase_change_row(recs_changed_column *column, uint32_t i
         rows[row->newer - 1].older = row->older;
     if (column->newest == index + 1)
         column->newest = row->older;
-    if (index != last) {
+    if (index != last && last < column->capacity) {
         *row = rows[last];
         if (row->older)
             rows[row->older - 1].newer = index + 1;
@@ -90,10 +103,13 @@ static inline void recs_erase_change_row(recs_changed_column *column, uint32_t i
             column->newest = index + 1;
         if (row->pending)
             recs_changes[row->pending - 1].row = index;
+        rows[last] = (recs_changed_row){0};
+    } else {
+        *row = (recs_changed_row){0};
     }
-    rows[last] = (recs_changed_row){0};
     column->latest = column->newest ? rows[column->newest - 1].version : 0;
 }
+#endif
 #else
 static inline void recs_mark_change(recs_changed_column *column, uint32_t row, const char *site)
 {
@@ -109,45 +125,27 @@ static inline void recs_mark_change(recs_changed_column *column, uint32_t row, c
 
 #endif
 
-static void recs_publish_changes(void)
+#ifdef RECS_DYNAMIC_CHANGES
+static inline uint64_t recs_row_version(const recs_changed_column *column, uint32_t row)
 {
-    if (!recs_changes_count)
-        return;
-    if (recs_change_version == UINT64_MAX)
-        recs_fail("R017", "change tracking", "change version overflow");
-    const uint64_t version = ++recs_change_version;
-    for (size_t i = 0; i < recs_changes_count; ++i) {
-        recs_changed_column *column = recs_changes[i].column;
-#ifdef RECS_DYNAMIC_CHANGES
-        if (!column)
-            continue;
+    return row < column->capacity ? column->rows[row].version : 0;
+}
 #endif
-        const uint32_t index = recs_changes[i].row;
-        recs_changed_row *rows = column->rows;
-        recs_changed_row *row = &rows[index];
-        const uint32_t row_id = index + 1;
-        if (column->newest != row_id) {
-            if (row->older)
-                rows[row->older - 1].newer = row->newer;
-            if (row->newer)
-                rows[row->newer - 1].older = row->older;
-            if (column->newest)
-                rows[column->newest - 1].newer = row_id;
-            row->older = column->newest;
-            row->newer = 0;
-            column->newest = row_id;
-        }
-        row->version = version;
-#ifdef RECS_DYNAMIC_CHANGES
-        row->pending = 0;
+
+static inline bool recs_changed_since(const recs_changed_column *column, uint64_t last)
+{
+#ifdef RECS_MIGRATING_CHANGES
+    return column->count && column->rows[column->heap[0]].version > last;
 #else
-        column->pending[index / 64] &= ~(UINT64_C(1) << (index % 64));
+    return column->latest > last;
 #endif
-        if (column->latest != version) {
-            column->latest = version;
-            column->recent = 0;
-        }
-        ++column->recent;
-    }
-    recs_changes_count = 0;
+}
+
+static inline bool recs_sparse_window(const recs_changed_column *column, uint32_t rows)
+{
+#ifdef RECS_MIGRATING_CHANGES
+    if (column->recent_version != recs_change_version)
+        return true;
+#endif
+    return column->recent < rows / 2 + (rows & 1);
 }

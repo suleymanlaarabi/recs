@@ -119,7 +119,7 @@ impl C<'_, '_> {
                 ));
                 self.indent += 1;
                 for id in derives {
-                    self.line(format_args!("recs_derive_status_{id} = 1;"));
+                    self.invalidate_derivation(*id);
                 }
                 self.indent -= 1;
                 self.line(format_args!("}}"));

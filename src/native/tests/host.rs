@@ -687,3 +687,234 @@ on Step(step) {
         );
     }
 }
+
+#[test]
+fn changed_versions_follow_components_across_archetypes() {
+    let source = source(
+        r#"
+struct Data(x: i32 = 5)
+struct Wide(padding: u64 = 0, x: i32 = 4)
+tag Mark()
+prefab Seed { Data }
+first : Seed {}
+second : Seed {}
+third : Seed {}
+wide { Wide }
+query Pending(row: changed Data)
+query Deferred(row: changed Data)
+query WideChanges(row: changed Wide)
+query Marked(row: changed Data, changed Mark)
+mut tick = 0;
+mut trace = "";
+fn adjust(value: &mut i32) { value += 1; }
+system Edit {
+    tick += 1;
+    if tick == 2 {
+        if let row = first[Data] { row.x += 1; }
+        if let row = second[Data] { adjust(&mut row.x); }
+        if let row = third[Data] { adjust(&mut row.x); }
+        if let row = wide[Wide] { adjust(&mut row.x); }
+        first.add(Mark);
+        despawn second;
+    }
+    if tick == 3 {
+        first.remove(Mark);
+        third.add(Mark);
+    }
+    if tick == 4 {
+        third.remove(Data);
+        first.add(Data, {10});
+    }
+    if tick == 5 {
+        third.add(Data, {20});
+        spawn Seed {};
+    }
+}
+system Watch after Edit {
+    mut sum = 0;
+    for row in Pending { sum += row.x; }
+    mut delayed = 0;
+    if tick != 2 { for row in Deferred { delayed += row.x; } }
+    mut other = 0;
+    for row in WideChanges { other += row.x; }
+    mut marked = 0;
+    if tick != 2 {
+        for row in Marked { marked += 1; }
+    }
+    trace = "{trace} {sum}/{marked}/{delayed}/{other}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "6", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().last().unwrap(),
+            "2 6 6  15/0/15/4 12/0/0/5 0/1/12/0 10/0/10/0 25/0/25/0 0/0/0/0"
+        );
+    }
+}
+
+#[test]
+fn changed_relation_rows_follow_the_live_pair_and_freeze_each_window() {
+    let text = r#"
+struct Data(x: i32 = 1)
+tag Mark()
+relation Link(weight: i32 = 4)
+relation Parent() exclusive
+a { Data (Link, left) (Link, right) (Parent, left) }
+b { (Link, left) }
+left {}
+right {}
+query Links(e: entity, pair: changed (Link, target))
+query Filtered(e: entity, Data, pair: changed (Link, left))
+query Parents(e: entity, changed (Parent, right))
+mut tick = 0;
+mut trace = "";
+fn bump(weight: &mut i32) { weight += 1; }
+system Edit {
+    tick += 1;
+    if tick == 2 {
+        if let pair = a[(Link, left)] { bump(&mut pair.weight); }
+        if let pair = a[(Link, right)] { pair.weight = 19; }
+        a.remove((Link, right));
+        a.add((Parent, right));
+        // MIGRATE
+    }
+    if tick == 3 {
+        a.add((Link, left), {9});
+        b.add((Link, right), {7});
+        a.add((Parent, right));
+    }
+    if tick == 4 { despawn left; }
+}
+system Watch after Edit {
+    mut links = 0;
+    mut selected = 0;
+    mut parents = 0;
+    for e, pair, target in Links { links += pair.weight; }
+    for e, pair in Filtered { selected += pair.weight; }
+    for e in Parents { parents += 1; }
+    trace = "{trace} {links}/{selected}/{parents}";
+}
+"#;
+    for migrate in ["", "a.add(Mark);"] {
+        let fixture = text.replace("// MIGRATE", migrate);
+        let source = source(&fixture);
+        let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let trace = declaration(&hir, &source, "trace");
+        let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&harness, opt))
+                .args(["--ticks", "5", "--tick-period", "1ns"])
+                .output()
+                .unwrap();
+            let output = String::from_utf8(success(output)).unwrap();
+            assert_eq!(
+                output.lines().last().unwrap(),
+                "2 5 5  12/4/0 5/5/1 16/9/0 0/0/0 0/0/0"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_state_predicate_in_a_pure_function_restarts_cadence_at_the_frozen_clock() {
+    let source = source(
+        r#"
+state Run { Active, Paused }
+mut tick = 0;
+mut score = 0;
+mut trace = "";
+fn active() -> bool { return Run.Active; }
+system Edit {
+    tick += 1;
+    if tick == 2 { transition Run.Paused; }
+    if tick == 3 { score += 1; }
+    if tick == 4 { transition Run.Active; }
+}
+system Sample every 2ns when active() && changed score after Edit {
+    trace = "{trace} {time.elapsed.seconds()}:{score}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "6", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        let ticks: Vec<_> = output.lines().collect();
+        assert_eq!(
+            &ticks[..6],
+            ["0 0 0 ", "1 1 1 ", "1 2 2 ", "1 3 3 ", "1 4 4 ", "1 5 5 "]
+        );
+        assert!(ticks[6].starts_with("1 6 6  ") && ticks[6].ends_with(":1"));
+    }
+}
+
+#[test]
+fn fixed_derived_readers_skip_equal_fields_and_keep_unpublished_changes() {
+    let source = source(
+        r#"
+struct View(label: u32, count: u32)
+mut raw = 0u32;
+mut tick = 0u32;
+mut trace = "";
+derive ViewData = View { label: raw / 2, count: raw };
+derive Caption = "caption {ViewData.label}";
+system Edit {
+    tick += 1;
+    if tick == 1 { raw = 1; }
+    if tick == 2 {
+        raw = 2;
+        trace = "{trace} [{Caption}]";
+        raw = 3;
+    }
+    if tick == 3 { raw = 3; }
+}
+system Watch when changed Caption after Edit { trace = "{trace} {Caption}"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let caption = declaration(&hir, &source, "Caption");
+    let code = emit_c(&source, &hir).unwrap();
+    let code = code.replace(
+        &format!("next = f{caption}();"),
+        &format!("next = (++caption_builds, f{caption}());"),
+    );
+    let code = format!("static unsigned caption_builds;\n{code}");
+    let harness = instrument(&code, trace, "")
+        .replace("putchar('\\n');", "printf(\" (%u)\\n\", caption_builds);");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "3", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            [
+                "0 0 0  (1)",
+                "1 1 1  caption 0 (1)",
+                "1 2 2  caption 0 [caption 1] caption 1 (2)",
+                "1 3 3  caption 0 [caption 1] caption 1 (2)",
+                "2 3 3  caption 0 [caption 1] caption 1 (2)",
+            ]
+        );
+    }
+}

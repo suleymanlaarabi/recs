@@ -42,6 +42,7 @@ impl C<'_, '_> {
         if self.module.commands.owns_payloads() {
             self.line(format_args!("if (atexit(recs_discard_commands)) recs_host_error(\"cannot install command cleanup\");"));
         }
+        self.initialize_change_addresses();
         self.initialize_derivation();
         for id in &self.module.schedule.facts.initial_hooks {
             if let Some(span) = plan.cascading_hooks.get(&id.index()) {

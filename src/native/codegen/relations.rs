@@ -23,6 +23,9 @@ impl C<'_, '_> {
         }
         for &id in plans.keys() {
             self.line(format_args!("static recs_relation r{id};"));
+            if self.module.host.versioned_pairs.contains(&id) {
+                self.line(format_args!("static recs_changed_column r{id}_versions;"));
+            }
         }
         if self.module.commands.has_despawn() {
             let graphs = plans
@@ -118,6 +121,11 @@ impl C<'_, '_> {
         if plan.data {
             self.line(format_args!("r{id}_values[r{id}.count] = value;"));
         }
+        if self.module.host.versioned_pairs.contains(&id) {
+            self.line(format_args!(
+                "recs_mark_change(&r{id}_versions, r{id}.count, site);"
+            ));
+        }
         self.line(format_args!(
             "recs_pair_insert(&r{id}, {route}, {indexes}, source, target);"
         ));
@@ -134,6 +142,16 @@ impl C<'_, '_> {
             self.drop_value(ty, &format!("r{id}_values[row - 1]"));
             self.line(format_args!(
                 "if (row != r{id}.count) r{id}_values[row - 1] = r{id}_values[r{id}.count - 1];"
+            ));
+        }
+        if self.module.host.versioned_pairs.contains(&id) {
+            let erase = if self.migrating_changes() {
+                "recs_erase_heap_row"
+            } else {
+                "recs_erase_change_row"
+            };
+            self.line(format_args!(
+                "{erase}(&r{id}_versions, row - 1, r{id}.count - 1);"
             ));
         }
         self.line(format_args!(
@@ -172,6 +190,15 @@ impl C<'_, '_> {
         }
         self.line(format_args!("if (row) {{"));
         self.indent += 1;
+        if self.module.host.versioned_pairs.contains(&id) {
+            if plan.data {
+                self.line(format_args!(
+                    "recs_mark_change(&r{id}_versions, row - 1, site);"
+                ));
+            } else if plan.exclusive {
+                self.line(format_args!("if (r{id}.rows[row - 1].endpoint[1] != target) recs_mark_change(&r{id}_versions, row - 1, site);"));
+            }
+        }
         if plan.exclusive {
             // Changing the target leaves the source index and payload row in place.
             self.line(format_args!(
@@ -295,6 +322,13 @@ impl C<'_, '_> {
                     self.line(format_args!("}}"));
                 }
                 self.line(format_args!("free(r{id}_values);"));
+            }
+            if self.module.host.versioned_pairs.contains(&id) {
+                if self.migrating_changes() {
+                    self.line(format_args!("recs_drop_change_heap(&r{id}_versions);"));
+                } else {
+                    self.line(format_args!("free(r{id}_versions.rows);"));
+                }
             }
             self.line(format_args!("recs_drop_relation(&r{id});"));
             if plan.add && plan.acyclic && !plan.exclusive {

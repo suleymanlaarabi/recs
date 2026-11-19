@@ -390,7 +390,7 @@ impl C<'_, '_> {
         self.indent += 1;
         self.line(format_args!("recs_publish_commands();"));
         for id in &stages.structure_derives {
-            self.line(format_args!("recs_derive_status_{id} = 1;"));
+            self.invalidate_derivation(*id);
         }
         self.indent -= 1;
         self.line(format_args!("}}"));

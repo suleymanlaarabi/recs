@@ -242,7 +242,7 @@ pub(super) fn pair_terms(hir: &Hir, query: QueryId) -> Box<[PairTerm]> {
 }
 
 pub(super) fn pair_driver(hir: &Hir, query: QueryId, pairs: &[PairTerm]) -> bool {
-    matches!(pairs, [term] if term.filter == Filter::Required)
+    matches!(pairs, [term] if matches!(term.filter, Filter::Required | Filter::Changed))
         && hir.queries[query.index()]
             .terms
             .clone()

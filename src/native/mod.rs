@@ -81,25 +81,6 @@ fn emit_with_limit(
             "record exceeds target object size",
         )]),
     })?;
-    let mut unsupported_changes = crate::source::Diagnostics::default();
-    for scan in &low.scans {
-        for raw in hir.queries[scan.query.index()].terms.clone() {
-            let term = hir.terms[raw as usize];
-            if term.filter == crate::syntax::ast::Filter::Changed
-                && (low.commands.migrates()
-                    || matches!(term.selector, crate::ir::Match::Pair { .. }))
-            {
-                unsupported_changes.push(Diagnostic::new(
-                    "N006",
-                    term.span,
-                    "native changed queries require component storage without archetype migration",
-                ));
-            }
-        }
-    }
-    if !unsupported_changes.is_empty() {
-        return Err(CompileError::Unsupported(unsupported_changes.finish()));
-    }
     let event_guard_errors: Vec<_> = low
         .host
         .handlers

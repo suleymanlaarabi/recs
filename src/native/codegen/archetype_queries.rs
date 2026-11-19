@@ -69,7 +69,7 @@ impl C<'_, '_> {
                         "const uint32_t c{key} = recs_key_index(table, {key});"
                     ));
                 }
-                let op = if filter == Filter::Required {
+                let op = if filter != Filter::Excluded {
                     "=="
                 } else {
                     "!="
@@ -151,6 +151,21 @@ impl C<'_, '_> {
         self.line(format_args!("q{id}_row = 0;"));
         if matches!(plan.source, Handles::Indirect(_)) {
             self.line(format_args!("q{id}_entities = q{id}_storage->entities;"));
+        }
+        if let Some(types) = self.module.host.changed_scans.get(&id) {
+            for ty in types {
+                self.line(format_args!(
+                    "q{id}_version_{ty} = q{id}_storage->entries[q{id}_match->c{ty}].versions;"
+                ));
+            }
+            self.bind_change_driver(id, &format!("q{id}_count"));
+        }
+        if let Some(types) = self.module.host.scan_version_columns.get(&id) {
+            for ty in types {
+                self.line(format_args!(
+                    "q{id}_write_version_{ty} = q{id}_storage->entries[q{id}_match->c{ty}].versions;"
+                ));
+            }
         }
         self.bind_pair_sources(id, None);
         for col in &plan.columns {

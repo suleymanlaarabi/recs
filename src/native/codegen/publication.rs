@@ -30,6 +30,12 @@ impl C<'_, '_> {
             if derive.reads {
                 self.line(format_args!("static {ty} recs_observe_{id}(void);"));
             }
+            if !derive.readers.is_empty() {
+                self.line(format_args!("static inline void recs_refresh_{id}(void);"));
+            }
+            if derive.parent.is_some() {
+                self.line(format_args!("static bool recs_source_changed_{id} = true;"));
+            }
             if derive.invalidated && !derive.groups.is_empty() {
                 self.line(format_args!("static {ty} recs_published_{id};"));
             }
@@ -68,17 +74,63 @@ impl C<'_, '_> {
         self.indent += 1;
         if self.module.host.cycle_checks.contains(&id) {
             self.fail_if(
-                &format!("recs_derive_status_{id} == 3"),
+                &format!("(recs_derive_status_{id} & 4)"),
                 "R015",
                 "cyclic derivation dependency",
                 derive.span,
             );
         }
-        self.line(format_args!("if (recs_derive_status_{id} != 1) return;"));
+        self.line(format_args!("if (!(recs_derive_status_{id} & 1)) return;"));
         if self.module.host.cycle_checks.contains(&id) {
-            self.line(format_args!("recs_derive_status_{id} = 3;"));
+            self.line(format_args!("recs_derive_status_{id} |= 4;"));
+        }
+        if let Some(parent) = derive.parent {
+            self.line(format_args!("recs_refresh_{parent}();"));
+            self.line(format_args!(
+                "if (!recs_source_changed_{id}) {{ recs_derive_status_{id} &= 2; return; }}"
+            ));
+            self.line(format_args!("recs_source_changed_{id} = false;"));
         }
         self.line(format_args!("{} next = f{id}();", c_type(ty)));
+        if derive
+            .readers
+            .iter()
+            .any(|reader| reader.fields.iter().any(Vec::is_empty))
+        {
+            let equal = self.derived_equal(ty, "next", &cache);
+            self.line(format_args!("if ({equal}) {{"));
+            self.indent += 1;
+            self.drop_value(ty, "next");
+            self.line(format_args!("recs_derive_status_{id} &= 2;"));
+            self.line(format_args!("return;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        for reader in &derive.readers {
+            let reader_id = reader.id;
+            if reader.fields.iter().any(Vec::is_empty) {
+                self.line(format_args!("recs_source_changed_{reader_id} = true;"));
+            } else {
+                let comparisons = reader
+                    .fields
+                    .iter()
+                    .map(|path| {
+                        let field_ty = self.module.field_types[path.last().unwrap().index()];
+                        let field = field_suffix(path);
+                        let equal = self.derived_equal(
+                            field_ty,
+                            &format!("next{field}"),
+                            &format!("{cache}{field}"),
+                        );
+                        format!("!({equal})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" || ");
+                self.line(format_args!(
+                    "if ({comparisons}) recs_source_changed_{reader_id} = true;"
+                ));
+            }
+        }
         self.drop_value(ty, &cache);
         self.line(format_args!("{cache} = next;"));
         let fresh = if subscribed { 2 } else { 0 };
@@ -106,6 +158,7 @@ impl C<'_, '_> {
         self.indent += 1;
         self.line(format_args!("if (!recs_derive_status_{id}) return;"));
         self.line(format_args!("recs_refresh_{id}();"));
+        self.line(format_args!("if (!(recs_derive_status_{id} & 2)) return;"));
         let equal = self.derived_equal(ty, &cache, &published);
         self.line(format_args!("if (!({equal})) {{"));
         self.indent += 1;
@@ -215,8 +268,8 @@ impl C<'_, '_> {
                 );
             }
             match write.signal {
-                Signal::Version(resource) => self.touch_change(resource, address, span),
-                Signal::Derivation(id) => self.line(format_args!("recs_derive_status_{id} = 1;")),
+                Signal::Version(resource) => self.touch_change(place, resource, address, span),
+                Signal::Derivation(id) => self.invalidate_derivation(id),
                 Signal::Reaction(group) => self.line(format_args!("recs_written_{group} = true;")),
             }
             if conditional {
@@ -270,6 +323,15 @@ impl C<'_, '_> {
         self.line(format_args!("{} = recs_observe_{}();", t(out), id.index()));
     }
 
+    pub(super) fn invalidate_derivation(&mut self, id: usize) {
+        let derive = &self.module.host.derives[&id];
+        if !derive.groups.is_empty() && (derive.parent.is_some() || !derive.readers.is_empty()) {
+            self.line(format_args!("recs_derive_status_{id} |= 1;"));
+        } else {
+            self.line(format_args!("recs_derive_status_{id} = 1;"));
+        }
+    }
+
     pub(super) fn notify(&mut self, stages: &Stages) {
         for id in &stages.derives {
             let derive = &self.module.host.derives[id];
@@ -297,6 +359,7 @@ impl C<'_, '_> {
         let reaction = plan.reactions.get(&index);
         let function = self.module.functions[index].as_ref().unwrap();
         let guarded = function.expression.is_some()
+            && !plan.activation_handles_condition(index)
             && plan.row_guards.get(&function.scans.start) != Some(&index);
         if reaction.is_some() {
             let pending = self.pending_reaction(index);

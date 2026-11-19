@@ -104,7 +104,12 @@ static recs_table *recs_transition_target(
     const uint32_t owned = add ? source->owned + owned_change : source->owned - owned_change;
     // The entry array is aligned for the packed column indices that follow it.
     _Static_assert(_Alignof(recs_entry) >= _Alignof(uint32_t), "column index alignment");
-    const size_t header = sizeof(recs_table_storage) + (size_t)stored * sizeof(uint32_t);
+    size_t indices = stored;
+#ifdef RECS_MIGRATING_CHANGES
+    const uint32_t tracked = add ? source->tracked + key->tracked : source->tracked - key->tracked;
+    indices += tracked;
+#endif
+    const size_t header = sizeof(recs_table_storage) + indices * sizeof(uint32_t);
     recs_table_storage *storage = recs_allocate_plan(header, width, sizeof(recs_entry), site);
     recs_table *table = &storage->table;
     recs_entry *entries = storage->entries;
@@ -117,9 +122,27 @@ static recs_table *recs_transition_target(
         if (ops)
             columns[ops->drop ? owned_at++ : plain_at++] = i;
     }
+#ifdef RECS_MIGRATING_CHANGES
+    recs_changed_column *versions = NULL;
+    uint32_t *version_columns = columns + stored;
+    if (tracked) {
+        versions = calloc(tracked, sizeof(*versions));
+        if (!versions)
+            recs_storage_error(site);
+        for (uint32_t i = 0, version = 0; i < width; ++i) {
+            if (entries[i].key->tracked) {
+                version_columns[version] = i;
+                entries[i].versions = &versions[version++];
+            }
+        }
+    }
+#endif
     *table = (recs_table){
         .id = recs_table_count, .width = width, .stored = stored, .owned = owned,
         .hash = hash, .entries = entries, .columns = columns,
+#ifdef RECS_MIGRATING_CHANGES
+        .tracked = tracked, .allocated_versions = versions, .version_columns = version_columns,
+#endif
     };
     recs_tables[recs_table_count++] = table;
     recs_signatures[at] = table;

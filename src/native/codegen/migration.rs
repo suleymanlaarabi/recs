@@ -108,17 +108,23 @@ impl C<'_, '_> {
         self.line(format_args!(
             "const recs_edge *edge = recs_edge_for_{id}(source, cmd.site);"
         ));
+        let tracked = self.module.host.versioned.contains(&key);
         if add && stored {
             self.payload_pointer(id);
             let cty = c_type(ty);
             self.line(format_args!("if (edge->target) {{"));
             self.indent += 1;
             self.line(format_args!(
-                "const uint32_t row = recs_migrate(edge, source, slot, cmd.entity, NULL, NULL, cmd.site);"
+                "const uint32_t row = recs_migrate(edge, source, slot, cmd.entity, true, NULL, NULL, cmd.site);"
             ));
             self.line(format_args!(
                 "(({cty} *)edge->target->entries[edge->column].base)[row] = payload->c{key};"
             ));
+            if tracked {
+                self.line(format_args!(
+                    "recs_mark_change(edge->target->entries[edge->column].versions, row, cmd.site);"
+                ));
+            }
             self.indent -= 1;
             self.line(format_args!("}} else {{"));
             self.indent += 1;
@@ -127,6 +133,11 @@ impl C<'_, '_> {
             ));
             self.drop_value(ty, "*out");
             self.line(format_args!("*out = payload->c{key};"));
+            if tracked {
+                self.line(format_args!(
+                    "recs_mark_change(source->entries[edge->column].versions, slot->row, cmd.site);"
+                ));
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
         } else {
@@ -140,9 +151,26 @@ impl C<'_, '_> {
             } else {
                 "NULL".into()
             };
-            self.line(format_args!(
-                "if (edge->target) recs_migrate(edge, source, slot, cmd.entity, {drop}, {fill}, cmd.site);"
-            ));
+            if add && tracked {
+                self.line(format_args!("if (edge->target) {{"));
+                self.indent += 1;
+                self.line(format_args!("const uint32_t row = recs_migrate(edge, source, slot, cmd.entity, true, NULL, NULL, cmd.site);"));
+                self.line(format_args!(
+                    "recs_mark_change(edge->target->entries[edge->column].versions, row, cmd.site);"
+                ));
+                self.indent -= 1;
+                if !command.fields.is_empty() {
+                    self.line(format_args!("}} else {{"));
+                    self.indent += 1;
+                    self.line(format_args!("recs_mark_change(source->entries[edge->column].versions, slot->row, cmd.site);"));
+                    self.indent -= 1;
+                }
+                self.line(format_args!("}}"));
+            } else {
+                self.line(format_args!(
+                    "if (edge->target) recs_migrate(edge, source, slot, cmd.entity, {add}, {drop}, {fill}, cmd.site);"
+                ));
+            }
             if command.fields.iter().any(|field| field.owned) {
                 self.payload_pointer(id);
                 self.drop_value(ty, &format!("payload->c{key}"));

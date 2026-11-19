@@ -235,16 +235,17 @@ impl C<'_, '_> {
             || !self.module.relations.is_empty()
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
-            || !self.module.host.changed_scans.is_empty()
+            || self.has_changes()
         {
             self.out.push_str(include_str!("../runtime/storage.c"));
         }
         if self.module.world.dynamic {
             self.dynamic_storage();
         }
+        self.change_runtime();
         self.world_storage();
-        self.changes_storage();
         self.relation_storage();
+        self.changes_storage();
         if self.module.world.dynamic {
             self.command_helpers();
         }
@@ -276,6 +277,7 @@ impl C<'_, '_> {
                 continue;
             };
             if let Some(expr) = &function.expression
+                && !self.module.host.activation_handles_condition(index)
                 && !self
                     .module
                     .host
@@ -376,13 +378,18 @@ impl C<'_, '_> {
                 storage = Storage::Shared;
             }
             self.line(format_args!("{}l{index};", declaration(ty, storage)));
+            if self.module.host.point_version_locals.contains(&local.0) {
+                self.line(format_args!("recs_changed_column *l{index}_versions;"));
+                self.line(format_args!("uint32_t l{index}_row;"));
+            }
         }
-        let first = if self
-            .module
-            .host
-            .row_guards
-            .contains_key(&function.scans.start)
-            && !function.scans.is_empty()
+        let first = if !function.scans.is_empty()
+            && self
+                .module
+                .host
+                .row_guards
+                .get(&function.scans.start)
+                .is_some_and(|&owner| !self.module.host.activation_handles_condition(owner))
         {
             function.temps.start
         } else {

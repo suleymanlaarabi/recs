@@ -39,11 +39,19 @@ impl C<'_, '_> {
             return;
         }
         if scan.pair_driver {
+            self.change_scan_locals(id);
             self.pair_driver_locals(id);
             return;
         }
         self.line(format_args!("uint32_t q{id}_row;"));
         self.change_scan_locals(id);
+        if let Some(types) = self.module.host.scan_version_columns.get(&id) {
+            for ty in types {
+                self.line(format_args!(
+                    "recs_changed_column *q{id}_write_version_{ty};"
+                ));
+            }
+        }
         let plan = &self.module.world_use.scans[id];
         if plan.small.is_some() {
             return;
@@ -79,7 +87,10 @@ impl C<'_, '_> {
 
     pub(super) fn scan_start(&mut self, id: usize, next: BlockId) {
         let scan = &self.module.scans[id];
-        self.begin_change_scan(id, scan.tables.is_empty());
+        self.begin_change_scan(
+            id,
+            scan.tables.is_empty() && !self.module.commands.creates_tables(),
+        );
         if scan.pair_driver && (!scan.tables.is_empty() || self.module.commands.creates_tables()) {
             self.line(format_args!("goto q{id}_setup;"));
             return;
@@ -160,6 +171,12 @@ impl C<'_, '_> {
         if self.module.host.changed_scans.contains_key(&id) {
             self.changed_scan_next(id, row, end, repeat);
             return;
+        }
+        if self.module.host.changed_pair_scans.contains(&id) {
+            self.line(format_args!("goto q{id}_next_row;"));
+            writeln!(self.out, "q{id}_done:;").unwrap();
+            self.line(format_args!("goto b{};", end.0));
+            writeln!(self.out, "q{id}_next_row:;").unwrap();
         }
         if self.module.commands.migrates() {
             self.line(format_args!(
@@ -242,6 +259,13 @@ impl C<'_, '_> {
         self.row_guard(id, &format!("b{}", repeat.0));
         self.line(format_args!("goto b{};", row.0));
         writeln!(self.out, "q{id}_advance:;").unwrap();
+        if self.module.commands.migrates() {
+            self.line(format_args!("++q{id}_table;"));
+            self.archetype_scan_setup(id, end.0);
+            writeln!(self.out, "q{id}_done:;").unwrap();
+            self.line(format_args!("goto b{};", end.0));
+            return;
+        }
         if scan.tables.len() > 1 {
             self.line(format_args!("++q{id}_table;"));
             writeln!(self.out, "q{id}_setup:;").unwrap();
@@ -315,6 +339,9 @@ impl C<'_, '_> {
         let Some(&owner) = self.module.host.row_guards.get(&scan) else {
             return;
         };
+        if self.module.host.activation_handles_condition(owner) {
+            return;
+        }
         let guard = self.module.functions[owner]
             .as_ref()
             .unwrap()

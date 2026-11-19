@@ -7,16 +7,83 @@ use crate::syntax::ast::DeclId;
 use std::collections::BTreeSet;
 
 impl C<'_, '_> {
+    pub(super) fn has_changes(&self) -> bool {
+        !self.module.host.changed_scans.is_empty()
+            || !self.module.host.changed_pair_scans.is_empty()
+    }
+
+    fn dynamic_changes(&self) -> bool {
+        self.module.world.dynamic || !self.module.host.versioned_pairs.is_empty()
+    }
+
+    pub(super) fn migrating_changes(&self) -> bool {
+        self.module.commands.migrates() && !self.module.host.versioned.is_empty()
+    }
+
+    pub(super) fn change_runtime(&mut self) {
+        if !self.has_changes() {
+            return;
+        }
+        if self.dynamic_changes() {
+            self.line(format_args!("#define RECS_DYNAMIC_CHANGES"));
+        }
+        if self.migrating_changes() {
+            self.line(format_args!("#define RECS_MIGRATING_CHANGES"));
+        }
+        self.out.push_str(include_str!("../runtime/changes.c"));
+        if self.migrating_changes() {
+            self.out.push_str(include_str!("../runtime/change_heap.c"));
+        }
+        self.out
+            .push_str(include_str!("../runtime/change_publication.c"));
+        if self.change_addresses() {
+            self.line(format_args!("#define RECS_CHANGE_ADDRESSES"));
+            self.out
+                .push_str(include_str!("../runtime/change_addresses.c"));
+        }
+        if self.migrating_changes() {
+            for table in 0..self.module.world.tables.len() {
+                let tracked: Vec<_> = self.change_columns(table).collect();
+                for resource in tracked {
+                    self.change_column_storage(table, resource);
+                }
+            }
+        }
+    }
+
+    pub(super) fn change_addresses(&self) -> bool {
+        !self.module.host.addressed_versions.is_empty()
+    }
+
+    pub(super) fn change_address_for(&self, resource: usize) -> bool {
+        self.module.host.addressed_versions.contains(&resource)
+    }
+
+    pub(super) fn initialize_change_addresses(&mut self) {
+        if !self.change_addresses() {
+            return;
+        }
+        for (table, storage) in self.module.world.tables.iter().enumerate() {
+            if storage.entities.is_empty() {
+                continue;
+            }
+            for (index, &component) in storage.signature.iter().enumerate() {
+                let resource = component.index();
+                if !self.change_address_for(resource) {
+                    continue;
+                }
+                let name = column(table, component);
+                self.line(format_args!("recs_add_change_address({name}, sizeof({name}), recs_entries_{table}[{index}].versions, {resource}, \"world initialization\");"));
+            }
+        }
+    }
+
     pub(super) fn changes_storage(&mut self) {
         let plan = &self.module.host;
-        if plan.changed_scans.is_empty() {
+        if !self.has_changes() {
             return;
         }
         let dynamic = self.module.world.dynamic;
-        if dynamic {
-            self.line(format_args!("#define RECS_DYNAMIC_CHANGES"));
-        }
-        self.out.push_str(include_str!("../runtime/changes.c"));
         let mut queries = BTreeSet::new();
         for (&work, required) in &plan.change_queries {
             for &query in required {
@@ -39,21 +106,8 @@ impl C<'_, '_> {
                 if (!dynamic && count == 0) || !storage.contains(component) {
                     continue;
                 }
-                let image = if count == 0 {
-                    "NULL".into()
-                } else {
-                    let image = format!("recs_version_rows_{table}_{resource}");
-                    self.line(format_args!("static recs_changed_row {image}[{count}];"));
-                    image
-                };
-                if dynamic {
-                    self.line(format_args!("static recs_changed_column recs_versions_{table}_{resource} = {{ .rows = {image}, .image = {image}, .capacity = {count} }};"));
-                } else {
-                    let words = count.div_ceil(64);
-                    self.line(format_args!(
-                        "static uint64_t recs_version_pending_{table}_{resource}[{words}];"
-                    ));
-                    self.line(format_args!("static recs_changed_column recs_versions_{table}_{resource} = {{ .rows = {image}, .pending = recs_version_pending_{table}_{resource} }};"));
+                if !self.migrating_changes() {
+                    self.change_column_storage(table, resource);
                 }
                 let index = storage
                     .columns
@@ -66,36 +120,88 @@ impl C<'_, '_> {
                     ranges.push((table, column(table, component)));
                 }
             }
-            if !plan
-                .writes
-                .values()
-                .flatten()
-                .any(|write| write.signal == Signal::Version(resource))
-            {
+            let address_needed = if self.migrating_changes() {
+                self.change_address_for(resource)
+            } else {
+                plan.writes
+                    .values()
+                    .flatten()
+                    .any(|write| write.signal == Signal::Version(resource))
+            };
+            if !address_needed {
                 continue;
             }
             self.line(format_args!(
                 "static inline void recs_touch_{resource}(const void *address, const char *site) {{"
             ));
             self.indent += 1;
-            for (table, base) in ranges {
+            if self.migrating_changes() {
                 self.line(format_args!(
-                    "const uintptr_t offset_{table} = (uintptr_t)address - (uintptr_t){base};"
+                    "recs_mark_change_address(address, sizeof({}), {resource}, site);",
+                    super::c::c_type(crate::ir::Type::Record(component))
                 ));
-                let size = if dynamic {
-                    format!("(size_t)w{table}_count * sizeof({base}[0])")
-                } else {
-                    format!("sizeof({base})")
-                };
-                self.line(format_args!("if (offset_{table} < {size}) {{"));
-                self.indent += 1;
-                self.line(format_args!("recs_mark_change(&recs_versions_{table}_{resource}, (uint32_t)(offset_{table} / sizeof({base}[0])), site);"));
-                self.line(format_args!("return;"));
-                self.indent -= 1;
-                self.line(format_args!("}}"));
+            } else {
+                for (table, base) in ranges {
+                    self.line(format_args!(
+                        "const uintptr_t offset_{table} = (uintptr_t)address - (uintptr_t){base};"
+                    ));
+                    let size = if dynamic {
+                        format!("(size_t)w{table}_count * sizeof({base}[0])")
+                    } else {
+                        format!("sizeof({base})")
+                    };
+                    self.line(format_args!("if (offset_{table} < {size}) {{"));
+                    self.indent += 1;
+                    self.line(format_args!("recs_mark_change(&recs_versions_{table}_{resource}, (uint32_t)(offset_{table} / sizeof({base}[0])), site);"));
+                    self.line(format_args!("return;"));
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
             }
             self.indent -= 1;
             self.line(format_args!("}}"));
+        }
+        for &resource in &plan.versioned_pairs {
+            if !self
+                .module
+                .relations
+                .get(&resource)
+                .is_some_and(|plan| plan.data)
+            {
+                continue;
+            }
+            let ty = super::c::c_type(crate::ir::Type::Record(DeclId::from_index(resource)));
+            self.line(format_args!(
+                "static inline void recs_touch_{resource}(const void *address, const char *site) {{"
+            ));
+            self.indent += 1;
+            self.line(format_args!(
+                "const uintptr_t offset = (uintptr_t)address - (uintptr_t)r{resource}_values;"
+            ));
+            self.line(format_args!("if (offset < (size_t)r{resource}.count * sizeof({ty})) recs_mark_change(&r{resource}_versions, (uint32_t)(offset / sizeof({ty})), site);"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    fn change_column_storage(&mut self, table: usize, resource: usize) {
+        let count = self.module.world.tables[table].entities.len();
+        let dynamic = self.dynamic_changes();
+        let image = if count == 0 {
+            "NULL".into()
+        } else {
+            let image = format!("recs_version_rows_{table}_{resource}");
+            self.line(format_args!("static recs_changed_row {image}[{count}];"));
+            image
+        };
+        if dynamic {
+            self.line(format_args!("static recs_changed_column recs_versions_{table}_{resource} = {{ .rows = {image}, .image = {image}, .capacity = {count} }};"));
+        } else {
+            let words = count.div_ceil(64);
+            self.line(format_args!(
+                "static uint64_t recs_version_pending_{table}_{resource}[{words}];"
+            ));
+            self.line(format_args!("static recs_changed_column recs_versions_{table}_{resource} = {{ .rows = {image}, .pending = recs_version_pending_{table}_{resource} }};"));
         }
     }
 
@@ -108,11 +214,14 @@ impl C<'_, '_> {
     }
 
     pub(super) fn drop_changes(&mut self) {
-        if self.module.host.changed_scans.is_empty() {
+        if !self.has_changes() {
             return;
         }
         self.line(format_args!("free(recs_changes);"));
-        if self.module.world.dynamic {
+        if self.change_addresses() {
+            self.line(format_args!("free(recs_change_ranges);"));
+        }
+        if self.module.world.dynamic && !self.migrating_changes() {
             for table in 0..self.module.world.tables.len() {
                 if !self.module.commands.grows(table) {
                     continue;
@@ -128,9 +237,32 @@ impl C<'_, '_> {
         }
     }
 
-    pub(super) fn touch_change(&mut self, resource: usize, address: &str, span: Span) {
+    pub(super) fn touch_change(
+        &mut self,
+        place: usize,
+        resource: usize,
+        address: &str,
+        span: Span,
+    ) {
         let site = location(self.source, &self.lines, span);
-        self.line(format_args!("recs_touch_{resource}(&{address}, {site});"));
+        use crate::native::publication::VersionWrite;
+        match self
+            .module
+            .host
+            .bound_version_writes
+            .get(&(place, resource))
+        {
+            Some(VersionWrite::Scan(scan)) => self.line(format_args!(
+                "recs_mark_change(q{scan}_write_version_{resource}, q{scan}_row, {site});"
+            )),
+            Some(VersionWrite::Point(local)) => {
+                let local = local.index();
+                self.line(format_args!(
+                    "recs_mark_change(l{local}_versions, l{local}_row, {site});"
+                ));
+            }
+            None => self.line(format_args!("recs_touch_{resource}(&{address}, {site});")),
+        }
     }
 
     pub(super) fn begin_changes(&mut self, work: DeclId) {
@@ -159,12 +291,23 @@ impl C<'_, '_> {
     }
 
     pub(super) fn change_scan_locals(&mut self, id: usize) {
-        let Some(types) = self.module.host.changed_scans.get(&id) else {
+        let types = self.module.host.changed_scans.get(&id);
+        let pair_driver = self.module.scans[id].pair_driver;
+        if types.is_none() && !self.module.host.changed_pair_scans.contains(&id) {
             return;
-        };
+        }
         self.line(format_args!("uint64_t q{id}_last;"));
-        self.line(format_args!("bool q{id}_seen, q{id}_sparse;"));
-        for ty in types {
+        self.line(format_args!("bool q{id}_seen;"));
+        if types.is_some() || pair_driver {
+            self.line(format_args!("bool q{id}_sparse;"));
+            if self.migrating_changes() {
+                self.line(format_args!("uint32_t q{id}_heap;"));
+            }
+        }
+        if types.is_some_and(|types| types.len() > 1) {
+            self.line(format_args!("const recs_changed_column *q{id}_driver;"));
+        }
+        for ty in types.into_iter().flatten() {
             self.line(format_args!(
                 "const recs_changed_column *q{id}_version_{ty};"
             ));
@@ -172,7 +315,8 @@ impl C<'_, '_> {
     }
 
     pub(super) fn begin_change_scan(&mut self, id: usize, empty: bool) {
-        if !self.module.host.changed_scans.contains_key(&id) {
+        let components = self.module.host.changed_scans.contains_key(&id);
+        if !components && !self.module.host.changed_pair_scans.contains(&id) {
             return;
         }
         let query = self.module.scans[id].query.index();
@@ -185,6 +329,17 @@ impl C<'_, '_> {
         self.line(format_args!(
             "if (q{id}_seen && q{id}_last == recs_change_version) goto q{id}_done;"
         ));
+        if !self.module.scans[id].pair_driver {
+            let changed: BTreeSet<_> = self.module.scans[id]
+                .pairs
+                .iter()
+                .filter(|term| term.filter == crate::syntax::ast::Filter::Changed)
+                .map(|term| term.relation.index())
+                .collect();
+            for relation in changed {
+                self.line(format_args!("if (q{id}_seen && !recs_changed_since(&r{relation}_versions, q{id}_last)) goto q{id}_done;"));
+            }
+        }
     }
 
     pub(super) fn bind_change_table(&mut self, id: usize, table: usize) {
@@ -196,36 +351,80 @@ impl C<'_, '_> {
                 "q{id}_version_{ty} = &recs_versions_{table}_{ty};"
             ));
         }
-        let driver = format!("q{id}_version_{}", types[0]);
-        let threshold = if self.module.world.dynamic {
-            format!("(q{id}_count / 2 + (q{id}_count & 1))")
+        let count = if self.module.world.dynamic {
+            format!("q{id}_count")
         } else {
-            self.module.world.tables[table]
-                .entities
-                .len()
-                .div_ceil(2)
-                .to_string()
+            self.module.world.tables[table].entities.len().to_string()
         };
+        self.bind_change_driver(id, &count);
+    }
+
+    fn change_driver(&self, id: usize) -> String {
+        let types = &self.module.host.changed_scans[&id];
+        if let [component] = types.as_slice() {
+            format!("q{id}_version_{component}")
+        } else {
+            format!("q{id}_driver")
+        }
+    }
+
+    pub(super) fn bind_change_driver(&mut self, id: usize, count: &str) {
+        let types = &self.module.host.changed_scans[&id];
+        let driver = self.change_driver(id);
+        if types.len() > 1 {
+            self.line(format_args!("{driver} = q{id}_version_{};", types[0]));
+        }
+        self.line(format_args!("q{id}_sparse = false;"));
+        self.line(format_args!("if (q{id}_seen) {{"));
+        self.indent += 1;
+        for (index, ty) in types.iter().enumerate() {
+            let column = format!("q{id}_version_{ty}");
+            self.line(format_args!(
+                "if (!recs_changed_since({column}, q{id}_last)) goto q{id}_advance;"
+            ));
+            if index > 0 {
+                self.line(format_args!(
+                    "if ({column}->recent < {driver}->recent) {driver} = {column};"
+                ));
+            }
+        }
         self.line(format_args!(
-            "if (q{id}_seen && {driver}->latest <= q{id}_last) goto q{id}_advance;"
+            "q{id}_sparse = recs_sparse_window({driver}, {count});"
         ));
-        self.line(format_args!(
-            "q{id}_sparse = q{id}_seen && {driver}->recent < {threshold};"
-        ));
-        self.line(format_args!(
-            "if (q{id}_sparse) q{id}_row = {driver}->newest - 1;"
-        ));
+        if self.migrating_changes() {
+            self.line(format_args!(
+                "if (q{id}_sparse) {{ q{id}_heap = 0; q{id}_row = {driver}->heap[0]; }}"
+            ));
+        } else {
+            self.line(format_args!(
+                "if (q{id}_sparse) q{id}_row = {driver}->newest - 1;"
+            ));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 
     pub(super) fn advance_change_row(&mut self, id: usize, count: &str) {
-        let driver = self.module.host.changed_scans[&id][0];
+        let driver = self.change_driver(id);
         self.line(format_args!("if (q{id}_sparse) {{"));
         self.indent += 1;
-        self.line(format_args!(
-            "const uint32_t prev = q{id}_version_{driver}->rows[q{id}_row].older;"
-        ));
-        self.line(format_args!("if (!prev || q{id}_version_{driver}->rows[prev - 1].version <= q{id}_last) goto q{id}_advance;"));
-        self.line(format_args!("q{id}_row = prev - 1;"));
+        if self.migrating_changes() {
+            self.line(format_args!(
+                "q{id}_heap = recs_next_heap_change({driver}, q{id}_heap, q{id}_last);"
+            ));
+            self.line(format_args!(
+                "if (q{id}_heap == UINT32_MAX) goto q{id}_advance;"
+            ));
+            self.line(format_args!("q{id}_row = {driver}->heap[q{id}_heap];"));
+        } else {
+            self.line(format_args!(
+                "const uint32_t prev = {driver}->rows[q{id}_row].older;"
+            ));
+            self.line(format_args!(
+                "if (!prev || {driver}->rows[prev - 1].version <= q{id}_last) goto q{id}_advance;"
+            ));
+            self.line(format_args!("q{id}_row = prev - 1;"));
+        }
         self.indent -= 1;
         self.line(format_args!(
             "}} else if (++q{id}_row == {count}) goto q{id}_advance;"
@@ -234,8 +433,20 @@ impl C<'_, '_> {
 
     pub(super) fn filter_change_row(&mut self, id: usize) {
         if let Some(types) = self.module.host.changed_scans.get(&id) {
-            for ty in types {
-                self.line(format_args!("if (q{id}_seen && q{id}_version_{ty}->rows[q{id}_row].version <= q{id}_last) goto q{id}_changed_next;"));
+            for (index, ty) in types.iter().enumerate() {
+                let dense = if types.len() == 1 && index == 0 {
+                    format!(" && !q{id}_sparse")
+                } else {
+                    String::new()
+                };
+                let version = if self.migrating_changes() {
+                    format!("recs_row_version(q{id}_version_{ty}, q{id}_row)")
+                } else {
+                    format!("q{id}_version_{ty}->rows[q{id}_row].version")
+                };
+                self.line(format_args!(
+                    "if (q{id}_seen{dense} && {version} <= q{id}_last) goto q{id}_changed_next;"
+                ));
             }
         }
     }

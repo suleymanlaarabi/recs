@@ -887,3 +887,34 @@ per event. Allocation and copying are on cold growth paths. Publication
 enqueues one pointer per recipient. The final reader recycles the buffer.
 The direct loop has a fixed capacity and makes no queue or reference-count
 updates. Hardware counters were unavailable on this host.
+
+## Published changes across archetypes
+
+The fixture starts with 32,768 live rows containing one `u64` set to 1.
+Each tick writes the tick index to one row and toggles its tag, moving the
+row between two archetypes. A `changed` query adds the matching values to
+a checked `u64` sum. The first scan reads every row. Later scans find one
+changed row. Run with `--ticks 120000 --tick-period 1ns` and verify the sum
+is 7,200,092,767.
+
+The dense variant forces the same emitted query to use its contiguous
+branch. Both generated variants build and update the same version index.
+The direct C version uses the same finite host, two typed tables and
+swap removal. It passes the one dirty row directly to the accumulator
+after the first scan because the writer is fixed in this fixture.
+
+| GCC 16.2.1 at `-O3` | Median wall time | Median GCC build | Executable bytes |
+| --- | ---: | ---: | ---: |
+| Generated C | 14.5 ms | 436.4 ms | 32,696 |
+| Generated C with the dense branch forced | 634.6 ms | 365.9 ms | 32,696 |
+| Direct C with the same finite host | 2.0 ms | 167.1 ms | 17,128 |
+
+Wall times are medians of seven interleaved runs after warm-up. Build
+times are medians of five builds. The generated point write reuses the
+component lookup to bind its version column and row. The release
+assembly inlines this binding and the pending-write test. The query
+checks each matching table's newest version before entering its rows.
+Heap links are implicit in the index, and the sparse branch descends
+only into newer subtrees. Moving a published row may sift its entry in
+both indexes. Allocation occurs on cold growth paths. Hardware
+performance counters were unavailable.

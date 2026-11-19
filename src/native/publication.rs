@@ -57,6 +57,18 @@ pub(super) struct Write {
     pub data: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum VersionWrite {
+    Scan(usize),
+    Point(LocalId),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct DerivedReader {
+    pub id: usize,
+    pub fields: Vec<Vec<FieldId>>,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Derivation {
     pub id: DeclId,
@@ -65,6 +77,8 @@ pub(super) struct Derivation {
     pub reads: bool,
     pub invalidated: bool,
     pub groups: Vec<(usize, Vec<FieldId>)>,
+    pub parent: Option<usize>,
+    pub readers: Vec<DerivedReader>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -96,9 +110,32 @@ pub(super) enum StateTest {
 pub(super) struct Activation {
     pub tests: Vec<StateTest>,
     pub states: BTreeSet<usize>,
+    pub exact: bool,
 }
 
 impl Activation {
+    fn state_function(hir: &crate::ir::Hir, function: DeclId) -> Option<crate::ir::ValueId> {
+        use crate::ir::Flow;
+        use crate::syntax::ast::Unary;
+        let root = hir.declarations[function.index()].root?;
+        let Flow::Return(Some(value), _) = hir.flows[root.index()].kind else {
+            return None;
+        };
+        let mut pending = vec![value];
+        while let Some(id) = pending.pop() {
+            if hir.known_bool(id).is_some() {
+                continue;
+            }
+            match hir.values[id.index()].operation {
+                Operation::Variant { .. } => {}
+                Operation::Unary(Unary::Not, operand) => pending.push(operand),
+                Operation::ShortCircuit { left, right, .. } => pending.extend([left, right]),
+                _ => return None,
+            }
+        }
+        Some(value)
+    }
+
     fn for_condition(hir: &crate::ir::Hir, condition: Option<crate::ir::ValueId>) -> Self {
         use crate::syntax::ast::Unary;
         enum Visit {
@@ -109,12 +146,14 @@ impl Activation {
             return Self {
                 tests: vec![StateTest::Constant(true)],
                 states: BTreeSet::new(),
+                exact: true,
             };
         };
         let mut pending = vec![Visit::Value(root, true)];
         let mut tests = Vec::new();
         let mut states = BTreeSet::new();
         let mut results = Vec::new();
+        let mut exact = true;
         while let Some(visit) = pending.pop() {
             let test = match visit {
                 Visit::Value(value, on) => {
@@ -129,6 +168,14 @@ impl Activation {
                                     variant: index,
                                     equal: on,
                                 }
+                            }
+                            Operation::Call(function, ref arguments) if arguments.is_empty() => {
+                                if let Some(body) = Self::state_function(hir, function) {
+                                    pending.push(Visit::Value(body, on));
+                                    continue;
+                                }
+                                exact = false;
+                                StateTest::Constant(true)
                             }
                             Operation::Unary(Unary::Not, value) => {
                                 pending.push(Visit::Value(value, !on));
@@ -145,7 +192,10 @@ impl Activation {
                                 continue;
                             }
                             // Non-state predicates are evaluated at the work's deadline.
-                            _ => StateTest::Constant(true),
+                            _ => {
+                                exact = false;
+                                StateTest::Constant(true)
+                            }
                         }
                     }
                 }
@@ -158,7 +208,11 @@ impl Activation {
             results.push(tests.len());
             tests.push(test);
         }
-        Self { tests, states }
+        Self {
+            tests,
+            states,
+            exact,
+        }
     }
 }
 
@@ -212,13 +266,30 @@ pub(super) struct Plan {
     pub feedback: BTreeSet<usize>,
     pub changed: BTreeMap<usize, usize>,
     pub changed_scans: BTreeMap<usize, Vec<usize>>,
+    pub changed_pair_scans: BTreeSet<usize>,
+    pub versioned_pairs: BTreeSet<usize>,
     pub versioned: BTreeSet<usize>,
+    pub addressed_versions: BTreeSet<usize>,
+    pub bound_version_writes: BTreeMap<(usize, usize), VersionWrite>,
+    pub point_version_locals: BTreeSet<u32>,
+    pub point_version_components: BTreeSet<usize>,
+    pub scan_version_columns: BTreeMap<usize, BTreeSet<usize>>,
     pub change_queries: BTreeMap<usize, Vec<usize>>,
     pub writes: BTreeMap<usize, Vec<Write>>,
     pub global_groups: BTreeSet<usize>,
 }
 
 impl Plan {
+    pub fn activation_handles_condition(&self, work: usize) -> bool {
+        self.timers
+            .get(&work)
+            .is_some_and(|timer| timer.activation.exact)
+            || self
+                .ready_activation
+                .get(&work)
+                .is_some_and(|activation| activation.exact)
+    }
+
     pub fn for_work(&self, schedule: &ecs::Schedule<'_>, work: DeclId) -> &Stages {
         &self.stages[schedule
             .publication(ecs::WorkId(work))
@@ -249,6 +320,8 @@ impl Plan {
                             reads: false,
                             invalidated: false,
                             groups: Vec::new(),
+                            parent: None,
+                            readers: Vec::new(),
                         },
                     );
                 }
@@ -408,34 +481,38 @@ impl Plan {
             }
         }
         let mut change_queries = BTreeSet::new();
-        if !module.commands.migrates() {
-            for (scan, info) in module.scans.iter().enumerate() {
-                let mut types = Vec::new();
-                for raw in hir.queries[info.query.index()].terms.clone() {
-                    let term = hir.terms[raw as usize];
-                    if term.filter == crate::syntax::ast::Filter::Changed
-                        && let Match::Component(data) = term.selector
-                    {
-                        insert(&mut types, data.index());
+        for (scan, info) in module.scans.iter().enumerate() {
+            let mut types = Vec::new();
+            for raw in hir.queries[info.query.index()].terms.clone() {
+                let term = hir.terms[raw as usize];
+                if term.filter != crate::syntax::ast::Filter::Changed {
+                    continue;
+                }
+                match term.selector {
+                    Match::Component(data) => insert(&mut types, data.index()),
+                    Match::Pair { relation, .. } => {
+                        plan.versioned_pairs.insert(relation.index());
+                        plan.changed_pair_scans.insert(scan);
                     }
+                    Match::Source => unreachable!("changed source"),
                 }
-                if !types.is_empty() {
-                    change_queries.insert(info.query.index());
-                    plan.versioned.extend(types.iter().copied());
-                    plan.changed_scans.insert(scan, types);
-                }
+                change_queries.insert(info.query.index());
             }
-            for &(work, query) in &hir.analysis.changed_consumers {
-                if change_queries.contains(&query.index()) {
-                    plan.change_queries
-                        .entry(work.index())
-                        .or_default()
-                        .push(query.index());
-                }
+            if !types.is_empty() {
+                plan.versioned.extend(types.iter().copied());
+                plan.changed_scans.insert(scan, types);
+            }
+        }
+        for &(work, query) in &hir.analysis.changed_consumers {
+            if change_queries.contains(&query.index()) {
+                plan.change_queries
+                    .entry(work.index())
+                    .or_default()
+                    .push(query.index());
             }
         }
         let (mut data_writes, membership) = plan.bind_derivations(hir, &mut watched);
-        for &data in &plan.versioned {
+        for &data in plan.versioned.iter().chain(&plan.versioned_pairs) {
             data_writes.insert((
                 Path {
                     global: DeclId::from_index(data),
@@ -455,7 +532,8 @@ impl Plan {
         let stages = |id| {
             let mut stages = Stages::default();
             let invalidate_structure = |stages: &mut Stages, resource: usize| {
-                stages.changes |= plan.versioned.contains(&resource);
+                stages.changes |=
+                    plan.versioned.contains(&resource) || plan.versioned_pairs.contains(&resource);
                 for &id in &membership[resource] {
                     insert(&mut stages.structure_derives, id);
                     stages.include(Signal::Derivation(id));
@@ -554,8 +632,70 @@ impl Plan {
             .extend(hir.analysis.dynamic_feedback.iter().map(|id| id.index()));
         if !watched.is_empty() || !data_writes.is_empty() {
             plan.bind_writes(hir, module, &by_global, &by_data);
+            if module.commands.migrates() && !plan.versioned.is_empty() {
+                plan.bind_version_writes(module, hir.locals.len());
+            }
         }
         plan
+    }
+
+    fn bind_version_writes(&mut self, module: &Module<'_>, locals: usize) {
+        use super::world::Binding;
+        let mut bindings = vec![None; locals];
+        for (scan, info) in module.scans.iter().enumerate() {
+            for &(local, binding) in &info.bindings {
+                if let Binding::Column(component) = binding {
+                    bindings[local.index()] = Some((VersionWrite::Scan(scan), component.index()));
+                }
+            }
+        }
+        for block in &module.blocks {
+            if let Exit::Present { input, alias, .. } = block.exit
+                && let Type::Record(component) = module.local_types[alias.index()]
+                && self.versioned.contains(&component.index())
+            {
+                let route = match input {
+                    Presence::Dynamic(_) => VersionWrite::Point(alias),
+                    Presence::Scan { scan, .. } => VersionWrite::Scan(scan),
+                    _ => continue,
+                };
+                bindings[alias.index()] = Some((route, component.index()));
+            }
+        }
+        for (&place, writes) in &self.writes {
+            for write in writes {
+                let Signal::Version(resource) = write.signal else {
+                    continue;
+                };
+                let mut base = place;
+                let binding = loop {
+                    match module.places[base].address {
+                        Address::Field(place, _) => base = place.0,
+                        Address::Local(local) => break bindings[local.index()],
+                        Address::Global(_) => break None,
+                    }
+                };
+                if let Some((route, component)) = binding
+                    && resource == component
+                {
+                    self.bound_version_writes.insert((place, resource), route);
+                    match route {
+                        VersionWrite::Scan(scan) => {
+                            self.scan_version_columns
+                                .entry(scan)
+                                .or_default()
+                                .insert(resource);
+                        }
+                        VersionWrite::Point(local) => {
+                            self.point_version_locals.insert(local.0);
+                            self.point_version_components.insert(resource);
+                        }
+                    }
+                } else if self.versioned.contains(&resource) {
+                    self.addressed_versions.insert(resource);
+                }
+            }
+        }
     }
 
     fn bind_derivations(
@@ -663,7 +803,63 @@ impl Plan {
                 }
             }
         }
+        self.bind_fixed_derived_readers(hir);
         (data_writes, membership)
+    }
+
+    fn bind_fixed_derived_readers(&mut self, hir: &crate::ir::Hir) {
+        let mut fixed = BTreeMap::<usize, (usize, Vec<Vec<FieldId>>)>::new();
+        let mut excluded = self.cycle_checks.clone();
+        for dependency in &hir.analysis.dependencies {
+            let Calculation::Global(owner) = dependency.calculation else {
+                continue;
+            };
+            let owner = owner.index();
+            if !self.derives.get(&owner).is_some_and(|derive| {
+                derive.invalidated && (derive.reads || !derive.groups.is_empty())
+            }) {
+                continue;
+            }
+            let effect = hir.analysis.effects[dependency.effect.index()];
+            if !dependency.dynamic
+                && let EffectKind::Access(access, AccessMode::Read) = effect.kind
+            {
+                let access = &hir.analysis.accesses[access.index()];
+                if let AccessRoot::Global(parent) = access.root {
+                    match hir.declaration_info[parent.index()].kind {
+                        DeclarationKind::Global { mutable: false } => continue,
+                        DeclarationKind::Derive => {
+                            let parent = parent.index();
+                            let (previous, fields) =
+                                fixed.entry(owner).or_insert_with(|| (parent, Vec::new()));
+                            if *previous == parent {
+                                let path = access.fields.to_vec();
+                                if !fields.iter().any(|field| path.starts_with(field)) {
+                                    fields.retain(|field| !field.starts_with(&path));
+                                    fields.push(path);
+                                }
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // Checking one unconditional parent keeps evaluation order and
+            // leaves branches or mixed inputs to the calculation itself.
+            excluded.insert(owner);
+        }
+        for (owner, (parent, fields)) in fixed {
+            if excluded.contains(&owner) || self.cycle_checks.contains(&parent) {
+                continue;
+            }
+            self.derives.get_mut(&owner).unwrap().parent = Some(parent);
+            self.derives
+                .get_mut(&parent)
+                .unwrap()
+                .readers
+                .push(DerivedReader { id: owner, fields });
+        }
     }
 
     fn bind_cadences(&mut self, hir: &crate::ir::Hir) {

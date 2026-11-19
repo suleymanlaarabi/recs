@@ -172,8 +172,8 @@ migration, ownership, and loan paths.
 | Contract | Native evidence |
 | --- | --- |
 | Event publication and state waves | The native host fixture observes old states in exits, new states in entries, and final-state event eligibility. Two handlers receive the same payload batch at their own phase slots. The CLI fixture checks the configured wave limit and division failure in an unconsumed emission. |
-| Component change windows | Two consumers use one named query through a function. The fixtures cover empty windows, sparse and dense writes, repeated scans, despawn compaction and generation reuse. |
-| Derivation invalidation | A chain reads a selected entity. The fixture observes an intermediate result inside the producer, a coalesced publication, a new target, and source removal. |
-| Cadences and row systems | Native cases cover tied simulation deadlines, debt across ticks and phases, real-time coalescing, and guarded row systems integrating a shared step in `f32`. |
+| Component and relation change windows | Consumers share a named query through a function but advance separate cursors. The fixtures cover sparse and dense windows, version preservation during migration, pair retargeting and replacement, despawn compaction and generation reuse. A delayed consumer still sees the latest retained version. |
+| Derivation invalidation | The selected-entity fixture checks an intermediate result, a coalesced publication, a new target and source removal. The fixed-input fixture counts recalculations and checks that an equal field does not rebuild a downstream string or discard an unpublished change. |
+| Cadences and row systems | Native cases cover tied simulation deadlines, debt across ticks and phases, real-time coalescing, state functions restarting a suspended cadence, and guarded row systems integrating a shared step in `f32`. The CLI checks the lag warning with a finite large step. |
 
 The fixtures compile with GCC at `-O0` and `-O3`. [Native host tests](src/native/tests/host.rs) · [Native CLI tests](tests/native_cli.rs)

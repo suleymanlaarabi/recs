@@ -344,7 +344,16 @@ impl C<'_, '_> {
             }
             Presence::Dynamic(entity) => {
                 let component = record(ty);
-                let find = format!("recs_find_{}({})", component.index(), t(entity));
+                let index = component.index();
+                let input = t(entity);
+                let outputs = if self.module.host.point_version_locals.contains(&alias.0) {
+                    format!(", &l{local}_versions, &l{local}_row")
+                } else if self.module.host.point_version_components.contains(&index) {
+                    ", NULL, NULL".into()
+                } else {
+                    String::new()
+                };
+                let find = format!("recs_find_{index}({input}{outputs})");
                 if address {
                     self.line(format_args!("l{local} = {find};"));
                     self.line(format_args!("if (!l{local}) goto {no};"));
