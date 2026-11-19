@@ -166,6 +166,7 @@ impl Pass<'_> {
                         | EffectKind::Structure(_)
                         | EffectKind::Transition(..)
                         | EffectKind::Stop
+                        | EffectKind::Print
                         | EffectKind::Check(_)
                 )
             });

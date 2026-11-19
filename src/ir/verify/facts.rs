@@ -185,6 +185,7 @@ impl Verify<'_, '_> {
                     EffectKind::State(id) => {
                         matches!(value.operation, Operation::Variant { state, .. } if state == id)
                     }
+                    EffectKind::Print => matches!(value.operation, Operation::Print { .. }),
                     EffectKind::Time { elapsed } => {
                         matches!(value.operation, Operation::Time { elapsed: flag } if elapsed == flag)
                     }
@@ -431,7 +432,10 @@ impl Verify<'_, '_> {
             EffectKind::Emit(id) => self.event(at, id)?,
             EffectKind::Transition(id, variant) => self.variant(at, id, variant)?,
             EffectKind::State(id) => self.variant(at, id, 0)?,
-            EffectKind::Time { .. } | EffectKind::Stop | EffectKind::Check(_) => {}
+            EffectKind::Time { .. }
+            | EffectKind::Stop
+            | EffectKind::Print
+            | EffectKind::Check(_) => {}
         }
         Ok(())
     }

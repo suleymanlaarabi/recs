@@ -34,6 +34,10 @@ pub enum Type {
 }
 
 impl Type {
+    pub(crate) fn is_formattable(self) -> bool {
+        self.is_numeric() || matches!(self, Self::Bool | Self::String)
+    }
+
     pub(crate) fn is_numeric(self) -> bool {
         matches!(self, Self::Int { .. } | Self::Float { .. } | Self::Duration)
     }
@@ -121,6 +125,10 @@ pub enum Operation {
     Call(DeclId, std::ops::Range<u32>),
     Builtin(Builtin, std::ops::Range<u32>),
     String(std::ops::Range<u32>),
+    Print {
+        input: ValueId,
+        newline: bool,
+    },
     Record(std::ops::Range<u32>),
     Default(FieldId),
     /// Evaluate overrides and reserve a handle before deferred insertion.

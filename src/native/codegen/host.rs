@@ -33,6 +33,11 @@ impl C<'_, '_> {
         }
         self.line(format_args!("sigset_t signals;"));
         self.line(format_args!("recs_install_signals(&signals);"));
+        if self.services.print {
+            self.line(format_args!(
+                "if (!recs_install_print_signals()) recs_host_error(\"cannot ignore SIGPIPE\");"
+            ));
+        }
         self.line(format_args!(
             "const uint64_t initial = options.finite ? 0 : recs_now();"
         ));

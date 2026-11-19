@@ -62,8 +62,8 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
         panic!("expected if let without else")
     };
     assert!(matches!(ast.expression(value).kind, Expr::Access { .. }));
-    let [update] = ast.instructions(ast.block(body).kind) else {
-        panic!("expected one update")
+    let [update, print] = ast.instructions(ast.block(body).kind) else {
+        panic!("expected an update followed by output")
     };
     assert!(matches!(
         ast.statement(*update).kind,
@@ -72,6 +72,16 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
             ..
         }
     ));
+    let Stmt::Expr(call) = ast.statement(*print).kind else {
+        panic!("expected an output expression");
+    };
+    let Expr::Call { callee, .. } = ast.expression(call).kind else {
+        panic!("expected an output call");
+    };
+    let Expr::Name(name) = ast.expression(callee).kind else {
+        panic!("expected a named callee");
+    };
+    assert_eq!(ast.spelling(&input, name.symbol), Some("print"));
     assert_eq!(node.span.file, FILE);
 }
 

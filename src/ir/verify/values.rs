@@ -158,15 +158,19 @@ impl Verify<'_, '_> {
                     _ => false,
                 }
             }
+            Operation::Print { input: arg, .. } => {
+                let arg = input(*arg)?;
+                readable(arg)
+                    && arg.ty.is_formattable()
+                    && value.ty == Type::Unit
+                    && value.place == Place::Owned
+            }
             Operation::String(args) | Operation::Changed(args) => {
                 let string = matches!(value.operation, Operation::String(_));
                 for &arg in at.slice(&hir.operands, args)? {
                     let arg = input(arg)?;
                     at.check(
-                        readable(arg)
-                            && (!string
-                                || arg.ty.is_numeric()
-                                || matches!(arg.ty, Type::Bool | Type::String)),
+                        readable(arg) && (!string || arg.ty.is_formattable()),
                         "invalid expression list operand",
                     )?;
                 }

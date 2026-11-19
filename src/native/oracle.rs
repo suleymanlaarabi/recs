@@ -65,6 +65,7 @@ type Result<T> = std::result::Result<T, Fault>;
 
 pub(super) struct Machine<'a> {
     hir: &'a Hir,
+    pub stdout: String,
     pub globals: Vec<Option<Value>>,
     pub entities: world::Entities,
     pub pairs: world::Pairs,
@@ -91,6 +92,7 @@ impl<'a> Machine<'a> {
             .collect();
         Self {
             hir,
+            stdout: String::new(),
             globals,
             entities: world::initial(hir, &handles),
             pairs: world::initial_pairs(hir, &handles),
@@ -390,6 +392,14 @@ impl<'a> Machine<'a> {
                     fields[member(hir, owner, field)] = self.value(value)?;
                 }
                 Value::Record(owner, fields)
+            }
+            Operation::Print { input, newline } => {
+                let value = self.value(*input)?;
+                eval::append(&mut self.stdout, value.scalar()).unwrap();
+                if *newline {
+                    self.stdout.push('\n');
+                }
+                unit()
             }
             Operation::String(parts) => {
                 let mut text = String::new();

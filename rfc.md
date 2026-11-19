@@ -21,6 +21,7 @@ system Attack {
 on Hit(hit) as ApplyHit after Attack {
     if let hp = hit.target[Health] {
         hp.value -= min(hp.value, hit.damage);
+        print("hp: {hp.value}");
     }
 }
 ```
@@ -97,6 +98,23 @@ system Inspect {
 - Integer type suffixes attach to whole numerals. Float and duration suffixes attach to whole or decimal numerals. Durations must represent an exact number of nanoseconds.
 - Comma-separated lists allow a final comma. World entries are adjacent without commas.
 - In a block header, a bare `{` starts the body. Parenthesize a record initializer used directly in the header, as in `if value == (Position {0, 0}) { ... }`.
+
+### Standard output
+
+```ecs
+system ShowScore in Startup {
+    let score = 42;
+    print("Score ");
+    println(score);
+    println("Double score = {score * 2}");
+}
+```
+
+- `print(value)` writes one value to standard output. `println(value)` also writes one LF byte. Both return `unit` and flush standard output before returning. Use `println("")` for an empty line.
+- The names are reserved for global declarations. The argument follows the same type and formatting rules as interpolation. Strings are written as UTF-8 bytes. A present component field can be read directly.
+- The argument is evaluated once before the call writes any bytes. A call writes its bytes together with respect to other RECS output calls. Calls in the same execution follow evaluation order. Existing scheduling constraints apply between producers. Independent producers can write in either order.
+- Output happens at the call, including inside functions, systems, event handlers and hooks. Each executed call writes, including calls repeated by a loop. Initializers and pure calculations cannot perform this effect, including through a function call.
+- A write or flush failure is fatal and diagnosed at the call. Bytes already written remain visible.
 
 ## Composants et tags
 

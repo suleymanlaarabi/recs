@@ -8,6 +8,7 @@ use std::ops::Range;
 pub(super) enum Event {
     Check(Site, Span),
     Call(ValueId),
+    Print(ValueId),
     Borrow(ValueId),
     Presence(ValueId),
     ShortEnter(ValueId, bool),
@@ -195,6 +196,9 @@ impl Sequence {
             Operation::Call(_, args) => self
                 .pending
                 .extend([Visit::Emit(Event::Call(id)), Visit::Operands(args.clone())]),
+            Operation::Print { input, .. } => self
+                .pending
+                .extend([Visit::Emit(Event::Print(id)), Child(*input)]),
             Operation::Builtin(_, args) | Operation::String(args) => {
                 self.pending.push(Visit::Operands(args.clone()))
             }

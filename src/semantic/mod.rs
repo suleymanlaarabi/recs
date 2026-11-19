@@ -348,6 +348,8 @@ impl Checker<'_, '_> {
                             | "max"
                             | "sqrt"
                             | "copy"
+                            | "print"
+                            | "println"
                             | "time"
                             | "Startup"
                             | "Update"

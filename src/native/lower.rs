@@ -707,6 +707,16 @@ impl Lower<'_> {
                     site,
                 }
             }
+            Operation::Print { input, newline } => {
+                let (parts, interpolation) = self.print_parts(*input, code);
+                Op::Print {
+                    out,
+                    parts,
+                    site: id,
+                    newline: *newline,
+                    interpolation,
+                }
+            }
             Operation::String(parts) => {
                 if let Some(literal) = self.static_text(parts.clone()) {
                     Op::Literal(out, Constant::String(literal))
@@ -786,6 +796,37 @@ impl Lower<'_> {
             target,
             payload: start..self.module.payloads.len(),
         }
+    }
+
+    fn print_parts(
+        &mut self,
+        input: ValueId,
+        code: &mut Vec<Step>,
+    ) -> (std::ops::Range<usize>, Option<Span>) {
+        let argument = &self.hir.values[input.index()];
+        let temp = if let Operation::String(parts) = &argument.operation {
+            if let Some(text) = self.static_text(parts.clone()) {
+                let temp = self.temp(Type::String);
+                push(
+                    code,
+                    argument.span,
+                    Op::Literal(temp, Constant::String(text)),
+                );
+                temp
+            } else if parts.len() == 1
+                && self.hir.values[self.hir.operands[parts.start as usize].index()].ty
+                    == Type::String
+            {
+                self.value(self.hir.operands[parts.start as usize], code)
+            } else {
+                return (self.arguments(parts.clone(), code), Some(argument.span));
+            }
+        } else {
+            self.value(input, code)
+        };
+        let start = self.module.args.len();
+        self.module.args.push(temp);
+        (start..start + 1, None)
     }
 
     fn static_text(&self, parts: std::ops::Range<u32>) -> Option<Box<str>> {
@@ -877,7 +918,7 @@ fn bind_views(module: &mut Module<'_>) {
     module.views.resize(module.temps.len(), false);
     for step in &module.steps {
         let args = match &step.op {
-            Op::Interpolate(_, args) => &module.args[args.clone()],
+            Op::Interpolate(_, args) | Op::Print { parts: args, .. } => &module.args[args.clone()],
             Op::Compute {
                 scalar: Scalar::Binary(Binary::Equal | Binary::NotEqual, left, right),
                 ..

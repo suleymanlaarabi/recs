@@ -375,13 +375,13 @@ system ObserveHealth in Shutdown {
     );
     fs::write(scratch.0.join("main.ecs"), source).unwrap();
     for optimization in ["-O0", "-O3"] {
-        success(
-            scratch
-                .recs()
-                .args(["run", "main.ecs", optimization, "--ticks", "1"])
-                .output()
-                .unwrap(),
-        );
+        let output = scratch
+            .recs()
+            .args(["run", "main.ecs", optimization, "--ticks", "1"])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, b"hp: 90");
+        success(output);
     }
 }
 
@@ -579,4 +579,126 @@ fn transition_limit_and_unconsumed_event_arguments_keep_source_locations() {
         "N102",
     );
     assert!(diagnostic.contains("emit.ecs:2:"), "{diagnostic}");
+}
+
+#[test]
+fn print_cli_reports_argument_and_stdout_faults_at_their_sites() {
+    use std::io::{BufRead, BufReader};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let scratch = Scratch::new("print");
+    let input = "print.ecs";
+    let path = scratch.0.join(input);
+    for (source, code, site) in [
+        ("system S { print(); }", "E309", "1:12"),
+        (
+            "system S { println(Sample {}); }\nstruct Sample()",
+            "E305",
+            "1:20",
+        ),
+        ("const invalid = print(1);", "E311", "1:17"),
+        (
+            "fn value() -> i32 { print(1); return 1; }\nderive actual = value();",
+            "E325",
+            "1:21",
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let report = error(
+            scratch.recs().args(["check", input]).output().unwrap(),
+            code,
+        );
+        assert!(report.contains(&format!("{input}:{site}")), "{report}");
+    }
+
+    fs::write(
+        &path,
+        r#"mut divisor = 0;
+system Start in Startup {
+    println("ready");
+    println("prefix {1 / divisor}");
+}
+system End in Shutdown { println("shutdown"); }
+"#,
+    )
+    .unwrap();
+    let failed = scratch
+        .recs()
+        .args(["run", input, "--ticks", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.stdout, b"ready\n");
+    let report = error(
+        Output {
+            stdout: Vec::new(),
+            ..failed
+        },
+        "N102",
+    );
+    assert!(report.contains("print.ecs:4:22"), "{report}");
+
+    fs::write(
+        &path,
+        r#"system Early in Startup { println("early"); }
+system Also in Startup { println("also"); }
+"#,
+    )
+    .unwrap();
+    success(
+        scratch
+            .recs()
+            .args(["build", input, "-O3"])
+            .output()
+            .unwrap(),
+    );
+    let exe = scratch.0.join("print");
+    let (read, write) = UnixStream::pair().unwrap();
+    read.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut child = Command::new(&exe)
+        .stdout(Stdio::from(OwnedFd::from(write)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = BufReader::new(read);
+    let mut lines = [String::new(), String::new()];
+    let read_result = lines
+        .iter_mut()
+        .try_for_each(|line| stream.read_line(line).map(|_| ()));
+    let was_running = child.try_wait().unwrap().is_none();
+    if was_running {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    read_result.unwrap();
+    assert!(was_running);
+    lines.sort_unstable();
+    assert_eq!(lines, ["also\n", "early\n"]);
+
+    let (read, write) = UnixStream::pair().unwrap();
+    drop(read);
+    let output = Command::new(&exe)
+        .args(["--ticks", "0"])
+        .stdout(Stdio::from(OwnedFd::from(write)))
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let report = error(output, "N110");
+    assert!(
+        report.contains("print.ecs:1:27") || report.contains("print.ecs:2:26"),
+        "{report}"
+    );
+
+    fs::write(&path, "fn unused() { println(1); } system Quiet {}").unwrap();
+    success(
+        scratch
+            .recs()
+            .args(["build", input, "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let c = fs::read_to_string(scratch.0.join("print.c")).unwrap();
+    assert!(!c.contains("recs_print") && !c.contains("SIGPIPE"));
 }

@@ -77,6 +77,8 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Inférer les lectures des fonctions pures, rejeter les effets interdits dans `derive` et les cycles de calcul/réaction prouvés ; conserver les obligations dynamiques.
 - [x] Represent memory conflicts, value dependencies, triggers and timing constraints separately in verifiable, backend-independent HIR.
 
+- [x] Check the argument and result types of `print` and `println`, and propagate their immediate output effect through calls for initializer and purity checks.
+
 ### Critères de sortie
 
 - [x] Toute la syntaxe de la RFC possède des cas valides et invalides couverts par les tests.
@@ -95,6 +97,8 @@ Compile and run a simple sequential ECS world end to end. The [implementation pl
 - [x] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
 - [x] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
 - [x] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
+
+- [x] Lower output calls to typed writes. Reuse interpolation formatting and emit the output service only for reachable calls. Compare native output bytes with the oracle and check source diagnostics for failed output.
 
 ### 2.2. Minimal ECS runtime
 
@@ -271,6 +275,8 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Refuser les réassociations flottantes ou les transformations de débordement qui violent les règles numériques du langage.
 - [ ] Tester avec plusieurs nombres de workers, des ordonnancements variés et des collisions de cibles.
 - [ ] Paralléliser les dérivations et réactions indépendantes sans double calcul, réveil perdu ou acquittement prématuré ; protéger les abonnements et respecter les barrières d'états et de temps.
+
+- [ ] Verify that workers preserve complete output calls and that independent producers can write in either order.
 
 ### 4.3. Native optimization and observability
 

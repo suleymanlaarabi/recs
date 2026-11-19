@@ -125,6 +125,13 @@ pub(super) enum Op {
     },
     Call(Temp, DeclId, Range<usize>, ValueId),
     Interpolate(Temp, Range<usize>),
+    Print {
+        out: Temp,
+        parts: Range<usize>,
+        site: ValueId,
+        newline: bool,
+        interpolation: Option<Span>,
+    },
     Record(Temp, Range<usize>),
     Bind(LocalId, Temp),
     Store(PlaceId, Temp),

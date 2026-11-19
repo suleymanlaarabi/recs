@@ -34,6 +34,8 @@ Presence is represented by successful `if let` bindings and query bindings. Sepa
 
 `recs check <file> --emit=hir` writes a stable diagnostic view in table order. The dump includes source spans, call groups, direct and transitive effects, observations, loans, phase slots, residual checks and execution defaults. The text format is an inspection aid. Backend passes use the typed tables and preserve the native handoff below.
 
+The native output tests compare exact bytes with the oracle at `-O0` and `-O3`. They cover UTF-8, canonical scalar formatting, interpolation evaluation order, immediate visibility, fatal output failures and omission of the output service when calls are unreachable. [Native oracle](src/native/tests.rs) · [CLI](tests/native_cli.rs)
+
 ## Native acceptance scenarios
 
 These scenarios specify expected execution for the native roadmap. Use stable entity IDs in snapshots and virtual time in timing tests. Each scenario can run independently.

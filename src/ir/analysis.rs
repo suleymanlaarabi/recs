@@ -100,6 +100,7 @@ pub enum EffectKind {
     State(DeclId),
     Time { elapsed: bool },
     Stop,
+    Print,
     Check(RuntimeCheck),
 }
 

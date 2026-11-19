@@ -13,5 +13,6 @@ system Attack {
 on Hit(hit) as ApplyHit after Attack {
     if let hp = hit.target[Health] {
         hp.value -= min(hp.value, hit.damage);
+        print("hp: {hp.value}");
     }
 }

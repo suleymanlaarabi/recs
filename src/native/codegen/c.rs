@@ -56,6 +56,7 @@ pub(super) struct Services {
     pub(super) failure: bool,
     pub(super) loan: bool,
     join: bool,
+    pub(super) print: bool,
     integer_text: bool,
     float_text: bool,
     pub(super) math: bool,
@@ -122,6 +123,11 @@ impl C<'_, '_> {
             (use_.retain, include_str!("../runtime/string_retain.c")),
             (use_.drop, include_str!("../runtime/string_drop.c")),
             (use_.equal, include_str!("../runtime/string_equal.c")),
+            (
+                use_.join || use_.print,
+                include_str!("../runtime/text_piece.c"),
+            ),
+            (use_.print, include_str!("../runtime/print.c")),
             (use_.join, include_str!("../runtime/string_join.c")),
             (
                 use_.integer_text || use_.float_text,
@@ -647,6 +653,21 @@ impl C<'_, '_> {
                         self.line(format_args!("{} = {call});", t(*out)));
                     }
                 }
+                Op::Print {
+                    out,
+                    parts,
+                    newline,
+                    interpolation,
+                    ..
+                } => {
+                    self.print(
+                        *out,
+                        &self.module.args[parts.clone()],
+                        *newline,
+                        *interpolation,
+                        step.span,
+                    );
+                }
                 Op::Interpolate(out, range) => {
                     self.interpolate(*out, &self.module.args[range.clone()], step.span)
                 }
@@ -742,6 +763,49 @@ impl C<'_, '_> {
         let out = t(out);
         self.line(format_args!("{{"));
         self.indent += 1;
+        self.text_pieces(args);
+        self.line(format_args!(
+            "{out} = recs_join(parts, {}, {place});",
+            args.len()
+        ));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        for &arg in args {
+            self.drop_temp(arg);
+        }
+    }
+
+    fn print(
+        &mut self,
+        out: Temp,
+        args: &[Temp],
+        newline: bool,
+        interpolation: Option<Span>,
+        span: Span,
+    ) {
+        self.services.print = true;
+        self.services.failure = true;
+        let site = location(self.source, &self.lines, span);
+        let interpolation = interpolation.map_or_else(
+            || "NULL".to_owned(),
+            |span| location(self.source, &self.lines, span),
+        );
+        self.line(format_args!("{{"));
+        self.indent += 1;
+        self.text_pieces(args);
+        self.line(format_args!(
+            "recs_print(parts, {}, {newline}, {site}, {interpolation});",
+            args.len()
+        ));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        for &arg in args {
+            self.drop_temp(arg);
+        }
+        self.line(format_args!("{} = 0;", t(out)));
+    }
+
+    fn text_pieces(&mut self, args: &[Temp]) {
         self.line(format_args!("recs_piece parts[{}];", args.len()));
         for (i, &part) in args.iter().enumerate() {
             let ty = self.module.ty(part);
@@ -770,18 +834,9 @@ impl C<'_, '_> {
                     self.line(format_args!("char text{i}[328];"));
                     format!("recs_text_float(text{i}, {input}, {})", bits == 32)
                 }
-                _ => unreachable!("verified interpolation"),
+                _ => unreachable!("verified text operand"),
             };
             self.line(format_args!("parts[{i}] = {expression};"));
-        }
-        self.line(format_args!(
-            "{out} = recs_join(parts, {}, {place});",
-            args.len()
-        ));
-        self.indent -= 1;
-        self.line(format_args!("}}"));
-        for &arg in args {
-            self.drop_temp(arg);
         }
     }
 

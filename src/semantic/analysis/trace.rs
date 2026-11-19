@@ -320,6 +320,7 @@ impl Pass<'_> {
                     }
                 }
             }
+            Operation::Print { input, .. } => tasks.push(Task::Value(input, AccessMode::Read)),
             Operation::Builtin(_, ref range) | Operation::String(ref range) => {
                 Self::push_values(tasks, slice(&self.hir.operands, range.clone()));
             }
@@ -401,6 +402,7 @@ impl Pass<'_> {
             }
             Operation::Variant { state, .. } => EffectKind::State(state),
             Operation::Time { elapsed } => EffectKind::Time { elapsed },
+            Operation::Print { .. } => EffectKind::Print,
             Operation::Spawn(prefab, _) => EffectKind::Structure(Structural::Reserve(prefab)),
             Operation::Add(entity, entry) => {
                 EffectKind::Structure(Structural::Add(self.world_path(entity, entry.key)))

@@ -851,6 +851,53 @@ impl<'a> Verifier<'a, '_> {
                     }
                     require(self.define(*out)? == function.result, "call result type")?;
                 }
+                Op::Print {
+                    out,
+                    parts,
+                    site,
+                    newline,
+                    interpolation,
+                } => {
+                    self.sequence.see(Event::Print(*site))?;
+                    let hir = self.ecs.hir;
+                    let source = get(&hir.values, site.index())?;
+                    let Operation::Print {
+                        input,
+                        newline: expected,
+                    } = source.operation
+                    else {
+                        return Err("output site is not a print call".into());
+                    };
+                    require(
+                        expected == *newline && source.span == step.span,
+                        "output site",
+                    )?;
+                    let arg = get(&hir.values, input.index())?;
+                    let args = self
+                        .module
+                        .args
+                        .get(parts.clone())
+                        .ok_or("output operands")?;
+                    if let Some(span) = interpolation {
+                        let Operation::String(range) = &arg.operation else {
+                            return Err("output fragments require interpolation".into());
+                        };
+                        require(
+                            *span == arg.span && args.len() == range.len(),
+                            "output fragments",
+                        )?;
+                        for (&temp, index) in args.iter().zip(range.clone()) {
+                            let value = &hir.values[hir.operands[index as usize].index()];
+                            require(self.observe(temp)? == value.ty, "output fragment type")?;
+                        }
+                    } else {
+                        require(
+                            args.len() == 1 && self.observe(args[0])? == arg.ty,
+                            "output argument type",
+                        )?;
+                    }
+                    require(self.define(*out)? == Type::Unit, "output result type")?;
+                }
                 Op::Interpolate(out, range) => {
                     let args = self
                         .module

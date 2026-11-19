@@ -96,9 +96,7 @@ impl Checker<'_, '_> {
                         StringPart::Interpolation(expr) => {
                             let value = self.owned(expr, None, false);
                             let input = self.get(value);
-                            if !input.ty.is_numeric()
-                                && !matches!(input.ty, Type::Bool | Type::String | Type::Error)
-                            {
+                            if !input.ty.is_formattable() && input.ty != Type::Error {
                                 self.error("E305", input.span, "this type cannot be interpolated");
                             }
                             value
@@ -557,7 +555,11 @@ impl Checker<'_, '_> {
     ) -> ValueId {
         match self.ast.expression(callee).kind {
             Expr::Name(name) if self.scope.get(name.symbol).is_none() => {
-                let builtin = match self.spelling(name) {
+                let spelling = self.spelling(name);
+                if matches!(spelling, "print" | "println") {
+                    return self.print_call(span, args, spelling == "println");
+                }
+                let builtin = match spelling {
                     "min" => Some(Builtin::Min),
                     "max" => Some(Builtin::Max),
                     "sqrt" => Some(Builtin::Sqrt),
@@ -638,6 +640,29 @@ impl Checker<'_, '_> {
                 format!("expected {expected} arguments, got {count}"),
             );
         }
+    }
+
+    fn print_call(&mut self, span: Span, args: &[ExprId], newline: bool) -> ValueId {
+        self.arity(span, args.len(), 1);
+        let [arg] = args else {
+            return self.bad(span);
+        };
+        if self.initial != Initial::Runtime {
+            self.error("E311", span, "output is forbidden in an initializer");
+            return self.bad(span);
+        }
+        let input = self.typed(*arg, None);
+        self.readable(input);
+        let value = self.get(input);
+        if !value.ty.is_formattable() && value.ty != Type::Error {
+            self.error("E305", value.span, "this type cannot be printed");
+        }
+        self.value(
+            span,
+            Type::Unit,
+            Place::Owned,
+            Operation::Print { input, newline },
+        )
     }
 
     fn builtin_call(

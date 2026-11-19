@@ -800,3 +800,49 @@ mod host;
 
 mod commands;
 mod relations;
+
+#[test]
+fn print_preserves_interpolation_values_and_effect_order() {
+    let source = source(
+        r#"
+struct Label(text: string)
+item { Label: {"été"} }
+mut label = "before";
+mut zero = 0.0;
+mut duration_value = 4ms;
+fn replace() -> bool {
+    print("nested ");
+    label = "after";
+    return true;
+}
+system First in Startup {
+    if let value = item[Label] { print(value.text); }
+    print(" {label} {replace()} ");
+    println(duration_value);
+    println("{label}");
+    println(-zero);
+    println(zero / zero);
+    println(1.0 / zero);
+    let done = println("");
+}
+system Second in Startup after First { println("last"); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let mut oracle = oracle::Machine::new(&ecs);
+    oracle.startup(&ecs).unwrap();
+    let expected = "éténested  before true 4000000ns\nafter\n-0\nNaN\ninf\n\nlast\n";
+    assert_eq!(oracle.stdout, expected);
+    let c = emit_c(&source, &hir).unwrap();
+    assert!(!c.contains("recs_join"));
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let executable = scratch.build(&c, opt);
+        let output = Command::new(executable)
+            .args(["--ticks", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), expected.as_bytes());
+    }
+}
