@@ -140,11 +140,12 @@ fn arithmetic_check_uses_reaching_values_and_keeps_calls_observable() {
 
 #[test]
 fn call_effects_preserve_consumer_requirements_and_witnesses() {
-    let time = "fn sample() -> duration { return time.delta; } fn sample_again() -> duration { return sample(); }";
+    valid("fn sample() -> duration { return time.delta; } system Run { sample(); }");
+    let time = "fn sample() -> duration { return time.elapsed; } fn sample_again() -> duration { return sample(); }";
     let error = rejects(
         &format!("{time} system Run {{ sample_again(); }}"),
         "E321",
-        "time.delta",
+        "time.elapsed",
     );
     assert_eq!(error.notes.len(), 3);
     let timed = valid(&format!(

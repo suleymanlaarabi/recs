@@ -1,77 +1,128 @@
 //! Logical sequential execution over the verified HIR schedule.
-use super::{Address, Fault, Machine, Result, Root, Value};
-use crate::ir::{AccessRoot, Constant, DeclarationKind, EffectKind, Hir, Operation, ValueId};
+mod cadences;
+mod reactions;
+use super::{Binding, Fault, Machine, QueryId, Result, Root, Value};
+use crate::ir::{EffectKind, Hir, Trigger};
 use crate::native::ecs;
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+type Batch = Rc<[Value]>;
+
+#[derive(Clone, Copy)]
+struct Request {
+    machine: DeclId,
+    destination: u32,
+    span: Span,
+}
 
 #[derive(Default)]
 pub(super) struct Host {
-    pub state: u32,
+    states: Vec<u32>,
+    effective: Vec<u32>,
     pub stopped: bool,
     pub elapsed: u64,
     pub delta: u64,
     pub simulation: u64,
     pub real: u64,
-    pub requests: Vec<(u32, Span)>,
-    derive: Option<DeclId>,
-    cached: Option<Value>,
-    published: Option<Value>,
-    writes: Vec<Address>,
-    reacting: bool,
-    groups: Vec<(ValueId, Vec<Address>)>,
-    pending: HashSet<ValueId>,
-    reaction: Option<DeclId>,
-    deadline: Option<u64>,
+    requests: Vec<Request>,
+    emissions: Vec<(DeclId, Vec<Value>)>,
+    queues: HashMap<DeclId, Vec<Batch>>,
+    reactions: reactions::Reactions,
+    timers: Vec<cadences::Timer>,
+    consumer: Option<DeclId>,
+    reacting: Option<DeclId>,
+    traversed: HashSet<QueryId>,
+    cursors: HashMap<(DeclId, QueryId), u64>,
+    version: u64,
+    versions: HashMap<Root, u64>,
+    dirty: HashSet<Root>,
 }
 
 impl Host {
     pub fn new(hir: &Hir) -> Self {
-        let mut host = Self {
-            derive: hir
-                .declaration_info
-                .iter()
-                .enumerate()
-                .find_map(|(i, info)| {
-                    matches!(info.kind, DeclarationKind::Derive).then(|| DeclId::from_index(i))
-                }),
-            reaction: hir.analysis.subscriptions.first().map(|sub| sub.consumer),
+        Self {
+            states: vec![0; hir.declarations.len()],
+            effective: vec![0; hir.declarations.len()],
+            timers: vec![cadences::Timer::default(); hir.declarations.len()],
+            reactions: reactions::Reactions::new(hir),
             ..Self::default()
-        };
-        for (raw, value) in hir.values.iter().enumerate() {
-            if let Operation::Changed(ref range) = value.operation {
-                let id = ValueId(raw as u32);
-                let sources: Option<Vec<_>> = range
-                    .clone()
-                    .map(|arg| {
-                        let source = hir.operands[arg as usize];
-                        let sub = hir
-                            .analysis
-                            .subscriptions
-                            .iter()
-                            .find(|sub| sub.site == source)?;
-                        let path = &hir.analysis.accesses[sub.access.index()];
-                        let AccessRoot::Global(global) = path.root else {
-                            unreachable!()
-                        };
-                        Some(Address {
-                            root: Root::Global(global),
-                            fields: path.fields.to_vec(),
-                        })
-                    })
-                    .collect();
-                if let Some(sources) = sources {
-                    host.pending.insert(id);
-                    host.groups.push((id, sources));
-                }
-            }
         }
-        host
     }
 
-    pub fn pending(&self, id: ValueId) -> bool {
-        self.pending.contains(&id)
+    pub fn state(&self, id: DeclId) -> u32 {
+        self.states[id.index()]
+    }
+
+    pub fn request(&mut self, machine: DeclId, destination: u32, span: Span) {
+        if self.effective[machine.index()] != destination {
+            self.requests.push(Request {
+                machine,
+                destination,
+                span,
+            });
+        }
+    }
+
+    pub fn emit(&mut self, event: DeclId, value: Value) {
+        if let Some((_, values)) = self.emissions.iter_mut().find(|(id, _)| *id == event) {
+            values.push(value);
+        } else {
+            self.emissions.push((event, vec![value]));
+        }
+    }
+
+    pub fn traverse(&mut self, hir: &Hir, query: QueryId) {
+        if hir.queries[query.index()].changed {
+            self.traversed.insert(query);
+        }
+    }
+
+    pub fn changed(&self, query: QueryId, root: Root) -> bool {
+        self.consumer
+            .and_then(|consumer| self.cursors.get(&(consumer, query)))
+            .is_none_or(|last| {
+                self.versions
+                    .get(&root)
+                    .is_some_and(|version| version > last)
+            })
+    }
+
+    pub fn touch(&mut self, root: Root) {
+        self.dirty.insert(root);
+    }
+
+    pub fn touch_structure(&mut self, root: Root) {
+        self.touch(root);
+        self.reactions.touch_structure(root);
+    }
+
+    pub fn remove(&mut self, root: Root) {
+        self.dirty.remove(&root);
+        self.versions.remove(&root);
+    }
+
+    fn begin(&mut self, id: DeclId) {
+        self.consumer = Some(id);
+        assert!(self.traversed.is_empty());
+    }
+
+    fn acknowledge(&mut self) {
+        let id = self.consumer.take().unwrap();
+        for query in self.traversed.drain() {
+            self.cursors.insert((id, query), self.version);
+        }
+    }
+
+    fn publish_versions(&mut self) {
+        if !self.dirty.is_empty() {
+            self.version += 1;
+            for root in self.dirty.drain() {
+                self.versions.insert(root, self.version);
+            }
+        }
     }
 }
 
@@ -109,9 +160,15 @@ impl Machine<'_> {
             Time::Finite(n) => n,
             Time::Injected(_) => u64::MAX,
         };
+        let observes_delta = self.hir.analysis.dependencies.iter().any(|dependency| {
+            matches!(
+                self.hir.analysis.effects[dependency.effect.index()].kind,
+                EffectKind::Time { elapsed: false }
+            )
+        });
         while !self.host.stopped && ticks != 0 {
             ticks -= 1;
-            if let Time::Injected(_) = time {
+            let delta = if let Time::Injected(_) = time {
                 let Some(start) = samples.next() else {
                     break;
                 };
@@ -120,33 +177,19 @@ impl Machine<'_> {
                     start >= target,
                     "injected clock must reach the requested tick"
                 );
-                self.host.simulation = self.add_clock(self.host.simulation, start - previous)?;
+                let delta = start - previous;
                 self.host.real = start - initial;
                 previous = start;
+                delta
             } else {
-                self.host.simulation = self.add_clock(self.host.simulation, period)?;
-                self.host.real = self.host.simulation;
+                self.host.real = self.add_clock(self.host.simulation, period)?;
+                period
+            };
+            self.host.simulation = self.add_clock(self.host.simulation, delta)?;
+            if std::mem::replace(&mut self.host.delta, delta) != delta && observes_delta {
+                self.notify()?;
             }
-            for id in module.schedule.in_stage(crate::native::ecs::Stage::Tick) {
-                if let Some(cadence) = self.hir.analysis.cadences[id.index()] {
-                    self.host.delta = cadence.period_ns;
-                    for _ in 0..budget {
-                        let Some(deadline) = self.host.deadline else {
-                            break;
-                        };
-                        if deadline > self.host.simulation {
-                            break;
-                        }
-                        self.host.elapsed = deadline;
-                        self.invoke(module, id, !self.state_cadence(id))?;
-                        if self.host.deadline == Some(deadline) {
-                            self.host.deadline = Some(self.next_deadline(id, deadline)?);
-                        }
-                    }
-                } else {
-                    self.invoke(module, id, true)?;
-                }
-            }
+            self.tick(module, budget)?;
             observe(self.boundary(1), self);
         }
         for id in module
@@ -160,16 +203,17 @@ impl Machine<'_> {
     }
 
     pub(super) fn initialize(&mut self, module: &ecs::Module<'_>) -> Result<()> {
-        if self.host.derive.is_some() {
-            let value = self.derived()?;
-            self.host.published = Some(value);
-        }
+        self.refresh_projection_membership();
+        self.initialize_reactions()?;
         for &id in &module.schedule.facts.initial_hooks {
+            self.host.begin(id);
             self.call(id, Vec::new(), None)?;
+            self.host.acknowledge();
             self.publish_commands()?;
         }
-        self.update_cadence(true)?;
-        self.notify()
+        self.transition_waves(module)?;
+        self.update_cadences()?;
+        self.publish_observers(module)
     }
 
     fn boundary(&self, kind: u8) -> Boundary {
@@ -191,44 +235,6 @@ impl Machine<'_> {
         })
     }
 
-    fn next_deadline(&self, id: DeclId, origin: u64) -> Result<u64> {
-        let period = self.hir.analysis.cadences[id.index()].unwrap().period_ns;
-        let source = self.hir.declarations[id.index()].period.unwrap();
-        origin.checked_add(period).ok_or(Fault {
-            code: "R011",
-            span: self.hir.values[source.index()].span,
-        })
-    }
-
-    fn state_cadence(&self, id: DeclId) -> bool {
-        self.hir
-            .analysis
-            .state_consumers
-            .iter()
-            .any(|&(_, consumer)| consumer == id)
-    }
-
-    fn update_cadence(&mut self, initial: bool) -> Result<()> {
-        let Some(raw) = self.hir.analysis.cadences.iter().position(Option::is_some) else {
-            return Ok(());
-        };
-        let id = DeclId::from_index(raw);
-        if self.state_cadence(id) {
-            let active = self.guard(id)?;
-            self.publish_commands()?;
-            if !active {
-                self.host.deadline = None;
-                return Ok(());
-            }
-        } else if !initial {
-            return Ok(());
-        }
-        if self.host.deadline.is_none() {
-            self.host.deadline = Some(self.next_deadline(id, self.host.simulation)?);
-        }
-        Ok(())
-    }
-
     fn guard(&mut self, id: DeclId) -> Result<bool> {
         let Some(condition) = self.hir.declarations[id.index()].condition else {
             return Ok(true);
@@ -242,143 +248,123 @@ impl Machine<'_> {
         id: DeclId,
         guard: bool,
     ) -> Result<()> {
-        let reaction = self.host.reaction == Some(id);
-        if reaction && self.host.pending.is_empty() {
+        if matches!(
+            self.hir.declarations[id.index()].trigger,
+            Some(Trigger::Event(..))
+        ) {
+            let batches = self.host.queues.remove(&id).unwrap_or_default();
+            for batch in batches {
+                self.host.reacting = Some(id);
+                self.host.begin(id);
+                for value in batch.iter() {
+                    self.call(id, vec![Binding::Owned(value.clone())], None)?;
+                }
+                self.host.acknowledge();
+                self.host.reactions.acknowledge(id);
+                self.publish(module)?;
+                self.host.reacting = None;
+            }
             return Ok(());
         }
-        self.host.reacting = reaction;
-        if !guard || self.guard(id)? {
-            self.call(id, Vec::new(), None)?;
-            if reaction {
-                self.host.pending.clear();
-            }
+        if !self.host.reactions.eligible(id) {
+            return Ok(());
         }
+        self.host.reacting = Some(id);
+        self.host.begin(id);
+        if !guard || self.hir.declarations[id.index()].query.is_some() || self.guard(id)? {
+            self.call(id, Vec::new(), None)?;
+            self.host.reactions.acknowledge(id);
+        }
+        self.host.acknowledge();
         self.publish(module)?;
-        self.host.reacting = false;
+        self.host.reacting = None;
         Ok(())
     }
 
     fn publish(&mut self, module: &ecs::Module<'_>) -> Result<()> {
         self.publish_commands()?;
-        let mut destinations = std::mem::take(&mut self.host.requests).into_iter();
-        if let Some((destination, _)) = destinations.next() {
-            if let Some((_, span)) = destinations.find(|&(variant, _)| variant != destination) {
-                return Err(Fault { code: "R012", span });
-            }
-            for route in module
-                .schedule
-                .facts
-                .hook_routes
-                .iter()
-                .filter(|route| !route.entering)
-            {
-                let (variant, id) = (route.variant, route.hook);
-                if variant == self.host.state {
-                    self.call(id, Vec::new(), None)?;
-                    self.publish_commands()?;
-                }
-            }
-            self.host.state = destination;
-            for route in module
-                .schedule
-                .facts
-                .hook_routes
-                .iter()
-                .filter(|route| route.entering)
-            {
-                let (variant, id) = (route.variant, route.hook);
-                if variant == destination {
-                    self.call(id, Vec::new(), None)?;
-                    self.publish_commands()?;
-                }
-            }
-            self.update_cadence(false)?;
+        if self.transition_waves(module)? {
+            self.update_cadences()?;
         }
-        self.notify()
+        self.publish_observers(module)
     }
 
-    fn notify(&mut self) -> Result<()> {
-        let mut derived_subscribed = false;
-        let mut affected = Vec::new();
-        for (group, sources) in &self.host.groups {
-            for source in sources {
-                if self.host.writes.iter().any(|write| write.overlaps(source)) {
-                    affected.push(*group);
-                    break;
+    fn transition_waves(&mut self, module: &ecs::Module<'_>) -> Result<bool> {
+        let mut waves = 0;
+        while !self.host.requests.is_empty() {
+            let requests = std::mem::take(&mut self.host.requests);
+            let mut destinations = HashMap::new();
+            for request in &requests {
+                if let Some(previous) = destinations.insert(request.machine, request.destination)
+                    && previous != request.destination
+                {
+                    return Err(Fault {
+                        code: "R012",
+                        span: request.span,
+                    });
                 }
             }
-            derived_subscribed |= sources.iter().any(|source| self.is_derived(source));
-        }
-        if derived_subscribed {
-            let next = self.derived()?;
-            let previous = self.host.published.as_ref().unwrap();
-            if !equal(&next, previous) {
-                self.host.published = Some(next);
-                for (group, sources) in &self.host.groups {
-                    if sources.iter().any(|source| self.is_derived(source)) {
-                        affected.push(*group);
-                    }
-                }
+            if waves == self.hir.analysis.defaults.max_transition_waves {
+                return Err(Fault {
+                    code: "R014",
+                    span: requests[0].span,
+                });
             }
+            waves += 1;
+            for (&machine, &destination) in &destinations {
+                self.host.effective[machine.index()] = destination;
+            }
+            self.run_hooks(module, &destinations, false)?;
+            for (machine, destination) in &destinations {
+                self.host.states[machine.index()] = *destination;
+            }
+            self.run_hooks(module, &destinations, true)?;
         }
-        self.host.writes.clear();
-        self.host.pending.extend(affected);
+        Ok(waves != 0)
+    }
+
+    fn run_hooks(
+        &mut self,
+        module: &ecs::Module<'_>,
+        destinations: &HashMap<DeclId, u32>,
+        entering: bool,
+    ) -> Result<()> {
+        let mut routes: Vec<_> = module
+            .schedule
+            .facts
+            .hook_routes
+            .iter()
+            .filter(|route| {
+                route.entering == entering
+                    && destinations.contains_key(&route.state)
+                    && self.host.state(route.state) == route.variant
+            })
+            .collect();
+        routes.sort_unstable_by_key(|route| route.rank);
+        for route in routes {
+            self.host.begin(route.hook);
+            self.call(route.hook, Vec::new(), None)?;
+            self.host.acknowledge();
+            self.publish_commands()?;
+        }
         Ok(())
     }
 
-    fn is_derived(&self, source: &Address) -> bool {
-        self.host
-            .derive
-            .is_some_and(|id| source.root == Root::Global(id))
-    }
-
-    pub(super) fn derived(&mut self) -> Result<Value> {
-        if let Some(value) = &self.host.cached {
-            return Ok(value.clone());
+    fn publish_observers(&mut self, module: &ecs::Module<'_>) -> Result<()> {
+        self.host.publish_versions();
+        self.notify()?;
+        for (event, values) in std::mem::take(&mut self.host.emissions) {
+            let batch: Batch = values.into();
+            for &(source, handler) in &module.schedule.facts.event_routes {
+                if source == event && self.guard(handler)? {
+                    self.host
+                        .queues
+                        .entry(handler)
+                        .or_default()
+                        .push(batch.clone());
+                }
+            }
         }
-        let id = self.host.derive.expect("derive declaration");
-        let result = self.standalone(self.hir.declarations[id.index()].value.unwrap())?;
-        self.host.cached = Some(result.clone());
-        Ok(result)
-    }
-
-    pub(super) fn record_write(&mut self, address: Address, span: Span) -> Result<()> {
-        if !matches!(address.root, Root::Global(_)) {
-            return Ok(());
-        }
-        let invalidated = self.hir.analysis.dependencies.iter().any(|dep| {
-            let EffectKind::Access(access, _) = self.hir.analysis.effects[dep.effect.index()].kind else { return false; };
-            let read = &self.hir.analysis.accesses[access.index()];
-            matches!(read.root, AccessRoot::Global(id)
-                if address.root == Root::Global(id)
-                    && (address.fields.starts_with(&read.fields) || read.fields.starts_with(&address.fields)))
-        });
-        if self.host.reacting
-            && self
-                .host
-                .groups
-                .iter()
-                .flat_map(|(_, sources)| sources)
-                .any(|source| address.overlaps(source) || invalidated && self.is_derived(source))
-        {
-            return Err(Fault { code: "R013", span });
-        }
-        if invalidated {
-            self.host.cached = None;
-        }
-        self.host.writes.push(address);
         Ok(())
-    }
-}
-
-fn equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Scalar(Constant::F32(a)), Value::Scalar(Constant::F32(b))) => {
-            a.to_bits() == b.to_bits()
-        }
-        (Value::Scalar(Constant::F64(a)), Value::Scalar(Constant::F64(b))) => {
-            a.to_bits() == b.to_bits()
-        }
-        _ => left == right,
     }
 }

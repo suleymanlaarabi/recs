@@ -13,6 +13,12 @@ system Attack every 1000ms {
 on Hit(hit) as ApplyHit after Attack {
     if let hp = hit.target[Health] {
         hp.value -= min(hp.value, hit.damage);
-        println("hp: {hp.value}");
     }
+}
+
+mut fps = 0;
+
+system LogFps {
+    let dt = time.delta.seconds() as f32;
+    println("dt: {1 / dt}");
 }

@@ -140,10 +140,14 @@ pub(super) struct Module<'a> {
 impl<'a> Module<'a> {
     pub fn new(hir: &'a Hir) -> Result<Self, Vec<crate::source::Diagnostic>> {
         super::support::check(hir)?;
-        Ok(Self {
+        Ok(Self::from_hir(hir))
+    }
+
+    pub(super) fn from_hir(hir: &'a Hir) -> Self {
+        Self {
             hir,
             schedule: Schedule::new(hir),
-        })
+        }
     }
 
     pub fn effects(&self, id: DeclId) -> impl Iterator<Item = EffectKind> + '_ {

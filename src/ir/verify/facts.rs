@@ -258,7 +258,7 @@ impl Verify<'_, '_> {
             let kind = facts.effects[id.index()].kind;
             publication_empty = publication_empty && !publishes(kind);
             match kind {
-                EffectKind::Time { .. } => time = true,
+                EffectKind::Time { elapsed: true } => time = true,
                 EffectKind::ChangedQuery(_) => changed = true,
                 EffectKind::Transition(..) => transition = true,
                 _ => {}

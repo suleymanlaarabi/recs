@@ -1,11 +1,12 @@
 //! Logical execution directly on ECS IR for differential tests.
 pub(super) mod host;
+mod projections;
 pub(super) mod world;
 use super::ecs;
 use crate::ir::Origin;
 use crate::ir::{
     AccessMode, AccessRoot, Builtin, Constant, ConstantId, DeclarationKind, EffectKind, FieldId,
-    Flow, FlowId, Hir, LocalId, Operation, Place, Site, Type, ValueId,
+    Flow, FlowId, Hir, LocalId, Operation, Place, QueryId, Site, Trigger, Type, ValueId,
 };
 use crate::semantic::{eval, numeric};
 use crate::source::Span;
@@ -54,6 +55,7 @@ struct Frame {
     locals: HashMap<LocalId, Binding>,
     arguments: HashMap<ValueId, Address>,
     scans: HashMap<FlowId, std::vec::IntoIter<world::Row>>,
+    row: Option<world::Row>,
 }
 
 enum Binding {
@@ -73,6 +75,7 @@ pub(super) struct Machine<'a> {
     commands: Vec<world::Command>,
     frames: Vec<Frame>,
     host: host::Host,
+    projections: projections::Projections,
 }
 
 impl<'a> Machine<'a> {
@@ -100,6 +103,7 @@ impl<'a> Machine<'a> {
             commands: Vec::new(),
             frames: Vec::new(),
             host: host::Host::new(hir),
+            projections: projections::Projections::new(hir),
         }
     }
 
@@ -113,9 +117,19 @@ impl<'a> Machine<'a> {
 
     fn call(&mut self, id: DeclId, args: Vec<Binding>, site: Option<ValueId>) -> Result<Value> {
         let decl = &self.hir.declarations[id.index()];
+        let event = match decl.trigger {
+            Some(Trigger::Event(_, local)) => Some(local),
+            _ => None,
+        };
         self.frames.push(Frame {
             call: site,
-            locals: decl.parameters.clone().map(LocalId).zip(args).collect(),
+            locals: decl
+                .parameters
+                .clone()
+                .map(LocalId)
+                .chain(event)
+                .zip(args)
+                .collect(),
             ..Frame::default()
         });
         let result = self.body(id);
@@ -135,6 +149,12 @@ impl<'a> Machine<'a> {
         let hir = self.hir;
         let decl = &hir.declarations[id.index()];
         let mut flow = decl.root.expect("oracle body");
+        let row_condition = match hir.flows[flow.index()].kind {
+            Flow::QueryStart { query, next } if decl.query == Some(query) => {
+                decl.condition.map(|condition| (next, condition))
+            }
+            _ => None,
+        };
         loop {
             let node = &hir.flows[flow.index()];
             flow = match node.kind {
@@ -194,6 +214,7 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Flow::QueryStart { query, next } => {
+                    self.host.traverse(self.hir, query);
                     let matching = self.matching(query);
                     self.frame_mut().scans.insert(next, matching.into_iter());
                     next
@@ -205,7 +226,24 @@ impl<'a> Machine<'a> {
                     end,
                 } => {
                     if let Some(entity) = self.frame_mut().scans.get_mut(&flow).unwrap().next() {
+                        if row_condition.is_some_and(|(scan, _)| scan == flow) {
+                            self.frame_mut().row = Some(entity.clone());
+                        }
                         self.bind_row(Site::Flow(flow), query, locals.clone(), entity)?;
+                        if let Some((scan, condition)) = row_condition
+                            && scan == flow
+                            && !self.value(condition)?.truth()
+                        {
+                            for index in locals.clone() {
+                                self.frame_mut()
+                                    .locals
+                                    .remove(&hir.local_lists[index as usize]);
+                            }
+                            continue;
+                        }
+                        if row_condition.is_some_and(|(scan, _)| scan == flow) {
+                            self.acknowledge_row(id);
+                        }
                         row
                     } else {
                         end
@@ -233,13 +271,18 @@ impl<'a> Machine<'a> {
                     self.host.stopped = true;
                     next
                 }
-                Flow::Transition(_, variant, next) => {
-                    if variant != self.host.state {
-                        self.host.requests.push((variant, node.span));
-                    }
+                Flow::Transition(state, variant, next) => {
+                    self.host.request(state, variant, node.span);
                     next
                 }
-                _ => unreachable!("unsupported oracle flow"),
+                Flow::Emit(event, ref args, next) => {
+                    let values = args
+                        .clone()
+                        .map(|index| self.value(hir.operands[index as usize]))
+                        .collect::<Result<Vec<_>>>()?;
+                    self.host.emit(event, Value::Record(event, values));
+                    next
+                }
             };
         }
     }
@@ -273,7 +316,7 @@ impl<'a> Machine<'a> {
             {
                 let place = self.address(id);
                 self.check(Site::Value(id), AccessMode::Read, None, &place)?;
-                self.read(&place).clone()
+                self.read_value(&place)?
             }
             Operation::Global(decl)
                 if matches!(
@@ -281,17 +324,17 @@ impl<'a> Machine<'a> {
                     DeclarationKind::Derive
                 ) =>
             {
-                self.derived()?
+                self.derived(*decl)?
             }
-            Operation::Variant { index, .. } => {
-                Value::Scalar(Constant::Bool(self.host.state == *index))
+            Operation::Variant { state, index } => {
+                Value::Scalar(Constant::Bool(self.host.state(*state) == *index))
             }
             Operation::Time { elapsed } => Value::Scalar(Constant::Duration(if *elapsed {
                 self.host.elapsed
             } else {
                 self.host.delta
             })),
-            Operation::Changed(_) => Value::Scalar(Constant::Bool(self.host.pending(id))),
+            Operation::Changed(_) => Value::Scalar(Constant::Bool(self.pending_reaction(id))),
             Operation::Literal(Constant::Entity(decl)) => Value::Entity(self.handles.named(*decl)),
             Operation::Literal(value) => Value::Scalar(value.clone()),
             Operation::Default(field) => prepared(
@@ -602,7 +645,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Root {
     Global(DeclId),
     Local(usize, LocalId),

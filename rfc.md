@@ -309,53 +309,44 @@ on enter Game.Playing as Begin {
 
 ```ecs
 system Physics every 16ms when Game.Playing {
-    let dt = time.delta.seconds() as f32;
+    let step = (16ms).seconds() as f32;
     for pos, vel in Movable {
-        pos.x += vel.x * dt;
-        pos.y += vel.y * dt;
+        pos.x += vel.x * step;
+        pos.y += vel.y * step;
     }
 }
 
-system Autosave every 30s using real_time {
-    // Sans condition Game.Playing : reste actif pendant la pause.
+system Autosave every 30s {
+    // This system remains active while the game is paused.
 }
 ```
 
-| Horloge | Comportement après un retard |
-| --- | --- |
-| Simulation, par défaut | Rattrape les pas dans l'ordre, sans perdre le temps restant. |
-| `real_time`, monotone | Regroupe les échéances manquées en une invocation par tick. |
+- A frame is one host tick. `time.delta` is the monotonic duration between the starts of the previous and current frames. The first frame measures from the end of `Startup`.
+- RECS samples the duration once at frame start. Every system, handler, hook, function and runtime derivation reads the same value throughout the frame, including every catch-up step.
+- Before the first frame, `time.delta` is `0ns`. `Shutdown` reads the last frame's delta, or `0ns` if no frame ran.
+- At frame start, publish any change in `time.delta` before the first scheduled work. Invalidate dependent derivations, stabilize the observed results and notify reactions as at other publications. Derivations compare their published results under the normal value equality rules.
+- `time.elapsed` gives the current deadline on the simulation timeline. It is available in systems with a cadence, in periodic phases and in functions called from either context.
+- Durations use `ns`, `us`, `ms` or `s`. `duration.seconds()` returns an `f64`. Convert explicitly to `f32` when needed. A fixed-step calculation uses the cadence period as its integration step.
 
-- Durées : `ns`, `us`, `ms`, `s` ; période constante, positive et exacte.
-- `duration.seconds()` renvoie un `f64` en secondes ; convertir explicitement en `f32` si nécessaire. Durées et nombres ne se multiplient pas implicitement.
-- Première exécution après une période complète.
-- Rattrapage limité à huit pas par système/tick par défaut, limite configurable ; la dette reste en attente.
-- Atteindre cette limite reporte les échéances suivantes de la même horloge dans cette phase ; les phases suivantes peuvent continuer avec le dernier état publié.
-- `time.delta` : durée du pas, ou temps réellement écoulé avec `real_time`.
-- `time.elapsed` : échéance simulée, ou temps réel depuis le démarrage.
+An ordinary system can read the frame duration directly. For example, `system LogFrame { println(time.delta.seconds()); }` logs the duration in seconds on every frame.
 
-Ces valeurs temporelles sont réservées aux systèmes ou phases périodiques et aux fonctions appelées.
+**Cadences.** `every D` schedules the first deadline one period after activation. `D` is a positive constant duration. The simulation timeline advances by the frame delta. Periodic work catches up in deadline order. The default catch-up limit is eight steps per system or periodic phase per frame. When the earliest remaining deadline reaches that limit, later deadlines in the same phase wait. Later phases see the latest published state. Pending deadlines carry over to the next frame.
 
-**Pause et reprise.** Les cadences sont initialisées selon les états stabilisés au démarrage. À chaque publication suivante, seules celles qui dépendent d’un état modifié sont à vérifier. À la désactivation, les échéances restantes et la dette sont effacées. À la réactivation, la première échéance vaut l’heure courante de son horloge plus la période.
+**Pause and resume.** Initialize cadences from the states settled at startup. After each publication, update the cadences that depend on a changed final state. Deactivation clears pending deadlines. Reactivation starts a full period after the simulation time frozen at frame start, even when a late step triggers the state change. Simulation time starts at zero before the first frame.
 
-- L’origine de la reprise est l’heure figée au début du tick, même si la transition vient d’un pas en rattrapage dont l’échéance est plus ancienne. Avant le premier tick, les deux horloges valent zéro pour les cadences.
-- Deux publications successives `Playing → Paused → Playing` au tick de `32ms` reprogramment `Physics every 16ms` à `48ms`, même si son créneau est déjà passé. Si les deux changements surviennent dans une seule publication par des hooks, l’état final reste `Playing` et la cadence est conservée.
-- Au premier passage en `real_time` après activation, `time.delta` mesure le temps depuis cette activation. Dans une phase périodique, c’est la phase qui porte la cadence. Les conditions de ses systèmes filtrent leur exécution à chaque pas.
+Two separate publications that pause and resume `Physics every 16ms` during a frame at simulation time `32ms` set the next deadline to `48ms`. If the same state changes occur within one publication, the final state remains active and the cadence keeps its deadline.
 
-L'ordre des phases prime : chacune traite ses échéances avant de passer à la suivante.
-Dans une phase ordinaire, les systèmes périodiques d'une même horloge forment un groupe unique : leurs échéances sont traitées chronologiquement, avec publication après chaque invocation. Entre échéances simultanées, `before` / `after` fixe l'ordre ; cette contrainte ne réordonne jamais des dates différentes.
-Un groupe prend pour position de déclaration celle de son premier membre et occupe une place dans le graphe de la phase ; les systèmes sans cadence et les groupes d'autres horloges passent avant ou après lui, sans s'y intercaler. Leurs conflits observables exigent un ordre explicite.
+Each ordinary phase has one cadence group for its periodic systems. The group runs deadlines in chronological order and publishes after each invocation. Internal `before` and `after` constraints break deadline ties. The group takes the declaration position of its first member. Ordinary systems and handlers run before or after the group according to the phase's ordering constraints.
 
-Cadence et réactivité se combinent :
+Cadences combine with reactions.
 
 ```ecs
 system Refresh every 100ms when Game.Playing && changed score {
-    // Actualiser au plus à chaque échéance, si score a été modifié.
+    // Refresh at a deadline when the score has changed.
 }
 ```
 
-Une échéance sans changement est consommée sans exécution. La notification reste en attente jusqu'à son traitement.
-`every` ne s'applique pas aux hooks ni aux consommateurs d'événements et ne garantit pas un réveil matériel exact.
+A deadline with no pending change passes without invoking the body. A pending change remains until the reaction handles it. Cadence clauses apply to systems and phases. Hooks run during their triggering publications. Event handlers run at their phase slots. Cadences run at frame boundaries with work due.
 
 ## Requêtes locales
 
@@ -755,11 +746,11 @@ on Quit(message) { stop; }
 
 - L'exécutable crée un monde unique et exécute son initialisation puis `Startup`, sans tick préalable. Il lance ensuite les ticks ; chaque tick parcourt toutes les phases ordinaires et les pas périodiques dus dans leur ordre.
 - La boucle vise un départ de tick toutes les `16ms` par défaut ; `--tick-period D` fixe une durée positive. Elle dort jusqu'au prochain départ prévu, sans attente active. Après un dépassement, elle commence le prochain tick dès que possible, sans rejouer des ticks hôtes manqués ; le départ suivant est alors prévu une période après ce nouveau départ. Le premier tick est prévu une période après la fin de `Startup`.
-- Le temps de simulation commence à zéro. Avant chaque tick, il avance du temps monotone réellement écoulé depuis le départ du tick précédent ; pour le premier, depuis la fin de `Startup`. Les systèmes périodiques rattrapent leurs propres échéances selon les règles de temps. `real_time` mesure depuis le début de l'initialisation ; sa lecture est figée au départ du tick.
-- Un état `Paused` ne suspend aucune horloge globale : `when Game.Playing` désactive les systèmes concernés et réinitialise leur cadence. Les systèmes sans cette condition continuent ; `using real_time` choisit le regroupement des retards, pas l'activation pendant la pause.
+- Simulation time starts at zero and advances once per frame by `time.delta`. Due periodic work catches up on that timeline.
+- Simulation time keeps advancing during a pause. A guard such as `when Game.Playing` controls the systems that declare it.
 - `stop;` demande un arrêt normal, sans interrompre le corps, le lot ni le tick courant. Leurs publications et phases restantes se terminent, puis `Shutdown` s'exécute une fois et le monde est libéré. Plusieurs demandes sont regroupées ; depuis `Startup`, aucun tick ne démarre ; depuis `Shutdown`, la demande est sans effet.
 - `stop` est un effet interdit dans `derive`. Un signal d'interruption ou de terminaison de l'exécutable demande le même arrêt normal ; une erreur fatale arrête sans exécuter `Shutdown`.
-- `recs run fichier.ecs --ticks N --tick-period 16ms` utilise une horloge virtuelle, sans attente. `N` est non négatif. Chaque tick avance les deux horloges d’une période. L’initialisation et les corps n’ajoutent aucun temps virtuel. Après `N` ticks, ou plus tôt sur `stop`, l’arrêt est normal. Avec zéro tick, seuls l’initialisation, `Startup` et `Shutdown` s’exécutent. L’exécutable produit accepte les mêmes options.
+- `recs run file.ecs --ticks N --tick-period D` runs up to `N` frames on a virtual clock without waiting. Each frame sets `time.delta` to `D` and advances simulation time by `D`. Initialization and body execution take no virtual time. Zero frames run initialization, `Startup` and `Shutdown`. The generated executable accepts the same options.
 - À paramètres identiques, ce mode fixe les avances d’horloge. Les résultats et l’ordre des effets sont reproductibles si le programme est insensible aux ordres que la [section Garanties](#garanties) laisse libres.
 
 ## Phases
@@ -768,15 +759,17 @@ on Quit(message) { stop; }
 phase Physics every 16ms after Update
 phase Rendering after Physics
 
+const physics_step = 16ms;
+
 system Accelerate in Physics before Integrate {
-    let dt = time.delta.seconds() as f32;
+    let dt = physics_step.seconds() as f32;
     for vel: Velocity {
         vel.y -= gravity * dt;
     }
 }
 
 system Integrate in Physics {
-    let dt = time.delta.seconds() as f32;
+    let dt = physics_step.seconds() as f32;
     for pos, vel in Movable {
         pos.x += vel.x * dt;
         pos.y += vel.y * dt;
@@ -793,11 +786,11 @@ system Render in Rendering {
 - Phases standard : `Startup` → `Update` → `Shutdown`. `Startup` et `Shutdown` s'exécutent une seule fois, au démarrage et à l'arrêt normal ; `Update` à chaque tick.
 - Sans `in` ni contrainte visant une phase, les systèmes appartiennent à `Update`. `before`/`after` une phase place le système dans un créneau adjacent ; un placement contradictoire est refusé.
 - Une phase ordinaire s'exécute une fois par tick, dans l'ordre du graphe. Chaque groupe de cadence y traite ses échéances à sa place.
-- Une phase `every` répète tout son graphe pour chaque pas : accélération puis intégration à 16ms, puis à 32ms, puis rendu. `time.delta` et `time.elapsed` sont communs à ses systèmes.
+- A periodic phase repeats its entire graph at each due deadline. Acceleration and integration run together at 16 ms and again at 32 ms before rendering. Both steps read the current frame's delta. Each step exposes its own deadline through `time.elapsed`.
 - Dans une phase périodique, les systèmes héritent de sa cadence : une clause `every` supplémentaire est refusée. Les conditions d'état et réactions restent autorisées ; les handlers et réactions passent à leur place une fois par pas. Les lots reçus ou invalidations survenus après cette place attendent un prochain pas ; les travaux destinés à une autre phase restent en attente.
-- Une phase périodique accepte `using real_time` avec les mêmes règles de regroupement. La limite de rattrapage s'applique à ses pas ; le premier pas attend une période complète après activation.
+- A periodic phase starts one period after activation and applies the catch-up limit to complete steps.
 - `Startup` et `Shutdown` ne sont pas périodiques ; une cadence sur un de leurs systèmes est refusée. Les phases personnalisées sont exécutées entre ces deux phases de cycle de vie.
-- Clauses dans cet ordre : `as` pour les handlers, `in`, `for (...)` pour les systèmes par entité, `every ... using ...` pour les systèmes, `when`, puis contraintes `before`/`after`. Clauses facultatives, contraintes répétables.
+- Optional clauses appear in this order. Handlers can use `as`, followed by `in`, the system row query `for (...)`, the system cadence `every D`, `when`, and repeatable `before` or `after` constraints.
 
 ### Des places fixes dans chaque phase
 
@@ -818,7 +811,7 @@ system UpdateTitle when changed score { /* ... */ }
 
 À 32ms, sans retard antérieur : `Sample@10 → Simulate@16 → Sample@20 → Sample@30 → Simulate@32 → UpdateTitle`. Si `score` est invalidé, le titre est actualisé une seule fois, avec le résultat final ; un handler placé après ce groupe capture tous ses lots disponibles.
 
-`Sample → UpdateTitle → Simulate` est refusé : il couperait le groupe d'une même horloge. Le diagnostic propose de placer l'UI après le groupe, ou d'utiliser une phase périodique si elle doit participer à chaque pas. Les contraintes externes s'appliquent au groupe entier ; ses contraintes internes départagent uniquement les échéances simultanées.
+The compiler rejects `Sample → UpdateTitle → Simulate` because the order would split the cadence group. Place the UI after the group or put it in a periodic phase to run it at each step. External constraints apply to the entire group. Internal constraints break deadline ties.
 
 ### Coût des déclenchements
 

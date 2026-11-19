@@ -379,13 +379,6 @@ impl C<'_, '_> {
             self.line(format_args!("if (recs_guard_{index}()) {{"));
             self.indent += 1;
         }
-        if plan
-            .timers
-            .get(&index)
-            .is_some_and(|timer| timer.clock == crate::ir::Clock::RealTime)
-        {
-            self.line(format_args!("recs_timer_{index}.last = real;"));
-        }
         self.line(format_args!("f{index}();"));
         self.ack_changes(id);
         if let Some(groups) = reaction {

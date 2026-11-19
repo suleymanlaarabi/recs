@@ -120,12 +120,33 @@ impl C<'_, '_> {
     }
 
     fn host_tick(&mut self) {
+        let plan = &self.module.host;
+        let parameter = if plan.time_delta {
+            ", uint64_t delta"
+        } else {
+            ""
+        };
         self.line(format_args!(
-            "static void recs_tick(uint64_t simulation, uint64_t real) {{"
+            "static void recs_tick(uint64_t simulation, uint64_t real{parameter}) {{"
         ));
         self.indent += 1;
         self.freeze_cadence_clocks();
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
+        if plan.time_delta {
+            if plan.frame_delta.derives.is_empty() {
+                self.line(format_args!("recs_delta = delta;"));
+            } else {
+                self.line(format_args!("if (recs_delta != delta) {{"));
+                self.indent += 1;
+                self.line(format_args!("recs_delta = delta;"));
+                for &id in &plan.frame_delta.derives {
+                    self.invalidate_derivation(id);
+                }
+                self.notify(&plan.frame_delta);
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
         self.tick_phases();
         self.line(format_args!("RECS_TEST_BOUNDARY(1, simulation, real);"));
         self.indent -= 1;
@@ -144,7 +165,12 @@ impl C<'_, '_> {
         self.line(format_args!(
             "simulation = recs_clock_add(simulation, period);"
         ));
-        self.line(format_args!("recs_tick(simulation, simulation);"));
+        let delta = if self.module.host.time_delta {
+            ", period"
+        } else {
+            ""
+        };
+        self.line(format_args!("recs_tick(simulation, simulation{delta});"));
         self.indent -= 1;
         self.line(format_args!("}}"));
         self.line(format_args!("return simulation;"));
@@ -163,12 +189,18 @@ impl C<'_, '_> {
         ));
         self.line(format_args!("if (recs_stop) break;"));
         self.line(format_args!("if (start < previous || start < initial) recs_host_error(\"monotonic clock moved backwards\");"));
+        self.line(format_args!("const uint64_t delta = start - previous;"));
         self.line(format_args!(
-            "simulation = recs_clock_add(simulation, start - previous);"
+            "simulation = recs_clock_add(simulation, delta);"
         ));
         self.line(format_args!("real = start - initial;"));
         self.line(format_args!("previous = start;"));
-        self.line(format_args!("recs_tick(simulation, real);"));
+        let delta = if self.module.host.time_delta {
+            ", delta"
+        } else {
+            ""
+        };
+        self.line(format_args!("recs_tick(simulation, real{delta});"));
         self.indent -= 1;
         self.line(format_args!("}}"));
     }

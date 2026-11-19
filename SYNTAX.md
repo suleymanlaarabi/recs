@@ -4,7 +4,7 @@ The [RFC](rfc.md) defines the language. This grammar defines the parser entry po
 
 ## Lexical grammar
 
-- Identifiers follow `[A-Za-z_][A-Za-z0-9_]*`. The other words shown as terminals below are reserved. Built-in types, operations, phases, and clocks have ordinary identifier syntax.
+- Identifiers follow `[A-Za-z_][A-Za-z0-9_]*`. The other words shown as terminals below are reserved. Built-in types, operations and phases have ordinary identifier syntax.
 - The scanner skips spaces, tabs, LF, and CRLF. A line comment starts with `//`. A non-nesting block comment starts with `/*` and ends at the first `*/`.
 - A number starts with decimal digits. It can continue with a dot and more digits or with an exponent `e` or `E` followed by an optional sign and digits. The lexer preserves the source spelling for conversion.
 - Suffixes attach directly. Whole numerals accept `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, and `u64`. Whole and decimal numerals accept `f32`, `f64`, `ns`, `us`, `ms`, and `s`.
@@ -40,7 +40,7 @@ key          = id | pair
 pair         = "(" id "," expr ")"
 query        = "(" list(term) ")"
 term         = [id ":"] ["!" | "?" | "changed"] (id | "(" id "," id ")")
-cadence      = "every" header-expr ["using" id]
+cadence      = "every" header-expr
 orders       = { ("before" | "after") id }
 variant      = id "." id
 
@@ -96,7 +96,7 @@ Each scheduling clause appears at most once, except for `before` and `after`. A 
 | S05 | [Queries](rfc.md#requêtes), [local queries](rfc.md#requêtes-locales), [change tracking](rfc.md#détection-des-changements) | RFC fixtures accept named or local loops and filter terms. Invalid filter markers and typed terms in named loops are rejected. |
 | S06 | [Relations](rfc.md#relations), [relation data](rfc.md#relations-avec-données), [commands](rfc.md#modifications-structurelles) | RFC fixtures accept pairs, access and member calls. Invalid pair separators and duplicate flags are rejected. |
 | S07 | [Systems](rfc.md#systèmes), [states](rfc.md#états-et-transitions), [events](rfc.md#événements), [phases](rfc.md#phases) | `parses_numeric_units_and_the_full_scheduling_clause_sequence` expects all clauses and both ordering edges in the AST. Extra, moved, and forbidden clauses are rejected. |
-| S08 | [Time](rfc.md#gestion-du-temps), [reactivity](rfc.md#réactivité-automatique) | RFC fixtures and the scheduling test accept durations, both clock forms, projections, and change paths. Missing projection terminators are rejected. |
+| S08 | [Time](rfc.md#gestion-du-temps), [reactivity](rfc.md#réactivité-automatique) | The grammar defines durations, `every` clauses, projections and change paths. The revised cadence syntax still needs compiler conformance. |
 | S09 | [Strings and interpolation](rfc.md#corps-et-contrôle-du-flot) | `interpolations_share_the_original_source_and_decode_only_on_request` expects preserved UTF-8 spans and nested ASTs. Invalid escapes and unclosed interpolations are rejected. |
 | S10 | Frontend diagnostics and CLI | `recovers_across_lists_blocks_and_declarations_and_bounds_nesting` expects ordered spans and bounded recovery. The [CLI test](tests/cli.rs) checks exit codes, UTF-8 input, streams, and deterministic output. |
 

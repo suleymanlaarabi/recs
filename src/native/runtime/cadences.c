@@ -1,5 +1,5 @@
 typedef struct {
-    uint64_t deadline, period, last, tick;
+    uint64_t deadline, period, tick;
     uint32_t steps, rank;
     size_t index;
     const char *site;
@@ -56,7 +56,6 @@ static inline uint64_t recs_next_deadline(const recs_timer *timer, uint64_t orig
 static inline void recs_enable_timer(recs_deadlines *queue, recs_timer *timer, uint64_t now)
 {
     timer->deadline = recs_next_deadline(timer, now);
-    timer->last = now;
     recs_deadline_up(queue, ++queue->count, timer);
 }
 

@@ -110,7 +110,7 @@ Compile and run a simple sequential ECS world end to end. The [implementation pl
 
 ### 2.3. Tools, oracle and acceptance
 
-- [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance both virtual clocks without waiting.
+- [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
 - [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
 - [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
@@ -193,13 +193,13 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.6. Horloges et systèmes périodiques
 
-**Native status.** Simulation and monotonic clocks execute compiled cadence groups and periodic phase schedules. The CLI accepts `--max-catch-up` and `--report-lag`. Compiled Boolean state predicates control cadence activation, including simple state-only function predicates.
+**Native status.** Compiled cadence groups, periodic phases, state predicates, catch-up limits and the frame delta are implemented. The revised cadence syntax remains pending.
 
-- [x] Implémenter les accumulateurs de simulation, les échéances en durées entières, `duration.seconds()` et le contexte `time.delta`/`time.elapsed` transmis aux fonctions ; comparer une intégration physique en `f32` à son résultat attendu.
-- [x] Exécuter les phases dans leur ordre, puis leurs échéances chronologiquement par horloge ; les phases suivantes voient le dernier état publié même si une dette reste dans une phase précédente.
+- [x] Implement simulation accumulation, integer deadlines, `duration.seconds()` and the deadline context for `time.elapsed`.
+- [x] Expose the same frame delta to runtime bodies, guards and global derivations. Publish it once per frame, invalidate dependent derivations only when the duration changes and reuse the value during catch-up. Test real and virtual frames, lifecycle boundaries and fixed-step integration.
+- [x] Execute phases in order. Process deadlines chronologically and carry unprocessed deadlines across frames. Later phases see the last published state.
 - [x] Répéter tout le graphe d'une phase périodique par pas avec un contexte temporel commun, places fixes et publications terminées entre pas ; refuser `every` sur ses systèmes et sur les systèmes de cycle de vie.
-- [x] Contracter les systèmes périodiques en un groupe par horloge dans chaque phase ordinaire. Indexer les échéances par date et départager les dates égales par le rang interne compilé. Appliquer les contraintes externes au groupe entier, diagnostiquer tout entrelacement impossible et reporter les échéances bloquées par le plafond de rattrapage.
-- [x] Implémenter l'horloge monotone réelle, le regroupement des échéances manquées, le delta réel et la cadence sans dérive cumulative.
+- [ ] Use a single cadence group per ordinary phase. Index deadlines by date, break ties by compiled rank and diagnose orders that would split the group. Remove clock selection from syntax, analysis, lowering and runtime scheduling.
 - [ ] Indexer les cadences par machine d’état. Après stabilisation des hooks, mettre à jour les cadences concernées par une modification d’état final. Effacer la dette à la désactivation et repartir de l’heure figée au début du tick (zéro avant le premier tick) à la réactivation, y compris pendant un rattrapage.
 - [x] Combiner cadence et sources `changed` : consommer l'échéance sans invocation si aucune invalidation n'est en attente, sans perdre une modification pendant l'inactivité.
 - [x] Exposer la configuration du rattrapage et les diagnostics de retard ; tester débordements, avancements nuls et grands sauts sans utiliser l'horloge murale dans les tests.
@@ -207,6 +207,9 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 ### 3.7. Conformité complète
 
 The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
+The reference executor compares state waves, event batches, change windows
+and cadence traces with GCC. Projection and row-reaction scenarios also run
+in the reference executor and await native coverage.
 
 - [x] Run `main.ecs` end to end. Verify that the player stays at 100 health before the first attack deadline and drops to 90 at the deadline.
 - [ ] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
@@ -218,7 +221,7 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Couvrir le parcours menu → partie → pause → reprise, les hooks initiaux, transitions vers soi-même, contradictions et cascades ; vérifier l'absence de rejeu des événements reçus hors état actif.
 - [ ] Tester résultats dérivés inchangés, NaN/zéros signés, chaînes égales, changements de branche/cible, composants facultatifs, suppressions, appartenance de requête et abonnés multiples.
 - [ ] Vérifier l'UI après modifications regroupées, pendant une pause et après reprise ; compter les invocations pour détecter recalculs inutiles et notifications perdues.
-- [ ] Comparer physique à pas fixe, dette de rattrapage, sauvegarde réelle regroupée et réactions temporisées avec une horloge virtuelle ; couvrir échéances simultanées et débordements.
+- [ ] Compare fixed-step physics, catch-up debt and periodic reactions under virtual time. Cover simultaneous deadlines and overflow.
 - [ ] Vérifier la trace accélération/intégration à 16ms puis à 32ms, suivie d’un unique rendu ; couvrir phases périodiques, cadences indépendantes, dette et diagnostics de cadences imbriquées.
 - [ ] Vérifier les copies indépendantes, la reprise du même composant après dernière utilisation, les branches et sorties de boucle, les réemprunts d’appel et les champs distincts. Couvrir un conflit statique, un conflit dynamique et un `if let` sur une donnée absente.
 - [ ] Vérifier les requêtes de dégâts avec sources/cibles distinctes et plusieurs paires, dont plusieurs sources visant la même victime.
@@ -229,8 +232,8 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Tester deux impacts dans un lot, suppression différée, lots distincts avec publication intermédiaire, capture des lots et auto-émission reportée ; vérifier aussi un lot de plus de 65 536 événements sans arrêt lié à son volume.
 - [ ] Tester une réaction invalidée avant/après sa place, plusieurs invalidations regroupées, chaîne producteur → UI → rendu et nouvelle échéance ; vérifier l’absence de rejeu et de notification perdue.
 - [ ] Tester transitions depuis sorties/entrées et hooks initiaux, conflits entre hooks ordonnés, plusieurs machines dans une vague, visibilité des créations entre hooks et éligibilité des événements selon les états finaux.
-- [ ] Vérifier la trace `10/16ms` à `32ms`, puis l’UI et la capture des lots ; tester contraintes internes simultanées, groupe coupé refusé, horloges distinctes, réactivation et plafond de rattrapage.
-- [ ] Tester pause puis reprise dans deux publications du même tick, avant ou après le créneau, et retour à l’état initial dans une seule publication. Vérifier le redépart à `48ms` pour une cadence de `16ms` réactivée à `32ms`, même depuis un pas en retard. Couvrir aussi le premier delta après reprise en `real_time`.
+- [ ] Check the 10 ms and 16 ms deadline trace at 32 ms, followed by the UI and batch capture. Cover tie order, a rejected split group, reactivation and the catch-up limit.
+- [ ] Test pause and resume in separate publications of the same frame and a return to the original state within one publication. Verify the 48 ms deadline for a 16 ms cadence resumed at 32 ms, including during catch-up. Verify that work after resume still reads the current frame delta.
 - [ ] Tester la limite exacte de vagues, la vague excédentaire arrêtée avant ses sorties, sa configuration, les demandes sans effet et la remise à zéro par publication, y compris au démarrage/arrêt. Vérifier qu’un grand nombre de hooks dans une vague ou de lignes réactives ne consomme pas cette limite.
 - [ ] Comparer les états et les traces sous le même temps virtuel. Comparer exactement les résultats et les ordres garantis. Pour les petits cas sensibles à l’ordre de parcours, comparer chaque résultat et sa trace à une permutation autorisée par l’oracle. Vérifier notamment la fidélité de l’ordre à l’intérieur de chaque lot et l’absence de doublons ou de pertes.
 - [ ] Fuzzer le frontend et générer de petits programmes ECS pour comparer interpréteur et code natif.
@@ -303,7 +306,7 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Mesurer une requête `changed Position` après son premier passage, avec 0, 1, 1 % puis 100 % de positions modifiées sur un million. Compter les lignes examinées et produites, les allocations, le coût des écritures et la latence. Vérifier qu’un seul changement ne provoque pas de balayage des lignes stables.
 - [ ] Mesurer les dérivations avec une écriture sur une ligne, puis une source globale fixe partagée. Vérifier le nombre de recalculs en activité et en pause, y compris une valeur qui change puis revient entre deux créneaux.
 - [ ] Mesurer les entrées actives, la capacité et la mémoire du suivi pendant une longue session avec entités détruites et indices réutilisés. Inclure un consommateur suspendu pendant des écritures répétées sur la même ligne et comparer le suivi fin à une stratégie conservatrice correcte.
-- [ ] Mesurer surcharge temporelle, dette, coût des échéanciers et sauvegardes regroupées ; distinguer exactitude du temps simulé et latence réelle de l'hôte.
+- [ ] Measure frame timing overhead, catch-up debt and deadline scheduling cost. Report simulation accuracy and host scheduling latency.
 - [ ] Add CI for conformance, diagnostics, the C backend, native tests and supported memory checks.
 - [ ] Livrer CLI, aide, exemples autonomes, instructions d'installation, versions compatibles et procédure de construction depuis zéro.
 - [ ] Tenir une matrice reliant chaque garantie de la RFC à son implémentation, ses tests et, pour les optimisations, ses mesures.

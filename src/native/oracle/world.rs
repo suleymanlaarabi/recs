@@ -182,11 +182,9 @@ impl Machine<'_> {
 
     pub(super) fn existing(&self, entity: Handle, key: EntryKey) -> Option<Root> {
         match key {
-            EntryKey::Component(key) => self
-                .entities
-                .get(&entity)?
-                .contains_key(&key)
-                .then_some(Root::Data(entity, key)),
+            EntryKey::Component(key) => (self.entities.get(&entity)?.contains_key(&key)
+                || self.projections.contains(entity, key))
+            .then_some(Root::Data(entity, key)),
             EntryKey::Pair(relation, target) => {
                 let pair = (entity, relation, target);
                 self.pairs.contains_key(&pair).then_some(Root::Pair(pair))
@@ -220,6 +218,7 @@ impl Machine<'_> {
     }
 
     pub fn publish_commands(&mut self) -> Result<()> {
+        let structural = !self.commands.is_empty();
         for command in std::mem::take(&mut self.commands) {
             let deleted = |span| Fault { code: "N106", span };
             match command {
@@ -245,6 +244,13 @@ impl Machine<'_> {
                     }
                     let state = &mut self.handles.states[handle.index()];
                     assert_eq!(*state, State::Reserved(handle.generation()));
+                    for &key in entries.keys() {
+                        self.host.touch_structure(Root::Data(handle, key));
+                    }
+                    for &(relation, target) in pairs.keys() {
+                        self.host
+                            .touch_structure(Root::Pair((handle, relation, target)));
+                    }
                     assert!(self.entities.insert(handle, entries).is_none());
                     *state = State::Live(handle.generation());
                     self.pairs.extend(
@@ -254,16 +260,22 @@ impl Machine<'_> {
                     );
                 }
                 Command::Add(handle, EntryKey::Component(key), value, span) => {
-                    self.entities
+                    let writes_value = value.is_some();
+                    let previous = self
+                        .entities
                         .get_mut(&handle)
                         .ok_or_else(|| deleted(span))?
                         .insert(key, value);
+                    if writes_value || previous.is_none() {
+                        self.host.touch_structure(Root::Data(handle, key));
+                    }
                 }
                 Command::Remove(handle, EntryKey::Component(key), span) => {
                     self.entities
                         .get_mut(&handle)
                         .ok_or_else(|| deleted(span))?
                         .remove(&key);
+                    self.host.remove(Root::Data(handle, key));
                 }
                 Command::Add(source, EntryKey::Pair(relation, target), value, span) => {
                     if !self.entities.contains_key(&source) || !self.entities.contains_key(&target)
@@ -275,29 +287,54 @@ impl Machine<'_> {
                     else {
                         unreachable!()
                     };
+                    let pair = (source, relation, target);
+                    let has_data = !self.hir.declarations[relation.index()].fields.is_empty();
+                    if !has_data && self.pairs.contains_key(&pair) {
+                        continue;
+                    }
                     if acyclic && self.reaches(relation, target, source) {
                         return Err(Fault { code: "N108", span });
                     }
                     if exclusive {
-                        self.pairs
-                            .retain(|&(from, key, _), _| from != source || key != relation);
+                        self.pairs.retain(|&pair, _| {
+                            if pair.0 == source && pair.1 == relation {
+                                self.host.remove(Root::Pair(pair));
+                                false
+                            } else {
+                                true
+                            }
+                        });
                     }
                     self.pairs.insert(
-                        (source, relation, target),
+                        pair,
                         Some(value.unwrap_or_else(|| Value::Record(relation, Vec::new()))),
                     );
+                    self.host.touch_structure(Root::Pair(pair));
                 }
                 Command::Remove(source, EntryKey::Pair(relation, target), _) => {
                     self.pairs.remove(&(source, relation, target));
+                    self.host.remove(Root::Pair((source, relation, target)));
                 }
                 Command::Despawn(handle) => {
-                    if self.entities.remove(&handle).is_some() {
-                        self.pairs
-                            .retain(|&(source, _, target), _| source != handle && target != handle);
+                    if let Some(entries) = self.entities.remove(&handle) {
+                        for key in entries.into_keys() {
+                            self.host.remove(Root::Data(handle, key));
+                        }
+                        self.pairs.retain(|&pair, _| {
+                            if pair.0 == handle || pair.2 == handle {
+                                self.host.remove(Root::Pair(pair));
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         self.handles.retire(handle);
                     }
                 }
             }
+        }
+        if structural {
+            self.refresh_projection_membership();
         }
         Ok(())
     }
@@ -319,9 +356,9 @@ impl Machine<'_> {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Row {
-    source: Handle,
+    pub(super) source: Handle,
     targets: Vec<(u32, Option<Handle>)>,
 }
 
@@ -338,9 +375,12 @@ impl Machine<'_> {
                 match term.selector {
                     Match::Source => {}
                     Match::Component(key) => {
-                        let present = entries.contains_key(&key);
-                        if (term.filter == Filter::Required && !present)
+                        let present =
+                            entries.contains_key(&key) || self.projections.contains(source, key);
+                        if (matches!(term.filter, Filter::Required | Filter::Changed) && !present)
                             || (term.filter == Filter::Excluded && present)
+                            || (term.filter == Filter::Changed
+                                && !self.host.changed(query, Root::Data(source, key)))
                         {
                             continue 'source;
                         }
@@ -353,12 +393,15 @@ impl Machine<'_> {
                             .filter_map(|&(from, key, to)| {
                                 (from == source
                                     && key == relation
-                                    && fixed.is_none_or(|target| target == to))
+                                    && fixed.is_none_or(|target| target == to)
+                                    && (term.filter != Filter::Changed
+                                        || self.host.changed(query, Root::Pair((from, key, to)))))
                                 .then_some(to)
                             })
                             .collect();
                         match (term.filter, targets.is_empty()) {
-                            (Filter::Required, true) | (Filter::Excluded, false) => {
+                            (Filter::Required | Filter::Changed, true)
+                            | (Filter::Excluded, false) => {
                                 continue 'source;
                             }
                             (Filter::Excluded, true) => {}
@@ -379,7 +422,6 @@ impl Machine<'_> {
                                     })
                                     .collect();
                             }
-                            (Filter::Changed, true) => unreachable!(),
                         }
                     }
                 }

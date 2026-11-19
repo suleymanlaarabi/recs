@@ -72,7 +72,7 @@ system Between after Update before Render {
 }
 system Frame in Render {
     tick += 1;
-    trace = "{trace} frame {tick}";
+    trace = "{trace} frame {tick}/{time.delta}";
     if tick == 4 { stop; }
 }
 phase Present after Render
@@ -113,6 +113,111 @@ fn instrument(code: &str, trace: usize, fixture: &str) -> String {
              putchar('\\n');\n\
          }}\n{fixture}"
     )
+}
+
+fn reference_trace(
+    hir: &crate::ir::Hir,
+    trace: usize,
+    ticks: u64,
+    period: u64,
+    budget: u32,
+) -> String {
+    let module = ecs::Module::new(hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    let mut expected = String::new();
+    machine
+        .run(
+            &module,
+            Time::Finite(ticks),
+            period,
+            budget,
+            |boundary, machine| {
+                snapshot(&mut expected, boundary, machine, trace);
+            },
+        )
+        .unwrap();
+    expected
+}
+
+#[test]
+fn reference_projection_aliases_refresh_and_copies_keep_their_value() {
+    let source = source(
+        r#"
+struct Item(count: u32 = 1u32)
+derive Count for (item: Item) { value = item.count; }
+derive Caption for (count: Count) { text = "{count.value}"; }
+row { Item }
+
+fn edit(item: &mut u32, caption: &Caption) {
+    let saved = copy(caption);
+    item = 2u32;
+    println("{saved.text}/{caption.text}");
+    item = 1u32;
+    println("{saved.text}/{caption.text}");
+}
+
+system Edit in Startup for (item: Item, caption: Caption) {
+    edit(&mut item.count, &caption);
+    row.remove(Item);
+    println(caption.text);
+}
+system Gone in Startup after Edit {
+    if let caption = row[Caption] { println(caption.text); }
+    else { println("absent"); }
+    row.add(Item, {3u32});
+}
+system Back in Startup after Gone {
+    if let caption = row[Caption] { println(caption.text); }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine.startup(&module).unwrap();
+    assert_eq!(machine.stdout, "1/2\n1/1\n1\nabsent\n3\n");
+}
+
+#[test]
+fn reference_row_reactions_keep_field_invalidations_and_reset_on_reentry() {
+    let source = source(
+        r#"
+struct Item(count: u32)
+struct Text(value: u32 = 0u32)
+derive View for (item: Item) {
+    visible = item.count / 2u32;
+    count = item.count;
+}
+first { Item: {0u32} Text }
+second { Item: {2u32} }
+state Mode { Active, Paused }
+mut tick = 0u32;
+
+system Edit {
+    tick += 1;
+    if let item = first[Item] {
+        if tick <= 4 { item.count = tick - 1; }
+        if tick == 6 { item.count = 4; item.count = 3; }
+    }
+    if tick == 2 || tick == 5 { second.add(Text); }
+    if tick == 3 { transition Mode.Paused; }
+    if tick == 4 { second.remove(Text); }
+    if tick == 5 { transition Mode.Active; }
+}
+system UpdateRow for (view: View, text: Text)
+    when Mode.Active && changed view.visible after Edit {
+    text.value = view.visible;
+    println("{tick}:{text.value}");
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(6), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "1:0\n2:1\n5:1\n5:1\n");
 }
 
 #[test]
@@ -176,7 +281,52 @@ static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
             let final_line = expected.lines().last().unwrap();
             assert!(final_line.contains("initial [value 0] second saw [value 1] notify [value 0] step 4ns exit=true [value 1] paused=true"));
             assert_eq!(final_line.matches("notify").count(), 3);
-            assert!(final_line.ends_with("frame 4 swap end closed=true"));
+            assert!(final_line.ends_with("frame 4/10ns swap end closed=true"));
+            let deltas = if args.contains(&"--ticks") {
+                ["10ns"; 4]
+            } else {
+                ["13ns", "32ns", "10ns", "10ns"]
+            };
+            for (index, delta) in deltas.into_iter().enumerate() {
+                assert!(final_line.contains(&format!("frame {}/{delta}", index + 1)));
+            }
+        }
+    }
+}
+
+#[test]
+fn frame_delta_is_available_without_a_cadence_and_publishes_derived_changes() {
+    let source = source(
+        r#"
+mut trace = "";
+fn frame_delta() -> duration { return time.delta; }
+derive Frame = frame_delta();
+derive Text = "delta={Frame}";
+system Begin in Startup { trace = "{trace} start:{time.delta}"; }
+system Changed when changed Text before Log { trace = "{trace} {Text}"; }
+system Log { trace = "{trace} frame:{frame_delta()}"; }
+system End in Shutdown { trace = "{trace} end:{time.delta}"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for (ticks, last) in [
+        (0, "2 0 0  start:0ns end:0ns"),
+        (
+            2,
+            "2 14 14  start:0ns delta=7ns frame:7ns frame:7ns end:7ns",
+        ),
+    ] {
+        let expected = reference_trace(&hir, trace, ticks, 7, 8);
+        assert_eq!(expected.lines().last(), Some(last));
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&harness, opt))
+                .args(["--ticks", &ticks.to_string(), "--tick-period", "7ns"])
+                .output()
+                .unwrap();
+            assert_eq!(success(output), expected.as_bytes());
         }
     }
 }
@@ -448,6 +598,11 @@ on Hit(hit) as Mirror in Update when eligible() {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 2, 1, 8);
+    assert_eq!(
+        expected.lines().last().unwrap(),
+        "2 2 2  exit:true/true link:true load:true launch saw=2 HP=8 HP=5 HP=4 saw=3 saw=1"
+    );
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -455,10 +610,7 @@ on Hit(hit) as Mirror in Update when eligible() {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
-        assert_eq!(
-            output.lines().last().unwrap(),
-            "2 2 2  exit:true/true link:true load:true launch saw=2 HP=8 HP=5 HP=4 saw=3 saw=1"
-        );
+        assert_eq!(output, expected);
     }
 }
 
@@ -513,6 +665,7 @@ system Draw in Render { trace = "{trace} D"; }
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_with_limit(&source, &hir, 2).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 2, 7, 2);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -520,9 +673,10 @@ system Draw in Render { trace = "{trace} D"; }
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(
             output.lines().last().unwrap(),
-            "2 14 14  F2ns/2ns S3ns/3ns F4ns/2ns S6ns/3ns R7ns/7ns P5ns/5ns A5ns/5ns D F6ns/2ns F8ns/2ns S9ns/3ns R14ns/7ns P10ns/5ns A10ns/5ns D"
+            "2 14 14  F2ns/7ns S3ns/7ns F4ns/7ns S6ns/7ns R7ns/7ns P5ns/7ns A5ns/7ns D F6ns/7ns F8ns/7ns S9ns/7ns R14ns/7ns P10ns/7ns A10ns/7ns D"
         );
     }
 }
@@ -567,6 +721,7 @@ system Independent after Observe {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 5, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -574,6 +729,7 @@ system Independent after Observe {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(
             output.lines().last().unwrap(),
             "2 5 5  15/15 [15] 10/10 20/20 47/47 [47] 0/0 [0]"
@@ -591,7 +747,7 @@ phase Physics every 5ms after Update
 slow { Position: {0.0} Velocity: {0.0} }
 body { Position: {0.0} Velocity: {100.0} }
 mut trace = "";
-fn step() -> f32 { return time.delta.seconds() as f32; }
+fn step() -> f32 { return (5ms).seconds() as f32; }
 system Advance in Physics for (pos: Position, vel: Velocity) when vel.x > 0.0 {
     pos.x += vel.x * step();
 }
@@ -603,6 +759,7 @@ system Sample in Shutdown {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 1, 20000000, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -610,6 +767,7 @@ system Sample in Shutdown {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(output.lines().last().unwrap(), "2 20000000 20000000 2");
     }
 }
@@ -649,6 +807,7 @@ system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 4, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -656,6 +815,7 @@ system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(
             output.lines().last().unwrap(),
             "2 4 4  during=HP 8 watch=HP 6 watch=HP 14 watch=HP 0"
@@ -720,6 +880,7 @@ on Step(step) {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 2, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -727,10 +888,54 @@ on Step(step) {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             ["0 0 0 ", "1 1 1  1 2", "1 2 2  1 2 3 4", "2 2 2  1 2 3 4"]
         );
+    }
+}
+
+#[test]
+fn large_event_batches_preserve_payload_order_and_finish_the_tick() {
+    let source = source(
+        r#"
+event Step(index: u32)
+mut count = 0u32;
+mut ordered = true;
+mut trace = "";
+
+system Send {
+    mut index = 0u32;
+    while index < 65537u32 {
+        emit Step(index);
+        index += 1;
+    }
+}
+on Step(step) as Receive after Send {
+    ordered = ordered && step.index == count;
+    count += 1;
+    if step.index == 0 { stop; }
+}
+system Observe after Receive { trace = "{trace} {count}/{ordered}"; }
+system End in Shutdown { trace = "{trace} shutdown"; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let expected = reference_trace(&hir, trace, 2, 1, 8);
+    assert_eq!(
+        expected.lines().collect::<Vec<_>>(),
+        ["0 0 0 ", "1 1 1  65537/true", "2 1 1  65537/true shutdown"]
+    );
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "2", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), expected.as_bytes());
     }
 }
 
@@ -794,6 +999,7 @@ system Watch after Edit {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 6, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -801,6 +1007,7 @@ system Watch after Edit {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         assert_eq!(
             output.lines().last().unwrap(),
             "2 6 6  15/0/15/4 12/0/0/5 0/1/12/0 10/0/10/0 25/0/25/0 0/0/0/0"
@@ -857,6 +1064,7 @@ system Watch after Edit {
         let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
         let trace = declaration(&hir, &source, "trace");
         let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+        let expected = reference_trace(&hir, trace, 5, 1, 8);
         let scratch = Scratch::new();
         for opt in OPTIMIZATIONS {
             let output = Command::new(scratch.build(&harness, opt))
@@ -864,6 +1072,7 @@ system Watch after Edit {
                 .output()
                 .unwrap();
             let output = String::from_utf8(success(output)).unwrap();
+            assert_eq!(output, expected);
             assert_eq!(
                 output.lines().last().unwrap(),
                 "2 5 5  12/4/0 5/5/1 16/9/0 0/0/0 0/0/0"
@@ -883,7 +1092,10 @@ mut score = 0;
 mut trace = "";
 on enter StartupOnly.Entry { trace = "initial"; }
 fn running() -> bool { return Run.Active; }
-fn active() -> bool { return running() && running(); }
+fn active() -> bool {
+    let running_now = running();
+    return running_now && running_now;
+}
 system Edit {
     tick += 1;
     if tick == 2 { transition Run.Paused; }
@@ -898,6 +1110,7 @@ system Sample every 2ns when active() && changed score after Edit {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let expected = reference_trace(&hir, trace, 6, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
         let output = Command::new(scratch.build(&harness, opt))
@@ -905,6 +1118,7 @@ system Sample every 2ns when active() && changed score after Edit {
             .output()
             .unwrap();
         let output = String::from_utf8(success(output)).unwrap();
+        assert_eq!(output, expected);
         let ticks: Vec<_> = output.lines().collect();
         assert_eq!(
             &ticks[..6],
@@ -918,6 +1132,54 @@ system Sample every 2ns when active() && changed score after Edit {
             ]
         );
         assert!(ticks[6].starts_with("1 6 6 initial ") && ticks[6].ends_with(":1"));
+    }
+}
+
+#[test]
+fn separate_state_publications_restart_both_clocks_and_one_wave_chain_keeps_them() {
+    let source = source(
+        r#"
+state Mode { Running, Paused, ResumeInHook }
+mut tick = 0u32;
+mut trace = "";
+
+on enter Mode.ResumeInHook { transition Mode.Running; }
+system Pause {
+    tick += 1;
+    if tick == 2 { transition Mode.Paused; }
+    if tick == 4 { transition Mode.ResumeInHook; }
+}
+system Resume after Pause {
+    if tick == 2 { transition Mode.Running; }
+}
+system Physics every 16ms when Mode.Running after Resume {
+    trace = "{trace} S{time.elapsed}/{time.delta}";
+}
+system Real every 16ms using real_time when Mode.Running after Physics {
+    trace = "{trace} R{time.elapsed}/{time.delta}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let expected = reference_trace(&hir, trace, 4, 16_000_000, 8);
+    assert_eq!(
+        expected.lines().last(),
+        Some(concat!(
+            "2 64000000 64000000 ",
+            " S16000000ns/16000000ns R16000000ns/16000000ns",
+            " S48000000ns/16000000ns R48000000ns/16000000ns",
+            " S64000000ns/16000000ns R64000000ns/16000000ns"
+        ))
+    );
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "4", "--tick-period", "16ms"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), expected.as_bytes());
     }
 }
 

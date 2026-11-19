@@ -118,11 +118,13 @@ impl Activation {
         hir: &crate::ir::Hir,
         function: DeclId,
         verified: &mut BTreeMap<usize, Option<crate::ir::ValueId>>,
+        locals: &mut BTreeMap<usize, crate::ir::ValueId>,
     ) -> Option<crate::ir::ValueId> {
-        use crate::ir::{Flow, ValueId};
+        use crate::ir::{Flow, FlowId, ValueId};
         use crate::syntax::ast::Unary;
         enum Visit {
             Function(DeclId),
+            Flow(DeclId, FlowId),
             Value(ValueId),
             Checked(DeclId, ValueId),
         }
@@ -136,18 +138,27 @@ impl Activation {
                     }
                     // An unresolved entry also rejects recursion.
                     verified.insert(id.index(), None);
-                    let root = hir.declarations[id.index()].root?;
-                    let Flow::Return(Some(value), _) = hir.flows[root.index()].kind else {
-                        return None;
-                    };
-                    pending.extend([Visit::Checked(id, value), Visit::Value(value)]);
+                    pending.push(Visit::Flow(id, hir.declarations[id.index()].root?));
                 }
+                Visit::Flow(id, flow) => match hir.flows[flow.index()].kind {
+                    Flow::Bind(local, value, next) => {
+                        locals.insert(local.index(), value);
+                        pending.extend([Visit::Flow(id, next), Visit::Value(value)]);
+                    }
+                    Flow::Return(Some(value), _) => {
+                        pending.extend([Visit::Checked(id, value), Visit::Value(value)]);
+                    }
+                    _ => return None,
+                },
                 Visit::Value(value) => {
                     if hir.known_bool(value).is_some() {
                         continue;
                     }
                     match hir.values[value.index()].operation {
                         Operation::Variant { .. } => {}
+                        Operation::Local(local) => {
+                            locals.get(&local.index())?;
+                        }
                         Operation::Unary(Unary::Not, operand) => {
                             pending.push(Visit::Value(operand));
                         }
@@ -174,6 +185,7 @@ impl Activation {
             Value(crate::ir::ValueId, bool),
             Combine(bool),
             RememberCall(DeclId, bool),
+            RememberLocal(crate::ir::LocalId, bool),
         }
         let Some(root) = condition else {
             return Self {
@@ -188,6 +200,8 @@ impl Activation {
         let mut results = Vec::new();
         let mut state_functions = BTreeMap::new();
         let mut state_calls = BTreeMap::new();
+        let mut state_locals = BTreeMap::new();
+        let mut local_tests = BTreeMap::new();
         let mut exact = true;
         while let Some(visit) = pending.pop() {
             let test = match visit {
@@ -209,11 +223,27 @@ impl Activation {
                                     results.push(test);
                                     continue;
                                 }
-                                if let Some(body) =
-                                    Self::state_function(hir, function, &mut state_functions)
-                                {
+                                if let Some(body) = Self::state_function(
+                                    hir,
+                                    function,
+                                    &mut state_functions,
+                                    &mut state_locals,
+                                ) {
                                     pending.push(Visit::RememberCall(function, on));
                                     pending.push(Visit::Value(body, on));
+                                    continue;
+                                }
+                                exact = false;
+                                StateTest::Constant(true)
+                            }
+                            Operation::Local(local) => {
+                                if let Some(&test) = local_tests.get(&(local.index(), on)) {
+                                    results.push(test);
+                                    continue;
+                                }
+                                if let Some(&value) = state_locals.get(&local.index()) {
+                                    pending.push(Visit::RememberLocal(local, on));
+                                    pending.push(Visit::Value(value, on));
                                     continue;
                                 }
                                 exact = false;
@@ -248,6 +278,10 @@ impl Activation {
                 }
                 Visit::RememberCall(function, on) => {
                     state_calls.insert((function.index(), on), *results.last().unwrap());
+                    continue;
+                }
+                Visit::RememberLocal(local, on) => {
+                    local_tests.insert((local.index(), on), *results.last().unwrap());
                     continue;
                 }
             };
@@ -294,6 +328,7 @@ pub(super) struct Plan {
     pub row_guards: BTreeMap<usize, usize>,
     pub derives: BTreeMap<usize, Derivation>,
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
+    pub frame_delta: Stages,
     pub cycle_checks: BTreeSet<usize>,
     pub timers: BTreeMap<usize, Cadence>,
     pub cadence_groups: Vec<CadenceGroup>,
@@ -753,6 +788,7 @@ impl Plan {
             Global(Path),
             Data(Path, bool),
             State(usize),
+            FrameDelta,
         }
         let mut next = vec![Vec::new(); hir.declarations.len()];
         let mut sources = Vec::new();
@@ -809,6 +845,7 @@ impl Plan {
                 EffectKind::State(state) if self.machines.contains(&state.index()) => {
                     sources.push((Source::State(state.index()), id));
                 }
+                EffectKind::Time { elapsed: false } => sources.push((Source::FrameDelta, id)),
                 _ => {}
             }
         }
@@ -844,6 +881,7 @@ impl Plan {
                         Source::State(resource) => {
                             self.state_derives.entry(*resource).or_default().insert(id);
                         }
+                        Source::FrameDelta => self.frame_delta.include(Signal::Derivation(id)),
                     }
                     pending.extend_from_slice(&next[id]);
                 }

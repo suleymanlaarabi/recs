@@ -82,7 +82,7 @@ impl Pass<'_> {
                         }
                         Some(effect.conditional)
                     }
-                    EffectKind::State(_) => Some(false),
+                    EffectKind::State(_) | EffectKind::Time { elapsed: false } => Some(false),
                     EffectKind::Check(_) | EffectKind::Acquire(_, AccessMode::Read, _) => None,
                     _ => {
                         self.diagnostics.push(

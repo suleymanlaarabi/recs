@@ -339,7 +339,7 @@ impl Pass<'_> {
                     body.publication_empty = false;
                 }
                 match effect.kind {
-                    EffectKind::Time { .. } => {
+                    EffectKind::Time { elapsed: true } => {
                         body.requires_time = true;
                         bad_time.get_or_insert(id);
                     }
@@ -358,13 +358,20 @@ impl Pass<'_> {
                 && !periodic
             {
                 let origin = self.out.effects[effect.index()];
-                self.diagnostics.push(self.witness(
-                    Diagnostic::new("E321", origin.span, "time requires a periodic context").note(
-                        self.span(Site::Declaration(consumer)),
-                        "this consumer has no cadence",
+                self.diagnostics.push(
+                    self.witness(
+                        Diagnostic::new(
+                            "E321",
+                            origin.span,
+                            "time.elapsed requires a periodic context",
+                        )
+                        .note(
+                            self.span(Site::Declaration(consumer)),
+                            "this consumer has no cadence",
+                        ),
+                        effect,
                     ),
-                    effect,
-                ));
+                );
             }
             if owner < count {
                 self.out.bodies.push(body);

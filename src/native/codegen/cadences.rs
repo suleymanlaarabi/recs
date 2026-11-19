@@ -17,13 +17,15 @@ impl C<'_, '_> {
 
     pub(super) fn cadence_storage(&mut self) {
         let plan = &self.module.host;
+        if plan.time_delta {
+            self.line(format_args!("static uint64_t recs_delta;"));
+        }
         if plan.timers.is_empty() {
             return;
         }
         self.out.push_str(include_str!("../runtime/cadences.c"));
         self.line(format_args!("static bool recs_report_lag;"));
         for (enabled, name) in [
-            (plan.time_delta, "delta"),
             (plan.time_elapsed, "elapsed"),
             (self.state_clock(Clock::Simulation), "simulation"),
             (self.state_clock(Clock::RealTime), "real"),
@@ -218,14 +220,6 @@ impl C<'_, '_> {
                 "if (!recs_catch_up(timer, {clock}, recs_report_lag)) break;"
             ));
         }
-        if plan.time_delta {
-            let delta = if data.clock == Clock::Simulation {
-                "timer->period"
-            } else {
-                "real - timer->last"
-            };
-            self.line(format_args!("recs_delta = {delta};"));
-        }
         if plan.time_elapsed {
             let elapsed = if data.clock == Clock::Simulation {
                 "deadline"
@@ -235,9 +229,6 @@ impl C<'_, '_> {
             self.line(format_args!("recs_elapsed = {elapsed};"));
         }
         if let Some(slots) = slots {
-            if data.clock == Clock::RealTime {
-                self.line(format_args!("timer->last = real;"));
-            }
             self.run_slots(slots);
         } else if let [work] = data.timers.as_slice() {
             self.invocation(*work);

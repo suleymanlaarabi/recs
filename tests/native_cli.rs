@@ -369,16 +369,13 @@ fn native_event_example_applies_damage_at_the_first_deadline() {
 mut actual = 0u32;
 system ObserveHealth in Shutdown {
     if let health = player[Health] { actual = health.value; }
-    println(actual);
+    println("\n{actual}");
 }
 "#
     );
     fs::write(scratch.0.join("main.ecs"), source).unwrap();
     for optimization in ["-O0", "-O3"] {
-        for (period, expected) in [
-            ("999ms", b"100\n".as_slice()),
-            ("1000ms", b"hp: 90\n90\n".as_slice()),
-        ] {
+        for (period, expected) in [("999ms", "100"), ("1000ms", "90")] {
             let output = scratch
                 .recs()
                 .args([
@@ -392,7 +389,10 @@ system ObserveHealth in Shutdown {
                 ])
                 .output()
                 .unwrap();
-            assert_eq!(output.stdout, expected);
+            assert_eq!(
+                std::str::from_utf8(&output.stdout).unwrap().lines().last(),
+                Some(expected)
+            );
             success(output);
         }
     }
