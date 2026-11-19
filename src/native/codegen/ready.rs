@@ -25,11 +25,33 @@ impl C<'_, '_> {
         if initial.is_empty() {
             self.line(format_args!("0,"));
         }
-        for (index, bits) in initial {
+        for (&index, &bits) in &initial {
             self.line(format_args!("[{index}] = UINT64_C({bits}),"));
         }
         self.indent -= 1;
         self.line(format_args!("}};"));
+        // Keep a short scan for small schedules. For larger ones, skip empty
+        // leaves using one summary bit per word.
+        if words > 8 {
+            let mut summary = BTreeMap::<u32, u64>::new();
+            for index in initial.into_keys() {
+                *summary.entry(index / 64).or_default() |= 1u64 << (index % 64);
+            }
+            let summary_words = words.div_ceil(64);
+            self.line(format_args!("#define RECS_READY_SUMMARY"));
+            self.line(format_args!(
+                "static uint64_t recs_ready_summary[{summary_words}] = {{"
+            ));
+            self.indent += 1;
+            if summary.is_empty() {
+                self.line(format_args!("0,"));
+            }
+            for (index, bits) in summary {
+                self.line(format_args!("[{index}] = UINT64_C({bits}),"));
+            }
+            self.indent -= 1;
+            self.line(format_args!("}};"));
+        }
         for work in plan.ready_activation.keys() {
             self.line(format_args!("static bool recs_active_{work};"));
         }

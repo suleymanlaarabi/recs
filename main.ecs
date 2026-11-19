@@ -6,13 +6,13 @@ player {
     Health: {100}
 }
 
-system Attack {
+system Attack every 1000ms {
     emit Hit(player, 10);
 }
 
 on Hit(hit) as ApplyHit after Attack {
     if let hp = hit.target[Health] {
         hp.value -= min(hp.value, hit.damage);
-        print("hp: {hp.value}");
+        println("hp: {hp.value}");
     }
 }

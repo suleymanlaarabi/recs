@@ -361,7 +361,7 @@ exec "$REAL_GCC" "$@"
 }
 
 #[test]
-fn native_event_example_leaves_the_player_at_ninety_health_after_one_tick() {
+fn native_event_example_applies_damage_at_the_first_deadline() {
     let scratch = Scratch::new("events");
     let source = concat!(
         include_str!("../main.ecs"),
@@ -369,19 +369,32 @@ fn native_event_example_leaves_the_player_at_ninety_health_after_one_tick() {
 mut actual = 0u32;
 system ObserveHealth in Shutdown {
     if let health = player[Health] { actual = health.value; }
-    if actual != 90u32 { actual /= actual - actual; }
+    println(actual);
 }
 "#
     );
     fs::write(scratch.0.join("main.ecs"), source).unwrap();
     for optimization in ["-O0", "-O3"] {
-        let output = scratch
-            .recs()
-            .args(["run", "main.ecs", optimization, "--ticks", "1"])
-            .output()
-            .unwrap();
-        assert_eq!(output.stdout, b"hp: 90");
-        success(output);
+        for (period, expected) in [
+            ("999ms", b"100\n".as_slice()),
+            ("1000ms", b"hp: 90\n90\n".as_slice()),
+        ] {
+            let output = scratch
+                .recs()
+                .args([
+                    "run",
+                    "main.ecs",
+                    optimization,
+                    "--ticks",
+                    "1",
+                    "--tick-period",
+                    period,
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, expected);
+            success(output);
+        }
     }
 }
 

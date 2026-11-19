@@ -150,7 +150,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.3. Événements et changements
 
-**Native status.** Typed batches freeze eligibility for read-only event guards. Changed queries track components and live relation pairs with per-consumer cursors. Retained components carry their versions and pending writes across migrations. Single-relation scans and component scans use sparse or dense traversal. Mixed scans with only relation change filters can still traverse source rows when a relation has pending candidates.
+**Native status.** Typed batches freeze eligibility for read-only event guards after structural commands and state hooks finish. The native backend still rejects guards with publication effects or changed queries. Changed queries track components and live relation pairs with per-consumer cursors. Retained components carry their versions and pending writes across migrations. Single-relation scans and component scans use sparse or dense traversal. Mixed scans with only relation change filters can still traverse source rows when a relation has pending candidates.
 
 - [x] Générer les listes de destinataires et les tampons typés d’événements. Partager chaque lot par référence entre consommateurs. Pour un événement sans consommateur, conserver les effets et erreurs de ses arguments et éliminer le tampon.
 - [ ] Appliquer les commandes structurelles puis les transitions/hooks avant publication des événements du producteur ; figer l'éligibilité des consommateurs pour chaque lot, conformément à la RFC.
@@ -163,7 +163,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.4. États et transitions
 
-**Native status.** State waves dispatch compiled hook routes, preserve intermediate hook observations and report conflicts and wave limits. Final-state activation updates are indexed for Boolean state expressions and zero-argument functions returning such expressions. Other predicates are evaluated at their scheduled slots.
+**Native status.** State waves dispatch compiled hook routes, preserve intermediate hook observations and report conflicts and wave limits. A single machine dispatches hooks directly by variant. Final-state activation updates are indexed for Boolean state expressions, including chains of simple zero-argument functions. Other predicates are evaluated at their scheduled slots.
 
 - [x] Implémenter plusieurs machines globales indépendantes, leurs états initiaux et les conditions composées d'activation.
 - [x] Compile ordered exit and entry hook routes per machine and variant. Dispatch only the routes required by each publication wave. Preserve exit/commit/enter order, per-hook command publication and intermediate observations.
@@ -173,7 +173,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.5. Dérivations et réactivité pour la présentation
 
-**Native status.** Global derived values and reactions run with typed caches, immediate invalidation and comparisons at publication. A derived value with a single unconditional derived input can reuse its cache when the observed fields are equal. World-dependent calculations use conservative invalidation. Ordinary row systems and row guards run in batches. Projection storage, per-row reactions and precise dynamic subscriptions are pending.
+**Native status.** Global derived values and reactions run with typed caches, immediate invalidation and comparisons at publication. A derived value with a single unconditional derived input can reuse its cache when the observed fields are equal. World-dependent calculations use conservative invalidation. The scheduler skips empty words in large ready sets. Ordinary row systems and row guards run in batches. Projection storage, per-row reactions and precise dynamic subscriptions are pending. See [release measurements](PERFORMANCE.md#native-ready-schedule-and-state-hooks).
 
 - [ ] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
 - [ ] Générer les composants calculés de `derive ... for (...)`, leurs champs inférés et leurs filtres. Les alias et paramètres en lecture désignent la projection et relisent son cache à jour. Générer au besoin un réemprunt temporaire en lecture des sources actives. Refuser les mutations explicites et les projections relationnelles à plusieurs lignes par entité.
@@ -208,7 +208,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
 
-- [x] Exécuter `main.ecs` de bout en bout et vérifier que le joueur passe de 100 à 90 points de vie après un tick.
+- [x] Run `main.ecs` end to end. Verify that the player stays at 100 health before the first attack deadline and drops to 90 at the deadline.
 - [ ] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
 - [ ] Tester les handles et cibles de relations déclarés plus bas, les valeurs de prefab indépendantes et la lecture du monde complet dans les hooks initiaux et `Startup`. Couvrir les relations initiales invalides et vérifier l’arrêt avant les hooks en cas d’erreur d’initialisation.
 - [ ] Tester arrêt depuis `Startup`, système, handler, hook et `Shutdown`, demandes multiples, signaux et fin des phases restantes ; vérifier les horloges du premier tick, dépassements hôtes et mode virtuel avec zéro ou plusieurs ticks.
@@ -244,7 +244,7 @@ The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) gi
 - [ ] Les systèmes ordinaires s’exécutent une fois par tick. Systèmes conditionnels, réactions, hooks, consommateurs et cadences respectent leurs déclencheurs, publications et phases. L’oracle valide les traces temporelles et réactives selon les ordres garantis par la RFC.
 - [ ] Le compilateur implémente tout le langage de la RFC, même lorsque son exécution reste séquentielle.
 - [ ] Inspect and measure structural operations and hook routing in release builds. Cover known and dynamic compositions, first use and repeated transitions, payloads with and without cleanup, empty and active hook routes, and observed and unobserved writes. Confirm the steady path reuses bound plans and the generated operations retain the oracle's publication order and errors.
-- [ ] Mesurer les publications à vide et `changed` rare dès l’exécution séquentielle. Dans une phase avec une seule réaction prête parmi des milliers, compter les créneaux visités. Compter aussi les candidats `changed` parcourus, indépendamment du temps de tick.
+- [x] Measure empty publications and sparse `changed` traversal in sequential execution. Count dispatched slots and bitmap reads with one ready reaction among thousands. Count `changed` candidates separately from tick timings. See [release checks](PERFORMANCE.md#phase-2-and-3-release-checks).
 
 ## Phase 4 — Optimiser, paralléliser et livrer le compilateur complet
 

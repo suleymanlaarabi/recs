@@ -1,3 +1,4 @@
+#ifdef RECS_MERGE_STATE_HOOKS
 typedef struct {
     uint32_t rank;
     void (*run)(void);
@@ -12,11 +13,14 @@ typedef struct {
     size_t cause;
 #endif
 } recs_hook_route;
+#endif
 
 typedef struct {
     uint32_t active, effective, pending_destination;
     bool requested;
+#ifdef RECS_MERGE_STATE_HOOKS
     recs_hook_route (*route)(uint32_t, bool);
+#endif
 #ifdef RECS_STATE_DERIVATION_ROUTES
     void (*committed)(void);
 #endif

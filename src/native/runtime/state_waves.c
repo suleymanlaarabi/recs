@@ -68,6 +68,17 @@ static inline void recs_request_state(
     }
 }
 
+#if defined(RECS_SINGLE_STATE_HOOKS)
+static inline void recs_run_state_hooks(
+    const recs_state_request *wave, size_t count, bool entering)
+{
+    (void)count;
+#ifdef RECS_STATE_CASCADE_TRACE
+    recs_transition_parent = wave->trace;
+#endif
+    recs_single_state_hooks(wave->machine->active, entering);
+}
+#elif defined(RECS_MERGE_STATE_HOOKS)
 static inline void recs_run_state_hooks(
     const recs_state_request *wave, size_t count, bool entering)
 {
@@ -117,6 +128,9 @@ static inline void recs_run_state_hooks(
         ready[at] = route;
     }
 }
+#else
+#define recs_run_state_hooks(wave, count, entering) ((void)0)
+#endif
 
 static void recs_state_waves(
 #ifdef RECS_STATE_TIMER_ROUTES

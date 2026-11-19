@@ -81,7 +81,7 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
     let Expr::Name(name) = ast.expression(callee).kind else {
         panic!("expected a named callee");
     };
-    assert_eq!(ast.spelling(&input, name.symbol), Some("print"));
+    assert_eq!(ast.spelling(&input, name.symbol), Some("println"));
     assert_eq!(node.span.file, FILE);
 }
 

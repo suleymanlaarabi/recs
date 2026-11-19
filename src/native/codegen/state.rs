@@ -10,6 +10,19 @@ impl C<'_, '_> {
         if machines.is_empty() {
             return;
         }
+        if machines
+            .iter()
+            .any(|&machine| self.machine_hooks(machine).next().is_some())
+        {
+            if machines.len() == 1 {
+                self.line(format_args!("#define RECS_SINGLE_STATE_HOOKS"));
+                self.line(format_args!(
+                    "static void recs_single_state_hooks(uint32_t, bool);"
+                ));
+            } else {
+                self.line(format_args!("#define RECS_MERGE_STATE_HOOKS"));
+            }
+        }
         let timer_routes = machines
             .iter()
             .filter(|&&machine| self.has_machine_activation(machine))
@@ -32,7 +45,7 @@ impl C<'_, '_> {
         ));
         for &machine in machines {
             let mut initializer = Vec::new();
-            if self.machine_hooks(machine).next().is_some() {
+            if machines.len() > 1 && self.machine_hooks(machine).next().is_some() {
                 self.line(format_args!(
                     "static recs_hook_route recs_route_{machine}(uint32_t, bool);"
                 ));
@@ -134,17 +147,12 @@ impl C<'_, '_> {
             if routes.is_empty() {
                 continue;
             }
+            let single = self.module.host.machines.len() == 1;
             for ((entering, variant), hooks) in &routes {
                 let entering = u8::from(*entering);
                 for route in hooks {
                     let hook = route.hook.index();
-                    if self
-                        .module
-                        .host
-                        .for_work(&self.module.schedule, route.hook)
-                        .structure
-                        || self.module.host.change_queries.contains_key(&hook)
-                    {
+                    if self.wrap_state_hook(route.hook) {
                         self.line(format_args!("static void recs_hook_{hook}(void) {{"));
                         self.indent += 1;
                         self.begin_changes(route.hook);
@@ -155,19 +163,16 @@ impl C<'_, '_> {
                         self.line(format_args!("}}"));
                     }
                 }
+                if single {
+                    continue;
+                }
                 self.line(format_args!(
                     "static const recs_state_hook recs_hooks_{machine}_{entering}_{variant}[] = {{"
                 ));
                 self.indent += 1;
                 for route in hooks {
                     let hook = route.hook.index();
-                    let function = if self
-                        .module
-                        .host
-                        .for_work(&self.module.schedule, route.hook)
-                        .structure
-                        || self.module.host.change_queries.contains_key(&hook)
-                    {
+                    let function = if self.wrap_state_hook(route.hook) {
                         format!("recs_hook_{hook}")
                     } else {
                         format!("f{hook}")
@@ -193,6 +198,10 @@ impl C<'_, '_> {
                 self.indent -= 1;
                 self.line(format_args!("}};"));
             }
+            if single {
+                self.single_state_hooks(routes);
+                continue;
+            }
             self.line(format_args!(
                 "static recs_hook_route recs_route_{machine}(uint32_t variant, bool entering) {{"
             ));
@@ -212,6 +221,48 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+    }
+
+    fn wrap_state_hook(&self, hook: DeclId) -> bool {
+        let host = &self.module.host;
+        host.for_work(&self.module.schedule, hook).structure
+            || host.change_queries.contains_key(&hook.index())
+    }
+
+    fn single_state_hooks(&mut self, routes: BTreeMap<(bool, u32), Vec<crate::ir::HookRoute>>) {
+        self.line(format_args!(
+            "static void recs_single_state_hooks(uint32_t variant, bool entering) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!("switch ((uint64_t)variant * 2 + entering) {{"));
+        self.indent += 1;
+        for ((entering, variant), hooks) in routes {
+            let key = u64::from(variant) * 2 + u64::from(entering);
+            self.line(format_args!("case UINT64_C({key}):"));
+            self.indent += 1;
+            for route in hooks {
+                let hook = route.hook.index();
+                let cascading = &self.module.host.cascading_hooks;
+                if !cascading.is_empty() {
+                    let site = cascading.get(&hook).map_or("NULL".into(), |&span| {
+                        location(self.source, &self.lines, span)
+                    });
+                    self.line(format_args!("recs_transition_hook = {site};"));
+                }
+                let prefix = if self.wrap_state_hook(route.hook) {
+                    "recs_hook_"
+                } else {
+                    "f"
+                };
+                self.line(format_args!("{prefix}{hook}();"));
+            }
+            self.line(format_args!("break;"));
+            self.indent -= 1;
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 
     pub(super) fn request_transition(&mut self, machine: DeclId, variant: u32, span: Span) {

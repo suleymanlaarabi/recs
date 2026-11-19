@@ -918,3 +918,81 @@ Heap links are implicit in the index, and the sparse branch descends
 only into newer subtrees. Moving a published row may sift its entry in
 both indexes. Allocation occurs on cold growth paths. Hardware
 performance counters were unavailable.
+
+## Native ready schedule and state hooks
+
+Run on Linux x86-64 with GCC 16.2.1 at `-O3`, pinned to CPU 4 of an Intel
+Core Ultra 9 185H. Compare the generated C from `693e5dc` and from the
+current compiler. Use `--tick-period 1ns` and take the median of seven
+interleaved runs after two warm-ups. Verify the result printed at shutdown.
+
+For ready work, declare three mutable `u64` globals `idle`, `pulse` and
+`total` initialized to zero. Declare `Produce` to increment `pulse`,
+then 4,096 empty systems with `when changed idle`, then
+`Count when changed pulse after Produce` to increment `total`.
+Only `Count` is ready after the first tick. Run 2,000,000 ticks and
+check that `total` equals 2,000,000.
+
+| Ready bitmap | Median ns/tick | GCC build median of three | Executable bytes |
+| --- | ---: | ---: | ---: |
+| Flat | 23.06 | 10.19 s | 356,816 |
+| Summary with shared clear | 3.90 | 9.31 s | 356,896 |
+
+In a separate instrumented run, the second and third ticks dispatched
+one slot each. The flat bitmap read 65 words per tick. The summary
+bitmap read two leaf words and two summary words. GCC inlines the
+search with bit scans and emits a shared clear helper for large
+schedules. The helper tests whether the cleared word became empty
+before updating the summary. Schedules of up to eight words keep
+the flat bitmap.
+
+For hooks, alternate two variants of one machine on every tick and
+count entries into the second variant. For the empty route, declare
+that hook on a third variant that is never entered. Run 10,000,000 ticks
+and check for 5,000,000 and zero hooks respectively.
+
+| State hook workload | Before, ns/tick | After, ns/tick | GCC build before → after | Executable bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Hook runs on alternate ticks | 8.92 | 7.96 | 142.7 → 93.6 ms | 21,888 → 17,528 |
+| Empty exit and entry routes | 8.69 | 7.95 | 104.3 → 94.2 ms | 21,896 → 17,528 |
+
+GCC build times are medians of five builds. The optimized single-machine
+code selects the variant and inlines the hook body in this fixture.
+The previous GCC output used indirect calls for route selection and
+hook dispatch. Multi-machine waves still merge the affected routes
+by compiled hook rank.
+
+## Phase 2 and 3 release checks
+
+Run the existing matched workloads with the following commands. The
+samples use GCC 16.2.1 and CPU 4 of the same host.
+
+```sh
+python3 examples/measure-native.py 32 65536 --cpu 4 --samples 7 --warmups 2 --build-samples 3 --hardware
+python3 examples/measure-native.py 4096 --cpu 4 --samples 7 --warmups 2 --build-samples 3 --structural --hardware
+python3 examples/measure-native.py 8192 --cpu 4 --samples 7 --warmups 2 --build-samples 3 --relations --hardware
+```
+
+| Workload | RECS median | Matched native median |
+| --- | ---: | ---: |
+| Dense read, 65,536 rows | 0.654 ns/row | 0.663 ns/row |
+| Dense write, 65,536 rows | 0.279 ns/row | 0.239 ns/row |
+| Mixed dynamic assignment, 65,536 rows | 1.775 ns/attempt | 1.736 ns/attempt |
+| Repeated structural migration, 4,096 rows | 18.97 ns/command | 14.95 ns/command |
+| Relation lookup, 8,192 pairs | 12.61 ns/lookup | 12.71 ns/lookup |
+
+The dense GCC loop reads a typed column with no per-row route. The
+structural command loop still checks the handle generation and table,
+tests destination capacity, and executes the bound move plan. The
+dynamic migration case recorded 37 allocation calls on the first tick
+and zero on the second. Empty structural publications took a median
+of 1.96 ns/tick with zero allocation calls. The matched dense and
+structural runs collected hardware counters through the benchmark harness.
+
+The 32,768-row changed fixture above was repeated with a writer whose
+handle is statically known. Each variant returned 7,200,092,767 at tick
+120,000. Instrumenting the candidate branch in isolation counted
+32,768, 1 and 1 candidates on the first three ticks with sparse traversal
+enabled. Forcing dense traversal gave 32,768, 1 and 32,768. The second
+tick's changed row alone occupied its matching table. Median times were
+3.54 ms for the sparse run and 598.61 ms for the forced dense run.

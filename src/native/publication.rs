@@ -114,26 +114,58 @@ pub(super) struct Activation {
 }
 
 impl Activation {
-    fn state_function(hir: &crate::ir::Hir, function: DeclId) -> Option<crate::ir::ValueId> {
-        use crate::ir::Flow;
+    fn state_function(
+        hir: &crate::ir::Hir,
+        function: DeclId,
+        verified: &mut BTreeMap<usize, Option<crate::ir::ValueId>>,
+    ) -> Option<crate::ir::ValueId> {
+        use crate::ir::{Flow, ValueId};
         use crate::syntax::ast::Unary;
-        let root = hir.declarations[function.index()].root?;
-        let Flow::Return(Some(value), _) = hir.flows[root.index()].kind else {
-            return None;
-        };
-        let mut pending = vec![value];
-        while let Some(id) = pending.pop() {
-            if hir.known_bool(id).is_some() {
-                continue;
-            }
-            match hir.values[id.index()].operation {
-                Operation::Variant { .. } => {}
-                Operation::Unary(Unary::Not, operand) => pending.push(operand),
-                Operation::ShortCircuit { left, right, .. } => pending.extend([left, right]),
-                _ => return None,
+        enum Visit {
+            Function(DeclId),
+            Value(ValueId),
+            Checked(DeclId, ValueId),
+        }
+        let mut pending = vec![Visit::Function(function)];
+        while let Some(visit) = pending.pop() {
+            match visit {
+                Visit::Function(id) => {
+                    if let Some(&result) = verified.get(&id.index()) {
+                        result?;
+                        continue;
+                    }
+                    // An unresolved entry also rejects recursion.
+                    verified.insert(id.index(), None);
+                    let root = hir.declarations[id.index()].root?;
+                    let Flow::Return(Some(value), _) = hir.flows[root.index()].kind else {
+                        return None;
+                    };
+                    pending.extend([Visit::Checked(id, value), Visit::Value(value)]);
+                }
+                Visit::Value(value) => {
+                    if hir.known_bool(value).is_some() {
+                        continue;
+                    }
+                    match hir.values[value.index()].operation {
+                        Operation::Variant { .. } => {}
+                        Operation::Unary(Unary::Not, operand) => {
+                            pending.push(Visit::Value(operand));
+                        }
+                        Operation::ShortCircuit { left, right, .. } => {
+                            pending.extend([Visit::Value(right), Visit::Value(left)]);
+                        }
+                        Operation::Call(id, ref args) if args.is_empty() => {
+                            pending.push(Visit::Function(id));
+                        }
+                        _ => return None,
+                    }
+                }
+                Visit::Checked(id, value) => {
+                    verified.insert(id.index(), Some(value));
+                }
             }
         }
-        Some(value)
+        verified[&function.index()]
     }
 
     fn for_condition(hir: &crate::ir::Hir, condition: Option<crate::ir::ValueId>) -> Self {
@@ -141,6 +173,7 @@ impl Activation {
         enum Visit {
             Value(crate::ir::ValueId, bool),
             Combine(bool),
+            RememberCall(DeclId, bool),
         }
         let Some(root) = condition else {
             return Self {
@@ -153,6 +186,8 @@ impl Activation {
         let mut tests = Vec::new();
         let mut states = BTreeSet::new();
         let mut results = Vec::new();
+        let mut state_functions = BTreeMap::new();
+        let mut state_calls = BTreeMap::new();
         let mut exact = true;
         while let Some(visit) = pending.pop() {
             let test = match visit {
@@ -170,7 +205,14 @@ impl Activation {
                                 }
                             }
                             Operation::Call(function, ref arguments) if arguments.is_empty() => {
-                                if let Some(body) = Self::state_function(hir, function) {
+                                if let Some(&test) = state_calls.get(&(function.index(), on)) {
+                                    results.push(test);
+                                    continue;
+                                }
+                                if let Some(body) =
+                                    Self::state_function(hir, function, &mut state_functions)
+                                {
+                                    pending.push(Visit::RememberCall(function, on));
                                     pending.push(Visit::Value(body, on));
                                     continue;
                                 }
@@ -203,6 +245,10 @@ impl Activation {
                     let right = results.pop().unwrap();
                     let left = results.pop().unwrap();
                     StateTest::Combine { left, right, all }
+                }
+                Visit::RememberCall(function, on) => {
+                    state_calls.insert((function.index(), on), *results.last().unwrap());
+                    continue;
                 }
             };
             results.push(tests.len());

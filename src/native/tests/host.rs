@@ -389,12 +389,15 @@ static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
 fn state_waves_publish_hooks_before_freezing_event_eligibility() {
     let source = source(
         r#"
-state Game { Menu, Loading, Running, Paused }
+state Game { Menu, Loading, Running, Committed, Paused }
 state Link { Down, Up }
 mut trace = "";
 mut tick = 0;
 struct Health(value: i32)
+struct Permit()
+struct Confirmed()
 player { Health: {10} }
+gate {}
 event Hit(target: entity, damage: i32, label: string)
 phase Render after Update
 
@@ -408,15 +411,26 @@ on enter Game.Loading as Load {
 }
 on enter Link.Up as LinkReady after Load {}
 on enter Game.Running as Launch { trace = "{trace} launch"; }
+on enter Game.Committed as Confirm {
+    if let permit = gate[Permit] { gate.add(Confirmed); }
+}
+
+fn eligible() -> bool {
+    if Game.Running { return true; }
+    if let confirmed = gate[Confirmed] { return Game.Committed; }
+    return false;
+}
 
 system Produce in Update after Mirror {
     if tick == 0 {
         emit Hit(player, 3, "first");
         emit Hit(player, 1, "second");
+        gate.add(Permit);
+        transition Game.Committed;
     }
     tick += 1;
 }
-on Hit(hit) as Apply in Render when Game.Running && Link.Up {
+on Hit(hit) as Apply in Render when eligible() && Link.Up {
     if let life = hit.target[Health] {
         life.value -= hit.damage;
         trace = "{trace} HP={life.value}";
@@ -426,7 +440,7 @@ on Hit(hit) as Apply in Render when Game.Running && Link.Up {
         transition Game.Paused;
     }
 }
-on Hit(hit) as Mirror in Update when Game.Running {
+on Hit(hit) as Mirror in Update when eligible() {
     trace = "{trace} saw={hit.damage}";
 }
 "#,
@@ -444,6 +458,38 @@ on Hit(hit) as Mirror in Update when Game.Running {
         assert_eq!(
             output.lines().last().unwrap(),
             "2 2 2  exit:true/true link:true load:true launch saw=2 HP=8 HP=5 HP=4 saw=3 saw=1"
+        );
+    }
+}
+
+#[test]
+fn ready_ranges_keep_passed_work_and_initialize_summary_words() {
+    let mut fixture = String::from(
+        "mut idle = 0u32;\nmut pulse = 0u32;\nmut trace = \"\";\n\
+         system Early when changed pulse before Produce { trace = \"{trace} early:{pulse}\"; }\n\
+         system Produce { pulse += 1; }\n",
+    );
+    for index in 0..512 {
+        writeln!(fixture, "system Idle{index} when changed idle {{}}").unwrap();
+    }
+    fixture.push_str(
+        "system Initial when changed idle after Produce { trace = \"{trace} initial\"; }\n\
+         system Late when changed pulse after Initial { trace = \"{trace} late:{pulse}\"; }\n\
+         system Show in Shutdown { println(trace); }\n",
+    );
+    let source = source(&fixture);
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(code.contains("static uint64_t recs_ready_summary["));
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "3", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            success(output),
+            b" early:0 initial late:1 early:1 late:2 early:2 late:3\n"
         );
     }
 }
@@ -827,14 +873,17 @@ system Watch after Edit {
 }
 
 #[test]
-fn a_state_predicate_in_a_pure_function_restarts_cadence_at_the_frozen_clock() {
+fn a_state_predicate_through_pure_functions_restarts_cadence_at_the_frozen_clock() {
     let source = source(
         r#"
 state Run { Active, Paused }
+state StartupOnly { Entry }
 mut tick = 0;
 mut score = 0;
 mut trace = "";
-fn active() -> bool { return Run.Active; }
+on enter StartupOnly.Entry { trace = "initial"; }
+fn running() -> bool { return Run.Active; }
+fn active() -> bool { return running() && running(); }
 system Edit {
     tick += 1;
     if tick == 2 { transition Run.Paused; }
@@ -859,9 +908,16 @@ system Sample every 2ns when active() && changed score after Edit {
         let ticks: Vec<_> = output.lines().collect();
         assert_eq!(
             &ticks[..6],
-            ["0 0 0 ", "1 1 1 ", "1 2 2 ", "1 3 3 ", "1 4 4 ", "1 5 5 "]
+            [
+                "0 0 0 initial",
+                "1 1 1 initial",
+                "1 2 2 initial",
+                "1 3 3 initial",
+                "1 4 4 initial",
+                "1 5 5 initial",
+            ]
         );
-        assert!(ticks[6].starts_with("1 6 6  ") && ticks[6].ends_with(":1"));
+        assert!(ticks[6].starts_with("1 6 6 initial ") && ticks[6].ends_with(":1"));
     }
 }
 
