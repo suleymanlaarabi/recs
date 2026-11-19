@@ -90,6 +90,7 @@ pub enum Structural {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum EffectKind {
     Access(AccessId, AccessMode),
+    Acquire(AccessId, AccessMode, Option<LocalId>),
     Scan(QueryId),
     ChangedQuery(QueryId),
     Observe(AccessId),

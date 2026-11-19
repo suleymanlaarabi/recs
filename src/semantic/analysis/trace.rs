@@ -229,6 +229,20 @@ impl Pass<'_> {
                     if let Some(access) = self.path(arg) {
                         let parent = self.local_base(arg);
                         self.note_alias(parent, mode);
+                        if matches!(
+                            self.kind(DeclId::from_index(owner)),
+                            DeclarationKind::Function
+                        ) && matches!(
+                            self.out.accesses[access.index()].root,
+                            AccessRoot::Data { .. } | AccessRoot::Global(_)
+                        ) && !parent.is_some_and(|local| self.is_loan(local))
+                        {
+                            self.direct(
+                                owner,
+                                EffectKind::Acquire(access, mode, None),
+                                Site::Value(id),
+                            );
+                        }
                         self.events.push(Event::Borrow(Loan {
                             alias: None,
                             access,

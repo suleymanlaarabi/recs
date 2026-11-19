@@ -147,3 +147,22 @@ The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/nati
 | Native toolchain | The CLI builds and runs transitions to known and new tables at `-O0` and `-O3`. The known-layout fixture omits the runtime transition resolver. The release acceptance script runs the differential fixtures with GCC AddressSanitizer and UndefinedBehaviorSanitizer. |
 
 The [differential fixtures](src/native/tests/commands.rs) compare by handle without imposing a query traversal order. [Performance measurements](PERFORMANCE.md#native-archetype-migration) cover repeated migrations after the first publication.
+
+## Native relation and scheduling acceptance
+
+| Scenario | Acceptance evidence |
+| --- | --- |
+| N01 · Evaluation and publication | The command verifier checks source and target evaluation before payload transfer. The host fixtures exercise an effect-free boundary, a guarded empty boundary, a populated boundary, and separately published hooks. The low-level verifier checks work ranks and owning slots against the schedule and requires relocation owners to return with their loans closed. |
+| N03 · Dynamic loans | Two sources share a component target. A second successful overlapping binding reports `N105` with the first loan and relevant call sites. An absent target takes the absence path. Two disjoint field references can enter the same call. A nested function reports an overlapping whole-pair loan at its binding, including when its write uses a different field. |
+| N04 · Initialization | A prefab instance points forward to another entity. The initial entry hook reads the complete graph. The compiler reports `E316` and a related edge for an invalid initial graph before generating an executable. |
+| N05 · Pair queries and commands | Named and local queries cover fixed, wildcard, optional and excluded selectors, multiple pair terms, and table creation after startup. The ordered batch grows the indexes and owned value storage, moves rows, replaces exclusive targets, and removes the same pair twice. A failed cycle check reports `N108` and leaves the previous edge intact. |
+| N06 · Entity deletion | The snapshot compares all surviving pairs by full source and target handle. Removing or despawning an endpoint compacts storage and repairs all indexes. A recycled slot has a new generation. A failed addition reports `N106` at the command with the relation declaration as a related span. |
+| Order diagnostics | `E328` reports both work items, the data, and call and derivation witnesses. Transitive order settles a conflict. A fixed-target predicate and an unrelated nonexclusive edit can remain independent. Different edges of an acyclic relation can require order. |
+
+The [native differential fixtures](src/native/tests/relations.rs) compare
+order-independent results at `-O0` and `-O3`. The
+[frontend fixtures](tests/phase3.rs) check scheduling, cadence groups, and
+diagnostic spans. The [clean GCC script](tests/support/native-acceptance.sh)
+also compiles the relation program through the CLI and from standalone C. Its
+AddressSanitizer and UndefinedBehaviorSanitizer runs include relation,
+migration, ownership, and loan paths.

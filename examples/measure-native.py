@@ -294,6 +294,204 @@ def schedule(args, populated):
                ["--ticks", ticks, "--tick-period", "17ns"], ticks if populated else 0)
 
 
+def relation_fixture(rows, unused):
+    text = [
+        "relation Edge(value: u64 = 1u64)",
+        "none {}",
+        "one {}",
+        "few {}",
+        "many {}",
+        "fn lookup(source: entity, target: entity) -> u64 {",
+        "    if let data = source[(Edge, target)] { return data.value; } return 0u64;",
+        "}",
+        "mut enable = false;",
+        "mut sink = 0u64;",
+        "fn erase(entityToErase: entity) { despawn entityToErase; }",
+        "relation Path() exclusive acyclic",
+        "system Keep in Startup {",
+        "    sink = lookup(s0, one);",
+        "    if enable { erase(none); s0.add((Path, many)); }",
+        "}",
+    ]
+    for row in range(rows):
+        target = "one" if row == 0 else "few" if row <= 63 else "many"
+        path = f" (Path, s{row - 1})" if row else ""
+        text.append(f"s{row} {{ (Edge, {target}){path} }}")
+    text.extend(f"relation Unused{i}()" for i in range(unused))
+    return "\n".join(text) + "\n"
+
+
+def relation_sample(args, tag, binaries, parameters, expected, operations):
+    results = {name: [] for name in binaries}
+    for sample in range(args.warmups + args.samples):
+        for name in order(binaries, sample):
+            _, _, output = command([binaries[name], *parameters, int(args.hardware)])
+            digest, ns, cycles, branch, cache, _, allocations = map(int, output.split())
+            if digest != expected:
+                raise ValueError(f"{tag} {name} produced {digest}, expected {expected}")
+            if sample >= args.warmups:
+                results[name].append((ns, cycles, branch, cache, allocations))
+    for name, readings in results.items():
+        ns, cycles, branch, cache, allocations = zip(*readings)
+        counters = (" | cycles/branch-miss/cache-miss per op " + " ".join(
+            spread(group, operations) for group in (cycles, branch, cache))
+            if all(cycles) else " | counters unavailable" if args.hardware else "")
+        print(f"{tag} {name} ns/op {spread(ns, operations)}"
+              f" | allocation calls {spread(allocations)}{counters}", flush=True)
+
+
+def build_c_pair(args, stem, sources):
+    binaries = {name: args.out / f"{stem}.{name}" for name in sources}
+    timings = {name: [] for name in binaries}
+    for sample in range(args.build_samples + 1):
+        for name in order(binaries, sample):
+            wall, _, _ = command([
+                "gcc", *C_FLAGS, "-I", SUPPORT, f"-DRECS_DIRECT={int(name == 'direct')}",
+                sources[name], "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc",
+                "-lm", "-o", binaries[name],
+            ])
+            if sample:
+                timings[name].append(wall)
+    for name, binary in binaries.items():
+        print(stem, name, "GCC build ms", spread(timings[name], 1e6),
+              "executable bytes", binary.stat().st_size, flush=True)
+        disassemble(binary)
+    return binaries
+
+
+def relations(args, rows):
+    stem = f"relations-{rows}"
+    fixture = args.out / f"{stem}.ecs"
+    fixture.write_text(relation_fixture(rows, args.unused_relations))
+    generated = emit(args, fixture)
+    code = generated.read_text()
+    harness = args.out / f"{stem}.bench.c"
+    harness.write_text('#define _GNU_SOURCE\n#define main recs_delivery_main\n' + code
+                       + '\n#undef main\n#include "relations.c"\n')
+    binaries = build_c_pair(args, stem, {"recs": harness, "direct": harness})
+    relation_sample(args, f"{stem} init", binaries, [0, 0, 1], rows * 2 - 1, 1)
+    repeats = 2_000_000
+    for touched in sorted({min(16, rows), rows}):
+        relation_sample(args, f"{stem} lookup {touched}", binaries,
+                        [1, touched, repeats], repeats - repeats // 16, repeats)
+    for target, degree in enumerate([0, 1, min(rows - 1, 63), max(0, rows - 64)]):
+        if target == 3 and degree == 0:
+            continue
+        relation_sample(args, f"{stem} cleanup {degree}", binaries,
+                        [2, target, 1], rows - degree, 1)
+    for length in sorted({min(16, rows), rows}):
+        repeats = max(16, 65536 // length)
+        relation_sample(args, f"{stem} reach {length}", binaries,
+                        [3, length, repeats], repeats, length * repeats)
+
+
+def structural_fixture(rows):
+    return """
+struct Data(value: u64 = 1u64)
+tag Active()
+tag Never()
+mut mode: i32 = 0;
+mut observed = 0u64;
+mut unobserved = 0u64;
+mut total = 0u64;
+mut seen = 0u64;
+system Add when mode == 0 {
+    for e: entity, Data, !Active { e.add(Active); }
+}
+system Remove when mode == 0 after Add {
+    for e: entity, Data, Active { e.remove(Active); }
+}
+system Replace when mode == 1 after Remove {
+    for e: entity, Data { e.add(Data, {7u64}); }
+}
+system Absent when mode == 2 after Replace {
+    for e: entity, Data { e.remove(Never); }
+}
+system Delete when mode == 3 after Absent {
+    for e: entity, Data { despawn e; }
+}
+system Empty when mode == 4 after Delete {
+    if mode == 9 { e0.add(Data, {100u64}); }
+}
+system Write {
+    if mode == 5 { observed += 1u64; }
+    if mode == 6 { unobserved += 1u64; }
+}
+system Observe when changed observed after Write { seen += 1u64; }
+system Sum in Shutdown {
+    for d: Data { total += d.value; }
+}
+""" + "".join(f"e{i} {{ Data }}\n" for i in range(rows))
+
+
+def direct_migration(code):
+    # This fixture retains exactly one component at signature index zero.
+    begin = code.index("    if (from == last) {",
+                       code.index("static inline uint32_t recs_migrate"))
+    end = code.index("    slot->row = to;", begin)
+    return code[:begin] + """\
+    recs_r0 *destination = target->entries[0].base;
+    recs_r0 *origin = source->entries[0].base;
+    destination[to] = origin[from];
+    if (from != last) {
+        origin[from] = origin[last];
+        recs_repair_row(source, from, last);
+    }
+""" + code[end:]
+
+
+def structural(args, rows):
+    stem = f"structural-{rows}"
+    fixture = args.out / f"{stem}.ecs"
+    fixture.write_text(structural_fixture(rows))
+    code = emit(args, fixture).read_text()
+    prefix = """
+#define _GNU_SOURCE
+#define main recs_delivery_main
+static void enter(void);
+static void boundary(int kind);
+#define RECS_TEST_TICK_ENTRY() enter()
+#define RECS_TEST_BOUNDARY(kind, sim, real) boundary(kind)
+"""
+    sources = {}
+    for kind, program in (("recs", code), ("direct", direct_migration(code))):
+        source = args.out / f"{stem}.{kind}.c"
+        source.write_text(prefix + program + '\n#undef main\n#include "structural.c"\n')
+        sources[kind] = source
+    binaries = build_c_pair(args, stem, sources)
+    cases = ("migration", "replace", "absent", "despawn", "empty", "observed", "unobserved")
+    for mode, case in enumerate(cases):
+        ticks = max(32, 2_000_000 // rows) if mode < 3 else 1 if mode == 3 else 2_000_000
+        operations = ticks * rows if mode < 4 else ticks
+        expected = (rows * 7 if mode == 1 else 0 if mode == 3 else rows)
+        expected += ticks if mode == 5 else 1
+        variants = binaries if mode == 0 else {"recs": binaries["recs"]}
+        structural_sample(args, stem, variants, case, mode, ticks, expected, operations)
+
+
+def structural_sample(args, stem, variants, case, mode, ticks, expected, operations):
+    samples = {kind: [] for kind in variants}
+    for sample in range(args.warmups + args.samples):
+        for kind in order(variants, sample):
+            _, _, output = command([variants[kind], mode, ticks, int(args.hardware)])
+            digest, ns, cycles, branch, cache, _, first, second, first_alloc, second_alloc = map(int, output.split())
+            if digest != expected:
+                raise ValueError(f"{stem} {case} {kind} produced {digest}, expected {expected}")
+            if sample >= args.warmups:
+                samples[kind].append((ns, cycles, branch, cache, first, second, first_alloc, second_alloc))
+    for kind, readings in samples.items():
+        ns, cycles, branch, cache, first, second, first_alloc, second_alloc = zip(*readings)
+        print(stem, kind, case, ticks, "ticks | ns/op", spread(ns, operations), end="")
+        if all(cycles):
+            print(" | cycles/branch-miss/cache-miss per op",
+                  *(spread(counter, operations) for counter in (cycles, branch, cache)), end="")
+        elif args.hardware:
+            print(" | counters unavailable", end="")
+        print(" | first/second tick ns", *(statistics.median(column) for column in (first, second)),
+              "| first/second tick allocation calls",
+              *(statistics.median(column) for column in (first_alloc, second_alloc)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sizes", metavar="ROWS", type=int, nargs="*", default=[32, 8192, 65536, 262144])
@@ -302,11 +500,17 @@ def main():
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--build-samples", type=int, default=5)
     parser.add_argument("--hardware", action="store_true")
+    bench_group = parser.add_mutually_exclusive_group()
+    bench_group.add_argument("--relations", action="store_true", help="measure relation kernels against direct C")
+    bench_group.add_argument("--structural", action="store_true", help="measure structural commands and publication")
+    parser.add_argument("--unused-relations", type=int, default=0, help="add unused declarations in relation fixtures")
     parser.add_argument("--recs", type=Path, default=Path("target/release/recs"))
     parser.add_argument("--out", type=Path, default=Path("target/native-performance"))
     args = parser.parse_args()
     if args.samples < 1 or args.build_samples < 1 or args.warmups < 0:
         parser.error("sample counts must be positive and warm-ups nonnegative")
+    if args.unused_relations < 0:
+        parser.error("unused relation count must be nonnegative")
     if any(rows < 2 or rows % 2 for rows in args.sizes):
         parser.error("world sizes must be even and at least two")
     print("Affinity before pinning", sorted(os.sched_getaffinity(0)), flush=True)
@@ -321,6 +525,11 @@ def main():
     print(f"CPU {args.cpu}, {args.warmups} warm-up pairs, {args.samples} measured pairs, "
           f"{args.build_samples} build samples", flush=True)
     print("GCC flags", " ".join(C_FLAGS), "| Rust flags", " ".join(RUST_FLAGS), flush=True)
+    if args.relations or args.structural:
+        measure = relations if args.relations else structural
+        for rows in args.sizes:
+            measure(args, rows)
+        return
     for rows in args.sizes:
         for mixed in (False, True):
             world(args, rows, mixed)

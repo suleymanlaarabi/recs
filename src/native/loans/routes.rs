@@ -64,8 +64,8 @@ impl<'a> Calls<'a> {
             effect = next;
         }
         let effect = self.hir.analysis.effects[effect.index()];
-        let EffectKind::Access(access, _) = effect.kind else {
-            unreachable!("loan conflict requires an access effect");
+        let (EffectKind::Access(access, _) | EffectKind::Acquire(access, ..)) = effect.kind else {
+            unreachable!("loan conflict requires an access or acquisition effect");
         };
         let root = match self.hir.analysis.accesses[access.index()].root {
             AccessRoot::Parameter(local) => Root::Parameter(local),

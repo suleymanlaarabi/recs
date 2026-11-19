@@ -762,3 +762,106 @@ first and second ticks with `CLOCK_MONOTONIC` between
 `RECS_TEST_TICK_ENTRY` and `RECS_TEST_BOUNDARY(1, ...)` gave 4 µs and under
 1 µs for 16 rows, 97 and 40 µs for 4,096 rows, and 7.13 and 3.26 ms for
 262,144 rows.
+
+## Native relations and publication
+
+Pairs use dense topology rows and separate typed payload columns. The
+compiler emits buckets for the source, target, or complete pair identity
+when generated operations need those indexes. A simple pair query walks
+dense rows. A simple fixed-target query starts at the incoming bucket.
+Queries with component terms bind typed columns and their presence before
+walking a table. Payload columns are omitted when reachable work only checks
+membership. Pair identities contain both generations. A loan compares
+addresses within a publication interval, during which the storage cannot move.
+
+Despawn follows the entity's incident edges across relations. Removing an
+edge unlinks its indexes, drops a stored payload if required, and repairs
+links to a moved last row. The relation cleanup runtime adds two 64-bit heads
+per location slot and four links per pair. With cleanup enabled, the GCC
+fixture uses 32-byte slots and 72-byte topology rows. The payload stays cold
+during most hash probes and during acyclicity traversal. An exclusive
+retarget preserves the payload row and changes only incoming links. An
+identical endpoint replacement skips graph traversal. General acyclic
+additions reuse a worklist and visit each reachable source once.
+
+### Reproduce
+
+```sh
+cargo build --release
+python3 examples/measure-native.py --relations --hardware --cpu 3 \
+    --samples 5 --warmups 2 --build-samples 3 \
+    --out target/native-relations-performance 16 4096 65536
+python3 examples/measure-native.py --structural --hardware --cpu 3 \
+    --samples 5 --warmups 2 --build-samples 3 \
+    --out target/native-structural-performance 16 4096 65536
+```
+
+Runs used GCC 16.2.1 on an Intel Core Ultra 9 185H. The scripts check
+digests, report median and range, and save the generated C and GCC
+disassembly. The relation baseline uses the same topology, inputs, and
+checks with hand-written C lookup, cleanup dispatch, and reachability loops.
+The structural baseline replaces the single retained column's bound move
+with a typed copy. Both variants keep the same command stream, checks, and
+location repair.
+
+### Relation kernels
+
+| Pairs per relation | Touched by lookup | RECS ns/lookup | Direct C ns/lookup | RECS cycles/lookup | RECS branch misses/lookup | RECS cache misses/lookup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 16 | 3.90 | 4.10 | 17.91 | 0.078 | <0.001 |
+| 4,096 | 16 | 4.54 | 4.90 | 21.22 | 0.083 | <0.001 |
+| 4,096 | 4,096 | 12.21 | 12.24 | 55.25 | 0.615 | 0.001 |
+| 65,536 | 16 | 4.01 | 4.10 | 18.37 | 0.045 | <0.001 |
+| 65,536 | 65,536 | 16.70 | 17.05 | 73.11 | 0.610 | 0.016 |
+
+One in sixteen lookup requests uses a stale generation. GCC inlines the
+pair lookup with a bucket load, two full-handle comparisons per candidate,
+and a typed payload load on hit. It emits no call or allocation in that body.
+Collision chains and working-set size explain the additional branches and
+cache misses. On the 65,536-pair fixture, indexed cleanup of 63 and 65,472
+incident edges took 2.75 µs and 0.89 ms in RECS, versus 3.08 µs and 0.99 ms in
+direct C. These timings cover the cleanup kernel. An exclusive acyclicity
+walk of 65,536 edges took 16.13 ns per edge, versus 16.61 ns in direct C.
+The single-edge cleanup samples include timer overhead and cache state from
+initialization. Steady lookup, cleanup, and exclusive graph walks made zero
+allocation calls.
+
+| Rows | Initial graphs, µs | Allocation calls | RECS GCC build, ms | Direct C build, ms | RECS executable bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 4.88 | 5 | 222.80 | 242.34 | 28,440 |
+| 4,096 | 283.61 | 5 | 263.11 | 279.21 | 355,480 |
+| 65,536 | 4,187.10 | 5 | 875.23 | 902.46 | 5,270,680 |
+
+The first benchmark measures initialization of two graphs. The growth helper
+allocates contiguous topology and active buckets, clears buckets, and rehashes
+existing rows when capacity grows. The initial images are reserved in bulk.
+The largest release binary retains both initial topology inputs and location
+images. Compiling the same 16-row input after appending 4,096 unused
+relation declarations produced byte-identical C.
+
+### Structural publication
+
+| Component rows | RECS migration cycles per add/remove | Direct C cycles per add/remove | RECS first tick | RECS second tick | Allocations, first/second |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 46.88 | 34.10 | 11.38 µs | 0.45 µs | 13 / 0 |
+| 4,096 | 47.66 | 36.10 | 171.70 µs | 56.76 µs | 37 / 0 |
+| 65,536 | 51.27 | 40.27 | 2.95 ms | 1.12 ms | 49 / 0 |
+
+The first tick includes binding the new table and the first transitions and
+growing the buffers. The second tick reuses them. GCC keeps the indirect
+move call and its bound column loads on the migration path. GCC compiles the
+direct baseline to typed loads and stores. At 65,536 rows, the generated
+variant recorded 0.005 cache misses per add/remove and fewer than 0.001 branch
+misses per pair of commands. The RECS and direct builds took about 599 ms and
+588 ms and both executables were 1,869,200 bytes.
+
+On 4,096 rows the generated fixture recorded 14.55 cycles per in-place
+replacement, 9.07 per absent removal, and 31.41 per despawn. Despawn includes
+its single cold batch. The first and second allocation counts were 21 / 0
+for replacement, 9 / 0 for absent removal, and 9 in the despawn batch.
+Inspect the generated host to see the local pending-command test on the
+dynamically empty boundary. The effect-free boundary omits it. The whole
+empty-publication tick recorded 7.53 cycles. In the same fixture, ticks with
+observed and unobserved global writes recorded 8.53 and 8.27 cycles and made
+zero allocation calls. The observed path sets a pending bit and reaches the
+compiled consumer. The unobserved path emits only its store.

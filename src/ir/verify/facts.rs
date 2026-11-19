@@ -177,6 +177,11 @@ impl Verify<'_, '_> {
                 match effect.kind {
                     EffectKind::Check(check) => value.runtime_check() == Some(check),
                     EffectKind::Access(..) | EffectKind::Observe(_) => true,
+                    EffectKind::Acquire(_, mode, None) => matches!(
+                        (mode, &value.operation),
+                        (AccessMode::Read, Operation::Unary(Unary::Borrow, _))
+                            | (AccessMode::Write, Operation::Unary(Unary::BorrowMut, _))
+                    ),
                     EffectKind::State(id) => {
                         matches!(value.operation, Operation::Variant { state, .. } if state == id)
                     }
@@ -210,6 +215,13 @@ impl Verify<'_, '_> {
                         matches!(flow, Flow::Despawn(..))
                     }
                     EffectKind::Stop => matches!(flow, Flow::Stop(_)),
+                    EffectKind::Acquire(_, _, Some(local)) => match flow {
+                        Flow::Present { alias, .. } => *alias == local,
+                        Flow::QueryNext { locals, .. } => hir.local_lists
+                            [locals.start as usize..locals.end as usize]
+                            .contains(&local),
+                        _ => false,
+                    },
                     _ => false,
                 }
             }
@@ -392,6 +404,17 @@ impl Verify<'_, '_> {
             EffectKind::Access(id, _) | EffectKind::Observe(id) => {
                 at.get(&hir.analysis.accesses, id.index())?;
             }
+            EffectKind::Acquire(id, mode, local) => {
+                let path = at.get(&hir.analysis.accesses, id.index())?;
+                at.check(
+                    mode != AccessMode::Presence
+                        && matches!(path.root, AccessRoot::Data { .. } | AccessRoot::Global(_)),
+                    "invalid acquired world loan",
+                )?;
+                if let Some(local) = local {
+                    self.loan_alias(at, local)?;
+                }
+            }
             EffectKind::Structure(Structural::Add(id) | Structural::Remove(id)) => {
                 let path = at.get(&hir.analysis.accesses, id.index())?;
                 at.check(
@@ -432,6 +455,7 @@ fn same_effect_class(effect: EffectKind, origin: EffectKind) -> bool {
     use EffectKind::{Access, Structure};
     match (effect, origin) {
         (Access(_, a), Access(_, b)) => a == b,
+        (EffectKind::Acquire(_, a, x), EffectKind::Acquire(_, b, y)) => (a, x) == (b, y),
         (Structure(Structural::Add(_)), Structure(Structural::Add(_)))
         | (Structure(Structural::Remove(_)), Structure(Structural::Remove(_)))
         | (Structure(Structural::Despawn(_)), Structure(Structural::Despawn(_))) => true,

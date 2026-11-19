@@ -1,3 +1,4 @@
+use super::commands::Payload;
 use super::{
     ecs, guards,
     layout::Layouts,
@@ -30,6 +31,19 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     bind_views(&mut module);
     module.loans = super::loans::Plan::bind(hir, &module);
     module.world_use = world::WorldUse::plan(hir, &module);
+    module.relations = super::relations::plan(hir, &module);
+    for (&id, relation) in &module.relations {
+        let count = relation.initial.len() as u64;
+        let id = DeclId::from_index(id);
+        let layout = module.layouts.get(Type::Record(id));
+        if count > (1u64 << 31)
+            || (count != 0
+                && relation.data
+                && layout.size > i64::MAX as u64 / count.next_power_of_two().max(16))
+        {
+            return Err(super::layout::Error::WorldTooLarge(id));
+        }
+    }
     Ok(module)
 }
 
@@ -76,6 +90,7 @@ fn lower_bodies<'a>(
         module: Module {
             schedule: ecs.schedule.clone(),
             commands,
+            relations: Default::default(),
             payloads: Vec::new(),
             layouts,
             world,
@@ -254,11 +269,15 @@ impl Lower<'_> {
                     let tables = self.matches[query.index()]
                         .get_or_insert_with(|| self.module.world.matches(self.hir, query).into())
                         .clone();
+                    let pairs = world::pair_terms(self.hir, query);
+                    let pair_driver = world::pair_driver(self.hir, query, &pairs);
                     self.module.scans.push(Scan {
                         query,
                         next,
                         tables,
                         bindings,
+                        pairs,
+                        pair_driver,
                     });
                     self.scans[next.index()] = Some(scan);
                     Exit::ScanStart {
@@ -369,13 +388,43 @@ impl Lower<'_> {
                             next: self.enqueue(if found { yes } else { no }, flows),
                         };
                     }
-                    EntitySource::Row(source) => self.scan_presence(source),
+                    EntitySource::Row(source)
+                        if !self.module.scans[self.scan_locals[source.index()].unwrap()]
+                            .pair_driver =>
+                    {
+                        self.scan_presence(source)
+                    }
+                    EntitySource::Row(_) => Presence::Dynamic(self.value(entity, code)),
                     EntitySource::Dynamic | EntitySource::Static(_) | EntitySource::Spawn(_) => {
                         Presence::Dynamic(self.value(entity, code))
                     }
                 }
             }
-            Operation::Local(local) => self.scan_presence(local),
+            Operation::Access(source, crate::ir::Key::Pair { relation, target }) => {
+                Presence::Pair {
+                    relation,
+                    source: self.value(source, code),
+                    target: self.value(target, code),
+                }
+            }
+            Operation::Local(local) => {
+                let input = self.scan_presence(local);
+                let Presence::Scan { scan, source } = input else {
+                    unreachable!()
+                };
+                match self.module.scans[scan]
+                    .bindings
+                    .iter()
+                    .find(|(id, _)| *id == local)
+                    .unwrap()
+                    .1
+                {
+                    world::Binding::PairData { .. } | world::Binding::PairTarget(_) => {
+                        Presence::OptionalLocal { scan, source }
+                    }
+                    _ => input,
+                }
+            }
             _ => unreachable!("verified optional value"),
         };
         locals.push(alias);
@@ -660,30 +709,23 @@ impl Lower<'_> {
             }
             Operation::Spawn(_, entries) => {
                 let mut payload = Vec::new();
-                for index in entries.clone() {
+                for (ordinal, index) in entries.clone().enumerate() {
                     let entry = self.hir.entries[index as usize];
-                    if let Some(value) = entry.value {
-                        let crate::ir::Key::Component(component) = entry.key else {
-                            unreachable!("native spawn relation");
-                        };
-                        payload.push((component, self.value(value, code)));
-                    }
+                    self.entry(entry.key, entry.value, ordinal as u32, &mut payload, code);
                 }
                 self.command(site, Some(out), None, payload)
             }
             Operation::Add(entity, entry) => {
                 let target = self.value(*entity, code);
-                let crate::ir::Key::Component(component) = entry.key else {
-                    unreachable!("native add relation");
-                };
-                let payload = entry
-                    .value
-                    .map(|value| (component, self.value(value, code)));
-                self.command(site, Some(out), Some(target), payload.into_iter().collect())
+                let mut payload = Vec::new();
+                self.entry(entry.key, entry.value, 0, &mut payload, code);
+                self.command(site, Some(out), Some(target), payload)
             }
-            Operation::Remove(entity, _) => {
+            Operation::Remove(entity, key) => {
                 let target = self.value(*entity, code);
-                self.command(site, Some(out), Some(target), Vec::new())
+                let mut payload = Vec::new();
+                self.entry(*key, None, 0, &mut payload, code);
+                self.command(site, Some(out), Some(target), payload)
             }
             Operation::Record(fields) => {
                 let mut evaluated = Vec::with_capacity(fields.len());
@@ -701,12 +743,32 @@ impl Lower<'_> {
         out
     }
 
+    fn entry(
+        &mut self,
+        key: crate::ir::Key,
+        value: Option<ValueId>,
+        ordinal: u32,
+        payload: &mut Vec<(Payload, Temp)>,
+        code: &mut Vec<Step>,
+    ) {
+        let field = match key {
+            crate::ir::Key::Component(component) => Payload::Component(component.index()),
+            crate::ir::Key::Pair { relation, target } => {
+                payload.push((Payload::Target(ordinal), self.value(target, code)));
+                Payload::Pair(relation.index(), ordinal)
+            }
+        };
+        if let Some(value) = value {
+            payload.push((field, self.value(value, code)));
+        }
+    }
+
     fn command(
         &mut self,
         site: Site,
         out: Option<Temp>,
         target: Option<Temp>,
-        payload: Vec<(DeclId, Temp)>,
+        payload: Vec<(Payload, Temp)>,
     ) -> Op {
         let start = self.module.payloads.len();
         self.module.payloads.extend(payload);

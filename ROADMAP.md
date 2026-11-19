@@ -123,28 +123,26 @@ Compile and run a simple sequential ECS world end to end. The [implementation pl
 
 ### 3.1. Mutations structurelles et relations
 
-- [ ] Lower `spawn`, `add`, `remove` and `despawn` to deferred operations with their compiled payload layouts and value operations. Preserve command order across different command types. Bind the required copy, move, drop and notification work and omit unused paths. Resolve presence at publication where earlier commands can change it, including the in-place replacement and absent removal cases.
+- [x] Lower `spawn`, `add`, `remove` and `despawn` to deferred operations with their compiled payload layouts and value operations. Preserve command order across different command types. Bind the required copy, move, drop and notification work and omit unused paths. Resolve presence at publication where earlier commands can change it, including the in-place replacement and absent removal cases.
 - [x] Reserve spawn handles and apply the RFC visibility and generation rules.
-- [ ] Extend the static archetype plans from phase 2 to tables created by structural commands. Compile known source and destination layouts into migration plans. For a runtime composition, bind the table's columns and query matches at creation and bind each remaining transition plan at first use. Reuse plans for repeated migrations, including last-row moves and location repair. Select cleanup for `despawn` from the actual table and the affected relation indexes. Avoid per-command heap allocation for fixed-size payloads when the command buffer already has capacity.
-- [ ] Garantir qu'aucun emprunt actif ne traverse une publication qui déplace ses données.
-- [ ] Implémenter relations simples et relations avec données, index des sources et des cibles, et requêtes sur les paires. Garder l’identité des cibles hors des signatures de table. Abaisser les accès et commandes de paire, puis vérifier valeurs par défaut, emprunts, notifications et cibles créées ou supprimées dans le même lot.
-- [ ] Bind the deletion, multiplicity, `exclusive` and `acyclic` paths to the relation declaration. Validate dynamic targets and required graph constraints against the preceding commands, including cycles introduced within a batch.
+- [x] Extend the static archetype plans from phase 2 to tables created by structural commands. Compile known source and destination layouts into migration plans. For a runtime composition, bind the table's columns and query matches at creation and bind each remaining transition plan at first use. Reuse plans for repeated migrations, including last-row moves and location repair. Select cleanup for `despawn` from the actual table and the affected relation indexes. Avoid per-command heap allocation for fixed-size payloads when the command buffer already has capacity.
+- [x] Garantir qu'aucun emprunt actif ne traverse une publication qui déplace ses données.
+- [x] Implémenter relations simples et relations avec données, index des sources et des cibles, et requêtes sur les paires. Garder l’identité des cibles hors des signatures de table. Abaisser les accès et commandes de paire, puis vérifier valeurs par défaut, emprunts, notifications et cibles créées ou supprimées dans le même lot.
+- [x] Bind the deletion, multiplicity, `exclusive` and `acyclic` paths to the relation declaration. Validate dynamic targets and required graph constraints against the preceding commands, including cycles introduced within a batch.
 
-The native component and tag path applies ordered commands, reuses bound
-archetype transitions, and repairs locations after compaction. The
-[conformance fixtures](CONFORMANCE.md#native-archetype-migration-acceptance)
-cover both optimization levels and GCC sanitizers. The
-[release measurements](PERFORMANCE.md#native-archetype-migration) cover
-allocation, cycles, branches, and cache behavior.
+The native path binds component transitions and relation indexes before their repeated use.
+Pair-change windows and row subscriptions are covered in sections 3.3 and 3.5.
+See [conformance](CONFORMANCE.md#native-relation-and-scheduling-acceptance)
+and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.2. Ordonnancement et sûreté des accès
 
-- [ ] Construire l’IR ECS complète et le graphe des systèmes, phases, consommateurs et points de publication. Spécialiser les points selon les effets possibles et franchir les publications vides par un test local, omis quand la compilation prouve ce cas.
-- [ ] Analyser les conflits transitifs sur champs, composants, globals, relations et mutations structurelles.
-- [ ] Distinguer un conflit à sérialiser d'une ambiguïté observable exigeant une contrainte utilisateur ; ne pas inventer silencieusement cet ordre.
-- [ ] Traiter conservativement les accès par entité dynamique, y compris au sein d'une même boucle.
-- [ ] Vérifier les conflits d’alias à identité dynamique avant le second emprunt. Générer les accès prouvés compatibles sans contrôle d’alias.
-- [ ] Produire des diagnostics avec les deux sources, la donnée, les effets transitifs et les ordres possibles avec leurs conséquences ; reconnaître les ordres transitifs existants et montrer les chemins de cycle ou les contraintes coupant un groupe de cadence. Garder ces explications hors du chemin d’exécution normal.
+- [x] Construire l’IR ECS complète et le graphe des systèmes, phases, consommateurs et points de publication. Spécialiser les points selon les effets possibles et franchir les publications vides par un test local, omis quand la compilation prouve ce cas.
+- [x] Analyser les conflits transitifs sur champs, composants, globals, relations et mutations structurelles.
+- [x] Distinguer un conflit à sérialiser d'une ambiguïté observable exigeant une contrainte utilisateur ; ne pas inventer silencieusement cet ordre.
+- [x] Traiter conservativement les accès par entité dynamique, y compris au sein d'une même boucle.
+- [x] Vérifier les conflits d’alias à identité dynamique avant le second emprunt. Générer les accès prouvés compatibles sans contrôle d’alias.
+- [x] Produire des diagnostics avec les deux sources, la donnée, les effets transitifs et les ordres possibles avec leurs conséquences ; reconnaître les ordres transitifs existants et montrer les chemins de cycle ou les contraintes coupant un groupe de cadence. Garder ces explications hors du chemin d’exécution normal.
 
 ### 3.3. Événements et changements
 

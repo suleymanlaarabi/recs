@@ -48,15 +48,13 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         )?;
         next_row[at.table] += 1;
         let entries = hir.declarations[index].initial_entries.clone();
-        require(
-            table.signature.len() == entries.len(),
-            "archetype signature size",
-        )?;
+        let mut components = 0;
         for entry in entries {
             let entry = hir.initial_entries[entry as usize];
             let StaticKey::Component(key) = entry.key else {
-                return Err("relation in static world".into());
+                continue;
             };
+            components += 1;
             require(
                 table
                     .signature
@@ -73,6 +71,10 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
                 "column initial value differs from HIR",
             )?;
         }
+        require(
+            table.signature.len() == components,
+            "archetype signature size",
+        )?;
     }
     require(entities.next().is_none(), "unused static entity")?;
     for (table, rows) in world.tables.iter().zip(next_row) {
@@ -118,6 +120,8 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         };
         require(
             query == scan.query
+                && scan.pairs == world::pair_terms(hir, query)
+                && scan.pair_driver == world::pair_driver(hir, query, &scan.pairs)
                 && scan.tables.as_ref()
                     == matches[query.index()]
                         .get_or_insert_with(|| world.matches(hir, query))

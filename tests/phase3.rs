@@ -366,3 +366,93 @@ fn conflict_index_keeps_whole_record_and_matching_field_reads() {
             .any(|note| note.span.start as usize == prefix.find("data.c =").unwrap())
     );
 }
+
+#[test]
+fn relation_conflicts_keep_dynamic_and_transitive_witnesses() {
+    let program = "
+        relation Edge(value: i32 = 1) exclusive
+        a {}
+        b {}
+        c {}
+        mut selected = a;
+        fn write(source: entity) { source.add((Edge, b)); }
+        fn read(source: entity) -> i32 {
+            if let edge = source[(Edge, c)] { return edge.value; }
+            return 0;
+        }
+        system Writer { write(selected); }
+        system Bridge {}
+        system Observer { read(selected); }
+    ";
+    let diagnostic = rejects(program, "E328", "source[(Edge, c)]");
+    for text in [
+        "source.add",
+        "relation Edge",
+        "write(selected)",
+        "read(selected)",
+    ] {
+        assert!(
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.span.start as usize == program.find(text).unwrap())
+        );
+    }
+    assert!(diagnostic.help.unwrap().contains("previous state"));
+    let cycle = "relation Path() acyclic a { (Path, b) } b { (Path, a) }";
+    let diagnostic = rejects(cycle, "E316", "(Path, a)");
+    assert!(
+        diagnostic
+            .notes
+            .iter()
+            .any(|note| note.span.start as usize == cycle.find("(Path, b)").unwrap())
+    );
+
+    valid(
+        &program
+            .replace("system Bridge {}", "system Bridge after Writer {}")
+            .replace("system Observer", "system Observer after Bridge"),
+    );
+
+    valid(
+        "
+        relation Link()
+        a {}
+        b {}
+        c {}
+        system Edit { a.add((Link, b)); }
+        system Scan { for (Link, c) {} }
+    ",
+    );
+    rejects(
+        "
+        relation Link() acyclic
+        a {}
+        b {}
+        system First { a.add((Link, b)); }
+        system Second { b.add((Link, a)); }
+    ",
+        "E328",
+        "b.add",
+    );
+}
+
+#[test]
+fn an_order_diagnostic_follows_a_derived_read_to_its_dependency() {
+    let program = "
+        mut count = 0;
+        fn get() -> i32 { return count; }
+        derive sample = get();
+        system Writer { count = 2; }
+        system Reader { sample; }
+    ";
+    let error = rejects(program, "E328", "sample; }");
+    for text in ["count = 2", "count; }", "get();"] {
+        assert!(
+            error
+                .notes
+                .iter()
+                .any(|note| note.span.start as usize == program.find(text).unwrap())
+        );
+    }
+}

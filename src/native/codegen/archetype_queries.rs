@@ -152,6 +152,7 @@ impl C<'_, '_> {
         if matches!(plan.source, Handles::Indirect(_)) {
             self.line(format_args!("q{id}_entities = q{id}_storage->entities;"));
         }
+        self.bind_pair_sources(id, None);
         for col in &plan.columns {
             let name = scan_column(id, col.component);
             let index = format!("q{id}_match->c{}", col.component.index());

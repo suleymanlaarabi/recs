@@ -26,6 +26,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
     storage::verify(hir, module)?;
     verify_schedule(ecs, module)?;
     storage::commands(ecs, module)?;
+    require(
+        super::relations::plan(hir, module) == module.relations,
+        "relation plan",
+    )?;
 
     for id in ecs.schedule.work().chain(ecs.schedule.hooks()) {
         require(
@@ -133,6 +137,13 @@ fn verify_schedule(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Result {
             && std::ptr::eq(facts, schedule.facts),
         "execution schedule differs from verified schedule",
     )?;
+    for (rank, (slot, producer)) in schedule.scheduled_work().enumerate() {
+        let point = get(&schedule.points, rank)?;
+        require(
+            point.producer == ecs::WorkId(producer) && point.slot == Some(slot),
+            "scheduled work escaped its slot",
+        )?;
+    }
     let mut next = 0;
     for (rank, point) in schedule.points.iter().enumerate() {
         let id = point.producer.0;
@@ -402,6 +413,42 @@ impl<'a> Verifier<'a, '_> {
                         ) => {
                             require(self.take(entity)? == Type::Entity, "presence entity type")?;
                         }
+                        (
+                            Presence::Pair {
+                                relation,
+                                source,
+                                target,
+                            },
+                            Operation::Access(
+                                _,
+                                crate::ir::Key::Pair {
+                                    relation: expected, ..
+                                },
+                            ),
+                        ) => {
+                            require(relation == expected, "pair relation identity")?;
+                            require(
+                                self.take(source)? == Type::Entity
+                                    && self.take(target)? == Type::Entity,
+                                "pair endpoint types",
+                            )?;
+                        }
+                        (Presence::OptionalLocal { scan, source }, Operation::Local(expected)) => {
+                            require(source == expected, "wrong optional pair binding")?;
+                            self.scan_scope(function, scan, source)?;
+                            let plan = self.scan(function, scan)?;
+                            require(
+                                plan.bindings.iter().any(|&(local, binding)| {
+                                    local == source
+                                        && matches!(
+                                            binding,
+                                            world::Binding::PairData { .. }
+                                                | world::Binding::PairTarget(_)
+                                        )
+                                }),
+                                "optional pair binding origin",
+                            )?;
+                        }
                         _ => return Err("presence route differs from HIR".into()),
                     }
                     self.sequence.see(Event::Presence(origin))?;
@@ -625,18 +672,15 @@ impl<'a> Verifier<'a, '_> {
                         .ok_or("payload references")?;
                     require(args.len() == plan.fields.len(), "payload field count")?;
                     let mut fields = Vec::with_capacity(args.len());
-                    for &(component, temp) in args {
-                        require(
-                            self.take(temp)? == Type::Record(component),
-                            "typed payload transfer",
-                        )?;
-                        fields.push(component);
+                    for &(key, temp) in args {
+                        require(self.take(temp)? == key.ty(), "typed payload transfer")?;
+                        fields.push(key);
                     }
-                    fields.sort_unstable_by_key(|id| id.index());
+                    fields.sort_unstable();
                     require(
                         fields
                             .into_iter()
-                            .eq(plan.fields.iter().map(|field| field.component)),
+                            .eq(plan.fields.iter().map(|field| field.key)),
                         "payload fields differ from command plan",
                     )?;
                 }

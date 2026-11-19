@@ -39,6 +39,7 @@ pub(in crate::native) enum Handles {
 #[derive(Debug, PartialEq)]
 pub(in crate::native) struct ScanUse {
     pub source: Handles,
+    pub pair_sources_indirect: bool,
     pub columns: Vec<ScanColumn>,
     pub query_match: usize,
     pub small: Option<SmallScan>,
@@ -190,12 +191,20 @@ impl WorldUse {
                     result.use_column(world, at.table, component, ColumnUse::Point);
                 }
                 Exit::Present { input, alias, .. } => {
+                    if let Presence::OptionalLocal { source, .. } = input {
+                        result.locals[source.index()] = true;
+                        continue;
+                    }
+                    if matches!(input, Presence::Pair { .. }) {
+                        continue;
+                    }
                     let component = record(module.local_types[alias.index()]);
                     let address = result.locals[alias.index()];
                     match input {
                         Presence::Dynamic(_) => {
                             *dynamic[component.index()].get_or_insert(false) |= address;
                         }
+                        Presence::Pair { .. } | Presence::OptionalLocal { .. } => unreachable!(),
                         Presence::Scan { scan, .. } => {
                             *scan_columns[scan].entry(component.index()).or_insert(false) |=
                                 address;
@@ -208,12 +217,34 @@ impl WorldUse {
         let migrates = module.commands.migrates();
         let creates_tables = module.commands.creates_tables();
         for (scan, mut columns) in module.scans.iter().zip(scan_columns) {
+            if scan.pair_driver {
+                result.scans.push(ScanUse {
+                    source: Handles::Unused,
+                    columns: Vec::new(),
+                    pair_sources_indirect: false,
+                    query_match: 0,
+                    small: None,
+                });
+                continue;
+            }
             let mut handles = Handles::Unused;
+            let pair_sources_indirect = !scan.pairs.is_empty()
+                && (world.dynamic
+                    || scan
+                        .tables
+                        .iter()
+                        .any(|&table| world.first_handle(table).is_none()));
+            if pair_sources_indirect {
+                for &table in scan.tables.iter() {
+                    result.entity_arrays[table] = true;
+                }
+            }
             for &(local, binding) in &scan.bindings {
                 if !result.locals[local.index()] {
                     continue;
                 }
                 match binding {
+                    Binding::PairData { .. } | Binding::PairTarget(_) => {}
                     Binding::Column(component) => {
                         columns.insert(component.index(), true);
                     }
@@ -277,6 +308,7 @@ impl WorldUse {
                 .collect();
             result.scans.push(ScanUse {
                 source: handles,
+                pair_sources_indirect,
                 columns,
                 query_match: 0,
                 small: None,
@@ -285,6 +317,7 @@ impl WorldUse {
         for (index, block) in module.blocks.iter().enumerate() {
             if !world.dynamic
                 && let Exit::ScanNext { scan, row, end } = block.exit
+                && module.scans[scan].pairs.is_empty()
             {
                 let plan = &mut result.scans[scan];
                 plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
@@ -339,7 +372,9 @@ impl WorldUse {
             }
             let mut matches = HashMap::new();
             for (id, plan) in result.scans.iter_mut().enumerate() {
-                if !creates_tables && module.scans[id].tables.is_empty() {
+                if module.scans[id].pair_driver
+                    || (!creates_tables && module.scans[id].tables.is_empty())
+                {
                     continue;
                 }
                 let query = module.scans[id].query;

@@ -2,7 +2,7 @@ use super::{Address, Binding, Fault, Machine, Result, Root, Value, prepared};
 use crate::ir::{BindingKind, DeclarationKind, Hir, Key, Match, Origin, QueryId, Site, StaticKey};
 use crate::source::Span;
 use crate::syntax::ast::{DeclId, Filter};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -107,63 +107,193 @@ fn template(hir: &Hir, handles: &Handles, id: DeclId) -> Entries {
     hir.declarations[id.index()]
         .initial_entries
         .clone()
-        .map(|index| {
+        .filter_map(|index| {
             let entry = hir.initial_entries[index as usize];
-            let StaticKey::Component(key) = entry.key else {
-                unreachable!()
-            };
-            (key, entry.value.map(|id| prepared(hir, handles, id)))
+            match entry.key {
+                StaticKey::Component(key) => {
+                    Some((key, entry.value.map(|id| prepared(hir, handles, id))))
+                }
+                StaticKey::Pair(..) => None,
+            }
         })
         .collect()
 }
 
+type Targets = HashMap<(DeclId, Handle), Option<Value>>;
+pub(super) type Pair = (Handle, DeclId, Handle);
+pub(super) type Pairs = HashMap<Pair, Option<Value>>;
+
+fn pair_template(hir: &Hir, handles: &Handles, id: DeclId) -> Targets {
+    hir.declarations[id.index()]
+        .initial_entries
+        .clone()
+        .filter_map(|index| {
+            let entry = hir.initial_entries[index as usize];
+            match entry.key {
+                StaticKey::Pair(relation, target) => Some((
+                    (relation, handles.named(target)),
+                    Some(entry.value.map_or_else(
+                        || Value::Record(relation, Vec::new()),
+                        |id| prepared(hir, handles, id),
+                    )),
+                )),
+                StaticKey::Component(_) => None,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn initial_pairs(hir: &Hir, handles: &Handles) -> Pairs {
+    handles
+        .named
+        .iter()
+        .enumerate()
+        .filter_map(|(id, handle)| handle.map(|source| (id, source)))
+        .flat_map(|(id, source)| {
+            pair_template(hir, handles, DeclId::from_index(id))
+                .into_iter()
+                .map(move |((relation, target), value)| ((source, relation, target), value))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum EntryKey {
+    Component(DeclId),
+    Pair(DeclId, Handle),
+}
+
 pub(super) enum Command {
-    Spawn(Handle, Entries),
-    Add(Handle, DeclId, Option<Value>, Span),
-    Remove(Handle, DeclId, Span),
+    Spawn(Handle, Entries, Targets, Span),
+    Add(Handle, EntryKey, Option<Value>, Span),
+    Remove(Handle, EntryKey, Span),
     Despawn(Handle),
 }
 
 impl Machine<'_> {
-    pub fn spawn(&mut self, prefab: DeclId, overrides: Range<u32>) -> Result<Value> {
+    pub(super) fn key(&mut self, key: Key) -> Result<EntryKey> {
+        Ok(match key {
+            Key::Component(component) => EntryKey::Component(component),
+            Key::Pair { relation, target } => {
+                EntryKey::Pair(relation, self.value(target)?.entity())
+            }
+        })
+    }
+
+    pub(super) fn existing(&self, entity: Handle, key: EntryKey) -> Option<Root> {
+        match key {
+            EntryKey::Component(key) => self
+                .entities
+                .get(&entity)?
+                .contains_key(&key)
+                .then_some(Root::Data(entity, key)),
+            EntryKey::Pair(relation, target) => {
+                let pair = (entity, relation, target);
+                self.pairs.contains_key(&pair).then_some(Root::Pair(pair))
+            }
+        }
+    }
+
+    pub fn spawn(&mut self, prefab: DeclId, overrides: Range<u32>, span: Span) -> Result<Value> {
         let mut values = template(self.hir, &self.handles, prefab);
+        let mut pairs = pair_template(self.hir, &self.handles, prefab);
         for index in overrides {
             let entry = self.hir.entries[index as usize];
-            let Key::Component(key) = entry.key else {
-                unreachable!()
-            };
+            let key = self.key(entry.key)?;
             let value = entry.value.map(|value| self.value(value)).transpose()?;
-            values.insert(key, value);
+            match key {
+                EntryKey::Component(key) => {
+                    values.insert(key, value);
+                }
+                EntryKey::Pair(relation, target) => {
+                    pairs.insert(
+                        (relation, target),
+                        Some(value.unwrap_or_else(|| Value::Record(relation, Vec::new()))),
+                    );
+                }
+            }
         }
         let handle = self.handles.reserve();
-        self.commands.push(Command::Spawn(handle, values));
+        self.commands
+            .push(Command::Spawn(handle, values, pairs, span));
         Ok(Value::Entity(handle))
     }
 
     pub fn publish_commands(&mut self) -> Result<()> {
-        for command in self.commands.drain(..) {
+        for command in std::mem::take(&mut self.commands) {
             let deleted = |span| Fault { code: "N106", span };
             match command {
-                Command::Spawn(handle, entries) => {
+                Command::Spawn(handle, entries, pairs, span) => {
+                    if pairs
+                        .keys()
+                        .any(|&(_, target)| !self.entities.contains_key(&target))
+                    {
+                        return Err(deleted(span));
+                    }
+                    let mut seen = HashSet::new();
+                    for &(relation, _) in pairs.keys() {
+                        if matches!(
+                            self.hir.declaration_info[relation.index()].kind,
+                            DeclarationKind::Relation {
+                                exclusive: true,
+                                ..
+                            }
+                        ) && !seen.insert(relation)
+                        {
+                            return Err(Fault { code: "N109", span });
+                        }
+                    }
                     let state = &mut self.handles.states[handle.index()];
                     assert_eq!(*state, State::Reserved(handle.generation()));
                     assert!(self.entities.insert(handle, entries).is_none());
                     *state = State::Live(handle.generation());
+                    self.pairs.extend(
+                        pairs
+                            .into_iter()
+                            .map(|((relation, target), value)| ((handle, relation, target), value)),
+                    );
                 }
-                Command::Add(handle, key, value, span) => {
+                Command::Add(handle, EntryKey::Component(key), value, span) => {
                     self.entities
                         .get_mut(&handle)
                         .ok_or_else(|| deleted(span))?
                         .insert(key, value);
                 }
-                Command::Remove(handle, key, span) => {
+                Command::Remove(handle, EntryKey::Component(key), span) => {
                     self.entities
                         .get_mut(&handle)
                         .ok_or_else(|| deleted(span))?
                         .remove(&key);
                 }
+                Command::Add(source, EntryKey::Pair(relation, target), value, span) => {
+                    if !self.entities.contains_key(&source) || !self.entities.contains_key(&target)
+                    {
+                        return Err(deleted(span));
+                    }
+                    let DeclarationKind::Relation { exclusive, acyclic } =
+                        self.hir.declaration_info[relation.index()].kind
+                    else {
+                        unreachable!()
+                    };
+                    if acyclic && self.reaches(relation, target, source) {
+                        return Err(Fault { code: "N108", span });
+                    }
+                    if exclusive {
+                        self.pairs
+                            .retain(|&(from, key, _), _| from != source || key != relation);
+                    }
+                    self.pairs.insert(
+                        (source, relation, target),
+                        Some(value.unwrap_or_else(|| Value::Record(relation, Vec::new()))),
+                    );
+                }
+                Command::Remove(source, EntryKey::Pair(relation, target), _) => {
+                    self.pairs.remove(&(source, relation, target));
+                }
                 Command::Despawn(handle) => {
                     if self.entities.remove(&handle).is_some() {
+                        self.pairs
+                            .retain(|&(source, _, target), _| source != handle && target != handle);
                         self.handles.retire(handle);
                     }
                 }
@@ -171,39 +301,103 @@ impl Machine<'_> {
         }
         Ok(())
     }
+
+    fn reaches(&self, relation: DeclId, start: Handle, goal: Handle) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![start];
+        while let Some(current) = pending.pop() {
+            if current == goal {
+                return true;
+            }
+            if seen.insert(current) {
+                pending.extend(self.pairs.keys().filter_map(|&(source, key, target)| {
+                    (key == relation && source == current).then_some(target)
+                }));
+            }
+        }
+        false
+    }
 }
 
-pub(super) fn matching(hir: &Hir, entities: &Entities, query: QueryId) -> Vec<Handle> {
-    let mut matching = Vec::new();
-    for (&entity, entries) in entities {
-        if hir.queries[query.index()].terms.clone().all(|index| {
-            let term = hir.terms[index as usize];
-            match term.selector {
-                Match::Source => true,
-                Match::Component(key) => match term.filter {
-                    Filter::Required => entries.contains_key(&key),
-                    Filter::Excluded => !entries.contains_key(&key),
-                    Filter::Optional => true,
-                    Filter::Changed => unreachable!(),
-                },
-                Match::Pair { .. } => unreachable!(),
-            }
-        }) {
-            matching.push(entity);
-        }
-    }
-    matching.sort_unstable();
-    matching
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Row {
+    source: Handle,
+    targets: Vec<(u32, Option<Handle>)>,
 }
 
 impl Machine<'_> {
+    pub(super) fn matching(&self, query: QueryId) -> Vec<Row> {
+        let mut matching = Vec::new();
+        'source: for (&source, entries) in &self.entities {
+            let mut rows = vec![Row {
+                source,
+                targets: Vec::new(),
+            }];
+            for index in self.hir.queries[query.index()].terms.clone() {
+                let term = self.hir.terms[index as usize];
+                match term.selector {
+                    Match::Source => {}
+                    Match::Component(key) => {
+                        let present = entries.contains_key(&key);
+                        if (term.filter == Filter::Required && !present)
+                            || (term.filter == Filter::Excluded && present)
+                        {
+                            continue 'source;
+                        }
+                    }
+                    Match::Pair { relation, target } => {
+                        let fixed = target.map(|target| self.handles.named(target));
+                        let targets: Vec<_> = self
+                            .pairs
+                            .keys()
+                            .filter_map(|&(from, key, to)| {
+                                (from == source
+                                    && key == relation
+                                    && fixed.is_none_or(|target| target == to))
+                                .then_some(to)
+                            })
+                            .collect();
+                        match (term.filter, targets.is_empty()) {
+                            (Filter::Required, true) | (Filter::Excluded, false) => {
+                                continue 'source;
+                            }
+                            (Filter::Excluded, true) => {}
+                            (Filter::Optional, true) => {
+                                for row in &mut rows {
+                                    row.targets.push((index, None));
+                                }
+                            }
+                            (_, false) => {
+                                rows = rows
+                                    .into_iter()
+                                    .flat_map(|row| {
+                                        targets.iter().map(move |&target| {
+                                            let mut row = row.clone();
+                                            row.targets.push((index, Some(target)));
+                                            row
+                                        })
+                                    })
+                                    .collect();
+                            }
+                            (Filter::Changed, true) => unreachable!(),
+                        }
+                    }
+                }
+            }
+            matching.extend(rows);
+        }
+        matching.sort_unstable();
+        matching
+    }
+
     pub(super) fn bind_row(
         &mut self,
         site: Site,
         query: QueryId,
         locals: Range<u32>,
-        entity: Handle,
+        row: Row,
     ) -> Result<()> {
+        let entity = row.source;
         for index in locals {
             let local = self.hir.local_lists[index as usize];
             let Origin::Query(actual, binding) = self.hir.locals[local.index()].origin else {
@@ -211,19 +405,29 @@ impl Machine<'_> {
             };
             assert_eq!(actual, query);
             let binding = self.hir.bindings[binding as usize];
+            let target = || {
+                row.targets
+                    .iter()
+                    .find(|&&(index, _)| index == binding.term)
+                    .unwrap()
+                    .1
+            };
             match binding.kind {
                 BindingKind::Source => self.bind(local, Binding::Owned(Value::Entity(entity))),
                 BindingKind::Data => {
-                    let Match::Component(key) = self.hir.terms[binding.term as usize].selector
-                    else {
-                        unreachable!()
+                    let key = match self.hir.terms[binding.term as usize].selector {
+                        Match::Component(key) => Some(EntryKey::Component(key)),
+                        Match::Pair { relation, .. } => {
+                            target().map(|target| EntryKey::Pair(relation, target))
+                        }
+                        Match::Source => unreachable!(),
                     };
-                    if self.entities[&entity].contains_key(&key) {
+                    if let Some(root) = key.and_then(|key| self.existing(entity, key)) {
                         self.bind_alias(
                             site,
                             local,
                             Address {
-                                root: Root::Data(entity, key),
+                                root,
                                 fields: Vec::new(),
                             },
                         )?;
@@ -231,7 +435,12 @@ impl Machine<'_> {
                         self.bind(local, Binding::Absent);
                     }
                 }
-                BindingKind::Target => unreachable!(),
+                BindingKind::Target => self.bind(
+                    local,
+                    target().map_or(Binding::Absent, |target| {
+                        Binding::Owned(Value::Entity(target))
+                    }),
+                ),
             }
         }
         Ok(())

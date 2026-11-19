@@ -19,8 +19,14 @@ impl C<'_, '_> {
         }
         self.out.push_str(include_str!("../runtime/commands.c"));
         self.line(format_args!("enum {{ RECS_RESERVED = UINT32_MAX, RECS_REUSABLE = UINT32_MAX - 1, RECS_RETIRED = UINT32_MAX - 2 }};"));
+        let pairs = if plan.has_despawn() && !self.module.relations.is_empty() {
+            self.line(format_args!("#define RECS_PAIR_INCIDENCE"));
+            " uint64_t pairs[2];"
+        } else {
+            ""
+        };
         self.line(format_args!(
-            "typedef struct {{ uint32_t generation, table, row; }} recs_slot;"
+            "typedef struct {{ uint32_t generation, table, row;{pairs} }} recs_slot;"
         ));
         let slots = world.entities.len();
         if slots != 0 {

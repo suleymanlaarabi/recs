@@ -32,7 +32,7 @@ pub(super) fn check(hir: &Hir) -> Result<(), Vec<Diagnostic>> {
             }
         }
         let unsupported = match info.kind {
-            Decl::Event | Decl::Relation { .. } | Decl::Projection => Some((
+            Decl::Event | Decl::Projection => Some((
                 "N004",
                 "declaration requires a later native implementation phase",
             )),
@@ -59,12 +59,15 @@ pub(super) fn check(hir: &Hir) -> Result<(), Vec<Diagnostic>> {
                 } else {
                     for dep in hir.effects(hir.analysis.bodies[index].effects.clone()) {
                         let supported = match dep.kind {
-                            EffectKind::Access(access, _) => matches!(
-                                hir.analysis.accesses[access.index()].root,
-                                AccessRoot::Global(source)
-                                    if matches!(hir.declaration_info[source.index()].kind,
-                                        Decl::Global { .. } | Decl::Entity)
-                            ),
+                            EffectKind::Access(access, _)
+                            | EffectKind::Acquire(access, crate::ir::AccessMode::Read, _) => {
+                                matches!(
+                                    hir.analysis.accesses[access.index()].root,
+                                    AccessRoot::Global(source)
+                                        if matches!(hir.declaration_info[source.index()].kind,
+                                            Decl::Global { .. } | Decl::Entity)
+                                )
+                            }
                             EffectKind::Check(_) => true,
                             _ => false,
                         };

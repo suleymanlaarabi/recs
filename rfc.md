@@ -462,6 +462,13 @@ system ApplyDamage {
 - La boucle reprend les liaisons dans l'ordre de la requête : source, données, cible.
 - Une liaison cible ne peut pas être redéclarée comme source ; une collision de noms est une erreur.
 
+Each source contributes one choice per matching pair for each pair term.
+A fixed target contributes at most one choice. A required term with no choice
+skips the source. An optional term with no choice contributes one absent data
+and target binding. An excluded term skips the source if any pair matches.
+When several pair terms contribute choices, the query emits one row for each
+combination. Component terms apply to the source for every combination.
+
 ### Lire et modifier une paire
 
 ```ecs

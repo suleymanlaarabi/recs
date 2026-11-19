@@ -105,9 +105,9 @@ impl Sequence {
                         if !entries.is_empty() {
                             self.pending.push(Visit::Entries(entries));
                         }
-                        if let Some(value) = hir.entries[index as usize].value {
-                            self.pending.push(Visit::Expression(value));
-                        }
+                        let entry = hir.entries[index as usize];
+                        self.pending.extend(entry.value.map(Visit::Expression));
+                        self.key(entry.key);
                     }
                 }
                 Visit::Fields(mut fields) => {
@@ -140,9 +140,10 @@ impl Sequence {
         }
         use Visit::Expression as Child;
         match &value.operation {
-            Operation::Access(entity, _) => {
-                self.pending
-                    .extend([Visit::Emit(Event::Presence(id)), Child(*entity)]);
+            Operation::Access(entity, key) => {
+                self.pending.push(Visit::Emit(Event::Presence(id)));
+                self.key(*key);
+                self.pending.push(Child(*entity));
             }
             Operation::Local(_) if matches!(value.place, crate::ir::Place::Optional { .. }) => {
                 self.pending.push(Visit::Emit(Event::Presence(id)));
@@ -203,13 +204,23 @@ impl Sequence {
                 self.pending
                     .push(Visit::Emit(Event::Command(Site::Value(id))));
                 self.pending.extend(entry.value.map(Child));
+                self.key(entry.key);
                 self.pending.push(Child(*entity));
             }
-            Operation::Remove(entity, _) => self
-                .pending
-                .extend([Visit::Emit(Event::Command(Site::Value(id))), Child(*entity)]),
+            Operation::Remove(entity, key) => {
+                self.pending
+                    .push(Visit::Emit(Event::Command(Site::Value(id))));
+                self.key(*key);
+                self.pending.push(Child(*entity));
+            }
             Operation::Record(fields) => self.pending.push(Visit::Fields(fields.clone())),
             _ => {}
+        }
+    }
+
+    fn key(&mut self, key: crate::ir::Key) {
+        if let crate::ir::Key::Pair { target, .. } = key {
+            self.pending.push(Visit::Expression(target));
         }
     }
 

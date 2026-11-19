@@ -105,9 +105,13 @@ pub(super) fn run(
     if !pass.checked_assignments.is_empty() {
         pass.numeric_facts(predecessors.as_ref().unwrap());
     }
+    let definitions = pass.track_loans.then(|| pass.loan_definitions());
+    if let Some(definitions) = &definitions {
+        pass.record_bindings(definitions);
+    }
     pass.propagate();
-    if pass.track_loans {
-        pass.check_borrows(predecessors.as_ref().unwrap());
+    if let Some(definitions) = &definitions {
+        pass.check_borrows(predecessors.as_ref().unwrap(), definitions);
     }
     let schedule = pass.schedule();
     #[cfg(feature = "frontend-profile")]

@@ -1,0 +1,140 @@
+//! Validate and apply typed pair entries in the ordered command stream.
+use super::c::{C, c_type, location};
+use crate::ir::Type;
+use crate::native::commands::{Action, Command, Payload, SpawnPair};
+use crate::syntax::ast::DeclId;
+
+impl C<'_, '_> {
+    pub(super) fn apply_pair_command(&mut self, id: usize, command: &Command) {
+        let Action::Pair {
+            relation,
+            add,
+            check_source,
+            check_target,
+        } = command.action
+        else {
+            unreachable!()
+        };
+        let relation = relation.index();
+        let plan = &self.module.relations[&relation];
+        self.payload_pointer(id);
+        if add {
+            let declared = location(self.source, &self.lines, plan.declaration);
+            if check_source {
+                self.line(format_args!("if (!recs_live_slot(cmd.entity)) recs_relation_error(\"N106\", cmd.site, \"relation addition has a stale source handle\", {declared});"));
+            }
+            if check_target {
+                self.line(format_args!("if (!recs_live_slot(payload->t0)) recs_relation_error(\"N106\", cmd.site, \"relation addition has a stale target handle\", {declared});"));
+            }
+            let check = if plan.acyclic { ", true" } else { "" };
+            let value = if !plan.data {
+                String::new()
+            } else if command
+                .fields
+                .iter()
+                .any(|field| matches!(field.key, Payload::Pair(..)))
+            {
+                ", payload->p0".into()
+            } else {
+                let ty = c_type(Type::Record(DeclId::from_index(relation)));
+                format!(", ({ty}){{0}}")
+            };
+            self.line(format_args!(
+                "recs_store_pair_{relation}(cmd.entity, payload->t0{value}, cmd.site{check});"
+            ));
+            if !plan.data {
+                for field in command.fields.iter().filter(|field| field.owned) {
+                    self.drop_value(field.key.ty(), &format!("payload->{}", field.key.name()));
+                }
+            }
+        } else {
+            self.line(format_args!(
+                "const uint32_t row = recs_pair_find(&r{relation}, cmd.entity, payload->t0, {});",
+                plan.exclusive
+            ));
+            self.line(format_args!("if (row) recs_remove_pair_{relation}(row);"));
+        }
+    }
+
+    fn spawn_pair(&self, pair: SpawnPair) -> (usize, String) {
+        match pair {
+            SpawnPair::Prepared(relation, target, _) => (
+                relation.index(),
+                format!("UINT64_C({})", self.module.world.location(target).handle()),
+            ),
+            SpawnPair::Override(relation, entry, _) => {
+                (relation.index(), format!("pair_payload->t{entry}"))
+            }
+        }
+    }
+
+    pub(super) fn prepare_spawn_pairs(&mut self, id: usize, pairs: &[SpawnPair]) {
+        if pairs
+            .iter()
+            .any(|pair| matches!(pair, SpawnPair::Override(..)))
+        {
+            self.line(format_args!(
+                "recs_payload_{id} *pair_payload = (void *)(recs_payloads + cmd.payload);"
+            ));
+        }
+        for &pair in pairs {
+            if self.module.commands.has_despawn() || matches!(pair, SpawnPair::Override(..)) {
+                let (_, target) = self.spawn_pair(pair);
+                self.line(format_args!("if (!recs_live_slot({target})) recs_fail(\"N106\", cmd.site, \"spawn pair targets a stale entity handle\");"));
+            }
+        }
+        let mut exclusive = std::collections::BTreeMap::new();
+        for &pair in pairs {
+            let (id, target) = self.spawn_pair(pair);
+            if self.module.relations[&id].exclusive
+                && let Some(previous) = exclusive.insert(id, target.clone())
+            {
+                self.line(format_args!("if ({target} != {previous}) recs_fail(\"N109\", cmd.site, \"spawn has multiple targets for an exclusive relation\");"));
+            }
+        }
+    }
+
+    pub(super) fn apply_spawn_pairs(&mut self, pairs: &[SpawnPair]) {
+        for &pair in pairs {
+            let (id, target) = self.spawn_pair(pair);
+            let plan = &self.module.relations[&id];
+            let ty = Type::Record(DeclId::from_index(id));
+            let value = if plan.data {
+                let value = match pair {
+                    SpawnPair::Prepared(_, _, Some(value)) => self.prepared(value, ty, false),
+                    SpawnPair::Override(_, index, true) => format!("pair_payload->p{index}"),
+                    _ => format!("({}){{0}}", c_type(ty)),
+                };
+                format!(", {value}")
+            } else {
+                String::new()
+            };
+            match pair {
+                SpawnPair::Prepared(..) => self.line(format_args!(
+                    "recs_insert_pair_{id}(cmd.entity, {target}{value}, cmd.site);"
+                )),
+                SpawnPair::Override(..) => {
+                    let check = if plan.add && plan.acyclic {
+                        ", false"
+                    } else {
+                        ""
+                    };
+                    self.line(format_args!(
+                        "recs_store_pair_{id}(cmd.entity, {target}{value}, cmd.site{check});"
+                    ));
+                }
+            }
+            if let SpawnPair::Override(_, index, true) = pair
+                && self.module.layouts.get(ty).owned
+            {
+                if !plan.data {
+                    self.drop_value(ty, &format!("pair_payload->p{index}"));
+                }
+                self.line(format_args!(
+                    "pair_payload->p{index} = ({}){{0}};",
+                    c_type(ty)
+                ));
+            }
+        }
+    }
+}

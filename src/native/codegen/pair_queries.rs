@@ -1,0 +1,210 @@
+//! Expand pair terms within a source row. Table setup still binds component
+//! columns once. The innermost wildcard advances first.
+use super::c::C;
+use crate::ir::{LocalId, Site};
+use crate::native::{
+    low::BlockId,
+    world::{Binding, Handles},
+};
+use crate::syntax::ast::Filter;
+use std::fmt::Write;
+
+impl C<'_, '_> {
+    pub(super) fn pair_driver_locals(&mut self, id: usize) {
+        let term = self.module.scans[id].pairs[0];
+        self.line(format_args!("uint32_t q{id}_p{};", term.index));
+    }
+
+    pub(super) fn pair_driver_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+        let scan = &self.module.scans[id];
+        let term = scan.pairs[0];
+        let relation = term.relation.index();
+        let pair = format!("q{id}_p{}", term.index);
+        if let Some(target) = term.target {
+            let target = self.module.world.location(target).handle();
+            self.line(format_args!("{pair} = recs_pair_next(&r{relation}, 1, UINT64_C({target}), r{relation}.rows[{pair} - 1].link[1].next);"));
+            self.line(format_args!("goto q{id}_body;"));
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!(
+                "{pair} = recs_pair_first(&r{relation}, 1, UINT64_C({target}));"
+            ));
+            writeln!(self.out, "q{id}_body:;").unwrap();
+            self.line(format_args!("if (!{pair}) goto b{};", end.0));
+        } else {
+            self.line(format_args!("++{pair};"));
+            self.line(format_args!("goto q{id}_body;"));
+            writeln!(self.out, "q{id}_setup:;").unwrap();
+            self.line(format_args!("{pair} = 1;"));
+            writeln!(self.out, "q{id}_body:;").unwrap();
+            self.line(format_args!(
+                "if ({pair} > r{relation}.count) goto b{};",
+                end.0
+            ));
+        }
+        for &(local, binding) in &scan.bindings {
+            if !self.module.world_use.locals[local.index()] {
+                continue;
+            }
+            if binding == Binding::Source {
+                self.line(format_args!(
+                    "l{} = r{relation}.rows[{pair} - 1].endpoint[0];",
+                    local.index()
+                ));
+            } else {
+                self.bind_pair_row(id, local, binding);
+            }
+        }
+        self.line(format_args!("goto b{};", row.0));
+    }
+
+    pub(super) fn pair_scan_locals(&mut self, id: usize) {
+        let scan = &self.module.scans[id];
+        if scan.pairs.is_empty() {
+            return;
+        }
+        let plan = &self.module.world_use.scans[id];
+        if plan.source == Handles::Unused {
+            if plan.pair_sources_indirect {
+                self.line(format_args!("const uint64_t *q{id}_entities;"));
+            } else {
+                self.line(format_args!("uint64_t q{id}_entities;"));
+            }
+        }
+        self.line(format_args!("uint64_t q{id}_source;"));
+        for term in &scan.pairs {
+            if term.filter != Filter::Excluded {
+                self.line(format_args!("uint32_t q{id}_p{};", term.index));
+            }
+        }
+    }
+
+    pub(super) fn bind_pair_sources(&mut self, id: usize, table: Option<usize>) {
+        let scan = &self.module.scans[id];
+        let plan = &self.module.world_use.scans[id];
+        if scan.pairs.is_empty() || plan.source != Handles::Unused {
+            return;
+        }
+        match table {
+            None => self.line(format_args!("q{id}_entities = q{id}_storage->entities;")),
+            Some(table) if plan.pair_sources_indirect => {
+                self.line(format_args!("q{id}_entities = w{table}_entities;"))
+            }
+            Some(table) => {
+                let first = self.module.world.first_handle(table).unwrap();
+                self.line(format_args!("q{id}_entities = UINT64_C({first});"));
+            }
+        }
+    }
+
+    pub(super) fn pair_scan_advance(&mut self, id: usize) {
+        let scan = &self.module.scans[id];
+        if scan.pairs.is_empty() {
+            return;
+        }
+        let mut previous = format!("q{id}_source_next");
+        let mut wildcards = scan.pairs.iter().filter(|term| wildcard(term));
+        if let Some(last) = wildcards.next_back() {
+            self.line(format_args!("goto q{id}_step{};", last.index));
+            for term in scan.pairs.iter().filter(|term| wildcard(term)) {
+                let index = term.index;
+                let relation = term.relation.index();
+                writeln!(self.out, "q{id}_step{index}:;").unwrap();
+                if term.filter == Filter::Optional {
+                    self.line(format_args!("if (!q{id}_p{index}) goto {previous};"));
+                }
+                if !self.module.relations[&relation].exclusive {
+                    self.line(format_args!("q{id}_p{index} = recs_pair_next(&r{relation}, 0, q{id}_source, r{relation}.rows[q{id}_p{index} - 1].link[0].next);"));
+                    self.line(format_args!(
+                        "if (q{id}_p{index}) goto q{id}_resume{index};"
+                    ));
+                }
+                self.line(format_args!("goto {previous};"));
+                previous = format!("q{id}_step{index}");
+            }
+        }
+        writeln!(self.out, "q{id}_source_next:;").unwrap();
+    }
+
+    pub(super) fn pair_scan_body(&mut self, id: usize) {
+        let scan = &self.module.scans[id];
+        if scan.pairs.is_empty() {
+            return;
+        }
+        let plan = &self.module.world_use.scans[id];
+        let indirect = matches!(plan.source, Handles::Indirect(_))
+            || (plan.source == Handles::Unused && plan.pair_sources_indirect);
+        if indirect {
+            self.line(format_args!("q{id}_source = q{id}_entities[q{id}_row];"));
+        } else {
+            self.line(format_args!("q{id}_source = q{id}_entities + q{id}_row;"));
+        }
+        for term in scan.pairs.iter().filter(|term| !wildcard(term)) {
+            let index = term.index;
+            let relation = term.relation.index();
+            let find = match term.target {
+                Some(target) => format!(
+                    "recs_pair_find(&r{relation}, q{id}_source, UINT64_C({}), {})",
+                    self.module.world.location(target).handle(),
+                    self.module.relations[&relation].exclusive
+                ),
+                None => format!("recs_pair_first(&r{relation}, 0, q{id}_source)"),
+            };
+            match term.filter {
+                Filter::Excluded => self.line(format_args!("if ({find}) goto q{id}_source_next;")),
+                Filter::Required | Filter::Optional => {
+                    self.line(format_args!("q{id}_p{index} = {find};"));
+                    if term.filter == Filter::Required {
+                        self.line(format_args!("if (!q{id}_p{index}) goto q{id}_source_next;"));
+                    }
+                }
+                Filter::Changed => unreachable!("unsupported changed pair"),
+            }
+        }
+        for term in scan.pairs.iter().filter(|term| wildcard(term)) {
+            let index = term.index;
+            let relation = term.relation.index();
+            self.line(format_args!(
+                "q{id}_p{index} = recs_pair_first(&r{relation}, 0, q{id}_source);"
+            ));
+            // Another term has no choices for this source. Advancing the
+            // prefix cannot change that, so skip the entire source.
+            if term.filter == Filter::Required {
+                self.line(format_args!("if (!q{id}_p{index}) goto q{id}_source_next;"));
+            }
+            if !self.module.relations[&relation].exclusive {
+                writeln!(self.out, "q{id}_resume{index}:;").unwrap();
+            }
+        }
+    }
+
+    pub(super) fn bind_pair_row(&mut self, id: usize, local: LocalId, binding: Binding) -> bool {
+        let scan = &self.module.scans[id];
+        let index = match binding {
+            Binding::PairData { term, .. } | Binding::PairTarget(term) => term,
+            _ => return false,
+        };
+        let term = scan.pairs.iter().find(|term| term.index == index).unwrap();
+        let relation = term.relation.index();
+        let name = format!("q{id}_p{index}");
+        let local_id = local.index();
+        let optional = term.filter == Filter::Optional;
+        let (value, empty) = match binding {
+            Binding::PairData { .. } => (format!("r{relation}_values + {name} - 1"), "NULL"),
+            Binding::PairTarget(_) => (format!("r{relation}.rows[{name} - 1].endpoint[1]"), "0"),
+            _ => unreachable!(),
+        };
+        if optional {
+            self.line(format_args!("l{local_id} = {name} ? {value} : {empty};"));
+        } else {
+            self.line(format_args!("l{local_id} = {value};"));
+        }
+        if matches!(binding, Binding::PairData { .. }) {
+            self.binding_loan_checks(Site::Flow(scan.next), local, optional);
+        }
+        true
+    }
+}
+
+fn wildcard(term: &crate::native::world::PairTerm) -> bool {
+    term.target.is_none() && term.filter != Filter::Excluded
+}

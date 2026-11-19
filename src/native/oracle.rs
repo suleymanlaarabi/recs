@@ -53,7 +53,7 @@ struct Frame {
     call: Option<ValueId>,
     locals: HashMap<LocalId, Binding>,
     arguments: HashMap<ValueId, Address>,
-    scans: HashMap<FlowId, std::vec::IntoIter<world::Handle>>,
+    scans: HashMap<FlowId, std::vec::IntoIter<world::Row>>,
 }
 
 enum Binding {
@@ -67,6 +67,7 @@ pub(super) struct Machine<'a> {
     hir: &'a Hir,
     pub globals: Vec<Option<Value>>,
     pub entities: world::Entities,
+    pub pairs: world::Pairs,
     pub handles: world::Handles,
     commands: Vec<world::Command>,
     frames: Vec<Frame>,
@@ -92,6 +93,7 @@ impl<'a> Machine<'a> {
             hir,
             globals,
             entities: world::initial(hir, &handles),
+            pairs: world::initial_pairs(hir, &handles),
             handles,
             commands: Vec::new(),
             frames: Vec::new(),
@@ -190,7 +192,7 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Flow::QueryStart { query, next } => {
-                    let matching = world::matching(hir, &self.entities, query);
+                    let matching = self.matching(query);
                     self.frame_mut().scans.insert(next, matching.into_iter());
                     next
                 }
@@ -360,12 +362,12 @@ impl<'a> Machine<'a> {
                     )
                 }
             }
-            Operation::Spawn(prefab, overrides) => self.spawn(*prefab, overrides.clone())?,
+            Operation::Spawn(prefab, overrides) => {
+                self.spawn(*prefab, overrides.clone(), value.span)?
+            }
             Operation::Add(entity, entry) => {
                 let entity = self.value(*entity)?.entity();
-                let crate::ir::Key::Component(key) = entry.key else {
-                    unreachable!()
-                };
+                let key = self.key(entry.key)?;
                 let payload = entry.value.map(|value| self.value(value)).transpose()?;
                 self.commands
                     .push(world::Command::Add(entity, key, payload, value.span));
@@ -373,9 +375,7 @@ impl<'a> Machine<'a> {
             }
             Operation::Remove(entity, key) => {
                 let entity = self.value(*entity)?.entity();
-                let crate::ir::Key::Component(key) = *key else {
-                    unreachable!()
-                };
+                let key = self.key(*key)?;
                 self.commands
                     .push(world::Command::Remove(entity, key, value.span));
                 unit()
@@ -421,24 +421,21 @@ impl<'a> Machine<'a> {
 
     fn optional(&mut self, id: ValueId) -> Result<Option<Address>> {
         Ok(match self.hir.values[id.index()].operation {
-            Operation::Access(input, crate::ir::Key::Component(key)) => match self.value(input)? {
-                Value::Entity(entity)
-                    if self
-                        .entities
-                        .get(&entity)
-                        .is_some_and(|entries| entries.contains_key(&key)) =>
-                {
-                    Some(Address {
-                        root: Root::Data(entity, key),
-                        fields: Vec::new(),
-                    })
-                }
-                _ => None,
-            },
+            Operation::Access(input, key) => {
+                let source = self.value(input)?.entity();
+                let key = self.key(key)?;
+                self.existing(source, key).map(|root| Address {
+                    root,
+                    fields: Vec::new(),
+                })
+            }
             Operation::Local(local) => match &self.frame().locals[&local] {
                 Binding::Alias(address) => Some(address.clone()),
                 Binding::Absent => None,
-                Binding::Owned(_) => unreachable!("owned optional binding"),
+                Binding::Owned(_) => Some(Address {
+                    root: Root::Local(self.frames.len() - 1, local),
+                    fields: Vec::new(),
+                }),
             },
             _ => unreachable!("invalid optional input"),
         })
@@ -489,6 +486,7 @@ impl<'a> Machine<'a> {
             }
             Root::Global(global) => self.globals[global.index()].as_ref().unwrap(),
             Root::Data(entity, key) => self.entities[&entity][&key].as_ref().unwrap(),
+            Root::Pair(key) => self.pairs[&key].as_ref().unwrap(),
         };
         for &field in &place.fields {
             let Value::Record(owner, fields) = value else {
@@ -509,6 +507,7 @@ impl<'a> Machine<'a> {
                 value
             }
             Root::Global(global) => self.globals[global.index()].as_mut().unwrap(),
+            Root::Pair(key) => self.pairs.get_mut(&key).unwrap().as_mut().unwrap(),
             Root::Data(entity, key) => self
                 .entities
                 .get_mut(&entity)
@@ -555,7 +554,8 @@ impl<'a> Machine<'a> {
                 while let Some((_, next)) = self.hir.analysis.effects[effect.index()].via {
                     effect = next;
                 }
-                let EffectKind::Access(access, _) = self.hir.analysis.effects[effect.index()].kind
+                let (EffectKind::Access(access, _) | EffectKind::Acquire(access, ..)) =
+                    self.hir.analysis.effects[effect.index()].kind
                 else {
                     unreachable!("oracle access effect");
                 };
@@ -597,6 +597,7 @@ enum Root {
     Global(DeclId),
     Local(usize, LocalId),
     Data(world::Handle, DeclId),
+    Pair(world::Pair),
 }
 
 #[derive(Clone)]

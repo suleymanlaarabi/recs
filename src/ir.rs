@@ -289,7 +289,7 @@ pub enum StaticKey {
     Pair(DeclId, DeclId),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 /// Prepared values are immutable templates. Each entity materializes its own data.
 pub struct InitialEntry {
     pub key: StaticKey,

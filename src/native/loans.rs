@@ -1,7 +1,7 @@
 //! Bind residual loan comparisons to concrete access sites and call arguments.
 mod routes;
 
-use super::low::{Module, Op, Storage, Temp};
+use super::low::{Exit, Module, Op, Storage, Temp};
 use crate::ir::{AccessMode, AccessRoot, AliasCheck, EffectId, Hir, LocalId, Site, ValueId};
 use crate::source::Span;
 use std::collections::{HashMap, HashSet};
@@ -76,6 +76,20 @@ impl Plan {
                 _ => {}
             }
         }
+        let mut binding_emitted = vec![false; hir.flows.len()];
+        for block in &module.blocks {
+            if matches!(
+                block.exit,
+                Exit::Present { .. }
+                    | Exit::StaticPresence {
+                        location: Some(_),
+                        ..
+                    }
+                    | Exit::ScanNext { .. }
+            ) {
+                binding_emitted[block.origin.index()] = true;
+            }
+        }
         let mut parameters = 0;
         let mut calls = None;
         let mut seen = HashSet::new();
@@ -115,21 +129,24 @@ impl Plan {
                 }
                 let calls = calls.get_or_insert_with(|| routes::Calls::new(hir, module));
                 let (leaf, origin) = calls.direct(call, effect);
-                let Site::Value(value) = origin else {
-                    unreachable!("transitive access origin")
-                };
                 let access = if obligation.second.mode == AccessMode::Write {
                     2
                 } else {
                     1
                 };
-                if accesses[value.index()] & access == 0
+                let emitted = match origin {
+                    Site::Value(value) => accesses[value.index()] & access != 0,
+                    Site::Flow(flow) => binding_emitted[flow.index()],
+                    Site::Declaration(_) => false,
+                };
+                if !emitted
                     || !seen.insert((
                         call,
                         leaf,
                         origin,
                         first.start,
                         first.alias,
+                        obligation.second.alias,
                         obligation.second.mode,
                     ))
                 {

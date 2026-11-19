@@ -25,7 +25,19 @@ pub(super) enum Storage {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Presence {
     Dynamic(Temp),
-    Scan { scan: usize, source: LocalId },
+    Pair {
+        relation: DeclId,
+        source: Temp,
+        target: Temp,
+    },
+    OptionalLocal {
+        scan: usize,
+        source: LocalId,
+    },
+    Scan {
+        scan: usize,
+        source: LocalId,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -34,6 +46,8 @@ pub(super) struct Scan {
     pub next: FlowId,
     pub tables: std::rc::Rc<[usize]>,
     pub bindings: Box<[(LocalId, super::world::Binding)]>,
+    pub pairs: Box<[super::world::PairTerm]>,
+    pub pair_driver: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,7 +236,8 @@ pub(super) struct Global {
 pub(super) struct Module<'a> {
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,
-    pub payloads: Vec<(DeclId, Temp)>,
+    pub relations: super::relations::Plan,
+    pub payloads: Vec<(super::commands::Payload, Temp)>,
     pub layouts: super::layout::Layouts,
     pub records: Vec<Range<u32>>,
     pub field_types: Vec<Type>,

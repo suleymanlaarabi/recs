@@ -120,6 +120,11 @@ impl C<'_, '_> {
             .iter()
             .flatten()
             .any(|&choice| choice == Initial::Repeat)
+            && self
+                .module
+                .relations
+                .values()
+                .all(|plan| plan.initial.is_empty())
         {
             return false;
         }
@@ -149,12 +154,14 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
         }
+        self.initialize_pairs();
         self.indent -= 1;
         self.line(format_args!("}}"));
         true
     }
 
     pub(super) fn world_drop(&mut self) {
+        self.drop_pairs();
         if self.module.commands.migrates() {
             self.archetype_drop();
             return;
@@ -304,10 +311,39 @@ impl C<'_, '_> {
         known_table: Option<usize>,
     ) {
         let local = alias.index();
-        let component = record(self.module.local_types[local]);
+        let ty = self.module.local_types[local];
         let address = self.module.world_use.locals[local];
         match input {
+            Presence::Pair {
+                relation,
+                source,
+                target,
+            } => {
+                let id = relation.index();
+                self.line(format_args!("{{"));
+                self.indent += 1;
+                self.line(format_args!(
+                    "const uint32_t pair_{local} = recs_pair_find(&r{id}, {}, {}, {});",
+                    t(source),
+                    t(target),
+                    self.module.relations[&id].exclusive
+                ));
+                self.line(format_args!("if (!pair_{local}) goto {no};"));
+                if address {
+                    self.line(format_args!("l{local} = r{id}_values + pair_{local} - 1;"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+            Presence::OptionalLocal { source, .. } => {
+                let source = source.index();
+                self.line(format_args!("if (!l{source}) goto {no};"));
+                if address {
+                    self.line(format_args!("l{local} = l{source};"));
+                }
+            }
             Presence::Dynamic(entity) => {
+                let component = record(ty);
                 let find = format!("recs_find_{}({})", component.index(), t(entity));
                 if address {
                     self.line(format_args!("l{local} = {find};"));
@@ -317,6 +353,7 @@ impl C<'_, '_> {
                 }
             }
             Presence::Scan { scan, .. } if let Some(table) = known_table => {
+                let component = record(ty);
                 if self.module.world.tables[table].column(component).is_none() {
                     self.line(format_args!("goto {no};"));
                     return;
@@ -327,6 +364,7 @@ impl C<'_, '_> {
                 }
             }
             Presence::Scan { scan, .. } => {
+                let component = record(ty);
                 let plan = self.module.world_use.scans[scan].column(component);
                 let base = scan_column(scan, component);
                 match plan.availability {

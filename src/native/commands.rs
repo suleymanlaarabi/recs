@@ -16,6 +16,7 @@ pub(super) enum Action {
     Spawn {
         table: usize,
         defaults: Vec<(DeclId, ConstantId)>,
+        pairs: Vec<SpawnPair>,
     },
     Replace {
         tables: Vec<usize>,
@@ -25,14 +26,50 @@ pub(super) enum Action {
         component: DeclId,
         add: bool,
     },
+    Pair {
+        relation: DeclId,
+        add: bool,
+        check_source: bool,
+        check_target: bool,
+    },
     Despawn {
         table: Option<usize>,
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum SpawnPair {
+    Prepared(DeclId, DeclId, Option<ConstantId>),
+    Override(DeclId, u32, bool),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) enum Payload {
+    Component(usize),
+    Target(u32),
+    Pair(usize, u32),
+}
+
+impl Payload {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Component(id) | Self::Pair(id, _) => Type::Record(DeclId::from_index(id)),
+            Self::Target(_) => Type::Entity,
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Component(id) => format!("c{id}"),
+            Self::Target(index) => format!("t{index}"),
+            Self::Pair(_, index) => format!("p{index}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Field {
-    pub component: DeclId,
+    pub key: Payload,
     pub offset: u64,
     pub owned: bool,
 }
@@ -75,6 +112,15 @@ impl Plan {
         }
         let hir = ecs.hir;
         let mut plan = Self::default();
+        let can_despawn = sites.iter().any(|site| matches!(site, Site::Flow(_)));
+        let check = |value| {
+            can_despawn
+                || matches!(
+                    world::entity_source(hir, bindings, value),
+                    world::EntitySource::Dynamic
+                )
+        };
+
         let mut ids = HashMap::new();
         let mut archetypes: BTreeMap<_, _> = world
             .tables
@@ -90,24 +136,52 @@ impl Plan {
                 continue;
             };
             let mut keys = BTreeMap::new();
+            let mut prepared_pairs = BTreeMap::new();
+            let mut pairs = Vec::new();
             for index in hir.declarations[prefab.index()].initial_entries.clone() {
                 let entry = hir.initial_entries[index as usize];
-                let StaticKey::Component(key) = entry.key else {
-                    unreachable!("native prefab relation")
-                };
-                keys.insert(key.index(), entry.value);
-            }
-            let mut fields = Vec::new();
-            for index in entries.clone() {
-                let entry = hir.entries[index as usize];
-                let Key::Component(component) = entry.key else {
-                    unreachable!("native spawn relation")
-                };
-                keys.insert(component.index(), None);
-                if entry.value.is_some() {
-                    fields.push(component);
+                match entry.key {
+                    StaticKey::Component(key) => {
+                        keys.insert(key.index(), entry.value);
+                    }
+                    StaticKey::Pair(relation, target) => {
+                        prepared_pairs.insert(
+                            (relation.index(), target.index()),
+                            SpawnPair::Prepared(relation, target, entry.value),
+                        );
+                    }
                 }
             }
+            let mut fields = Vec::new();
+            for (ordinal, index) in entries.clone().enumerate() {
+                let entry = hir.entries[index as usize];
+                let ordinal = ordinal as u32;
+                match entry.key {
+                    Key::Component(component) => {
+                        keys.insert(component.index(), None);
+                        if entry.value.is_some() {
+                            fields.push(Payload::Component(component.index()));
+                        }
+                    }
+                    Key::Pair { relation, target } => {
+                        if let world::EntitySource::Static(target) =
+                            world::entity_source(hir, bindings, target)
+                        {
+                            prepared_pairs.remove(&(relation.index(), target.index()));
+                        }
+                        fields.push(Payload::Target(ordinal));
+                        if entry.value.is_some() {
+                            fields.push(Payload::Pair(relation.index(), ordinal));
+                        }
+                        pairs.push(SpawnPair::Override(
+                            relation,
+                            ordinal,
+                            entry.value.is_some(),
+                        ));
+                    }
+                }
+            }
+            let pairs = prepared_pairs.into_values().chain(pairs).collect();
             let signature: Vec<_> = keys.keys().copied().collect();
             let table = world.intern_table(hir, &mut archetypes, &signature);
             let defaults = keys
@@ -118,7 +192,11 @@ impl Plan {
                 &mut ids,
                 layouts,
                 site,
-                Action::Spawn { table, defaults },
+                Action::Spawn {
+                    table,
+                    defaults,
+                    pairs,
+                },
                 fields,
             )?;
         }
@@ -150,8 +228,27 @@ impl Plan {
                         Operation::Remove(entity, key) => (entity, key, None, false),
                         _ => unreachable!("structural value"),
                     };
-                    let Key::Component(component) = key else {
-                        unreachable!("native component command");
+                    let component = match key {
+                        Key::Component(component) => component,
+                        Key::Pair { relation, target } => {
+                            let mut fields = vec![Payload::Target(0)];
+                            if payload.is_some() {
+                                fields.push(Payload::Pair(relation.index(), 0));
+                            }
+                            plan.insert(
+                                &mut ids,
+                                layouts,
+                                site,
+                                Action::Pair {
+                                    relation,
+                                    add,
+                                    check_source: add && check(entity),
+                                    check_target: add && check(target),
+                                },
+                                fields,
+                            )?;
+                            continue;
+                        }
                     };
                     let tables = plan
                         .receiver_tables(hir, world, bindings, &mut queries, entity)
@@ -170,7 +267,10 @@ impl Plan {
                     (
                         fixed,
                         Action::Mutate { component, add },
-                        payload.map(|_| component).into_iter().collect(),
+                        payload
+                            .map(|_| Payload::Component(component.index()))
+                            .into_iter()
+                            .collect(),
                     )
                 }
                 Site::Declaration(_) => unreachable!("structural declaration"),
@@ -189,8 +289,13 @@ impl Plan {
         plan.erases.resize(world.tables.len(), false);
         for command in &plan.commands {
             match command.action {
-                Action::Spawn { table, .. } => {
+                Action::Spawn {
+                    table, ref pairs, ..
+                } => {
                     plan.spawn = true;
+                    plan.receiver |= pairs
+                        .iter()
+                        .any(|pair| can_despawn || matches!(pair, SpawnPair::Override(..)));
                     plan.grows[table] = true;
                 }
                 Action::Despawn { table } => {
@@ -202,6 +307,11 @@ impl Plan {
                     }
                     plan.receiver = true;
                 }
+                Action::Pair {
+                    check_source,
+                    check_target,
+                    ..
+                } => plan.receiver |= check_source || check_target,
                 _ => plan.receiver = true,
             }
             plan.payloads |= !command.fields.is_empty();
@@ -260,13 +370,13 @@ impl Plan {
 
     fn insert(
         &mut self,
-        ids: &mut HashMap<(Action, Vec<DeclId>), CommandId>,
+        ids: &mut HashMap<(Action, Vec<Payload>), CommandId>,
         layouts: &layout::Layouts,
         site: Site,
         action: Action,
-        mut components: Vec<DeclId>,
+        mut components: Vec<Payload>,
     ) -> Result<(), layout::Error> {
-        components.sort_unstable_by_key(|id| id.index());
+        components.sort_unstable();
         let id = match ids.entry((action, components)) {
             std::collections::hash_map::Entry::Occupied(id) => *id.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -274,14 +384,25 @@ impl Plan {
                 let mut fields = Vec::with_capacity(components.len());
                 let mut size = 0;
                 let mut align = 1;
-                for &component in components {
-                    let field = layouts.get(Type::Record(component));
-                    let error = || layout::Error::TooLarge(component);
+                let error = || {
+                    layout::Error::TooLarge(match action {
+                        Action::Pair { relation, .. } => *relation,
+                        _ => components
+                            .iter()
+                            .find_map(|&key| match key.ty() {
+                                Type::Record(id) => Some(id),
+                                _ => None,
+                            })
+                            .unwrap_or(DeclId::from_index(0)),
+                    })
+                };
+                for &key in components {
+                    let field = layouts.get(key.ty());
                     let offset = layout::align_up(size, field.align).ok_or_else(error)?;
                     size = offset.checked_add(field.size).ok_or_else(error)?;
                     align = align.max(field.align);
                     fields.push(Field {
-                        component,
+                        key,
                         offset,
                         owned: field.owned,
                     });
@@ -292,7 +413,7 @@ impl Plan {
                     fields,
                     size: layout::align_up(size, align)
                         .filter(|&size| size <= i64::MAX as u64)
-                        .ok_or_else(|| layout::Error::TooLarge(*components.last().unwrap()))?,
+                        .ok_or_else(error)?,
                     align,
                 });
                 entry.insert(id);
@@ -358,7 +479,10 @@ impl Plan {
             || self.commands.iter().any(|cmd| {
                 matches!(
                     cmd.action,
-                    Action::Replace { .. } | Action::MutationNoop | Action::Mutate { .. }
+                    Action::Replace { .. }
+                        | Action::MutationNoop
+                        | Action::Mutate { .. }
+                        | Action::Pair { add: true, .. }
                 )
             })
     }

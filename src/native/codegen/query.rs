@@ -38,6 +38,10 @@ impl C<'_, '_> {
         if scan.tables.is_empty() && !self.module.commands.creates_tables() {
             return;
         }
+        if scan.pair_driver {
+            self.pair_driver_locals(id);
+            return;
+        }
         self.line(format_args!("uint32_t q{id}_row;"));
         let plan = &self.module.world_use.scans[id];
         if plan.small.is_some() {
@@ -56,6 +60,7 @@ impl C<'_, '_> {
             Handles::Dense(_) => self.line(format_args!("uint64_t q{id}_entities;")),
             Handles::Indirect(_) => self.line(format_args!("const uint64_t *q{id}_entities;")),
         }
+        self.pair_scan_locals(id);
         for col in &plan.columns {
             if col.availability == Availability::Never {
                 continue;
@@ -73,6 +78,10 @@ impl C<'_, '_> {
 
     pub(super) fn scan_start(&mut self, id: usize, next: BlockId) {
         let scan = &self.module.scans[id];
+        if scan.pair_driver && (!scan.tables.is_empty() || self.module.commands.creates_tables()) {
+            self.line(format_args!("goto q{id}_setup;"));
+            return;
+        }
         if self.module.world_use.scans[id].small.is_some() {
             self.line(format_args!("goto b{};", next.0));
             return;
@@ -123,6 +132,7 @@ impl C<'_, '_> {
             )),
             Handles::Indirect(_) => self.line(format_args!("q{id}_entities = w{table}_entities;")),
         }
+        self.bind_pair_sources(id, Some(table));
         for col in &plan.columns {
             let name = scan_column(id, col.component);
             let exists = storage.column(col.component).is_some();
@@ -139,11 +149,17 @@ impl C<'_, '_> {
     }
 
     pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId) {
+        if self.module.scans[id].pair_driver {
+            self.pair_driver_next(id, row, end);
+            return;
+        }
+        self.pair_scan_advance(id);
         if self.module.commands.migrates() {
             self.line(format_args!(
                 "if (++q{id}_row == q{id}_count) goto q{id}_advance;"
             ));
             writeln!(self.out, "q{id}_body:;").unwrap();
+            self.pair_scan_body(id);
             self.bind_scan_row(id, None);
             self.line(format_args!("goto b{};", row.0));
             writeln!(self.out, "q{id}_advance:;").unwrap();
@@ -169,6 +185,7 @@ impl C<'_, '_> {
             }
         }
         writeln!(self.out, "q{id}_body:;").unwrap();
+        self.pair_scan_body(id);
         self.bind_scan_row(id, None);
         self.line(format_args!("goto b{};", row.0));
         if let &[table] = scan.tables.as_ref()
@@ -262,6 +279,9 @@ impl C<'_, '_> {
         }
         for &(local, binding) in &scan.bindings {
             if !self.module.world_use.locals[local.index()] {
+                continue;
+            }
+            if self.bind_pair_row(id, local, binding) {
                 continue;
             }
             if let Binding::Column(component) = binding {

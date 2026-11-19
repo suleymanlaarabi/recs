@@ -113,6 +113,9 @@ impl Pass<'_> {
                 }
                 EffectKind::Access(access, mode)
             }
+            EffectKind::Acquire(access, mode, alias) => {
+                EffectKind::Acquire(self.instantiate(access, call, callee)?, mode, alias)
+            }
             EffectKind::Structure(Structural::Add(access)) => {
                 EffectKind::Structure(Structural::Add(self.instantiate(access, call, callee)?))
             }
@@ -398,7 +401,10 @@ fn summary_key(
             AccessRoot::Data { source, target, .. }
                 if !matches!(source, EntityIdentity::Static(_))
                     || target.is_some_and(|target| !matches!(target, EntityIdentity::Static(_)))),
-            EffectKind::Structure(_) | EffectKind::Scan(_) | EffectKind::Observe(_) => true,
+            EffectKind::Acquire(..)
+            | EffectKind::Structure(_)
+            | EffectKind::Scan(_)
+            | EffectKind::Observe(_) => true,
             _ => false,
         };
     (

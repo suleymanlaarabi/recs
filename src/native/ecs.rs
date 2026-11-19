@@ -81,9 +81,14 @@ impl<'a> Schedule<'a> {
         self.ranges()
             .filter(move |&(kind, _)| kind == stage)
             .flat_map(move |(_, slots)| Self::slot_work(facts, slots))
+            .map(|(_, id)| id)
     }
 
     pub fn work(&self) -> impl Iterator<Item = DeclId> + 'a {
+        self.scheduled_work().map(|(_, id)| id)
+    }
+
+    pub fn scheduled_work(&self) -> impl Iterator<Item = (SlotId, DeclId)> + 'a {
         let facts = self.facts;
         self.ranges()
             .flat_map(move |(_, slots)| Self::slot_work(facts, slots))
@@ -112,7 +117,7 @@ impl<'a> Schedule<'a> {
     fn slot_work(
         facts: &'a Analysis,
         slots: std::ops::Range<u32>,
-    ) -> impl Iterator<Item = DeclId> + 'a {
+    ) -> impl Iterator<Item = (SlotId, DeclId)> + 'a {
         slots.flat_map(move |index| {
             let slot = &facts.slots[index as usize];
             match &slot.kind {
@@ -122,7 +127,7 @@ impl<'a> Schedule<'a> {
                 }
             }
             .iter()
-            .copied()
+            .map(move |&decl| (SlotId(index), decl))
         })
     }
 }

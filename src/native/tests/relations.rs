@@ -1,0 +1,395 @@
+use super::*;
+
+const RUN: &str = r#"recs_delivery_main(3, (char *[]){"program", "--ticks", "0"})"#;
+
+#[test]
+fn pair_indexes_match_the_oracle_after_growth_and_generation_reuse() {
+    let mut program = String::from(
+        r#"
+struct Label(text: string = "seed")
+struct Number(value: i32 = 1)
+tag Marked()
+relation Link(weight: i32 = 2, label: Label = Label {})
+relation Parent() exclusive acyclic
+relation Unused()
+state Mode { Initial }
+prefab Seed { (Link, later): {3, Label {}} }
+first : Seed {}
+later { Number }
+isolated {}
+mut saved: entity = first;
+mut recycled: entity = first;
+mut observed = 0;
+on enter Mode.Initial {
+    if let link = first[(Link, later)] { observed = link.weight; }
+}
+system Batch in Startup {
+    let root = spawn Seed { (Link, first): {5, Label {}} };
+    saved = root;
+    if let early = root[(Link, later)] { observed += early.weight * 10000; }
+    first.add((Parent, later));
+    first.add((Parent, root));
+    root.add(Number, {9});
+    root.add(Marked);
+"#,
+    );
+    for index in 0..40 {
+        writeln!(
+            program,
+            r#"
+    let e{index} = spawn Seed {{}};
+    e{index}.add((Link, root), {{{index}, Label {{"edge{index}-{{observed}}"}}}});
+    root.add((Link, e{index}));
+    e{index}.add((Parent, root));
+    e{index}.remove((Link, later));
+    e{index}.remove((Link, later));
+    {}
+"#,
+            if index % 4 == 0 {
+                format!("despawn e{index};")
+            } else {
+                format!("e{index}.add((Link, root), {{{index} + 80, Label {{}}}});")
+            }
+        )
+        .unwrap();
+    }
+    program.push_str(
+        r#"
+}
+query Fixed(d: (Link, later))
+query Fanout(e: entity, d: (Link, target))
+system Read in Startup after Batch {
+    for d in Fixed { observed += d.weight; }
+    for e, d, target in Fanout {
+        if let same = e[(Link, target)] { observed += same.weight; }
+        if let number = e[Number] { observed += number.value; }
+        if let number = target[Number] { observed += number.value; }
+    }
+    for n: Number, Marked, d: (Link, near), ?(Parent, parent), ! (Link, isolated) {
+        if let to = parent { if to == isolated { observed += 10000; } }
+        if near == first { observed += n.value + d.weight; }
+    }
+    despawn saved;
+}
+system Recycle in Startup after Read {
+    recycled = spawn Seed {};
+    first.remove((Link, saved));
+    first.remove((Parent, saved));
+    first.add((Link, recycled), {31, Label {"new{observed}"}});
+}
+system Verify in Startup after Recycle {
+    for a: (Link, x), b: ?(Link, y) {
+        if let alternate = b { observed += a.weight + alternate.weight; }
+        if let other = y { if x == other { observed += 1; } }
+    }
+    if let dangling = first[(Link, saved)] { observed += dangling.weight * 10000; }
+}
+"#,
+    );
+    let source = source(&program);
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&ecs);
+    machine.startup(&ecs).unwrap();
+    let decl = |name| declaration(&hir, &source, name);
+    let (link, parent, label, total) = (
+        decl("Link"),
+        decl("Parent"),
+        decl("Label"),
+        decl("observed"),
+    );
+    let unused = decl("Unused");
+    let oracle::Value::Scalar(Constant::Int(observed)) = machine.globals[total].as_ref().unwrap()
+    else {
+        panic!("expected total")
+    };
+    let mut expected = format!("total {observed}\n");
+    let mut pairs = Vec::new();
+    for (&(source, relation, target), value) in &machine.pairs {
+        if relation.index() == link {
+            let Some(oracle::Value::Record(_, values)) = value else {
+                panic!("expected link data")
+            };
+            let oracle::Value::Scalar(Constant::Int(weight)) = values[0] else {
+                panic!("expected weight")
+            };
+            let oracle::Value::Record(_, label) = &values[1] else {
+                panic!("expected label")
+            };
+            let oracle::Value::Scalar(Constant::String(label)) = &label[0] else {
+                panic!("expected label text")
+            };
+            pairs.push(format!(
+                "{} {} {} {weight} {label}",
+                relation.index(),
+                source.0,
+                target.0
+            ));
+        } else {
+            pairs.push(format!("{} {} {}", relation.index(), source.0, target.0));
+        }
+    }
+    pairs.sort_unstable();
+    writeln!(expected, "{}", pairs.join("\n")).unwrap();
+    let fields = &hir.declarations[link].fields;
+    let weight = fields.start;
+    let nested = weight + 1;
+    let label = hir.declarations[label].fields.start;
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(!code.contains(&format!("static recs_relation r{unused};")));
+    assert!(!code.contains("recs_reachability"));
+    assert!(code.contains(&format!("recs_pair_first(&r{link}, 1, ")));
+    assert!(code.contains("recs_slots[(uint32_t)entity].pairs"));
+    let mut code = observable(code, &format!("int main(void) {{ return {RUN}; }}"));
+    code.insert_str(0, &format!(
+        r#"
+#define _POSIX_C_SOURCE 200809L
+#include <inttypes.h>
+#define RECS_TEST_BOUNDARY(kind, sim, real) do {{ \
+    if ((kind) == 2) {{ \
+        printf("total %d\n", g{total}); \
+        for (uint32_t i = 0; i < r{link}.count; ++i) {{ \
+            recs_pair row = r{link}.rows[i]; \
+            recs_string label = r{link}_values[i].m{nested}.m{label}; \
+            if (recs_pair_find(&r{link}, row.endpoint[0], row.endpoint[1], false) != i + 1) abort(); \
+            printf("{link} %" PRIu64 " %" PRIu64 " %d %.*s\n", row.endpoint[0], row.endpoint[1], \
+                r{link}_values[i].m{weight}, (int)label.length, label.data); \
+        }} \
+        for (uint32_t i = 0; i < r{parent}.count; ++i) {{ \
+            recs_pair row = r{parent}.rows[i]; \
+            printf("{parent} %" PRIu64 " %" PRIu64 "\n", row.endpoint[0], row.endpoint[1]); \
+        }} \
+    }} \
+}} while (0)
+"#
+    ));
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let bytes = success(Command::new(scratch.build(&code, opt)).output().unwrap());
+        let output = String::from_utf8(bytes).unwrap();
+        let (first, rest) = output.split_once('\n').unwrap();
+        let mut actual: Vec<_> = rest.lines().collect();
+        actual.sort_unstable();
+        assert_eq!(format!("{first}\n{}\n", actual.join("\n")), expected);
+    }
+}
+
+#[test]
+fn pair_command_faults_preserve_prior_edges() {
+    for (modifier, command, code) in [
+        ("exclusive acyclic", "a.add((Edge, c));", "N108"),
+        ("acyclic", "a.add((Edge, c));", "N108"),
+        ("exclusive acyclic", "despawn c; a.add((Edge, c));", "N106"),
+    ] {
+        let program = format!(
+            r#"
+relation Edge() {modifier}
+prefab Seed {{}}
+a {{}}
+b {{}}
+c {{}}
+system Run in Startup {{
+    let created = spawn Seed {{}};
+    a.add((Edge, b));
+    c.add((Edge, created));
+    created.add((Edge, a));
+    {command}
+}}
+"#,
+        );
+        let source = source(&program);
+        let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let ecs = ecs::Module::new(&hir).unwrap();
+        let mut machine = oracle::Machine::new(&ecs);
+        let fault = machine.startup(&ecs).unwrap_err();
+        assert_eq!(fault.code, code);
+        assert_eq!(
+            &source.text()[fault.span.start as usize..fault.span.end as usize],
+            "a.add((Edge, c))"
+        );
+        let edge = declaration(&hir, &source, "Edge");
+        let a = oracle::world::Handle(1 << 32);
+        let b = oracle::world::Handle((1 << 32) + 1);
+        assert!(
+            machine
+                .pairs
+                .contains_key(&(a, crate::syntax::ast::DeclId::from_index(edge), b))
+        );
+        let exclusive = modifier.starts_with("exclusive");
+        let generated = observable(
+            emit_c(&source, &hir).unwrap(),
+            &format!(
+                "static void check(void) {{\n\
+                    if (!recs_pair_find(&r{edge}, UINT64_C({}), UINT64_C({}), {exclusive})) abort();\n\
+                }}\n\
+                int main(void) {{ if (atexit(check)) return 3; return {RUN}; }}",
+                a.0, b.0
+            ),
+        );
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&generated, opt))
+                .output()
+                .unwrap();
+            let diagnostic = assert_fault(&source, &fault, output);
+            assert!(diagnostic.contains("relation declared here at fixture.ecs:2:1"));
+        }
+    }
+}
+
+#[test]
+fn pair_loans_check_the_successful_binding_with_call_context() {
+    let source = source(
+        r#"
+struct Data(x: i32 = 1, y: i32 = 2)
+relation Link(weight: i32 = 0, spare: i32 = 1)
+a { (Link, victim) (Link, missing) }
+b { (Link, victim) }
+victim { Data }
+missing {}
+mut mode = 0;
+mut total = 0;
+fn both(x: &mut i32, y: &mut i32) { x = 3; y = 5; }
+fn inspect(source: entity, endpoint: entity) {
+    if let nested = source[(Link, endpoint)] { nested.spare = 19; }
+}
+fn relay(source: entity, endpoint: entity) { inspect(source, endpoint); }
+fn via_argument(x: &mut i32, source: entity, endpoint: entity) {
+    relay(source, endpoint);
+    x = 2;
+}
+query Links(e: entity, p: (Link, target))
+system Run in Startup {
+    for e, p, target in Links {
+        both(&mut p.weight, &mut p.spare);
+        if mode == 1 && e == a && target == victim {
+            via_argument(&mut p.weight, e, target);
+        }
+        if let first = victim[Data] {
+            if mode == 2 { if let second = target[Data] { second.x = 9; } }
+            total += first.y;
+        }
+        if let first = target[Data] { total += first.x; }
+        relay(e, missing);
+    }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let (mode, total) = (
+        declaration(&hir, &source, "mode"),
+        declaration(&hir, &source, "total"),
+    );
+    let generated = observable(
+        emit_c(&source, &hir).unwrap(),
+        &format!(
+            "int main(int argc, char **argv) {{ (void)argc; g{mode} = atoi(argv[1]);\n\
+                int status = {RUN}; printf(\"%d\\n\", g{total}); return status; }}"
+        ),
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let binary = scratch.build(&generated, opt);
+        for case in 0..=2 {
+            let mut machine = oracle::Machine::new(&ecs);
+            machine.globals[mode] = Some(oracle::Value::Scalar(Constant::Int(case)));
+            let output = Command::new(&binary)
+                .arg(case.to_string())
+                .output()
+                .unwrap();
+            match machine.startup(&ecs) {
+                Ok(()) => {
+                    assert_eq!(case, 0);
+                    assert_eq!(success(output), b"8\n");
+                }
+                Err(fault) => {
+                    assert_eq!(fault.code, "N105");
+                    let location = if case == 1 {
+                        "if let nested"
+                    } else {
+                        "if let second"
+                    };
+                    assert!(source.text()[fault.span.start as usize..].starts_with(location));
+                    let diagnostic = assert_fault(&source, &fault, output);
+                    assert!(diagnostic.contains("loan starts here"));
+                    if case == 1 {
+                        assert!(diagnostic.matches("effect reaches this call").count() >= 2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_fault(source: &Source<'_>, fault: &oracle::Fault, output: Output) -> String {
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    let prefix = &source.text()[..fault.span.start as usize];
+    let line = prefix.lines().count() + usize::from(prefix.ends_with('\n'));
+    let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(
+        diagnostic.contains(&format!("error[{}]", fault.code)),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(&format!("--> fixture.ecs:{line}:{column}")),
+        "{diagnostic}"
+    );
+    diagnostic
+}
+
+#[test]
+fn a_cloned_component_scan_has_local_pair_lookup_temporaries() {
+    let source = source(
+        r#"
+struct Data(value: i32 = 2)
+struct Other(value: i32 = 3)
+relation Edge(weight: i32 = 1)
+a { Data Other (Edge, b) }
+b { Data (Edge, a): {4} }
+mut total = 0;
+mut chosen = 0;
+system Read in Startup {
+    for e: entity, d: Data, extra: ?Other {
+        if let item = extra { total += item.value; }
+        if let pair = e[(Edge, b)] { total += pair.weight; }
+        total += d.value;
+    }
+    for pair: (Edge, target) { chosen = pair.weight; break; }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let ecs = ecs::Module::new(&hir).unwrap();
+    let low = lower::lower(&ecs).unwrap();
+    assert!(low.world_use.scans[0].small.is_some());
+    let total = declaration(&hir, &source, "total");
+    let chosen = declaration(&hir, &source, "chosen");
+    let mut oracle = oracle::Machine::new(&ecs);
+    oracle.startup(&ecs).unwrap();
+    assert!(matches!(
+        oracle.globals[chosen],
+        Some(oracle::Value::Scalar(Constant::Int(1 | 4)))
+    ));
+    let generated = emit_c(&source, &hir).unwrap();
+    assert!(!generated.contains("recs_fail_loan"));
+    assert!(!generated.contains("recs_command_count"));
+    let generated = observable(
+        generated,
+        &format!(
+            "int main(void) {{ int status = {RUN}; return status || g{total} != 8 || (g{chosen} != 1 && g{chosen} != 4); }}"
+        ),
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert!(
+            success(
+                Command::new(scratch.build(&generated, opt))
+                    .output()
+                    .unwrap()
+            )
+            .is_empty()
+        );
+    }
+}

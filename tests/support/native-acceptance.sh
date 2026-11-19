@@ -41,6 +41,41 @@ for level in -O0 -O3; do
     done
 done
 
+# Recompile a standalone translation unit that combines typed pairs,
+# archetype migration, indexed cleanup, and compatible live borrows.
+cat > "$scratch/pairs.ecs" <<'EOF'
+struct Data(x: i32 = 1, y: i32 = 2)
+relation Link(weight: i32 = 3)
+prefab Seed { (Link, target) }
+first : Seed {}
+target { Data }
+mut total = 0;
+fn both(x: &mut i32, y: &mut i32) { x = 4; y = 5; }
+system Queue in Startup {
+    let next = spawn Seed {};
+    next.add(Data);
+    first.add((Link, next));
+    despawn target;
+}
+system Read in Startup after Queue {
+    for p: (Link, to) {
+        if let data = to[Data] {
+            both(&mut data.x, &mut data.y);
+            total += p.weight + data.x + data.y;
+        }
+    }
+    if total != 12 { total = total / (total - total); }
+}
+EOF
+PATH= "$recs" build "$scratch/pairs.ecs" --emit=c -o "$scratch/pairs.c"
+for level in -O0 -O3; do
+    "$recs" build "$scratch/pairs.ecs" "$level" -o "$scratch/pairs"
+    gcc "${flags[@]}" "$level" "$scratch/pairs.c" -lm -o "$scratch/pairs-from-c"
+    "$recs" run "$scratch/pairs.ecs" "$level" --ticks 0
+    "$scratch/pairs" --ticks 0
+    "$scratch/pairs-from-c" --ticks 0
+done
+
 # Reuse the differential fixtures, including their precise expected faults.
 # A non-PIE executable gives ASan a fixed shadow mapping on Linux.
 mkdir "$scratch/sanitize"

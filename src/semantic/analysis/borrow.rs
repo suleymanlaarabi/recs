@@ -60,16 +60,7 @@ pub(super) fn overlap(left: &AccessPath, right: &AccessPath) -> Overlap {
 }
 
 impl Pass<'_> {
-    pub(super) fn check_borrows(&mut self, preds: &Edges) {
-        if !self.alias_modes.iter().any(Option::is_some)
-            && !self
-                .events
-                .iter()
-                .any(|event| matches!(event, Event::Borrow(_)))
-        {
-            return;
-        }
-        let count = self.hir.flows.len();
+    pub(super) fn loan_definitions(&self) -> Vec<Option<(Site, FlowId)>> {
         let mut definitions = vec![None; self.hir.locals.len()];
         for (index, flow) in self.hir.flows.iter().enumerate() {
             if self.flow_owner[index].is_none() {
@@ -95,6 +86,40 @@ impl Pass<'_> {
                 }
             }
         }
+        definitions
+    }
+
+    pub(super) fn record_bindings(&mut self, definitions: &[Option<(Site, FlowId)>]) {
+        for (index, definition) in definitions.iter().enumerate() {
+            let (Some((Site::Flow(flow), _)), Some(mode)) = (definition, self.alias_modes[index])
+            else {
+                continue;
+            };
+            let Some(owner) = self.flow_owner[flow.index()] else {
+                continue;
+            };
+            if !matches!(self.kind(owner), DeclarationKind::Function) {
+                continue;
+            }
+            let local = LocalId(index as u32);
+            // An optional local just reborrows the loan established by its scan.
+            if self.parent_alias(local).is_some() {
+                continue;
+            }
+            let access = self.local_path(local);
+            let site = Site::Flow(*flow);
+            let effect = self.effect(
+                EffectKind::Acquire(access, mode, Some(local)),
+                site,
+                None,
+                true,
+            );
+            self.summaries[owner.index()].direct.push(effect);
+        }
+    }
+
+    pub(super) fn check_borrows(&mut self, preds: &Edges, definitions: &[Option<(Site, FlowId)>]) {
+        let count = self.hir.flows.len();
         let mut guard_used = HashSet::new();
         for (_, trace) in &self.expression_traces {
             guard_used.extend(
@@ -317,22 +342,35 @@ impl Pass<'_> {
                     for index in 0..self.summaries[callee.index()].effects.len() {
                         let id = self.summaries[callee.index()].effects[index];
                         let effect = self.out.effects[id.index()];
-                        if let EffectKind::Access(
-                            access,
-                            mode @ (AccessMode::Read | AccessMode::Write),
-                        ) = effect.kind
-                            && !matches!(
-                                self.out.accesses[access.index()].root,
-                                AccessRoot::Parameter(_)
-                            )
-                        {
+                        let (access, mode, alias) = match effect.kind {
+                            EffectKind::Acquire(access, mode, alias) => (access, mode, alias),
+                            EffectKind::Access(
+                                access,
+                                mode @ (AccessMode::Read | AccessMode::Write),
+                            ) => {
+                                if let Site::Value(value) = effect.site
+                                    && self
+                                        .local_base(value)
+                                        .is_some_and(|local| self.is_loan(local))
+                                {
+                                    // The callee's binding effect checks the whole loan at acquisition.
+                                    continue;
+                                }
+                                (access, mode, None)
+                            }
+                            _ => continue,
+                        };
+                        if !matches!(
+                            self.out.accesses[access.index()].root,
+                            AccessRoot::Parameter(_)
+                        ) {
                             let access = self.instantiate(access, call, callee.index()).unwrap();
                             for &(first, end) in active.iter() {
                                 if end >= pos {
                                     self.conflict_at(
                                         first,
                                         Loan {
-                                            alias: None,
+                                            alias,
                                             access,
                                             mode,
                                             start: effect.site,

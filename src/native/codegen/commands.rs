@@ -3,7 +3,7 @@ use super::c::{C, c_type, location, t};
 use super::world::{column, entity_array};
 use crate::ir::Type;
 use crate::native::{
-    commands::{Action, Command, CommandId},
+    commands::{Action, Command, CommandId, Payload},
     low::Temp,
     world::ColumnUse,
 };
@@ -20,15 +20,15 @@ impl C<'_, '_> {
             self.line(format_args!("typedef struct {{"));
             self.indent += 1;
             for field in &command.fields {
-                let ty = Type::Record(field.component);
+                let ty = field.key.ty();
                 self.use_type(ty);
-                self.line(format_args!("{} c{};", c_type(ty), field.component.index()));
+                self.line(format_args!("{} {};", c_type(ty), field.key.name()));
             }
             self.indent -= 1;
             self.line(format_args!("}} recs_payload_{id};"));
             self.line(format_args!("_Static_assert(sizeof(recs_payload_{id}) == {} && _Alignof(recs_payload_{id}) == {}, \"command payload layout\");", command.size, command.align));
             for field in &command.fields {
-                self.line(format_args!("_Static_assert(offsetof(recs_payload_{id}, c{}) == {}, \"command payload offset\");", field.component.index(), field.offset));
+                self.line(format_args!("_Static_assert(offsetof(recs_payload_{id}, {}) == {}, \"command payload offset\");", field.key.name(), field.offset));
             }
         }
         if plan.migrates() {
@@ -84,14 +84,18 @@ impl C<'_, '_> {
 
     fn apply_command(&mut self, id: usize, command: &Command) {
         match &command.action {
-            Action::Spawn { table, .. } if self.module.commands.migrates() => {
-                self.archetype_spawn(id, *table, command);
+            Action::Spawn { table, pairs, .. } => {
+                self.prepare_spawn_pairs(id, pairs);
+                if self.module.commands.migrates() {
+                    self.archetype_spawn(id, *table, command);
+                } else {
+                    self.spawn_row(*table, &command.action);
+                    self.apply_fields(id, command, *table, "row", false);
+                    self.publish_row(*table);
+                }
+                self.apply_spawn_pairs(pairs);
             }
-            Action::Spawn { table, .. } => {
-                self.spawn_row(*table, &command.action);
-                self.apply_fields(id, command, *table, "row", false);
-                self.publish_row(*table);
-            }
+            Action::Pair { .. } => self.apply_pair_command(id, command),
             Action::Replace { tables, .. } => {
                 self.live_receiver();
                 if command.fields.is_empty() {
@@ -125,6 +129,9 @@ impl C<'_, '_> {
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
+                if !self.module.relations.is_empty() {
+                    self.line(format_args!("recs_unlink_entity(cmd.entity);"));
+                }
                 if self.module.commands.migrates() {
                     self.line(format_args!(
                         "recs_erase_row(recs_tables[slot->table], slot->row);"
@@ -158,28 +165,41 @@ impl C<'_, '_> {
         row: &str,
         replace: bool,
     ) {
-        if command
-            .fields
-            .iter()
-            .any(|field| field.owned || self.uses_column(table, field.component))
+        let fields = command.fields.iter().filter_map(|field| match field.key {
+            Payload::Component(key) => Some((field, DeclId::from_index(key))),
+            _ => None,
+        });
+        if fields
+            .clone()
+            .any(|(field, component)| field.owned || self.uses_column(table, component))
         {
             self.payload_pointer(id);
         }
-        for field in &command.fields {
-            let ty = Type::Record(field.component);
-            let input = format!("payload->c{}", field.component.index());
-            if self.uses_column(table, field.component) {
+        for (field, component) in fields {
+            let ty = field.key.ty();
+            let input = format!("payload->{}", field.key.name());
+            if self.uses_column(table, component) {
                 let output = if self.module.commands.migrates() {
-                    self.seed_column(table, field.component, row)
+                    self.seed_column(table, component, row)
                 } else {
-                    format!("{}[{row}]", column(table, field.component))
+                    format!("{}[{row}]", column(table, component))
                 };
                 if replace {
                     self.drop_value(ty, &output);
                 }
                 self.line(format_args!("{output} = {input};"));
+                if field.owned
+                    && matches!(&command.action, Action::Spawn { pairs, .. } if !pairs.is_empty())
+                {
+                    self.line(format_args!("{input} = ({}){{0}};", c_type(ty)));
+                }
             } else {
                 self.drop_value(ty, &input);
+                if field.owned
+                    && matches!(&command.action, Action::Spawn { pairs, .. } if !pairs.is_empty())
+                {
+                    self.line(format_args!("{input} = ({}){{0}};", c_type(ty)));
+                }
             }
         }
     }
@@ -286,10 +306,7 @@ impl C<'_, '_> {
     fn drop_payload(&mut self, id: usize, command: &Command) {
         self.payload_pointer(id);
         for field in command.fields.iter().filter(|field| field.owned) {
-            self.drop_value(
-                Type::Record(field.component),
-                &format!("payload->c{}", field.component.index()),
-            );
+            self.drop_value(field.key.ty(), &format!("payload->{}", field.key.name()));
         }
     }
 
@@ -305,7 +322,7 @@ impl C<'_, '_> {
         id: CommandId,
         out: Option<Temp>,
         target: Option<Temp>,
-        payload: &[(DeclId, Temp)],
+        payload: &[(Payload, Temp)],
         span: Span,
     ) {
         let command = &self.module.commands.commands[id.0];
@@ -332,8 +349,8 @@ impl C<'_, '_> {
                 "*(recs_payload_{id} *){enqueue} = (recs_payload_{id}) {{"
             ));
             self.indent += 1;
-            for &(component, value) in payload {
-                self.line(format_args!(".c{} = {},", component.index(), t(value)));
+            for &(key, value) in payload {
+                self.line(format_args!(".{} = {},", key.name(), t(value)));
             }
             self.indent -= 1;
             self.line(format_args!("}};"));

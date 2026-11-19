@@ -225,10 +225,14 @@ impl C<'_, '_> {
     }
 
     fn program(&mut self) {
+        if self.module.world.dynamic || !self.module.relations.is_empty() {
+            self.out.push_str(include_str!("../runtime/storage.c"));
+        }
         if self.module.world.dynamic {
             self.dynamic_storage();
         }
         self.world_storage();
+        self.relation_storage();
         if self.module.world.dynamic {
             self.command_helpers();
         }

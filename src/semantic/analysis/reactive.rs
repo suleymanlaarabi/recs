@@ -7,6 +7,7 @@ pub(super) struct Observed {
     pub access: AccessId,
     pub mode: AccessMode,
     pub effect: EffectId,
+    pub origin: EffectId,
     pub dynamic: bool,
     pub deferred: bool,
 }
@@ -82,7 +83,7 @@ impl Pass<'_> {
                         Some(effect.conditional)
                     }
                     EffectKind::State(_) => Some(false),
-                    EffectKind::Check(_) => None,
+                    EffectKind::Check(_) | EffectKind::Acquire(_, AccessMode::Read, _) => None,
                     _ => {
                         self.diagnostics.push(
                             self.witness(
@@ -165,10 +166,13 @@ impl Pass<'_> {
                 observed.clear();
                 signals.clear();
                 self.expand_observed(access, &mut observed, &mut signals);
-                observed.push((access, false));
+                let reads = observed
+                    .iter()
+                    .map(|&(path, uncertain, _)| (path, uncertain))
+                    .chain(std::iter::once((access, false)));
                 let mut dynamic = false;
                 for &(written, witness, deferred) in &writes {
-                    for &(read, uncertain) in &observed {
+                    for (read, uncertain) in reads.clone() {
                         match overlap(
                             &self.out.accesses[written.index()],
                             &self.out.accesses[read.index()],
@@ -191,7 +195,7 @@ impl Pass<'_> {
                     dynamic |= signals
                         .iter()
                         .any(|signal| matches!(signal, Signal::Membership(data) if affects(*data)))
-                        || observed.iter().any(|&(path, _)| {
+                        || reads.clone().any(|(path, _)| {
                             matches!(self.out.accesses[path.index()].root,
                             AccessRoot::Data { data, .. } if affects(data))
                         });
@@ -349,18 +353,24 @@ impl Pass<'_> {
                 access,
                 mode,
                 effect,
+                origin: effect,
                 dynamic: dynamic_path(&self.out.accesses[access.index()]),
                 deferred,
             });
             if mode == AccessMode::Read {
                 self.expand_observed(access, &mut expanded, &mut signals);
-                out.extend(expanded.drain(..).map(|(access, dynamic)| Observed {
-                    access,
-                    mode,
-                    effect,
-                    dynamic,
-                    deferred,
-                }));
+                out.extend(
+                    expanded
+                        .drain(..)
+                        .map(|(access, dynamic, origin)| Observed {
+                            access,
+                            mode,
+                            effect,
+                            origin,
+                            dynamic,
+                            deferred,
+                        }),
+                );
                 dependencies.extend(signals.drain(..).map(|signal| (signal, effect, deferred)));
             }
         }
@@ -369,7 +379,7 @@ impl Pass<'_> {
     fn expand_observed(
         &mut self,
         access: AccessId,
-        reads: &mut Vec<(AccessId, bool)>,
+        reads: &mut Vec<(AccessId, bool, EffectId)>,
         signals: &mut Vec<Signal>,
     ) {
         let path = &self.out.accesses[access.index()];
@@ -437,7 +447,7 @@ impl Pass<'_> {
                             self.out.effects[effect.index()].kind,
                             EffectKind::Access(_, AccessMode::Read)
                         ) {
-                            reads.push((access, uncertain));
+                            reads.push((access, uncertain, effect));
                         } else if let AccessRoot::Data { data, .. } = path.root {
                             signals.push(Signal::Membership(data));
                         }

@@ -8,22 +8,34 @@ enum Resource {
     Data(DeclId),
     Event(DeclId),
     State(DeclId),
+    Entities,
 }
 
 impl Resource {
-    fn declaration(self) -> DeclId {
+    fn declaration(self) -> Option<DeclId> {
         match self {
-            Self::Data(id) | Self::Event(id) | Self::State(id) => id,
+            Self::Data(id) | Self::Event(id) | Self::State(id) => Some(id),
+            Self::Entities => None,
         }
     }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Use {
-    Value(AccessId, AccessMode, bool, Option<FieldId>),
+    Value(
+        AccessId,
+        AccessMode,
+        bool,
+        Option<FieldId>,
+        Option<EffectId>,
+    ),
     Presence,
+    FixedPair(DeclId),
     Window(QueryId),
-    Edit(AccessId),
+    Edit {
+        path: AccessId,
+        add: bool,
+    },
     Despawn(EntityIdentity),
     Publish,
     Consume,
@@ -32,14 +44,14 @@ enum Use {
 impl Use {
     fn field(self) -> Option<usize> {
         match self {
-            Self::Value(_, _, _, field) => field.map(FieldId::index),
+            Self::Value(_, _, _, field, _) => field.map(FieldId::index),
             _ => None,
         }
     }
 
     fn access(self) -> Option<AccessId> {
         match self {
-            Self::Edit(path) | Self::Value(path, ..) => Some(path),
+            Self::Edit { path, .. } | Self::Value(path, ..) => Some(path),
             _ => None,
         }
     }
@@ -50,7 +62,6 @@ struct Candidate {
     owner: usize,
     effect: Option<EffectId>,
     usage: Use,
-    deferred: bool,
 }
 
 #[derive(Default)]
@@ -106,7 +117,6 @@ impl Pass<'_> {
                     owner: id,
                     effect,
                     usage,
-                    deferred,
                 };
                 if write {
                     &mut table[bucket].writers
@@ -131,6 +141,7 @@ impl Pass<'_> {
                             .fields
                             .first()
                             .copied(),
+                        (access.origin != access.effect).then_some(access.origin),
                     ),
                     Some(access.effect),
                     access.mode == AccessMode::Write,
@@ -170,31 +181,38 @@ impl Pass<'_> {
                             self.out.effects[effect.index()].kind,
                             EffectKind::ChangedQuery(_)
                         );
+                        if !changed
+                            && self.terms(query).iter().all(|term| {
+                                matches!(term.selector, Match::Source)
+                                    || matches!(term.filter, Filter::Optional | Filter::Excluded)
+                            })
+                        {
+                            insert(
+                                Resource::Entities,
+                                Use::Presence,
+                                Some(effect),
+                                false,
+                                deferred,
+                            );
+                        }
                         for term in self.terms(query) {
                             if changed && term.filter != Filter::Changed {
                                 continue;
                             }
-                            let data = match term.selector {
-                                Match::Component(data) | Match::Pair { relation: data, .. } => data,
+                            let (data, usage) = match term.selector {
+                                Match::Component(data) => (data, Use::Presence),
+                                Match::Pair { relation, target } => {
+                                    (relation, target.map_or(Use::Presence, Use::FixedPair))
+                                }
                                 Match::Source => continue,
                             };
-                            if changed {
-                                insert(
-                                    Resource::Data(data),
-                                    Use::Window(query),
-                                    Some(effect),
-                                    false,
-                                    deferred,
-                                );
-                            } else {
-                                insert(
-                                    Resource::Data(data),
-                                    Use::Presence,
-                                    Some(effect),
-                                    false,
-                                    deferred,
-                                );
-                            }
+                            insert(
+                                Resource::Data(data),
+                                if changed { Use::Window(query) } else { usage },
+                                Some(effect),
+                                false,
+                                deferred,
+                            );
                         }
                     }
                     EffectKind::Emit(event) if routes.contains(&event) => {
@@ -226,20 +244,32 @@ impl Pass<'_> {
                             deferred,
                         );
                     }
-                    EffectKind::Structure(Structural::Add(path) | Structural::Remove(path)) => {
+                    EffectKind::Structure(
+                        edit @ (Structural::Add(path) | Structural::Remove(path)),
+                    ) => {
                         let AccessRoot::Data { data, .. } = self.out.accesses[path.index()].root
                         else {
                             unreachable!()
                         };
                         insert(
                             Resource::Data(data),
-                            Use::Edit(path),
+                            Use::Edit {
+                                path,
+                                add: matches!(edit, Structural::Add(_)),
+                            },
                             Some(effect),
                             true,
                             deferred,
                         );
                     }
                     EffectKind::Structure(Structural::Reserve(prefab)) => {
+                        insert(
+                            Resource::Entities,
+                            Use::Publish,
+                            Some(effect),
+                            true,
+                            deferred,
+                        );
                         let keys = self.hir.declarations[prefab.index()]
                             .initial_entries
                             .clone();
@@ -276,7 +306,6 @@ impl Pass<'_> {
                             owner: id,
                             effect: Some(effect),
                             usage: Use::Despawn(source),
-                            deferred,
                         },
                     )),
                     _ => {}
@@ -336,11 +365,12 @@ impl Pass<'_> {
         let mut inner_walk = Reachability::new(count);
         let mut outer_walk = Reachability::new(self.out.slots.len() + count);
         let mut reported = HashSet::new();
-        let mut deferred = HashSet::new();
+        let mut serialized = HashSet::new();
         for (i, Accesses { writers, readers }) in table.iter_mut().enumerate() {
             let (context, resource) = keys[i].unwrap();
             let mut wild = &[][..];
-            if matches!(resource, Resource::Data(id) if !matches!(self.kind(id), DeclarationKind::Global { .. } | DeclarationKind::Derive))
+            if (resource == Resource::Entities
+                || matches!(resource, Resource::Data(id) if !matches!(self.kind(id), DeclarationKind::Global { .. } | DeclarationKind::Derive)))
                 && let Some(candidates) = wildcard_by_context.get(&context)
             {
                 wild = candidates;
@@ -415,12 +445,14 @@ impl Pass<'_> {
                     if ordered {
                         continue;
                     }
-                    if conflict == Overlap::Dynamic || left.deferred || right.deferred {
-                        if deferred.insert((key, left.effect, right.effect)) {
+                    if self.order_independent(left.usage, right.usage, resource) {
+                        if let Some(resource) = resource.declaration()
+                            && serialized.insert((key, left.effect, right.effect))
+                        {
                             self.out.order_checks.push(OrderCheck {
                                 first: DeclId::from_index(a),
                                 second: DeclId::from_index(b),
-                                resource: resource.declaration(),
+                                resource,
                                 first_effect: left.effect,
                                 second_effect: right.effect,
                                 first_access: left.usage.access(),
@@ -460,7 +492,7 @@ impl Pass<'_> {
 
     fn conflict_kind(&self, left: Use, right: Use) -> Overlap {
         match (left, right) {
-            (Use::Value(a, a_mode, a_dynamic, _), Use::Value(b, b_mode, b_dynamic, _)) => {
+            (Use::Value(a, a_mode, a_dynamic, ..), Use::Value(b, b_mode, b_dynamic, ..)) => {
                 if a_mode == AccessMode::Presence || b_mode == AccessMode::Presence {
                     return Overlap::Disjoint;
                 }
@@ -493,12 +525,28 @@ impl Pass<'_> {
                 }
                 result
             }
-            (Use::Edit(a), Use::Edit(b) | Use::Value(b, ..))
-            | (Use::Value(b, ..), Use::Edit(a)) => {
-                overlap(&self.out.accesses[a.index()], &self.out.accesses[b.index()])
+            (
+                Use::Edit { path: a, add },
+                Use::Edit {
+                    path: b,
+                    add: other,
+                },
+            ) => self.edit_overlap(a, b, add || other, true),
+            (Use::Edit { path: a, add }, Use::Value(b, ..))
+            | (Use::Value(b, ..), Use::Edit { path: a, add }) => {
+                self.edit_overlap(a, b, add, false)
             }
-            (Use::Despawn(source), Use::Edit(path) | Use::Value(path, ..))
-            | (Use::Edit(path) | Use::Value(path, ..), Use::Despawn(source)) => {
+            (Use::Despawn(source), other @ (Use::Edit { path, .. } | Use::Value(path, ..)))
+            | (other @ (Use::Edit { path, .. } | Use::Value(path, ..)), Use::Despawn(source)) => {
+                if matches!(other, Use::Edit { add: true, .. })
+                    && let AccessRoot::Data { data, .. } = self.out.accesses[path.index()].root
+                    && matches!(
+                        self.kind(data),
+                        DeclarationKind::Relation { acyclic: true, .. }
+                    )
+                {
+                    return Overlap::Dynamic;
+                }
                 match self.out.accesses[path.index()].root {
                     AccessRoot::Data {
                         source: entity,
@@ -527,14 +575,83 @@ impl Pass<'_> {
                     _ => Overlap::Same,
                 }
             }
-            (Use::Presence | Use::Window(_), Use::Publish | Use::Edit(_) | Use::Despawn(_))
-            | (Use::Publish | Use::Edit(_) | Use::Despawn(_), Use::Presence | Use::Window(_)) => {
+            (Use::Edit { path, add }, Use::FixedPair(target))
+            | (Use::FixedPair(target), Use::Edit { path, add }) => {
+                let AccessRoot::Data {
+                    data,
+                    target: Some(actual),
+                    ..
+                } = self.out.accesses[path.index()].root
+                else {
+                    unreachable!()
+                };
+                if add
+                    && matches!(
+                        self.kind(data),
+                        DeclarationKind::Relation {
+                            exclusive: true,
+                            ..
+                        }
+                    )
+                {
+                    Overlap::Dynamic
+                } else {
+                    super::borrow::identity(actual, EntityIdentity::Static(target))
+                }
+            }
+            (Use::FixedPair(_), Use::Publish | Use::Despawn(_))
+            | (Use::Publish | Use::Despawn(_), Use::FixedPair(_)) => Overlap::Dynamic,
+            (Use::FixedPair(_), _) | (_, Use::FixedPair(_)) => Overlap::Disjoint,
+            (Use::Presence | Use::Window(_), Use::Publish | Use::Edit { .. } | Use::Despawn(_))
+            | (Use::Publish | Use::Edit { .. } | Use::Despawn(_), Use::Presence | Use::Window(_)) => {
                 Overlap::Dynamic
             }
+            (Use::Value(_, AccessMode::Presence, ..), Use::Publish)
+            | (Use::Publish, Use::Value(_, AccessMode::Presence, ..)) => Overlap::Dynamic,
             (Use::Presence, _) | (_, Use::Presence) => Overlap::Disjoint,
             (Use::Publish, Use::Value(..)) | (Use::Value(..), Use::Publish) => Overlap::Dynamic,
             (Use::Despawn(a), Use::Despawn(b)) => super::borrow::identity(a, b),
             _ => Overlap::Same,
+        }
+    }
+
+    fn edit_overlap(
+        &self,
+        edit: AccessId,
+        other: AccessId,
+        add: bool,
+        graph_edit: bool,
+    ) -> Overlap {
+        let edit = &self.out.accesses[edit.index()];
+        let other = &self.out.accesses[other.index()];
+        if add
+            && let (AccessRoot::Data { data, source, .. }, AccessRoot::Data { source: other, .. }) =
+                (edit.root, other.root)
+            && let DeclarationKind::Relation { exclusive, acyclic } = self.kind(data)
+        {
+            if acyclic && graph_edit {
+                return Overlap::Dynamic;
+            }
+            if exclusive {
+                return super::borrow::identity(source, other);
+            }
+        }
+        overlap(edit, other)
+    }
+
+    fn order_independent(&self, left: Use, right: Use, resource: Resource) -> bool {
+        match (left, right) {
+            (Use::Despawn(_), Use::Despawn(_)) => true,
+            (Use::Edit { add: false, .. }, Use::Edit { add: false, .. }) => {
+                matches!(resource, Resource::Data(id) if matches!(self.kind(id), DeclarationKind::Relation { .. }))
+            }
+            // Reservation order changes only the assignment of opaque handles.
+            (Use::Publish, Use::Publish | Use::Despawn(_)) | (Use::Despawn(_), Use::Publish)
+                if resource == Resource::Entities =>
+            {
+                true
+            }
+            _ => false,
         }
     }
 
@@ -606,21 +723,68 @@ impl Pass<'_> {
                 |effect| self.out.effects[effect.index()].span,
             )
         };
+        let writer = |usage| {
+            matches!(
+                usage,
+                Use::Value(_, AccessMode::Write, ..)
+                    | Use::Edit { .. }
+                    | Use::Despawn(_)
+                    | Use::Publish
+            )
+        };
+        let (left_write, right_write) = (writer(left.usage), writer(right.usage));
         let mut diagnostic = Diagnostic::new(
             "E328",
             site(right),
             "observable conflict requires explicit order",
         )
-        .note(site(left), "conflicting effect is here")
         .note(
-            self.span(Site::Declaration(resource.declaration())),
-            "shared data declared here",
-        )
-        .help(
-            "use after to observe the earlier publication, or before to observe the previous value",
+            site(left),
+            if left_write {
+                "conflicting write or publication is here"
+            } else {
+                "conflicting observation is here"
+            },
         );
-        for effect in [left.effect, right.effect].into_iter().flatten() {
-            diagnostic = self.witness(diagnostic, effect);
+        if let Some(id) = resource.declaration() {
+            diagnostic = diagnostic.note(
+                self.span(Site::Declaration(id)),
+                "shared data declared here",
+            );
+        }
+        for (candidate, writes) in [(left, left_write), (right, right_write)] {
+            diagnostic = diagnostic.note(
+                self.span(Site::Declaration(DeclId::from_index(candidate.owner))),
+                if writes {
+                    "work that writes or publishes"
+                } else {
+                    "work that observes the data"
+                },
+            );
+        }
+        let common_cadence = self.out.work_slots[left.owner].is_some_and(|slot| {
+            self.out.work_slots[right.owner] == Some(slot)
+                && matches!(self.out.slots[slot.index()].kind, SlotKind::CadenceGroup(_))
+        });
+        diagnostic = diagnostic.help(match (left_write && right_write, common_cadence) {
+            (true, false) => "order either work item after the other; the later write may replace the earlier result or see its effects",
+            (false, false) => "place the observer after the writer to see its published effects, or before the writer to see the previous state",
+            (true, true) => "order either work item after the other for simultaneous deadlines; the later write can see the earlier publication",
+            (false, true) => "for simultaneous deadlines, place the observer after the writer to see its publication, or before it to see the preceding state",
+        });
+        for candidate in [left, right] {
+            if let Some(effect) = candidate.effect {
+                diagnostic = self.witness(diagnostic, effect);
+                if let Use::Value(_, _, _, _, Some(origin)) = candidate.usage {
+                    diagnostic = self.witness(
+                        diagnostic.note(
+                            self.out.effects[origin.index()].span,
+                            "dependency reads this data here",
+                        ),
+                        origin,
+                    );
+                }
+            }
         }
         self.diagnostics.push(diagnostic);
     }

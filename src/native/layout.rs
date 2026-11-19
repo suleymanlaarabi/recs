@@ -58,7 +58,11 @@ impl Layouts {
         let mut active = vec![false; hir.declarations.len()];
         let mut stack = Vec::new();
         for (index, info) in hir.declaration_info.iter().enumerate() {
-            if !matches!(info.kind, DeclarationKind::Component) || result.records[index].is_some() {
+            if !matches!(
+                info.kind,
+                DeclarationKind::Component | DeclarationKind::Relation { .. }
+            ) || result.records[index].is_some()
+            {
                 continue;
             }
             stack.push((

@@ -94,7 +94,7 @@ impl World {
             for entry in entity.initial_entries.clone() {
                 let entry = hir.initial_entries[entry as usize];
                 let StaticKey::Component(key) = entry.key else {
-                    unreachable!("native support excludes initial relations");
+                    continue;
                 };
                 entries.push((key, entry.value));
             }
@@ -177,11 +177,10 @@ impl World {
                 terms
                     .iter()
                     .all(|term| match (term.selector, term.filter) {
-                        (Match::Source, _) | (_, Filter::Optional) => true,
+                        (Match::Source | Match::Pair { .. }, _) | (_, Filter::Optional) => true,
                         (Match::Component(id), filter) => {
                             table.contains(id) != (filter == Filter::Excluded)
                         }
-                        _ => unreachable!("unsupported native query term"),
                     })
                     .then_some(index)
             })
@@ -193,6 +192,8 @@ impl World {
 pub(super) enum Binding {
     Source,
     Column(DeclId),
+    PairData { relation: DeclId, term: u32 },
+    PairTarget(u32),
 }
 
 impl Binding {
@@ -200,15 +201,52 @@ impl Binding {
         let binding = hir.bindings[index as usize];
         match binding.kind {
             BindingKind::Source => Self::Source,
-            BindingKind::Data => {
-                let Match::Component(id) = hir.terms[binding.term as usize].selector else {
-                    unreachable!("unsupported native query binding");
-                };
-                Self::Column(id)
-            }
-            BindingKind::Target => unreachable!("unsupported native query target"),
+            BindingKind::Data => match hir.terms[binding.term as usize].selector {
+                Match::Component(id) => Self::Column(id),
+                Match::Pair { relation, .. } => Self::PairData {
+                    relation,
+                    term: binding.term,
+                },
+                Match::Source => unreachable!("data binding term"),
+            },
+            BindingKind::Target => Self::PairTarget(binding.term),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PairTerm {
+    pub index: u32,
+    pub relation: DeclId,
+    pub target: Option<DeclId>,
+    pub filter: Filter,
+}
+
+pub(super) fn pair_terms(hir: &Hir, query: QueryId) -> Box<[PairTerm]> {
+    hir.queries[query.index()]
+        .terms
+        .clone()
+        .filter_map(|index| {
+            let term = hir.terms[index as usize];
+            match term.selector {
+                Match::Pair { relation, target } => Some(PairTerm {
+                    index,
+                    relation,
+                    target,
+                    filter: term.filter,
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn pair_driver(hir: &Hir, query: QueryId, pairs: &[PairTerm]) -> bool {
+    matches!(pairs, [term] if term.filter == Filter::Required)
+        && hir.queries[query.index()]
+            .terms
+            .clone()
+            .all(|index| !matches!(hir.terms[index as usize].selector, Match::Component(_)))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
