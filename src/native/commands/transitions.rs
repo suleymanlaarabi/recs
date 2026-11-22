@@ -1,7 +1,8 @@
 //! Bind transitions whose source and destination signatures are already known.
 use super::{Action, Plan};
+use crate::ir::{DeclarationKind, Hir};
 use crate::native::world::World;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::native) struct Transition {
@@ -12,6 +13,59 @@ pub(in crate::native) struct Transition {
 }
 
 impl Plan {
+    pub(super) fn seed_tag_transitions(
+        &self,
+        hir: &Hir,
+        world: &mut World,
+        archetypes: &mut BTreeMap<Vec<usize>, usize>,
+    ) {
+        // Bound the image before the cross product of independent tag toggles
+        // can dominate the generated program. Wider layouts use cached edges.
+        const MAX_TABLES: usize = 32;
+        let toggles: BTreeSet<_> = self
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let Action::Mutate { component, add } = command.action else {
+                    return None;
+                };
+                matches!(
+                    hir.declaration_info[component.index()].kind,
+                    DeclarationKind::Tag
+                )
+                .then_some((component.index(), add))
+            })
+            .collect();
+        if toggles.is_empty() {
+            return;
+        }
+        let mut source = 0;
+        while source < world.tables.len() && world.tables.len() < MAX_TABLES {
+            let signature: Vec<_> = world.tables[source]
+                .signature
+                .iter()
+                .map(|id| id.index())
+                .collect();
+            for &(unit, add) in &toggles {
+                let position = signature.binary_search(&unit);
+                if position.is_ok() == add {
+                    continue;
+                }
+                let mut target = signature.clone();
+                if add {
+                    target.insert(position.unwrap_err(), unit);
+                } else {
+                    target.remove(position.unwrap());
+                }
+                world.intern_table(hir, archetypes, &target);
+                if world.tables.len() == MAX_TABLES {
+                    return;
+                }
+            }
+            source += 1;
+        }
+    }
+
     pub(super) fn bind_transitions(
         &mut self,
         world: &World,

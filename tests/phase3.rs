@@ -188,10 +188,7 @@ fn schedule_contracts_groups_and_respects_transitive_orders() {
     ",
     );
     assert_eq!(hir.analysis.slots.len(), 2);
-    assert_eq!(
-        hir.analysis.slots[0].kind,
-        SlotKind::CadenceGroup(Clock::Simulation)
-    );
+    assert_eq!(hir.analysis.slots[0].kind, SlotKind::CadenceGroup);
     assert_eq!(hir.analysis.slots[0].members, 0..2);
     rejects(
         "system A every 1ms before B {} system B before C {} system C every 2ms {}",

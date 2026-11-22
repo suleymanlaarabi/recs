@@ -8,6 +8,7 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
     require(
         module.storage.len() == hir.locals.len()
             && module.stable_locals.len() == hir.locals.len()
+            && module.parameter_locals.len() == hir.locals.len()
             && module.local_types.len() == hir.locals.len(),
         "local table sizes",
     )?;
@@ -15,6 +16,7 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         require(
             module.storage[index] == lower::storage(local)
                 && module.stable_locals[index] == lower::stable_local(local)
+                && module.parameter_locals[index] == matches!(local.origin, Origin::Parameter(_))
                 && module.local_types[index] == local.ty,
             "local storage or stability differs from HIR",
         )?;
@@ -121,6 +123,7 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         require(
             query == scan.query
                 && scan.pairs == world::pair_terms(hir, query)
+                && scan.projections == world::projection_terms(hir, query)
                 && scan.pair_driver == world::pair_driver(hir, query, &scan.pairs)
                 && scan.tables.as_ref()
                     == matches[query.index()]

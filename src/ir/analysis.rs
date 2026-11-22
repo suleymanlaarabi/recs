@@ -215,15 +215,8 @@ pub struct Subscription {
     pub site: ValueId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Clock {
-    Simulation,
-    RealTime,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Cadence {
-    pub clock: Clock,
     pub period_ns: u64,
 }
 
@@ -275,7 +268,7 @@ pub struct HookRoute {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotKind {
     Work(DeclId),
-    CadenceGroup(Clock),
+    CadenceGroup,
 }
 
 #[derive(Clone, Debug)]

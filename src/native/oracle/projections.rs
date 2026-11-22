@@ -1,5 +1,5 @@
 //! Reference projection membership and field reads.
-use super::{Address, Fault, Frame, Machine, Result, Root, Value, member};
+use super::{Address, Fault, Frame, Machine, Result, Root, Value, host::equal, member};
 use crate::ir::{DeclarationKind, FieldId, Hir, Match, Site};
 use crate::native::oracle::world::{Handle, Row};
 use crate::syntax::ast::{DeclId, Filter};
@@ -9,6 +9,8 @@ pub(super) struct Projections {
     order: Vec<DeclId>,
     rows: HashMap<(Handle, DeclId), Row>,
     evaluating: HashSet<(Handle, FieldId)>,
+    versioned: HashSet<DeclId>,
+    published: HashMap<(Handle, DeclId), Value>,
 }
 
 impl Projections {
@@ -53,6 +55,30 @@ impl Projections {
             order,
             rows: HashMap::new(),
             evaluating: HashSet::new(),
+            versioned: hir
+                .analysis
+                .changed_consumers
+                .iter()
+                .flat_map(|&(_, query)| {
+                    hir.queries[query.index()]
+                        .terms
+                        .clone()
+                        .filter_map(|index| {
+                            let term = hir.terms[index as usize];
+                            if term.filter == Filter::Changed
+                                && let Match::Component(id) = term.selector
+                                && matches!(
+                                    hir.declaration_info[id.index()].kind,
+                                    DeclarationKind::Projection
+                                )
+                            {
+                                return Some(id);
+                            }
+                            None
+                        })
+                })
+                .collect(),
+            published: HashMap::new(),
         }
     }
 
@@ -62,6 +88,39 @@ impl Projections {
 }
 
 impl Machine<'_> {
+    pub(super) fn publish_projection_changes(&mut self) -> Result<()> {
+        if self.projections.versioned.is_empty() {
+            return Ok(());
+        }
+        let mut keys: Vec<_> = self
+            .projections
+            .rows
+            .keys()
+            .copied()
+            .filter(|&(_, id)| self.projections.versioned.contains(&id))
+            .collect();
+        keys.sort_unstable_by_key(|&(entity, id)| (id.index(), entity));
+        let mut previous = std::mem::take(&mut self.projections.published);
+        for (entity, id) in keys {
+            let root = Root::Data(entity, id);
+            let value = self.read_value(&Address {
+                root,
+                fields: Vec::new(),
+            })?;
+            if previous
+                .remove(&(entity, id))
+                .is_none_or(|old| !equal(&old, &value))
+            {
+                self.host.touch(root);
+            }
+            self.projections.published.insert((entity, id), value);
+        }
+        for (entity, id) in previous.into_keys() {
+            self.host.remove(Root::Data(entity, id));
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_projection_membership(&mut self) {
         self.projections.rows.clear();
         for &id in &self.projections.order {

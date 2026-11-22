@@ -765,7 +765,7 @@ impl Pass<'_> {
         }
         let common_cadence = self.out.work_slots[left.owner].is_some_and(|slot| {
             self.out.work_slots[right.owner] == Some(slot)
-                && matches!(self.out.slots[slot.index()].kind, SlotKind::CadenceGroup(_))
+                && matches!(self.out.slots[slot.index()].kind, SlotKind::CadenceGroup)
         });
         diagnostic = diagnostic.help(match (left_write && right_write, common_cadence) {
             (true, false) => "order either work item after the other; the later write may replace the earlier result or see its effects",

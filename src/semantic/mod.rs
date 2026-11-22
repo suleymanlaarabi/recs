@@ -354,8 +354,6 @@ impl Checker<'_, '_> {
                             | "Startup"
                             | "Update"
                             | "Shutdown"
-                            | "real_time"
-                            | "simulation"
                     )
                 {
                     self.error("E301", name.span, "name is reserved by the language");
@@ -790,12 +788,6 @@ impl Checker<'_, '_> {
             self.hir.declarations[index].period =
                 Some(self.owned(cadence.period, Some(Type::Duration), false));
             self.initial = Initial::Runtime;
-            if let Some(clock) = cadence.clock {
-                match self.spelling(clock) {
-                    "real_time" => self.hir.declarations[index].real_time = true,
-                    _ => self.error("E303", clock.span, "expected the real_time clock"),
-                }
-            }
         }
         let start = self.hir.orders.len() as u32;
         for order in self.ast.orders(schedule.order) {

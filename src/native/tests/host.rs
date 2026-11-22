@@ -140,7 +140,7 @@ fn reference_trace(
 }
 
 #[test]
-fn reference_projection_aliases_refresh_and_copies_keep_their_value() {
+fn projection_aliases_refresh_and_copies_keep_their_value() {
     let source = source(
         r#"
 struct Item(count: u32 = 1u32)
@@ -156,8 +156,19 @@ fn edit(item: &mut u32, caption: &Caption) {
     println("{saved.text}/{caption.text}");
 }
 
+fn read_label(label: &string) { println(label); }
+fn read_caption(caption: &Caption) { read_label(&caption.text); }
+fn edit_label(item: &mut u32, label: &string) {
+    item = 4u32;
+    read_label(&label);
+    item = 1u32;
+}
+
 system Edit in Startup for (item: Item, caption: Caption) {
     edit(&mut item.count, &caption);
+    let saved = copy(caption);
+    edit_label(&mut item.count, &caption.text);
+    read_caption(&saved);
     row.remove(Item);
     println(caption.text);
 }
@@ -175,11 +186,20 @@ system Back in Startup after Gone {
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
     machine.startup(&module).unwrap();
-    assert_eq!(machine.stdout, "1/2\n1/1\n1\nabsent\n3\n");
+    assert_eq!(machine.stdout, "1/2\n1/1\n4\n1\n1\nabsent\n3\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
 }
 
 #[test]
-fn reference_row_reactions_keep_field_invalidations_and_reset_on_reentry() {
+fn row_reactions_keep_field_invalidations_and_reset_on_reentry() {
     let source = source(
         r#"
 struct Item(count: u32)
@@ -218,6 +238,107 @@ system UpdateRow for (view: View, text: Text)
         .run(&module, Time::Finite(6), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "1:0\n2:1\n5:1\n5:1\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "6", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn changed_projection_windows_use_published_values() {
+    let source = source(
+        r#"
+struct Item(count: u32)
+derive View for (item: Item) { visible = item.count / 2u32; }
+row { Item: {0u32} }
+query Updated(view: changed View)
+mut tick = 0u32;
+mut total = 0u32;
+
+system Edit {
+    tick += 1;
+    if let item = row[Item] {
+        if tick == 2 { item.count = 1u32; }
+        if tick == 3 { item.count = 2u32; }
+        if tick == 4 { item.count = 6u32; item.count = 3u32; }
+    }
+    if tick == 5 { row.remove(Item); }
+    if tick == 6 { row.add(Item, {3u32}); }
+}
+system Inspect after Edit {
+    for view in Updated { total += 1u32 + view.visible; }
+    for view in Updated { total += 1u32 + view.visible; }
+    println(total);
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(6), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "2\n2\n6\n6\n6\n10\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "6", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn row_reactions_index_complete_relation_matches() {
+    let source = source(
+        r#"
+relation Weight(value: u32)
+first {}
+second {}
+third {}
+row { (Weight, first): {1u32} (Weight, second): {1u32} }
+mut tick = 0u32;
+mut count = 0u32;
+system Edit {
+    tick += 1;
+    if tick == 2 { row.remove((Weight, first)); }
+    if tick == 3 { row.add((Weight, third), {1u32}); }
+    if tick == 4 {
+        if let weight = row[(Weight, second)] { weight.value = 3u32; }
+    }
+    if tick == 5 {
+        if let weight = row[(Weight, second)] { weight.value = 3u32; }
+    }
+}
+system Observe for (weight: (Weight, target)) when changed weight.value after Edit {
+    count += weight.value;
+}
+system Summary after Observe { println(count); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(5), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "2\n2\n3\n6\n9\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "5", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
 }
 
 #[test]
@@ -656,7 +777,7 @@ mut trace = "";
 fn timing() -> string { return "{time.elapsed}/{time.delta}"; }
 system Slow every 3ns before Fast { trace = "{trace} S{timing()}"; }
 system Fast every 2ns { trace = "{trace} F{timing()}"; }
-system Real every 3ns using real_time after Slow { trace = "{trace} R{timing()}"; }
+system Equal every 3ns after Slow before Fast { trace = "{trace} R{timing()}"; }
 system Predict in Steps { trace = "{trace} P{timing()}"; }
 system Apply in Steps after Predict { trace = "{trace} A{timing()}"; }
 system Draw in Render { trace = "{trace} D"; }
@@ -676,7 +797,7 @@ system Draw in Render { trace = "{trace} D"; }
         assert_eq!(output, expected);
         assert_eq!(
             output.lines().last().unwrap(),
-            "2 14 14  F2ns/7ns S3ns/7ns F4ns/7ns S6ns/7ns R7ns/7ns P5ns/7ns A5ns/7ns D F6ns/7ns F8ns/7ns S9ns/7ns R14ns/7ns P10ns/7ns A10ns/7ns D"
+            "2 14 14  F2ns/7ns S3ns/7ns R3ns/7ns F4ns/7ns S6ns/7ns R6ns/7ns P5ns/7ns A5ns/7ns D F6ns/7ns F8ns/7ns S9ns/7ns R9ns/7ns P10ns/7ns A10ns/7ns D"
         );
     }
 }
@@ -800,13 +921,20 @@ system Edit {
     }
     if tick == 2 { selected = second; }
     if tick == 3 { second.remove(Health); }
+    if tick == 4 {
+        if let health = first[Health] { health.value = 9; }
+    }
 }
 system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
 "#,
     );
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
-    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let current = declaration(&hir, &source, "Current");
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "").replace(
+        r"putchar('\n');",
+        &format!(r"putchar('\n'); if (kind == 2 && recs_reads_{current}.epoch != 5) exit(97);"),
+    );
     let expected = reference_trace(&hir, trace, 4, 1, 8);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
@@ -893,6 +1021,67 @@ on Step(step) {
             output.lines().collect::<Vec<_>>(),
             ["0 0 0 ", "1 1 1  1 2", "1 2 2  1 2 3 4", "2 2 2  1 2 3 4"]
         );
+    }
+}
+
+#[test]
+fn event_guards_acknowledge_changes_and_publish_after_acceptance() {
+    let source = source(
+        r#"
+struct Data(value: u32)
+item { Data: {0} }
+state Gate { Open, Closed }
+query Updates(data: changed Data)
+phase Draw after Update
+event Request(value: u32)
+event Report(value: u32)
+mut tick = 0u32;
+mut trace = "";
+
+fn accept() -> bool {
+    mut ready = false;
+    for data in Updates { ready = true; }
+    if ready && Gate.Open {
+        transition Gate.Closed;
+        emit Report(2);
+    }
+    return ready;
+}
+
+system Produce {
+    tick += 1;
+    if tick == 3 {
+        if let data = item[Data] { data.value += 1; }
+    }
+    emit Request(tick);
+    if tick == 1 { emit Report(1); }
+}
+on Request(message) as Apply in Draw when accept() {
+    trace = "{trace} request={message.value}";
+}
+on Report(message) as OpenReport in Draw when Gate.Open after Apply {
+    trace = "{trace} open={message.value}";
+}
+on Report(message) as ClosedReport in Draw when Gate.Closed after OpenReport {
+    trace = "{trace} closed={message.value}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let expected = reference_trace(&hir, trace, 3, 1, 8);
+    assert_eq!(
+        expected.lines().last().unwrap(),
+        "2 3 3  request=1 open=1 closed=2 request=3"
+    );
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "3", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), expected.as_bytes());
     }
 }
 
@@ -1136,7 +1325,7 @@ system Sample every 2ns when active() && changed score after Edit {
 }
 
 #[test]
-fn separate_state_publications_restart_both_clocks_and_one_wave_chain_keeps_them() {
+fn separate_state_publications_restart_cadences_and_one_wave_chain_keeps_them() {
     let source = source(
         r#"
 state Mode { Running, Paused, ResumeInHook }
@@ -1155,7 +1344,7 @@ system Resume after Pause {
 system Physics every 16ms when Mode.Running after Resume {
     trace = "{trace} S{time.elapsed}/{time.delta}";
 }
-system Real every 16ms using real_time when Mode.Running after Physics {
+system Observe every 16ms when Mode.Running after Physics {
     trace = "{trace} R{time.elapsed}/{time.delta}";
 }
 "#,
@@ -1177,6 +1366,44 @@ system Real every 16ms using real_time when Mode.Running after Physics {
     for opt in OPTIMIZATIONS {
         let result = Command::new(scratch.build(&harness, opt))
             .args(["--ticks", "4", "--tick-period", "16ms"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), expected.as_bytes());
+    }
+}
+
+#[test]
+fn cadence_reactivation_from_a_late_step_uses_the_frame_time() {
+    let source = source(
+        r#"
+state Mode { Paused, Running }
+mut trace = "";
+system Resume every 10ms when Mode.Paused {
+    trace = "{trace} resume:{time.elapsed}/{time.delta}";
+    transition Mode.Running;
+}
+system Physics every 16ms when Mode.Running after Resume {
+    trace = "{trace} physics:{time.elapsed}/{time.delta}";
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let trace = declaration(&hir, &source, "trace");
+    let expected = reference_trace(&hir, trace, 2, 32_000_000, 8);
+    assert_eq!(
+        expected.lines().collect::<Vec<_>>(),
+        [
+            "0 0 0 ",
+            "1 32000000 32000000  resume:10000000ns/32000000ns",
+            "1 64000000 64000000  resume:10000000ns/32000000ns physics:48000000ns/32000000ns physics:64000000ns/32000000ns",
+            "2 64000000 64000000  resume:10000000ns/32000000ns physics:48000000ns/32000000ns physics:64000000ns/32000000ns",
+        ],
+    );
+    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&harness, opt))
+            .args(["--ticks", "2", "--tick-period", "32ms"])
             .output()
             .unwrap();
         assert_eq!(success(result), expected.as_bytes());

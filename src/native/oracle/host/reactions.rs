@@ -236,7 +236,7 @@ fn field_value<'a>(hir: &Hir, mut value: &'a Value, address: &Address) -> &'a Va
     value
 }
 
-fn equal(left: &Value, right: &Value) -> bool {
+pub(in crate::native::oracle) fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Scalar(Constant::F32(a)), Value::Scalar(Constant::F32(b))) => {
             a.to_bits() == b.to_bits()

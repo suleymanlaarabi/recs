@@ -1,6 +1,6 @@
 //! Reference scheduling by scanning each cadence group for its next deadline.
 use super::{Fault, Machine, Result};
-use crate::ir::{Cadence, Clock, Flow, LocalId, Operation, Phase, SlotKind, ValueId};
+use crate::ir::{Cadence, Flow, LocalId, Operation, Phase, SlotKind, ValueId};
 use crate::native::ecs;
 use crate::syntax::ast::{DeclId, Unary};
 use std::ops::Range;
@@ -20,8 +20,8 @@ impl Machine<'_> {
         let mut adjacent = facts.adjacent.iter().peekable();
         for phase in &facts.phases {
             match phase.phase {
-                Phase::Custom(id) if let Some(cadence) = facts.cadences[id.index()] => {
-                    self.run_deadlines(module, &[id], cadence.clock, budget, Some(&phase.slots))?;
+                Phase::Custom(id) if facts.cadences[id.index()].is_some() => {
+                    self.run_deadlines(module, &[id], budget, Some(&phase.slots))?;
                 }
                 Phase::Startup | Phase::Shutdown => {}
                 _ => self.run_slots(module, phase.slots.clone(), budget)?,
@@ -44,10 +44,9 @@ impl Machine<'_> {
             let slot = &facts.slots[index as usize];
             match slot.kind {
                 SlotKind::Work(id) => self.invoke(module, id, true)?,
-                SlotKind::CadenceGroup(clock) => self.run_deadlines(
+                SlotKind::CadenceGroup => self.run_deadlines(
                     module,
                     &facts.members[slot.members.start as usize..slot.members.end as usize],
-                    clock,
                     budget,
                     None,
                 )?,
@@ -60,11 +59,10 @@ impl Machine<'_> {
         &mut self,
         module: &ecs::Module<'_>,
         members: &[DeclId],
-        clock: Clock,
         budget: u32,
         phase: Option<&Range<u32>>,
     ) -> Result<()> {
-        let now = self.clock(clock);
+        let now = self.host.simulation;
         loop {
             let Some((deadline, _, owner)) = members
                 .iter()
@@ -83,20 +81,11 @@ impl Machine<'_> {
             }
             let cadence = self.hir.analysis.cadences[owner.index()].unwrap();
             let timer = &mut self.host.timers[owner.index()];
-            let origin = match clock {
-                Clock::Simulation => {
-                    if timer.steps == budget {
-                        break;
-                    }
-                    timer.steps += 1;
-                    self.host.elapsed = deadline;
-                    deadline
-                }
-                Clock::RealTime => {
-                    self.host.elapsed = now;
-                    now - (now - deadline) % cadence.period_ns
-                }
-            };
+            if timer.steps == budget {
+                break;
+            }
+            timer.steps += 1;
+            self.host.elapsed = deadline;
             if let Some(slots) = phase {
                 self.run_slots(module, slots.clone(), budget)?;
             } else {
@@ -104,17 +93,10 @@ impl Machine<'_> {
             }
             if self.host.timers[owner.index()].deadline == Some(deadline) {
                 self.host.timers[owner.index()].deadline =
-                    Some(self.next_deadline(owner, cadence, origin)?);
+                    Some(self.next_deadline(owner, cadence, deadline)?);
             }
         }
         Ok(())
-    }
-
-    fn clock(&self, clock: Clock) -> u64 {
-        match clock {
-            Clock::RealTime => self.host.real,
-            Clock::Simulation => self.host.simulation,
-        }
     }
 
     fn next_deadline(&self, id: DeclId, cadence: Cadence, origin: u64) -> Result<u64> {
@@ -137,7 +119,7 @@ impl Machine<'_> {
             if !active {
                 self.host.timers[index].deadline = None;
             } else if self.host.timers[index].deadline.is_none() {
-                let now = self.clock(cadence.clock);
+                let now = self.host.simulation;
                 self.host.timers[index].deadline =
                     Some(self.next_deadline(DeclId::from_index(index), cadence, now)?);
             }

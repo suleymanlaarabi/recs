@@ -32,7 +32,9 @@ impl C<'_, '_> {
                 "#define RECS_STATE_TIMER_ROUTES {timer_routes}"
             ));
         }
-        if !self.module.host.state_derives.is_empty() {
+        if !self.module.host.state_derives.is_empty()
+            || !self.module.host.state_projections.is_empty()
+        {
             self.line(format_args!("#define RECS_STATE_DERIVATION_ROUTES"));
         }
         if !self.module.host.cascading_hooks.is_empty() {
@@ -55,7 +57,9 @@ impl C<'_, '_> {
                 self.line(format_args!("static void recs_changed_{machine}(void);"));
                 initializer.push(format!(".changed = recs_changed_{machine}"));
             }
-            if self.module.host.state_derives.contains_key(&machine) {
+            if self.module.host.state_derives.contains_key(&machine)
+                || self.module.host.state_projections.contains(&machine)
+            {
                 self.line(format_args!("static void recs_committed_{machine}(void);"));
                 initializer.push(format!(".committed = recs_committed_{machine}"));
             }
@@ -126,13 +130,18 @@ impl C<'_, '_> {
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }
-            if let Some(derives) = self.module.host.state_derives.get(&machine) {
+            let derives = self.module.host.state_derives.get(&machine);
+            let projections = self.module.host.state_projections.contains(&machine);
+            if derives.is_some() || projections {
                 self.line(format_args!(
                     "static void recs_committed_{machine}(void) {{"
                 ));
                 self.indent += 1;
-                for id in derives {
+                for id in derives.into_iter().flatten() {
                     self.invalidate_derivation(*id);
+                }
+                if projections {
+                    self.line(format_args!("recs_invalidate_projections();"));
                 }
                 self.indent -= 1;
                 self.line(format_args!("}}"));

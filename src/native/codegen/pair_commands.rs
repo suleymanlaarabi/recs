@@ -42,6 +42,9 @@ impl C<'_, '_> {
             self.line(format_args!(
                 "recs_store_pair_{relation}(cmd.entity, payload->t0{value}, cmd.site{check});"
             ));
+            if plan.data {
+                self.record_structural_row_write(relation, "cmd.entity", "payload->t0", "cmd.site");
+            }
             if !plan.data {
                 for field in command.fields.iter().filter(|field| field.owned) {
                     self.drop_value(field.key.ty(), &format!("payload->{}", field.key.name()));

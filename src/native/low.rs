@@ -2,7 +2,8 @@ use crate::ir::{
     Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, QueryId, Site, Type, ValueId,
 };
 use crate::source::Span;
-use crate::syntax::ast::{Binary, DeclId, Unary};
+use crate::syntax::ast::{Binary, DeclId, Filter, Unary};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 macro_rules! id {
@@ -47,6 +48,7 @@ pub(super) struct Scan {
     pub tables: std::rc::Rc<[usize]>,
     pub bindings: Box<[(LocalId, super::world::Binding)]>,
     pub pairs: Box<[super::world::PairTerm]>,
+    pub projections: Box<[(DeclId, Filter)]>,
     pub pair_driver: bool,
 }
 
@@ -241,6 +243,13 @@ pub(super) struct Global {
     pub initial: ConstantId,
 }
 
+pub(super) struct Projection {
+    pub bindings: Vec<(LocalId, super::world::Binding)>,
+    pub components: Vec<(DeclId, Filter)>,
+    pub pairs: Box<[super::world::PairTerm]>,
+    pub fields: Vec<(FieldId, Expression)>,
+}
+
 pub(super) struct Module<'a> {
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,
@@ -252,6 +261,7 @@ pub(super) struct Module<'a> {
     pub local_types: Vec<Type>,
     pub storage: Vec<Storage>,
     pub stable_locals: Vec<bool>,
+    pub parameter_locals: Vec<bool>,
     pub world: super::world::World,
     pub loans: super::loans::Plan,
     pub world_use: super::world::WorldUse,
@@ -260,6 +270,7 @@ pub(super) struct Module<'a> {
     pub constant_fields: &'a [ConstantId],
     pub globals: Vec<Option<Global>>,
     pub functions: Vec<Option<Function>>,
+    pub projections: BTreeMap<usize, Projection>,
     pub host: super::publication::Plan,
     pub blocks: Vec<Block>,
     pub steps: Vec<Step>,

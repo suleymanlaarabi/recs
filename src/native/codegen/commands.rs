@@ -41,6 +41,11 @@ impl C<'_, '_> {
         }
         self.line(format_args!("static void recs_publish_commands(void) {{"));
         self.indent += 1;
+        if !self.module.projections.is_empty() && plan.has_spawn() {
+            self.line(format_args!(
+                "recs_grow_projections(recs_slot_count, \"projection storage\");"
+            ));
+        }
         let cursor = if plan.owns_payloads() {
             "recs_command_next"
         } else {
@@ -77,6 +82,12 @@ impl C<'_, '_> {
         self.line(format_args!("recs_command_count = 0;"));
         if plan.has_payloads() {
             self.line(format_args!("recs_payload_used = 0;"));
+        }
+        if !self.module.projections.is_empty() {
+            self.line(format_args!("recs_invalidate_projections();"));
+        }
+        if !self.module.host.row_reactions.is_empty() {
+            self.line(format_args!("recs_rows_dirty = true;"));
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -135,6 +146,7 @@ impl C<'_, '_> {
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
+                self.clear_projection_rows("(uint32_t)cmd.entity");
                 if !self.module.relations.is_empty() {
                     self.line(format_args!("recs_unlink_entity(cmd.entity);"));
                 }
@@ -184,6 +196,9 @@ impl C<'_, '_> {
         for (field, component) in fields {
             let ty = field.key.ty();
             let key = component.index();
+            if replace {
+                self.record_structural_row_write(key, "cmd.entity", "0", "cmd.site");
+            }
             if replace && self.module.host.versioned.contains(&key) {
                 self.line(format_args!(
                     "recs_mark_change(&recs_versions_{table}_{key}, {row}, cmd.site);"
@@ -377,6 +392,10 @@ impl C<'_, '_> {
 
     pub(super) fn publish_commands(&mut self, id: DeclId) {
         let stages = self.module.host.for_work(&self.module.schedule, id);
+        self.publish_stage_commands(stages);
+    }
+
+    pub(super) fn publish_stage_commands(&mut self, stages: &crate::native::publication::Stages) {
         if !stages.structure {
             return;
         }

@@ -28,6 +28,22 @@ pub(super) type Plan = BTreeMap<usize, Relation>;
 
 pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
     let mut used = Plan::new();
+    for projection in module.projections.values() {
+        for term in &projection.pairs {
+            use_relation(&mut used, hir, term.relation).indexes |= if term.target.is_some() {
+                IDENTITY
+            } else {
+                SOURCE
+            };
+        }
+        for &(local, binding) in &projection.bindings {
+            if let super::world::Binding::PairData { relation, .. } = binding
+                && module.world_use.locals[local.index()]
+            {
+                use_relation(&mut used, hir, relation).data = true;
+            }
+        }
+    }
     for scan in &module.scans {
         if !scan.tables.is_empty() || module.commands.creates_tables() {
             for term in &scan.pairs {

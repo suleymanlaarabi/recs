@@ -81,28 +81,6 @@ fn emit_with_limit(
             "record exceeds target object size",
         )]),
     })?;
-    let event_guard_errors: Vec<_> = low
-        .host
-        .handlers
-        .keys()
-        .filter_map(|&handler| {
-            if low.host.guard_publishes[handler] {
-                let condition = hir.declarations[handler]
-                    .condition
-                    .expect("effectful event guard");
-                Some(Diagnostic::new(
-                    "N004",
-                    hir.values[condition.index()].span,
-                    "native event eligibility requires a read-only condition without changed queries",
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if !event_guard_errors.is_empty() {
-        return Err(CompileError::Unsupported(event_guard_errors));
-    }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     Ok(codegen::emit(source, verified, max_catch_up))
 }

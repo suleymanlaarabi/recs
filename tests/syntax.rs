@@ -183,6 +183,7 @@ fn rejects_invalid_shapes_at_their_tokens() {
         ("entity0 { (R entity1) }", "E201", "entity1"),
         ("query Q(p: ?!)", "E201", "!"),
         ("system S every 1s in Update {}", "E205", "in"),
+        ("system S every 1s using real_time {}", "E201", "using"),
         ("system S in Update in Update {}", "E205", "in Update {}"),
         ("system S before A every 1s {}", "E205", "every"),
         ("phase P when active", "E205", "when"),
@@ -268,9 +269,8 @@ fn recovers_across_lists_blocks_and_declarations_and_bounds_nesting() {
 #[test]
 fn parses_numeric_units_and_the_full_scheduling_clause_sequence() {
     let text = "state Game { Playing }\nstruct Item(count: u32)\nderive show = true;\nphase Rows after Update\n\
-        system Refresh in Rows for (item: Item) every 1.25ms using real_time when Game.Playing && changed (item.count, show) before Draw after Add {}\n\
+        system Refresh in Rows for (item: Item) every 1.25ms when Game.Playing && changed (item.count, show) before Draw after Add {}\n\
         system Add in Rows {}\nsystem Draw in Rows {}";
-    let input = source(text);
     let ast = valid(text);
     let Decl::System { schedule, .. } = ast.declarations().nth(4).unwrap().1.kind else {
         panic!("expected system")
@@ -281,10 +281,6 @@ fn parses_numeric_units_and_the_full_scheduling_clause_sequence() {
     let period = ast.expression(cadence.period);
     assert!(matches!(period.kind, Expr::Number(Number::Milliseconds)));
     assert_eq!(&text[period.span.range()], "1.25ms");
-    assert_eq!(
-        ast.spelling(&input, cadence.clock.unwrap().symbol),
-        Some("real_time")
-    );
     let Expr::Binary {
         op: Binary::And,
         right,

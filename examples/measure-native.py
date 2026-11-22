@@ -429,7 +429,7 @@ def direct_migration(code):
     begin = code.index("    if (from == last) {",
                        code.index("static inline uint32_t recs_migrate"))
     end = code.index("    slot->row = to;", begin)
-    return code[:begin] + """\
+    return "#define RECS_TEST_GENERIC_MIGRATION\n" + code[:begin] + """\
     recs_r0 *destination = target->entries[0].base;
     recs_r0 *origin = source->entries[0].base;
     destination[to] = origin[from];

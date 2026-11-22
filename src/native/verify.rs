@@ -111,6 +111,27 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
                 .map_err(|error| format!("declaration {index}: {error}"))?;
         }
     }
+    for (&index, projection) in &module.projections {
+        let decl = get(&hir.declarations, index)?;
+        require(
+            world::projection(hir, DeclId::from_index(index))
+                && projection.fields.len() == decl.fields.len(),
+            "projection declaration",
+        )?;
+        let scope = decl
+            .row_locals
+            .clone()
+            .next_back()
+            .map(|row| hir.local_lists[row as usize]);
+        for ((field, expr), expected) in projection.fields.iter().zip(decl.fields.clone()) {
+            let info = get(&hir.fields, expected as usize)?;
+            require(
+                field.index() == expected as usize && info.projection_value == Some(expr.origin),
+                "projection field expression",
+            )?;
+            verifier.expression(expr, scope, info.ty)?;
+        }
+    }
     require(
         verifier.step_used.iter().all(|&used| used),
         "unverified instructions",
@@ -219,6 +240,25 @@ struct Verifier<'a, 'h> {
 }
 
 impl<'a> Verifier<'a, '_> {
+    fn expression(&mut self, expr: &Expression, scope: Option<LocalId>, expected: Type) -> Result {
+        self.temps = expr.temps.clone();
+        self.scope = scope;
+        self.region = self.module.blocks.len();
+        self.live = 0;
+        self.live_views = 0;
+        self.sequence.prepare_expression(self.ecs.hir, expr.origin);
+        self.steps(expr.code.clone(), true, &mut std::iter::empty())?;
+        require(
+            self.take(expr.result)? == expected,
+            "scheduled expression type",
+        )?;
+        require(
+            self.live == 0 && self.scope == scope,
+            "scheduled expression cleanup",
+        )?;
+        self.sequence.finish()
+    }
+
     fn function(&mut self, owner: DeclId, function: &Function) -> Result {
         let hir = self.ecs.hir;
         let decl = get(&hir.declarations, owner.index())?;
@@ -272,38 +312,21 @@ impl<'a> Verifier<'a, '_> {
                     && expr.temps.end <= body_temps.end,
                 "scheduled expression temporary range",
             )?;
-            self.temps = expr.temps.clone();
             body_temps.start = expr.temps.end;
             require(
                 function.parameters.is_empty(),
                 "scheduled expression parameters",
             )?;
-            self.scope = decl
+            let scope = decl
                 .row_locals
                 .clone()
                 .next_back()
                 .map(|row| hir.local_lists[row as usize]);
-            self.region = self.module.blocks.len();
-            self.live = 0;
-            self.live_views = 0;
-            self.sequence.prepare_expression(hir, expr.origin);
-            self.steps(expr.code.clone(), true, &mut std::iter::empty())?;
-            let ty = self.take(expr.result)?;
-            require(
-                ty == if derived { function.result } else { Type::Bool },
-                "scheduled expression type",
+            self.expression(
+                expr,
+                scope,
+                if derived { function.result } else { Type::Bool },
             )?;
-            require(
-                self.live == 0
-                    && self.scope
-                        == decl
-                            .row_locals
-                            .clone()
-                            .next_back()
-                            .map(|row| hir.local_lists[row as usize]),
-                "scheduled expression cleanup",
-            )?;
-            self.sequence.finish()?;
         }
         self.temps = body_temps;
         for index in function.blocks.clone() {
@@ -458,11 +481,14 @@ impl<'a> Verifier<'a, '_> {
                             require(
                                 plan.bindings.iter().any(|&(local, binding)| {
                                     local == source
-                                        && matches!(
-                                            binding,
+                                        && match binding {
                                             world::Binding::PairData { .. }
-                                                | world::Binding::PairTarget(_)
-                                        )
+                                            | world::Binding::PairTarget(_) => true,
+                                            world::Binding::Column(component) => {
+                                                world::projection(hir, component)
+                                            }
+                                            world::Binding::Source => false,
+                                        }
                                 }),
                                 "optional pair binding origin",
                             )?;

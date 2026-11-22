@@ -49,6 +49,7 @@ impl C<'_, '_> {
         }
         self.initialize_change_addresses();
         self.initialize_derivation();
+        self.publish_row_observations();
         for id in &self.module.schedule.facts.initial_hooks {
             if let Some(span) = plan.cascading_hooks.get(&id.index()) {
                 let site = super::c::location(self.source, &self.lines, *span);
@@ -101,6 +102,8 @@ impl C<'_, '_> {
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
         self.drop_events();
         self.drop_changes();
+        self.drop_projections();
+        self.drop_row_reactions();
         if !plan.cascading_hooks.is_empty() {
             self.line(format_args!("free(recs_transition_notes);"));
         }
@@ -130,19 +133,26 @@ impl C<'_, '_> {
             "static void recs_tick(uint64_t simulation, uint64_t real{parameter}) {{"
         ));
         self.indent += 1;
-        self.freeze_cadence_clocks();
+        if self.has_state_cadences() {
+            self.line(format_args!("recs_simulation = simulation;"));
+        }
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
         if plan.time_delta {
-            if plan.frame_delta.derives.is_empty() {
+            if plan.frame_delta.derives.is_empty() && !plan.projection_delta {
                 self.line(format_args!("recs_delta = delta;"));
             } else {
                 self.line(format_args!("if (recs_delta != delta) {{"));
                 self.indent += 1;
                 self.line(format_args!("recs_delta = delta;"));
+                if plan.projection_delta {
+                    self.line(format_args!("recs_invalidate_projections();"));
+                    self.publish_projection_changes();
+                }
                 for &id in &plan.frame_delta.derives {
                     self.invalidate_derivation(id);
                 }
                 self.notify(&plan.frame_delta);
+                self.publish_row_observations();
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }

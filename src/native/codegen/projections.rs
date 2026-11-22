@@ -1,0 +1,727 @@
+//! Emit typed, lazy field caches for virtual component rows.
+use super::c::{C, c_type, t};
+use crate::ir::{FieldId, LocalId, Type};
+use crate::native::low::{Address, Expression, PlaceId, Storage};
+use crate::native::world::{Binding, PairTerm, STATIC_HANDLE_BASE};
+use crate::syntax::ast::{DeclId, Filter};
+use std::collections::BTreeSet;
+
+struct FixedInput {
+    local: LocalId,
+    fields: Vec<FieldId>,
+    ty: Type,
+}
+
+impl C<'_, '_> {
+    pub(super) fn projection_storage(&mut self) {
+        if self.module.projections.is_empty() {
+            return;
+        }
+        self.line(format_args!("static uint64_t recs_projection_epoch = 1;"));
+        self.line(format_args!(
+            "static inline void recs_invalidate_projections(void);"
+        ));
+        for (&id, projection) in &self.module.projections {
+            let record = Type::Record(DeclId::from_index(id));
+            let ty = c_type(record);
+            self.use_type(record);
+            self.line(format_args!("typedef struct {{"));
+            self.indent += 1;
+            self.line(format_args!("{ty} value;"));
+            self.line(format_args!("uint64_t entity;"));
+            if self.module.host.versioned_projections.contains(&id) {
+                self.line(format_args!("{ty} published;"));
+                self.line(format_args!("uint64_t published_version;"));
+            }
+            for (field, expression) in &projection.fields {
+                let field = field.index();
+                self.line(format_args!("uint64_t version_{field};"));
+                if self.module.host.projection_cycles.contains(&field) {
+                    self.line(format_args!("bool evaluating_{field};"));
+                }
+                for (index, input) in self
+                    .fixed_projection_inputs(id, expression)
+                    .iter()
+                    .enumerate()
+                {
+                    self.use_type(input.ty);
+                    let ty = c_type(input.ty);
+                    self.line(format_args!("{ty} input_{field}_{index};"));
+                }
+            }
+            self.indent -= 1;
+            self.line(format_args!("}} recs_projection_{id};"));
+            let slots = self.module.world.entities.len().max(1);
+            self.line(format_args!(
+                "static recs_projection_{id} recs_projection_image_{id}[{slots}];"
+            ));
+            if self.module.commands.has_spawn() {
+                self.line(format_args!("static recs_projection_{id} *recs_projection_rows_{id} = recs_projection_image_{id};"));
+            } else {
+                self.line(format_args!(
+                    "#define recs_projection_rows_{id} recs_projection_image_{id}"
+                ));
+            }
+            self.line(format_args!(
+                "static const {ty} *recs_find_{id}(uint64_t entity);"
+            ));
+            for (field, _) in &projection.fields {
+                let field = field.index();
+                self.line(format_args!(
+                    "static void recs_refresh_projection_{field}(recs_projection_{id} *row);"
+                ));
+            }
+            if !self.module.host.projection_parameters.is_empty() {
+                self.line(format_args!(
+                    "static void recs_refresh_projected_{id}(void *, uint32_t);"
+                ));
+            }
+        }
+        if self.module.commands.has_spawn() {
+            let slots = self.module.world.entities.len().max(1);
+            self.line(format_args!(
+                "static uint32_t recs_projection_capacity = {slots};"
+            ));
+            self.line(format_args!(
+                "static void recs_grow_projections(uint32_t count, const char *site) {{"
+            ));
+            self.indent += 1;
+            self.line(format_args!(
+                "if (count <= recs_projection_capacity) return;"
+            ));
+            self.line(format_args!("size_t limit = UINT32_MAX;"));
+            for &id in self.module.projections.keys() {
+                self.line(format_args!("if (limit > PTRDIFF_MAX / sizeof(recs_projection_{id})) limit = PTRDIFF_MAX / sizeof(recs_projection_{id});"));
+            }
+            self.line(format_args!("if (count > limit) recs_storage_error(site);"));
+            self.line(format_args!(
+                "const size_t capacity = recs_capacity(recs_projection_capacity, count, limit);"
+            ));
+            for &id in self.module.projections.keys() {
+                self.line(format_args!("recs_projection_rows_{id} = RECS_GROW(recs_projection_rows_{id}, recs_projection_image_{id}, recs_projection_capacity, capacity, site);"));
+                self.line(format_args!("memset(recs_projection_rows_{id} + recs_projection_capacity, 0, (capacity - recs_projection_capacity) * sizeof(recs_projection_{id}));"));
+            }
+            self.line(format_args!(
+                "recs_projection_capacity = (uint32_t)capacity;"
+            ));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        if !self.module.host.projection_parameters.is_empty() {
+            self.line(format_args!("typedef struct {{ void *row; void (*refresh)(void *, uint32_t); uint32_t field; }} recs_projection_reference;"));
+            self.line(format_args!("static inline recs_projection_reference recs_projection_reborrow(recs_projection_reference ref, uint32_t field) {{"));
+            self.indent += 1;
+            self.line(format_args!(
+                "if (ref.field == UINT32_MAX) ref.field = field;"
+            ));
+            self.line(format_args!("return ref;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    pub(super) fn projection_helpers(&mut self) {
+        if self.module.projections.is_empty() {
+            return;
+        }
+        self.line(format_args!(
+            "static inline void recs_invalidate_projections(void) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!("if (recs_projection_epoch == UINT64_MAX) recs_fail(\"R017\", \"projection cache\", \"change version overflow\");"));
+        self.line(format_args!("++recs_projection_epoch;"));
+        for &derive in &self.module.host.projection_derives {
+            self.invalidate_derivation(derive);
+        }
+        if !self.module.host.row_reactions.is_empty() {
+            self.line(format_args!("recs_rows_dirty = true;"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        for (&id, projection) in &self.module.projections {
+            let record = Type::Record(DeclId::from_index(id));
+            let ty = c_type(record);
+            self.line(format_args!(
+                "static const {ty} *recs_find_{id}(uint64_t entity) {{"
+            ));
+            self.indent += 1;
+            if self.module.world.dynamic {
+                self.line(format_args!(
+                    "const recs_slot *slot = recs_live_slot(entity);"
+                ));
+                self.line(format_args!("if (!slot) return NULL;"));
+                self.line(format_args!("const uint32_t table = slot->table;"));
+            } else if self.module.world.entities.is_empty() {
+                self.line(format_args!("(void)entity;"));
+                self.line(format_args!("return NULL;"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+                for (field, expression) in &projection.fields {
+                    self.projection_field(id, field.index(), expression);
+                }
+                continue;
+            } else {
+                let count = self.module.world.entities.len();
+                self.line(format_args!(
+                    "const uint64_t index = entity - UINT64_C({STATIC_HANDLE_BASE});"
+                ));
+                self.line(format_args!("if (index >= {count}) return NULL;"));
+                let field = if self.module.world_use.location_rows {
+                    ".table"
+                } else {
+                    ""
+                };
+                self.line(format_args!(
+                    "const uint32_t table = recs_locations[index]{field};"
+                ));
+            }
+            let components: Vec<_> = projection
+                .components
+                .iter()
+                .copied()
+                .filter(|(key, filter)| {
+                    *filter != Filter::Optional
+                        && !self.module.projections.contains_key(&key.index())
+                })
+                .collect();
+            let matches =
+                self.module
+                    .world
+                    .tables
+                    .iter()
+                    .map(|table| {
+                        if components.iter().all(|&(key, filter)| {
+                            table.contains(key) != (filter == Filter::Excluded)
+                        }) {
+                            "true"
+                        } else {
+                            "false"
+                        }
+                    })
+                    .collect::<Vec<_>>();
+            if !matches.is_empty() && matches.iter().any(|&valid| valid == "false") {
+                let values = matches.join(", ");
+                self.line(format_args!("static const bool tables[] = {{ {values} }};"));
+                if self.module.commands.creates_tables() {
+                    self.line(format_args!(
+                        "if (table < sizeof(tables)) {{ if (!tables[table]) return NULL; }}"
+                    ));
+                } else {
+                    self.line(format_args!("if (!tables[table]) return NULL;"));
+                }
+            }
+            if self.module.commands.creates_tables() && !components.is_empty() {
+                let tables = matches.len();
+                self.line(format_args!("if (table >= {tables}) {{"));
+                self.indent += 1;
+                for (key, filter) in components {
+                    let key = key.index();
+                    let comparison = if filter == Filter::Excluded {
+                        "!="
+                    } else {
+                        "=="
+                    };
+                    self.line(format_args!("if (recs_key_index(recs_tables[table], {key}) {comparison} UINT32_MAX) return NULL;"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+            self.line(format_args!("(void)table;"));
+            for &(key, filter) in &projection.components {
+                let key = key.index();
+                if filter != Filter::Optional && self.module.projections.contains_key(&key) {
+                    let not = if filter == Filter::Excluded { "" } else { "!" };
+                    self.line(format_args!(
+                        "if ({not}recs_find_{key}(entity)) return NULL;"
+                    ));
+                }
+            }
+            for term in projection
+                .pairs
+                .iter()
+                .filter(|term| term.filter != Filter::Optional)
+            {
+                let find = self.projection_pair(*term, "entity");
+                let not = if term.filter == Filter::Excluded {
+                    ""
+                } else {
+                    "!"
+                };
+                self.line(format_args!("if ({not}{find}) return NULL;"));
+            }
+            self.line(format_args!(
+                "recs_projection_{id} *row = &recs_projection_rows_{id}[(uint32_t)entity];"
+            ));
+            self.line(format_args!("row->entity = entity;"));
+            self.line(format_args!("return &row->value;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            for (field, expression) in &projection.fields {
+                self.projection_field(id, field.index(), expression);
+            }
+        }
+        if !self.module.host.projection_parameters.is_empty() {
+            for (&id, projection) in &self.module.projections {
+                self.line(format_args!(
+                    "static void recs_refresh_projected_{id}(void *value, uint32_t field) {{"
+                ));
+                self.indent += 1;
+                self.line(format_args!("recs_projection_{id} *row = value;"));
+                for (field, _) in &projection.fields {
+                    let index = field.index();
+                    self.line(format_args!("if (field == UINT32_MAX || field == {index}) recs_refresh_projection_{index}(row);"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
+        self.projection_change_helpers();
+    }
+
+    fn projection_change_helpers(&mut self) {
+        let tracked = &self.module.host.versioned_projections;
+        if tracked.is_empty() {
+            return;
+        }
+        self.line(format_args!(
+            "static uint64_t recs_projection_published_epoch;"
+        ));
+        self.line(format_args!(
+            "static void recs_publish_projection_changes(void) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!(
+            "if (recs_projection_epoch == recs_projection_published_epoch) return;"
+        ));
+        self.line(format_args!(
+            "recs_projection_published_epoch = recs_projection_epoch;"
+        ));
+        self.line(format_args!("bool changed = false;"));
+        let count = if self.module.world.dynamic {
+            "recs_slot_count".into()
+        } else {
+            self.module.world.entities.len().to_string()
+        };
+        for &id in tracked {
+            let projection = &self.module.projections[&id];
+            let ty = Type::Record(DeclId::from_index(id));
+            self.line(format_args!(
+                "for (uint32_t index = 0; index < {count}; ++index) {{"
+            ));
+            self.indent += 1;
+            let handle = if self.module.world.dynamic {
+                "((uint64_t)recs_slots[index].generation << 32) | index".into()
+            } else {
+                format!("UINT64_C({STATIC_HANDLE_BASE}) + index")
+            };
+            self.line(format_args!(
+                "recs_projection_{id} *row = &recs_projection_rows_{id}[index];"
+            ));
+            self.line(format_args!("if (!recs_find_{id}({handle})) {{"));
+            self.indent += 1;
+            self.line(format_args!("if (row->published_version) {{"));
+            self.indent += 1;
+            self.drop_value(ty, "row->published");
+            let record = c_type(ty);
+            self.line(format_args!("row->published = ({record}){{0}};"));
+            self.line(format_args!("row->published_version = 0;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.indent -= 1;
+            self.line(format_args!("continue;"));
+            self.line(format_args!("}}"));
+            for (field, _) in &projection.fields {
+                self.line(format_args!(
+                    "recs_refresh_projection_{}(row);",
+                    field.index()
+                ));
+            }
+            let equal = self.derived_equal(ty, "row->value", "row->published");
+            self.line(format_args!(
+                "if (!row->published_version || !({equal})) {{"
+            ));
+            self.indent += 1;
+            self.line(format_args!("if (!changed) {{"));
+            self.indent += 1;
+            self.line(format_args!("if (recs_change_version == UINT64_MAX) recs_fail(\"R017\", \"projection changes\", \"change version overflow\");"));
+            self.line(format_args!("++recs_change_version;"));
+            self.line(format_args!("changed = true;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.drop_value(ty, "row->published");
+            self.retain_value(ty, "row->value");
+            self.line(format_args!("row->published = row->value;"));
+            self.line(format_args!(
+                "row->published_version = recs_change_version;"
+            ));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    pub(super) fn publish_projection_changes(&mut self) {
+        if !self.module.host.versioned_projections.is_empty() {
+            self.line(format_args!("recs_publish_projection_changes();"));
+        }
+    }
+
+    fn projection_pair(&self, term: PairTerm, source: &str) -> String {
+        let relation = term.relation.index();
+        match term.target {
+            Some(target) => {
+                let handle = self.module.world.location(target).handle();
+                let exclusive = self.module.relations[&relation].exclusive;
+                format!("recs_pair_find(&r{relation}, {source}, UINT64_C({handle}), {exclusive})")
+            }
+            None => format!("recs_pair_first(&r{relation}, 0, {source})"),
+        }
+    }
+
+    fn projection_field(&mut self, id: usize, field: usize, expression: &Expression) {
+        let projection = &self.module.projections[&id];
+        let ty = self.module.field_types[field];
+        self.line(format_args!(
+            "static void recs_refresh_projection_{field}(recs_projection_{id} *row) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!(
+            "if (row->version_{field} == recs_projection_epoch) return;"
+        ));
+        let cyclic = self.module.host.projection_cycles.contains(&field);
+        if cyclic {
+            self.fail_if(
+                &format!("row->evaluating_{field}"),
+                "R015",
+                "cyclic projection dependency",
+                self.module.steps[expression.code.start].span,
+            );
+        }
+        let locals = self.projection_locals(expression);
+        let mut pairs = BTreeSet::new();
+        for &(local, binding) in &projection.bindings {
+            if !locals.contains(&local.index()) {
+                continue;
+            }
+            let name = local.index();
+            match binding {
+                Binding::Source => self.line(format_args!("const uint64_t l{name} = row->entity;")),
+                Binding::Column(component) => {
+                    let key = component.index();
+                    let ty = c_type(Type::Record(component));
+                    let outputs = if self.module.host.point_version_components.contains(&key) {
+                        ", NULL, NULL"
+                    } else {
+                        ""
+                    };
+                    let qualifier = if self.module.storage[name] == Storage::Shared {
+                        "const "
+                    } else {
+                        self.column_qualifier(component)
+                    };
+                    self.line(format_args!(
+                        "{qualifier}{ty} *l{name} = recs_find_{key}(row->entity{outputs});"
+                    ));
+                }
+                Binding::PairData { term, .. } | Binding::PairTarget(term) => {
+                    let descriptor = *projection
+                        .pairs
+                        .iter()
+                        .find(|pair| pair.index == term)
+                        .unwrap();
+                    let relation = descriptor.relation.index();
+                    if pairs.insert(term) {
+                        let find = self.projection_pair(descriptor, "row->entity");
+                        self.line(format_args!("const uint32_t p{term} = {find};"));
+                    }
+                    match binding {
+                        Binding::PairData { .. } => {
+                            let ty = c_type(self.module.local_types[name]);
+                            self.line(format_args!("{ty} *l{name} = p{term} ? r{relation}_values + p{term} - 1 : NULL;"));
+                        }
+                        _ => self.line(format_args!("const uint64_t l{name} = p{term} ? r{relation}.rows[p{term} - 1].endpoint[1] : 0;")),
+                    }
+                }
+            }
+        }
+        let inputs = self.fixed_projection_inputs(id, expression);
+        if !inputs.is_empty() {
+            let mut equal = Vec::new();
+            let mut names = Vec::new();
+            for (index, input) in inputs.iter().enumerate() {
+                let mut address = format!("(*l{})", input.local.index());
+                for field in &input.fields {
+                    use std::fmt::Write;
+                    write!(address, ".m{}", field.index()).unwrap();
+                }
+                let name = format!("row->input_{field}_{index}");
+                equal.push(self.derived_equal(input.ty, &address, &name));
+                names.push((address, name));
+            }
+            let check = equal.join(" && ");
+            self.line(format_args!("if (row->version_{field} && ({check})) {{"));
+            self.indent += 1;
+            self.line(format_args!(
+                "row->version_{field} = recs_projection_epoch;"
+            ));
+            self.line(format_args!("return;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            for (address, name) in names {
+                self.line(format_args!("{name} = {address};"));
+            }
+        }
+        if cyclic {
+            self.line(format_args!("row->evaluating_{field} = true;"));
+        }
+        self.temps(expression.temps.clone());
+        self.steps(expression.code.clone());
+        self.drop_value(ty, &format!("row->value.m{field}"));
+        self.line(format_args!(
+            "row->value.m{field} = {};",
+            t(expression.result)
+        ));
+        self.line(format_args!(
+            "row->version_{field} = recs_projection_epoch;"
+        ));
+        if cyclic {
+            self.line(format_args!("row->evaluating_{field} = false;"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    fn fixed_projection_inputs(&self, id: usize, expression: &Expression) -> Vec<FixedInput> {
+        use crate::native::low::Op;
+        let projection = &self.module.projections[&id];
+        let mut inputs = Vec::<FixedInput>::new();
+        for index in expression.code.clone() {
+            let step = &self.module.steps[index];
+            let mut place = match step.op {
+                Op::Read { place, .. } => place,
+                Op::Literal(..)
+                | Op::Prepared(..)
+                | Op::Compute { .. }
+                | Op::ShortCircuit { .. }
+                | Op::Interpolate(..)
+                | Op::TakeField(..)
+                | Op::Record(..)
+                | Op::Drop(..) => continue,
+                _ => return Vec::new(),
+            };
+            let ty = self.module.places[place.0].ty;
+            if matches!(ty, Type::String | Type::Record(_)) {
+                return Vec::new();
+            }
+            let mut fields = Vec::new();
+            let local = loop {
+                match self.module.places[place.0].address {
+                    Address::Local(local) => break local,
+                    Address::Field(base, field) => {
+                        fields.push(field);
+                        place = base;
+                    }
+                    Address::Global(_) => return Vec::new(),
+                }
+            };
+            let Some((_, Binding::Column(component))) = projection
+                .bindings
+                .iter()
+                .find(|&&(binding, _)| binding == local)
+            else {
+                return Vec::new();
+            };
+            if self.module.projections.contains_key(&component.index())
+                || !projection
+                    .components
+                    .contains(&(*component, Filter::Required))
+            {
+                return Vec::new();
+            }
+            fields.reverse();
+            if !inputs
+                .iter()
+                .any(|previous| previous.local == local && previous.fields == fields)
+            {
+                inputs.push(FixedInput { local, fields, ty });
+            }
+        }
+        inputs
+    }
+
+    fn projection_locals(&self, expression: &Expression) -> BTreeSet<usize> {
+        use crate::native::low::Op;
+        expression
+            .code
+            .clone()
+            .filter_map(|index| {
+                let mut place = match self.module.steps[index].op {
+                    Op::Borrow(_, place, _) | Op::Read { place, .. } => place,
+                    _ => return None,
+                };
+                loop {
+                    match self.module.places[place.0].address {
+                        Address::Local(local) => return Some(local.index()),
+                        Address::Field(base, _) => place = base,
+                        Address::Global(_) => return None,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn refresh_projection_read(&mut self, place: PlaceId) {
+        if self.module.projections.is_empty() {
+            return;
+        }
+        if let (Some(local), field) = self.projection_place(place) {
+            self.refresh_projection_local(local, field);
+        }
+    }
+
+    fn projection_place(&self, mut place: PlaceId) -> (Option<usize>, Option<u32>) {
+        let mut head = None;
+        loop {
+            match self.module.places[place.0].address {
+                Address::Local(local) => {
+                    return (Some(local.index()), head);
+                }
+                Address::Field(base, field) => {
+                    head = Some(field.index() as u32);
+                    place = base;
+                }
+                Address::Global(_) => return (None, head),
+            }
+        }
+    }
+
+    pub(super) fn refresh_projection_local(&mut self, index: usize, head: Option<u32>) {
+        if self
+            .module
+            .host
+            .projection_parameters
+            .contains(&(index as u32))
+        {
+            let field = head.map_or_else(|| "UINT32_MAX".to_owned(), |id| id.to_string());
+            self.line(format_args!("if (p{index}.refresh) p{index}.refresh(p{index}.row, p{index}.field == UINT32_MAX ? {field} : p{index}.field);"));
+            return;
+        }
+        if self.module.storage[index] != Storage::Value
+            && !self.module.parameter_locals[index]
+            && let Type::Record(owner) = self.module.local_types[index]
+            && self.module.projections.contains_key(&owner.index())
+        {
+            let projection = owner.index();
+            let fields = head.map_or_else(
+                || self.module.records[projection].clone(),
+                |field| field..field + 1,
+            );
+            for field in fields {
+                self.line(format_args!(
+                    "recs_refresh_projection_{field}((recs_projection_{projection} *)l{index});"
+                ));
+            }
+        }
+    }
+
+    pub(super) fn projection_argument(&self, arg: usize) -> String {
+        let Some(&place) = self.module.host.projection_arguments.get(&arg) else {
+            return "(recs_projection_reference){0}".into();
+        };
+        let (local, field) = self.projection_place(place);
+        let local = local.unwrap();
+        let which = field.map_or_else(|| "UINT32_MAX".into(), |id| id.to_string());
+        if self
+            .module
+            .host
+            .projection_parameters
+            .contains(&(local as u32))
+        {
+            return format!("recs_projection_reborrow(p{local}, {which})");
+        }
+        let Type::Record(id) = self.module.local_types[local] else {
+            unreachable!("projection argument type");
+        };
+        format!(
+            "(recs_projection_reference){{(void *)l{local}, recs_refresh_projected_{}, {which}}}",
+            id.index()
+        )
+    }
+
+    pub(super) fn bind_scan_projections(&mut self, id: usize, repeat: &str) {
+        let scan = &self.module.scans[id];
+        if scan.projections.is_empty() {
+            return;
+        }
+        let mut bound = BTreeSet::new();
+        for &(key, filter) in &scan.projections {
+            let key = key.index();
+            if bound.insert(key) {
+                let ty = c_type(Type::Record(DeclId::from_index(key)));
+                self.line(format_args!("const {ty} *q{id}_pview_{key} = recs_find_{key}(q{id}_virtual_sources[q{id}_row]);"));
+            }
+            if filter != Filter::Optional {
+                let not = if filter == Filter::Excluded { "" } else { "!" };
+                self.line(format_args!("if ({not}q{id}_pview_{key}) goto {repeat};"));
+            }
+            if filter == Filter::Changed {
+                self.line(format_args!("if (q{id}_seen && ((const recs_projection_{key} *)q{id}_pview_{key})->published_version <= q{id}_last) goto {repeat};"));
+            }
+        }
+        for &(local, binding) in &scan.bindings {
+            if let Binding::Column(key) = binding
+                && bound.contains(&key.index())
+                && self.module.world_use.locals[local.index()]
+            {
+                self.line(format_args!(
+                    "l{} = q{id}_pview_{};",
+                    local.index(),
+                    key.index()
+                ));
+            }
+        }
+    }
+
+    pub(super) fn clear_projection_rows(&mut self, index: &str) {
+        for &id in self.module.projections.keys() {
+            let record = Type::Record(DeclId::from_index(id));
+            self.drop_value(record, &format!("recs_projection_rows_{id}[{index}].value"));
+            if self.module.host.versioned_projections.contains(&id) {
+                self.drop_value(
+                    record,
+                    &format!("recs_projection_rows_{id}[{index}].published"),
+                );
+            }
+            self.line(format_args!(
+                "recs_projection_rows_{id}[{index}] = (recs_projection_{id}){{0}};"
+            ));
+        }
+    }
+
+    pub(super) fn drop_projections(&mut self) {
+        for &id in self.module.projections.keys() {
+            let record = Type::Record(DeclId::from_index(id));
+            if self.module.layouts.get(record).owned {
+                let count = if self.module.commands.has_spawn() {
+                    "recs_projection_capacity".to_owned()
+                } else {
+                    self.module.world.entities.len().to_string()
+                };
+                self.line(format_args!("for (uint32_t i = 0; i < {count}; ++i) {{"));
+                self.indent += 1;
+                self.drop_value(record, &format!("recs_projection_rows_{id}[i].value"));
+                if self.module.host.versioned_projections.contains(&id) {
+                    self.drop_value(record, &format!("recs_projection_rows_{id}[i].published"));
+                }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+            if self.module.commands.has_spawn() {
+                self.line(format_args!("if (recs_projection_rows_{id} != recs_projection_image_{id}) free(recs_projection_rows_{id});"));
+            }
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Emit constant edges and component-specific publication paths.
 use super::c::{C, c_type};
 use crate::ir::Type;
-use crate::native::commands::{Action, Command};
+use crate::native::commands::{Action, Command, Transition};
 use crate::syntax::ast::DeclId;
 
 impl C<'_, '_> {
@@ -88,7 +88,154 @@ impl C<'_, '_> {
             }
             self.indent -= 1;
             self.line(format_args!("}}"));
+            self.typed_migration_routes(id, component, add, transitions);
         }
+    }
+
+    fn typed_migration_edges<'a>(&self, transitions: &'a [Transition]) -> Vec<&'a Transition> {
+        let edges: Vec<_> = transitions
+            .iter()
+            .filter(|edge| edge.destination.is_some())
+            .collect();
+        if edges.len() > 2
+            || edges.iter().any(|edge| {
+                edge.retained
+                    .iter()
+                    .filter(|&&(from, _)| {
+                        self.stores_component(self.module.world.tables[edge.source].signature[from])
+                    })
+                    .count()
+                    > 2
+            })
+        {
+            Vec::new()
+        } else {
+            edges
+        }
+    }
+
+    fn typed_migration_routes(
+        &mut self,
+        command: usize,
+        component: DeclId,
+        add: bool,
+        transitions: &[Transition],
+    ) {
+        let edges = self.typed_migration_edges(transitions);
+        if edges.is_empty() {
+            return;
+        }
+        let drop = self.stores_component(component)
+            && !add
+            && self.module.layouts.get(Type::Record(component)).owned;
+        let fill = self.stores_component(component) && !add;
+        for edge in &edges {
+            let source = edge.source;
+            let target = edge.destination.unwrap();
+            self.line(format_args!("static inline uint32_t recs_typed_migrate_{command}_{source}(recs_slot *slot, uint64_t entity, const char *site) {{"));
+            self.indent += 1;
+            self.line(format_args!(
+                "const uint32_t to = recs_append_row(&recs_table_{target}, entity, site);"
+            ));
+            self.line(format_args!("const uint32_t from = slot->row;"));
+            if drop {
+                let removed = edge.column.unwrap();
+                self.line(format_args!(
+                    "recs_drop_{}(recs_entries_{source}[{removed}].base, from);",
+                    component.index()
+                ));
+            }
+            self.line(format_args!(
+                "const uint32_t last = --recs_table_{source}.count;"
+            ));
+            if self.migrating_changes() {
+                let signature = &self.module.world.tables[source].signature;
+                for key in signature
+                    .iter()
+                    .map(|id| id.index())
+                    .filter(|id| self.module.host.versioned.contains(id))
+                {
+                    if !add && key == component.index() {
+                        self.line(format_args!(
+                            "recs_erase_heap_row(&recs_versions_{source}_{key}, from, last);"
+                        ));
+                    } else {
+                        self.line(format_args!("recs_transfer_heap_row(&recs_versions_{target}_{key}, to, &recs_versions_{source}_{key}, from, last, site);"));
+                    }
+                }
+            }
+            let transfers: Vec<_> = edge
+                .retained
+                .iter()
+                .filter_map(|&(from, to)| {
+                    let key = self.module.world.tables[source].signature[from];
+                    self.stores_component(key)
+                        .then_some((from, to, key.index()))
+                })
+                .collect();
+            self.line(format_args!("if (from != last) {{"));
+            self.indent += 1;
+            for &(input, output, key) in &transfers {
+                self.line(format_args!("recs_move_fill_{key}(recs_entries_{target}[{output}].base, to, recs_entries_{source}[{input}].base, from, last);"));
+            }
+            if fill {
+                let removed = edge.column.unwrap();
+                self.line(format_args!(
+                    "void *base = recs_entries_{source}[{removed}].base;"
+                ));
+                self.line(format_args!(
+                    "recs_move_{}(base, from, base, last);",
+                    component.index()
+                ));
+            }
+            self.line(format_args!(
+                "recs_repair_row(&recs_table_{source}, from, last);"
+            ));
+            self.indent -= 1;
+            if !transfers.is_empty() {
+                self.line(format_args!("}} else {{"));
+                self.indent += 1;
+                for (input, output, key) in transfers {
+                    self.line(format_args!("recs_move_{key}(recs_entries_{target}[{output}].base, to, recs_entries_{source}[{input}].base, from);"));
+                }
+                self.indent -= 1;
+            }
+            self.line(format_args!("}}"));
+            self.line(format_args!("slot->row = to;"));
+            self.line(format_args!("slot->table = {target};"));
+            self.line(format_args!("return to;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        let direct = if drop {
+            format!("recs_drop_{}", component.index())
+        } else {
+            "NULL".into()
+        };
+        let move_ = if fill {
+            format!("recs_move_{}", component.index())
+        } else {
+            "NULL".into()
+        };
+        self.line(format_args!("static inline uint32_t recs_migrate_bound_{command}(const recs_edge *edge, recs_table *source, recs_slot *slot, uint64_t entity, const char *site) {{"));
+        self.indent += 1;
+        self.line(format_args!("#ifndef RECS_TEST_GENERIC_MIGRATION"));
+        for edge in &edges {
+            let source = edge.source;
+            if edges.len() == 1 && !self.module.commands.creates_tables() {
+                self.line(format_args!(
+                    "return recs_typed_migrate_{command}_{source}(slot, entity, site);"
+                ));
+            } else {
+                self.line(format_args!("if (edge == &recs_edge_{command}_{source}) return recs_typed_migrate_{command}_{source}(slot, entity, site);"));
+            }
+        }
+        self.line(format_args!("#endif"));
+        self.line(format_args!(
+            "return recs_migrate(edge, source, slot, entity, {add}, {direct}, {move_}, site);"
+        ));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 
     pub(super) fn mutate_component(
@@ -109,14 +256,26 @@ impl C<'_, '_> {
             "const recs_edge *edge = recs_edge_for_{id}(source, cmd.site);"
         ));
         let tracked = self.module.host.versioned.contains(&key);
+        let typed = !self
+            .typed_migration_edges(&self.module.commands.transitions[id])
+            .is_empty();
+        let migrate = |drop: &str, fill: &str| {
+            if !typed {
+                format!(
+                    "recs_migrate(edge, source, slot, cmd.entity, {add}, {drop}, {fill}, cmd.site)"
+                )
+            } else {
+                format!("recs_migrate_bound_{id}(edge, source, slot, cmd.entity, cmd.site)")
+            }
+        };
+        let insert = migrate("NULL", "NULL");
         if add && stored {
             self.payload_pointer(id);
+            self.record_structural_row_write(key, "cmd.entity", "0", "cmd.site");
             let cty = c_type(ty);
             self.line(format_args!("if (edge->target) {{"));
             self.indent += 1;
-            self.line(format_args!(
-                "const uint32_t row = recs_migrate(edge, source, slot, cmd.entity, true, NULL, NULL, cmd.site);"
-            ));
+            self.line(format_args!("const uint32_t row = {insert};"));
             self.line(format_args!(
                 "(({cty} *)edge->target->entries[edge->column].base)[row] = payload->c{key};"
             ));
@@ -154,7 +313,7 @@ impl C<'_, '_> {
             if add && tracked {
                 self.line(format_args!("if (edge->target) {{"));
                 self.indent += 1;
-                self.line(format_args!("const uint32_t row = recs_migrate(edge, source, slot, cmd.entity, true, NULL, NULL, cmd.site);"));
+                self.line(format_args!("const uint32_t row = {insert};"));
                 self.line(format_args!(
                     "recs_mark_change(edge->target->entries[edge->column].versions, row, cmd.site);"
                 ));
@@ -167,9 +326,8 @@ impl C<'_, '_> {
                 }
                 self.line(format_args!("}}"));
             } else {
-                self.line(format_args!(
-                    "if (edge->target) recs_migrate(edge, source, slot, cmd.entity, {add}, {drop}, {fill}, cmd.site);"
-                ));
+                let migrate = migrate(&drop, &fill);
+                self.line(format_args!("if (edge->target) {migrate};"));
             }
             if command.fields.iter().any(|field| field.owned) {
                 self.payload_pointer(id);

@@ -149,6 +149,11 @@ impl C<'_, '_> {
         self.line(format_args!("q{id}_count = q{id}_storage->count;"));
         self.line(format_args!("if (!q{id}_count) goto q{id}_advance;"));
         self.line(format_args!("q{id}_row = 0;"));
+        if plan.virtual_sources {
+            self.line(format_args!(
+                "q{id}_virtual_sources = q{id}_storage->entities;"
+            ));
+        }
         if matches!(plan.source, Handles::Indirect(_)) {
             self.line(format_args!("q{id}_entities = q{id}_storage->entities;"));
         }

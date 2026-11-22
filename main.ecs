@@ -2,10 +2,6 @@ struct Health(value: u32)
 
 event Hit(target: entity, damage: u32)
 
-player {
-    Health: {100}
-}
-
 system Attack every 1000ms {
     emit Hit(player, 10);
 }

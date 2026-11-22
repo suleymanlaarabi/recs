@@ -122,7 +122,7 @@ impl<'a> Schedule<'a> {
             let slot = &facts.slots[index as usize];
             match &slot.kind {
                 SlotKind::Work(id) => std::slice::from_ref(id),
-                SlotKind::CadenceGroup(_) => {
+                SlotKind::CadenceGroup => {
                     &facts.members[slot.members.start as usize..slot.members.end as usize]
                 }
             }

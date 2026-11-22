@@ -192,7 +192,6 @@ pub enum Direction {
 #[derive(Clone, Copy, Debug)]
 pub struct Cadence {
     pub period: ExprId,
-    pub clock: Option<Name>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -88,6 +88,7 @@ impl C<'_, '_> {
     }
 
     pub(super) fn event_routes(&mut self) {
+        let stage_guards = !self.module.host.event_guard_effects.is_empty();
         for (&event, handlers) in &self.module.host.events {
             let ty = Type::Record(DeclId::from_index(event));
             self.line(format_args!(
@@ -130,22 +131,39 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
 
-            self.line(format_args!("static void recs_send_{event}(void) {{"));
+            if stage_guards {
+                self.line(format_args!(
+                    "static bool recs_send_{event}(recs_batch_{event} *batch) {{"
+                ));
+            } else {
+                self.line(format_args!("static void recs_send_{event}(void) {{"));
+            }
             self.indent += 1;
-            self.line(format_args!(
-                "recs_batch_{event} *batch = recs_batch_build_{event};"
-            ));
-            self.line(format_args!("if (!batch->count) return;"));
-            self.line(format_args!(
-                "recs_batch_build_{event} = &recs_batch_empty_{event};"
-            ));
+            if stage_guards {
+                self.line(format_args!(
+                    "if (batch == &recs_batch_empty_{event}) return false;"
+                ));
+            } else {
+                self.line(format_args!(
+                    "recs_batch_{event} *batch = recs_batch_build_{event};"
+                ));
+                self.line(format_args!("if (!batch->count) return;"));
+                self.line(format_args!(
+                    "recs_batch_build_{event} = &recs_batch_empty_{event};"
+                ));
+            }
             self.line(format_args!("size_t readers = 0;"));
             for handler in handlers {
                 let index = handler.index();
                 let function = self.module.functions[index].as_ref().unwrap();
                 let guarded = function.expression.is_some();
                 if guarded {
-                    self.line(format_args!("if (recs_guard_{index}()) {{"));
+                    self.begin_changes(*handler);
+                    self.line(format_args!(
+                        "const bool eligible_{index} = recs_guard_{index}();"
+                    ));
+                    self.ack_changes(*handler);
+                    self.line(format_args!("if (eligible_{index}) {{"));
                     self.indent += 1;
                 }
                 let span = self.module.host.handlers[&index].2;
@@ -164,6 +182,24 @@ impl C<'_, '_> {
                 self.line(format_args!("batch->readers = readers;"));
             }
             self.line(format_args!("if (!readers) recs_recycle_{event}(batch);"));
+            if stage_guards {
+                let publishes = handlers.iter().any(|handler| {
+                    self.module
+                        .host
+                        .event_guard_effects
+                        .contains(&handler.index())
+                });
+                self.line(format_args!("return {publishes};"));
+            }
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        if stage_guards {
+            self.line(format_args!(
+                "static void recs_flush_guard_effects(void) {{"
+            ));
+            self.indent += 1;
+            self.publish_stages(&self.module.host.event_guard_stages, false);
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
@@ -193,8 +229,50 @@ impl C<'_, '_> {
     }
 
     pub(super) fn publish_events(&mut self, events: &[usize]) {
+        if events.is_empty() {
+            return;
+        }
+        let plan = &self.module.host;
+        if !plan.event_guard_effects.is_empty() {
+            self.line(format_args!("{{"));
+            self.indent += 1;
+            self.line(format_args!("bool publish_guards = false;"));
+            self.capture_and_route_events(events);
+            let mut next = plan.event_guard_stages.events.clone();
+            for &event in &plan.transition.events {
+                if let Err(index) = next.binary_search(&event) {
+                    next.insert(index, event);
+                }
+            }
+            self.line(format_args!("while (publish_guards) {{"));
+            self.indent += 1;
+            self.line(format_args!("recs_flush_guard_effects();"));
+            self.line(format_args!("publish_guards = false;"));
+            self.capture_and_route_events(&next);
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            return;
+        }
         for event in events {
             self.line(format_args!("recs_send_{event}();"));
+        }
+    }
+
+    fn capture_and_route_events(&mut self, events: &[usize]) {
+        for event in events {
+            self.line(format_args!(
+                "recs_batch_{event} *batch_{event} = recs_batch_build_{event};"
+            ));
+            self.line(format_args!(
+                "recs_batch_build_{event} = &recs_batch_empty_{event};"
+            ));
+        }
+        for event in events {
+            self.line(format_args!(
+                "publish_guards |= recs_send_{event}(batch_{event});"
+            ));
         }
     }
 

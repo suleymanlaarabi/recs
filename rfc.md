@@ -709,6 +709,7 @@ Le [premier programme](#premier-programme) émet un `Hit` et le traite avec `on 
 - Publication après les commandes structurelles et les transitions du producteur.
 - Chaque consommateur éligible reçoit chaque événement une fois ; la lecture ne prive pas les autres.
 - `when` fixe l'éligibilité à la publication, pour tout le lot. Un consommateur inactif à cet instant ne reçoit pas ce lot ; un changement d'état ultérieur ne retire pas un lot déjà accepté.
+- A reached guard acknowledges its changed queries even when it returns false. Batches for the current publication are captured before guard evaluation. Guards run in event declaration order and then handler declaration order. Their ordinary writes are immediately visible. Their commands, transitions, notifications and emissions publish together after all captured batches have been routed.
 - Dans un lot, les événements sont traités dans leur ordre : les écritures du premier sont lisibles par le suivant. Commandes structurelles, transitions, notifications et nouvelles émissions attendent la fin du lot. Aucun autre système ne s’intercale.
 - Les émissions depuis un handler forment un nouveau lot, sans appel récursif immédiat. Le nombre d’événements ne déclenche aucune limite d’invocations ; les lots capturés sont traités entièrement.
 - Les files des consommateurs référencent un lot typé commun, libéré après sa dernière lecture. La liste des destinataires possibles est compilée par type d’événement. Un type sans consommateur n’a pas de tampon ; ses arguments gardent leurs effets et erreurs observables.

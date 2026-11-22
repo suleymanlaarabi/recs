@@ -21,8 +21,7 @@ impl Verify<'_, '_> {
             let at = row("schedule", index, hir.declaration_info[index].span);
             let owns_cadence = match (facts.cadences[index], declaration.prepared_period) {
                 (Some(cadence), Some(id)) => {
-                    at.check(matches!(hir.constants[id.index()], Constant::Duration(ns) if ns > 0 && ns == cadence.period_ns)
-                        && (cadence.clock == Clock::RealTime) == declaration.real_time, "cadence differs from declaration")?;
+                    at.check(matches!(hir.constants[id.index()], Constant::Duration(ns) if ns > 0 && ns == cadence.period_ns), "cadence differs from declaration")?;
                     true
                 }
                 (None, None) => false,
@@ -73,10 +72,17 @@ impl Verify<'_, '_> {
         {
             let at = row("phase_slots", index, None);
             self.phase(at, phase)?;
-            for seen in &mut seen_slots[{
-                at.slice(&facts.slots, slots)?;
-                slots.start as usize..slots.end as usize
-            }] {
+            let phase_slots = at.slice(&facts.slots, slots)?;
+            let seen_slots = &mut seen_slots[slots.start as usize..slots.end as usize];
+            let mut cadence_group = false;
+            for (slot, seen) in phase_slots.iter().zip(seen_slots) {
+                if slot.kind == SlotKind::CadenceGroup {
+                    at.check(
+                        !cadence_group,
+                        "multiple cadence groups in a phase slot range",
+                    )?;
+                    cadence_group = true;
+                }
                 at.check(
                     !std::mem::replace(seen, true),
                     "slot belongs to multiple phases",
@@ -92,9 +98,7 @@ impl Verify<'_, '_> {
                 self.work(at, id)?;
                 let valid = match slot.kind {
                     SlotKind::Work(work) => work == id && members.len() == 1,
-                    SlotKind::CadenceGroup(clock) => {
-                        facts.cadences[id.index()].is_some_and(|cadence| cadence.clock == clock)
-                    }
+                    SlotKind::CadenceGroup => facts.cadences[id.index()].is_some(),
                 };
                 at.check(
                     valid

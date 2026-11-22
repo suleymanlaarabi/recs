@@ -14,6 +14,13 @@ impl C<'_, '_> {
         self.cadence_storage();
         self.state_storage();
         self.ready_storage();
+        if !plan.dynamic_derives.is_empty() {
+            self.out
+                .push_str(include_str!("../runtime/derived_reads.c"));
+            for id in &plan.dynamic_derives {
+                self.line(format_args!("static recs_read_log recs_reads_{id};"));
+            }
+        }
         if !plan.feedback.is_empty() {
             self.line(format_args!("static uint32_t recs_reacting;"));
         }
@@ -91,7 +98,19 @@ impl C<'_, '_> {
             ));
             self.line(format_args!("recs_source_changed_{id} = false;"));
         }
+        let track = self.module.host.dynamic_derives.contains(&id);
+        if track {
+            self.line(format_args!(
+                "recs_read_log *previous_reads = recs_active_reads;"
+            ));
+            self.line(format_args!("recs_begin_reads(&recs_reads_{id});"));
+            self.line(format_args!("recs_active_reads = &recs_reads_{id};"));
+        }
         self.line(format_args!("{} next = f{id}();", c_type(ty)));
+        if track {
+            self.line(format_args!("recs_active_reads = previous_reads;"));
+            self.line(format_args!("recs_finish_reads(&recs_reads_{id});"));
+        }
         if derive
             .readers
             .iter()
@@ -209,6 +228,10 @@ impl C<'_, '_> {
 
     pub(super) fn drop_derivation(&mut self) {
         for (&id, derive) in &self.module.host.derives {
+            if self.module.host.dynamic_derives.contains(&id) {
+                self.line(format_args!("free(recs_reads_{id}.sources);"));
+                self.line(format_args!("free(recs_reads_{id}.buckets);"));
+            }
             if derive.reads || !derive.groups.is_empty() {
                 self.drop_value(derive.ty, &format!("recs_derived_{id}"));
             }
@@ -238,6 +261,17 @@ impl C<'_, '_> {
                 self.indent += 1;
             }
             let host = &self.module.host;
+            let tracked = if let Signal::Derivation(id) = write.signal
+                && host.dynamic_derives.contains(&id)
+            {
+                self.line(format_args!(
+                    "if (recs_reads_overlap(&recs_reads_{id}, &{address}, sizeof({address}))) {{"
+                ));
+                self.indent += 1;
+                true
+            } else {
+                false
+            };
             let mut feedback = std::collections::BTreeSet::new();
             let mut check = |group| {
                 let owner = host.group_owners[group];
@@ -252,7 +286,10 @@ impl C<'_, '_> {
                     }
                 }
                 Signal::Reaction(group) => check(group),
-                Signal::Version(_) => {}
+                Signal::Version(_)
+                | Signal::Projection
+                | Signal::RowSource { .. }
+                | Signal::SparseRow { .. } => {}
             }
             if !write.data && !feedback.is_empty() {
                 let matches = feedback
@@ -269,8 +306,23 @@ impl C<'_, '_> {
             }
             match write.signal {
                 Signal::Version(resource) => self.touch_change(place, resource, address, span),
+                Signal::Projection => self.line(format_args!("recs_invalidate_projections();")),
+                Signal::RowSource {
+                    group,
+                    source,
+                    resource,
+                } => {
+                    self.record_row_write(group, source, resource, address, span);
+                }
+                Signal::SparseRow { work, resource } => {
+                    self.line(format_args!("recs_mark_sparse_row_{work}(recs_row_write_owner_{resource}(&{address}).entity);"));
+                }
                 Signal::Derivation(id) => self.invalidate_derivation(id),
                 Signal::Reaction(group) => self.line(format_args!("recs_written_{group} = true;")),
+            }
+            if tracked {
+                self.indent -= 1;
+                self.line(format_args!("}}"));
             }
             if conditional {
                 self.indent -= 1;
@@ -288,7 +340,7 @@ impl C<'_, '_> {
         name
     }
 
-    fn derived_equal(&mut self, ty: Type, left: &str, right: &str) -> String {
+    pub(super) fn derived_equal(&mut self, ty: Type, left: &str, right: &str) -> String {
         let mut pending = vec![(ty, left.to_owned(), right.to_owned())];
         let mut tests = Vec::new();
         while let Some((ty, left, right)) = pending.pop() {
@@ -325,6 +377,9 @@ impl C<'_, '_> {
 
     pub(super) fn invalidate_derivation(&mut self, id: usize) {
         let derive = &self.module.host.derives[&id];
+        if !self.module.host.row_reactions.is_empty() {
+            self.line(format_args!("recs_rows_dirty = true;"));
+        }
         if !derive.groups.is_empty() && (derive.parent.is_some() || !derive.readers.is_empty()) {
             self.line(format_args!("recs_derive_status_{id} |= 1;"));
         } else {
@@ -337,6 +392,14 @@ impl C<'_, '_> {
             let derive = &self.module.host.derives[id];
             if derive.invalidated && !derive.groups.is_empty() {
                 self.line(format_args!("recs_compare_derived_{id}();"));
+            }
+        }
+        for id in &self.module.host.projection_derives {
+            if stages.derives.binary_search(id).is_err() {
+                let derive = &self.module.host.derives[id];
+                if !derive.groups.is_empty() {
+                    self.line(format_args!("recs_compare_derived_{id}();"));
+                }
             }
         }
         for &group in &stages.groups {
@@ -379,10 +442,21 @@ impl C<'_, '_> {
             self.line(format_args!("if (recs_guard_{index}()) {{"));
             self.indent += 1;
         }
-        self.line(format_args!("f{index}();"));
+        if plan.row_reactions.contains_key(&index) {
+            self.line(format_args!("f{index}(false);"));
+            if plan.sparse_row_reactions.contains_key(&index) {
+                self.line(format_args!("recs_finish_sparse_rows_{index}();"));
+            }
+        } else {
+            self.line(format_args!("f{index}();"));
+        }
         self.ack_changes(id);
         if let Some(groups) = reaction {
-            self.set_ready(index, false);
+            if plan.row_reactions.contains_key(&index) {
+                self.update_row_reaction_ready(index);
+            } else {
+                self.set_ready(index, false);
+            }
             for group in groups {
                 self.line(format_args!("recs_eligible_{group} = false;"));
             }
@@ -413,9 +487,14 @@ impl C<'_, '_> {
     pub(super) fn publish(&mut self, id: DeclId) {
         let plan = &self.module.host;
         let stages = plan.for_work(&self.module.schedule, id);
-        self.publish_commands(id);
+        self.publish_stages(stages, true);
+    }
+
+    pub(super) fn publish_stages(&mut self, stages: &Stages, events: bool) {
+        let plan = &self.module.host;
+        self.publish_stage_commands(stages);
         if plan.machines.is_empty() || !stages.transitions {
-            self.publish_observers(stages);
+            self.publish_stage_observers(stages, events);
             return;
         }
         self.line(format_args!("if (recs_state_count) {{"));
@@ -428,14 +507,14 @@ impl C<'_, '_> {
         changed.merge_observers(stages.clone());
         let distinct = changed.derives != stages.derives
             || changed.groups != stages.groups
-            || changed.events != stages.events
+            || (events && changed.events != stages.events)
             || changed.changes != stages.changes;
         if distinct {
-            self.publish_observers(&changed);
+            self.publish_stage_observers(&changed, events);
             self.indent -= 1;
             self.line(format_args!("}} else {{"));
             self.indent += 1;
-            self.publish_observers(stages);
+            self.publish_stage_observers(stages, events);
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -445,11 +524,19 @@ impl C<'_, '_> {
     }
 
     pub(super) fn publish_observers(&mut self, stages: &Stages) {
+        self.publish_stage_observers(stages, true);
+    }
+
+    fn publish_stage_observers(&mut self, stages: &Stages, events: bool) {
         if stages.changes {
             self.line(format_args!("recs_publish_changes();"));
         }
+        self.publish_projection_changes();
         self.notify(stages);
-        self.publish_events(&stages.events);
+        self.publish_row_observations();
+        if events {
+            self.publish_events(&stages.events);
+        }
     }
 }
 

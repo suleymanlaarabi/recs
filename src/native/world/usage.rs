@@ -40,6 +40,7 @@ pub(in crate::native) enum Handles {
 pub(in crate::native) struct ScanUse {
     pub source: Handles,
     pub pair_sources_indirect: bool,
+    pub virtual_sources: bool,
     pub columns: Vec<ScanColumn>,
     pub query_match: usize,
     pub small: Option<SmallScan>,
@@ -139,6 +140,17 @@ impl WorldUse {
                 result.locals[local.index()] = true;
             }
         }
+        for source in module
+            .host
+            .row_reactions
+            .values()
+            .flatten()
+            .flat_map(|group| &group.sources)
+        {
+            if let crate::native::publication::RowSourceRoot::Local(local) = source.root {
+                result.locals[local.index()] = true;
+            }
+        }
         for step in &module.steps {
             let mut place = match step.op {
                 Op::Store(place, _) => place,
@@ -179,6 +191,20 @@ impl WorldUse {
             }
         }
         let mut dynamic = vec![None; module.records.len()];
+        let is_projection = |component: DeclId| module.projections.contains_key(&component.index());
+        if !module.projections.is_empty() {
+            result.locations = true;
+        }
+        for projection in module.projections.values() {
+            for &(local, binding) in &projection.bindings {
+                if let Binding::Column(component) = binding
+                    && !is_projection(component)
+                    && result.locals[local.index()]
+                {
+                    dynamic[component.index()] = Some(true);
+                }
+            }
+        }
         let mut scan_columns = vec![BTreeMap::new(); module.scans.len()];
         for block in &module.blocks {
             match block.exit {
@@ -188,6 +214,9 @@ impl WorldUse {
                     ..
                 } if result.locals[alias.index()] => {
                     let component = record(module.local_types[alias.index()]);
+                    if is_projection(component) {
+                        continue;
+                    }
                     result.use_column(world, at.table, component, ColumnUse::Point);
                 }
                 Exit::Present { input, alias, .. } => {
@@ -199,6 +228,9 @@ impl WorldUse {
                         continue;
                     }
                     let component = record(module.local_types[alias.index()]);
+                    if is_projection(component) {
+                        continue;
+                    }
                     let address = result.locals[alias.index()];
                     match input {
                         Presence::Dynamic(_) => {
@@ -222,12 +254,23 @@ impl WorldUse {
                     source: Handles::Unused,
                     columns: Vec::new(),
                     pair_sources_indirect: false,
+                    virtual_sources: false,
                     query_match: 0,
                     small: None,
                 });
                 continue;
             }
             let mut handles = Handles::Unused;
+            let virtual_sources = !scan.projections.is_empty()
+                || module
+                    .host
+                    .row_reaction_scans
+                    .contains_key(&result.scans.len());
+            if virtual_sources {
+                for &table in scan.tables.iter() {
+                    result.entity_arrays[table] = true;
+                }
+            }
             let pair_sources_indirect = !scan.pairs.is_empty()
                 && (world.dynamic
                     || scan
@@ -245,9 +288,10 @@ impl WorldUse {
                 }
                 match binding {
                     Binding::PairData { .. } | Binding::PairTarget(_) => {}
-                    Binding::Column(component) => {
+                    Binding::Column(component) if !is_projection(component) => {
                         columns.insert(component.index(), true);
                     }
+                    Binding::Column(_) => {}
                     Binding::Source
                         if !world.dynamic
                             && scan
@@ -309,6 +353,7 @@ impl WorldUse {
             result.scans.push(ScanUse {
                 source: handles,
                 pair_sources_indirect,
+                virtual_sources,
                 columns,
                 query_match: 0,
                 small: None,
@@ -318,6 +363,8 @@ impl WorldUse {
             if !world.dynamic
                 && let Exit::ScanNext { scan, row, end } = block.exit
                 && module.scans[scan].pairs.is_empty()
+                && module.scans[scan].projections.is_empty()
+                && !module.host.row_reaction_scans.contains_key(&scan)
             {
                 let plan = &mut result.scans[scan];
                 if !hir.queries[module.scans[scan].query.index()].changed {
@@ -327,6 +374,14 @@ impl WorldUse {
         }
         let mut candidates: Vec<Vec<_>> = (0..dynamic.len()).map(|_| Vec::new()).collect();
         for (table, storage) in world.tables.iter().enumerate() {
+            if storage.signature.iter().any(|component| {
+                module
+                    .host
+                    .row_address_resources
+                    .contains(&component.index())
+            }) {
+                result.entity_arrays[table] = true;
+            }
             for (index, col) in storage.columns.iter().enumerate() {
                 if let Some(address) = dynamic[col.component.index()] {
                     candidates[col.component.index()].push(table);
@@ -389,10 +444,11 @@ impl WorldUse {
                             let term = hir.terms[index as usize];
                             match term.selector {
                                 Match::Component(id)
-                                    if matches!(
-                                        term.filter,
-                                        Filter::Required | Filter::Excluded | Filter::Changed
-                                    ) =>
+                                    if !is_projection(id)
+                                        && matches!(
+                                            term.filter,
+                                            Filter::Required | Filter::Excluded | Filter::Changed
+                                        ) =>
                                 {
                                     Some((id, term.filter))
                                 }

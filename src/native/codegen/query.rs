@@ -44,6 +44,18 @@ impl C<'_, '_> {
             return;
         }
         self.line(format_args!("uint32_t q{id}_row;"));
+        if self
+            .module
+            .host
+            .row_reaction_scans
+            .get(&id)
+            .is_some_and(|work| self.module.host.sparse_row_reactions.contains_key(work))
+        {
+            self.line(format_args!("const uint32_t *q{id}_selected;"));
+            self.line(format_args!(
+                "size_t q{id}_selected_count, q{id}_selected_next;"
+            ));
+        }
         self.change_scan_locals(id);
         if let Some(types) = self.module.host.scan_version_columns.get(&id) {
             for ty in types {
@@ -53,6 +65,9 @@ impl C<'_, '_> {
             }
         }
         let plan = &self.module.world_use.scans[id];
+        if plan.virtual_sources {
+            self.line(format_args!("const uint64_t *q{id}_virtual_sources;"));
+        }
         if plan.small.is_some() {
             return;
         }
@@ -114,6 +129,22 @@ impl C<'_, '_> {
             [] => self.line(format_args!("goto b{};", next.0)),
             &[table] => {
                 self.scan_table(id, table);
+                if let Some(&work) = self.module.host.row_reaction_scans.get(&id)
+                    && self.module.host.sparse_row_reactions.contains_key(&work)
+                {
+                    self.line(format_args!("q{id}_selected = NULL;"));
+                    self.line(format_args!(
+                        "if (!recs_observe_rows || recs_sparse_initialized_{work}) {{"
+                    ));
+                    self.indent += 1;
+                    self.line(format_args!("q{id}_selected = recs_observe_rows ? recs_sparse_dirty_{work} : recs_sparse_ready_{work};"));
+                    self.line(format_args!("q{id}_selected_count = recs_observe_rows ? recs_sparse_dirty_count_{work} : recs_pending_rows_{work};"));
+                    self.line(format_args!("if (!q{id}_selected_count) goto q{id}_done;"));
+                    self.line(format_args!("q{id}_selected_next = 1;"));
+                    self.line(format_args!("q{id}_row = q{id}_selected[0];"));
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
                 self.line(format_args!("goto q{id}_body;"));
             }
             _ => {
@@ -138,6 +169,9 @@ impl C<'_, '_> {
         }
         self.bind_change_table(id, table);
         let plan = &self.module.world_use.scans[id];
+        if plan.virtual_sources {
+            self.line(format_args!("q{id}_virtual_sources = w{table}_entities;"));
+        }
         match plan.source {
             Handles::Unused => {}
             Handles::Dense(_) => self.line(format_args!(
@@ -172,7 +206,9 @@ impl C<'_, '_> {
             self.changed_scan_next(id, row, end, repeat);
             return;
         }
-        if self.module.host.changed_pair_scans.contains(&id) {
+        if self.module.host.changed_pair_scans.contains(&id)
+            || self.module.host.changed_projection_scans.contains(&id)
+        {
             self.line(format_args!("goto q{id}_next_row;"));
             writeln!(self.out, "q{id}_done:;").unwrap();
             self.line(format_args!("goto b{};", end.0));
@@ -201,7 +237,31 @@ impl C<'_, '_> {
                 } else {
                     world.tables[table].entities.len().to_string()
                 };
-                self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));
+                if self
+                    .module
+                    .host
+                    .row_reaction_scans
+                    .get(&id)
+                    .is_some_and(|work| self.module.host.sparse_row_reactions.contains_key(work))
+                {
+                    self.line(format_args!("if (q{id}_selected) {{"));
+                    self.indent += 1;
+                    self.line(format_args!(
+                        "if (q{id}_selected_next == q{id}_selected_count) goto q{id}_done;"
+                    ));
+                    self.line(format_args!(
+                        "q{id}_row = q{id}_selected[q{id}_selected_next++];"
+                    ));
+                    self.indent -= 1;
+                    self.line(format_args!(
+                        "}} else if (++q{id}_row == {count}) goto q{id}_done;"
+                    ));
+                    self.line(format_args!("goto q{id}_body;"));
+                    writeln!(self.out, "q{id}_done:;").unwrap();
+                    self.line(format_args!("goto b{};", end.0));
+                } else {
+                    self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));
+                }
             }
             _ => {
                 self.line(format_args!(
@@ -336,6 +396,8 @@ impl C<'_, '_> {
     }
 
     pub(super) fn row_guard(&mut self, scan: usize, repeat: &str) {
+        self.bind_scan_projections(scan, repeat);
+        self.row_reaction_guard(scan, repeat);
         let Some(&owner) = self.module.host.row_guards.get(&scan) else {
             return;
         };
@@ -350,6 +412,7 @@ impl C<'_, '_> {
             .unwrap();
         self.steps(guard.code.clone());
         self.line(format_args!("if (!{}) goto {repeat};", t(guard.result)));
+        self.acknowledge_row_reaction(scan);
     }
 
     fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {
@@ -380,7 +443,9 @@ impl C<'_, '_> {
             if self.bind_pair_row(id, local, binding) {
                 continue;
             }
-            if let Binding::Column(component) = binding {
+            if let Binding::Column(component) = binding
+                && !self.module.projections.contains_key(&component.index())
+            {
                 let col = plan.column(component);
                 let (value, nullable) = if let Some(table) = table {
                     if world.tables[table].column(component).is_some() {

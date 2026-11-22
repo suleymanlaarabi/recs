@@ -1,7 +1,7 @@
 //! Bind structural command sites to closed-world application and payload plans.
 mod transitions;
 
-use transitions::Transition;
+pub(super) use transitions::Transition;
 
 use super::{ecs, layout, world};
 use crate::ir::{ConstantId, Flow, Key, Operation, Site, StaticKey, Type, ValueId};
@@ -284,6 +284,9 @@ impl Plan {
                 fixed.unwrap()
             };
             plan.insert(&mut ids, layouts, site, action, fields)?;
+        }
+        if plan.migrates {
+            plan.seed_tag_transitions(hir, world, &mut archetypes);
         }
         plan.grows.resize(world.tables.len(), false);
         plan.erases.resize(world.tables.len(), false);

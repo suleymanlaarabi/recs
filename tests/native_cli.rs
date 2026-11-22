@@ -399,45 +399,27 @@ system ObserveHealth in Shutdown {
 }
 
 #[test]
-fn native_limits_fail_at_the_unsupported_source() {
-    let scratch = Scratch::new("native-limits");
-    for (program, code, unsupported) in [
-        (
-            "struct Data(x: i32)\nsystem Each for (d: Data) when changed d {}",
-            "N002",
-            "d {}",
-        ),
-        (
-            "struct Data(x: i32)\nderive View for (d: Data) { value = d.x; }",
-            "N004",
-            "derive View",
-        ),
-    ] {
-        fs::write(scratch.0.join("limits.ecs"), program).unwrap();
-        success(
-            scratch
-                .recs()
-                .args(["check", "limits.ecs"])
-                .output()
-                .unwrap(),
-        );
-        let message = error(
-            scratch
-                .recs()
-                .args(["build", "limits.ecs", "--emit=c"])
-                .output()
-                .unwrap(),
-            code,
-        );
-        let before = &program[..program.find(unsupported).unwrap()];
-        let line =
-            before.lines().count() + usize::from(before.ends_with('\n') || before.is_empty());
-        let column = before.rsplit('\n').next().unwrap().len() + 1;
-        assert!(
-            message.contains(&format!("limits.ecs:{line}:{column}")),
-            "{program}\n{message}"
-        );
-    }
+fn runs_reactive_rows_with_a_changed_query_window() {
+    let scratch = Scratch::new("reactive-rows");
+    fs::write(
+        scratch.0.join("rows.ecs"),
+        r#"
+struct Data(x: i32)
+derive View for (data: Data) { value = data.x * 2; }
+row { Data: {3} }
+system Each for (view: changed View) when changed view.value {
+    println(view.value);
+}
+"#,
+    )
+    .unwrap();
+    let output = scratch
+        .recs()
+        .args(["run", "rows.ecs", "--ticks", "2"])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"6\n");
+    success(output);
 }
 
 #[test]

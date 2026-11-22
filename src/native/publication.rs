@@ -1,8 +1,8 @@
 //! Bind write notifications to concrete stores and publication stages to invocations.
 use super::{ecs, low::*};
 use crate::ir::{
-    AccessMode, AccessRoot, Calculation, Clock, DeclarationKind, EffectKind, FieldId, LocalId,
-    Match, Operation, Phase, Site, SlotKind, StaticKey, Structural, Trigger, Type,
+    AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, FieldId, LocalId, Match,
+    Operation, Phase, Site, SlotKind, StaticKey, Structural, Trigger, Type,
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -13,6 +13,16 @@ mod writes;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Signal {
     Derivation(usize),
+    Projection,
+    RowSource {
+        group: usize,
+        source: usize,
+        resource: Option<usize>,
+    },
+    SparseRow {
+        work: usize,
+        resource: usize,
+    },
     Reaction(usize),
     Version(usize),
 }
@@ -82,10 +92,36 @@ pub(super) struct Derivation {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(super) enum RowSourceRoot {
+    Local(LocalId),
+    Global(DeclId),
+    Derived(DeclId),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct RowSource {
+    pub root: RowSourceRoot,
+    pub ty: Type,
+    pub fields: Vec<FieldId>,
+    pub optional: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct RowGroup {
+    pub index: usize,
+    pub sources: Vec<RowSource>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SparseRows {
+    pub first: u32,
+    pub count: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct Cadence {
     pub period: u64,
     pub span: Span,
-    pub clock: Clock,
     pub group: usize,
     pub rank: usize,
     pub activation: Activation,
@@ -298,7 +334,6 @@ impl Activation {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct CadenceGroup {
-    pub clock: Clock,
     pub timers: Vec<DeclId>,
     pub phase: Option<DeclId>,
 }
@@ -319,6 +354,8 @@ pub(super) struct Plan {
     pub stages: Vec<Stages>,
     pub guard_publishes: Vec<bool>,
     pub guard_commands: Vec<bool>,
+    pub event_guard_effects: BTreeSet<usize>,
+    pub event_guard_stages: Stages,
     pub initial: Stages,
     pub transition: Stages,
     pub machines: BTreeSet<usize>,
@@ -328,6 +365,14 @@ pub(super) struct Plan {
     pub row_guards: BTreeMap<usize, usize>,
     pub derives: BTreeMap<usize, Derivation>,
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
+    pub state_projections: BTreeSet<usize>,
+    pub projection_delta: bool,
+    pub projection_cycles: BTreeSet<usize>,
+    pub projection_derives: BTreeSet<usize>,
+    pub projection_parameters: BTreeSet<u32>,
+    pub projection_arguments: BTreeMap<usize, PlaceId>,
+    pub dynamic_derives: BTreeSet<usize>,
+    pub dynamic_read_steps: BTreeSet<usize>,
     pub frame_delta: Stages,
     pub cycle_checks: BTreeSet<usize>,
     pub timers: BTreeMap<usize, Cadence>,
@@ -340,6 +385,13 @@ pub(super) struct Plan {
     pub tick_period: u64,
     pub max_transition_waves: u32,
     pub reactions: BTreeMap<usize, Vec<usize>>,
+    pub row_reactions: BTreeMap<usize, Vec<RowGroup>>,
+    pub row_reaction_scans: BTreeMap<usize, usize>,
+    pub indexed_row_reactions: BTreeSet<usize>,
+    pub row_observed_resources: BTreeSet<usize>,
+    pub row_address_resources: BTreeSet<usize>,
+    pub sparse_row_reactions: BTreeMap<usize, SparseRows>,
+    pub row_observations: BTreeMap<usize, usize>,
     pub group_owners: Vec<usize>,
     pub ready_slots: BTreeMap<usize, u32>,
     pub ready_activation: BTreeMap<usize, Activation>,
@@ -348,6 +400,8 @@ pub(super) struct Plan {
     pub changed: BTreeMap<usize, usize>,
     pub changed_scans: BTreeMap<usize, Vec<usize>>,
     pub changed_pair_scans: BTreeSet<usize>,
+    pub changed_projection_scans: BTreeSet<usize>,
+    pub versioned_projections: BTreeSet<usize>,
     pub versioned_pairs: BTreeSet<usize>,
     pub versioned: BTreeSet<usize>,
     pub addressed_versions: BTreeSet<usize>,
@@ -461,10 +515,67 @@ impl Plan {
             match step.op {
                 Op::Observe(_, id) => {
                     if let Operation::Changed(ref range) = hir.values[id.index()].operation {
-                        let group = plan.changed.len();
-                        plan.changed.insert(id.index(), group);
                         let first = hir.operands[range.start as usize];
                         let owner = subscriptions[&first.index()].consumer.index();
+                        if hir.declarations[owner].query.is_some() {
+                            let index = plan.row_observations.len();
+                            plan.row_observations.insert(id.index(), index);
+                            let scan = module.functions[owner].as_ref().unwrap().scans.start;
+                            plan.row_reaction_scans.insert(scan, owner);
+                            if hir.queries[module.scans[scan].query.index()].multiple_rows {
+                                plan.indexed_row_reactions.insert(owner);
+                            }
+                            plan.reactions.entry(owner).or_default();
+                            let sources = range
+                                .clone()
+                                .map(|operand| {
+                                    let mut source = hir.operands[operand as usize];
+                                    let ty = hir.values[source.index()].ty;
+                                    let mut fields = Vec::new();
+                                    let (root, optional) = loop {
+                                        match hir.values[source.index()].operation {
+                                            Operation::Field(base, field) => {
+                                                fields.push(field);
+                                                source = base;
+                                            }
+                                            Operation::Local(local) => {
+                                                break (
+                                                    RowSourceRoot::Local(local),
+                                                    matches!(
+                                                        hir.locals[local.index()].place,
+                                                        crate::ir::Place::Optional { .. }
+                                                    ),
+                                                );
+                                            }
+                                            Operation::Global(id) => {
+                                                if let Some(derive) =
+                                                    plan.derives.get_mut(&id.index())
+                                                {
+                                                    derive.reads = true;
+                                                    break (RowSourceRoot::Derived(id), false);
+                                                }
+                                                break (RowSourceRoot::Global(id), false);
+                                            }
+                                            _ => unreachable!("verified row observation"),
+                                        }
+                                    };
+                                    fields.reverse();
+                                    RowSource {
+                                        root,
+                                        ty,
+                                        fields,
+                                        optional,
+                                    }
+                                })
+                                .collect();
+                            plan.row_reactions
+                                .entry(owner)
+                                .or_default()
+                                .push(RowGroup { index, sources });
+                            continue;
+                        }
+                        let group = plan.changed.len();
+                        plan.changed.insert(id.index(), group);
                         plan.reactions.entry(owner).or_default().push(group);
                         plan.group_owners.push(owner);
                         for arg in range.clone() {
@@ -503,6 +614,9 @@ impl Plan {
                     if let Some(guard) = out.and_then(|out| guards[out.0]) {
                         plan.guard_publishes[guard] = true;
                         plan.guard_commands[guard] = true;
+                        if plan.handlers.contains_key(&guard) {
+                            plan.event_guard_effects.insert(guard);
+                        }
                     }
                 }
                 Op::Transition(machine, _) => {
@@ -524,6 +638,19 @@ impl Plan {
                             )
                         });
                         plan.guard_publishes[guard] |= plan.guard_commands[guard];
+                        if plan.handlers.contains_key(&guard)
+                            && ecs.effects(callee).any(|kind| {
+                                matches!(
+                                    kind,
+                                    EffectKind::Structure(_)
+                                        | EffectKind::Transition(..)
+                                        | EffectKind::Emit(_)
+                                        | EffectKind::Access(_, AccessMode::Write)
+                                )
+                            })
+                        {
+                            plan.event_guard_effects.insert(guard);
+                        }
                     }
                 }
                 Op::Derived(_, id, _) => plan.derives.get_mut(&id.index()).unwrap().reads = true,
@@ -561,6 +688,22 @@ impl Plan {
                 }
             }
         }
+        if !module.projections.is_empty() {
+            plan.bind_projection_references(hir, module);
+            plan.projection_cycles
+                .extend(
+                    hir.analysis
+                        .dynamic_cycles
+                        .iter()
+                        .filter_map(|calculation| {
+                            if let Calculation::Field(field) = calculation {
+                                Some(field.index())
+                            } else {
+                                None
+                            }
+                        }),
+                );
+        }
         let mut change_queries = BTreeSet::new();
         for (scan, info) in module.scans.iter().enumerate() {
             let mut types = Vec::new();
@@ -570,6 +713,10 @@ impl Plan {
                     continue;
                 }
                 match term.selector {
+                    Match::Component(data) if module.projections.contains_key(&data.index()) => {
+                        plan.changed_projection_scans.insert(scan);
+                        plan.versioned_projections.insert(data.index());
+                    }
                     Match::Component(data) => insert(&mut types, data.index()),
                     Match::Pair { relation, .. } => {
                         plan.versioned_pairs.insert(relation.index());
@@ -593,6 +740,43 @@ impl Plan {
             }
         }
         let (mut data_writes, membership) = plan.bind_derivations(hir, &mut watched);
+        plan.bind_dynamic_derivations(hir, module);
+        if !module.projections.is_empty() {
+            for dependency in &hir.analysis.dependencies {
+                match hir.analysis.effects[dependency.effect.index()].kind {
+                    EffectKind::Access(access, AccessMode::Read) => {
+                        let access = &hir.analysis.accesses[access.index()];
+                        let path = |global| Path {
+                            global,
+                            fields: access.fields.to_vec(),
+                        };
+                        match access.root {
+                            AccessRoot::Global(id)
+                                if matches!(
+                                    hir.declaration_info[id.index()].kind,
+                                    DeclarationKind::Global { mutable: true }
+                                ) =>
+                            {
+                                watched.insert((path(id), Signal::Projection));
+                            }
+                            AccessRoot::Data { data, .. }
+                                if !module.projections.contains_key(&data.index()) =>
+                            {
+                                data_writes.insert((path(data), Signal::Projection));
+                            }
+                            _ => {}
+                        }
+                    }
+                    EffectKind::State(state) if plan.machines.contains(&state.index()) => {
+                        plan.state_projections.insert(state.index());
+                    }
+                    EffectKind::Time { elapsed: false } => {
+                        plan.projection_delta = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
         for &data in plan.versioned.iter().chain(&plan.versioned_pairs) {
             data_writes.insert((
                 Path {
@@ -602,6 +786,46 @@ impl Plan {
                 Signal::Version(data),
             ));
         }
+        for group in plan.row_reactions.values().flatten() {
+            for (index, source) in group.sources.iter().enumerate() {
+                match source.root {
+                    RowSourceRoot::Global(global) => {
+                        watched.insert((
+                            Path {
+                                global,
+                                fields: source.fields.clone(),
+                            },
+                            Signal::RowSource {
+                                group: group.index,
+                                source: index,
+                                resource: None,
+                            },
+                        ));
+                    }
+                    RowSourceRoot::Local(local) => {
+                        if let Type::Record(global) = module.local_types[local.index()]
+                            && !module.projections.contains_key(&global.index())
+                        {
+                            plan.row_observed_resources.insert(global.index());
+                            data_writes.insert((
+                                Path {
+                                    global,
+                                    fields: source.fields.clone(),
+                                },
+                                Signal::RowSource {
+                                    group: group.index,
+                                    source: index,
+                                    resource: Some(global.index()),
+                                },
+                            ));
+                        }
+                    }
+                    RowSourceRoot::Derived(_) => {}
+                }
+            }
+        }
+        plan.row_address_resources = plan.row_observed_resources.clone();
+        plan.bind_sparse_rows(hir, module, &mut data_writes);
         let mut by_global = vec![Vec::new(); hir.declarations.len()];
         for (path, signal) in &watched {
             by_global[path.global.index()].push((path, *signal));
@@ -689,11 +913,33 @@ impl Plan {
                     _ => {}
                 }
             }
+            if stages.structure {
+                for &derive in &plan.dynamic_derives {
+                    insert(&mut stages.structure_derives, derive);
+                    stages.include(Signal::Derivation(derive));
+                }
+            }
             stages
         };
         for (index, point) in ecs.schedule.points.iter().enumerate() {
             let bound = stages(point.producer.0);
             plan.stages[index] = bound;
+        }
+        plan.event_guard_effects.retain(|handler| {
+            let event = plan.handlers[handler].0;
+            plan.events.contains_key(&event.index())
+        });
+        for handlers in plan.events.values() {
+            for handler in handlers {
+                if plan.event_guard_effects.contains(&handler.index()) {
+                    let stages = plan.for_work(&ecs.schedule, *handler).clone();
+                    plan.event_guard_stages.structure |= stages.structure;
+                    for &id in &stages.structure_derives {
+                        insert(&mut plan.event_guard_stages.structure_derives, id);
+                    }
+                    plan.event_guard_stages.merge_observers(stages);
+                }
+            }
         }
         for &id in &hir.analysis.initial_hooks {
             plan.initial
@@ -779,6 +1025,64 @@ impl Plan {
         }
     }
 
+    fn bind_projection_references(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        use crate::ir::Origin;
+        let mut borrows = vec![None; module.temps.len()];
+        for step in &module.steps {
+            if let Op::Borrow(out, place, _) = step.op {
+                borrows[out.0] = Some(place);
+            }
+        }
+        let mut forwards = vec![Vec::new(); hir.locals.len()];
+        let mut pending = Vec::new();
+        for step in &module.steps {
+            let Op::Call(_, callee, ref args, _) = step.op else {
+                continue;
+            };
+            let function = module.functions[callee.index()].as_ref().unwrap();
+            for (param, &arg) in function.parameters.clone().zip(&module.args[args.clone()]) {
+                if module.storage[param as usize] != Storage::Shared {
+                    continue;
+                }
+                let original = borrows[arg.0].expect("shared argument");
+                let mut place = original;
+                let local = loop {
+                    match module.places[place.0].address {
+                        Address::Local(local) => break local,
+                        Address::Global(_) => break LocalId(u32::MAX),
+                        Address::Field(base, _) => place = base,
+                    }
+                };
+                if local.0 == u32::MAX {
+                    continue;
+                }
+                match hir.locals[local.index()].origin {
+                    Origin::Parameter(_) if module.storage[local.index()] == Storage::Shared => {
+                        forwards[local.index()].push((param, arg.0, original));
+                    }
+                    Origin::Presence(_) | Origin::Query(..)
+                        if let Type::Record(id) = module.local_types[local.index()]
+                            && module.projections.contains_key(&id.index()) =>
+                    {
+                        if self.projection_parameters.insert(param) {
+                            pending.push(param);
+                        }
+                        self.projection_arguments.insert(arg.0, original);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        while let Some(source) = pending.pop() {
+            for &(param, arg, place) in &forwards[source as usize] {
+                if self.projection_parameters.insert(param) {
+                    pending.push(param);
+                }
+                self.projection_arguments.insert(arg, place);
+            }
+        }
+    }
+
     fn bind_derivations(
         &mut self,
         hir: &crate::ir::Hir,
@@ -787,6 +1091,7 @@ impl Plan {
         enum Source {
             Global(Path),
             Data(Path, bool),
+            Projection,
             State(usize),
             FrameDelta,
         }
@@ -818,6 +1123,14 @@ impl Plan {
                                 _ => {}
                             }
                         }
+                        AccessRoot::Data { data, .. }
+                            if matches!(
+                                hir.declaration_info[data.index()].kind,
+                                DeclarationKind::Projection
+                            ) =>
+                        {
+                            sources.push((Source::Projection, id));
+                        }
                         AccessRoot::Data { data, .. } => {
                             sources.push((Source::Data(path(data), mode == AccessMode::Read), id));
                         }
@@ -830,6 +1143,13 @@ impl Plan {
                             Match::Component(data) | Match::Pair { relation: data, .. } => data,
                             Match::Source => continue,
                         };
+                        if matches!(
+                            hir.declaration_info[resource.index()].kind,
+                            DeclarationKind::Projection
+                        ) {
+                            sources.push((Source::Projection, id));
+                            continue;
+                        }
                         sources.push((
                             Source::Data(
                                 Path {
@@ -869,6 +1189,9 @@ impl Plan {
                 if seen.insert(id) {
                     self.derives.get_mut(&id).unwrap().invalidated = true;
                     match &source {
+                        Source::Projection => {
+                            self.projection_derives.insert(id);
+                        }
                         Source::Global(path) => {
                             watched.insert((path.clone(), Signal::Derivation(id)));
                         }
@@ -889,6 +1212,189 @@ impl Plan {
         }
         self.bind_fixed_derived_readers(hir);
         (data_writes, membership)
+    }
+
+    fn bind_sparse_rows(
+        &mut self,
+        hir: &crate::ir::Hir,
+        module: &Module<'_>,
+        writes: &mut BTreeSet<(Path, Signal)>,
+    ) {
+        if module.world.dynamic || self.row_reactions.is_empty() {
+            return;
+        }
+        let mut field_dependencies = vec![Vec::new(); hir.fields.len()];
+        for dependency in &hir.analysis.dependencies {
+            if let Calculation::Field(field) = dependency.calculation {
+                field_dependencies[field.index()].push(dependency);
+            }
+        }
+        'work: for (&scan, &work) in &self.row_reaction_scans {
+            let query = &module.scans[scan];
+            let [table] = *query.tables else {
+                continue;
+            };
+            if !query.pairs.is_empty() || hir.queries[query.query.index()].changed {
+                continue;
+            }
+            let Some(first) = module.world.first_handle(table) else {
+                continue;
+            };
+            let mut paths = BTreeSet::new();
+            for source in self.row_reactions[&work]
+                .iter()
+                .flat_map(|group| &group.sources)
+            {
+                let RowSourceRoot::Local(local) = source.root else {
+                    continue 'work;
+                };
+                let Type::Record(owner) = module.local_types[local.index()] else {
+                    continue 'work;
+                };
+                let Some(projection) = module.projections.get(&owner.index()) else {
+                    continue 'work;
+                };
+                if !projection.pairs.is_empty()
+                    || projection
+                        .components
+                        .iter()
+                        .any(|(id, _)| module.projections.contains_key(&id.index()))
+                {
+                    continue 'work;
+                }
+                let inputs = source.fields.first().map_or_else(
+                    || module.records[owner.index()].clone(),
+                    |field| {
+                        let field = field.index() as u32;
+                        field..field + 1
+                    },
+                );
+                for field in inputs {
+                    for dependency in &field_dependencies[field as usize] {
+                        let EffectKind::Access(access, AccessMode::Read) =
+                            hir.analysis.effects[dependency.effect.index()].kind
+                        else {
+                            continue 'work;
+                        };
+                        let access = &hir.analysis.accesses[access.index()];
+                        let AccessRoot::Data {
+                            data,
+                            source: crate::ir::EntityIdentity::Row(_),
+                            target: None,
+                            query: Some(query_id),
+                        } = access.root
+                        else {
+                            continue 'work;
+                        };
+                        if dependency.dynamic
+                            || hir.declarations[owner.index()].query != Some(query_id)
+                            || module.projections.contains_key(&data.index())
+                        {
+                            continue 'work;
+                        }
+                        paths.insert(Path {
+                            global: data,
+                            fields: access.fields.to_vec(),
+                        });
+                    }
+                }
+            }
+            self.sparse_row_reactions.insert(
+                work,
+                SparseRows {
+                    first: first as u32,
+                    count: module.world.tables[table].entities.len(),
+                },
+            );
+            for path in paths {
+                let resource = path.global.index();
+                self.row_address_resources.insert(resource);
+                writes.insert((path, Signal::SparseRow { work, resource }));
+            }
+        }
+    }
+
+    fn bind_dynamic_derivations(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        let mut candidates = BTreeSet::new();
+        let mut conservative = BTreeSet::new();
+        for dependency in &hir.analysis.dependencies {
+            let Calculation::Global(id) = dependency.calculation else {
+                continue;
+            };
+            let id = id.index();
+            let derive = &self.derives[&id];
+            if !derive.reads && derive.groups.is_empty() {
+                continue;
+            }
+            if dependency.dynamic {
+                candidates.insert(id);
+            }
+            match hir.analysis.effects[dependency.effect.index()].kind {
+                EffectKind::Scan(_) => {
+                    conservative.insert(id);
+                }
+                EffectKind::Access(access, _) => {
+                    let access = &hir.analysis.accesses[access.index()];
+                    let computed = match access.root {
+                        AccessRoot::Global(id) => matches!(
+                            hir.declaration_info[id.index()].kind,
+                            DeclarationKind::Derive
+                        ),
+                        AccessRoot::Data { data, .. } => {
+                            module.projections.contains_key(&data.index())
+                        }
+                        _ => false,
+                    };
+                    if computed {
+                        conservative.insert(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.dynamic_derives = candidates.difference(&conservative).copied().collect();
+        let mut functions: Vec<_> = self.dynamic_derives.iter().copied().collect();
+        let mut seen = vec![false; module.functions.len()];
+        let mut ranges = Vec::new();
+        while let Some(function) = functions.pop() {
+            if std::mem::replace(&mut seen[function], true) {
+                continue;
+            }
+            let function = module.functions[function].as_ref().unwrap();
+            if let Some(expr) = &function.expression {
+                ranges.push(expr.code.clone());
+            }
+            ranges.extend(
+                function
+                    .blocks
+                    .clone()
+                    .map(|index| module.blocks[index].code.clone()),
+            );
+            while let Some(code) = ranges.pop() {
+                for index in code {
+                    match module.steps[index].op {
+                        Op::Call(_, id, _, _) => functions.push(id.index()),
+                        Op::ShortCircuit { ref right, .. } => ranges.push(right.clone()),
+                        Op::Read { mut place, .. } => loop {
+                            match module.places[place.0].address {
+                                Address::Local(local) => {
+                                    if module.storage[local.index()] != Storage::Value {
+                                        self.dynamic_read_steps.insert(index);
+                                    }
+                                    break;
+                                }
+                                Address::Global(_) => {
+                                    self.dynamic_read_steps.insert(index);
+                                    break;
+                                }
+                                Address::Field(base, _) => place = base,
+                            }
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     fn bind_fixed_derived_readers(&mut self, hir: &crate::ir::Hir) {
@@ -948,18 +1454,18 @@ impl Plan {
 
     fn bind_cadences(&mut self, hir: &crate::ir::Hir) {
         for (index, slot) in hir.analysis.slots.iter().enumerate() {
-            if let SlotKind::CadenceGroup(clock) = slot.kind {
+            if let SlotKind::CadenceGroup = slot.kind {
                 let members =
                     &hir.analysis.members[slot.members.start as usize..slot.members.end as usize];
-                let group = self.add_cadence_group(hir, clock, members, None);
+                let group = self.add_cadence_group(hir, members, None);
                 self.slot_groups.insert(index as u32, group);
             }
         }
         for phase in &hir.analysis.phases {
             if let Phase::Custom(id) = phase.phase
-                && let Some(cadence) = hir.analysis.cadences[id.index()]
+                && hir.analysis.cadences[id.index()].is_some()
             {
-                let group = self.add_cadence_group(hir, cadence.clock, &[id], Some(id));
+                let group = self.add_cadence_group(hir, &[id], Some(id));
                 self.phase_groups.insert(id.index(), group);
             }
         }
@@ -968,7 +1474,6 @@ impl Plan {
     fn add_cadence_group(
         &mut self,
         hir: &crate::ir::Hir,
-        clock: Clock,
         members: &[DeclId],
         phase: Option<DeclId>,
     ) -> usize {
@@ -981,7 +1486,6 @@ impl Plan {
                 Cadence {
                     period: hir.analysis.cadences[index].unwrap().period_ns,
                     span: hir.values[period.index()].span,
-                    clock,
                     group,
                     rank,
                     activation: Activation::for_condition(hir, hir.declarations[index].condition),
@@ -994,7 +1498,6 @@ impl Plan {
             }
         }
         self.cadence_groups.push(CadenceGroup {
-            clock,
             timers: members.to_vec(),
             phase,
         });
@@ -1012,6 +1515,7 @@ impl Stages {
     fn include(&mut self, signal: Signal) {
         match signal {
             Signal::Derivation(id) => insert(&mut self.derives, id),
+            Signal::Projection | Signal::RowSource { .. } | Signal::SparseRow { .. } => {}
             Signal::Reaction(group) => {
                 insert(&mut self.groups, group);
             }

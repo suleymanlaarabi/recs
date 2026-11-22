@@ -241,6 +241,8 @@ impl C<'_, '_> {
             || !self.module.relations.is_empty()
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
+            || !self.module.host.row_reactions.is_empty()
+            || !self.module.host.dynamic_derives.is_empty()
             || self.has_changes()
         {
             self.out.push_str(include_str!("../runtime/storage.c"));
@@ -251,6 +253,8 @@ impl C<'_, '_> {
         self.change_runtime();
         self.world_storage();
         self.relation_storage();
+        self.row_reaction_storage();
+        self.projection_storage();
         self.changes_storage();
         if self.module.world.dynamic {
             self.command_helpers();
@@ -277,6 +281,7 @@ impl C<'_, '_> {
         }
         self.host_storage();
         self.event_storage();
+        self.projection_helpers();
         self.out.push('\n');
         for (index, function) in self.module.functions.iter().enumerate() {
             let Some(function) = function else {
@@ -298,6 +303,7 @@ impl C<'_, '_> {
             }
         }
         self.host_helpers();
+        self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
     }
@@ -331,6 +337,8 @@ impl C<'_, '_> {
             let ty = Type::Record(event);
             self.use_type(ty);
             write!(s, "const {} *l{}", c_type(ty), local.index()).unwrap();
+        } else if self.module.host.row_reactions.contains_key(&index) {
+            s.push_str("bool recs_observe_rows");
         } else if function.parameters.is_empty() && hidden.is_empty() {
             s.push_str("void");
         }
@@ -346,6 +354,9 @@ impl C<'_, '_> {
                 declaration(ty, self.module.storage[local as usize])
             )
             .unwrap();
+            if self.module.host.projection_parameters.contains(&local) {
+                write!(s, ", recs_projection_reference p{local}").unwrap();
+            }
         }
         for (i, param) in hidden.iter().enumerate() {
             if i != 0 || !function.parameters.is_empty() || event.is_some() {
@@ -429,13 +440,13 @@ impl C<'_, '_> {
                 named[target.0 - function.blocks.start] = true;
             }
         }
-        if self.module.host.row_guards.get(&function.scans.start) == Some(&index) {
-            for block in function.blocks.clone() {
-                if matches!(self.module.blocks[block].exit, Exit::ScanNext { scan, .. } if scan == function.scans.start)
-                {
-                    named[block - function.blocks.start] = true;
-                    break;
-                }
+        for block in function.blocks.clone() {
+            if let Exit::ScanNext { scan, .. } = self.module.blocks[block].exit
+                && (self.module.host.row_guards.get(&scan) == Some(&index)
+                    || !self.module.scans[scan].projections.is_empty()
+                    || self.module.host.row_reaction_scans.contains_key(&scan))
+            {
+                named[block - function.blocks.start] = true;
             }
         }
         for (relative, (name, cloned)) in named.into_iter().zip(cloned).enumerate() {
@@ -453,7 +464,7 @@ impl C<'_, '_> {
         self.line(format_args!("}}\n"));
     }
 
-    fn temps(&mut self, range: std::ops::Range<usize>) {
+    pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {
         for index in range {
             let ty = self.module.ty(Temp(index));
             self.use_type(ty);
@@ -550,6 +561,7 @@ impl C<'_, '_> {
                     self.line(format_args!("{} = {value};", t(*out)));
                 }
                 Op::Read { out, place, .. } => {
+                    self.refresh_projection_read(*place);
                     let site = Site::Value(self.module.places[place.0].origin);
                     let place = self.address(*place);
                     let ty = self.module.ty(*out);
@@ -561,6 +573,9 @@ impl C<'_, '_> {
                         ty,
                         false,
                     );
+                    if self.module.host.dynamic_read_steps.contains(&index) {
+                        self.line(format_args!("if (recs_active_reads) recs_record_read(recs_active_reads, &{place}, sizeof({place}));"));
+                    }
                     if self.module.views[out.0] {
                         self.line(format_args!("{} = &{place};", t(*out)));
                     } else {
@@ -631,11 +646,19 @@ impl C<'_, '_> {
                 Op::Call(out, func, range, site) => {
                     let args = &self.module.args[range.clone()];
                     let mut call = format!("f{}(", func.index());
-                    for (i, &arg) in args.iter().enumerate() {
+                    let parameters = self.module.functions[func.index()]
+                        .as_ref()
+                        .unwrap()
+                        .parameters
+                        .clone();
+                    for (i, (param, &arg)) in parameters.zip(args).enumerate() {
                         if i != 0 {
                             call.push_str(", ");
                         }
                         write!(call, "{}", t(arg)).unwrap();
+                        if self.module.host.projection_parameters.contains(&param) {
+                            write!(call, ", {}", self.projection_argument(arg.0)).unwrap();
+                        }
                     }
                     for (i, param) in self.module.loans.parameters[func.index()]
                         .iter()
@@ -721,8 +744,15 @@ impl C<'_, '_> {
                     self.line(format_args!("{} = recs_{field};", t(*out)));
                 }
                 Op::Observe(out, id) => {
-                    let group = self.module.host.changed[&id.index()];
-                    self.line(format_args!("{} = recs_eligible_{group};", t(*out)));
+                    if let Some(group) = self.module.host.row_observations.get(&id.index()) {
+                        self.line(format_args!(
+                            "{} = recs_observed_row->pending_{group};",
+                            t(*out)
+                        ));
+                    } else {
+                        let group = self.module.host.changed[&id.index()];
+                        self.line(format_args!("{} = recs_eligible_{group};", t(*out)));
+                    }
                 }
                 Op::Derived(out, id, _) => self.load_derived(*out, *id),
                 Op::Command {

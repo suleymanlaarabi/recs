@@ -416,12 +416,7 @@ impl<T: TokenStream> Parser<'_, T> {
             && self.eat(Kind::Every)
         {
             let period = self.header_expr(false)?;
-            let clock = if self.eat(Kind::Using) {
-                Some(self.name()?)
-            } else {
-                None
-            };
-            schedule.cadence = Some(Cadence { period, clock });
+            schedule.cadence = Some(Cadence { period });
         }
         if matches!(context, ScheduleContext::System | ScheduleContext::Event)
             && self.eat(Kind::When)
@@ -435,9 +430,13 @@ impl<T: TokenStream> Parser<'_, T> {
         result?;
         if matches!(
             self.current.kind,
-            Kind::As | Kind::In | Kind::For | Kind::Every | Kind::Using | Kind::When
+            Kind::As | Kind::In | Kind::For | Kind::Every | Kind::When
         ) {
-            return self.error("E205", "misplaced, duplicate or unsupported scheduling clause", "keep the permitted clauses in order: as, in, for, every ... using ..., when, before or after");
+            return self.error(
+                "E205",
+                "misplaced, duplicate or unsupported scheduling clause",
+                "keep the permitted clauses in order: as, in, for, every, when, before or after",
+            );
         }
         Ok(schedule)
     }

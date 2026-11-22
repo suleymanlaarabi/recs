@@ -72,14 +72,7 @@ impl Pass<'_> {
                         "a cadence needs a positive period",
                     ));
                 }
-                self.out.cadences[index] = Some(Cadence {
-                    clock: if declaration.real_time {
-                        Clock::RealTime
-                    } else {
-                        Clock::Simulation
-                    },
-                    period_ns,
-                });
+                self.out.cadences[index] = Some(Cadence { period_ns });
             }
             if matches!(self.kind(id), DeclarationKind::Phase) {
                 let node = index + 3;
@@ -417,17 +410,16 @@ impl Pass<'_> {
             }
             return;
         }
-        let mut group = [None, None];
+        let mut group = None;
         let mut groups = Vec::new();
-        let mut timed_members = [Vec::new(), Vec::new()];
+        let mut timed_members = Vec::new();
         let mut slot_of = HashMap::new();
         for &member in members {
             let id = DeclId::from_index(member);
-            let slot = if let Some(cadence) = self.out.cadences[member] {
-                let index = usize::from(cadence.clock == Clock::RealTime);
-                timed_members[index].push(member);
-                *group[index].get_or_insert_with(|| {
-                    groups.push(SlotKind::CadenceGroup(cadence.clock));
+            let slot = if self.out.cadences[member].is_some() {
+                timed_members.push(member);
+                *group.get_or_insert_with(|| {
+                    groups.push(SlotKind::CadenceGroup);
                     groups.len() - 1
                 })
             } else {
@@ -437,15 +429,11 @@ impl Pass<'_> {
             slot_of.insert(member, slot);
         }
         let mut outer = Vec::new();
-        let mut inner = [Vec::new(), Vec::new()];
+        let mut inner = Vec::new();
         for &edge in edges {
             let (from, to) = (slot_of[&edge.from], slot_of[&edge.to]);
-            if from == to && matches!(groups[from], SlotKind::CadenceGroup(_)) {
-                let index = usize::from(matches!(
-                    groups[from],
-                    SlotKind::CadenceGroup(Clock::RealTime)
-                ));
-                inner[index].push(edge);
+            if from == to && group == Some(from) {
+                inner.push(edge);
             } else {
                 outer.push(Edge {
                     from,
@@ -455,7 +443,7 @@ impl Pass<'_> {
             }
         }
         let nodes: Vec<_> = (0..groups.len()).collect();
-        let (message, help) = if group.iter().any(Option::is_some) {
+        let (message, help) = if group.is_some() {
             (
                 "cyclic order or split cadence group",
                 "break the cycle or place the work entirely before or after the cadence group",
@@ -472,11 +460,8 @@ impl Pass<'_> {
             let start = self.out.members.len() as u32;
             let id = SlotId(self.out.slots.len() as u32);
             match kind {
-                SlotKind::CadenceGroup(clock) => {
-                    let index = usize::from(clock == Clock::RealTime);
-                    for member in
-                        topo_sparse(&timed_members[index], &inner[index], self.diagnostics)
-                    {
+                SlotKind::CadenceGroup => {
+                    for member in topo_sparse(&timed_members, &inner, self.diagnostics) {
                         self.out.members.push(DeclId::from_index(member));
                         self.out.work_slots[member] = Some(id);
                     }

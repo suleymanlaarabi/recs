@@ -4,7 +4,7 @@
 
 Implement the full language in [rfc.md](rfc.md), from `.ecs` source to a Linux x86-64 AOT executable. Provide the ECS runtime, source diagnostics and optimizations that preserve observable behavior.
 
-The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. See the [grammar](SYNTAX.md) and [frontend conformance evidence](CONFORMANCE.md). The [native implementation plan](PLAN.md) details phase 2.
+The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. See the [grammar](SYNTAX.md) and [frontend conformance evidence](CONFORMANCE.md). The [native implementation plan](PLAN.md) details sections 3.1 and 3.2.
 
 The four phases are sequential. Each phase is complete when its exit criteria pass. The checklists track implementation status.
 
@@ -88,7 +88,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 ## Phase 2 — Produce the first native program through C
 
-Compile and run a simple sequential ECS world end to end. The [implementation plan](PLAN.md) breaks this phase into four deliverable steps. See the [clean build and differential evidence](CONFORMANCE.md#phase-2-release-acceptance) and the [matched performance measurements](PERFORMANCE.md#matched-direct-rust-acceptance).
+Compile and run a simple sequential ECS world end to end. See the [clean build and differential evidence](CONFORMANCE.md#phase-2-release-acceptance) and the [matched performance measurements](PERFORMANCE.md#matched-direct-rust-acceptance).
 
 ### 2.1. C code generation and native toolchain
 
@@ -150,10 +150,10 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.3. Événements et changements
 
-**Native status.** Typed batches freeze eligibility for read-only event guards after structural commands and state hooks finish. The native backend still rejects guards with publication effects or changed queries. Changed queries track components and live relation pairs with per-consumer cursors. Retained components carry their versions and pending writes across migrations. Single-relation scans and component scans use sparse or dense traversal. Mixed scans with only relation change filters can still traverse source rows when a relation has pending candidates.
+**Native status.** Typed batches freeze eligibility after producers publish commands, transitions and hooks. Guards can traverse changed queries and issue effects. Their outgoing batches publish after the accepted batches. Changed queries track components, live relation pairs and projections with per-consumer cursors. Retained components carry their versions and pending writes across migrations. Component scans and single-relation scans can use sparse traversal. Mixed scans with relation-only filters and scans over changed projections can still traverse stable rows.
 
 - [x] Générer les listes de destinataires et les tampons typés d’événements. Partager chaque lot par référence entre consommateurs. Pour un événement sans consommateur, conserver les effets et erreurs de ses arguments et éliminer le tampon.
-- [ ] Appliquer les commandes structurelles puis les transitions/hooks avant publication des événements du producteur ; figer l'éligibilité des consommateurs pour chaque lot, conformément à la RFC.
+- [x] Apply structural commands, state transitions and hooks before routing the producer's events. Freeze guard eligibility for each batch and acknowledge any changed queries the guard reached.
 - [x] Gérer plusieurs producteurs et consommateurs, l'ordre des lots, les événements sans consommateur et leur libération après les dernières lectures. Conserver les lots par consommateur jusqu'au prochain créneau de sa phase, sans changer leur éligibilité ; libérer les attentes restantes après `Shutdown`.
 - [x] Capturer les lots à l’entrée du handler, exécuter chaque événement dans l’ordre avec écritures immédiatement visibles, puis publier une fois par lot ; reporter tout lot reçu après la capture. Traiter tous les événements capturés sans plafond global d’invocations.
 - [x] Respecter les conflits entre événements visant une même entité ; ne pas paralléliser ces écritures par simple découpage du tampon.
@@ -173,10 +173,10 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.5. Dérivations et réactivité pour la présentation
 
-**Native status.** Global derived values and reactions run with typed caches, immediate invalidation and comparisons at publication. A derived value with a single unconditional derived input can reuse its cache when the observed fields are equal. World-dependent calculations use conservative invalidation. The scheduler skips empty words in large ready sets. Ordinary row systems and row guards run in batches. Projection storage, per-row reactions and precise dynamic subscriptions are pending. See [release measurements](PERFORMANCE.md#native-ready-schedule-and-state-hooks).
+**Native status.** Global derivations and projection fields use typed lazy caches with immediate invalidation. Shared parameters and reborrows keep a projection live. Row reactions compare observed fields at publication and retain pending work across pauses. A fixed single-table row reaction can visit only the modified and pending rows after initialization. Global derivations with dynamic point reads record and replace their observed address ranges. Structural publications invalidate those ranges. Dynamic projections, aggregate dependencies and other row layouts can still require conservative work. See [release measurements](PERFORMANCE.md#sparse-projection-reactions).
 
 - [ ] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
-- [ ] Générer les composants calculés de `derive ... for (...)`, leurs champs inférés et leurs filtres. Les alias et paramètres en lecture désignent la projection et relisent son cache à jour. Générer au besoin un réemprunt temporaire en lecture des sources actives. Refuser les mutations explicites et les projections relationnelles à plusieurs lignes par entité.
+- [x] Generate computed components, inferred fields and filters. Keep query aliases, point aliases and shared reborrows live across writes. Reject explicit mutations and multiple-row projection queries.
 - [ ] Matérialiser/retirer les projections aux publications selon leurs entrées ; gérer les dépendances entre projections jusqu'à stabilisation sans exposer de résultat partiel.
 - [ ] Implémenter les systèmes par entité avec première exécution par correspondance, suivi `changed` par champ/ligne et réinitialisation après sortie puis retour dans la requête ; publier leurs commandes à la fin du lot.
 - [ ] Générer les comparaisons prévues par type et arrêter la propagation si le résultat est identique ; distinguer cela des notifications d'écriture des sources.
@@ -187,29 +187,28 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 - [ ] Observer les correspondances de requêtes et les relations, avec invalidation correcte sur ajout/retrait/destruction ; un suivi conservateur reste acceptable avant optimisation.
 - [ ] Détacher les abonnements obsolètes et libérer les caches/chaînes lors des changements de branche, de cible et de la destruction du monde.
 - [ ] Détecter les cycles dynamiques avant leur activation ; contrôler les rétroactions de réactions sans exécution spéculative de leurs effets.
-- [ ] Fournir les exemples score/titre, sélection d’entité et inventaire à projections par entité ; vérifier qu’une modification ne réveille que les lignes concernées, sans ajouter de framework UI au compilateur.
+- [x] Run the score and title, selected entity and inventory examples. Verify that an inventory field change wakes the affected rows only.
 
 - [ ] Stabiliser les dérivations invalidées observées, même si leur réaction est temporairement inactive ; différer les valeurs sans abonné jusqu’à leur lecture sans différer la présence des projections. Vérifier les notifications en attente et les comparaisons au dernier résultat publié.
 
 ### 3.6. Horloges et systèmes périodiques
 
-**Native status.** Compiled cadence groups, periodic phases, state predicates, catch-up limits and the frame delta are implemented. The revised cadence syntax remains pending.
+**Native status.** Cadences use the simulation timeline. Groups with multiple deadlines use a heap ordered by deadline and compiled rank. Single-timer groups and periodic phases address their timer directly. State changes update affected timers after the final transition wave.
 
 - [x] Implement simulation accumulation, integer deadlines, `duration.seconds()` and the deadline context for `time.elapsed`.
 - [x] Expose the same frame delta to runtime bodies, guards and global derivations. Publish it once per frame, invalidate dependent derivations only when the duration changes and reuse the value during catch-up. Test real and virtual frames, lifecycle boundaries and fixed-step integration.
 - [x] Execute phases in order. Process deadlines chronologically and carry unprocessed deadlines across frames. Later phases see the last published state.
 - [x] Répéter tout le graphe d'une phase périodique par pas avec un contexte temporel commun, places fixes et publications terminées entre pas ; refuser `every` sur ses systèmes et sur les systèmes de cycle de vie.
-- [ ] Use a single cadence group per ordinary phase. Index deadlines by date, break ties by compiled rank and diagnose orders that would split the group. Remove clock selection from syntax, analysis, lowering and runtime scheduling.
-- [ ] Indexer les cadences par machine d’état. Après stabilisation des hooks, mettre à jour les cadences concernées par une modification d’état final. Effacer la dette à la désactivation et repartir de l’heure figée au début du tick (zéro avant le premier tick) à la réactivation, y compris pendant un rattrapage.
+- [x] Use a single cadence group per ordinary phase. Index deadlines by date, break ties by compiled rank and diagnose orders that would split the group. Remove clock selection from syntax, analysis, lowering and runtime scheduling.
+- [x] Indexer les cadences par machine d’état. Après stabilisation des hooks, mettre à jour les cadences concernées par une modification d’état final. Effacer la dette à la désactivation et repartir de l’heure figée au début du tick (zéro avant le premier tick) à la réactivation, y compris pendant un rattrapage.
 - [x] Combiner cadence et sources `changed` : consommer l'échéance sans invocation si aucune invalidation n'est en attente, sans perdre une modification pendant l'inactivité.
 - [x] Exposer la configuration du rattrapage et les diagnostics de retard ; tester débordements, avancements nuls et grands sauts sans utiliser l'horloge murale dans les tests.
 
 ### 3.7. Conformité complète
 
 The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
-The reference executor compares state waves, event batches, change windows
-and cadence traces with GCC. Projection and row-reaction scenarios also run
-in the reference executor and await native coverage.
+The reference executor compares state waves, event batches, change windows,
+cadences, projections and row reactions with GCC at `-O0` and `-O3`.
 
 - [x] Run `main.ecs` end to end. Verify that the player stays at 100 health before the first attack deadline and drops to 90 at the deadline.
 - [ ] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
@@ -226,14 +225,14 @@ in the reference executor and await native coverage.
 - [ ] Vérifier les copies indépendantes, la reprise du même composant après dernière utilisation, les branches et sorties de boucle, les réemprunts d’appel et les champs distincts. Couvrir un conflit statique, un conflit dynamique et un `if let` sur une donnée absente.
 - [ ] Vérifier les requêtes de dégâts avec sources/cibles distinctes et plusieurs paires, dont plusieurs sources visant la même victime.
 - [ ] Tester ajout tardif de `Text`, retrait/réajout d'entrées, destruction et réutilisation d'index, changements de champ dérivé, pause et retour d’une ligne ; contrôler les compteurs d’invocation par entité.
-- [ ] Tester une projection relue via le même alias après écriture, via un paramètre en lecture et après retour à la valeur initiale. Vérifier que `copy` conserve son résultat et que seule la valeur finale peut notifier les abonnés à la publication.
+- [x] Read a projection again through the same alias, a shared parameter and a field reborrow. Verify that copies stay independent and that a result restored before publication does not notify.
 - [ ] Vérifier les lectures dérivées avant/après un producteur ordonné sur deux ticks ; aucun déplacement implicite du producteur.
 - [ ] Tester événements vers une phase ultérieure, déjà passée ou périodique sans pas ; créneau dépassé, ordre des lots, état modifié après acceptation, lecture du monde courant et libération finale après `Shutdown`.
 - [ ] Tester deux impacts dans un lot, suppression différée, lots distincts avec publication intermédiaire, capture des lots et auto-émission reportée ; vérifier aussi un lot de plus de 65 536 événements sans arrêt lié à son volume.
 - [ ] Tester une réaction invalidée avant/après sa place, plusieurs invalidations regroupées, chaîne producteur → UI → rendu et nouvelle échéance ; vérifier l’absence de rejeu et de notification perdue.
 - [ ] Tester transitions depuis sorties/entrées et hooks initiaux, conflits entre hooks ordonnés, plusieurs machines dans une vague, visibilité des créations entre hooks et éligibilité des événements selon les états finaux.
 - [ ] Check the 10 ms and 16 ms deadline trace at 32 ms, followed by the UI and batch capture. Cover tie order, a rejected split group, reactivation and the catch-up limit.
-- [ ] Test pause and resume in separate publications of the same frame and a return to the original state within one publication. Verify the 48 ms deadline for a 16 ms cadence resumed at 32 ms, including during catch-up. Verify that work after resume still reads the current frame delta.
+- [x] Test pause and resume in separate publications of the same frame and a return to the original state within one publication. Verify the 48 ms deadline for a 16 ms cadence resumed at 32 ms, including during catch-up. Verify that work after resume still reads the current frame delta.
 - [ ] Tester la limite exacte de vagues, la vague excédentaire arrêtée avant ses sorties, sa configuration, les demandes sans effet et la remise à zéro par publication, y compris au démarrage/arrêt. Vérifier qu’un grand nombre de hooks dans une vague ou de lignes réactives ne consomme pas cette limite.
 - [ ] Comparer les états et les traces sous le même temps virtuel. Comparer exactement les résultats et les ordres garantis. Pour les petits cas sensibles à l’ordre de parcours, comparer chaque résultat et sa trace à une permutation autorisée par l’oracle. Vérifier notamment la fidélité de l’ordre à l’intérieur de chaque lot et l’absence de doublons ou de pertes.
 - [ ] Fuzzer le frontend et générer de petits programmes ECS pour comparer interpréteur et code natif.

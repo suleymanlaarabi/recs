@@ -6,6 +6,7 @@ use crate::ir::{EffectKind, Hir, Trigger};
 use crate::native::ecs;
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
+pub(super) use reactions::equal;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -187,6 +188,8 @@ impl Machine<'_> {
             };
             self.host.simulation = self.add_clock(self.host.simulation, delta)?;
             if std::mem::replace(&mut self.host.delta, delta) != delta && observes_delta {
+                self.publish_projection_changes()?;
+                self.host.publish_versions();
                 self.notify()?;
             }
             self.tick(module, budget)?;
@@ -351,18 +354,40 @@ impl Machine<'_> {
     }
 
     fn publish_observers(&mut self, module: &ecs::Module<'_>) -> Result<()> {
+        self.publish_projection_changes()?;
         self.host.publish_versions();
         self.notify()?;
-        for (event, values) in std::mem::take(&mut self.host.emissions) {
-            let batch: Batch = values.into();
-            for &(source, handler) in &module.schedule.facts.event_routes {
-                if source == event && self.guard(handler)? {
-                    self.host
-                        .queues
-                        .entry(handler)
-                        .or_default()
-                        .push(batch.clone());
+        while !self.host.emissions.is_empty() {
+            let mut emissions = std::mem::take(&mut self.host.emissions);
+            emissions.sort_unstable_by_key(|(event, _)| event.index());
+            let mut evaluated_guard = false;
+            for (event, values) in emissions {
+                let batch: Batch = values.into();
+                for &(source, handler) in &module.schedule.facts.event_routes {
+                    if source != event {
+                        continue;
+                    }
+                    self.host.begin(handler);
+                    let eligible = self.guard(handler)?;
+                    self.host.acknowledge();
+                    evaluated_guard |= self.hir.declarations[handler.index()].condition.is_some();
+                    if eligible {
+                        self.host
+                            .queues
+                            .entry(handler)
+                            .or_default()
+                            .push(batch.clone());
+                    }
                 }
+            }
+            if evaluated_guard {
+                self.publish_commands()?;
+                if self.transition_waves(module)? {
+                    self.update_cadences()?;
+                }
+                self.publish_projection_changes()?;
+                self.host.publish_versions();
+                self.notify()?;
             }
         }
         Ok(())

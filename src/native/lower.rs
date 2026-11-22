@@ -106,10 +106,16 @@ fn lower_bodies<'a>(
             local_types: hir.locals.iter().map(|local| local.ty).collect(),
             storage: hir.locals.iter().map(storage).collect(),
             stable_locals: hir.locals.iter().map(stable_local).collect(),
+            parameter_locals: hir
+                .locals
+                .iter()
+                .map(|local| matches!(local.origin, Origin::Parameter(_)))
+                .collect(),
             constants: &hir.constants,
             constant_fields: &hir.constant_fields,
             globals: (0..count).map(|_| None).collect(),
             functions: (0..count).map(|_| None).collect(),
+            projections: Default::default(),
             host: super::publication::Plan::default(),
             blocks: Vec::new(),
             steps: Vec::new(),
@@ -126,6 +132,11 @@ fn lower_bodies<'a>(
     }
     let mut flows = Vec::new();
     let mut code = Vec::new();
+    for (index, info) in hir.declaration_info.iter().enumerate() {
+        if matches!(info.kind, DeclarationKind::Projection) {
+            lower.projection(index, &mut code);
+        }
+    }
     let mut cursor = 0;
     while let Some(&id) = lower.work.get(cursor) {
         cursor += 1;
@@ -151,6 +162,63 @@ struct Lower<'a> {
 }
 
 impl Lower<'_> {
+    fn projection(&mut self, index: usize, code: &mut Vec<Step>) {
+        let decl = &self.hir.declarations[index];
+        let query = decl.query.unwrap();
+        let bindings = self.hir.local_lists
+            [decl.row_locals.start as usize..decl.row_locals.end as usize]
+            .iter()
+            .map(|&local| {
+                let Origin::Query(_, binding) = self.hir.locals[local.index()].origin else {
+                    unreachable!("verified projection binding");
+                };
+                (local, world::Binding::of(self.hir, binding))
+            })
+            .collect();
+        let components = self.hir.queries[query.index()]
+            .terms
+            .clone()
+            .filter_map(|term| {
+                let term = self.hir.terms[term as usize];
+                match term.selector {
+                    crate::ir::Match::Component(id) => Some((id, term.filter)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let pairs = world::pair_terms(self.hir, query);
+        let fields = decl
+            .fields
+            .clone()
+            .map(|field| {
+                let info = &self.hir.fields[field as usize];
+                let origin = info.projection_value.unwrap();
+                let temps = self.module.temps.len();
+                let result = self.value(origin, code);
+                let steps = self.module.steps.len();
+                self.module.steps.append(code);
+                (
+                    crate::ir::FieldId(field),
+                    Expression {
+                        origin,
+                        temps: temps..self.module.temps.len(),
+                        code: steps..self.module.steps.len(),
+                        result,
+                    },
+                )
+            })
+            .collect();
+        self.module.projections.insert(
+            index,
+            Projection {
+                bindings,
+                components,
+                pairs,
+                fields,
+            },
+        );
+    }
+
     fn function(&mut self, id: DeclId, flows: &mut Vec<FlowId>, code: &mut Vec<Step>) {
         let decl = &self.hir.declarations[id.index()];
         let derived = matches!(
@@ -274,12 +342,14 @@ impl Lower<'_> {
                         .clone();
                     let pairs = world::pair_terms(self.hir, query);
                     let pair_driver = world::pair_driver(self.hir, query, &pairs);
+                    let projections = world::projection_terms(self.hir, query);
                     self.module.scans.push(Scan {
                         query,
                         next,
                         tables,
                         bindings,
                         pairs,
+                        projections,
                         pair_driver,
                     });
                     self.scans[next.index()] = Some(scan);
@@ -374,6 +444,9 @@ impl Lower<'_> {
         let input = match self.hir.values[value.index()].operation {
             Operation::Access(entity, crate::ir::Key::Component(component)) => {
                 match world::entity_source(self.hir, &self.bindings, entity) {
+                    _ if self.module.projections.contains_key(&component.index()) => {
+                        Presence::Dynamic(self.value(entity, code))
+                    }
                     EntitySource::Static(entity)
                         if !self
                             .module
@@ -427,6 +500,9 @@ impl Lower<'_> {
                     .1
                 {
                     world::Binding::PairData { .. } | world::Binding::PairTarget(_) => {
+                        Presence::OptionalLocal { scan, source }
+                    }
+                    world::Binding::Column(component) if world::projection(self.hir, component) => {
                         Presence::OptionalLocal { scan, source }
                     }
                     _ => input,

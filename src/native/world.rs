@@ -178,6 +178,7 @@ impl World {
                     .iter()
                     .all(|term| match (term.selector, term.filter) {
                         (Match::Source | Match::Pair { .. }, _) | (_, Filter::Optional) => true,
+                        (Match::Component(id), _) if projection(hir, id) => true,
                         (Match::Component(id), filter) => {
                             table.contains(id) != (filter == Filter::Excluded)
                         }
@@ -186,6 +187,27 @@ impl World {
             })
             .collect()
     }
+}
+
+pub(super) fn projection(hir: &Hir, id: DeclId) -> bool {
+    matches!(
+        hir.declaration_info[id.index()].kind,
+        DeclarationKind::Projection
+    )
+}
+
+pub(super) fn projection_terms(hir: &Hir, query: QueryId) -> Box<[(DeclId, Filter)]> {
+    hir.queries[query.index()]
+        .terms
+        .clone()
+        .filter_map(|term| {
+            let term = hir.terms[term as usize];
+            match term.selector {
+                Match::Component(id) if projection(hir, id) => Some((id, term.filter)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

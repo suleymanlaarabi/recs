@@ -87,6 +87,9 @@ impl C<'_, '_> {
     }
 
     pub(super) fn pending_reaction(&self, work: usize) -> String {
+        if self.module.host.row_reactions.contains_key(&work) {
+            return format!("recs_pending_rows_{work}");
+        }
         self.module.host.reactions[&work]
             .iter()
             .map(|group| format!("recs_eligible_{group}"))
@@ -110,7 +113,7 @@ impl C<'_, '_> {
             }
             match slot {
                 SlotKind::Work(id) => self.invocation(id),
-                SlotKind::CadenceGroup(_) => self.cadence_group(plan.slot_groups[&rank], None),
+                SlotKind::CadenceGroup => self.cadence_group(plan.slot_groups[&rank], None),
             }
         }
         if let Some(first) = pending {

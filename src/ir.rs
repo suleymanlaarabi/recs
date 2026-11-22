@@ -351,7 +351,6 @@ pub struct Declaration {
     pub condition: Option<ValueId>,
     pub period: Option<ValueId>,
     pub prepared_period: Option<ConstantId>,
-    pub real_time: bool,
     pub phase: Option<Phase>,
     pub order: std::ops::Range<u32>,
     pub value: Option<ValueId>,

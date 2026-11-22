@@ -10,6 +10,7 @@ impl C<'_, '_> {
     pub(super) fn has_changes(&self) -> bool {
         !self.module.host.changed_scans.is_empty()
             || !self.module.host.changed_pair_scans.is_empty()
+            || !self.module.host.changed_projection_scans.is_empty()
     }
 
     fn dynamic_changes(&self) -> bool {
@@ -293,7 +294,10 @@ impl C<'_, '_> {
     pub(super) fn change_scan_locals(&mut self, id: usize) {
         let types = self.module.host.changed_scans.get(&id);
         let pair_driver = self.module.scans[id].pair_driver;
-        if types.is_none() && !self.module.host.changed_pair_scans.contains(&id) {
+        if types.is_none()
+            && !self.module.host.changed_pair_scans.contains(&id)
+            && !self.module.host.changed_projection_scans.contains(&id)
+        {
             return;
         }
         self.line(format_args!("uint64_t q{id}_last;"));
@@ -316,12 +320,24 @@ impl C<'_, '_> {
 
     pub(super) fn begin_change_scan(&mut self, id: usize, empty: bool) {
         let components = self.module.host.changed_scans.contains_key(&id);
-        if !components && !self.module.host.changed_pair_scans.contains(&id) {
+        if !components
+            && !self.module.host.changed_pair_scans.contains(&id)
+            && !self.module.host.changed_projection_scans.contains(&id)
+        {
             return;
         }
         let query = self.module.scans[id].query.index();
+        let observer = self.module.host.row_reaction_scans.contains_key(&id);
+        if observer {
+            self.line(format_args!("if (!recs_observe_rows) {{"));
+            self.indent += 1;
+        }
         self.line(format_args!("recs_cursor_{query}->traversed = true;"));
         if empty {
+            if observer {
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
             return;
         }
         self.line(format_args!("q{id}_last = recs_cursor_{query}->last;"));
@@ -339,6 +355,14 @@ impl C<'_, '_> {
             for relation in changed {
                 self.line(format_args!("if (q{id}_seen && !recs_changed_since(&r{relation}_versions, q{id}_last)) goto q{id}_done;"));
             }
+        }
+        if observer {
+            self.indent -= 1;
+            self.line(format_args!("}} else {{"));
+            self.indent += 1;
+            self.line(format_args!("q{id}_last = 0; q{id}_seen = false;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
         }
     }
 

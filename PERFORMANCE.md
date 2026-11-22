@@ -996,3 +996,64 @@ handle is statically known. Each variant returned 7,200,092,767 at tick
 enabled. Forcing dense traversal gave 32,768, 1 and 32,768. The second
 tick's changed row alone occupied its matching table. Median times were
 3.54 ms for the sparse run and 598.61 ms for the forced dense run.
+
+### Single-timer cadence groups
+
+Compare against `80c50c7` on CPU 4 of the Core Ultra 9 185H with GCC
+16.2.1 at `-O3`. Each fixture declares `mut total = 0u64;` and a system
+`every 4ns` that increments it. The guarded fixture pauses at frame
+numbers congruent to 8 modulo 16 and resumes at 12. Run 16,000,000
+virtual frames per sample and print the counter in `Shutdown`. Verify
+4,000,000, 128,000,000 and 2,000,000 steps respectively. Take the median
+of seven interleaved pairs after two warm-up pairs.
+
+| Fixture and frame period | Before (ns/frame) | After (ns/frame) |
+| --- | ---: | ---: |
+| Always active, `1ns` | 2.483 | 1.791 |
+| Always active, `32ns` | 12.136 | 7.924 |
+| State guard, `1ns` | 2.770 | 2.573 |
+
+Median GCC compile and link time across five runs changed from 130.38 to
+128.48 ms for the always-active fixture and from 143.43 to 132.70 ms for
+the guarded fixture. Executable sizes changed from 21,592 to 17,384 bytes
+and from 22,216 to 22,144 bytes respectively. GCC emits direct timer
+accesses for both fixtures. The always-active loop has no active flag
+test or deadline recheck after work. The guarded loop retains both
+checks so publication can disable or restart the timer. The budget
+and deadline overflow checks remain in both paths.
+
+The matched commands above were also rerun on this revision. Dense
+reads took 0.782 vs 0.783 ns/row (direct Rust), and writes took 0.458
+vs 0.377 ns/row. Mixed dynamic assignment took 2.825 vs 2.671 ns/attempt.
+At 8,192 pairs, relation lookup took 28.94 vs 29.01 ns/lookup (direct C).
+Repeated migration took 23.98 vs 18.14 ns/command (direct C), with no
+allocation on the second tick. The GCC migration code still dispatches
+retained column moves through bound function pointers. These are paired
+measurements within the same run. Absolute timings vary across runs.
+
+### Sparse projection reactions
+
+The inventory fixture uses 32,768 rows with `Item(count: u32)` and
+`Text(value: string)`. Its projection formats three copies of the count
+separated by colons. A point write increments the first count on every
+frame. A reaction observes its label and stores it in `Text`. The C
+reference formats and updates the same row directly. All variants produce
+`33023:256:256:256` after 256 virtual frames.
+
+GCC 16.2.1 at `-O3`, CPU 4 of the Core Ultra 9 185H, seven interleaved
+samples after two warm-up pairs. Timing starts after the first frame.
+
+| Path | Median time per frame | Median GCC build | Executable size |
+| --- | ---: | ---: | ---: |
+| Dense observation and dispatch with fixed input checks | 225.29 µs | 361.40 ms | 1,857,248 bytes |
+| Sparse observation and dispatch | 74.93 ns | 361.08 ms | 1,857,568 bytes |
+| Direct C with per-row string ownership | 64.70 ns | 31.16 ms | 16,544 bytes |
+
+Separate counters recorded 32,768 observed and 32,768 candidate rows
+per steady frame on the dense path. The sparse path examined one row
+for observation and one for dispatch. It retains three fixed arrays
+with one dirty index, one ready index, and one dirty flag per row.
+GCC emits indexed loads for both traversals, a typed projection refresh,
+and the string equality and ownership work. The measured specialization
+requires a single fixed table with contiguous handles and row-local
+projection inputs. Hardware counters were unavailable in this run.

@@ -63,6 +63,7 @@ impl Layouts {
                 DeclarationKind::Component
                     | DeclarationKind::Relation { .. }
                     | DeclarationKind::Event
+                    | DeclarationKind::Projection
             ) || result.records[index].is_some()
             {
                 continue;
