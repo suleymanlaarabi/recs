@@ -346,7 +346,18 @@ impl C<'_, '_> {
                             self.line(format_args!(
                                 "const bool present_{id}_{index} = l{local} != 0;"
                             ));
-                            self.line(format_args!("recs_observed_row->pending_{id} |= recs_observed_row->has_{id}_{index} != present_{id}_{index};"));
+                            let has = format!("recs_observed_row->has_{id}_{index}");
+                            self.line(format_args!(
+                                "recs_observed_row->pending_{id} |= {has} != present_{id}_{index};"
+                            ));
+                            if self.module.layouts.get(ty).owned {
+                                self.line(format_args!("if ({has} && !present_{id}_{index}) {{"));
+                                self.indent += 1;
+                                self.drop_value(ty, &stored);
+                                self.line(format_args!("{stored} = ({}){{0}};", c_type(ty)));
+                                self.indent -= 1;
+                                self.line(format_args!("}}"));
+                            }
                             self.line(format_args!(
                                 "recs_observed_row->has_{id}_{index} = present_{id}_{index};"
                             ));
@@ -430,7 +441,7 @@ impl C<'_, '_> {
         if !self.module.host.ready_slots.contains_key(&work) {
             return;
         }
-        let active = if self.module.host.ready_activation.contains_key(&work) {
+        let active = if self.module.host.work_activation.contains_key(&work) {
             format!("recs_active_{work} && ")
         } else {
             String::new()

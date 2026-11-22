@@ -86,6 +86,9 @@ impl C<'_, '_> {
         if !self.module.projections.is_empty() {
             self.line(format_args!("recs_invalidate_projections();"));
         }
+        if self.module.host.reconciles_projections() {
+            self.line(format_args!("recs_reconcile_projections();"));
+        }
         if !self.module.host.row_reactions.is_empty() {
             self.line(format_args!("recs_rows_dirty = true;"));
         }
@@ -139,6 +142,14 @@ impl C<'_, '_> {
             Action::Mutate { component, add } => {
                 self.live_receiver();
                 self.mutate_component(id, command, *component, *add);
+                if self
+                    .module
+                    .host
+                    .projection_membership_components
+                    .contains(&component.index())
+                {
+                    self.line(format_args!("recs_mark_projection_membership(cmd.entity);"));
+                }
             }
             Action::Despawn { table } => {
                 self.line(format_args!(

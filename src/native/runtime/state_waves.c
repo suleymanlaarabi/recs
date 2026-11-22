@@ -133,15 +133,15 @@ static inline void recs_run_state_hooks(
 #endif
 
 static void recs_state_waves(
-#ifdef RECS_STATE_TIMER_ROUTES
+#ifdef RECS_STATE_ACTIVATION_ROUTES
     bool track_states
 #else
     void
 #endif
 )
 {
-#ifdef RECS_STATE_TIMER_ROUTES
-    recs_machine *touched[RECS_STATE_TIMER_ROUTES];
+#ifdef RECS_STATE_ACTIVATION_ROUTES
+    recs_machine *touched[RECS_STATE_ACTIVATION_ROUTES];
     size_t touched_count = 0;
 #endif
     static recs_state_request wave[RECS_STATE_MACHINES];
@@ -158,7 +158,7 @@ static void recs_state_waves(
             recs_machine *machine = wave[i].machine;
             machine->requested = false;
             machine->effective = wave[i].destination;
-#ifdef RECS_STATE_TIMER_ROUTES
+#ifdef RECS_STATE_ACTIVATION_ROUTES
             if (track_states && machine->changed && !machine->touched) {
                 machine->previous = machine->active;
                 machine->touched = true;
@@ -179,13 +179,16 @@ static void recs_state_waves(
 #endif
         recs_run_state_hooks(wave, count, true);
     }
-#ifdef RECS_STATE_TIMER_ROUTES
+#ifdef RECS_STATE_ACTIVATION_ROUTES
     for (size_t i = 0; i < touched_count; ++i) {
         recs_machine *machine = touched[i];
         machine->touched = false;
         if (machine->active != machine->previous)
             machine->changed();
     }
+#ifdef RECS_DEFER_ACTIVATIONS
+    recs_flush_activations();
+#endif
 #endif
 #ifdef RECS_STATE_CASCADE_TRACE
     recs_transition_length = 0;

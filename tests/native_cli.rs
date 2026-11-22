@@ -520,7 +520,8 @@ system Verify in Startup after Delete {
                 .unwrap(),
         );
         let c = fs::read_to_string(scratch.0.join(migration).with_extension("c")).unwrap();
-        assert_eq!(c.contains("recs_resolve_edge"), seed.is_empty());
+        assert!(c.contains("recs_migrate_bound_"));
+        assert!(!c.contains("recs_resolve_edge"));
     }
 }
 

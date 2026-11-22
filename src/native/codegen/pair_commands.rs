@@ -45,6 +45,14 @@ impl C<'_, '_> {
             if plan.data {
                 self.record_structural_row_write(relation, "cmd.entity", "payload->t0", "cmd.site");
             }
+            if self
+                .module
+                .host
+                .projection_membership_relations
+                .contains(&relation)
+            {
+                self.line(format_args!("recs_mark_projection_membership(cmd.entity);"));
+            }
             if !plan.data {
                 for field in command.fields.iter().filter(|field| field.owned) {
                     self.drop_value(field.key.ty(), &format!("payload->{}", field.key.name()));

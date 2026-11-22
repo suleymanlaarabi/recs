@@ -3,7 +3,7 @@ use super::c::{C, c_type, t};
 use crate::ir::Type;
 use crate::native::{
     low::Temp,
-    publication::{Derivation, Path, Signal, Stages},
+    publication::{Derivation, Path, Signal, Stages, Write},
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -241,72 +241,60 @@ impl C<'_, '_> {
         }
     }
 
-    pub(super) fn store_notifications(&mut self, place: usize, address: &str, span: Span) {
-        let Some(writes) = self.module.host.writes.get(&place) else {
-            return;
-        };
-        for write in writes {
-            let conditional = !write.compare.is_empty();
-            if conditional {
-                let tests = write
-                    .compare
+    pub(super) fn store_value(&mut self, place: usize, address: &str, input: Temp, span: Span) {
+        let host = &self.module.host;
+        let writes = host.writes.get(&place).map_or(&[][..], Vec::as_slice);
+        let routes: Vec<_> = writes
+            .iter()
+            .map(|write| (self.write_test(write, address), self.feedback_owners(write)))
+            .collect();
+        let checks_feedback = routes.iter().any(|(_, owners)| !owners.is_empty());
+        if checks_feedback {
+            self.line(format_args!("{{"));
+            self.indent += 1;
+            for (route, (test, owners)) in routes.iter().enumerate() {
+                if owners.is_empty() {
+                    continue;
+                }
+                let matches = owners
                     .iter()
-                    .map(|path| {
-                        let target = self.global_path(path);
-                        format!("(const void *)&{address} == (const void *)&{target}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" || ");
-                self.line(format_args!("if ({tests}) {{"));
-                self.indent += 1;
-            }
-            let host = &self.module.host;
-            let tracked = if let Signal::Derivation(id) = write.signal
-                && host.dynamic_derives.contains(&id)
-            {
-                self.line(format_args!(
-                    "if (recs_reads_overlap(&recs_reads_{id}, &{address}, sizeof({address}))) {{"
-                ));
-                self.indent += 1;
-                true
-            } else {
-                false
-            };
-            let mut feedback = std::collections::BTreeSet::new();
-            let mut check = |group| {
-                let owner = host.group_owners[group];
-                if host.feedback.contains(&owner) {
-                    feedback.insert(owner);
-                }
-            };
-            match write.signal {
-                Signal::Derivation(id) => {
-                    for &(group, _) in &host.derives[&id].groups {
-                        check(group);
-                    }
-                }
-                Signal::Reaction(group) => check(group),
-                Signal::Version(_)
-                | Signal::Projection
-                | Signal::RowSource { .. }
-                | Signal::SparseRow { .. } => {}
-            }
-            if !write.data && !feedback.is_empty() {
-                let matches = feedback
-                    .into_iter()
                     .map(|owner| format!("recs_reacting == UINT32_C({})", owner + 1))
                     .collect::<Vec<_>>()
                     .join(" || ");
+                let reject = if let Some(test) = test {
+                    self.line(format_args!(
+                        "const bool recs_store_matches_{route} = {test};"
+                    ));
+                    format!("recs_store_matches_{route} && ({matches})")
+                } else {
+                    matches
+                };
                 self.fail_if(
-                    &matches,
+                    &reject,
                     "R013",
                     "reaction wrote one of its own sources",
                     span,
                 );
             }
+        }
+        self.drop_value(self.module.ty(input), address);
+        self.line(format_args!("{address} = {};", t(input)));
+        for (route, (write, (test, owners))) in writes.iter().zip(routes).enumerate() {
+            let conditional = test.is_some();
+            if let Some(test) = test {
+                let test = if owners.is_empty() {
+                    test
+                } else {
+                    format!("recs_store_matches_{route}")
+                };
+                self.line(format_args!("if ({test}) {{"));
+                self.indent += 1;
+            }
             match write.signal {
                 Signal::Version(resource) => self.touch_change(place, resource, address, span),
-                Signal::Projection => self.line(format_args!("recs_invalidate_projections();")),
+                Signal::Projection(field) => self.line(format_args!(
+                    "recs_projection_version_{field} = recs_next_projection_epoch();"
+                )),
                 Signal::RowSource {
                     group,
                     source,
@@ -317,18 +305,68 @@ impl C<'_, '_> {
                 Signal::SparseRow { work, resource } => {
                     self.line(format_args!("recs_mark_sparse_row_{work}(recs_row_write_owner_{resource}(&{address}).entity);"));
                 }
-                Signal::Derivation(id) => self.invalidate_derivation(id),
+                Signal::Derivation(id) | Signal::DynamicDerivation(id) => {
+                    self.invalidate_derivation(id)
+                }
                 Signal::Reaction(group) => self.line(format_args!("recs_written_{group} = true;")),
-            }
-            if tracked {
-                self.indent -= 1;
-                self.line(format_args!("}}"));
             }
             if conditional {
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }
         }
+        if checks_feedback {
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    fn write_test(&self, write: &Write, address: &str) -> Option<String> {
+        let addresses = write
+            .compare
+            .iter()
+            .map(|path| {
+                let target = self.global_path(path);
+                format!("(const void *)&{address} == (const void *)&{target}")
+            })
+            .collect::<Vec<_>>()
+            .join(" || ");
+        let targets = (!addresses.is_empty()).then_some(addresses);
+        if let Signal::DynamicDerivation(id) = write.signal {
+            let reads =
+                format!("recs_reads_overlap(&recs_reads_{id}, &{address}, sizeof({address}))");
+            return Some(match targets {
+                Some(targets) => format!("({targets}) && {reads}"),
+                None => reads,
+            });
+        }
+        targets
+    }
+
+    fn feedback_owners(&self, write: &Write) -> Vec<usize> {
+        let host = &self.module.host;
+        if host.feedback.is_empty() {
+            return Vec::new();
+        }
+        let mut owners = Vec::new();
+        let mut add_owner = |group| {
+            let owner = host.group_owners[group];
+            if host.feedback.contains(&owner) && !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        };
+        match write.signal {
+            Signal::Derivation(id) | Signal::DynamicDerivation(id)
+                if !write.data || matches!(write.signal, Signal::DynamicDerivation(_)) =>
+            {
+                for &(group, _) in &host.derives[&id].groups {
+                    add_owner(group);
+                }
+            }
+            Signal::Reaction(group) if !write.data => add_owner(group),
+            _ => {}
+        }
+        owners
     }
 
     fn global_path(&self, path: &Path) -> String {
@@ -424,9 +462,14 @@ impl C<'_, '_> {
         let guarded = function.expression.is_some()
             && !plan.activation_handles_condition(index)
             && plan.row_guards.get(&function.scans.start) != Some(&index);
+        let state_only = reaction.is_none() && plan.work_activation.contains_key(&index);
+        if state_only {
+            self.line(format_args!("if (recs_active_{index}) {{"));
+            self.indent += 1;
+        }
         if reaction.is_some() {
             let pending = self.pending_reaction(index);
-            let active = if plan.ready_activation.contains_key(&index) {
+            let active = if plan.work_activation.contains_key(&index) {
                 format!("recs_active_{index} && ")
             } else {
                 String::new()
@@ -469,6 +512,10 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+        if state_only {
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         if guarded {
             self.ack_changes(id);
         }
@@ -500,9 +547,6 @@ impl C<'_, '_> {
         self.line(format_args!("if (recs_state_count) {{"));
         self.indent += 1;
         self.state_waves(true);
-        if self.has_state_cadences() {
-            self.line(format_args!("recs_update_timers();"));
-        }
         let mut changed = plan.transition.clone();
         changed.merge_observers(stages.clone());
         let distinct = changed.derives != stages.derives
@@ -519,7 +563,7 @@ impl C<'_, '_> {
         self.indent -= 1;
         self.line(format_args!("}}"));
         if !distinct {
-            self.publish_observers(stages);
+            self.publish_stage_observers(stages, events);
         }
     }
 

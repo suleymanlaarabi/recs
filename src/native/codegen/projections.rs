@@ -17,7 +17,26 @@ impl C<'_, '_> {
         if self.module.projections.is_empty() {
             return;
         }
+        if self.module.host.reconciles_projections() {
+            self.out
+                .push_str(include_str!("../runtime/projection_membership.c"));
+        }
         self.line(format_args!("static uint64_t recs_projection_epoch = 1;"));
+        self.line(format_args!(
+            "static uint64_t recs_projection_structure = 1;"
+        ));
+        let versions: BTreeSet<_> = self
+            .module
+            .host
+            .projection_field_routes
+            .values()
+            .copied()
+            .collect();
+        for version in versions {
+            self.line(format_args!(
+                "static uint64_t recs_projection_version_{version};"
+            ));
+        }
         self.line(format_args!(
             "static inline void recs_invalidate_projections(void);"
         ));
@@ -125,7 +144,7 @@ impl C<'_, '_> {
             return;
         }
         self.line(format_args!(
-            "static inline void recs_invalidate_projections(void) {{"
+            "static inline uint64_t recs_next_projection_epoch(void) {{"
         ));
         self.indent += 1;
         self.line(format_args!("if (recs_projection_epoch == UINT64_MAX) recs_fail(\"R017\", \"projection cache\", \"change version overflow\");"));
@@ -136,6 +155,16 @@ impl C<'_, '_> {
         if !self.module.host.row_reactions.is_empty() {
             self.line(format_args!("recs_rows_dirty = true;"));
         }
+        self.line(format_args!("return recs_projection_epoch;"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.line(format_args!(
+            "static inline void recs_invalidate_projections(void) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!(
+            "recs_projection_structure = recs_next_projection_epoch();"
+        ));
         self.indent -= 1;
         self.line(format_args!("}}"));
         for (&id, projection) in &self.module.projections {
@@ -199,7 +228,7 @@ impl C<'_, '_> {
                         }
                     })
                     .collect::<Vec<_>>();
-            if !matches.is_empty() && matches.iter().any(|&valid| valid == "false") {
+            if matches.contains(&"false") {
                 let values = matches.join(", ");
                 self.line(format_args!("static const bool tables[] = {{ {values} }};"));
                 if self.module.commands.creates_tables() {
@@ -275,7 +304,54 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
         }
+        self.projection_membership_helpers();
         self.projection_change_helpers();
+    }
+
+    fn projection_membership_helpers(&mut self) {
+        let plan = &self.module.host;
+        if !plan.reconciles_projections() {
+            return;
+        }
+        self.line(format_args!(
+            "static void recs_reconcile_projections(void) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!(
+            "for (size_t i = 0; i < recs_projection_dirty_count; ++i) {{"
+        ));
+        self.indent += 1;
+        self.line(format_args!(
+            "const uint64_t entity = recs_projection_dirty[i];"
+        ));
+        self.line(format_args!("const uint32_t index = (uint32_t)entity;"));
+        self.line(format_args!("recs_slots[index].projection_dirty = false;"));
+        self.line(format_args!("if (!recs_live_slot(entity)) continue;"));
+        for &id in &plan.owned_projections {
+            let record = Type::Record(DeclId::from_index(id));
+            let ty = c_type(record);
+            self.line(format_args!(
+                "recs_projection_{id} *row_{id} = &recs_projection_rows_{id}[index];"
+            ));
+            self.line(format_args!(
+                "if (row_{id}->entity && !recs_find_{id}(entity)) {{"
+            ));
+            self.indent += 1;
+            self.drop_value(record, &format!("row_{id}->value"));
+            self.line(format_args!("row_{id}->value = ({ty}){{0}};"));
+            self.line(format_args!("row_{id}->entity = 0;"));
+            for (field, _) in &self.module.projections[&id].fields {
+                let field = field.index();
+                self.line(format_args!("row_{id}->version_{field} = 0;"));
+            }
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.line(format_args!("recs_projection_dirty_count = 0;"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 
     fn projection_change_helpers(&mut self) {
@@ -388,9 +464,14 @@ impl C<'_, '_> {
             "static void recs_refresh_projection_{field}(recs_projection_{id} *row) {{"
         ));
         self.indent += 1;
-        self.line(format_args!(
-            "if (row->version_{field} == recs_projection_epoch) return;"
-        ));
+        if let Some(version) = self.module.host.projection_field_routes.get(&field) {
+            self.line(format_args!("const uint64_t version = recs_projection_version_{version} > recs_projection_structure ? recs_projection_version_{version} : recs_projection_structure;"));
+        } else {
+            self.line(format_args!(
+                "const uint64_t version = recs_projection_structure;"
+            ));
+        }
+        self.line(format_args!("if (row->version_{field} == version) return;"));
         let cyclic = self.module.host.projection_cycles.contains(&field);
         if cyclic {
             self.fail_if(
@@ -464,9 +545,7 @@ impl C<'_, '_> {
             let check = equal.join(" && ");
             self.line(format_args!("if (row->version_{field} && ({check})) {{"));
             self.indent += 1;
-            self.line(format_args!(
-                "row->version_{field} = recs_projection_epoch;"
-            ));
+            self.line(format_args!("row->version_{field} = version;"));
             self.line(format_args!("return;"));
             self.indent -= 1;
             self.line(format_args!("}}"));
@@ -484,9 +563,7 @@ impl C<'_, '_> {
             "row->value.m{field} = {};",
             t(expression.result)
         ));
-        self.line(format_args!(
-            "row->version_{field} = recs_projection_epoch;"
-        ));
+        self.line(format_args!("row->version_{field} = version;"));
         if cyclic {
             self.line(format_args!("row->evaluating_{field} = false;"));
         }
@@ -505,7 +582,6 @@ impl C<'_, '_> {
                 Op::Literal(..)
                 | Op::Prepared(..)
                 | Op::Compute { .. }
-                | Op::ShortCircuit { .. }
                 | Op::Interpolate(..)
                 | Op::TakeField(..)
                 | Op::Record(..)
@@ -554,23 +630,22 @@ impl C<'_, '_> {
 
     fn projection_locals(&self, expression: &Expression) -> BTreeSet<usize> {
         use crate::native::low::Op;
-        expression
-            .code
-            .clone()
-            .filter_map(|index| {
-                let mut place = match self.module.steps[index].op {
-                    Op::Borrow(_, place, _) | Op::Read { place, .. } => place,
-                    _ => return None,
-                };
-                loop {
-                    match self.module.places[place.0].address {
-                        Address::Local(local) => return Some(local.index()),
-                        Address::Field(base, _) => place = base,
-                        Address::Global(_) => return None,
+        let mut locals = BTreeSet::new();
+        let mut ranges = vec![expression.code.clone()];
+        while let Some(range) = ranges.pop() {
+            for index in range {
+                match &self.module.steps[index].op {
+                    Op::Borrow(_, place, _) | Op::Read { place, .. } => {
+                        if let (Some(local), _) = self.projection_place(*place) {
+                            locals.insert(local);
+                        }
                     }
+                    Op::ShortCircuit { right, .. } => ranges.push(right.clone()),
+                    _ => {}
                 }
-            })
-            .collect()
+            }
+        }
+        locals
     }
 
     pub(super) fn refresh_projection_read(&mut self, place: PlaceId) {
@@ -702,6 +777,9 @@ impl C<'_, '_> {
     }
 
     pub(super) fn drop_projections(&mut self) {
+        if self.module.host.reconciles_projections() {
+            self.line(format_args!("free(recs_projection_dirty);"));
+        }
         for &id in self.module.projections.keys() {
             let record = Type::Record(DeclId::from_index(id));
             if self.module.layouts.get(record).owned {

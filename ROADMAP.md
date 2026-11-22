@@ -163,33 +163,33 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.4. États et transitions
 
-**Native status.** State waves dispatch compiled hook routes, preserve intermediate hook observations and report conflicts and wave limits. A single machine dispatches hooks directly by variant. Final-state activation updates are indexed for Boolean state expressions, including chains of simple zero-argument functions. Other predicates are evaluated at their scheduled slots.
+**Native status.** State waves dispatch compiled hook routes, preserve intermediate hook observations and report conflicts and wave limits. A single machine dispatches hooks directly by variant. Final-state activation routes index ordinary work, reactions, event eligibility and cadences by machine. One publication queues each affected multi-machine condition once. A guard with observable effects still runs at its original evaluation point. Accepted event batches keep their eligibility.
 
 - [x] Implémenter plusieurs machines globales indépendantes, leurs états initiaux et les conditions composées d'activation.
 - [x] Compile ordered exit and entry hook routes per machine and variant. Dispatch only the routes required by each publication wave. Preserve exit/commit/enter order, per-hook command publication and intermediate observations.
 - [x] Regrouper les demandes identiques et diagnostiquer les destinations contradictoires d’une même vague, même entre hooks ordonnés ; respecter les publications de producteurs distincts explicitement ordonnés.
 - [x] Regrouper les demandes de tous les hooks dans la vague suivante ; vérifier ses contradictions avant les sorties, exécuter toutes les sorties puis tous les changements d’état puis toutes les entrées. Appliquer les commandes à la fin de chaque hook, différer notifications et éligibilité des événements jusqu’aux états finaux ; couvrir aussi les hooks initiaux et la limite de 1 024 vagues par publication, configurable par `--max-transition-waves N`.
-- [ ] Indexer les conditions par machine d’état. Réévaluer les conditions affectées, actualiser les réactions et échéanciers concernés et préserver les lots d’événements déjà acceptés.
+- [x] Indexer les conditions par machine d’état. Réévaluer les conditions affectées, actualiser les réactions et échéanciers concernés et préserver les lots d’événements déjà acceptés.
 
 ### 3.5. Dérivations et réactivité pour la présentation
 
-**Native status.** Global derivations and projection fields use typed lazy caches with immediate invalidation. Shared parameters and reborrows keep a projection live. Row reactions compare observed fields at publication and retain pending work across pauses. A fixed single-table row reaction can visit only the modified and pending rows after initialization. Global derivations with dynamic point reads record and replace their observed address ranges. Structural publications invalidate those ranges. Dynamic projections, aggregate dependencies and other row layouts can still require conservative work. See [release measurements](PERFORMANCE.md#sparse-projection-reactions).
+**Native status.** Typed lazy caches stay current through aliases and shared reborrows. Projection fields share compiled versions by source dependency. Structural publications retire owned projection caches for affected entities. Row reactions compare published observations, preserve pending work across pauses and can visit only modified and pending rows in the fixed single-table case. Global point derivations replace their recorded dynamic reads after evaluation. Precise per-row tracking for dynamic projection branches and targets, and feedback checks for row and structural effects, remain incomplete. See [release measurements](PERFORMANCE.md#independent-projection-fields).
 
-- [ ] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
+- [x] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
 - [x] Generate computed components, inferred fields and filters. Keep query aliases, point aliases and shared reborrows live across writes. Reject explicit mutations and multiple-row projection queries.
-- [ ] Matérialiser/retirer les projections aux publications selon leurs entrées ; gérer les dépendances entre projections jusqu'à stabilisation sans exposer de résultat partiel.
-- [ ] Implémenter les systèmes par entité avec première exécution par correspondance, suivi `changed` par champ/ligne et réinitialisation après sortie puis retour dans la requête ; publier leurs commandes à la fin du lot.
-- [ ] Générer les comparaisons prévues par type et arrêter la propagation si le résultat est identique ; distinguer cela des notifications d'écriture des sources.
-- [ ] Implémenter `when changed` sur une ou plusieurs sources, la première exécution, le regroupement et l'acquittement des notifications après succès. Respecter phases, cadences et créneaux d'ordre ; conserver les invalidations dont le créneau est passé, y compris à l'initialisation.
-- [ ] Compiler les rangs par tri topologique, avec départage par déclaration. Utiliser un ensemble de travaux prêts indexé par rang pour sauter les créneaux vides. Vérifier les activations en cours de passage, le report après un créneau passé et l’exécution unique par passage ou échéance.
-- [ ] Conserver l’invalidation pendant un état inactif, puis actualiser avec les valeurs courantes à la réactivation ; intégrer la prochaine échéance si la réaction est temporisée.
+- [x] Matérialiser/retirer les projections aux publications selon leurs entrées ; gérer les dépendances entre projections jusqu'à stabilisation sans exposer de résultat partiel.
+- [x] Implémenter les systèmes par entité avec première exécution par correspondance, suivi `changed` par champ/ligne et réinitialisation après sortie puis retour dans la requête ; publier leurs commandes à la fin du lot.
+- [x] Générer les comparaisons prévues par type et arrêter la propagation si le résultat est identique ; distinguer cela des notifications d'écriture des sources.
+- [x] Implémenter `when changed` sur une ou plusieurs sources, la première exécution, le regroupement et l'acquittement des notifications après succès. Respecter phases, cadences et créneaux d'ordre ; conserver les invalidations dont le créneau est passé, y compris à l'initialisation.
+- [x] Compiler les rangs par tri topologique, avec départage par déclaration. Utiliser un ensemble de travaux prêts indexé par rang pour sauter les créneaux vides. Vérifier les activations en cours de passage, le report après un créneau passé et l’exécution unique par passage ou échéance.
+- [x] Conserver l’invalidation pendant un état inactif, puis actualiser avec les valeurs courantes à la réactivation ; intégrer la prochaine échéance si la réaction est temporisée.
 - [ ] Compiler les dépendances fixes par type de projection et par champ. Utiliser des versions partagées pour les sources globales fixes. Instrumenter uniquement les choix dynamiques, dédupliquer leurs lectures et remplacer leurs liens obsolètes. Réutiliser les capacités des tampons.
-- [ ] Observer les correspondances de requêtes et les relations, avec invalidation correcte sur ajout/retrait/destruction ; un suivi conservateur reste acceptable avant optimisation.
+- [x] Observer les correspondances de requêtes et les relations, avec invalidation correcte sur ajout/retrait/destruction ; un suivi conservateur reste acceptable avant optimisation.
 - [ ] Détacher les abonnements obsolètes et libérer les caches/chaînes lors des changements de branche, de cible et de la destruction du monde.
 - [ ] Détecter les cycles dynamiques avant leur activation ; contrôler les rétroactions de réactions sans exécution spéculative de leurs effets.
 - [x] Run the score and title, selected entity and inventory examples. Verify that an inventory field change wakes the affected rows only.
 
-- [ ] Stabiliser les dérivations invalidées observées, même si leur réaction est temporairement inactive ; différer les valeurs sans abonné jusqu’à leur lecture sans différer la présence des projections. Vérifier les notifications en attente et les comparaisons au dernier résultat publié.
+- [x] Stabiliser les dérivations invalidées observées, même si leur réaction est temporairement inactive ; différer les valeurs sans abonné jusqu’à leur lecture sans différer la présence des projections. Vérifier les notifications en attente et les comparaisons au dernier résultat publié.
 
 ### 3.6. Horloges et systèmes périodiques
 

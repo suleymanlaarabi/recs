@@ -138,6 +138,16 @@ impl C<'_, '_> {
             "static inline void recs_remove_pair_{id}(uint32_t row) {{"
         ));
         self.indent += 1;
+        if self
+            .module
+            .host
+            .projection_membership_relations
+            .contains(&id)
+        {
+            self.line(format_args!(
+                "recs_mark_projection_membership(r{id}.rows[row - 1].endpoint[0]);"
+            ));
+        }
         if plan.data {
             self.drop_value(ty, &format!("r{id}_values[row - 1]"));
             self.line(format_args!(

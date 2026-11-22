@@ -49,38 +49,6 @@ impl C<'_, '_> {
                 "static recs_deadlines recs_due_{group} = {{ .heap = recs_due_heap_{group} }};"
             ));
         }
-        if self.has_state_cadences() {
-            self.line(format_args!(
-                "typedef struct {{ bool queued; void (*update)(void); }} recs_timer_update;"
-            ));
-            self.line(format_args!(
-                "static recs_timer_update *recs_updated_timers[{}];",
-                plan.timers.len()
-            ));
-            self.line(format_args!("static size_t recs_updated_timer_count;"));
-            for (&id, timer) in &plan.timers {
-                if timer
-                    .activation
-                    .states
-                    .iter()
-                    .any(|state| plan.machines.contains(state))
-                {
-                    self.line(format_args!("static void recs_update_timer_{id}(void);"));
-                    self.line(format_args!("static recs_timer_update recs_mark_timer_{id} = {{ .update = recs_update_timer_{id} }};"));
-                }
-            }
-            self.line(format_args!(
-                "static inline void recs_mark_timer(recs_timer_update *timer) {{"
-            ));
-            self.indent += 1;
-            self.line(format_args!("if (timer->queued) return;"));
-            self.line(format_args!("timer->queued = true;"));
-            self.line(format_args!(
-                "recs_updated_timers[recs_updated_timer_count++] = timer;"
-            ));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-        }
     }
 
     pub(super) fn cadence_helpers(&mut self) {
@@ -127,24 +95,6 @@ impl C<'_, '_> {
                     self.line(format_args!("if (!active && recs_timer_{id}.index) recs_disable_timer(&recs_due_{group}, &recs_timer_{id});"));
                 }
             }
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-        }
-        if self.has_state_cadences() {
-            self.line(format_args!("static void recs_update_timers(void) {{"));
-            self.indent += 1;
-            self.line(format_args!(
-                "for (size_t i = 0; i < recs_updated_timer_count; ++i) {{"
-            ));
-            self.indent += 1;
-            self.line(format_args!(
-                "recs_timer_update *timer = recs_updated_timers[i];"
-            ));
-            self.line(format_args!("timer->queued = false;"));
-            self.line(format_args!("timer->update();"));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-            self.line(format_args!("recs_updated_timer_count = 0;"));
             self.indent -= 1;
             self.line(format_args!("}}"));
         }

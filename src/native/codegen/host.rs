@@ -1,5 +1,6 @@
 //! Emit the host lifecycle and the fixed-step deadline loop.
 use super::c::C;
+use crate::native::ecs::Stage;
 
 impl C<'_, '_> {
     pub(super) fn host(&mut self, construct: bool) {
@@ -71,12 +72,8 @@ impl C<'_, '_> {
         self.initialize_cadences();
         self.initialize_ready();
         self.publish_observers(&initial);
-        for id in self
-            .module
-            .schedule
-            .in_stage(crate::native::ecs::Stage::Startup)
-        {
-            self.invocation(id);
+        for slots in self.module.schedule.stage_slots(Stage::Startup) {
+            self.run_slots(slots);
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(0, 0, 0);"));
         self.line(format_args!("uint64_t simulation = 0, real = 0;"));
@@ -92,12 +89,8 @@ impl C<'_, '_> {
         self.real_ticks();
         self.indent -= 1;
         self.line(format_args!("}}"));
-        for id in self
-            .module
-            .schedule
-            .in_stage(crate::native::ecs::Stage::Shutdown)
-        {
-            self.invocation(id);
+        for slots in self.module.schedule.stage_slots(Stage::Shutdown) {
+            self.run_slots(slots);
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
         self.drop_events();
@@ -138,14 +131,18 @@ impl C<'_, '_> {
         }
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
         if plan.time_delta {
-            if plan.frame_delta.derives.is_empty() && !plan.projection_delta {
+            if plan.frame_delta.derives.is_empty() && plan.projection_delta.is_empty() {
                 self.line(format_args!("recs_delta = delta;"));
             } else {
                 self.line(format_args!("if (recs_delta != delta) {{"));
                 self.indent += 1;
                 self.line(format_args!("recs_delta = delta;"));
-                if plan.projection_delta {
-                    self.line(format_args!("recs_invalidate_projections();"));
+                for field in &plan.projection_delta {
+                    self.line(format_args!(
+                        "recs_projection_version_{field} = recs_next_projection_epoch();"
+                    ));
+                }
+                if !plan.projection_delta.is_empty() {
                     self.publish_projection_changes();
                 }
                 for &id in &plan.frame_delta.derives {

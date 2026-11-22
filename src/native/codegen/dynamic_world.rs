@@ -25,8 +25,13 @@ impl C<'_, '_> {
         } else {
             ""
         };
+        let projection = if self.module.host.reconciles_projections() {
+            " bool projection_dirty;"
+        } else {
+            ""
+        };
         self.line(format_args!(
-            "typedef struct {{ uint32_t generation, table, row;{pairs} }} recs_slot;"
+            "typedef struct {{ uint32_t generation, table, row;{pairs}{projection} }} recs_slot;"
         ));
         let slots = world.entities.len();
         if slots != 0 {

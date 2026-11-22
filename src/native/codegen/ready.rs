@@ -7,6 +7,9 @@ use std::ops::Range;
 impl C<'_, '_> {
     pub(super) fn ready_storage(&mut self) {
         let plan = &self.module.host;
+        for work in plan.work_activation.keys() {
+            self.line(format_args!("static bool recs_active_{work};"));
+        }
         let Some(last) = plan.ready_slots.values().max() else {
             return;
         };
@@ -15,7 +18,7 @@ impl C<'_, '_> {
         for (&work, &rank) in &plan.ready_slots {
             if plan.reactions.contains_key(&work)
                 && !plan.handlers.contains_key(&work)
-                && !plan.ready_activation.contains_key(&work)
+                && !plan.work_activation.contains_key(&work)
             {
                 *initial.entry(rank / 64).or_default() |= 1u64 << (rank % 64);
             }
@@ -52,36 +55,35 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}};"));
         }
-        for work in plan.ready_activation.keys() {
-            self.line(format_args!("static bool recs_active_{work};"));
-        }
         self.out.push_str(include_str!("../runtime/ready.c"));
     }
 
     pub(super) fn ready_helpers(&mut self) {
         let plan = &self.module.host;
-        for (&work, activation) in &plan.ready_activation {
+        for (&work, activation) in &plan.work_activation {
             self.line(format_args!("static void recs_activate_{work}(void) {{"));
             self.indent += 1;
             let active = self.emit_activation(activation);
             self.line(format_args!("recs_active_{work} = {active};"));
-            let pending = self.pending_reaction(work);
-            self.line(format_args!("if ({active} && ({pending})) {{"));
-            self.indent += 1;
-            self.set_ready(work, true);
-            self.indent -= 1;
-            self.line(format_args!("}} else {{"));
-            self.indent += 1;
-            self.set_ready(work, false);
-            self.indent -= 1;
-            self.line(format_args!("}}"));
+            if plan.ready_slots.contains_key(&work) && !plan.handlers.contains_key(&work) {
+                let pending = self.pending_reaction(work);
+                self.line(format_args!("if ({active} && ({pending})) {{"));
+                self.indent += 1;
+                self.set_ready(work, true);
+                self.indent -= 1;
+                self.line(format_args!("}} else {{"));
+                self.indent += 1;
+                self.set_ready(work, false);
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
     }
 
     pub(super) fn initialize_ready(&mut self) {
-        for work in self.module.host.ready_activation.keys() {
+        for work in self.module.host.work_activation.keys() {
             self.line(format_args!("recs_activate_{work}();"));
         }
     }
@@ -163,7 +165,7 @@ impl C<'_, '_> {
         let owner = self.module.host.group_owners[group];
         let plan = &self.module.host;
         if !plan.handlers.contains_key(&owner) {
-            let guarded = plan.ready_activation.contains_key(&owner);
+            let guarded = plan.work_activation.contains_key(&owner);
             if guarded {
                 self.line(format_args!("if (recs_active_{owner}) {{"));
                 self.indent += 1;

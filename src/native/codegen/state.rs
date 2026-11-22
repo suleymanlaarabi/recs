@@ -23,15 +23,16 @@ impl C<'_, '_> {
                 self.line(format_args!("#define RECS_MERGE_STATE_HOOKS"));
             }
         }
-        let timer_routes = machines
+        let activation_routes = machines
             .iter()
             .filter(|&&machine| self.has_machine_activation(machine))
             .count();
-        if timer_routes != 0 {
+        if activation_routes != 0 {
             self.line(format_args!(
-                "#define RECS_STATE_TIMER_ROUTES {timer_routes}"
+                "#define RECS_STATE_ACTIVATION_ROUTES {activation_routes}"
             ));
         }
+        self.activation_queue();
         if !self.module.host.state_derives.is_empty()
             || !self.module.host.state_projections.is_empty()
         {
@@ -58,7 +59,7 @@ impl C<'_, '_> {
                 initializer.push(format!(".changed = recs_changed_{machine}"));
             }
             if self.module.host.state_derives.contains_key(&machine)
-                || self.module.host.state_projections.contains(&machine)
+                || self.module.host.state_projections.contains_key(&machine)
             {
                 self.line(format_args!("static void recs_committed_{machine}(void);"));
                 initializer.push(format!(".committed = recs_committed_{machine}"));
@@ -102,11 +103,61 @@ impl C<'_, '_> {
 
     fn has_machine_activation(&self, machine: usize) -> bool {
         self.module.host.state_timers.contains_key(&machine)
-            || self.module.host.state_reactions.contains_key(&machine)
+            || self.module.host.state_work.contains_key(&machine)
+    }
+
+    fn deferred_state_work(&self) -> impl Iterator<Item = usize> + use<'_> {
+        let plan = &self.module.host;
+        plan.work_activation
+            .iter()
+            .filter_map(|(&work, activation)| {
+                (activation
+                    .states
+                    .intersection(&plan.machines)
+                    .nth(1)
+                    .is_some())
+                .then_some(work)
+            })
+    }
+
+    fn activation_queue(&mut self) {
+        let plan = &self.module.host;
+        let timers = plan.timers.iter().filter_map(|(&id, timer)| {
+            timer
+                .activation
+                .states
+                .intersection(&plan.machines)
+                .next()
+                .map(|_| (format!("timer_{id}"), format!("recs_update_timer_{id}")))
+        });
+        let work = self
+            .deferred_state_work()
+            .map(|id| (format!("work_{id}"), format!("recs_activate_{id}")));
+        let updates: Vec<_> = timers.chain(work).collect();
+        if updates.is_empty() {
+            return;
+        }
+        self.line(format_args!("#define RECS_DEFER_ACTIVATIONS"));
+        self.line(format_args!(
+            "typedef struct {{ bool queued; void (*run)(void); }} recs_activation;"
+        ));
+        self.line(format_args!(
+            "static recs_activation *recs_activations[{}];",
+            updates.len()
+        ));
+        self.line(format_args!("static size_t recs_activation_count;"));
+        for (name, run) in updates {
+            self.line(format_args!("static void {run}(void);"));
+            self.line(format_args!(
+                "static recs_activation recs_activation_{name} = {{ .run = {run} }};"
+            ));
+        }
+        self.out
+            .push_str(include_str!("../runtime/state_activations.c"));
     }
 
     pub(super) fn state_waves(&mut self, track_states: bool) {
-        if self.has_state_cadences() || !self.module.host.state_reactions.is_empty() {
+        if self.has_state_cadences() || !self.module.host.state_work.is_empty() {
             self.line(format_args!("recs_state_waves({track_states});"));
         } else {
             self.line(format_args!("recs_state_waves();"));
@@ -114,25 +165,34 @@ impl C<'_, '_> {
     }
 
     pub(super) fn state_routes(&mut self) {
+        let deferred: std::collections::BTreeSet<_> = self.deferred_state_work().collect();
         for &machine in &self.module.host.machines {
             let timers: Vec<_> = self.machine_timers(machine).collect();
             if self.has_machine_activation(machine) {
                 self.line(format_args!("static void recs_changed_{machine}(void) {{"));
                 self.indent += 1;
                 for id in timers {
-                    self.line(format_args!("recs_mark_timer(&recs_mark_timer_{id});"));
+                    self.line(format_args!(
+                        "recs_mark_activation(&recs_activation_timer_{id});"
+                    ));
                 }
-                if let Some(works) = self.module.host.state_reactions.get(&machine) {
+                if let Some(works) = self.module.host.state_work.get(&machine) {
                     for work in works {
-                        self.line(format_args!("recs_activate_{work}();"));
+                        if deferred.contains(work) {
+                            self.line(format_args!(
+                                "recs_mark_activation(&recs_activation_work_{work});"
+                            ));
+                        } else {
+                            self.line(format_args!("recs_activate_{work}();"));
+                        }
                     }
                 }
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }
             let derives = self.module.host.state_derives.get(&machine);
-            let projections = self.module.host.state_projections.contains(&machine);
-            if derives.is_some() || projections {
+            let projections = self.module.host.state_projections.get(&machine);
+            if derives.is_some() || projections.is_some() {
                 self.line(format_args!(
                     "static void recs_committed_{machine}(void) {{"
                 ));
@@ -140,8 +200,10 @@ impl C<'_, '_> {
                 for id in derives.into_iter().flatten() {
                     self.invalidate_derivation(*id);
                 }
-                if projections {
-                    self.line(format_args!("recs_invalidate_projections();"));
+                for field in projections.into_iter().flatten() {
+                    self.line(format_args!(
+                        "recs_projection_version_{field} = recs_next_projection_epoch();"
+                    ));
                 }
                 self.indent -= 1;
                 self.line(format_args!("}}"));

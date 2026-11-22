@@ -1463,3 +1463,343 @@ system Watch when changed Caption after Edit { trace = "{trace} {Caption}"; }
         );
     }
 }
+
+#[test]
+fn projection_fields_invalidate_independently_through_a_derived_dependency() {
+    let source = source(
+        r#"
+struct Switch(enabled: bool)
+struct Price(value: i32)
+mut scale = 2;
+derive Factor = scale + 1;
+derive ActivePrice for (toggle: Switch, price: Price) {
+    active = toggle.enabled && price.value > 0;
+    scaled = price.value * Factor;
+}
+derive Caption for (price: ActivePrice) {
+    active = price.active;
+    label = "{price.scaled}";
+}
+row { Switch: {true} Price: {2} }
+system Work in Startup {
+    if let caption = row[Caption] {
+        println("{caption.active}:{caption.label}");
+        if let toggle = row[Switch] { toggle.enabled = false; }
+        println("{caption.active}:{caption.label}");
+        scale = 4;
+        println("{caption.active}:{caption.label}");
+    }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine.startup(&module).unwrap();
+    assert_eq!(machine.stdout, "true:6\nfalse:6\nfalse:10\n");
+
+    let mut code = emit_c(&source, &hir).unwrap();
+    let caption = declaration(&hir, &source, "Caption");
+    code.insert_str(0, "static unsigned fixture_refreshes;\n");
+    for field in hir.declarations[caption].fields.clone() {
+        let check = format!("if (row->version_{field} == version) return;");
+        assert!(code.contains(&check));
+        code = code.replace(&check, &format!("{check}\n    ++fixture_refreshes;"));
+    }
+    let harness = observable(
+        code,
+        r#"
+int main(void) {
+    char *args[] = {"fixture", "--ticks", "0"};
+    const int result = recs_delivery_main(3, args);
+    return result ? result : fixture_refreshes != 4;
+}
+"#,
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(Command::new(scratch.build(&harness, opt)).output().unwrap()),
+            machine.stdout.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn entity_only_aggregates_observe_empty_spawns_and_despawns() {
+    let source = source(
+        r#"
+prefab Empty {}
+anchor {}
+query Entities(e: entity)
+fn count() -> i32 {
+    mut total = 0;
+    for e in Entities { total += 1; }
+    return total;
+}
+derive Count = count();
+derive Doubled = Count * 2;
+mut last = anchor;
+system Spawn in Startup before Observe {
+    last = spawn Empty {};
+}
+system Observe in Startup {
+    println("{Count} {Doubled}");
+}
+system Remove after Watch {
+    despawn last;
+}
+system Watch when changed Doubled {
+    println("{Count} {Doubled}");
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(3), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "2 4\n2 4\n1 2\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "3", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn state_updates_keep_effectful_guards_at_their_slot() {
+    let source = source(
+        r#"
+state Mode { Paused, Ready }
+state Network { Offline, Online }
+mut changedValue = 0;
+mut tick = 0;
+fn guard() -> bool { println("guard"); return true; }
+fn ready() -> bool { return Mode.Ready && Network.Online; }
+system Advance {
+    tick += 1;
+    if tick == 2 { transition Mode.Ready; transition Network.Online; }
+}
+system Show when ready() after Advance { println("ready"); }
+system Notify when guard() && Mode.Ready && changed changedValue after Show {
+    println("notify");
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(3), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "guard\nready\nguard\nnotify\nready\n");
+    let mut code = emit_c(&source, &hir).unwrap();
+    let show = declaration(&hir, &source, "Show");
+    assert!(code.contains(&format!("if (recs_active_{show})")));
+    let activation = format!("static void recs_activate_{show}(void) {{");
+    assert!(code.contains(&activation));
+    code.insert_str(0, "static unsigned fixture_activations;\n");
+    code = code.replace(
+        &activation,
+        &format!("{activation}\n    ++fixture_activations;"),
+    );
+    let harness = observable(
+        code,
+        r#"
+int main(void) {
+    char *args[] = {"fixture", "--ticks", "3", "--tick-period", "1ns"};
+    const int result = recs_delivery_main(5, args);
+    return result ? result : fixture_activations != 2;
+}
+"#,
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(Command::new(scratch.build(&harness, opt)).output().unwrap()),
+            machine.stdout.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn removing_a_relation_target_retires_cached_projection_values() {
+    let source = source(
+        r#"
+relation Link()
+target {}
+owner { (Link, target) }
+derive Linked for ((Link, target)) { label = "linked"; }
+derive Caption for (linked: Linked) { value = "{linked.label}!"; }
+system Read in Startup {
+    if let caption = owner[Caption] { println(caption.value); }
+}
+system Unlink in Startup after Read {
+    despawn target;
+}
+system Check in Startup after Unlink {
+    if let caption = owner[Caption] { println(caption.value); }
+    else { println("absent"); }
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine.startup(&module).unwrap();
+    assert_eq!(machine.stdout, "linked!\nabsent\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let caption = declaration(&hir, &source, "Caption");
+    let owner = declaration(&hir, &source, "owner");
+    let owner_index = module.hir.declaration_info[..owner]
+        .iter()
+        .filter(|declaration| matches!(declaration.kind, crate::ir::DeclarationKind::Entity))
+        .count();
+    let check = format!("if (recs_projection_rows_{caption}[{owner_index}].entity) abort();");
+    let mut code = code;
+    code = code.replace("RECS_TEST_BOUNDARY(0, 0, 0);", &check);
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn reaction_feedback_checks_the_selected_point_read() {
+    let source = source(
+        r#"
+struct Data(value: i32)
+left { Data: {1} }
+right { Data: {9} }
+mut selected = right;
+fn get() -> i32 {
+    if let data = selected[Data] { return data.value; }
+    return 0;
+}
+derive SelectedValue = get();
+system React when changed SelectedValue {
+    println(SelectedValue);
+    if let data = left[Data] { data.value += 1; }
+    println("completed");
+}
+system Select after React { selected = left; }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "2", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.stdout, b"9\ncompleted\n2\n");
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.contains("error[R013]"), "{error}");
+        assert!(error.contains("fixture.ecs:13:32"), "{error}");
+    }
+}
+
+#[test]
+fn timed_reactions_keep_changes_while_inactive_until_the_next_deadline() {
+    let source = source(
+        r#"
+state Mode { Active, Paused }
+mut tick = 0;
+mut input = 0;
+derive Display = input * 2;
+system Edit before DisplayAtDeadline {
+    tick += 1;
+    if tick == 2 { transition Mode.Paused; }
+    if tick == 2 || tick == 3 { input += 1; }
+    if tick == 4 { transition Mode.Active; }
+}
+system DisplayAtDeadline every 5ns when Mode.Active && changed Display {
+    println("{time.elapsed}:{Display}");
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(6), 5, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "5ns:0\n25ns:4\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "6", "--tick-period", "5ns"])
+            .output()
+            .unwrap();
+        assert_eq!(success(result), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn paused_subscribers_stabilize_derivations_while_unobserved_values_stay_lazy() {
+    let prefix = r#"
+state Mode { Active, Paused }
+mut enabled = false;
+fn choose() -> i32 {
+    if enabled { return Result; }
+    return 1;
+}
+derive Result = choose();
+system Pause in Startup { transition Mode.Paused; }
+system Enable {
+    enabled = true;
+    println("enabled");
+}
+"#;
+    let subscriber = r#"
+system Observe when Mode.Active && changed Result after Enable {
+    println("unexpected");
+}
+"#;
+    for (text, observed) in [
+        (prefix.to_owned(), false),
+        (format!("{prefix}{subscriber}"), true),
+    ] {
+        let source = source(&text);
+        let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let module = ecs::Module::new(&hir).unwrap();
+        let mut machine = oracle::Machine::new(&module);
+        let reference = machine.run(&module, Time::Finite(1), 1, 8, |_, _| {});
+        assert_eq!(machine.stdout, "enabled\n");
+        assert_eq!(
+            reference.err().map(|fault| fault.code),
+            observed.then_some("R015")
+        );
+
+        let code = emit_c(&source, &hir).unwrap();
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let result = Command::new(scratch.build(&code, opt))
+                .args(["--ticks", "1", "--tick-period", "1ns"])
+                .output()
+                .unwrap();
+            if observed {
+                assert_eq!(result.status.code(), Some(1));
+                assert_eq!(result.stdout, machine.stdout.as_bytes());
+                let error = String::from_utf8(result.stderr).unwrap();
+                assert!(error.contains("error[R015]"), "{error}");
+                assert!(error.contains("fixture.ecs:8:1"), "{error}");
+            } else {
+                assert_eq!(success(result), machine.stdout.as_bytes());
+            }
+        }
+    }
+}

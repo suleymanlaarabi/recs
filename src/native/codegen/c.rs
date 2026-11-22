@@ -252,9 +252,9 @@ impl C<'_, '_> {
         }
         self.change_runtime();
         self.world_storage();
+        self.projection_storage();
         self.relation_storage();
         self.row_reaction_storage();
-        self.projection_storage();
         self.changes_storage();
         if self.module.world.dynamic {
             self.command_helpers();
@@ -724,9 +724,7 @@ impl C<'_, '_> {
                         ty,
                         false,
                     );
-                    self.drop_value(ty, &place);
-                    self.line(format_args!("{place} = {};", t(*temp)));
-                    self.store_notifications(id, &place, step.span);
+                    self.store_value(id, &place, *temp, step.span);
                 }
                 Op::State(out, machine, variant, _) => {
                     let machine = machine.index();

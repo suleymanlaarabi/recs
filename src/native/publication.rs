@@ -8,12 +8,14 @@ use crate::source::Span;
 use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod projections;
 mod writes;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Signal {
     Derivation(usize),
-    Projection,
+    DynamicDerivation(usize),
+    Projection(usize),
     RowSource {
         group: usize,
         source: usize,
@@ -147,6 +149,7 @@ pub(super) struct Activation {
     pub tests: Vec<StateTest>,
     pub states: BTreeSet<usize>,
     pub exact: bool,
+    skippable: bool,
 }
 
 impl Activation {
@@ -228,6 +231,7 @@ impl Activation {
                 tests: vec![StateTest::Constant(true)],
                 states: BTreeSet::new(),
                 exact: true,
+                skippable: true,
             };
         };
         let mut pending = vec![Visit::Value(root, true)];
@@ -239,6 +243,7 @@ impl Activation {
         let mut state_locals = BTreeMap::new();
         let mut local_tests = BTreeMap::new();
         let mut exact = true;
+        let mut skippable = true;
         while let Some(visit) = pending.pop() {
             let test = match visit {
                 Visit::Value(value, on) => {
@@ -270,6 +275,7 @@ impl Activation {
                                     continue;
                                 }
                                 exact = false;
+                                skippable = false;
                                 StateTest::Constant(true)
                             }
                             Operation::Local(local) => {
@@ -283,6 +289,7 @@ impl Activation {
                                     continue;
                                 }
                                 exact = false;
+                                skippable = false;
                                 StateTest::Constant(true)
                             }
                             Operation::Unary(Unary::Not, value) => {
@@ -299,9 +306,14 @@ impl Activation {
                                 pending.push(Visit::Value(left, on));
                                 continue;
                             }
-                            // Non-state predicates are evaluated at the work's deadline.
+                            Operation::Changed(_) => {
+                                exact = false;
+                                StateTest::Constant(true)
+                            }
+                            // Other predicates may have observable effects before a state test.
                             _ => {
                                 exact = false;
+                                skippable = false;
                                 StateTest::Constant(true)
                             }
                         }
@@ -328,6 +340,7 @@ impl Activation {
             tests,
             states,
             exact,
+            skippable,
         }
     }
 }
@@ -349,6 +362,12 @@ pub(super) struct Stages {
     pub groups: Vec<usize>,
 }
 
+struct DerivationWrites {
+    data_writes: BTreeSet<(Path, Signal)>,
+    membership: Vec<BTreeSet<usize>>,
+    entity_membership: BTreeSet<usize>,
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct Plan {
     pub stages: Vec<Stages>,
@@ -365,8 +384,12 @@ pub(super) struct Plan {
     pub row_guards: BTreeMap<usize, usize>,
     pub derives: BTreeMap<usize, Derivation>,
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
-    pub state_projections: BTreeSet<usize>,
-    pub projection_delta: bool,
+    pub state_projections: BTreeMap<usize, BTreeSet<usize>>,
+    pub projection_delta: BTreeSet<usize>,
+    pub projection_field_routes: BTreeMap<usize, usize>,
+    pub projection_membership_components: BTreeSet<usize>,
+    pub projection_membership_relations: BTreeSet<usize>,
+    pub owned_projections: Vec<usize>,
     pub projection_cycles: BTreeSet<usize>,
     pub projection_derives: BTreeSet<usize>,
     pub projection_parameters: BTreeSet<u32>,
@@ -394,8 +417,8 @@ pub(super) struct Plan {
     pub row_observations: BTreeMap<usize, usize>,
     pub group_owners: Vec<usize>,
     pub ready_slots: BTreeMap<usize, u32>,
-    pub ready_activation: BTreeMap<usize, Activation>,
-    pub state_reactions: BTreeMap<usize, Vec<usize>>,
+    pub work_activation: BTreeMap<usize, Activation>,
+    pub state_work: BTreeMap<usize, Vec<usize>>,
     pub feedback: BTreeSet<usize>,
     pub changed: BTreeMap<usize, usize>,
     pub changed_scans: BTreeMap<usize, Vec<usize>>,
@@ -420,7 +443,7 @@ impl Plan {
             .get(&work)
             .is_some_and(|timer| timer.activation.exact)
             || self
-                .ready_activation
+                .work_activation
                 .get(&work)
                 .is_some_and(|activation| activation.exact)
     }
@@ -665,26 +688,29 @@ impl Plan {
             }
         }
         for (slot, work) in ecs.schedule.scheduled_work() {
-            if matches!(hir.analysis.slots[slot.index()].kind, SlotKind::Work(_))
-                && (plan
-                    .handlers
-                    .get(&work.index())
-                    .is_some_and(|(event, _, _)| plan.events.contains_key(&event.index()))
-                    || plan.reactions.contains_key(&work.index()))
-            {
-                plan.ready_slots.insert(work.index(), slot.index() as u32);
-                let index = work.index();
-                if plan.reactions.contains_key(&index) && !plan.handlers.contains_key(&index) {
-                    let activation =
-                        Activation::for_condition(hir, hir.declarations[index].condition);
-                    if !activation.states.is_empty() {
-                        for &state in &activation.states {
-                            if plan.machines.contains(&state) {
-                                plan.state_reactions.entry(state).or_default().push(index);
-                            }
+            if !matches!(hir.analysis.slots[slot.index()].kind, SlotKind::Work(_)) {
+                continue;
+            }
+            let index = work.index();
+            let reactive = plan.reactions.contains_key(&index);
+            let handler = plan.handlers.get(&index);
+            let receives =
+                handler.is_some_and(|(event, _, _)| plan.events.contains_key(&event.index()));
+            if receives || reactive {
+                plan.ready_slots.insert(index, slot.index() as u32);
+            }
+            let condition = hir.declarations[index].condition;
+            if condition.is_some() && (handler.is_none() || receives) {
+                let activation = Activation::for_condition(hir, condition);
+                if !activation.states.is_empty()
+                    && (activation.exact || handler.is_none() && reactive && activation.skippable)
+                {
+                    for &state in &activation.states {
+                        if plan.machines.contains(&state) {
+                            plan.state_work.entry(state).or_default().push(index);
                         }
-                        plan.ready_activation.insert(index, activation);
                     }
+                    plan.work_activation.insert(index, activation);
                 }
             }
         }
@@ -739,43 +765,15 @@ impl Plan {
                     .push(query.index());
             }
         }
-        let (mut data_writes, membership) = plan.bind_derivations(hir, &mut watched);
         plan.bind_dynamic_derivations(hir, module);
+        let DerivationWrites {
+            mut data_writes,
+            membership,
+            entity_membership,
+        } = plan.bind_derivations(hir, &mut watched);
         if !module.projections.is_empty() {
-            for dependency in &hir.analysis.dependencies {
-                match hir.analysis.effects[dependency.effect.index()].kind {
-                    EffectKind::Access(access, AccessMode::Read) => {
-                        let access = &hir.analysis.accesses[access.index()];
-                        let path = |global| Path {
-                            global,
-                            fields: access.fields.to_vec(),
-                        };
-                        match access.root {
-                            AccessRoot::Global(id)
-                                if matches!(
-                                    hir.declaration_info[id.index()].kind,
-                                    DeclarationKind::Global { mutable: true }
-                                ) =>
-                            {
-                                watched.insert((path(id), Signal::Projection));
-                            }
-                            AccessRoot::Data { data, .. }
-                                if !module.projections.contains_key(&data.index()) =>
-                            {
-                                data_writes.insert((path(data), Signal::Projection));
-                            }
-                            _ => {}
-                        }
-                    }
-                    EffectKind::State(state) if plan.machines.contains(&state.index()) => {
-                        plan.state_projections.insert(state.index());
-                    }
-                    EffectKind::Time { elapsed: false } => {
-                        plan.projection_delta = true;
-                    }
-                    _ => {}
-                }
-            }
+            plan.bind_projection_fields(hir, module, &mut watched, &mut data_writes);
+            plan.bind_projection_membership(module);
         }
         for &data in plan.versioned.iter().chain(&plan.versioned_pairs) {
             data_writes.insert((
@@ -857,14 +855,16 @@ impl Plan {
                                 }
                             }
                             Structural::Despawn(_) => {
-                                for targets in &membership {
-                                    for &id in targets {
-                                        insert(&mut stages.structure_derives, id);
-                                        stages.include(Signal::Derivation(id));
-                                    }
+                                for &id in membership.iter().flatten().chain(&entity_membership) {
+                                    insert(&mut stages.structure_derives, id);
+                                    stages.include(Signal::Derivation(id));
                                 }
                             }
                             Structural::Reserve(prefab) => {
+                                for &id in &entity_membership {
+                                    insert(&mut stages.structure_derives, id);
+                                    stages.include(Signal::Derivation(id));
+                                }
                                 for raw in hir.declarations[prefab.index()].initial_entries.clone()
                                 {
                                     let (StaticKey::Component(id) | StaticKey::Pair(id, _)) =
@@ -1087,10 +1087,11 @@ impl Plan {
         &mut self,
         hir: &crate::ir::Hir,
         watched: &mut BTreeSet<(Path, Signal)>,
-    ) -> (BTreeSet<(Path, Signal)>, Vec<BTreeSet<usize>>) {
+    ) -> DerivationWrites {
         enum Source {
-            Global(Path),
+            Global(Path, bool),
             Data(Path, bool),
+            Entities,
             Projection,
             State(usize),
             FrameDelta,
@@ -1116,9 +1117,8 @@ impl Plan {
                     match access.root {
                         AccessRoot::Global(global) => {
                             match hir.declaration_info[global.index()].kind {
-                                DeclarationKind::Global { mutable: true } => {
-                                    sources.push((Source::Global(path(global)), id))
-                                }
+                                DeclarationKind::Global { mutable: true } => sources
+                                    .push((Source::Global(path(global), dependency.dynamic), id)),
                                 DeclarationKind::Derive => next[global.index()].push(id),
                                 _ => {}
                             }
@@ -1138,8 +1138,11 @@ impl Plan {
                     }
                 }
                 EffectKind::Scan(query) => {
+                    let mut requires_data = false;
                     for raw in hir.queries[query.index()].terms.clone() {
-                        let resource = match hir.terms[raw as usize].selector {
+                        use crate::syntax::ast::Filter;
+                        let term = hir.terms[raw as usize];
+                        let resource = match term.selector {
                             Match::Component(data) | Match::Pair { relation: data, .. } => data,
                             Match::Source => continue,
                         };
@@ -1150,6 +1153,7 @@ impl Plan {
                             sources.push((Source::Projection, id));
                             continue;
                         }
+                        requires_data |= matches!(term.filter, Filter::Required | Filter::Changed);
                         sources.push((
                             Source::Data(
                                 Path {
@@ -1160,6 +1164,9 @@ impl Plan {
                             ),
                             id,
                         ));
+                    }
+                    if !requires_data {
+                        sources.push((Source::Entities, id));
                     }
                 }
                 EffectKind::State(state) if self.machines.contains(&state.index()) => {
@@ -1180,6 +1187,7 @@ impl Plan {
         );
         let mut data_writes = BTreeSet::new();
         let mut membership = vec![BTreeSet::new(); hir.declarations.len()];
+        let mut entity_membership = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut pending = Vec::new();
         for (source, start) in sources {
@@ -1189,16 +1197,29 @@ impl Plan {
                 if seen.insert(id) {
                     self.derives.get_mut(&id).unwrap().invalidated = true;
                     match &source {
+                        Source::Entities => {
+                            entity_membership.insert(id);
+                        }
                         Source::Projection => {
                             self.projection_derives.insert(id);
                         }
-                        Source::Global(path) => {
-                            watched.insert((path.clone(), Signal::Derivation(id)));
+                        Source::Global(path, dynamic) => {
+                            let signal = if *dynamic && self.dynamic_derives.contains(&id) {
+                                Signal::DynamicDerivation(id)
+                            } else {
+                                Signal::Derivation(id)
+                            };
+                            watched.insert((path.clone(), signal));
                         }
                         Source::Data(path, read) => {
                             membership[path.global.index()].insert(id);
                             if *read {
-                                data_writes.insert((path.clone(), Signal::Derivation(id)));
+                                let signal = if self.dynamic_derives.contains(&id) {
+                                    Signal::DynamicDerivation(id)
+                                } else {
+                                    Signal::Derivation(id)
+                                };
+                                data_writes.insert((path.clone(), signal));
                             }
                         }
                         Source::State(resource) => {
@@ -1211,7 +1232,11 @@ impl Plan {
             }
         }
         self.bind_fixed_derived_readers(hir);
-        (data_writes, membership)
+        DerivationWrites {
+            data_writes,
+            membership,
+            entity_membership,
+        }
     }
 
     fn bind_sparse_rows(
@@ -1317,6 +1342,7 @@ impl Plan {
     fn bind_dynamic_derivations(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
         let mut candidates = BTreeSet::new();
         let mut conservative = BTreeSet::new();
+        let mut global_reads = Vec::new();
         for dependency in &hir.analysis.dependencies {
             let Calculation::Global(id) = dependency.calculation else {
                 continue;
@@ -1347,12 +1373,27 @@ impl Plan {
                     };
                     if computed {
                         conservative.insert(id);
+                    } else if dependency.dynamic
+                        && let AccessRoot::Global(global) = access.root
+                        && matches!(
+                            hir.declaration_info[global.index()].kind,
+                            DeclarationKind::Global { mutable: true }
+                        )
+                    {
+                        global_reads.push((id, global, access.fields.as_ref()));
                     }
                 }
                 _ => {}
             }
         }
         self.dynamic_derives = candidates.difference(&conservative).copied().collect();
+        let mut global_paths = vec![Vec::new(); hir.declarations.len()];
+        for (id, global, fields) in global_reads {
+            if self.dynamic_derives.contains(&id) {
+                global_paths[global.index()].push(fields);
+            }
+        }
+        let mut fields = Vec::new();
         let mut functions: Vec<_> = self.dynamic_derives.iter().copied().collect();
         let mut seen = vec![false; module.functions.len()];
         let mut ranges = Vec::new();
@@ -1375,21 +1416,32 @@ impl Plan {
                     match module.steps[index].op {
                         Op::Call(_, id, _, _) => functions.push(id.index()),
                         Op::ShortCircuit { ref right, .. } => ranges.push(right.clone()),
-                        Op::Read { mut place, .. } => loop {
-                            match module.places[place.0].address {
-                                Address::Local(local) => {
-                                    if module.storage[local.index()] != Storage::Value {
-                                        self.dynamic_read_steps.insert(index);
+                        Op::Read { mut place, .. } => {
+                            fields.clear();
+                            loop {
+                                match module.places[place.0].address {
+                                    Address::Local(local) => {
+                                        if module.storage[local.index()] != Storage::Value {
+                                            self.dynamic_read_steps.insert(index);
+                                        }
+                                        break;
                                     }
-                                    break;
+                                    Address::Global(global) => {
+                                        fields.reverse();
+                                        if global_paths[global.index()].iter().any(|path| {
+                                            fields.starts_with(path) || path.starts_with(&fields)
+                                        }) {
+                                            self.dynamic_read_steps.insert(index);
+                                        }
+                                        break;
+                                    }
+                                    Address::Field(base, field) => {
+                                        fields.push(field);
+                                        place = base;
+                                    }
                                 }
-                                Address::Global(_) => {
-                                    self.dynamic_read_steps.insert(index);
-                                    break;
-                                }
-                                Address::Field(base, _) => place = base,
                             }
-                        },
+                        }
                         _ => {}
                     }
                 }
@@ -1514,8 +1566,8 @@ fn insert<T: Ord>(set: &mut Vec<T>, value: T) {
 impl Stages {
     fn include(&mut self, signal: Signal) {
         match signal {
-            Signal::Derivation(id) => insert(&mut self.derives, id),
-            Signal::Projection | Signal::RowSource { .. } | Signal::SparseRow { .. } => {}
+            Signal::Derivation(id) | Signal::DynamicDerivation(id) => insert(&mut self.derives, id),
+            Signal::Projection(_) | Signal::RowSource { .. } | Signal::SparseRow { .. } => {}
             Signal::Reaction(group) => {
                 insert(&mut self.groups, group);
             }

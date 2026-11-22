@@ -189,7 +189,12 @@ order and completion of the current tick after a stop request. The
 cadence fixtures include state predicates through local bindings and
 pause and resume in separate publications of the same tick.
 
-Reference-only tests cover chained projection membership, live shared
-aliases and independent copies. They also verify field reactions after
-late membership, pause and reentry. Native projection and row reaction
-acceptance is pending. [Host tests](src/native/tests/host.rs)
+Native fixtures compare chained projection membership, live shared aliases,
+independent copies, late membership and reentry with the reference executor.
+They count projection refreshes after independent field writes, test an
+entity-only aggregate through empty spawns and despawns, and verify that
+destroying a relation target retires the dependent projection cache.
+Timed reactions retain their latest value across pause and resume. An
+observed derivation detects an activated cycle even while its subscriber is
+paused. An unobserved derivation remains lazy. A native feedback fixture
+checks the actual selected point read before the store. [Host tests](src/native/tests/host.rs)

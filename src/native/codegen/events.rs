@@ -158,12 +158,16 @@ impl C<'_, '_> {
                 let function = self.module.functions[index].as_ref().unwrap();
                 let guarded = function.expression.is_some();
                 if guarded {
-                    self.begin_changes(*handler);
-                    self.line(format_args!(
-                        "const bool eligible_{index} = recs_guard_{index}();"
-                    ));
-                    self.ack_changes(*handler);
-                    self.line(format_args!("if (eligible_{index}) {{"));
+                    if self.module.host.activation_handles_condition(index) {
+                        self.line(format_args!("if (recs_active_{index}) {{"));
+                    } else {
+                        self.begin_changes(*handler);
+                        self.line(format_args!(
+                            "const bool eligible_{index} = recs_guard_{index}();"
+                        ));
+                        self.ack_changes(*handler);
+                        self.line(format_args!("if (eligible_{index}) {{"));
+                    }
                     self.indent += 1;
                 }
                 let span = self.module.host.handlers[&index].2;

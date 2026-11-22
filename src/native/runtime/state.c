@@ -24,7 +24,7 @@ typedef struct {
 #ifdef RECS_STATE_DERIVATION_ROUTES
     void (*committed)(void);
 #endif
-#ifdef RECS_STATE_TIMER_ROUTES
+#ifdef RECS_STATE_ACTIVATION_ROUTES
     bool touched;
     uint32_t previous;
     void (*changed)(void);

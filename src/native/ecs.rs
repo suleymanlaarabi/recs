@@ -76,11 +76,17 @@ impl<'a> Schedule<'a> {
         self.by_producer[work.0.index()]
     }
 
-    pub fn in_stage(&self, stage: Stage) -> impl Iterator<Item = DeclId> + 'a {
-        let facts = self.facts;
+    pub fn stage_slots(&self, stage: Stage) -> impl Iterator<Item = std::ops::Range<u32>> + 'a {
         self.ranges()
             .filter(move |&(kind, _)| kind == stage)
-            .flat_map(move |(_, slots)| Self::slot_work(facts, slots))
+            .map(|(_, slots)| slots)
+    }
+
+    #[cfg(test)]
+    pub fn in_stage(&self, stage: Stage) -> impl Iterator<Item = DeclId> + 'a {
+        let facts = self.facts;
+        self.stage_slots(stage)
+            .flat_map(move |slots| Self::slot_work(facts, slots))
             .map(|(_, id)| id)
     }
 
