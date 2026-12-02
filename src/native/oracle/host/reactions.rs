@@ -1,10 +1,11 @@
 //! Compare observed values directly at each publication.
 mod rows;
 use super::{Fault, Machine, Result, Root, Value};
-use crate::ir::{
-    AccessRoot, Calculation, Constant, DeclarationKind, EffectKind, Hir, Operation, ValueId,
+use crate::ir::{AccessRoot, Constant, DeclarationKind, Hir, Operation, ValueId};
+use crate::native::oracle::{
+    Address, member,
+    world::{Handle, Row},
 };
-use crate::native::oracle::{Address, member};
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,13 @@ struct Group {
 }
 
 #[derive(Default)]
+pub(in crate::native::oracle) struct Reads {
+    values: Vec<Address>,
+    membership: Vec<Root>,
+    states: Vec<(DeclId, u32)>,
+}
+
+#[derive(Default)]
 pub(super) struct Reactions {
     groups: Vec<Group>,
     pending: HashSet<ValueId>,
@@ -23,6 +31,8 @@ pub(super) struct Reactions {
     published: HashMap<DeclId, Value>,
     writes: Vec<Address>,
     calculating: HashSet<DeclId>,
+    derived_reads: HashMap<DeclId, Reads>,
+    pub(super) capturing: Option<Reads>,
     rows: rows::RowReactions,
 }
 
@@ -111,13 +121,15 @@ impl Machine<'_> {
     }
 
     fn observed_values(&mut self) -> Result<HashMap<DeclId, Value>> {
-        self.host
-            .reactions
-            .observed
-            .clone()
-            .into_iter()
-            .map(|id| self.derived(id).map(|value| (id, value)))
-            .collect()
+        let mut values = HashMap::new();
+        for id in self.host.reactions.observed.clone() {
+            self.host.reactions.capturing = Some(Reads::default());
+            let value = self.derived(id);
+            let reads = self.host.reactions.capturing.take().unwrap();
+            self.host.reactions.derived_reads.insert(id, reads);
+            values.insert(id, value?);
+        }
+        Ok(values)
     }
 
     pub(super) fn notify(&mut self) -> Result<()> {
@@ -159,70 +171,141 @@ impl Machine<'_> {
         result
     }
 
+    pub(in crate::native::oracle) fn capture_read(&mut self, address: &Address) {
+        if let Some(reads) = &mut self.host.reactions.capturing
+            && !matches!(address.root, Root::Local(..))
+        {
+            reads.values.push(address.clone());
+        }
+    }
+
+    pub(in crate::native::oracle) fn capture_state(&mut self, machine: DeclId, variant: u32) {
+        if let Some(reads) = &mut self.host.reactions.capturing {
+            reads.states.push((machine, variant));
+        }
+    }
+
+    pub(in crate::native::oracle) fn capture_presence(&mut self, root: Root) {
+        if let Some(reads) = &mut self.host.reactions.capturing {
+            reads.membership.push(root);
+        }
+    }
+
     pub(in crate::native::oracle) fn record_write(
         &mut self,
-        address: Address,
+        address: &Address,
         span: Span,
     ) -> Result<()> {
-        if matches!(address.root, Root::Data(..) | Root::Pair(_)) {
-            self.host.touch(address.root);
-        }
-        if let Some(consumer) = self.host.reacting
-            && self.hir.analysis.dynamic_feedback.contains(&consumer)
-            && self
+        if let Some(consumer) = self.feedback_consumer()
+            && (self
                 .host
                 .reactions
                 .groups
                 .iter()
                 .filter(|group| group.consumer == consumer)
                 .flat_map(|group| &group.sources)
-                .any(|source| address.overlaps(source) || self.derived_depends_on(source, &address))
+                .any(|source| address.overlaps(source))
+                || self
+                    .feedback_reads(consumer, self.feedback_row())
+                    .any(|reads| reads.values.iter().any(|source| address.overlaps(source))))
         {
             return Err(Fault { code: "R013", span });
         }
+        if matches!(address.root, Root::Data(..) | Root::Pair(_)) {
+            self.host.touch(address.root);
+        }
         if !matches!(address.root, Root::Local(..)) {
-            self.host.reactions.writes.push(address);
+            self.host.reactions.writes.push(address.clone());
         }
         Ok(())
     }
 
-    fn derived_depends_on(&self, source: &Address, write: &Address) -> bool {
-        let Root::Global(id) = source.root else {
-            return false;
-        };
-        let mut pending = vec![id];
-        let mut visited = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            for dependency in &self.hir.analysis.dependencies {
-                if dependency.calculation != Calculation::Global(id) {
-                    continue;
-                }
-                let EffectKind::Access(access, _) =
-                    self.hir.analysis.effects[dependency.effect.index()].kind
-                else {
-                    continue;
+    fn feedback_consumer(&self) -> Option<DeclId> {
+        self.host
+            .reacting
+            .filter(|consumer| self.hir.analysis.dynamic_feedback.contains(consumer))
+    }
+
+    pub(in crate::native::oracle) fn feedback_row(&self) -> Option<&Row> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.row.as_ref())
+    }
+
+    fn feedback_reads<'a>(
+        &'a self,
+        consumer: DeclId,
+        row: Option<&'a Row>,
+    ) -> impl Iterator<Item = &'a Reads> {
+        let globals = self
+            .host
+            .reactions
+            .groups
+            .iter()
+            .filter(move |group| group.consumer == consumer)
+            .flat_map(|group| &group.sources)
+            .filter_map(|source| {
+                let Root::Global(id) = source.root else {
+                    unreachable!()
                 };
-                let path = &self.hir.analysis.accesses[access.index()];
-                let AccessRoot::Global(dependency) = path.root else {
-                    continue;
-                };
-                if matches!(
-                    self.hir.declaration_info[dependency.index()].kind,
-                    DeclarationKind::Derive
-                ) {
-                    pending.push(dependency);
-                } else if write.root == Root::Global(dependency)
-                    && (path.fields.starts_with(&write.fields)
-                        || write.fields.starts_with(&path.fields))
-                {
-                    return true;
-                }
-            }
+                self.host.reactions.derived_reads.get(&id)
+            });
+        globals.chain(self.host.reactions.rows.reads(consumer, row))
+    }
+
+    pub(super) fn check_state_feedback(&self, request: &super::Request) -> Result<()> {
+        if let Some(consumer) = self.feedback_consumer()
+            && self
+                .feedback_reads(consumer, request.row.as_ref())
+                .any(|reads| {
+                    reads.states.iter().any(|&(machine, variant)| {
+                        machine == request.machine
+                            && (variant == request.destination
+                                || variant == self.host.state(machine))
+                    })
+                })
+        {
+            return Err(Fault {
+                code: "R013",
+                span: request.span,
+            });
         }
-        false
+        Ok(())
+    }
+
+    pub(in crate::native::oracle) fn check_structural_feedback(
+        &self,
+        row: Option<&Row>,
+        entity: Handle,
+        key: Option<Root>,
+        span: Span,
+    ) -> Result<()> {
+        if let Some(consumer) = self.feedback_consumer()
+            && self.feedback_reads(consumer, row).any(|reads| {
+                reads
+                    .membership
+                    .iter()
+                    .copied()
+                    .chain(reads.values.iter().map(|address| address.root))
+                    .any(|source| {
+                        if let Some(key) = key {
+                            source == key
+                        } else {
+                            match source {
+                                Root::Data(source, _) => source == entity,
+                                Root::Pair((source, _, target)) => {
+                                    source == entity || target == entity
+                                }
+                                _ => false,
+                            }
+                        }
+                    })
+            })
+        {
+            return Err(Fault { code: "R013", span });
+        }
+        Ok(())
     }
 }
 

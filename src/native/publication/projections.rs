@@ -1,15 +1,55 @@
 //! Compile write routes from source paths to projection field caches.
-use super::{Path, Plan, Signal};
-use crate::ir::{AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, Hir};
-use crate::native::low::Module;
+use super::{Path, Plan, ProjectionWriteHandle, Signal};
+use crate::ir::{
+    AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, EntityIdentity, FieldId, Hir,
+};
+use crate::native::low::{Address, Exit, Module, Presence};
+use crate::native::world::Binding;
+use crate::syntax::ast::Filter;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum Source {
     Global(Path),
-    Data(Path),
+    Data(Path, Option<u64>),
     State(usize),
     FrameDelta,
+}
+
+#[derive(Clone, Copy)]
+struct Reader {
+    calculation: Calculation,
+    unconditional: bool,
+    same_row: bool,
+}
+
+pub(super) fn is_fixed_row(
+    hir: &Hir,
+    module: &Module<'_>,
+    field: FieldId,
+    root: AccessRoot,
+) -> bool {
+    let AccessRoot::Data {
+        data,
+        source: EntityIdentity::Row(_),
+        target,
+        query: Some(query),
+    } = root
+    else {
+        return false;
+    };
+    let owner = hir.fields[field.index()].owner.index();
+    if hir.declarations[owner].query != Some(query) {
+        return false;
+    }
+    let projection = &module.projections[&owner];
+    match target {
+        None => projection.components.contains(&(data, Filter::Required)),
+        Some(EntityIdentity::Static(target)) => projection.pairs.iter().any(|pair| {
+            pair.relation == data && pair.target == Some(target) && pair.filter == Filter::Required
+        }),
+        _ => false,
+    }
 }
 
 impl Plan {
@@ -24,6 +64,10 @@ impl Plan {
                     .layouts
                     .get(Type::Record(DeclId::from_index(id)))
                     .owned
+                    || module.projections[&id]
+                        .fields
+                        .iter()
+                        .any(|(field, _)| self.logged_projection_fields.contains(&field.index()))
             }));
         let mut pending = self.owned_projections.clone();
         let mut visited = BTreeSet::new();
@@ -83,100 +127,170 @@ impl Plan {
         globals: &mut BTreeSet<(Path, Signal)>,
         data: &mut BTreeSet<(Path, Signal)>,
     ) {
-        let mut readers = HashMap::<Calculation, Vec<Calculation>>::new();
+        let mut readers = HashMap::<Calculation, Vec<Reader>>::new();
         let mut inputs = Vec::new();
+        let mut scans = HashSet::new();
         for dependency in &hir.analysis.dependencies {
             let owner = dependency.calculation;
             if matches!(owner, Calculation::Membership(_)) {
                 continue;
             }
-            let source = match hir.analysis.effects[dependency.effect.index()].kind {
+            let unconditional = !dependency.dynamic;
+            let (source, fixed) = match hir.analysis.effects[dependency.effect.index()].kind {
                 EffectKind::Access(access, AccessMode::Read) => {
                     let access = &hir.analysis.accesses[access.index()];
                     let path = |global| Path {
                         global,
                         fields: access.fields.to_vec(),
                     };
+                    let same_row = match owner {
+                        Calculation::Field(field) => is_fixed_row(hir, module, field, access.root),
+                        _ => false,
+                    };
+                    let reader = Reader {
+                        calculation: owner,
+                        unconditional,
+                        same_row,
+                    };
                     match access.root {
                         AccessRoot::Global(id) => match hir.declaration_info[id.index()].kind {
-                            DeclarationKind::Global { mutable: true } => Source::Global(path(id)),
+                            DeclarationKind::Global { mutable: true } => {
+                                (Source::Global(path(id)), unconditional)
+                            }
                             DeclarationKind::Derive => {
                                 readers
                                     .entry(Calculation::Global(id))
                                     .or_default()
-                                    .push(owner);
+                                    .push(reader);
                                 continue;
                             }
                             _ => continue,
                         },
-                        AccessRoot::Data { data, .. } => {
+                        AccessRoot::Data { data, target, .. } => {
                             if let Some(projection) = module.projections.get(&data.index()) {
-                                if let Some(&field) = access.fields.first() {
-                                    readers
-                                        .entry(Calculation::Field(field))
-                                        .or_default()
-                                        .push(owner);
-                                } else {
-                                    for &(field, _) in &projection.fields {
+                                for &(field, _) in &projection.fields {
+                                    if access.fields.first().is_none_or(|head| *head == field) {
                                         readers
                                             .entry(Calculation::Field(field))
                                             .or_default()
-                                            .push(owner);
+                                            .push(reader);
                                     }
                                 }
                                 continue;
                             }
-                            Source::Data(path(data))
+                            let target = match target {
+                                Some(EntityIdentity::Static(target))
+                                    if unconditional && same_row =>
+                                {
+                                    Some(module.world.location(target).handle())
+                                }
+                                _ => None,
+                            };
+                            (Source::Data(path(data), target), unconditional && same_row)
                         }
                         _ => continue,
                     }
                 }
                 EffectKind::State(state) if self.machines.contains(&state.index()) => {
-                    Source::State(state.index())
+                    (Source::State(state.index()), true)
                 }
-                EffectKind::Time { elapsed: false } => Source::FrameDelta,
+                EffectKind::Time { elapsed: false } => (Source::FrameDelta, true),
+                EffectKind::Scan(_) => {
+                    scans.insert(owner);
+                    continue;
+                }
                 _ => continue,
             };
-            inputs.push((source, owner));
+            inputs.push((source, owner, fixed));
         }
 
         let mut pending = Vec::new();
         let mut visited = HashSet::new();
-        let mut fields = BTreeMap::<usize, BTreeSet<Source>>::new();
-        for (source, owner) in inputs {
-            pending.push(owner);
+        let mut fields = BTreeMap::<usize, (BTreeSet<Source>, BTreeSet<Source>)>::new();
+        for (source, owner, fixed) in inputs {
+            pending.push((owner, fixed));
             visited.clear();
-            while let Some(calculation) = pending.pop() {
-                if !visited.insert(calculation) {
+            while let Some((calculation, fixed)) = pending.pop() {
+                if !visited.insert((calculation, fixed)) {
                     continue;
                 }
                 if let Calculation::Field(field) = calculation {
-                    fields
-                        .entry(field.index())
-                        .or_default()
-                        .insert(source.clone());
+                    let (shared, dynamic) = fields.entry(field.index()).or_default();
+                    match &source {
+                        Source::Data(path, target) if fixed => {
+                            let resource = path.global.index();
+                            self.projection_row_fields.insert(field.index());
+                            data.insert((
+                                path.clone(),
+                                Signal::ProjectionRow {
+                                    projection: hir.fields[field.index()].owner.index(),
+                                    field: field.index(),
+                                    resource,
+                                    target: *target,
+                                },
+                            ));
+                        }
+                        Source::Data(path, _) => {
+                            dynamic.insert(Source::Data(path.clone(), None));
+                        }
+                        _ if fixed => {
+                            shared.insert(source.clone());
+                        }
+                        _ => {
+                            dynamic.insert(source.clone());
+                        }
+                    }
                 }
                 if let Some(next) = readers.get(&calculation) {
-                    pending.extend_from_slice(next);
+                    pending.extend(next.iter().map(|reader| {
+                        let fixed = fixed
+                            && reader.unconditional
+                            && (!matches!(source, Source::Data(..)) || reader.same_row);
+                        (reader.calculation, fixed)
+                    }));
                 }
             }
         }
 
-        // Fields observing the same source paths share one version word.
-        let mut versions = BTreeMap::<BTreeSet<Source>, usize>::new();
-        for (field, sources) in fields {
-            let next = versions.len();
-            self.projection_field_routes
-                .insert(field, *versions.entry(sources).or_insert(next));
+        let computed_readers: HashSet<_> = readers
+            .values()
+            .flatten()
+            .map(|reader| reader.calculation)
+            .collect();
+        // Shared and selectable sources use different routes even when the sets match.
+        let mut versions = BTreeMap::<(bool, BTreeSet<Source>), usize>::new();
+        for (field, (shared, mut dynamic)) in fields {
+            dynamic.retain(|source| !shared.contains(source));
+            if !shared.is_empty() {
+                let next = versions.len();
+                let version = *versions.entry((true, shared)).or_insert(next);
+                self.projection_fixed_routes.insert(field, version);
+            }
+            if !dynamic.is_empty() {
+                let next = versions.len();
+                let node = Calculation::Field(FieldId(field as u32));
+                let point = self.logged_projection_fields.contains(&field)
+                    && !computed_readers.contains(&node)
+                    && !scans.contains(&node)
+                    && dynamic
+                        .iter()
+                        .all(|source| matches!(source, Source::Data(..) | Source::Global(_)));
+                let version = *versions.entry((false, dynamic)).or_insert(next);
+                self.projection_field_routes.insert(field, version);
+                if point {
+                    self.projection_point_fields.insert(field);
+                    self.projection_point_versions.insert(version);
+                }
+            }
         }
-        for (sources, version) in versions {
+        for ((_, sources), version) in versions {
             let signal = Signal::Projection(version);
             for source in sources {
                 match source {
                     Source::Global(path) => {
                         globals.insert((path, signal));
                     }
-                    Source::Data(path) => {
+                    Source::Data(path, _) => {
                         data.insert((path, signal));
                     }
                     Source::State(state) => {
@@ -187,6 +301,98 @@ impl Plan {
                     }
                     Source::FrameDelta => {
                         self.projection_delta.insert(version);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn bind_projection_write_handles(&mut self, module: &Module<'_>) {
+        if self.projection_row_fields.is_empty() {
+            return;
+        }
+        let mut handles = vec![None; module.local_types.len()];
+        let mut scan_sources = vec![None; module.scans.len()];
+        for (index, scan) in module.scans.iter().enumerate() {
+            if let Some(&(source, _)) = scan
+                .bindings
+                .iter()
+                .find(|(_, binding)| *binding == Binding::Source)
+            {
+                let handle = ProjectionWriteHandle::Local(source);
+                scan_sources[index] = Some(handle);
+                for &(local, binding) in &scan.bindings {
+                    if matches!(binding, Binding::Column(_)) {
+                        handles[local.index()] = Some(handle);
+                    }
+                }
+            }
+        }
+        for block in &module.blocks {
+            match block.exit {
+                Exit::StaticPresence {
+                    location: Some(at),
+                    alias,
+                    ..
+                } => {
+                    handles[alias.index()] = Some(ProjectionWriteHandle::Static(at.handle()));
+                }
+                Exit::Present {
+                    input: Presence::Dynamic(entity),
+                    alias,
+                    ..
+                } => {
+                    handles[alias.index()] = Some(ProjectionWriteHandle::Dynamic(entity));
+                }
+                Exit::Present {
+                    input: Presence::Pair { source, target, .. },
+                    alias,
+                    ..
+                } => {
+                    handles[alias.index()] = Some(ProjectionWriteHandle::Pair { source, target });
+                }
+                Exit::Present {
+                    input: Presence::Scan { scan, .. },
+                    alias,
+                    ..
+                } => {
+                    handles[alias.index()] = scan_sources[scan];
+                }
+                _ => {}
+            }
+        }
+        self.projection_row_fields.clear();
+        for (&place, writes) in &self.writes {
+            let mut base = place;
+            let handle = loop {
+                match module.places[base].address {
+                    Address::Local(local) => break handles[local.index()],
+                    Address::Global(_) => break None,
+                    Address::Field(parent, _) => base = parent.0,
+                }
+            };
+            let handle = handle.filter(|handle| {
+                matches!(handle, ProjectionWriteHandle::Pair { .. })
+                    || !writes.iter().any(|write| {
+                        matches!(
+                            write.signal,
+                            Signal::ProjectionRow {
+                                target: Some(_),
+                                ..
+                            }
+                        )
+                    })
+            });
+            for write in writes {
+                if let Signal::ProjectionRow {
+                    field, resource, ..
+                } = write.signal
+                {
+                    self.projection_row_fields.insert(field);
+                    if let Some(handle) = handle {
+                        self.projection_write_handles.insert(place, handle);
+                    } else {
+                        self.row_address_resources.insert(resource);
                     }
                 }
             }

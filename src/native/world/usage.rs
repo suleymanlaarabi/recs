@@ -140,6 +140,11 @@ impl WorldUse {
                 result.locals[local.index()] = true;
             }
         }
+        for handle in module.host.projection_write_handles.values() {
+            if let crate::native::publication::ProjectionWriteHandle::Local(local) = handle {
+                result.locals[local.index()] = true;
+            }
+        }
         for source in module
             .host
             .row_reactions

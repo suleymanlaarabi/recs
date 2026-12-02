@@ -6,6 +6,7 @@ mod changes;
 mod commands;
 mod dynamic_world;
 mod events;
+mod feedback;
 mod gcc;
 mod host;
 mod loans;

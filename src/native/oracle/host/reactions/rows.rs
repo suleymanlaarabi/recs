@@ -1,5 +1,5 @@
 //! Reference row subscriptions keyed by complete query matches.
-use super::{Address, Machine, Result, Root, Value, equal};
+use super::{Address, Machine, Reads, Result, Root, Value, equal};
 use crate::ir::{LocalId, Operation, QueryId, Site, ValueId};
 use crate::native::oracle::{Binding, Frame, world::Row};
 use crate::syntax::ast::DeclId;
@@ -16,6 +16,7 @@ struct RowGroup {
 
 struct Observation {
     values: Vec<Option<Value>>,
+    reads: Reads,
     pending: bool,
 }
 
@@ -25,6 +26,17 @@ pub(super) struct RowReactions {
 }
 
 impl RowReactions {
+    pub(super) fn reads<'a>(
+        &'a self,
+        consumer: DeclId,
+        row: Option<&'a Row>,
+    ) -> impl Iterator<Item = &'a Reads> {
+        self.groups
+            .iter()
+            .filter(move |group| group.consumer == consumer)
+            .filter_map(move |group| group.rows.get(row?).map(|scope| &scope.reads))
+    }
+
     pub fn add(
         &mut self,
         consumer: DeclId,
@@ -84,7 +96,10 @@ impl Machine<'_> {
         for group in &mut groups {
             let mut previous = std::mem::take(&mut group.rows);
             for row in self.matching(group.query) {
-                let (values, written) = self.observe_row(group, row.clone())?;
+                self.host.reactions.capturing = Some(Reads::default());
+                let result = self.observe_row(group, row.clone());
+                let reads = self.host.reactions.capturing.take().unwrap();
+                let (values, written) = result?;
                 let pending = previous.remove(&row).is_none_or(|old| {
                     old.pending
                         || written
@@ -96,7 +111,14 @@ impl Machine<'_> {
                             }
                         })
                 });
-                group.rows.insert(row, Observation { values, pending });
+                group.rows.insert(
+                    row,
+                    Observation {
+                        values,
+                        reads,
+                        pending,
+                    },
+                );
             }
         }
         self.host.reactions.rows.groups = groups;

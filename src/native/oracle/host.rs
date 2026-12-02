@@ -12,11 +12,11 @@ use std::rc::Rc;
 
 type Batch = Rc<[Value]>;
 
-#[derive(Clone, Copy)]
 struct Request {
     machine: DeclId,
     destination: u32,
     span: Span,
+    row: Option<super::world::Row>,
 }
 
 #[derive(Default)]
@@ -57,12 +57,19 @@ impl Host {
         self.states[id.index()]
     }
 
-    pub fn request(&mut self, machine: DeclId, destination: u32, span: Span) {
+    pub fn request(
+        &mut self,
+        machine: DeclId,
+        destination: u32,
+        span: Span,
+        row: Option<super::world::Row>,
+    ) {
         if self.effective[machine.index()] != destination {
             self.requests.push(Request {
                 machine,
                 destination,
                 span,
+                row,
             });
         }
     }
@@ -312,6 +319,9 @@ impl Machine<'_> {
                     code: "R014",
                     span: requests[0].span,
                 });
+            }
+            for request in &requests {
+                self.check_state_feedback(request)?;
             }
             waves += 1;
             for (&machine, &destination) in &destinations {

@@ -9,6 +9,7 @@ use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod projections;
+mod subscriptions;
 mod writes;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -16,6 +17,12 @@ pub(super) enum Signal {
     Derivation(usize),
     DynamicDerivation(usize),
     Projection(usize),
+    ProjectionRow {
+        projection: usize,
+        field: usize,
+        resource: usize,
+        target: Option<u64>,
+    },
     RowSource {
         group: usize,
         source: usize,
@@ -27,6 +34,14 @@ pub(super) enum Signal {
     },
     Reaction(usize),
     Version(usize),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProjectionWriteHandle {
+    Static(u64),
+    Dynamic(Temp),
+    Local(LocalId),
+    Pair { source: Temp, target: Temp },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -386,7 +401,12 @@ pub(super) struct Plan {
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
     pub state_projections: BTreeMap<usize, BTreeSet<usize>>,
     pub projection_delta: BTreeSet<usize>,
+    pub projection_point_fields: BTreeSet<usize>,
+    pub projection_point_versions: BTreeSet<usize>,
     pub projection_field_routes: BTreeMap<usize, usize>,
+    pub projection_fixed_routes: BTreeMap<usize, usize>,
+    pub projection_row_fields: BTreeSet<usize>,
+    pub projection_write_handles: BTreeMap<usize, ProjectionWriteHandle>,
     pub projection_membership_components: BTreeSet<usize>,
     pub projection_membership_relations: BTreeSet<usize>,
     pub owned_projections: Vec<usize>,
@@ -395,6 +415,15 @@ pub(super) struct Plan {
     pub projection_parameters: BTreeSet<u32>,
     pub projection_arguments: BTreeMap<usize, PlaceId>,
     pub dynamic_derives: BTreeSet<usize>,
+    pub logged_derives: BTreeSet<usize>,
+    pub logged_projection_fields: BTreeSet<usize>,
+    pub subscription_blocks: BTreeSet<usize>,
+    pub subscription_reads: BTreeSet<usize>,
+    pub subscription_read_exclusions: BTreeMap<usize, Vec<usize>>,
+    pub scoped_projection_captures: BTreeSet<usize>,
+    pub feedback_projection_fields: BTreeSet<usize>,
+    pub feedback_derives: BTreeMap<usize, BTreeSet<usize>>,
+    pub feedback_globals: BTreeMap<usize, BTreeSet<Path>>,
     pub dynamic_read_steps: BTreeSet<usize>,
     pub frame_delta: Stages,
     pub cycle_checks: BTreeSet<usize>,
@@ -765,7 +794,10 @@ impl Plan {
                     .push(query.index());
             }
         }
+        plan.feedback
+            .extend(hir.analysis.dynamic_feedback.iter().map(|id| id.index()));
         plan.bind_dynamic_derivations(hir, module);
+        plan.bind_subscriptions(hir, module);
         let DerivationWrites {
             mut data_writes,
             membership,
@@ -822,7 +854,8 @@ impl Plan {
                 }
             }
         }
-        plan.row_address_resources = plan.row_observed_resources.clone();
+        plan.row_address_resources
+            .extend(&plan.row_observed_resources);
         plan.bind_sparse_rows(hir, module, &mut data_writes);
         let mut by_global = vec![Vec::new(); hir.declarations.len()];
         for (path, signal) in &watched {
@@ -955,10 +988,9 @@ impl Plan {
             }
             plan.transition.merge_observers(stages);
         }
-        plan.feedback
-            .extend(hir.analysis.dynamic_feedback.iter().map(|id| id.index()));
         if !watched.is_empty() || !data_writes.is_empty() {
             plan.bind_writes(hir, module, &by_global, &by_data);
+            plan.bind_projection_write_handles(module);
             if module.commands.migrates() && !plan.versioned.is_empty() {
                 plan.bind_version_writes(module, hir.locals.len());
             }
@@ -1452,6 +1484,7 @@ impl Plan {
     fn bind_fixed_derived_readers(&mut self, hir: &crate::ir::Hir) {
         let mut fixed = BTreeMap::<usize, (usize, Vec<Vec<FieldId>>)>::new();
         let mut excluded = self.cycle_checks.clone();
+        excluded.extend(self.logged_derives.iter().copied());
         for dependency in &hir.analysis.dependencies {
             let Calculation::Global(owner) = dependency.calculation else {
                 continue;
@@ -1567,7 +1600,10 @@ impl Stages {
     fn include(&mut self, signal: Signal) {
         match signal {
             Signal::Derivation(id) | Signal::DynamicDerivation(id) => insert(&mut self.derives, id),
-            Signal::Projection(_) | Signal::RowSource { .. } | Signal::SparseRow { .. } => {}
+            Signal::Projection(_)
+            | Signal::ProjectionRow { .. }
+            | Signal::RowSource { .. }
+            | Signal::SparseRow { .. } => {}
             Signal::Reaction(group) => {
                 insert(&mut self.groups, group);
             }

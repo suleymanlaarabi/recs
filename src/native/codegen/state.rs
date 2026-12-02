@@ -76,6 +76,9 @@ impl C<'_, '_> {
         self.line(format_args!(
             "static recs_state_request recs_state_pending[RECS_STATE_MACHINES];"
         ));
+        if !self.module.host.feedback.is_empty() {
+            self.line(format_args!("#define RECS_STATE_FEEDBACK"));
+        }
         self.out.push_str(include_str!("../runtime/state_waves.c"));
     }
 
@@ -339,6 +342,15 @@ impl C<'_, '_> {
     pub(super) fn request_transition(&mut self, machine: DeclId, variant: u32, span: Span) {
         let machine = machine.index();
         let site = location(self.source, &self.lines, span);
+        if !self.module.host.feedback.is_empty() {
+            let row = if self.has_row_feedback() {
+                "recs_feedback_row"
+            } else {
+                "NULL"
+            };
+            let previous = format!("recs_state_{machine}.effective");
+            self.line(format_args!("if (recs_reacting && !recs_state_feedback && {previous} != UINT32_C({variant}) && (recs_feedback_membership({row}, 0, {machine}, (uint64_t){previous} + 1) || recs_feedback_membership({row}, 0, {machine}, UINT64_C({})))) recs_state_feedback = {site};", u64::from(variant) + 1));
+        }
         self.line(format_args!(
             "recs_request_state(&recs_state_{machine}, UINT32_C({variant}), {site});"
         ));

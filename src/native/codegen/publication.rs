@@ -14,15 +14,8 @@ impl C<'_, '_> {
         self.cadence_storage();
         self.state_storage();
         self.ready_storage();
-        if !plan.dynamic_derives.is_empty() {
-            self.out
-                .push_str(include_str!("../runtime/derived_reads.c"));
-            for id in &plan.dynamic_derives {
-                self.line(format_args!("static recs_read_log recs_reads_{id};"));
-            }
-        }
-        if !plan.feedback.is_empty() {
-            self.line(format_args!("static uint32_t recs_reacting;"));
+        for id in &plan.logged_derives {
+            self.line(format_args!("static recs_read_log recs_reads_{id};"));
         }
         for derive in plan
             .derives
@@ -98,17 +91,26 @@ impl C<'_, '_> {
             ));
             self.line(format_args!("recs_source_changed_{id} = false;"));
         }
-        let track = self.module.host.dynamic_derives.contains(&id);
+        let track = self.module.host.logged_derives.contains(&id);
         if track {
             self.line(format_args!(
                 "recs_read_log *previous_reads = recs_active_reads;"
             ));
             self.line(format_args!("recs_begin_reads(&recs_reads_{id});"));
             self.line(format_args!("recs_active_reads = &recs_reads_{id};"));
+            if !self.module.host.scoped_projection_captures.is_empty() {
+                self.line(format_args!(
+                    "const uint32_t previous_capture = recs_projection_capture;"
+                ));
+                self.line(format_args!("recs_projection_capture = 0;"));
+            }
         }
         self.line(format_args!("{} next = f{id}();", c_type(ty)));
         if track {
             self.line(format_args!("recs_active_reads = previous_reads;"));
+            if !self.module.host.scoped_projection_captures.is_empty() {
+                self.line(format_args!("recs_projection_capture = previous_capture;"));
+            }
             self.line(format_args!("recs_finish_reads(&recs_reads_{id});"));
         }
         if derive
@@ -164,6 +166,9 @@ impl C<'_, '_> {
             self.indent += 1;
             self.line(format_args!("recs_refresh_{id}();"));
             self.retain_value(ty, &cache);
+            if track {
+                self.line(format_args!("recs_include_reads(&recs_reads_{id});"));
+            }
             self.line(format_args!("return {cache};"));
             self.indent -= 1;
             self.line(format_args!("}}"));
@@ -228,9 +233,8 @@ impl C<'_, '_> {
 
     pub(super) fn drop_derivation(&mut self) {
         for (&id, derive) in &self.module.host.derives {
-            if self.module.host.dynamic_derives.contains(&id) {
-                self.line(format_args!("free(recs_reads_{id}.sources);"));
-                self.line(format_args!("free(recs_reads_{id}.buckets);"));
+            if self.module.host.logged_derives.contains(&id) {
+                self.line(format_args!("recs_drop_reads(&recs_reads_{id});"));
             }
             if derive.reads || !derive.groups.is_empty() {
                 self.drop_value(derive.ty, &format!("recs_derived_{id}"));
@@ -244,57 +248,103 @@ impl C<'_, '_> {
     pub(super) fn store_value(&mut self, place: usize, address: &str, input: Temp, span: Span) {
         let host = &self.module.host;
         let writes = host.writes.get(&place).map_or(&[][..], Vec::as_slice);
-        let routes: Vec<_> = writes
-            .iter()
-            .map(|write| (self.write_test(write, address), self.feedback_owners(write)))
-            .collect();
-        let checks_feedback = routes.iter().any(|(_, owners)| !owners.is_empty());
-        if checks_feedback {
-            self.line(format_args!("{{"));
-            self.indent += 1;
-            for (route, (test, owners)) in routes.iter().enumerate() {
-                if owners.is_empty() {
-                    continue;
-                }
-                let matches = owners
-                    .iter()
-                    .map(|owner| format!("recs_reacting == UINT32_C({})", owner + 1))
-                    .collect::<Vec<_>>()
-                    .join(" || ");
-                let reject = if let Some(test) = test {
-                    self.line(format_args!(
-                        "const bool recs_store_matches_{route} = {test};"
-                    ));
-                    format!("recs_store_matches_{route} && ({matches})")
-                } else {
-                    matches
-                };
-                self.fail_if(
-                    &reject,
-                    "R013",
-                    "reaction wrote one of its own sources",
-                    span,
-                );
-            }
-        }
+        self.check_feedback_store(place, address, span);
         self.drop_value(self.module.ty(input), address);
         self.line(format_args!("{address} = {};", t(input)));
-        for (route, (write, (test, owners))) in writes.iter().zip(routes).enumerate() {
+        use crate::native::publication::ProjectionWriteHandle;
+        let handle = host.projection_write_handles.get(&place);
+        let mut routes = 0;
+        let mut owners = std::collections::BTreeSet::new();
+        for write in writes {
+            match write.signal {
+                Signal::Projection(_) => routes += 1,
+                Signal::ProjectionRow { resource, .. } => {
+                    routes += 1;
+                    if handle.is_none() {
+                        owners.insert(resource);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let shared_epoch = routes > 1;
+        let scoped = shared_epoch || !owners.is_empty();
+        if scoped {
+            self.line(format_args!("{{"));
+            self.indent += 1;
+        }
+        if shared_epoch {
+            self.line(format_args!("uint64_t projection_epoch = 0;"));
+        }
+        for resource in &owners {
+            self.line(format_args!("const recs_row_notice projection_owner_{resource} = recs_row_write_owner_{resource}(&{address});"));
+        }
+        let epoch = if shared_epoch {
+            "projection_epoch"
+        } else {
+            "recs_next_projection_epoch()"
+        };
+        for write in writes {
+            let test = self.write_test(write, address);
             let conditional = test.is_some();
             if let Some(test) = test {
-                let test = if owners.is_empty() {
-                    test
-                } else {
-                    format!("recs_store_matches_{route}")
-                };
                 self.line(format_args!("if ({test}) {{"));
                 self.indent += 1;
             }
             match write.signal {
                 Signal::Version(resource) => self.touch_change(place, resource, address, span),
-                Signal::Projection(field) => self.line(format_args!(
-                    "recs_projection_version_{field} = recs_next_projection_epoch();"
-                )),
+                Signal::Projection(route) => {
+                    if host.projection_point_versions.contains(&route) {
+                        self.line(format_args!("recs_projection_write_{route} = (recs_projection_write){{recs_projection_version_{route}, &{address}, sizeof({address})}};"));
+                    }
+                    if shared_epoch {
+                        self.line(format_args!("if (!projection_epoch) projection_epoch = recs_next_projection_epoch();"));
+                    }
+                    self.line(format_args!("recs_projection_version_{route} = {epoch};"));
+                }
+                Signal::ProjectionRow {
+                    projection,
+                    field,
+                    resource,
+                    target,
+                } => {
+                    let (entity, endpoint) = match handle {
+                        Some(ProjectionWriteHandle::Static(entity)) => {
+                            (format!("UINT64_C({entity})"), None)
+                        }
+                        Some(ProjectionWriteHandle::Dynamic(entity)) => (t(*entity), None),
+                        Some(ProjectionWriteHandle::Local(local)) => {
+                            (format!("l{}", local.index()), None)
+                        }
+                        Some(ProjectionWriteHandle::Pair { source, target }) => {
+                            (t(*source), Some(t(*target)))
+                        }
+                        None => (
+                            format!("projection_owner_{resource}.entity"),
+                            Some(format!("projection_owner_{resource}.target")),
+                        ),
+                    };
+                    let condition = if let Some(target) = target {
+                        let endpoint = endpoint.expect("pair write target");
+                        Some(format!("{endpoint} == UINT64_C({target})"))
+                    } else if handle.is_none() {
+                        Some(entity.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(condition) = &condition {
+                        self.line(format_args!("if ({condition}) {{"));
+                        self.indent += 1;
+                    }
+                    if shared_epoch {
+                        self.line(format_args!("if (!projection_epoch) projection_epoch = recs_next_projection_epoch();"));
+                    }
+                    self.line(format_args!("recs_projection_rows_{projection}[(uint32_t){entity}].input_version_{field} = {epoch};"));
+                    if condition.is_some() {
+                        self.indent -= 1;
+                        self.line(format_args!("}}"));
+                    }
+                }
                 Signal::RowSource {
                     group,
                     source,
@@ -303,7 +353,13 @@ impl C<'_, '_> {
                     self.record_row_write(group, source, resource, address, span);
                 }
                 Signal::SparseRow { work, resource } => {
-                    self.line(format_args!("recs_mark_sparse_row_{work}(recs_row_write_owner_{resource}(&{address}).entity);"));
+                    if owners.contains(&resource) {
+                        self.line(format_args!(
+                            "recs_mark_sparse_row_{work}(projection_owner_{resource}.entity);"
+                        ));
+                    } else {
+                        self.line(format_args!("recs_mark_sparse_row_{work}(recs_row_write_owner_{resource}(&{address}).entity);"));
+                    }
                 }
                 Signal::Derivation(id) | Signal::DynamicDerivation(id) => {
                     self.invalidate_derivation(id)
@@ -315,7 +371,7 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
         }
-        if checks_feedback {
+        if scoped {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
@@ -343,33 +399,7 @@ impl C<'_, '_> {
         targets
     }
 
-    fn feedback_owners(&self, write: &Write) -> Vec<usize> {
-        let host = &self.module.host;
-        if host.feedback.is_empty() {
-            return Vec::new();
-        }
-        let mut owners = Vec::new();
-        let mut add_owner = |group| {
-            let owner = host.group_owners[group];
-            if host.feedback.contains(&owner) && !owners.contains(&owner) {
-                owners.push(owner);
-            }
-        };
-        match write.signal {
-            Signal::Derivation(id) | Signal::DynamicDerivation(id)
-                if !write.data || matches!(write.signal, Signal::DynamicDerivation(_)) =>
-            {
-                for &(group, _) in &host.derives[&id].groups {
-                    add_owner(group);
-                }
-            }
-            Signal::Reaction(group) if !write.data => add_owner(group),
-            _ => {}
-        }
-        owners
-    }
-
-    fn global_path(&self, path: &Path) -> String {
+    pub(super) fn global_path(&self, path: &Path) -> String {
         let mut name = format!("g{}", path.global.index());
         use std::fmt::Write;
         for field in &path.fields {
@@ -487,6 +517,7 @@ impl C<'_, '_> {
         }
         if plan.row_reactions.contains_key(&index) {
             self.line(format_args!("f{index}(false);"));
+            self.reset_row_feedback();
             if plan.sparse_row_reactions.contains_key(&index) {
                 self.line(format_args!("recs_finish_sparse_rows_{index}();"));
             }

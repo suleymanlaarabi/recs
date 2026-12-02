@@ -163,11 +163,20 @@ pub(super) enum EntryKey {
     Pair(DeclId, Handle),
 }
 
+impl EntryKey {
+    pub(super) fn root(self, source: Handle) -> Root {
+        match self {
+            Self::Component(key) => Root::Data(source, key),
+            Self::Pair(key, target) => Root::Pair((source, key, target)),
+        }
+    }
+}
+
 pub(super) enum Command {
     Spawn(Handle, Entries, Targets, Span),
     Add(Handle, EntryKey, Option<Value>, Span),
     Remove(Handle, EntryKey, Span),
-    Despawn(Handle),
+    Despawn(Handle, Span),
 }
 
 impl Machine<'_> {
@@ -212,14 +221,19 @@ impl Machine<'_> {
             }
         }
         let handle = self.handles.reserve();
-        self.commands
-            .push(Command::Spawn(handle, values, pairs, span));
+        self.queue_command(Command::Spawn(handle, values, pairs, span));
         Ok(Value::Entity(handle))
+    }
+
+    pub(super) fn queue_command(&mut self, command: Command) {
+        let row = self.feedback_row().cloned();
+        self.commands.push((row, command));
     }
 
     pub fn publish_commands(&mut self) -> Result<()> {
         let structural = !self.commands.is_empty();
-        for command in std::mem::take(&mut self.commands) {
+        for (row, command) in std::mem::take(&mut self.commands) {
+            let row = row.as_ref();
             let deleted = |span| Fault { code: "N106", span };
             match command {
                 Command::Spawn(handle, entries, pairs, span) => {
@@ -261,6 +275,15 @@ impl Machine<'_> {
                 }
                 Command::Add(handle, EntryKey::Component(key), value, span) => {
                     let writes_value = value.is_some();
+                    let entries = self.entities.get(&handle).ok_or_else(|| deleted(span))?;
+                    if writes_value || !entries.contains_key(&key) {
+                        self.check_structural_feedback(
+                            row,
+                            handle,
+                            Some(Root::Data(handle, key)),
+                            span,
+                        )?;
+                    }
                     let previous = self
                         .entities
                         .get_mut(&handle)
@@ -271,6 +294,15 @@ impl Machine<'_> {
                     }
                 }
                 Command::Remove(handle, EntryKey::Component(key), span) => {
+                    let entries = self.entities.get(&handle).ok_or_else(|| deleted(span))?;
+                    if entries.contains_key(&key) {
+                        self.check_structural_feedback(
+                            row,
+                            handle,
+                            Some(Root::Data(handle, key)),
+                            span,
+                        )?;
+                    }
                     self.entities
                         .get_mut(&handle)
                         .ok_or_else(|| deleted(span))?
@@ -295,7 +327,18 @@ impl Machine<'_> {
                     if acyclic && self.reaches(relation, target, source) {
                         return Err(Fault { code: "N108", span });
                     }
+                    self.check_structural_feedback(row, source, Some(Root::Pair(pair)), span)?;
                     if exclusive {
+                        for &(from, key, to) in self.pairs.keys() {
+                            if from == source && key == relation && to != target {
+                                self.check_structural_feedback(
+                                    row,
+                                    source,
+                                    Some(Root::Pair((from, key, to))),
+                                    span,
+                                )?;
+                            }
+                        }
                         self.pairs.retain(|&pair, _| {
                             if pair.0 == source && pair.1 == relation {
                                 self.host.remove(Root::Pair(pair));
@@ -311,11 +354,18 @@ impl Machine<'_> {
                     );
                     self.host.touch_structure(Root::Pair(pair));
                 }
-                Command::Remove(source, EntryKey::Pair(relation, target), _) => {
+                Command::Remove(source, EntryKey::Pair(relation, target), span) => {
+                    let pair = (source, relation, target);
+                    if self.pairs.contains_key(&pair) {
+                        self.check_structural_feedback(row, source, Some(Root::Pair(pair)), span)?;
+                    }
                     self.pairs.remove(&(source, relation, target));
                     self.host.remove(Root::Pair((source, relation, target)));
                 }
-                Command::Despawn(handle) => {
+                Command::Despawn(handle, span) => {
+                    if self.entities.contains_key(&handle) {
+                        self.check_structural_feedback(row, handle, None, span)?;
+                    }
                     if let Some(entries) = self.entities.remove(&handle) {
                         for key in entries.into_keys() {
                             self.host.remove(Root::Data(handle, key));

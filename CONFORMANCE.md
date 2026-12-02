@@ -196,5 +196,83 @@ entity-only aggregate through empty spawns and despawns, and verify that
 destroying a relation target retires the dependent projection cache.
 Timed reactions retain their latest value across pause and resume. An
 observed derivation detects an activated cycle even while its subscriber is
-paused. An unobserved derivation remains lazy. A native feedback fixture
-checks the actual selected point read before the store. [Host tests](src/native/tests/host.rs)
+paused. An unobserved derivation remains lazy. [Host tests](src/native/tests/host.rs)
+
+## Native subscription and feedback checks
+
+The host fixtures cover replacing a projection's target, leaving a branch, and
+ignoring writes to dependencies that the projection has dropped. They also
+verify that losing membership retires the owned string and its read log. Cycle checks distinguish two rows of the same projection and
+report R015 when a target change closes their dependency cycle.
+
+Feedback fixtures compare the reference executor and native builds at `-O0`
+and `-O3`. They exercise a write to an observed field, a component removal
+queued by a specific row, and a state transition. R013 points to the offending
+effect. The transition fails before exit hooks run. Feedback through aggregate
+query membership and through row-originated state hooks still needs coverage
+and implementation.
+
+### Compiled projection dependencies
+
+Each fixed row write advances the versions of the affected projection fields
+on that entity, including through fixed projection chains. A fixed pair
+write must match both endpoints. Fields with the same fixed global sources
+share a version word. Field refreshes compare these versions before resolving
+any input addresses.
+
+The mixed-input fixture checks a helper whose global read is fixed for one
+field and conditional for another. It verifies that the inactive branch does
+not refresh on global writes and that repeated reads of a selected target
+produce a single dependency. The read buffer fixture covers deduplication at
+the hash table's growth threshold and checks that the buffers survive
+replacing a larger dependency set with a smaller one. Feedback checks use
+their complete source traces to decide whether to reject an effect.
+[Host tests](src/native/tests/host.rs)
+
+#### Release measurements
+
+Both fixtures read 4,096 projected strings on each of 256 virtual frames.
+The fixed-row fixture alternates the first row's input between 1 and 2. It
+produces 1,048,448 matches. The dynamic fixture reads a selected entity while
+writing to a different entity. It produces 1,048,576 matches. The figures are
+medians of seven interleaved samples after two warmups on a pinned logical
+CPU of an Intel Core Ultra 9 185H. Timings exclude the first frame. All
+binaries use GCC 16.2.1 at `-O3`.
+
+| Fixture | Build | Frame | GCC compile and link | Executable |
+| --- | --- | ---: | ---: | ---: |
+| Fixed row | Before compiled row routes | 8.32 µs | 125.88 ms | 70,912 bytes |
+| Fixed row | Compiled row routes | 6.97 µs | 128.09 ms | 70,856 bytes |
+| Fixed row | Direct C with preallocated strings | 1.37 µs | 32.99 ms | 16,216 bytes |
+| Dynamic target | Before filtering fixed reads | 13.24 µs | 245.70 ms | 108,352 bytes |
+| Dynamic target | After filtering fixed reads | 12.21 µs | 175.47 ms | 104,256 bytes |
+| Dynamic target | Direct C with preallocated strings | 1.32 µs | 32.32 ms | 16,216 bytes |
+
+The generated C and GCC assembly for the fixed-row fixture write the new
+version directly to the affected row. Clean reads take the version comparison
+and skip the data lookup, formatting and allocation. The dynamic fixture
+records the selected value and uses the last write's range to advance
+unaffected caches. Structural publications and multiple writes since the last
+read can still require a conservative refresh. Hardware counters were
+unavailable.
+
+### Dynamic projection target measurement
+
+A fixture selects the same entity in 4,096 projections. Each virtual frame
+writes to a different entity's data and reads all projected strings. All
+builds produce a total of 1,048,576 over 256 frames. The measurement excludes
+the first frame and takes the median of seven interleaved samples after two
+warmups, pinned to one logical CPU on an Intel Core Ultra 9 185H. GCC 16.2.1
+uses `-O3` for each build.
+
+| Implementation | Median frame | GCC compile and link | Executable |
+| --- | ---: | ---: | ---: |
+| RECS at `d9ac671` | 34.62 µs | 182.89 ms | 103,768 bytes |
+| RECS with target tracking | 14.29 µs | 261.29 ms | 108,352 bytes |
+| Direct C with a typed target index and a preallocated string buffer per row | 1.46 µs | 33.21 ms | 16,216 bytes |
+
+The generated C and GCC assembly check the cached version and the last write's
+byte range. A disjoint write returns the cached string without calling the
+formatter or allocator. Structural publications and missed writes refresh the
+cache through the ordinary calculation path. Hardware performance counters
+were unavailable.

@@ -72,7 +72,7 @@ pub(super) struct Machine<'a> {
     pub entities: world::Entities,
     pub pairs: world::Pairs,
     pub handles: world::Handles,
-    commands: Vec<world::Command>,
+    commands: Vec<(Option<world::Row>, world::Command)>,
     frames: Vec<Frame>,
     host: host::Host,
     projections: projections::Projections,
@@ -189,8 +189,8 @@ impl<'a> Machine<'a> {
                         binary(assign_op(op), &old, &rhs, ty, node.span)?
                     };
                     self.check(Site::Value(target), AccessMode::Write, None, &place)?;
+                    self.record_write(&place, node.span)?;
                     *self.write(&place) = value;
-                    self.record_write(place, node.span)?;
                     next
                 }
                 Flow::Branch { condition, yes, no } => {
@@ -264,7 +264,7 @@ impl<'a> Machine<'a> {
                 }
                 Flow::Despawn(value, next) => {
                     let entity = self.value(value)?.entity();
-                    self.commands.push(world::Command::Despawn(entity));
+                    self.queue_command(world::Command::Despawn(entity, node.span));
                     next
                 }
                 Flow::Stop(next) => {
@@ -272,7 +272,8 @@ impl<'a> Machine<'a> {
                     next
                 }
                 Flow::Transition(state, variant, next) => {
-                    self.host.request(state, variant, node.span);
+                    let row = self.feedback_row().cloned();
+                    self.host.request(state, variant, node.span, row);
                     next
                 }
                 Flow::Emit(event, ref args, next) => {
@@ -316,6 +317,7 @@ impl<'a> Machine<'a> {
             {
                 let place = self.address(id);
                 self.check(Site::Value(id), AccessMode::Read, None, &place)?;
+                self.capture_read(&place);
                 self.read_value(&place)?
             }
             Operation::Global(decl)
@@ -327,6 +329,7 @@ impl<'a> Machine<'a> {
                 self.derived(*decl)?
             }
             Operation::Variant { state, index } => {
+                self.capture_state(*state, *index);
                 Value::Scalar(Constant::Bool(self.host.state(*state) == *index))
             }
             Operation::Time { elapsed } => Value::Scalar(Constant::Duration(if *elapsed {
@@ -414,15 +417,13 @@ impl<'a> Machine<'a> {
                 let entity = self.value(*entity)?.entity();
                 let key = self.key(entry.key)?;
                 let payload = entry.value.map(|value| self.value(value)).transpose()?;
-                self.commands
-                    .push(world::Command::Add(entity, key, payload, value.span));
+                self.queue_command(world::Command::Add(entity, key, payload, value.span));
                 unit()
             }
             Operation::Remove(entity, key) => {
                 let entity = self.value(*entity)?.entity();
                 let key = self.key(*key)?;
-                self.commands
-                    .push(world::Command::Remove(entity, key, value.span));
+                self.queue_command(world::Command::Remove(entity, key, value.span));
                 unit()
             }
             Operation::Record(range) => {
@@ -477,6 +478,7 @@ impl<'a> Machine<'a> {
             Operation::Access(input, key) => {
                 let source = self.value(input)?.entity();
                 let key = self.key(key)?;
+                self.capture_presence(key.root(source));
                 self.existing(source, key).map(|root| Address {
                     root,
                     fields: Vec::new(),

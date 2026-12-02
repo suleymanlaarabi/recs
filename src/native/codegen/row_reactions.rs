@@ -11,6 +11,7 @@ use std::fmt::Write;
 
 impl C<'_, '_> {
     pub(super) fn row_reaction_storage(&mut self) {
+        self.row_write_storage();
         let plan = &self.module.host;
         if plan.row_reactions.is_empty() {
             return;
@@ -24,6 +25,9 @@ impl C<'_, '_> {
             self.line(format_args!("typedef struct {{"));
             self.indent += 1;
             self.line(format_args!("uint64_t entity, seen;"));
+            if plan.feedback.contains(&work) {
+                self.line(format_args!("recs_read_log reads;"));
+            }
             if pairs > 0 {
                 self.line(format_args!("uint64_t targets[{pairs}];"));
             }
@@ -77,7 +81,6 @@ impl C<'_, '_> {
                 self.line(format_args!("RECS_ROW_OBSERVATION_INDEX({work}, {pairs})"));
             }
         }
-        self.row_write_storage();
         for (&work, sparse) in &plan.sparse_row_reactions {
             let count = sparse.count;
             let first = sparse.first;
@@ -129,6 +132,9 @@ impl C<'_, '_> {
                 for (index, source) in group.sources.iter().enumerate() {
                     self.drop_value(source.ty, &format!("row->value_{id}_{index}"));
                 }
+            }
+            if plan.feedback.contains(&work) {
+                self.line(format_args!("recs_drop_reads(&row->reads);"));
             }
             self.line(format_args!("*row = (recs_observation_{work}){{0}};"));
             self.indent -= 1;
@@ -245,6 +251,7 @@ impl C<'_, '_> {
         };
         let groups = &self.module.host.row_reactions[&work];
         let sparse = self.module.host.sparse_row_reactions.contains_key(&work);
+        let feedback = self.module.host.feedback.contains(&work);
         let scan_plan = &self.module.scans[scan];
         let entity = if scan_plan.pair_driver {
             let pair = scan_plan.pairs[0];
@@ -304,10 +311,22 @@ impl C<'_, '_> {
         self.line(format_args!(
             "recs_observed_row->seen = recs_observation_epoch;"
         ));
+        if feedback {
+            self.line(format_args!("recs_begin_reads(&recs_observed_row->reads);"));
+            self.line(format_args!(
+                "recs_active_reads = &recs_observed_row->reads;"
+            ));
+        }
         for group in groups {
             let id = group.index;
             self.line(format_args!("recs_observed_row->pending_{id} |= first;"));
             for (index, source) in group.sources.iter().enumerate() {
+                if feedback
+                    && self.module.world.dynamic
+                    && let RowSourceRoot::Local(local) = source.root
+                {
+                    self.capture_row_source_membership(scan_plan, local);
+                }
                 let ty = source.ty;
                 let stored = format!("recs_observed_row->value_{id}_{index}");
                 let owned = format!("recs_observed_value_{id}_{index}");
@@ -394,6 +413,19 @@ impl C<'_, '_> {
                 for field in &source.fields {
                     write!(input, ".m{}", field.index()).unwrap();
                 }
+                if feedback
+                    && match source.root {
+                        RowSourceRoot::Local(local) => self.row_source_resource(local).is_some(),
+                        RowSourceRoot::Global(global) => self.module.globals[global.index()]
+                            .as_ref()
+                            .is_some_and(|global| global.mutable),
+                        RowSourceRoot::Derived(_) => false,
+                    }
+                {
+                    self.line(format_args!(
+                        "recs_record_read(recs_active_reads, &{input}, sizeof({input}));"
+                    ));
+                }
                 let equal = self.derived_equal(ty, &input, &stored);
                 self.line(format_args!("if (!({equal})) {{"));
                 self.indent += 1;
@@ -412,6 +444,12 @@ impl C<'_, '_> {
                 }
             }
         }
+        if feedback {
+            self.line(format_args!("recs_active_reads = NULL;"));
+            self.line(format_args!(
+                "recs_finish_reads(&recs_observed_row->reads);"
+            ));
+        }
         if sparse {
             let pending = pending_flags(groups, "recs_observed_row");
             self.line(format_args!("if (!was_pending && ({pending})) recs_sparse_ready_{work}[recs_pending_rows_{work}++] = q{scan}_row;"));
@@ -421,6 +459,38 @@ impl C<'_, '_> {
         self.line(format_args!("}}"));
         let pending = pending_flags(groups, "recs_observed_row");
         self.line(format_args!("if (!({pending})) goto {repeat};"));
+        if feedback {
+            self.line(format_args!(
+                "recs_feedback_row = &recs_observed_row->reads;"
+            ));
+        }
+    }
+
+    fn capture_row_source_membership(&mut self, scan: &Scan, local: LocalId) {
+        let Some((_, binding)) = scan.bindings.iter().find(|(id, _)| *id == local) else {
+            return;
+        };
+        match *binding {
+            Binding::Source => {}
+            Binding::Column(component) => {
+                let key = component.index();
+                if self.module.projections.contains_key(&key) {
+                    self.line(format_args!("(void)recs_find_{key}(recs_observed_entity);"));
+                } else {
+                    self.capture_membership("recs_observed_entity", key, "0");
+                }
+            }
+            Binding::PairData { term, .. } | Binding::PairTarget(term) => {
+                let pair = scan.pairs.iter().find(|p| p.index == term).unwrap();
+                let target = if let Some(id) = pair.target {
+                    format!("UINT64_C({})", self.module.world.location(id).handle())
+                } else {
+                    let index = row_pairs(scan).position(|p| p.index == term).unwrap();
+                    format!("recs_row_targets[{index}]")
+                };
+                self.capture_membership("recs_observed_entity", pair.relation.index(), &target);
+            }
+        }
     }
 
     pub(super) fn acknowledge_row_reaction(&mut self, scan: usize) {

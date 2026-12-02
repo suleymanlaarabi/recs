@@ -1,18 +1,31 @@
 // Actual reads for a calculation whose source can change between evaluations.
 typedef struct { uintptr_t address; size_t size; } recs_read_source;
+#ifdef RECS_READ_MEMBERSHIP
+typedef struct { uint64_t source, target; uint32_t resource; } recs_read_membership;
+#endif
 typedef struct { size_t index; uint64_t epoch; } recs_read_bucket;
 typedef struct {
     recs_read_source *sources;
+    recs_read_source small[2];
     recs_read_bucket *buckets;
     size_t count, capacity, bucket_count;
     uint64_t epoch;
+#ifdef RECS_READ_MEMBERSHIP
+    recs_read_membership *memberships;
+    size_t membership_count, membership_capacity;
+#endif
 } recs_read_log;
 
 static recs_read_log *recs_active_reads;
 
+static inline const recs_read_source *recs_read_sources(const recs_read_log *log)
+{
+    return log->sources ? log->sources : log->small;
+}
+
 static inline size_t recs_read_bucket_at(recs_read_source source, size_t mask)
 {
-    uint64_t key = source.address + source.size;
+    uint64_t key = source.address ^ (source.size * UINT64_C(0x9e3779b97f4a7c15));
     key = (key ^ (key >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
     key = (key ^ (key >> 27)) * UINT64_C(0x94d049bb133111eb);
     return (size_t)(key ^ (key >> 31)) & mask;
@@ -26,8 +39,9 @@ static __attribute__((cold, noinline)) void recs_grow_read_buckets(recs_read_log
     recs_read_bucket *buckets = calloc(count, sizeof(*buckets));
     if (!buckets)
         recs_storage_error(site);
+    const recs_read_source *sources = recs_read_sources(log);
     for (size_t i = 0; i < log->count; ++i) {
-        size_t at = recs_read_bucket_at(log->sources[i], count - 1);
+        size_t at = recs_read_bucket_at(sources[i], count - 1);
         while (buckets[at].epoch)
             at = (at + 1) & (count - 1);
         buckets[at] = (recs_read_bucket){i, log->epoch};
@@ -40,30 +54,45 @@ static __attribute__((cold, noinline)) void recs_grow_read_buckets(recs_read_log
 static inline void recs_record_read(recs_read_log *log, const void *address, size_t size)
 {
     const recs_read_source source = {(uintptr_t)address, size};
+    const recs_read_source *sources = recs_read_sources(log);
     if (log->count < 8 && !log->bucket_count) {
         for (size_t i = 0; i < log->count; ++i)
-            if (log->sources[i].address == source.address && log->sources[i].size == size)
+            if (sources[i].address == source.address && sources[i].size == size)
                 return;
     } else {
-        if (log->count >= log->bucket_count / 2)
-            recs_grow_read_buckets(log, log->bucket_count ? log->bucket_count * 2 : 32);
-        const size_t mask = log->bucket_count - 1;
+        if (!log->bucket_count)
+            recs_grow_read_buckets(log, 32);
+        size_t mask = log->bucket_count - 1;
         size_t at = recs_read_bucket_at(source, mask);
         while (log->buckets[at].epoch == log->epoch) {
-            const recs_read_source previous = log->sources[log->buckets[at].index];
+            const recs_read_source previous = sources[log->buckets[at].index];
             if (previous.address == source.address && previous.size == size)
                 return;
             at = (at + 1) & mask;
         }
+        if (log->count == log->bucket_count / 2) {
+            recs_grow_read_buckets(log, log->bucket_count * 2);
+            mask = log->bucket_count - 1;
+            at = recs_read_bucket_at(source, mask);
+            while (log->buckets[at].epoch == log->epoch)
+                at = (at + 1) & mask;
+        }
         log->buckets[at] = (recs_read_bucket){log->count, log->epoch};
     }
-    if (log->count == log->capacity) {
+    if (!log->sources && log->count < sizeof(log->small) / sizeof(*log->small)) {
+        log->small[log->count++] = source;
+        return;
+    }
+    if (log->count >= log->capacity) {
         const char *site = "derived dependencies";
         const size_t limit = PTRDIFF_MAX / sizeof(*log->sources);
         if (log->count == limit)
             recs_storage_error(site);
-        const size_t capacity = recs_capacity(log->capacity, log->count + 1, limit);
-        log->sources = RECS_GROW(log->sources, NULL, log->count, capacity, site);
+        const size_t capacity = log->capacity ? recs_capacity(log->capacity, log->count + 1, limit) : 4;
+        const bool from_small = !log->sources;
+        log->sources = RECS_GROW(log->sources, NULL, 0, capacity, site);
+        if (from_small)
+            memcpy(log->sources, log->small, sizeof(log->small));
         log->capacity = capacity;
     }
     log->sources[log->count++] = source;
@@ -79,17 +108,26 @@ static inline void recs_finish_reads(recs_read_log *log)
 {
     if (log->count < 2)
         return;
-    qsort(log->sources, log->count, sizeof(*log->sources), recs_compare_read_sources);
+    recs_read_source *sources = log->sources ? log->sources : log->small;
+    if (log->count == 2) {
+        if (sources[0].address > sources[1].address) {
+            const recs_read_source first = sources[0];
+            sources[0] = sources[1];
+            sources[1] = first;
+        }
+    } else {
+        qsort(sources, log->count, sizeof(*sources), recs_compare_read_sources);
+    }
     size_t kept = 1;
     for (size_t i = 1; i < log->count; ++i) {
-        recs_read_source *current = &log->sources[kept - 1];
-        const recs_read_source next = log->sources[i];
+        recs_read_source *current = &sources[kept - 1];
+        const recs_read_source next = sources[i];
         const size_t offset = next.address - current->address;
         if (offset <= current->size) {
             if (next.size > current->size - offset)
                 current->size = offset + next.size;
         } else {
-            log->sources[kept++] = next;
+            sources[kept++] = next;
         }
     }
     log->count = kept;
@@ -98,10 +136,11 @@ static inline void recs_finish_reads(recs_read_log *log)
 static inline bool recs_reads_overlap(const recs_read_log *log, const void *address, size_t bytes)
 {
     const uintptr_t begin = (uintptr_t)address;
+    const recs_read_source *sources = recs_read_sources(log);
     size_t low = 0, high = log->count;
     while (low < high) {
         const size_t mid = low + (high - low) / 2;
-        const recs_read_source source = log->sources[mid];
+        const recs_read_source source = sources[mid];
         if (begin >= source.address && begin - source.address >= source.size)
             low = mid + 1;
         else if (source.address >= begin && source.address - begin >= bytes)
@@ -115,9 +154,83 @@ static inline bool recs_reads_overlap(const recs_read_log *log, const void *addr
 static inline void recs_begin_reads(recs_read_log *log)
 {
     log->count = 0;
+#ifdef RECS_READ_MEMBERSHIP
+    log->membership_count = 0;
+#endif
     if (++log->epoch == 0) {
         if (log->bucket_count)
             memset(log->buckets, 0, log->bucket_count * sizeof(*log->buckets));
         log->epoch = 1;
     }
 }
+
+#ifdef RECS_READ_MEMBERSHIP
+static inline void recs_record_membership(recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+{
+    for (size_t i = 0; i < log->membership_count; ++i) {
+        const recs_read_membership read = log->memberships[i];
+        if (read.source == source && read.resource == resource && read.target == target)
+            return;
+    }
+    if (log->membership_count == log->membership_capacity) {
+        const char *site = "derived membership dependencies";
+        const size_t limit = PTRDIFF_MAX / sizeof(*log->memberships);
+        if (log->membership_count == limit)
+            recs_storage_error(site);
+        const size_t capacity = log->membership_capacity ? recs_capacity(log->membership_capacity, log->membership_count + 1, limit) : 4;
+        log->memberships = RECS_GROW(log->memberships, NULL, log->membership_count, capacity, site);
+        log->membership_capacity = capacity;
+    }
+    log->memberships[log->membership_count++] = (recs_read_membership){source, target, resource};
+}
+#endif
+
+static inline void recs_include_reads(const recs_read_log *input)
+{
+    recs_read_log *log = recs_active_reads;
+    if (!log)
+        return;
+    const recs_read_source *sources = recs_read_sources(input);
+    for (size_t i = 0; i < input->count; ++i) {
+        const recs_read_source read = sources[i];
+        recs_record_read(log, (const void *)read.address, read.size);
+    }
+#ifdef RECS_READ_MEMBERSHIP
+    for (size_t i = 0; i < input->membership_count; ++i) {
+        const recs_read_membership read = input->memberships[i];
+        recs_record_membership(log, read.source, read.resource, read.target);
+    }
+#endif
+}
+
+static inline void recs_drop_reads(recs_read_log *log)
+{
+    free(log->sources);
+    free(log->buckets);
+#ifdef RECS_READ_MEMBERSHIP
+    free(log->memberships);
+#endif
+}
+
+#ifdef RECS_READ_MEMBERSHIP
+static inline bool recs_reads_membership(const recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+{
+    for (size_t i = 0; i < log->membership_count; ++i) {
+        const recs_read_membership read = log->memberships[i];
+        if (resource == UINT32_MAX) {
+            if (source == read.source || source == read.target)
+                return true;
+        } else if (source == read.source && resource == read.resource &&
+                   (!target || !read.target || target == read.target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool recs_ranges_overlap(const void *left, size_t left_size, const void *right, size_t right_size)
+{
+    const uintptr_t a = (uintptr_t)left, b = (uintptr_t)right;
+    return a < b ? b - a < left_size : a - b < right_size;
+}
+#endif

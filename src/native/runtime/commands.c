@@ -1,7 +1,11 @@
 // The active body owns the queue, including commands issued by its callees.
-// It drains before hooks can reuse the storage. Headers store payload offsets.'
+// It drains before hooks can reuse the storage. Headers store payload offsets.
+// Row observations remain in place until the command stream has drained.
 typedef struct {
     uint64_t entity;
+#ifdef RECS_COMMAND_FEEDBACK
+    const recs_read_log *feedback;
+#endif
 #ifdef RECS_COMMAND_PAYLOADS
     size_t payload;
 #endif
@@ -30,6 +34,9 @@ static inline void recs_append(uint32_t kind, uint64_t entity, size_t offset, co
         recs_grow_commands(site);
     recs_commands[recs_command_count++] = (recs_command){
         .entity = entity,
+#ifdef RECS_COMMAND_FEEDBACK
+        .feedback = recs_feedback_row,
+#endif
 #ifdef RECS_COMMAND_PAYLOADS
         .payload = offset,
 #endif

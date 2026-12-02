@@ -11,7 +11,11 @@ impl C<'_, '_> {
         for (used, define) in [
             (plan.has_payloads(), "RECS_COMMAND_PAYLOADS"),
             (plan.commands.len() > 1, "RECS_COMMAND_KIND"),
-            (plan.needs_application_site(), "RECS_COMMAND_SITE"),
+            (
+                plan.needs_application_site() || !self.module.host.feedback.is_empty(),
+                "RECS_COMMAND_SITE",
+            ),
+            (self.has_row_feedback(), "RECS_COMMAND_FEEDBACK"),
         ] {
             if used {
                 self.line(format_args!("#define {define}"));

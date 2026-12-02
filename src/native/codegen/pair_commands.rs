@@ -26,6 +26,21 @@ impl C<'_, '_> {
             if check_target {
                 self.line(format_args!("if (!recs_live_slot(payload->t0)) recs_relation_error(\"N106\", cmd.site, \"relation addition has a stale target handle\", {declared});"));
             }
+            if !self.module.host.feedback.is_empty() {
+                self.line(format_args!("const uint32_t previous = recs_pair_find(&r{relation}, cmd.entity, payload->t0, {});", plan.exclusive));
+                let condition = if plan.data { "true" } else { "!previous" };
+                self.check_feedback_membership(condition, &relation.to_string(), "payload->t0");
+                if plan.exclusive {
+                    self.line(format_args!(
+                        "const uint32_t existing = recs_pair_first(&r{relation}, 0, cmd.entity);"
+                    ));
+                    self.check_feedback_membership(
+                        "existing && !previous",
+                        &relation.to_string(),
+                        &format!("r{relation}.rows[existing - 1].endpoint[1]"),
+                    );
+                }
+            }
             let check = if plan.acyclic { ", true" } else { "" };
             let value = if !plan.data {
                 String::new()
@@ -63,6 +78,7 @@ impl C<'_, '_> {
                 "const uint32_t row = recs_pair_find(&r{relation}, cmd.entity, payload->t0, {});",
                 plan.exclusive
             ));
+            self.check_feedback_membership("row", &relation.to_string(), "payload->t0");
             self.line(format_args!("if (row) recs_remove_pair_{relation}(row);"));
         }
     }

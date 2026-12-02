@@ -1,16 +1,10 @@
 //! Emit typed, lazy field caches for virtual component rows.
 use super::c::{C, c_type, t};
-use crate::ir::{FieldId, LocalId, Type};
+use crate::ir::Type;
 use crate::native::low::{Address, Expression, PlaceId, Storage};
 use crate::native::world::{Binding, PairTerm, STATIC_HANDLE_BASE};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::BTreeSet;
-
-struct FixedInput {
-    local: LocalId,
-    fields: Vec<FieldId>,
-    ty: Type,
-}
 
 impl C<'_, '_> {
     pub(super) fn projection_storage(&mut self) {
@@ -30,9 +24,23 @@ impl C<'_, '_> {
             .host
             .projection_field_routes
             .values()
+            .chain(self.module.host.projection_fixed_routes.values())
             .copied()
             .collect();
+        if !self.module.host.projection_point_versions.is_empty() {
+            self.line(format_args!("typedef struct {{ uint64_t before; const void *address; size_t size; }} recs_projection_write;"));
+        }
         for version in versions {
+            if self
+                .module
+                .host
+                .projection_point_versions
+                .contains(&version)
+            {
+                self.line(format_args!(
+                    "static recs_projection_write recs_projection_write_{version};"
+                ));
+            }
             self.line(format_args!(
                 "static uint64_t recs_projection_version_{version};"
             ));
@@ -52,20 +60,17 @@ impl C<'_, '_> {
                 self.line(format_args!("{ty} published;"));
                 self.line(format_args!("uint64_t published_version;"));
             }
-            for (field, expression) in &projection.fields {
+            for (field, _) in &projection.fields {
                 let field = field.index();
                 self.line(format_args!("uint64_t version_{field};"));
+                if self.module.host.logged_projection_fields.contains(&field) {
+                    self.line(format_args!("recs_read_log reads_{field};"));
+                }
                 if self.module.host.projection_cycles.contains(&field) {
                     self.line(format_args!("bool evaluating_{field};"));
                 }
-                for (index, input) in self
-                    .fixed_projection_inputs(id, expression)
-                    .iter()
-                    .enumerate()
-                {
-                    self.use_type(input.ty);
-                    let ty = c_type(input.ty);
-                    self.line(format_args!("{ty} input_{field}_{index};"));
+                if self.module.host.projection_row_fields.contains(&field) {
+                    self.line(format_args!("uint64_t input_version_{field};"));
                 }
             }
             self.indent -= 1;
@@ -174,6 +179,32 @@ impl C<'_, '_> {
                 "static const {ty} *recs_find_{id}(uint64_t entity) {{"
             ));
             self.indent += 1;
+            if self.module.host.uses_subscriptions() && self.module.world.dynamic {
+                // Record filters before an early exit so a later command can be checked
+                // against failed point lookups as well as successful ones.
+                for &(key, filter) in &projection.components {
+                    if filter != Filter::Optional
+                        && !self.module.projections.contains_key(&key.index())
+                    {
+                        self.capture_membership("entity", key.index(), "0");
+                    }
+                }
+                for term in projection
+                    .pairs
+                    .iter()
+                    .filter(|term| term.filter != Filter::Optional)
+                {
+                    let target = term.target.map_or_else(
+                        || "0".into(),
+                        |id| self.module.world.location(id).handle().to_string(),
+                    );
+                    self.capture_membership(
+                        "entity",
+                        term.relation.index(),
+                        &format!("UINT64_C({target})"),
+                    );
+                }
+            }
             if self.module.world.dynamic {
                 self.line(format_args!(
                     "const recs_slot *slot = recs_live_slot(entity);"
@@ -342,6 +373,12 @@ impl C<'_, '_> {
             self.line(format_args!("row_{id}->entity = 0;"));
             for (field, _) in &self.module.projections[&id].fields {
                 let field = field.index();
+                if self.module.host.logged_projection_fields.contains(&field) {
+                    self.line(format_args!("recs_drop_reads(&row_{id}->reads_{field});"));
+                    self.line(format_args!(
+                        "row_{id}->reads_{field} = (recs_read_log){{0}};"
+                    ));
+                }
                 self.line(format_args!("row_{id}->version_{field} = 0;"));
             }
             self.indent -= 1;
@@ -464,14 +501,49 @@ impl C<'_, '_> {
             "static void recs_refresh_projection_{field}(recs_projection_{id} *row) {{"
         ));
         self.indent += 1;
-        if let Some(version) = self.module.host.projection_field_routes.get(&field) {
-            self.line(format_args!("const uint64_t version = recs_projection_version_{version} > recs_projection_structure ? recs_projection_version_{version} : recs_projection_structure;"));
-        } else {
-            self.line(format_args!(
-                "const uint64_t version = recs_projection_structure;"
-            ));
+        let plan = &self.module.host;
+        let mut versions = vec!["recs_projection_structure".to_owned()];
+        if let Some(version) = plan.projection_fixed_routes.get(&field) {
+            versions.push(format!("recs_projection_version_{version}"));
         }
-        self.line(format_args!("if (row->version_{field} == version) return;"));
+        if plan.projection_row_fields.contains(&field) {
+            versions.push(format!("row->input_version_{field}"));
+        }
+        for (index, input) in versions.iter().enumerate() {
+            if index == 0 {
+                self.line(format_args!("uint64_t fixed_version = {input};"));
+            } else {
+                self.line(format_args!(
+                    "if (fixed_version < {input}) fixed_version = {input};"
+                ));
+            }
+        }
+        if let Some(route) = plan.projection_field_routes.get(&field) {
+            self.line(format_args!("const uint64_t version = recs_projection_version_{route} > fixed_version ? recs_projection_version_{route} : fixed_version;"));
+        } else {
+            self.line(format_args!("const uint64_t version = fixed_version;"));
+        }
+        let track = plan.logged_projection_fields.contains(&field);
+        let feedback = plan.feedback_projection_fields.contains(&field);
+        if feedback {
+            self.line(format_args!("if (row->version_{field} == version) {{ recs_include_reads(&row->reads_{field}); return; }}"));
+        } else {
+            self.line(format_args!("if (row->version_{field} == version) return;"));
+        }
+        // A selectable source can advance a disjoint cache past one write.
+        // Fixed source changes and storage relocation always take precedence.
+        if plan.projection_point_fields.contains(&field) {
+            let route = plan.projection_field_routes[&field];
+            self.line(format_args!("if (row->version_{field} >= fixed_version && row->version_{field} >= recs_projection_write_{route}.before && !recs_reads_overlap(&row->reads_{field}, recs_projection_write_{route}.address, recs_projection_write_{route}.size)) {{"));
+            self.indent += 1;
+            self.line(format_args!("row->version_{field} = version;"));
+            if feedback {
+                self.line(format_args!("recs_include_reads(&row->reads_{field});"));
+            }
+            self.line(format_args!("return;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         let cyclic = self.module.host.projection_cycles.contains(&field);
         if cyclic {
             self.fail_if(
@@ -480,6 +552,24 @@ impl C<'_, '_> {
                 "cyclic projection dependency",
                 self.module.steps[expression.code.start].span,
             );
+        }
+        if track {
+            self.line(format_args!(
+                "recs_read_log *previous_reads = recs_active_reads;"
+            ));
+            self.line(format_args!("recs_begin_reads(&row->reads_{field});"));
+            self.line(format_args!("recs_active_reads = &row->reads_{field};"));
+            if !plan.scoped_projection_captures.is_empty() {
+                let scope = if plan.scoped_projection_captures.contains(&field) {
+                    field + 1
+                } else {
+                    0
+                };
+                self.line(format_args!(
+                    "const uint32_t previous_capture = recs_projection_capture;"
+                ));
+                self.line(format_args!("recs_projection_capture = {scope};"));
+            }
         }
         let locals = self.projection_locals(expression);
         let mut pairs = BTreeSet::new();
@@ -492,6 +582,12 @@ impl C<'_, '_> {
                 Binding::Source => self.line(format_args!("const uint64_t l{name} = row->entity;")),
                 Binding::Column(component) => {
                     let key = component.index();
+                    if feedback
+                        && !self.module.projections.contains_key(&key)
+                        && self.module.world.dynamic
+                    {
+                        self.capture_membership("row->entity", key, "0");
+                    }
                     let ty = c_type(Type::Record(component));
                     let outputs = if self.module.host.point_version_components.contains(&key) {
                         ", NULL, NULL"
@@ -517,6 +613,17 @@ impl C<'_, '_> {
                     if pairs.insert(term) {
                         let find = self.projection_pair(descriptor, "row->entity");
                         self.line(format_args!("const uint32_t p{term} = {find};"));
+                        if feedback && self.module.world.dynamic {
+                            let target = descriptor.target.map_or_else(
+                                || "0".into(),
+                                |id| self.module.world.location(id).handle().to_string(),
+                            );
+                            self.capture_membership(
+                                "row->entity",
+                                relation,
+                                &format!("UINT64_C({target})"),
+                            );
+                        }
                     }
                     match binding {
                         Binding::PairData { .. } => {
@@ -528,36 +635,21 @@ impl C<'_, '_> {
                 }
             }
         }
-        let inputs = self.fixed_projection_inputs(id, expression);
-        if !inputs.is_empty() {
-            let mut equal = Vec::new();
-            let mut names = Vec::new();
-            for (index, input) in inputs.iter().enumerate() {
-                let mut address = format!("(*l{})", input.local.index());
-                for field in &input.fields {
-                    use std::fmt::Write;
-                    write!(address, ".m{}", field.index()).unwrap();
-                }
-                let name = format!("row->input_{field}_{index}");
-                equal.push(self.derived_equal(input.ty, &address, &name));
-                names.push((address, name));
-            }
-            let check = equal.join(" && ");
-            self.line(format_args!("if (row->version_{field} && ({check})) {{"));
-            self.indent += 1;
-            self.line(format_args!("row->version_{field} = version;"));
-            self.line(format_args!("return;"));
-            self.indent -= 1;
-            self.line(format_args!("}}"));
-            for (address, name) in names {
-                self.line(format_args!("{name} = {address};"));
-            }
-        }
         if cyclic {
             self.line(format_args!("row->evaluating_{field} = true;"));
         }
         self.temps(expression.temps.clone());
         self.steps(expression.code.clone());
+        if track {
+            self.line(format_args!("recs_active_reads = previous_reads;"));
+            if !plan.scoped_projection_captures.is_empty() {
+                self.line(format_args!("recs_projection_capture = previous_capture;"));
+            }
+            self.line(format_args!("recs_finish_reads(&row->reads_{field});"));
+            if feedback {
+                self.line(format_args!("recs_include_reads(&row->reads_{field});"));
+            }
+        }
         self.drop_value(ty, &format!("row->value.m{field}"));
         self.line(format_args!(
             "row->value.m{field} = {};",
@@ -569,63 +661,6 @@ impl C<'_, '_> {
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
-    }
-
-    fn fixed_projection_inputs(&self, id: usize, expression: &Expression) -> Vec<FixedInput> {
-        use crate::native::low::Op;
-        let projection = &self.module.projections[&id];
-        let mut inputs = Vec::<FixedInput>::new();
-        for index in expression.code.clone() {
-            let step = &self.module.steps[index];
-            let mut place = match step.op {
-                Op::Read { place, .. } => place,
-                Op::Literal(..)
-                | Op::Prepared(..)
-                | Op::Compute { .. }
-                | Op::Interpolate(..)
-                | Op::TakeField(..)
-                | Op::Record(..)
-                | Op::Drop(..) => continue,
-                _ => return Vec::new(),
-            };
-            let ty = self.module.places[place.0].ty;
-            if matches!(ty, Type::String | Type::Record(_)) {
-                return Vec::new();
-            }
-            let mut fields = Vec::new();
-            let local = loop {
-                match self.module.places[place.0].address {
-                    Address::Local(local) => break local,
-                    Address::Field(base, field) => {
-                        fields.push(field);
-                        place = base;
-                    }
-                    Address::Global(_) => return Vec::new(),
-                }
-            };
-            let Some((_, Binding::Column(component))) = projection
-                .bindings
-                .iter()
-                .find(|&&(binding, _)| binding == local)
-            else {
-                return Vec::new();
-            };
-            if self.module.projections.contains_key(&component.index())
-                || !projection
-                    .components
-                    .contains(&(*component, Filter::Required))
-            {
-                return Vec::new();
-            }
-            fields.reverse();
-            if !inputs
-                .iter()
-                .any(|previous| previous.local == local && previous.fields == fields)
-            {
-                inputs.push(FixedInput { local, fields, ty });
-            }
-        }
-        inputs
     }
 
     fn projection_locals(&self, expression: &Expression) -> BTreeSet<usize> {
@@ -770,6 +805,7 @@ impl C<'_, '_> {
                     &format!("recs_projection_rows_{id}[{index}].published"),
                 );
             }
+            self.drop_projection_reads(id, index);
             self.line(format_args!(
                 "recs_projection_rows_{id}[{index}] = (recs_projection_{id}){{0}};"
             ));
@@ -782,7 +818,17 @@ impl C<'_, '_> {
         }
         for &id in self.module.projections.keys() {
             let record = Type::Record(DeclId::from_index(id));
-            if self.module.layouts.get(record).owned {
+            if self.module.layouts.get(record).owned
+                || self.module.projections[&id]
+                    .fields
+                    .iter()
+                    .any(|(field, _)| {
+                        self.module
+                            .host
+                            .logged_projection_fields
+                            .contains(&field.index())
+                    })
+            {
                 let count = if self.module.commands.has_spawn() {
                     "recs_projection_capacity".to_owned()
                 } else {
@@ -790,6 +836,7 @@ impl C<'_, '_> {
                 };
                 self.line(format_args!("for (uint32_t i = 0; i < {count}; ++i) {{"));
                 self.indent += 1;
+                self.drop_projection_reads(id, "i");
                 self.drop_value(record, &format!("recs_projection_rows_{id}[i].value"));
                 if self.module.host.versioned_projections.contains(&id) {
                     self.drop_value(record, &format!("recs_projection_rows_{id}[i].published"));
@@ -799,6 +846,17 @@ impl C<'_, '_> {
             }
             if self.module.commands.has_spawn() {
                 self.line(format_args!("if (recs_projection_rows_{id} != recs_projection_image_{id}) free(recs_projection_rows_{id});"));
+            }
+        }
+    }
+
+    fn drop_projection_reads(&mut self, id: usize, index: &str) {
+        for (field, _) in &self.module.projections[&id].fields {
+            let field = field.index();
+            if self.module.host.logged_projection_fields.contains(&field) {
+                self.line(format_args!(
+                    "recs_drop_reads(&recs_projection_rows_{id}[{index}].reads_{field});"
+                ));
             }
         }
     }

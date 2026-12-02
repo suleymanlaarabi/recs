@@ -1,5 +1,8 @@
 static size_t recs_state_count;
 static const char *recs_state_conflict;
+#ifdef RECS_STATE_FEEDBACK
+static const char *recs_state_feedback;
+#endif
 
 #ifdef RECS_STATE_CASCADE_TRACE
 typedef struct {
@@ -151,6 +154,10 @@ static void recs_state_waves(
             recs_fail("R012", recs_state_conflict, "conflicting state transition requests");
         if (waves == RECS_MAX_TRANSITION_WAVES)
             recs_transition_limit();
+#ifdef RECS_STATE_FEEDBACK
+        if (recs_state_feedback)
+            recs_fail("R013", recs_state_feedback, "reaction changed one of its own sources");
+#endif
         ++waves;
         const size_t count = recs_state_count;
         for (size_t i = 0; i < count; ++i) {

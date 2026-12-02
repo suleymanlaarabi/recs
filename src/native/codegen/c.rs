@@ -242,11 +242,22 @@ impl C<'_, '_> {
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
             || !self.module.host.row_reactions.is_empty()
-            || !self.module.host.dynamic_derives.is_empty()
+            || self.module.host.uses_subscriptions()
             || self.has_changes()
         {
             self.out.push_str(include_str!("../runtime/storage.c"));
         }
+        if self.module.host.uses_subscriptions() {
+            if !self.module.host.feedback.is_empty() {
+                self.line(format_args!("#define RECS_READ_MEMBERSHIP"));
+            }
+            self.out
+                .push_str(include_str!("../runtime/derived_reads.c"));
+            if !self.module.host.scoped_projection_captures.is_empty() {
+                self.line(format_args!("static uint32_t recs_projection_capture;"));
+            }
+        }
+        self.feedback_storage();
         if self.module.world.dynamic {
             self.dynamic_storage();
         }
@@ -303,6 +314,7 @@ impl C<'_, '_> {
             }
         }
         self.host_helpers();
+        self.feedback_helpers();
         self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
@@ -506,6 +518,18 @@ impl C<'_, '_> {
                 ..
             } => {
                 if let Some(at) = location {
+                    if self.module.host.subscription_blocks.contains(&id.0)
+                        && self.module.world.dynamic
+                    {
+                        let Type::Record(key) = self.module.local_types[alias.index()] else {
+                            unreachable!("point record")
+                        };
+                        self.capture_membership(
+                            &format!("UINT64_C({})", at.handle()),
+                            key.index(),
+                            "0",
+                        );
+                    }
                     self.bind_static(at, alias, Site::Flow(block.origin));
                 }
                 self.line(format_args!("goto {};", label(next)));
@@ -524,6 +548,27 @@ impl C<'_, '_> {
                     }
                     _ => None,
                 };
+                if self.module.host.subscription_blocks.contains(&id.0) && self.module.world.dynamic
+                {
+                    match input {
+                        Presence::Dynamic(entity) => {
+                            let Type::Record(key) = self.module.local_types[alias.index()] else {
+                                unreachable!("point record")
+                            };
+                            if !self.module.projections.contains_key(&key.index()) {
+                                self.capture_membership(&t(entity), key.index(), "0");
+                            }
+                        }
+                        Presence::Pair {
+                            relation,
+                            source,
+                            target,
+                        } => {
+                            self.capture_membership(&t(source), relation.index(), &t(target));
+                        }
+                        _ => {}
+                    }
+                }
                 self.present(
                     input,
                     alias,
@@ -573,8 +618,19 @@ impl C<'_, '_> {
                         ty,
                         false,
                     );
-                    if self.module.host.dynamic_read_steps.contains(&index) {
-                        self.line(format_args!("if (recs_active_reads) recs_record_read(recs_active_reads, &{place}, sizeof({place}));"));
+                    if self.module.host.dynamic_read_steps.contains(&index)
+                        || self.module.host.subscription_reads.contains(&index)
+                    {
+                        let mut check = "recs_active_reads".to_owned();
+                        if let Some(excluded) =
+                            self.module.host.subscription_read_exclusions.get(&index)
+                        {
+                            for field in excluded {
+                                write!(check, " && recs_projection_capture != {}", field + 1)
+                                    .unwrap();
+                            }
+                        }
+                        self.line(format_args!("if ({check}) recs_record_read(recs_active_reads, &{place}, sizeof({place}));"));
                     }
                     if self.module.views[out.0] {
                         self.line(format_args!("{} = &{place};", t(*out)));
@@ -729,6 +785,13 @@ impl C<'_, '_> {
                 Op::State(out, machine, variant, _) => {
                     let machine = machine.index();
                     if self.module.host.machines.contains(&machine) {
+                        if self.module.host.subscription_reads.contains(&index) {
+                            self.capture_membership(
+                                "0",
+                                machine,
+                                &format!("UINT64_C({})", u64::from(*variant) + 1),
+                            );
+                        }
                         self.line(format_args!(
                             "{} = recs_state_{machine}.active == UINT32_C({variant});",
                             t(*out)

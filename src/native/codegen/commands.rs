@@ -121,6 +121,11 @@ impl C<'_, '_> {
                 if command.fields.is_empty() {
                     return;
                 }
+                for field in &command.fields {
+                    if let Payload::Component(key) = field.key {
+                        self.check_feedback_membership("true", &key.to_string(), "0");
+                    }
+                }
                 if let &[table] = tables.as_slice() {
                     self.apply_fields(id, command, table, "slot->row", true);
                 } else {
@@ -141,6 +146,20 @@ impl C<'_, '_> {
             Action::MutationNoop => self.live_receiver(),
             Action::Mutate { component, add } => {
                 self.live_receiver();
+                if !self.module.host.feedback.is_empty() {
+                    let key = component.index();
+                    let add_data = *add && !command.fields.is_empty();
+                    let present =
+                        format!("recs_key_index(recs_tables[slot->table], {key}) != UINT32_MAX");
+                    let changes = if add_data {
+                        "true".into()
+                    } else if *add {
+                        format!("!({present})")
+                    } else {
+                        present
+                    };
+                    self.check_feedback_membership(&changes, &key.to_string(), "0");
+                }
                 self.mutate_component(id, command, *component, *add);
                 if self
                     .module
@@ -157,6 +176,7 @@ impl C<'_, '_> {
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
+                self.check_feedback_membership("true", "UINT32_MAX", "0");
                 self.clear_projection_rows("(uint32_t)cmd.entity");
                 if !self.module.relations.is_empty() {
                     self.line(format_args!("recs_unlink_entity(cmd.entity);"));
