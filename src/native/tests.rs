@@ -57,6 +57,23 @@ fn success(output: Output) -> Vec<u8> {
     output.stdout
 }
 
+fn assert_fault(source: &Source<'_>, fault: &oracle::Fault, output: Output) -> String {
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    let prefix = &source.text()[..fault.span.start as usize];
+    let line = prefix.lines().count() + usize::from(prefix.ends_with('\n'));
+    let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(
+        diagnostic.contains(&format!("error[{}]", fault.code)),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(&format!("--> fixture.ecs:{line}:{column}")),
+        "{diagnostic}"
+    );
+    diagnostic
+}
+
 const OPTIMIZATIONS: [Optimization; 2] = [Optimization::O0, Optimization::O3];
 
 #[test]
@@ -796,6 +813,7 @@ system Start in Startup {
     }
 }
 
+mod conformance;
 mod host;
 
 mod commands;

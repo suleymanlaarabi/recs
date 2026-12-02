@@ -343,3 +343,49 @@ fn optional_rows_end_loans_on_control_flow_exits() {
     assert_eq!(presence_loans, 2);
     assert!(hir.analysis.alias_checks.is_empty());
 }
+
+#[test]
+fn mutated_programs_keep_all_diagnostic_spans_inside_the_source() {
+    let seeds = [
+        include_str!("../main.ecs"),
+        "event Hit(n: i32)\nsystem Send { emit Hit(1); }\non Hit(h) { println(h.n); }",
+        "struct Life(n: i32)\nplayer { Life: {7} }\nsystem Show for (l: Life) { println(l.n); }",
+    ];
+    let fragments = [
+        "", "{", "}", "(", "//", "/*", "\"{", "é", "🔥", "\0", "changed", "0e+",
+    ];
+    let mut random = 17u32;
+    let mut sample = |size| {
+        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+        (random >> 8) as usize % size
+    };
+    for seed in seeds {
+        for _ in 0..256 {
+            let mut text = seed.to_owned();
+            for _ in 0..=sample(4) {
+                let offsets: Vec<_> = text
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain([text.len()])
+                    .collect();
+                let start = sample(offsets.len());
+                let end = start + sample((offsets.len() - start).min(16));
+                text.replace_range(
+                    offsets[start]..offsets[end],
+                    fragments[sample(fragments.len())],
+                );
+            }
+            if let Err(errors) = lower(&source(&text)) {
+                assert!(!errors.is_empty());
+                for error in errors {
+                    for span in std::iter::once(error.primary)
+                        .chain(error.notes.iter().map(|note| note.span))
+                    {
+                        assert_eq!(span.file, FileId(42));
+                        assert!(text.get(span.range()).is_some(), "{text:?}\n{error:?}");
+                    }
+                }
+            }
+        }
+    }
+}

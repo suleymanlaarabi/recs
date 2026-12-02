@@ -539,7 +539,7 @@ fn transition_limit_and_unconsumed_event_arguments_keep_source_locations() {
             "run",
             "cycle.ecs",
             "--max-transition-waves",
-            "1",
+            "2",
             "--ticks",
             "0",
         ])

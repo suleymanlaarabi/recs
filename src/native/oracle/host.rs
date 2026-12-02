@@ -42,6 +42,17 @@ pub(super) struct Host {
     dirty: HashSet<Root>,
 }
 
+fn host_fault(code: &'static str) -> Fault {
+    Fault {
+        code,
+        span: Span {
+            file: crate::source::FileId(0),
+            start: 0,
+            end: 0,
+        },
+    }
+}
+
 impl Host {
     pub fn new(hir: &Hir) -> Self {
         Self {
@@ -124,13 +135,17 @@ impl Host {
         }
     }
 
-    fn publish_versions(&mut self) {
+    fn publish_versions(&mut self) -> Result<()> {
         if !self.dirty.is_empty() {
-            self.version += 1;
+            self.version = self
+                .version
+                .checked_add(1)
+                .ok_or_else(|| host_fault("R017"))?;
             for root in self.dirty.drain() {
                 self.versions.insert(root, self.version);
             }
         }
+        Ok(())
     }
 }
 
@@ -148,6 +163,10 @@ pub(in crate::native) struct Boundary {
 }
 
 impl Machine<'_> {
+    pub(in crate::native) fn set_change_version(&mut self, version: u64) {
+        self.host.version = version;
+    }
+
     pub(in crate::native) fn run(
         &mut self,
         module: &ecs::Module<'_>,
@@ -196,7 +215,7 @@ impl Machine<'_> {
             self.host.simulation = self.add_clock(self.host.simulation, delta)?;
             if std::mem::replace(&mut self.host.delta, delta) != delta && observes_delta {
                 self.publish_projection_changes()?;
-                self.host.publish_versions();
+                self.host.publish_versions()?;
                 self.notify()?;
             }
             self.published(Publication::Clock {
@@ -227,7 +246,7 @@ impl Machine<'_> {
             self.publish_commands()?;
             self.published(Publication::Hook(id));
         }
-        self.transition_waves(module)?;
+        self.transition_waves(module, 1)?;
         self.update_cadences()?;
         self.publish_observers(module)?;
         self.published(Publication::Initialization);
@@ -243,14 +262,7 @@ impl Machine<'_> {
     }
 
     fn add_clock(&self, clock: u64, period: u64) -> Result<u64> {
-        clock.checked_add(period).ok_or(Fault {
-            code: "R010",
-            span: Span {
-                file: crate::source::FileId(0),
-                start: 0,
-                end: 0,
-            },
-        })
+        clock.checked_add(period).ok_or_else(|| host_fault("R010"))
     }
 
     fn guard(&mut self, id: DeclId) -> Result<bool> {
@@ -301,7 +313,7 @@ impl Machine<'_> {
 
     fn publish(&mut self, module: &ecs::Module<'_>, id: DeclId) -> Result<()> {
         self.publish_commands()?;
-        if self.transition_waves(module)? {
+        if self.transition_waves(module, 0)? {
             self.update_cadences()?;
         }
         self.publish_observers(module)?;
@@ -309,8 +321,8 @@ impl Machine<'_> {
         Ok(())
     }
 
-    fn transition_waves(&mut self, module: &ecs::Module<'_>) -> Result<bool> {
-        let mut waves = 0;
+    fn transition_waves(&mut self, module: &ecs::Module<'_>, completed: u32) -> Result<bool> {
+        let mut waves = completed;
         while !self.host.requests.is_empty() {
             let requests = std::mem::take(&mut self.host.requests);
             let mut destinations = HashMap::new();
@@ -344,7 +356,7 @@ impl Machine<'_> {
             self.published(Publication::StateWave);
             self.run_hooks(module, &destinations, true)?;
         }
-        Ok(waves != 0)
+        Ok(waves != completed)
     }
 
     fn run_hooks(
@@ -377,7 +389,7 @@ impl Machine<'_> {
 
     fn publish_observers(&mut self, module: &ecs::Module<'_>) -> Result<()> {
         self.publish_projection_changes()?;
-        self.host.publish_versions();
+        self.host.publish_versions()?;
         self.notify()?;
         while !self.host.emissions.is_empty() {
             let mut emissions = std::mem::take(&mut self.host.emissions);
@@ -408,11 +420,11 @@ impl Machine<'_> {
             }
             if evaluated_guard {
                 self.publish_commands()?;
-                if self.transition_waves(module)? {
+                if self.transition_waves(module, 0)? {
                     self.update_cadences()?;
                 }
                 self.publish_projection_changes()?;
-                self.host.publish_versions();
+                self.host.publish_versions()?;
                 self.notify()?;
                 self.published(Publication::EventGuards);
             }

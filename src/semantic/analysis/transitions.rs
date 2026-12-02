@@ -158,7 +158,7 @@ impl Pass<'_> {
         let mut next = Vec::new();
         let mut seen = HashSet::new();
         let mut changed = HashSet::new();
-        for _ in 0..self.out.defaults.max_transition_waves {
+        for _ in u32::from(initial)..self.out.defaults.max_transition_waves {
             if wave.is_empty() || self.check_wave(&wave, &current, initial) || !known {
                 break;
             }

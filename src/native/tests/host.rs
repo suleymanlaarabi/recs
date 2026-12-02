@@ -1092,6 +1092,8 @@ fn large_event_batches_preserve_payload_order_and_finish_the_tick() {
 event Step(index: u32)
 mut count = 0u32;
 mut ordered = true;
+mut mirrored = 0u32;
+mut mirrorOrdered = true;
 mut trace = "";
 
 system Send {
@@ -1106,7 +1108,11 @@ on Step(step) as Receive after Send {
     count += 1;
     if step.index == 0 { stop; }
 }
-system Observe after Receive { trace = "{trace} {count}/{ordered}"; }
+on Step(step) as Mirror after Receive {
+    mirrorOrdered = mirrorOrdered && step.index == mirrored;
+    mirrored += 1;
+}
+system Observe after Mirror { trace = "{trace} {count}/{ordered} {mirrored}/{mirrorOrdered}"; }
 system End in Shutdown { trace = "{trace} shutdown"; }
 "#,
     );
@@ -1115,7 +1121,11 @@ system End in Shutdown { trace = "{trace} shutdown"; }
     let expected = reference_trace(&hir, trace, 2, 1, 8);
     assert_eq!(
         expected.lines().collect::<Vec<_>>(),
-        ["0 0 0 ", "1 1 1  65537/true", "2 1 1  65537/true shutdown"]
+        [
+            "0 0 0 ",
+            "1 1 1  65537/true 65537/true",
+            "2 1 1  65537/true 65537/true shutdown"
+        ]
     );
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
     let scratch = Scratch::new();

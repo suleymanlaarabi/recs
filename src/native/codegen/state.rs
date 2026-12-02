@@ -159,14 +159,6 @@ impl C<'_, '_> {
             .push_str(include_str!("../runtime/state_activations.c"));
     }
 
-    pub(super) fn state_waves(&mut self, track_states: bool) {
-        if self.has_state_cadences() || !self.module.host.state_work.is_empty() {
-            self.line(format_args!("recs_state_waves({track_states});"));
-        } else {
-            self.line(format_args!("recs_state_waves();"));
-        }
-    }
-
     pub(super) fn state_routes(&mut self) {
         let deferred: std::collections::BTreeSet<_> = self.deferred_state_work().collect();
         for &machine in &self.module.host.machines {

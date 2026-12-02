@@ -196,6 +196,11 @@ fn schedule_contracts_groups_and_respects_transitive_orders() {
         "before B",
     );
     rejects("system A in Startup every 1ms {}", "E322", "1ms");
+    rejects(
+        "phase Physics every 16ms after Update system Step in Physics every 1ms {}",
+        "E322",
+        "1ms",
+    );
     let zero_period = rejects("system A every 0ms {}", "E322", "0ms");
     assert_eq!(zero_period.message, "a cadence needs a positive period");
     rejects(

@@ -208,34 +208,37 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
 The reference executor compares state waves, event batches, change windows,
 cadences, projections and row reactions with GCC at `-O0` and `-O3`.
+The [differential fixtures](src/native/tests/conformance.rs) check publication boundaries,
+permitted batch traces and generated ECS programs. The [frontend mutation test](tests/frontend.rs)
+checks diagnostic spans after reproducible UTF-8 edits.
 
 - [x] Run `main.ecs` end to end. Verify that the player stays at 100 health before the first attack deadline and drops to 90 at the deadline.
 - [x] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
 - [x] Tester les handles et cibles de relations déclarés plus bas, les valeurs de prefab indépendantes et la lecture du monde complet dans les hooks initiaux et `Startup`. Couvrir les relations initiales invalides et vérifier l’arrêt avant les hooks en cas d’erreur d’initialisation.
-- [ ] Tester arrêt depuis `Startup`, système, handler, hook et `Shutdown`, demandes multiples, signaux et fin des phases restantes ; vérifier les horloges du premier tick, dépassements hôtes et mode virtuel avec zéro ou plusieurs ticks.
-- [ ] Tester mutations pendant les itérations, création/suppression répétée, handles périmés, relations multiples et consommateurs indépendants.
-- [ ] Tester les compteurs et curseurs à leur limite, les lots vides et les chaînes d'événements.
-- [ ] Tester deux parcours `changed` dans la même invocation, via une fonction et au sein d’un lot. Couvrir requête ignorée, parcours vide, `break`, écritures visibles au second parcours et acquittement qui laisse les écritures du lot au prochain passage.
-- [ ] Couvrir le parcours menu → partie → pause → reprise, les hooks initiaux, transitions vers soi-même, contradictions et cascades ; vérifier l'absence de rejeu des événements reçus hors état actif.
-- [ ] Tester résultats dérivés inchangés, NaN/zéros signés, chaînes égales, changements de branche/cible, composants facultatifs, suppressions, appartenance de requête et abonnés multiples.
-- [ ] Vérifier l'UI après modifications regroupées, pendant une pause et après reprise ; compter les invocations pour détecter recalculs inutiles et notifications perdues.
-- [ ] Compare fixed-step physics, catch-up debt and periodic reactions under virtual time. Cover simultaneous deadlines and overflow.
-- [ ] Vérifier la trace accélération/intégration à 16ms puis à 32ms, suivie d’un unique rendu ; couvrir phases périodiques, cadences indépendantes, dette et diagnostics de cadences imbriquées.
-- [ ] Vérifier les copies indépendantes, la reprise du même composant après dernière utilisation, les branches et sorties de boucle, les réemprunts d’appel et les champs distincts. Couvrir un conflit statique, un conflit dynamique et un `if let` sur une donnée absente.
-- [ ] Vérifier les requêtes de dégâts avec sources/cibles distinctes et plusieurs paires, dont plusieurs sources visant la même victime.
-- [ ] Tester ajout tardif de `Text`, retrait/réajout d'entrées, destruction et réutilisation d'index, changements de champ dérivé, pause et retour d’une ligne ; contrôler les compteurs d’invocation par entité.
+- [x] Tester arrêt depuis `Startup`, système, handler, hook et `Shutdown`, demandes multiples, signaux et fin des phases restantes ; vérifier les horloges du premier tick, dépassements hôtes et mode virtuel avec zéro ou plusieurs ticks.
+- [x] Tester mutations pendant les itérations, création/suppression répétée, handles périmés, relations multiples et consommateurs indépendants.
+- [x] Tester les compteurs et curseurs à leur limite, les lots vides et les chaînes d'événements.
+- [x] Tester deux parcours `changed` dans la même invocation, via une fonction et au sein d’un lot. Couvrir requête ignorée, parcours vide, `break`, écritures visibles au second parcours et acquittement qui laisse les écritures du lot au prochain passage.
+- [x] Couvrir le parcours menu → partie → pause → reprise, les hooks initiaux, transitions vers soi-même, contradictions et cascades ; vérifier l'absence de rejeu des événements reçus hors état actif.
+- [x] Tester résultats dérivés inchangés, NaN/zéros signés, chaînes égales, changements de branche/cible, composants facultatifs, suppressions, appartenance de requête et abonnés multiples.
+- [x] Vérifier l'UI après modifications regroupées, pendant une pause et après reprise ; compter les invocations pour détecter recalculs inutiles et notifications perdues.
+- [x] Compare fixed-step physics, catch-up debt and periodic reactions under virtual time. Cover simultaneous deadlines and overflow.
+- [x] Vérifier la trace accélération/intégration à 16ms puis à 32ms, suivie d’un unique rendu ; couvrir phases périodiques, cadences indépendantes, dette et diagnostics de cadences imbriquées.
+- [x] Vérifier les copies indépendantes, la reprise du même composant après dernière utilisation, les branches et sorties de boucle, les réemprunts d’appel et les champs distincts. Couvrir un conflit statique, un conflit dynamique et un `if let` sur une donnée absente.
+- [x] Vérifier les requêtes de dégâts avec sources/cibles distinctes et plusieurs paires, dont plusieurs sources visant la même victime.
+- [x] Tester ajout tardif de `Text`, retrait/réajout d'entrées, destruction et réutilisation d'index, changements de champ dérivé, pause et retour d’une ligne ; contrôler les compteurs d’invocation par entité.
 - [x] Read a projection again through the same alias, a shared parameter and a field reborrow. Verify that copies stay independent and that a result restored before publication does not notify.
-- [ ] Vérifier les lectures dérivées avant/après un producteur ordonné sur deux ticks ; aucun déplacement implicite du producteur.
-- [ ] Tester événements vers une phase ultérieure, déjà passée ou périodique sans pas ; créneau dépassé, ordre des lots, état modifié après acceptation, lecture du monde courant et libération finale après `Shutdown`.
-- [ ] Tester deux impacts dans un lot, suppression différée, lots distincts avec publication intermédiaire, capture des lots et auto-émission reportée ; vérifier aussi un lot de plus de 65 536 événements sans arrêt lié à son volume.
-- [ ] Tester une réaction invalidée avant/après sa place, plusieurs invalidations regroupées, chaîne producteur → UI → rendu et nouvelle échéance ; vérifier l’absence de rejeu et de notification perdue.
-- [ ] Tester transitions depuis sorties/entrées et hooks initiaux, conflits entre hooks ordonnés, plusieurs machines dans une vague, visibilité des créations entre hooks et éligibilité des événements selon les états finaux.
-- [ ] Check the 10 ms and 16 ms deadline trace at 32 ms, followed by the UI and batch capture. Cover tie order, a rejected split group, reactivation and the catch-up limit.
+- [x] Vérifier les lectures dérivées avant/après un producteur ordonné sur deux ticks ; aucun déplacement implicite du producteur.
+- [x] Tester événements vers une phase ultérieure, déjà passée ou périodique sans pas ; créneau dépassé, ordre des lots, état modifié après acceptation, lecture du monde courant et libération finale après `Shutdown`.
+- [x] Tester deux impacts dans un lot, suppression différée, lots distincts avec publication intermédiaire, capture des lots et auto-émission reportée ; vérifier aussi un lot de plus de 65 536 événements sans arrêt lié à son volume.
+- [x] Tester une réaction invalidée avant/après sa place, plusieurs invalidations regroupées, chaîne producteur → UI → rendu et nouvelle échéance ; vérifier l’absence de rejeu et de notification perdue.
+- [x] Tester transitions depuis sorties/entrées et hooks initiaux, conflits entre hooks ordonnés, plusieurs machines dans une vague, visibilité des créations entre hooks et éligibilité des événements selon les états finaux.
+- [x] Check the 10 ms and 16 ms deadline trace at 32 ms, followed by the UI and batch capture. Cover tie order, a rejected split group, reactivation and the catch-up limit.
 - [x] Test pause and resume in separate publications of the same frame and a return to the original state within one publication. Verify the 48 ms deadline for a 16 ms cadence resumed at 32 ms, including during catch-up. Verify that work after resume still reads the current frame delta.
-- [ ] Tester la limite exacte de vagues, la vague excédentaire arrêtée avant ses sorties, sa configuration, les demandes sans effet et la remise à zéro par publication, y compris au démarrage/arrêt. Vérifier qu’un grand nombre de hooks dans une vague ou de lignes réactives ne consomme pas cette limite.
-- [ ] Comparer les états et les traces sous le même temps virtuel. Comparer exactement les résultats et les ordres garantis. Pour les petits cas sensibles à l’ordre de parcours, comparer chaque résultat et sa trace à une permutation autorisée par l’oracle. Vérifier notamment la fidélité de l’ordre à l’intérieur de chaque lot et l’absence de doublons ou de pertes.
-- [ ] Fuzzer le frontend et générer de petits programmes ECS pour comparer interpréteur et code natif.
-- [ ] Exécuter les vérifications mémoire adaptées au runtime et à ses frontières non sûres.
+- [x] Tester la limite exacte de vagues, la vague excédentaire arrêtée avant ses sorties, sa configuration, les demandes sans effet et la remise à zéro par publication, y compris au démarrage/arrêt. Vérifier qu’un grand nombre de hooks dans une vague ou de lignes réactives ne consomme pas cette limite.
+- [x] Comparer les états et les traces sous le même temps virtuel. Comparer exactement les résultats et les ordres garantis. Pour les petits cas sensibles à l’ordre de parcours, comparer chaque résultat et sa trace à une permutation autorisée par l’oracle. Vérifier notamment la fidélité de l’ordre à l’intérieur de chaque lot et l’absence de doublons ou de pertes.
+- [x] Fuzzer le frontend et générer de petits programmes ECS pour comparer interpréteur et code natif.
+- [x] Exécuter les vérifications mémoire adaptées au runtime et à ses frontières non sûres.
 
 ### Critères de sortie
 

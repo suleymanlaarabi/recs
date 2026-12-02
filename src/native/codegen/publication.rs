@@ -577,7 +577,7 @@ impl C<'_, '_> {
         }
         self.line(format_args!("if (recs_state_count) {{"));
         self.indent += 1;
-        self.state_waves(true);
+        self.line(format_args!("recs_state_waves(false);"));
         let mut changed = plan.transition.clone();
         changed.merge_observers(stages.clone());
         let distinct = changed.derives != stages.derives

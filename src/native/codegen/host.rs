@@ -66,7 +66,7 @@ impl C<'_, '_> {
         }
         let mut initial = plan.initial.clone();
         if initial.transitions && !plan.machines.is_empty() {
-            self.state_waves(false);
+            self.line(format_args!("recs_state_waves(true);"));
             initial.merge_observers(plan.transition.clone());
         }
         self.initialize_cadences();

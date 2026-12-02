@@ -135,20 +135,14 @@ static inline void recs_run_state_hooks(
 #define recs_run_state_hooks(wave, count, entering) ((void)0)
 #endif
 
-static void recs_state_waves(
-#ifdef RECS_STATE_ACTIVATION_ROUTES
-    bool track_states
-#else
-    void
-#endif
-)
+static void recs_state_waves(bool initial_wave)
 {
 #ifdef RECS_STATE_ACTIVATION_ROUTES
     recs_machine *touched[RECS_STATE_ACTIVATION_ROUTES];
     size_t touched_count = 0;
 #endif
     static recs_state_request wave[RECS_STATE_MACHINES];
-    uint32_t waves = 0;
+    uint32_t waves = initial_wave ? 1 : 0;
     while (recs_state_count) {
         if (recs_state_conflict)
             recs_fail("R012", recs_state_conflict, "conflicting state transition requests");
@@ -166,7 +160,7 @@ static void recs_state_waves(
             machine->requested = false;
             machine->effective = wave[i].destination;
 #ifdef RECS_STATE_ACTIVATION_ROUTES
-            if (track_states && machine->changed && !machine->touched) {
+            if (!initial_wave && machine->changed && !machine->touched) {
                 machine->previous = machine->active;
                 machine->touched = true;
                 touched[touched_count++] = machine;
