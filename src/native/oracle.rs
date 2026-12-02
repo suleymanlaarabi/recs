@@ -65,7 +65,30 @@ enum Binding {
 }
 type Result<T> = std::result::Result<T, Fault>;
 
+/// Successful publication points, in execution order. Observers select the
+/// world values relevant to their fixture without copying the entire world.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Publication {
+    InitialWorld,
+    Hook(DeclId),
+    Initialization,
+    Invocation(DeclId),
+    StateWave,
+    EventBatch {
+        handler: DeclId,
+        values: std::rc::Rc<[Value]>,
+    },
+    EventGuards,
+    Clock {
+        simulation: u64,
+        delta: u64,
+    },
+}
+
+type Observer<'a> = Box<dyn Fn(Publication, &Machine<'a>) + 'a>;
+
 pub(super) struct Machine<'a> {
+    pub observer: Option<Observer<'a>>,
     hir: &'a Hir,
     pub stdout: String,
     pub globals: Vec<Option<Value>>,
@@ -95,6 +118,7 @@ impl<'a> Machine<'a> {
             .collect();
         Self {
             hir,
+            observer: None,
             stdout: String::new(),
             globals,
             entities: world::initial(hir, &handles),
@@ -104,6 +128,16 @@ impl<'a> Machine<'a> {
             frames: Vec::new(),
             host: host::Host::new(hir),
             projections: projections::Projections::new(hir),
+        }
+    }
+
+    pub fn state(&self, machine: DeclId) -> u32 {
+        self.host.state(machine)
+    }
+
+    fn published(&self, publication: Publication) {
+        if let Some(observer) = &self.observer {
+            observer(publication, self);
         }
     }
 
@@ -452,7 +486,9 @@ impl<'a> Machine<'a> {
                 }
                 Value::Scalar(Constant::String(text.into()))
             }
-            _ => unreachable!("unsupported oracle value"),
+            Operation::Access(..) => unreachable!("optional accesses use presence evaluation"),
+            Operation::Error => unreachable!("verified HIR contains an error"),
+            Operation::Local(_) | Operation::Global(_) => unreachable!("invalid storage place"),
         })
     }
 

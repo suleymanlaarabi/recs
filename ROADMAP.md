@@ -210,8 +210,8 @@ The reference executor compares state waves, event batches, change windows,
 cadences, projections and row reactions with GCC at `-O0` and `-O3`.
 
 - [x] Run `main.ecs` end to end. Verify that the player stays at 100 health before the first attack deadline and drops to 90 at the deadline.
-- [ ] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
-- [ ] Tester les handles et cibles de relations déclarés plus bas, les valeurs de prefab indépendantes et la lecture du monde complet dans les hooks initiaux et `Startup`. Couvrir les relations initiales invalides et vérifier l’arrêt avant les hooks en cas d’erreur d’initialisation.
+- [x] Étendre l'oracle à toutes les constructions, avec états attendus et traces des publications observables.
+- [x] Tester les handles et cibles de relations déclarés plus bas, les valeurs de prefab indépendantes et la lecture du monde complet dans les hooks initiaux et `Startup`. Couvrir les relations initiales invalides et vérifier l’arrêt avant les hooks en cas d’erreur d’initialisation.
 - [ ] Tester arrêt depuis `Startup`, système, handler, hook et `Shutdown`, demandes multiples, signaux et fin des phases restantes ; vérifier les horloges du premier tick, dépassements hôtes et mode virtuel avec zéro ou plusieurs ticks.
 - [ ] Tester mutations pendant les itérations, création/suppression répétée, handles périmés, relations multiples et consommateurs indépendants.
 - [ ] Tester les compteurs et curseurs à leur limite, les lots vides et les chaînes d'événements.

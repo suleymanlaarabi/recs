@@ -454,3 +454,29 @@ fn an_order_diagnostic_follows_a_derived_read_to_its_dependency() {
         );
     }
 }
+
+#[test]
+fn inherited_initial_relations_are_validated_in_the_completed_world() {
+    let program = "relation Parent() exclusive
+        prefab Seed { (Parent, first) }
+        child : Seed { (Parent, second) }
+        first {} second {}";
+    let diagnostic = rejects(program, "E316", "(Parent, second)");
+    assert!(
+        diagnostic
+            .notes
+            .iter()
+            .any(|note| &program[note.span.range()] == "(Parent, first)")
+    );
+
+    let program = "relation Path() acyclic
+        prefab Seed { (Path, second) }
+        first : Seed {} second { (Path, first) }";
+    let diagnostic = rejects(program, "E316", "(Path, first)");
+    assert!(
+        diagnostic
+            .notes
+            .iter()
+            .any(|note| &program[note.span.range()] == "(Path, second)")
+    );
+}

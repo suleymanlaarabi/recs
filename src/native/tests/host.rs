@@ -2283,3 +2283,211 @@ int main(void) {
         );
     }
 }
+
+#[test]
+fn initial_world_and_prefab_values_at_each_publication() {
+    use oracle::Publication::*;
+    let source = source(
+        r#"
+struct Data(text: string = "seed", target: entity = later)
+relation Link(weight: i32)
+prefab Seed { Data (Link, later): {3} }
+first : Seed {}
+mut selected = later;
+second : Seed {}
+later { Data: {"later", first} }
+state Mode { Initial }
+mut trace = "";
+fn observe() {
+    if let a = first[Data] { if let b = second[Data] {
+        if let target = a.target[Data] {
+            if let link = second[(Link, selected)] {
+                trace = "{a.text}/{b.text}/{target.text}/{link.weight}";
+                println(trace);
+            }
+        }
+    } }
+}
+on enter Mode.Initial {
+    observe();
+    if let a = first[Data] { a.text = "changed"; }
+    if let link = first[(Link, later)] { link.weight = 9; }
+}
+system Start in Startup { observe(); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let trace = declaration(&hir, &source, "trace");
+    let snapshots = std::cell::RefCell::new(Vec::new());
+    let mut machine = oracle::Machine::new(&module);
+    machine.observer = Some(Box::new(|point, world| {
+        let Some(oracle::Value::Scalar(Constant::String(value))) = &world.globals[trace] else {
+            panic!("expected trace string")
+        };
+        snapshots.borrow_mut().push((point, value.to_string()));
+    }));
+    machine.startup(&module).unwrap();
+    let first = "seed/seed/later/3";
+    let second = "changed/seed/later/3";
+    let expected = format!("{first}\n{second}\n");
+    assert_eq!(machine.stdout, expected);
+    assert_eq!(
+        *snapshots.borrow(),
+        [
+            (InitialWorld, String::new()),
+            (Hook(module.schedule.facts.initial_hooks[0]), first.into()),
+            (Initialization, first.into()),
+            (
+                Invocation(crate::syntax::ast::DeclId::from_index(declaration(
+                    &hir, &source, "Start"
+                ))),
+                second.into()
+            ),
+        ]
+    );
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(
+                Command::new(scratch.build(&code, opt))
+                    .args(["--ticks", "0"])
+                    .output()
+                    .unwrap()
+            ),
+            expected.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn initial_derived_fault_precedes_hooks_and_startup() {
+    let source = source(
+        r#"mut divisor = 0;
+derive Quotient = 1 / divisor;
+state Mode { Initial }
+on enter Mode.Initial { println("hook"); }
+system Start in Startup { println("startup"); }
+system React when changed Quotient { println(Quotient); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    machine.observer = Some(Box::new(|point, _| {
+        panic!("unexpected publication {point:?}")
+    }));
+    let fault = machine.startup(&module).unwrap_err();
+    assert_eq!(fault.code, "N102");
+    assert_eq!(&source.text()[fault.span.range()], "1 / divisor");
+    assert!(machine.stdout.is_empty());
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let result = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let diagnostic = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            diagnostic.contains("error[N102]") && diagnostic.contains("fixture.ecs:2:19"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn transition_and_batch_publications_preserve_observable_order() {
+    use oracle::Publication::*;
+    let source = source(
+        r#"
+state Mode { Idle, Ready }
+event Item(digit: i32)
+mut total = 0;
+system Begin in Startup {
+    emit Item(2);
+    transition Mode.Ready;
+    emit Item(7);
+}
+on exit Mode.Idle as Leave { total = 1; println("exit {Mode.Idle}"); }
+on enter Mode.Ready as Enter { total += 2; println("enter {Mode.Ready}"); }
+on Item(item) as Deliver when Mode.Ready {
+    total = total * 10 + item.digit;
+    println(total);
+}
+system End in Shutdown { println(total); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let id = |name| crate::syntax::ast::DeclId::from_index(declaration(&hir, &source, name));
+    let total = declaration(&hir, &source, "total");
+    let snapshots = std::cell::RefCell::new(Vec::new());
+    let mut machine = oracle::Machine::new(&module);
+    machine.observer = Some(Box::new(|point, world| {
+        let Some(oracle::Value::Scalar(Constant::Int(value))) = world.globals[total] else {
+            panic!("expected integer total")
+        };
+        snapshots
+            .borrow_mut()
+            .push((point, value, world.state(id("Mode"))));
+    }));
+    machine
+        .run(&module, Time::Finite(1), 1, 8, |_, _| {})
+        .unwrap();
+    let handler = id("Deliver");
+    let item = |digit| {
+        oracle::Value::Record(
+            id("Item"),
+            vec![oracle::Value::Scalar(Constant::Int(digit))],
+        )
+    };
+    assert_eq!(
+        *snapshots.borrow(),
+        [
+            (InitialWorld, 0, 0),
+            (Initialization, 0, 0),
+            (Hook(id("Leave")), 1, 0),
+            (StateWave, 1, 1),
+            (Hook(id("Enter")), 3, 1),
+            (
+                EventBatch {
+                    handler,
+                    values: [item(2), item(7)].into()
+                },
+                3,
+                1
+            ),
+            (EventGuards, 3, 1),
+            (Invocation(id("Begin")), 3, 1),
+            (
+                Clock {
+                    simulation: 1,
+                    delta: 1
+                },
+                3,
+                1
+            ),
+            (Invocation(handler), 327, 1),
+            (Invocation(id("End")), 327, 1),
+        ]
+    );
+    let expected = "exit true\nenter true\n32\n327\n327\n";
+    assert_eq!(machine.stdout, expected);
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(
+                Command::new(scratch.build(&code, opt))
+                    .args(["--ticks", "1", "--tick-period", "1ns"])
+                    .output()
+                    .unwrap()
+            ),
+            expected.as_bytes()
+        );
+    }
+}

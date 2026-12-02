@@ -1,7 +1,7 @@
 //! Logical sequential execution over the verified HIR schedule.
 mod cadences;
 mod reactions;
-use super::{Binding, Fault, Machine, QueryId, Result, Root, Value};
+use super::{Binding, Fault, Machine, Publication, QueryId, Result, Root, Value};
 use crate::ir::{EffectKind, Hir, Trigger};
 use crate::native::ecs;
 use crate::source::Span;
@@ -199,6 +199,10 @@ impl Machine<'_> {
                 self.host.publish_versions();
                 self.notify()?;
             }
+            self.published(Publication::Clock {
+                simulation: self.host.simulation,
+                delta,
+            });
             self.tick(module, budget)?;
             observe(self.boundary(1), self);
         }
@@ -215,15 +219,19 @@ impl Machine<'_> {
     pub(super) fn initialize(&mut self, module: &ecs::Module<'_>) -> Result<()> {
         self.refresh_projection_membership();
         self.initialize_reactions()?;
+        self.published(Publication::InitialWorld);
         for &id in &module.schedule.facts.initial_hooks {
             self.host.begin(id);
             self.call(id, Vec::new(), None)?;
             self.host.acknowledge();
             self.publish_commands()?;
+            self.published(Publication::Hook(id));
         }
         self.transition_waves(module)?;
         self.update_cadences()?;
-        self.publish_observers(module)
+        self.publish_observers(module)?;
+        self.published(Publication::Initialization);
+        Ok(())
     }
 
     fn boundary(&self, kind: u8) -> Boundary {
@@ -271,7 +279,7 @@ impl Machine<'_> {
                 }
                 self.host.acknowledge();
                 self.host.reactions.acknowledge(id);
-                self.publish(module)?;
+                self.publish(module, id)?;
                 self.host.reacting = None;
             }
             return Ok(());
@@ -286,17 +294,19 @@ impl Machine<'_> {
             self.host.reactions.acknowledge(id);
         }
         self.host.acknowledge();
-        self.publish(module)?;
+        self.publish(module, id)?;
         self.host.reacting = None;
         Ok(())
     }
 
-    fn publish(&mut self, module: &ecs::Module<'_>) -> Result<()> {
+    fn publish(&mut self, module: &ecs::Module<'_>, id: DeclId) -> Result<()> {
         self.publish_commands()?;
         if self.transition_waves(module)? {
             self.update_cadences()?;
         }
-        self.publish_observers(module)
+        self.publish_observers(module)?;
+        self.published(Publication::Invocation(id));
+        Ok(())
     }
 
     fn transition_waves(&mut self, module: &ecs::Module<'_>) -> Result<bool> {
@@ -331,6 +341,7 @@ impl Machine<'_> {
             for (machine, destination) in &destinations {
                 self.host.states[machine.index()] = *destination;
             }
+            self.published(Publication::StateWave);
             self.run_hooks(module, &destinations, true)?;
         }
         Ok(waves != 0)
@@ -359,6 +370,7 @@ impl Machine<'_> {
             self.call(route.hook, Vec::new(), None)?;
             self.host.acknowledge();
             self.publish_commands()?;
+            self.published(Publication::Hook(route.hook));
         }
         Ok(())
     }
@@ -387,6 +399,10 @@ impl Machine<'_> {
                             .entry(handler)
                             .or_default()
                             .push(batch.clone());
+                        self.published(Publication::EventBatch {
+                            handler,
+                            values: batch.clone(),
+                        });
                     }
                 }
             }
@@ -398,6 +414,7 @@ impl Machine<'_> {
                 self.publish_projection_changes()?;
                 self.host.publish_versions();
                 self.notify()?;
+                self.published(Publication::EventGuards);
             }
         }
         Ok(())
