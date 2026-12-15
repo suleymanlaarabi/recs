@@ -197,7 +197,10 @@ pub(super) fn commands(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Res
             "unused command service",
         );
     }
-    let mut sites: Vec<_> = ecs.command_sites().collect();
+    let mut sites: Vec<_> = ecs
+        .command_sites()
+        .filter(|site| module.commands.sites.contains_key(site))
+        .collect();
     sites.sort_unstable_by_key(crate::native::commands::site_order);
     sites.dedup();
     require(

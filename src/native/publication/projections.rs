@@ -132,7 +132,7 @@ impl Plan {
         let mut scans = HashSet::new();
         for dependency in &hir.analysis.dependencies {
             let owner = dependency.calculation;
-            if matches!(owner, Calculation::Membership(_)) {
+            if matches!(owner, Calculation::Membership(_)) || !module.has_calculation(hir, owner) {
                 continue;
             }
             let unconditional = !dependency.dynamic;
@@ -305,6 +305,45 @@ impl Plan {
                 }
             }
         }
+    }
+
+    pub(super) fn bind_static_projection_changes(&mut self, module: &Module<'_>) {
+        if module.world.dynamic || module.world.entities.len() < 32 {
+            return;
+        }
+        let mut rows = BTreeMap::<_, BTreeSet<u32>>::new();
+        for &id in &self.versioned_projections {
+            if module.projections[&id].fields.iter().all(|(field, _)| {
+                !self.projection_field_routes.contains_key(&field.index())
+                    && !self.projection_fixed_routes.contains_key(&field.index())
+                    && !self.logged_projection_fields.contains(&field.index())
+            }) {
+                rows.insert(id, BTreeSet::new());
+            }
+        }
+        for (&place, writes) in &self.writes {
+            for write in writes {
+                let Signal::ProjectionRow { projection, .. } = write.signal else {
+                    continue;
+                };
+                let Some(slots) = rows.get_mut(&projection) else {
+                    continue;
+                };
+                if let Some(ProjectionWriteHandle::Static(entity)) =
+                    self.projection_write_handles.get(&place)
+                {
+                    slots.insert(*entity as u32);
+                    if slots.len() <= 8 {
+                        continue;
+                    }
+                }
+                rows.remove(&projection);
+            }
+        }
+        self.static_projection_changes.extend(
+            rows.into_iter()
+                .map(|(projection, slots)| (projection, slots.into_iter().collect())),
+        );
     }
 
     pub(super) fn bind_projection_write_handles(&mut self, module: &Module<'_>) {

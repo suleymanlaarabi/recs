@@ -269,17 +269,22 @@ native sanitizer tests. See [native subscription and feedback checks](CONFORMANC
 
 ### 4.1. Optimisations ECS et représentation mémoire
 
-- [ ] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
-- [ ] Supprimer code, composants, champs, événements et suivi `changed` inutilisés lorsque leur absence ne change aucun effet observable.
-- [ ] Implémenter les représentations AoS, SoA et hybrides avec une ABI interne cohérente ; choisir la représentation à partir des accès et d'un modèle de coût mesurable.
-- [ ] Fusionner les boucles compatibles en préservant leurs domaines complets, dépendances, commandes, événements et observations `changed`.
-- [ ] Supprimer certains délais structurels uniquement lorsque la validité des itérations et les observations restent identiques.
-- [ ] Borner la spécialisation et la fusion pour éviter l'explosion du temps de compilation et de la taille du binaire.
+- [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
+- [x] Supprimer code, composants, champs, événements et suivi `changed` inutilisés lorsque leur absence ne change aucun effet observable.
+- [x] Implémenter les représentations AoS, SoA et hybrides avec une ABI interne cohérente ; choisir la représentation à partir des accès et d'un modèle de coût mesurable.
+- [x] Fusionner les boucles compatibles en préservant leurs domaines complets, dépendances, commandes, événements et observations `changed`.
+- [x] Supprimer certains délais structurels uniquement lorsque la validité des itérations et les observations restent identiques.
+- [x] Borner la spécialisation et la fusion pour éviter l'explosion du temps de compilation et de la taille du binaire.
 - [ ] Indexer les abonnements par donnée observée et utiliser des files dédupliquées ; affiner l’invalidation par champ, présence, relation et critères de requête sans balayage global par tick. Stocker les projections par colonnes et les lignes réactives dans des ensembles compacts, sans table de noms ou allocation par notification.
-- [ ] Spécialiser les lectures des projections quand la validité du cache est prouvée et compter les recalculs sur des lectures répétées avant et après une écriture. Inspecter le code généré pour vérifier l’absence de contrôle d’alias sur les accès prouvés compatibles.
-- [ ] Éliminer les dérivations inutilisées, limiter allocations et copies de chaînes, et mesurer l'intérêt d'une évaluation différée tout en conservant les diagnostics et observations requis.
-- [ ] Maintenir une agrégation à partir des changements quand la transformation préserve ses résultats et erreurs, notamment lors des ajouts, retraits et débordements. Mesurer le coût de maintenance et le parcours complet.
-- [ ] Séparer les domaines d'états mutuellement exclusifs si leur disjonction est prouvée ; aucune fusion ne traverse une transition, une échéance ou une observation réactive incompatible.
+- [x] Spécialiser les lectures des projections quand la validité du cache est prouvée et compter les recalculs sur des lectures répétées avant et après une écriture. Inspecter le code généré pour vérifier l’absence de contrôle d’alias sur les accès prouvés compatibles.
+- [x] Éliminer les dérivations inutilisées, limiter allocations et copies de chaînes, et mesurer l'intérêt d'une évaluation différée tout en conservant les diagnostics et observations requis.
+- [x] Maintenir une agrégation à partir des changements quand la transformation préserve ses résultats et erreurs, notamment lors des ajouts, retraits et débordements. Mesurer le coût de maintenance et le parcours complet.
+- [x] Séparer les domaines d'états mutuellement exclusifs si leur disjonction est prouvée ; aucune fusion ne traverse une transition, une échéance ou une observation réactive incompatible.
+
+Static projection writers with fixed row targets use a bounded publication path.
+General dynamic projection subscriptions still need compact column storage and
+sparse invalidation after multiple writes or structural changes.
+[Validation and measurements](CONFORMANCE.md#phase-41-ecs-optimizations)
 
 ### 4.2. Parallélisme et réductions
 

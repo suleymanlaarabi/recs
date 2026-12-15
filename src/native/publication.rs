@@ -455,6 +455,7 @@ pub(super) struct Plan {
     pub changed_pair_scans: BTreeSet<usize>,
     pub changed_projection_scans: BTreeSet<usize>,
     pub versioned_projections: BTreeSet<usize>,
+    pub static_projection_changes: BTreeMap<usize, Vec<u32>>,
     pub versioned_pairs: BTreeSet<usize>,
     pub versioned: BTreeSet<usize>,
     pub addressed_versions: BTreeSet<usize>,
@@ -826,8 +827,13 @@ impl Plan {
                     .push(query.index());
             }
         }
-        plan.feedback
-            .extend(hir.analysis.dynamic_feedback.iter().map(|id| id.index()));
+        plan.feedback.extend(
+            hir.analysis
+                .dynamic_feedback
+                .iter()
+                .map(|id| id.index())
+                .filter(|&id| module.functions[id].is_some()),
+        );
         plan.bind_dynamic_derivations(hir, module);
         plan.bind_subscriptions(hir, module);
         plan.bind_feedback_events(hir);
@@ -988,8 +994,9 @@ impl Plan {
             stages
         };
         for (index, point) in ecs.schedule.points.iter().enumerate() {
-            let bound = stages(point.producer.0);
-            plan.stages[index] = bound;
+            if module.functions[point.producer.0.index()].is_some() {
+                plan.stages[index] = stages(point.producer.0);
+            }
         }
         plan.event_guard_effects.retain(|handler| {
             let event = plan.handlers[handler].0;
@@ -1028,6 +1035,7 @@ impl Plan {
                 plan.bind_version_writes(module, hir.locals.len());
             }
         }
+        plan.bind_static_projection_changes(module);
         plan
     }
 
@@ -1168,7 +1176,9 @@ impl Plan {
                 continue;
             };
             let id = id.index();
-            let derive = &self.derives[&id];
+            let Some(derive) = self.derives.get(&id) else {
+                continue;
+            };
             if !derive.reads && derive.groups.is_empty() {
                 continue;
             }
@@ -1413,7 +1423,9 @@ impl Plan {
                 continue;
             };
             let id = id.index();
-            let derive = &self.derives[&id];
+            let Some(derive) = self.derives.get(&id) else {
+                continue;
+            };
             if !derive.reads && derive.groups.is_empty() {
                 continue;
             }

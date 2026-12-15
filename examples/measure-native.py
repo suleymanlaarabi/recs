@@ -492,6 +492,177 @@ def structural_sample(args, stem, variants, case, mode, ticks, expected, operati
               *(statistics.median(column) for column in (first_alloc, second_alloc)), flush=True)
 
 
+def optimization_fixtures(rows, ticks):
+    yield "fields", (1 + ticks) * rows, """
+mut witness = 0u64;
+struct Data(x: f64 = 1.0, a: f64 = 2.0, b: f64 = 3.0, c: f64 = 4.0,
+            d: f64 = 5.0, e: f64 = 6.0, f: f64 = 7.0, g: f64 = 8.0)
+prefab Row { Data }
+system UpdateData { for d: Data { d.x += 1.0; } }
+system Digest in Shutdown {
+    for d: Data { witness += d.x as u64; }
+}
+"""
+    yield "fusion", (1 + ticks * (ticks + 3) // 2) * rows, """
+mut witness = 0u64;
+struct Position(x: f64 = 1.0)
+struct Velocity(x: f64 = 1.0)
+prefab Row { Position Velocity }
+system Accelerate { for v: Velocity { v.x += 1.0; } }
+system Integrate after Accelerate { for p: Position, v: Velocity { p.x += v.x; } }
+system Digest in Shutdown {
+    for p: Position { witness += p.x as u64; }
+}
+"""
+    yield "cardinality", (rows - 1) * ticks, """
+mut witness = 0u64;
+tag Live()
+prefab Row { Live }
+fn count() -> u64 {
+    mut total = 0u64;
+    for e: entity, Live { total += 1u64; }
+    return total;
+}
+derive Total = count();
+system Remove { e0.remove(Live); }
+system Read after Remove { witness += Total; }
+system Restore after Read { e0.add(Live); }
+"""
+    yield "structural-noop", ticks, """
+mut witness = 0u64;
+tag PresentTag()
+tag Absent()
+prefab Row { PresentTag }
+system UpdateTags {
+    e0.add(PresentTag);
+    e0.remove(Absent);
+    witness += 1u64;
+}
+"""
+    rounds, leftover = divmod(ticks, 5)
+    yield "state-dispatch", rounds * 15 + leftover * (leftover + 1) // 2, """
+mut witness = 0u64;
+prefab Row {}
+state Mode { A, B, C, D, E }
+system PhaseA when Mode.A { witness += 1u64; }
+system PhaseB when Mode.B after PhaseA { witness += 2u64; }
+system PhaseC when Mode.C after PhaseB { witness += 3u64; }
+system PhaseD when Mode.D after PhaseC { witness += 4u64; }
+system PhaseE when Mode.E after PhaseD { witness += 5u64; }
+system Advance after PhaseE {
+    if Mode.A { transition Mode.B; }
+    else if Mode.B { transition Mode.C; }
+    else if Mode.C { transition Mode.D; }
+    else if Mode.D { transition Mode.E; }
+    else { transition Mode.A; }
+}
+"""
+    yield "projection", (rows * 3 + 6) * ticks, """
+mut witness = 0u64;
+struct Data(x: u32 = 1u32)
+prefab Row { Data }
+derive View for (d: Data) { x = d.x; }
+fn sum(a: u32, b: u32, c: u32) -> u64 { return a as u64 + b as u64 + c as u64; }
+system Read {
+    for v: View { witness += sum(v.x, v.x, v.x); }
+    if let d = e0[Data] { d.x = 2u32; }
+    if let v = e0[View] { witness += sum(v.x, v.x, v.x); }
+    if let d = e0[Data] { d.x = 1u32; }
+}
+"""
+    yield "projection-publication", rows - 1 + ticks * (ticks + 3) // 2, """
+mut witness = 0u64;
+struct Data(x: u32 = 1u32)
+prefab Row { Data }
+derive View for (d: Data) { x = d.x; }
+query Updated(v: changed View)
+system Write {
+    if let d = e0[Data] { d.x += 1u32; }
+}
+system Read after Write {
+    for v in Updated { witness += v.x as u64; }
+}
+"""
+    yield "string", ticks, """
+mut witness = 0u64;
+prefab Row {}
+mut text = "a";
+mut flip = false;
+derive Caption = "{text}{""}";
+system Refresh {
+    if flip { text = "a"; } else { text = "b"; }
+    flip = !flip;
+    if Caption == "a" || Caption == "b" { witness += 1u64; }
+}
+"""
+    yield "lazy-string", ticks // 64, """
+mut witness = 0u64;
+prefab Row {}
+mut input = 0u64;
+derive Caption = "caption {input}";
+system Refresh {
+    input += 1u64;
+    if input % 64u64 == 0u64 && Caption != "" { witness += 1u64; }
+}
+"""
+
+
+def optimizations(args, rows):
+    # Alternate the same generated input across the two compiler builds.
+    ticks = max(512, 16_000_000 // rows)
+    baseline = args.phase4_baseline.resolve()
+    entities = "".join(f"e{i}: Row {{}}\n" for i in range(rows))
+    for name, expected, fixture in optimization_fixtures(rows, ticks):
+        stem = f"{name}-{rows}"
+        path = args.out / f"{stem}.ecs"
+        path.write_text(fixture + entities)
+        inputs = {"baseline": (baseline, path), "optimized": (args.recs, path)}
+        if name == "lazy-string":
+            eager = path.with_suffix(".eager.ecs")
+            eager.write_text(fixture.replace("    if input %", "    let eager = Caption;\n    if input %") + entities)
+            inputs["eager"] = (args.recs, eager)
+        sources = {kind: args.out / f"{stem}.{kind}.c" for kind in inputs}
+        timings = {kind: [] for kind in inputs}
+        for sample in range(args.build_samples + 1):
+            for kind in order(inputs, sample):
+                compiler, program = inputs[kind]
+                wall, _, _ = command([
+                    compiler, "build", program, "--emit=c", "-o", sources[kind],
+                ])
+                if sample:
+                    timings[kind].append(wall)
+        harnesses = {}
+        for kind, generated in sources.items():
+            print(stem, kind, "C emission ms", spread(timings[kind], 1e6),
+                  "generated bytes", generated.stat().st_size, flush=True)
+            harness = args.out / f"{stem}.{kind}.bench.c"
+            harness.write_text(
+                f'#define RECS_BENCH_PROGRAM "{generated}"\n'
+                '#include "optimizations.c"\n'
+            )
+            harnesses[kind] = harness
+        binaries = build_c_pair(args, stem, harnesses)
+        results = {kind: [] for kind in binaries}
+        for sample in range(args.warmups + args.samples):
+            for kind in order(binaries, sample):
+                _, _, output = command([binaries[kind], ticks, int(args.hardware)])
+                digest, *metrics = map(int, output.split())
+                if digest != expected:
+                    raise ValueError(f"{stem} {kind} produced {digest}, expected {expected}")
+                if sample >= args.warmups:
+                    results[kind].append(metrics)
+        for kind, samples in results.items():
+            ns, cycles, branch, cache, peak, allocations = zip(*samples)
+            print(stem, kind, "ns/tick", spread(ns, ticks - 1), "peak KiB", spread(peak),
+                  "allocation calls", spread(allocations), end="")
+            if all(cycles):
+                print(" | cycles/branch-miss/cache-miss per tick",
+                      *(spread(counter, ticks - 1) for counter in (cycles, branch, cache)), end="")
+            elif args.hardware:
+                print(" | counters unavailable", end="")
+            print(flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sizes", metavar="ROWS", type=int, nargs="*", default=[32, 8192, 65536, 262144])
@@ -503,6 +674,7 @@ def main():
     bench_group = parser.add_mutually_exclusive_group()
     bench_group.add_argument("--relations", action="store_true", help="measure relation kernels against direct C")
     bench_group.add_argument("--structural", action="store_true", help="measure structural commands and publication")
+    bench_group.add_argument("--phase4-baseline", type=Path, help="compare ECS optimizations against this RECS binary")
     parser.add_argument("--unused-relations", type=int, default=0, help="add unused declarations in relation fixtures")
     parser.add_argument("--recs", type=Path, default=Path("target/release/recs"))
     parser.add_argument("--out", type=Path, default=Path("target/native-performance"))
@@ -525,8 +697,8 @@ def main():
     print(f"CPU {args.cpu}, {args.warmups} warm-up pairs, {args.samples} measured pairs, "
           f"{args.build_samples} build samples", flush=True)
     print("GCC flags", " ".join(C_FLAGS), "| Rust flags", " ".join(RUST_FLAGS), flush=True)
-    if args.relations or args.structural:
-        measure = relations if args.relations else structural
+    if args.relations or args.structural or args.phase4_baseline:
+        measure = relations if args.relations else structural if args.structural else optimizations
         for rows in args.sizes:
             measure(args, rows)
         return

@@ -109,7 +109,16 @@ impl C<'_, '_> {
 
     fn has_machine_activation(&self, machine: usize) -> bool {
         self.module.host.state_timers.contains_key(&machine)
-            || self.module.host.state_work.contains_key(&machine)
+            || self
+                .module
+                .host
+                .state_work
+                .get(&machine)
+                .is_some_and(|works| {
+                    works
+                        .iter()
+                        .any(|&work| !self.state_dispatch.contains(work))
+                })
     }
 
     fn deferred_state_work(&self) -> impl Iterator<Item = usize> + use<'_> {
@@ -176,6 +185,9 @@ impl C<'_, '_> {
                 }
                 if let Some(works) = self.module.host.state_work.get(&machine) {
                     for work in works {
+                        if self.state_dispatch.contains(*work) {
+                            continue;
+                        }
                         if deferred.contains(work) {
                             self.line(format_args!(
                                 "recs_mark_activation(&recs_activation_work_{work});"

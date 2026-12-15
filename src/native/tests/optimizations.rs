@@ -1,0 +1,295 @@
+use super::*;
+use crate::native::oracle::host::Time;
+
+#[test]
+fn fused_kernels_keep_both_query_domains_and_split_only_field_accesses() {
+    let mut text = r#"
+struct Position(x: f64, unused: string = "cold position field", padding: f64 = 0.0)
+struct Velocity(x: f64, y: f64, z: f64)
+prefab Both { Position: {10.0} Velocity: {1.0, 0.0, 0.0} }
+positionOnly { Position: {5.0} }
+velocityOnly { Velocity: {8.0, 0.0, 0.0} }
+
+system Accelerate { for v: Velocity { v.x += 1.0; } }
+system Integrate after Accelerate { for p: Position, v: Velocity { p.x += v.x; } }
+system Coast after Integrate { for p: Position, !Velocity { p.x += 0.5; } }
+system Finish in Shutdown {
+    mut total = 0.0;
+    for p: Position { total += p.x; }
+    mut speed = 0.0;
+    for v: Velocity { speed += v.x; }
+    println("{total} {speed}");
+}
+"#
+    .to_owned();
+    for row in 0..64 {
+        writeln!(text, "row{row}: Both {{}}").unwrap();
+    }
+
+    // Both paths must agree with the reference. The second program requires
+    // the complete Position value and has an observable publication boundary.
+    for (text, optimized, expected) in [
+        (text.clone(), true, "966 202\n"),
+        (
+            text.replace(
+                "system Integrate after Accelerate",
+                "system Fence after Accelerate { print(\"|\"); }\nsystem Integrate after Fence",
+            )
+            .replace(
+                "mut total = 0.0;",
+                "if let p = positionOnly[Position] { let whole = copy(p); println(whole.unused); }\n    mut total = 0.0;",
+            ),
+            false,
+            "||cold position field\n966 202\n",
+        ),
+    ] {
+        let source = source(&text);
+        let hir = crate::lower(&source).unwrap();
+        let module = ecs::Module::from_hir(&hir);
+        let mut machine = oracle::Machine::new(&module);
+        machine.run(&module, Time::Finite(2), 1, 8, |_, _| {}).unwrap();
+        assert_eq!(machine.stdout, expected);
+        let code = emit_c(&source, &hir).unwrap();
+        assert_eq!(code.contains("recs_fused_"), optimized);
+        assert_eq!(code.contains("cold position field"), !optimized);
+        assert!(code.contains("_field_"));
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&code, opt))
+                .args(["--ticks", "2"])
+                .output()
+                .unwrap();
+            assert_eq!(success(output), machine.stdout.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn count_uses_published_membership_and_reports_the_original_overflow() {
+    let text = r#"
+tag Live()
+tag Hidden()
+prefab Row { Live }
+seed: Row {}
+excluded: Row { Hidden }
+mut ticks = 0;
+mut initial = -1i8;
+fn count() -> i8 {
+    mut result = initial;
+    for e: entity, Live, !Hidden { result += 1; }
+    return result;
+}
+derive Total = count();
+system Show { println(Total); }
+system Change after Show {
+    if ticks == 0 { spawn Row {}; excluded.remove(Hidden); }
+    if ticks == 1 { despawn seed; }
+    if ticks == 2 { initial = 126i8; }
+    ticks += 1;
+}
+"#;
+    let source = source(text);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    let fault = machine
+        .run(&module, Time::Finite(4), 1, 8, |_, _| {})
+        .unwrap_err();
+    assert_eq!(machine.stdout, "0\n2\n1\n");
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(code.contains("rows, &l") && !code.contains("q0_row"));
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "4"])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, machine.stdout.as_bytes());
+        assert_fault(&source, &fault, output);
+    }
+}
+
+#[test]
+fn unreachable_derivations_and_event_cycles_emit_no_storage() {
+    let source = source(
+        r#"
+tag Unused()
+row { Unused }
+event Unreachable(value: i32)
+event Ignore(value: i32)
+event Reachable()
+mut divisor = 0;
+derive Broken = 1 / divisor;
+derive UnusedView for (e: entity, Unused) { broken = Broken; }
+on Unreachable(message) {
+    emit Unreachable(Broken + message.value);
+    despawn row;
+    println("UNREACHABLE BODY");
+}
+
+on Reachable(_) as Handler { println("received"); }
+fn effect() -> i32 { println("argument"); return 0; }
+mut text = "first";
+derive Caption = "{text}{""}";
+system Send in Startup {
+    let saved = Caption;
+    text = "second";
+    println("{saved} {Caption}");
+    emit Ignore(effect());
+    emit Reachable();
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let code = emit_c(&source, &hir).unwrap();
+    for dead in [
+        "UNREACHABLE BODY",
+        "recs_projection_rows",
+        "recs_command_count",
+        "recs_find_",
+        "recs_join(",
+        "integer division by zero",
+    ] {
+        assert!(!code.contains(dead), "{dead}");
+    }
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "1"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), b"first second\nargument\nreceived\n");
+    }
+}
+
+#[test]
+fn structural_noops_keep_deferred_liveness_checks_when_needed() {
+    let text = r#"
+tag PresentTag()
+tag Absent()
+row { PresentTag }
+system Start in Startup {
+    row.add(PresentTag);
+    row.remove(Absent);
+    println("live");
+}
+"#;
+    for (text, live) in [
+        (text.to_owned(), true),
+        (
+            format!("{text}\nsystem Retire in Startup before Start {{ despawn row; }}"),
+            false,
+        ),
+    ] {
+        let source = source(&text);
+        let hir = crate::lower(&source).unwrap();
+        let module = ecs::Module::from_hir(&hir);
+        let mut machine = oracle::Machine::new(&module);
+        let result = machine.startup(&module);
+        assert_eq!(result.is_ok(), live);
+        let code = emit_c(&source, &hir).unwrap();
+        assert_eq!(code.contains("recs_command_count"), !live);
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&code, opt))
+                .args(["--ticks", "0"])
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, b"live\n");
+            if let Err(fault) = &result {
+                assert_fault(&source, fault, output);
+            } else {
+                success(output);
+            }
+        }
+    }
+}
+
+#[test]
+fn state_dispatch_keeps_the_transition_boundary_between_slots() {
+    let source = source(
+        r#"
+state Mode { First, Second, Third }
+system A when Mode.First { print("A"); }
+system B when Mode.Second after A { print("B"); }
+system C when Mode.Third after B { print("C"); }
+system Advance when Mode.First after C { transition Mode.Second; }
+system Continue when Mode.Second after Advance { print("next"); transition Mode.Third; }
+system Finish when Mode.Third after Continue { println("done"); }
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(2), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "Anextdone\nCdone\n");
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(
+        code.contains("if (active < 2)") && code.matches("static bool recs_active_").count() == 3
+    );
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "2"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn projection_publication_visits_only_proved_writer_rows_after_initialization() {
+    let mut text = r#"
+struct Price(value: i32 = 1)
+prefab Shop { Price }
+first: Shop {}
+last: Shop {}
+derive View for (p: Price) { value = p.value; }
+query Updated(v: changed View)
+mut tick = 0;
+system UpdatePrice {
+    if tick == 1 {
+        if let p = last[Price] { p.value = 6; p.value = 4; }
+        if let p = first[Price] { p.value = 5; }
+    }
+    if tick == 2 {
+        if let p = last[Price] { p.value = 1; p.value = 4; }
+    }
+    tick += 1;
+}
+system Read after UpdatePrice {
+    mut seen = 0;
+    mut value = 0;
+    for v in Updated { seen += 1; value += v.value; }
+    println("{seen}/{value}");
+}
+"#
+    .to_owned();
+    for row in 0..64 {
+        writeln!(text, "row{row}: Shop {{}}").unwrap();
+    }
+    let source = source(&text);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(3), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "66/66\n2/9\n0/0\n");
+    let code = emit_c(&source, &hir).unwrap();
+    let writer_table = code
+        .lines()
+        .find(|line| line.contains("static const uint32_t recs_projection_writers_"))
+        .unwrap();
+    assert!(writer_table.ends_with("{ 0, 1 };"));
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "3"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), machine.stdout.as_bytes());
+    }
+}

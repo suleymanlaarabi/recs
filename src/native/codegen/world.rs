@@ -1,5 +1,5 @@
 use super::c::{C, c_type, t};
-use crate::ir::{LocalId, Site, Type};
+use crate::ir::{Constant, ConstantId, FieldId, LocalId, Site, Type};
 use crate::native::low::Presence;
 use crate::native::world::{
     Availability, Column, ColumnUse, Initial, Location, Route, STATIC_HANDLE_BASE, record,
@@ -12,6 +12,10 @@ pub(super) fn column(table: usize, component: DeclId) -> String {
 
 pub(super) fn entity_array(table: usize) -> String {
     format!("w{table}_entities")
+}
+
+pub(super) fn field_column(table: usize, field: FieldId) -> String {
+    format!("w{table}_field_{}", field.index())
 }
 
 impl C<'_, '_> {
@@ -43,7 +47,14 @@ impl C<'_, '_> {
                 }
                 let name = column(table, col.component);
                 let qualifier = self.column_qualifier(col.component);
-                self.column_image(col, &name, qualifier, initial);
+                let fields = used.fields(col.component);
+                if fields.is_empty() {
+                    self.column_image(col, &name, qualifier, initial);
+                } else {
+                    for &field in fields {
+                        self.field_image(table, col, field, qualifier, initial);
+                    }
+                }
             }
             if used.entity_arrays[table] {
                 self.entity_image(table, &entity_array(table), "const ");
@@ -73,6 +84,41 @@ impl C<'_, '_> {
                 self.route(DeclId::from_index(index), route, *address);
             }
         }
+    }
+
+    fn field_value(&self, col: &Column, value: ConstantId, field: FieldId) -> String {
+        let Constant::Record { fields, .. } = &self.module.constants[value.index()] else {
+            unreachable!("prepared field column record");
+        };
+        let offset = field.0 - self.module.records[col.component.index()].start;
+        let index = fields.start + offset;
+        let value = self.module.constant_fields[index as usize];
+        self.prepared(value, self.module.field_types[field.index()], true)
+    }
+
+    fn field_image(
+        &mut self,
+        table: usize,
+        col: &Column,
+        field: FieldId,
+        qualifier: &str,
+        initial: Initial,
+    ) {
+        let name = field_column(table, field);
+        let ty = c_type(self.module.field_types[field.index()]);
+        let len = col.values.len();
+        if initial != Initial::Image {
+            self.line(format_args!("static {ty} {name}[{len}];"));
+            return;
+        }
+        self.line(format_args!("static {qualifier}{ty} {name}[{len}] = {{"));
+        self.indent += 1;
+        for &value in &col.values {
+            let value = self.field_value(col, value, field);
+            self.line(format_args!("{value},"));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}};"));
     }
 
     pub(super) fn column_image(
@@ -139,6 +185,22 @@ impl C<'_, '_> {
                 if initial != Initial::Repeat {
                     continue;
                 }
+                let fields = self.module.world_use.fields(col.component);
+                if !fields.is_empty() {
+                    self.line(format_args!(
+                        "for (uint32_t row = 0; row < {}; ++row) {{",
+                        col.values.len()
+                    ));
+                    self.indent += 1;
+                    for &field in fields {
+                        let name = field_column(table, field);
+                        let value = self.field_value(col, col.values[0], field);
+                        self.line(format_args!("{name}[row] = {value};"));
+                    }
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                    continue;
+                }
                 let ty = Type::Record(col.component);
                 let name = column(table, col.component);
                 let value = self.prepared(col.values[0], ty, true);
@@ -178,6 +240,7 @@ impl C<'_, '_> {
             {
                 let ty = Type::Record(col.component);
                 if used != ColumnUse::Unused
+                    && self.module.world_use.fields(col.component).is_empty()
                     && !self.module.world_use.read_only(col.component)
                     && self.module.layouts.get(ty).owned
                 {

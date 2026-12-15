@@ -339,7 +339,13 @@ impl C<'_, '_> {
                     if shared_epoch {
                         self.line(format_args!("if (!projection_epoch) projection_epoch = recs_next_projection_epoch();"));
                     }
-                    self.line(format_args!("recs_projection_rows_{projection}[(uint32_t){entity}].input_version_{field} = {epoch};"));
+                    if self.scalar_projection_column(projection) {
+                        self.line(format_args!(
+                            "recs_projection_input_{field}[(uint32_t){entity}] = {epoch};"
+                        ));
+                    } else {
+                        self.line(format_args!("recs_projection_rows_{projection}[(uint32_t){entity}].input_version_{field} = {epoch};"));
+                    }
                     if condition.is_some() {
                         self.indent -= 1;
                         self.line(format_args!("}}"));
@@ -492,7 +498,9 @@ impl C<'_, '_> {
         let guarded = function.expression.is_some()
             && !plan.activation_handles_condition(index)
             && plan.row_guards.get(&function.scans.start) != Some(&index);
-        let state_only = reaction.is_none() && plan.work_activation.contains_key(&index);
+        let state_only = reaction.is_none()
+            && plan.work_activation.contains_key(&index)
+            && !self.state_dispatch.contains(index);
         if state_only {
             self.line(format_args!("if (recs_active_{index}) {{"));
             self.indent += 1;

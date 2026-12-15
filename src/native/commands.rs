@@ -6,10 +6,57 @@ pub(super) use transitions::Transition;
 use super::{ecs, layout, world};
 use crate::ir::{ConstantId, Flow, Key, Operation, Site, StaticKey, Type, ValueId};
 use crate::syntax::ast::DeclId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CommandId(pub usize);
+
+/// A statically live entity with invariant presence needs no deferred no-op.
+/// A command in any publication can defeat either proof.
+pub(super) fn noops(
+    hir: &crate::ir::Hir,
+    sites: &[Site],
+    bindings: &[Option<ValueId>],
+) -> HashSet<Site> {
+    if sites.iter().any(|site| matches!(site, Site::Flow(_))) {
+        return HashSet::new();
+    }
+    let mut mutations = HashSet::new();
+    let mut candidates = Vec::new();
+    for &site in sites {
+        let Site::Value(value) = site else {
+            continue;
+        };
+        let (entity, key, add, payload) = match hir.values[value.index()].operation {
+            Operation::Add(entity, entry) => (entity, entry.key, true, entry.value.is_some()),
+            Operation::Remove(entity, key) => (entity, key, false, false),
+            _ => continue,
+        };
+        let Key::Component(component) = key else {
+            continue;
+        };
+        mutations.insert((component, add));
+        if !payload
+            && let world::EntitySource::Static(entity) = world::entity_source(hir, bindings, entity)
+        {
+            candidates.push((site, entity, component, add));
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(site, entity, component, add)| {
+            (!mutations.contains(&(component, !add))
+                && hir.declarations[entity.index()]
+                    .initial_entries
+                    .clone()
+                    .any(|raw| {
+                        hir.initial_entries[raw as usize].key == StaticKey::Component(component)
+                    })
+                    == add)
+                .then_some(site)
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Action {

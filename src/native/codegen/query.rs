@@ -1,9 +1,13 @@
-use super::c::{C, c_type, t};
-use super::world::{column, scan_column};
-use crate::ir::{Site, Type};
+use super::c::{C, c_type, location, t};
+use super::world::{column, field_column, scan_column};
+use crate::ir::{FieldId, Site, Type};
 use crate::native::low::BlockId;
 use crate::native::world::{Availability, Binding, Handles, SmallScan};
 use std::fmt::Write;
+
+pub(super) fn scan_field(scan: usize, field: FieldId) -> String {
+    format!("q{scan}_field_{}", field.index())
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ScanClone<'a> {
@@ -35,6 +39,9 @@ impl ScanClone<'_> {
 impl C<'_, '_> {
     pub(super) fn scan_locals(&mut self, id: usize) {
         let scan = &self.module.scans[id];
+        if self.module.world_use.scans[id].cardinality.is_some() {
+            return;
+        }
         if scan.tables.is_empty() && !self.module.commands.creates_tables() {
             return;
         }
@@ -90,6 +97,16 @@ impl C<'_, '_> {
                 continue;
             }
             let name = scan_column(id, col.component);
+            let fields = self.module.world_use.fields(col.component);
+            if col.address && !fields.is_empty() {
+                let qualifier = self.column_qualifier(col.component);
+                for &field in fields {
+                    let name = scan_field(id, field);
+                    let ty = c_type(self.module.field_types[field.index()]);
+                    self.line(format_args!("{qualifier}{ty} *{name};"));
+                }
+                continue;
+            }
             if col.address {
                 let ty = c_type(Type::Record(col.component));
                 let qualifier = self.column_qualifier(col.component);
@@ -102,6 +119,10 @@ impl C<'_, '_> {
 
     pub(super) fn scan_start(&mut self, id: usize, next: BlockId) {
         let scan = &self.module.scans[id];
+        if self.module.world_use.scans[id].cardinality.is_some() {
+            self.line(format_args!("goto b{};", next.0));
+            return;
+        }
         self.begin_change_scan(
             id,
             scan.tables.is_empty() && !self.module.commands.creates_tables(),
@@ -154,7 +175,7 @@ impl C<'_, '_> {
         }
     }
 
-    fn scan_table(&mut self, id: usize, table: usize) {
+    pub(super) fn scan_table(&mut self, id: usize, table: usize) {
         let world = &self.module.world;
         let scan = &self.module.scans[id];
         let storage = &world.tables[table];
@@ -184,6 +205,15 @@ impl C<'_, '_> {
         for col in &plan.columns {
             let name = scan_column(id, col.component);
             let exists = storage.column(col.component).is_some();
+            let fields = self.module.world_use.fields(col.component);
+            if col.address && !fields.is_empty() {
+                for &field in fields {
+                    let name = scan_field(id, field);
+                    let base = field_column(table, field);
+                    self.line(format_args!("{name} = {base};"));
+                }
+                continue;
+            }
             match (col.address, col.availability, exists) {
                 (_, Availability::Never, _) | (false, Availability::Always, _) => {}
                 (true, _, true) => {
@@ -197,6 +227,10 @@ impl C<'_, '_> {
     }
 
     pub(super) fn scan_next(&mut self, id: usize, row: BlockId, end: BlockId, repeat: BlockId) {
+        if self.module.world_use.scans[id].cardinality.is_some() {
+            self.count_scan(id, end);
+            return;
+        }
         if self.module.scans[id].pair_driver {
             self.pair_driver_next(id, row, end, repeat);
             return;
@@ -300,6 +334,49 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+    }
+
+    fn count_scan(&mut self, id: usize, end: BlockId) {
+        let scan = &self.module.scans[id];
+        let plan = &self.module.world_use.scans[id];
+        let count = plan.cardinality.as_ref().unwrap();
+        let accumulator = count.accumulator.index();
+        let site = location(self.source, &self.lines, count.overflow);
+        self.services.failure = true;
+        self.line(format_args!("{{"));
+        self.indent += 1;
+        if !self.module.world.dynamic {
+            let rows: usize = scan
+                .tables
+                .iter()
+                .map(|&table| self.module.world.tables[table].entities.len())
+                .sum();
+            self.line(format_args!("const uint64_t rows = UINT64_C({rows});"));
+        } else if self.module.commands.creates_tables()
+            || (self.module.commands.migrates() && scan.tables.len() > 4)
+        {
+            let query = plan.query_match;
+            self.line(format_args!("uint64_t rows = 0;"));
+            self.line(format_args!(
+                "for (size_t table = 0; table < recs_matches_{query}_count; ++table)"
+            ));
+            self.line(format_args!(
+                "    rows += recs_matches_{query}[table].table->count;"
+            ));
+        } else {
+            self.line(format_args!("uint64_t rows = 0;"));
+            for &table in scan.tables.iter() {
+                if self.module.commands.migrates() {
+                    self.line(format_args!("rows += recs_table_{table}.count;"));
+                } else {
+                    self.line(format_args!("rows += w{table}_count;"));
+                }
+            }
+        }
+        self.line(format_args!("if (__builtin_add_overflow(l{accumulator}, rows, &l{accumulator})) recs_fail(\"N101\", {site}, \"integer overflow\");"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        self.line(format_args!("goto b{};", end.0));
     }
 
     fn changed_scan_next(&mut self, id: usize, row: BlockId, end: BlockId, repeat: BlockId) {
@@ -415,7 +492,7 @@ impl C<'_, '_> {
         self.acknowledge_row_reaction(scan);
     }
 
-    fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {
+    pub(super) fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {
         let scan = &self.module.scans[id];
         let world = &self.module.world;
         let plan = &self.module.world_use.scans[id];
@@ -437,7 +514,9 @@ impl C<'_, '_> {
             }
         }
         for &(local, binding) in &scan.bindings {
-            if !self.module.world_use.locals[local.index()] {
+            if !self.module.world_use.locals[local.index()]
+                || self.module.world_use.field_scan(local).is_some()
+            {
                 continue;
             }
             if self.bind_pair_row(id, local, binding) {

@@ -144,6 +144,11 @@ pub(super) enum Op {
     Time(Temp, bool, ValueId),
     Observe(Temp, ValueId),
     Derived(Temp, DeclId, ValueId),
+    NoopCommand {
+        site: Site,
+        out: Temp,
+        target: Temp,
+    },
     Command {
         site: Site,
         command: super::commands::CommandId,
@@ -284,6 +289,20 @@ pub(super) struct Module<'a> {
 }
 
 impl Module<'_> {
+    pub fn has_calculation(
+        &self,
+        hir: &crate::ir::Hir,
+        calculation: crate::ir::Calculation,
+    ) -> bool {
+        match calculation {
+            crate::ir::Calculation::Global(id) => self.functions[id.index()].is_some(),
+            crate::ir::Calculation::Field(field) => self
+                .projections
+                .contains_key(&hir.fields[field.index()].owner.index()),
+            crate::ir::Calculation::Membership(id) => self.projections.contains_key(&id.index()),
+        }
+    }
+
     pub fn stable(&self, mut id: PlaceId) -> bool {
         loop {
             match self.places[id.0].address {

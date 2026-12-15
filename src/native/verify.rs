@@ -32,6 +32,11 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
     )?;
 
     for id in ecs.schedule.work().chain(ecs.schedule.hooks()) {
+        if let Some(crate::ir::Trigger::Event(event, _)) = hir.declarations[id.index()].trigger
+            && !module.host.events.contains_key(&event.index())
+        {
+            continue;
+        }
         require(
             get(&module.functions, id.index())?.is_some(),
             "missing scheduled function",
@@ -89,8 +94,19 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
             bindings[local.index()] = Some(value);
         }
     }
+    let noops = if module
+        .steps
+        .iter()
+        .any(|step| matches!(step.op, Op::NoopCommand { .. }))
+    {
+        let sites: Vec<_> = ecs.command_sites().collect();
+        super::commands::noops(hir, &sites, &bindings)
+    } else {
+        Default::default()
+    };
     let mut verifier = Verifier {
         bindings,
+        noops,
         ecs,
         module,
         scopes: &spans,
@@ -228,6 +244,7 @@ struct Verifier<'a, 'h> {
     module: &'a Module<'h>,
     scopes: &'a [Range<u32>],
     bindings: Vec<Option<crate::ir::ValueId>>,
+    noops: std::collections::HashSet<Site>,
     temp_state: Vec<TempState>,
     block_scopes: Vec<Option<Option<LocalId>>>,
     step_used: Vec<bool>,
@@ -674,6 +691,17 @@ impl<'a> Verifier<'a, '_> {
                         "derived load origin",
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
+                }
+                Op::NoopCommand { site, out, target } => {
+                    self.sequence.see(Event::Command(*site))?;
+                    require(
+                        self.noops.contains(site)
+                            && !self.module.commands.sites.contains_key(site)
+                            && step.span == super::loans::span(self.ecs.hir, *site)
+                            && self.take(*target)? == Type::Entity
+                            && self.define(*out)? == Type::Unit,
+                        "unproved no-op command",
+                    )?;
                 }
                 Op::Command {
                     site,

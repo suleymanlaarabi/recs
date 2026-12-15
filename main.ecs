@@ -21,4 +21,5 @@ system LogFps {
     println("dt: {1 / dt}");
 }
 
+
 query Entities(e: entity, health: Health)

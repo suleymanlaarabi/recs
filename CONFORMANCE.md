@@ -283,3 +283,95 @@ byte range. A disjoint write returns the cached string without calling the
 formatter or allocator. Structural publications and missed writes refresh the
 cache through the ordinary calculation path. Hardware performance counters
 were unavailable.
+
+## Phase 4.1 ECS optimizations
+
+- Native lowering starts from scheduled work and hooks. Reads, subscriptions,
+  calls, and reachable event emissions bring in their targets. An event cycle
+  without a producer emits no handler or queue. An emission without a consumer
+  still evaluates its payload. The frontend checks every declaration.
+- Static table scans can use scalar field columns. A component qualifies when
+  the compiler proves direct field access, finds at least 32 rows in one
+  scanned table, and can store the accessed fields in at most half the record's
+  bytes. At most four fields are split. Tables can mix these columns with
+  ordinary component records. Whole records, loans, address observations and
+  dynamic migrations keep the typed record layout. Known migrating table
+  layouts also bind point access directly for up to four matching tables.
+- Adjacent work can share a loop when both scans have only infallible
+  row-local effects. The union of the tables preserves rows from either
+  query. The compiler emits at most four loop variants per pair, with at most
+  48 combined low-level steps and at least 64 shared rows. The 32-row test
+  regressed with fusion enabled, so the final threshold keeps those loops
+  separate. Exclusive state predicates share dispatch within a phase when
+  the active variant cannot change across the group.
+- Removing an absent component and adding an already present tag can omit
+  the command when liveness and composition are invariant. The stale receiver
+  fixture keeps the original deferred diagnostic and source location.
+  Cardinality aggregations use counts maintained by structural publications.
+  A single checked add preserves the result and overflow location of
+  repeated increments. The fixture covers negative seeds, new matches,
+  removal, despawn and overflow.
+- A repeated read in an expression can reuse a refreshed projection field.
+  The fixture checks six reads of the same field across three expressions
+  and four total recomputations across two fields. The generated C omits
+  the loan helper for the proved accesses. Static scalar projections can
+  separate the value column from cache versions. Publication can reuse up to
+  eight distinct compiled writer slots, ordered by entity, after initializing
+  the published snapshot. Dynamically selected sources and structural changes
+  can still require broader invalidation. An interpolation consisting of one
+  string and empty literals shares the string value.
+
+The [differential fixtures](src/native/tests/optimizations.rs) and
+[projection checks](src/native/tests/host.rs) compare outputs and diagnostics
+at `-O0` and `-O3`. The native acceptance script also checks standalone C,
+linked objects, and GCC AddressSanitizer and UndefinedBehaviorSanitizer.
+
+### Phase 4.1 release measurements
+
+The [paired benchmark](examples/measure-native.py) compares a release compiler
+from `353bdc3` with the optimized compiler on the same fixtures, from 16 to
+65,536 entities. Timing starts after the first virtual tick. Values are
+medians of seven interleaved samples after two warmups pinned to logical CPU 2
+on an Intel Core Ultra 9 185H. GCC 16.2.1 uses `-O3` with generic x86-64
+instructions and strict floating-point options.
+
+| Workload | Entities | Before | Optimized | Cycles per tick, before → optimized |
+| --- | ---: | ---: | ---: | ---: |
+| Update one field of a 64-byte component | 65,536 | 131.02 µs | 9.63 µs | 605,331 → 37,465 |
+| Accelerate and integrate | 64 | 21.06 ns | 16.61 ns | 87.8 → 67.1 |
+| Accelerate and integrate | 65,536 | 20.77 µs | 19.80 µs | 87,472 → 82,202 |
+| Remove a tag, count the matches and restore it | 65,536 | 21.26 µs | 8.42 ns | 98,456 → 47 |
+| Elide an absent removal and a duplicate tag addition | 65,536 | 2.99 ns | 1.51 ns | 21.5 → 14.8 |
+| Repeated scalar projection reads and one point write | 65,536 | 73.46 µs | 50.08 µs | 300,995 → 197,656 |
+| Publish and observe a projection after a point write | 65,536 | 194.29 µs | 43.54 µs | 812,177 → 182,744 |
+| Read a string interpolated with an empty literal | 65,536 | 15.85 ns | 9.73 ns | 72.1 → 47.0 |
+| Dispatch five exclusive state slots and transition | 64 | 13.19 ns | 11.84 ns | 44.3 → 40.7 |
+
+The field scan drops from 6,320 to 2,740 KiB peak RSS. Its GCC build took
+116.3 ms before and 119.1 ms after, and both executables are about 22 KiB.
+At 8,192 rows, where initialization uses emitted data rather than a fill loop,
+the file shrank from 546,720 to 87,976 bytes. The large fused case keeps its
+binary size and reduces branch misses from 2.05 to 1.04 per tick. The
+projection publication keeps its binary size, with a GCC build of 353.6 ms
+before and 360.3 ms after. The consumer's changed-query traversal still
+contributes to the reported tick time. The state dispatch result comes from a
+separate paired run validating the final branch layout and fusion threshold.
+
+The string reuse case removes all 511 allocations from measured ticks.
+Reading a formatted derivation every 64 ticks took 2.50 ns per tick and
+15,625 allocations across 999,999 ticks. Forcing evaluation on every write
+with the same final output took 17.73 ns per tick and 999,999 allocations.
+
+The GCC disassembly uses packed additions for the split scan and the shared
+loop. A direct C loop with the same storage, host and digest took 38,662
+cycles per field scan, compared with 39,046 generated cycles in separate
+paired runs. The fused loop used 82,891 cycles against 83,653 for its direct C
+equivalent. The cardinality kernel reads the matched table counts and checks
+one addition. Changes in table membership still pay their normal command
+publication costs.
+
+```sh
+cargo build --release --bin recs
+python3 examples/measure-native.py --phase4-baseline /path/to/353bdc3/recs \
+    --cpu 2 --warmups 2 --samples 7 --build-samples 3 --hardware 16 32 64 8192 65536
+```

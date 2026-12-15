@@ -1,4 +1,6 @@
 //! Closed-world storage and binding plans. Only used columns reach C emission.
+mod cardinality;
+mod fields;
 mod initial;
 mod small_scan;
 mod usage;

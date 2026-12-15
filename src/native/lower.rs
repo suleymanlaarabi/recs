@@ -11,22 +11,37 @@ use crate::ir::{
 };
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
     let mut command_sites: Vec<_> = ecs.command_sites().collect();
     command_sites.sort_unstable_by_key(super::commands::site_order);
     command_sites.dedup();
-    let mut module = lower_bodies(ecs, &command_sites)?;
-    if module.world.dynamic
-        && !module
+    let hir = ecs.hir;
+    let mut bindings = vec![None; hir.locals.len()];
+    for node in &hir.flows {
+        if let Flow::Bind(local, value, _) = node.kind {
+            bindings[local.index()] = Some(value);
+        }
+    }
+    let noops = super::commands::noops(hir, &command_sites, &bindings);
+    command_sites.retain(|site| !noops.contains(site));
+    let mut module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
+    if module.world.dynamic {
+        let reachable = module
             .steps
             .iter()
-            .any(|step| matches!(step.op, Op::Command { .. }))
-    {
-        // An empty scan or known branch can eliminate the final command site.
-        module = lower_bodies(ecs, &[])?;
+            .filter_map(|step| match step.op {
+                Op::Command { site, .. } => Some(site),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        let count = command_sites.len();
+        command_sites.retain(|site| reachable.contains(site));
+        if command_sites.len() != count {
+            module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
+        }
     }
-    let hir = ecs.hir;
     module.host = super::publication::Plan::bind(ecs, &module);
     bind_views(&mut module);
     module.loans = super::loans::Plan::bind(hir, &module);
@@ -47,22 +62,21 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     Ok(module)
 }
 
-fn lower_bodies<'a>(
+fn lower_bodies<'a, 'p>(
     ecs: &ecs::Module<'a>,
     command_sites: &[Site],
+    bindings: &'p [Option<ValueId>],
+    noops: &'p HashSet<Site>,
 ) -> Result<Module<'a>, super::layout::Error> {
     let hir = ecs.hir;
     let count = hir.declarations.len();
     let layouts = Layouts::compute(hir)?;
     let mut world = world::World::plan(hir, &layouts, !command_sites.is_empty())?;
-    let mut bindings = vec![None; hir.locals.len()];
-    for node in &hir.flows {
-        if let Flow::Bind(local, value, _) = node.kind {
-            bindings[local.index()] = Some(value);
-        }
+    let commands = super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, bindings)?;
+    let mut event_handlers = HashMap::<_, Vec<_>>::new();
+    for &(event, handler) in &hir.analysis.event_routes {
+        event_handlers.entry(event).or_default().push(handler);
     }
-    let commands =
-        super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, &bindings)?;
     let mut lower = Lower {
         hir,
         blocks: vec![None; hir.flows.len()],
@@ -70,20 +84,21 @@ fn lower_bodies<'a>(
             .schedule
             .work()
             .chain(ecs.schedule.hooks())
-            .chain(
-                hir.declaration_info
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, decl)| matches!(decl.kind, DeclarationKind::Derive))
-                    .map(|(i, _)| DeclId::from_index(i)),
-            )
+            .filter(|id| {
+                !matches!(
+                    hir.declarations[id.index()].trigger,
+                    Some(crate::ir::Trigger::Event(..))
+                )
+            })
             .collect(),
+        event_handlers,
         queued: vec![false; count],
         block_base: 0,
         scans: vec![None; hir.flows.len()],
         scan_locals: vec![None; hir.locals.len()],
         matches: vec![None; hir.queries.len()],
         bindings,
+        noops,
         place_ids: vec![None; hir.values.len()],
         place_path: Vec::new(),
         spine: Vec::new(),
@@ -132,36 +147,43 @@ fn lower_bodies<'a>(
     }
     let mut flows = Vec::new();
     let mut code = Vec::new();
-    for (index, info) in hir.declaration_info.iter().enumerate() {
-        if matches!(info.kind, DeclarationKind::Projection) {
-            lower.projection(index, &mut code);
-        }
-    }
     let mut cursor = 0;
     while let Some(&id) = lower.work.get(cursor) {
         cursor += 1;
-        lower.function(id, &mut flows, &mut code);
+        if world::projection(hir, id) {
+            lower.projection(id.index(), &mut code);
+        } else {
+            lower.function(id, &mut flows, &mut code);
+        }
     }
     Ok(lower.module)
 }
 
-struct Lower<'a> {
+struct Lower<'a, 'p> {
     hir: &'a Hir,
     module: Module<'a>,
     blocks: Vec<Option<BlockId>>,
     work: Vec<DeclId>,
+    event_handlers: HashMap<DeclId, Vec<DeclId>>,
     queued: Vec<bool>,
     block_base: usize,
     scans: Vec<Option<usize>>,
     scan_locals: Vec<Option<usize>>,
     matches: Vec<Option<std::rc::Rc<[usize]>>>,
-    bindings: Vec<Option<ValueId>>,
+    bindings: &'p [Option<ValueId>],
+    noops: &'p HashSet<Site>,
     place_ids: Vec<Option<PlaceId>>,
     place_path: Vec<(ValueId, crate::ir::FieldId)>,
     spine: Vec<ValueId>,
 }
 
-impl Lower<'_> {
+impl Lower<'_, '_> {
+    fn demand(&mut self, id: DeclId) {
+        if !std::mem::replace(&mut self.queued[id.index()], true) {
+            self.work.push(id);
+        }
+    }
+
     fn projection(&mut self, index: usize, code: &mut Vec<Step>) {
         let decl = &self.hir.declarations[index];
         let query = decl.query.unwrap();
@@ -175,7 +197,7 @@ impl Lower<'_> {
                 (local, world::Binding::of(self.hir, binding))
             })
             .collect();
-        let components = self.hir.queries[query.index()]
+        let components: Vec<_> = self.hir.queries[query.index()]
             .terms
             .clone()
             .filter_map(|term| {
@@ -186,6 +208,11 @@ impl Lower<'_> {
                 }
             })
             .collect();
+        for &(id, _) in &components {
+            if world::projection(self.hir, id) {
+                self.demand(id);
+            }
+        }
         let pairs = world::pair_terms(self.hir, query);
         let fields = decl
             .fields
@@ -343,6 +370,9 @@ impl Lower<'_> {
                     let pairs = world::pair_terms(self.hir, query);
                     let pair_driver = world::pair_driver(self.hir, query, &pairs);
                     let projections = world::projection_terms(self.hir, query);
+                    for &(id, _) in &projections {
+                        self.demand(id);
+                    }
                     self.module.scans.push(Scan {
                         query,
                         membership_filters: self.hir.membership_filters(query).map(|filters| {
@@ -398,6 +428,11 @@ impl Lower<'_> {
                 }
                 Flow::Emit(event, ref values, next) => {
                     let args = self.arguments(values.clone(), code);
+                    if let Some(handlers) = self.event_handlers.remove(&event) {
+                        for handler in handlers {
+                            self.demand(handler);
+                        }
+                    }
                     push(code, span, Op::Emit(event, args));
                     Exit::Jump(self.enqueue(next, flows))
                 }
@@ -448,8 +483,9 @@ impl Lower<'_> {
     ) -> Exit {
         let input = match self.hir.values[value.index()].operation {
             Operation::Access(entity, crate::ir::Key::Component(component)) => {
-                match world::entity_source(self.hir, &self.bindings, entity) {
-                    _ if self.module.projections.contains_key(&component.index()) => {
+                match world::entity_source(self.hir, self.bindings, entity) {
+                    _ if world::projection(self.hir, component) => {
+                        self.demand(component);
                         Presence::Dynamic(self.value(entity, code))
                     }
                     EntitySource::Static(entity)
@@ -658,9 +694,8 @@ impl Lower<'_> {
             Operation::Builtin(Builtin::Copy, args) => {
                 return self.value(self.hir.operands[args.start as usize], code);
             }
-            Operation::String(parts) if parts.len() == 1 => {
-                let part = self.hir.operands[parts.start as usize];
-                if self.hir.values[part.index()].ty == Type::String {
+            Operation::String(parts) => {
+                if let Some(part) = self.string_operand(parts.clone()) {
                     return self.value(part, code);
                 }
             }
@@ -705,11 +740,29 @@ impl Lower<'_> {
                     DeclarationKind::Derive
                 ) =>
             {
+                self.demand(*global);
                 Op::Derived(out, *global, id)
             }
             Operation::Variant { state, index } => Op::State(out, *state, *index, id),
             Operation::Time { elapsed } => Op::Time(out, *elapsed, id),
-            Operation::Changed(_) => Op::Observe(out, id),
+            Operation::Changed(args) => {
+                for arg in args.clone() {
+                    let mut source = self.hir.operands[arg as usize];
+                    while let Operation::Field(base, _) = self.hir.values[source.index()].operation
+                    {
+                        source = base;
+                    }
+                    if let Operation::Global(id) = self.hir.values[source.index()].operation
+                        && matches!(
+                            self.hir.declaration_info[id.index()].kind,
+                            DeclarationKind::Derive
+                        )
+                    {
+                        self.demand(id);
+                    }
+                }
+                Op::Observe(out, id)
+            }
             Operation::Local(_) | Operation::Global(_) | Operation::Field(_, _)
                 if matches!(value.place, crate::ir::Place::Addressable { .. }) =>
             {
@@ -772,9 +825,7 @@ impl Lower<'_> {
                 }
             }
             Operation::Call(callee, args) => {
-                if !std::mem::replace(&mut self.queued[callee.index()], true) {
-                    self.work.push(*callee);
-                }
+                self.demand(*callee);
                 Op::Call(out, *callee, self.arguments(args.clone(), code), id)
             }
             Operation::Builtin(op, args) => {
@@ -868,6 +919,14 @@ impl Lower<'_> {
         target: Option<Temp>,
         payload: Vec<(Payload, Temp)>,
     ) -> Op {
+        if self.noops.contains(&site) {
+            debug_assert!(payload.is_empty());
+            return Op::NoopCommand {
+                site,
+                out: out.expect("no-op command result"),
+                target: target.expect("no-op command receiver"),
+            };
+        }
         let start = self.module.payloads.len();
         self.module.payloads.extend(payload);
         Op::Command {
@@ -894,11 +953,8 @@ impl Lower<'_> {
                     Op::Literal(temp, Constant::String(text)),
                 );
                 temp
-            } else if parts.len() == 1
-                && self.hir.values[self.hir.operands[parts.start as usize].index()].ty
-                    == Type::String
-            {
-                self.value(self.hir.operands[parts.start as usize], code)
+            } else if let Some(part) = self.string_operand(parts.clone()) {
+                self.value(part, code)
             } else {
                 return (self.arguments(parts.clone(), code), Some(argument.span));
             }
@@ -908,6 +964,18 @@ impl Lower<'_> {
         let start = self.module.args.len();
         self.module.args.push(temp);
         (start..start + 1, None)
+    }
+
+    fn string_operand(&self, parts: std::ops::Range<u32>) -> Option<ValueId> {
+        let mut parts = parts
+            .map(|index| self.hir.operands[index as usize])
+            .filter(|value| match &self.hir.values[value.index()].operation {
+                Operation::Literal(Constant::String(text)) => !text.is_empty(),
+                Operation::String(parts) => !parts.is_empty(),
+                _ => true,
+            });
+        let part = parts.next()?;
+        (self.hir.values[part.index()].ty == Type::String && parts.next().is_none()).then_some(part)
     }
 
     fn static_text(&self, parts: std::ops::Range<u32>) -> Option<Box<str>> {

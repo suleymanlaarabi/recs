@@ -267,7 +267,8 @@ impl C<'_, '_> {
         ));
         self.indent -= 1;
         self.line(format_args!("}}"));
-        self.line(format_args!("static void recs_move_fill_{index}(void *to, uint32_t row, void *from, uint32_t old, uint32_t last) {{"));
+        // A transfer with hole filling always uses two distinct archetypes.
+        self.line(format_args!("static void recs_move_fill_{index}(void *restrict to, uint32_t row, void *restrict from, uint32_t old, uint32_t last) {{"));
         self.indent += 1;
         self.line(format_args!("{cty} *source = from;"));
         self.line(format_args!("(({cty} *)to)[row] = source[old];"));
@@ -324,6 +325,11 @@ impl C<'_, '_> {
             "const recs_slot *slot = recs_live_slot(entity);"
         ));
         self.line(format_args!("if (!slot) return {missing};"));
+        if self.fixed_archetype_route(component, address, bind) {
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            return;
+        }
         self.line(format_args!(
             "const recs_table *table = recs_tables[slot->table];"
         ));
@@ -348,6 +354,52 @@ impl C<'_, '_> {
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
+    }
+
+    fn fixed_archetype_route(&mut self, component: DeclId, address: bool, bind: bool) -> bool {
+        let world = &self.module.world;
+        if self.module.commands.creates_tables() {
+            return false;
+        }
+        let matches = world.tables.iter().enumerate().filter_map(|(id, table)| {
+            table
+                .signature_index(component)
+                .ok()
+                .map(|column| (id, column))
+        });
+        if !address && world.tables.len() <= 64 {
+            let mask = matches.fold(0u64, |mask, (id, _)| mask | (1 << id));
+            self.line(format_args!(
+                "return (UINT64_C({mask}) >> slot->table) & 1;"
+            ));
+            return true;
+        }
+        if !address {
+            return false;
+        }
+        let matches: Vec<_> = matches.take(5).collect();
+        if matches.len() > 4 {
+            return false;
+        }
+        let ty = c_type(Type::Record(component));
+        self.line(format_args!("switch (slot->table) {{"));
+        self.indent += 1;
+        for (table, column) in matches {
+            self.line(format_args!("case {table}:"));
+            self.indent += 1;
+            if bind {
+                let key = component.index();
+                self.line(format_args!("if (versions) {{ *versions = &recs_versions_{table}_{key}; *row = slot->row; }}"));
+            }
+            self.line(format_args!(
+                "return ({ty} *)recs_entries_{table}[{column}].base + slot->row;"
+            ));
+            self.indent -= 1;
+        }
+        self.line(format_args!("default: return NULL;"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+        true
     }
 
     pub(super) fn archetype_spawn(&mut self, id: usize, table: usize, command: &Command) {

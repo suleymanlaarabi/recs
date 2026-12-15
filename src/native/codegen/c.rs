@@ -23,10 +23,14 @@ pub(super) fn emit(
     let mut feedback_scans = module.feedback_scans().collect::<Vec<_>>();
     feedback_scans.sort_unstable();
     let feedback_projections = module.feedback_projections(&feedback_scans);
+    let fusions = super::fusion::Fusions::plan(module);
+    let state_dispatch = super::state_dispatch::StateDispatch::plan(module);
     let mut c = C {
         module,
         feedback_scans,
         feedback_projections,
+        fusions: &fusions,
+        state_dispatch: &state_dispatch,
         source,
         lines,
         out: String::new(),
@@ -80,6 +84,8 @@ pub(super) struct C<'a, 's> {
     pub(super) module: &'a Module<'a>,
     pub(super) feedback_scans: Vec<usize>,
     pub(super) feedback_projections: std::collections::BTreeSet<usize>,
+    pub(super) fusions: &'a super::fusion::Fusions,
+    pub(super) state_dispatch: &'a super::state_dispatch::StateDispatch,
     pub(super) source: &'s Source<'s>,
     pub(super) lines: Vec<usize>,
     pub(super) out: String,
@@ -249,6 +255,7 @@ impl C<'_, '_> {
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
             || !self.module.host.row_reactions.is_empty()
+            || !self.module.host.row_address_resources.is_empty()
             || self.module.host.uses_subscriptions()
             || self.has_changes()
         {
@@ -292,7 +299,9 @@ impl C<'_, '_> {
             self.out.push('\n');
         }
         for (index, function) in self.module.functions.iter().enumerate() {
-            if let Some(function) = function {
+            if let Some(function) = function
+                && !self.fusions.contains(index)
+            {
                 let signature = self.signature(index, function);
                 self.line(format_args!("{signature};"));
             }
@@ -305,6 +314,9 @@ impl C<'_, '_> {
             let Some(function) = function else {
                 continue;
             };
+            if self.fusions.contains(index) {
+                continue;
+            }
             if let Some(expr) = &function.expression
                 && !self.module.host.activation_handles_condition(index)
                 && !self
@@ -320,6 +332,7 @@ impl C<'_, '_> {
                 self.function(index, function);
             }
         }
+        self.fused_functions();
         self.host_helpers();
         self.feedback_helpers();
         if self.module.world.dynamic {
@@ -398,14 +411,14 @@ impl C<'_, '_> {
         s
     }
 
-    fn function(&mut self, index: usize, function: &Function) {
-        let signature = self.signature(index, function);
-        self.line(format_args!("{signature} {{"));
-        self.indent += 1;
+    pub(super) fn function_locals(&mut self, index: usize, function: &Function) {
         let inputs =
             function.parameters.len() + usize::from(self.module.host.handlers.contains_key(&index));
         for local in function.locals.iter().skip(inputs) {
             let index = local.index();
+            if self.module.world_use.field_scan(*local).is_some() {
+                continue;
+            }
             if self.module.storage[index] != Storage::Value && !self.module.world_use.locals[index]
             {
                 continue;
@@ -425,6 +438,13 @@ impl C<'_, '_> {
                 self.line(format_args!("uint32_t l{index}_row;"));
             }
         }
+    }
+
+    fn function(&mut self, index: usize, function: &Function) {
+        let signature = self.signature(index, function);
+        self.line(format_args!("{signature} {{"));
+        self.indent += 1;
+        self.function_locals(index, function);
         let first = if !function.scans.is_empty()
             && self
                 .module
@@ -449,6 +469,11 @@ impl C<'_, '_> {
         let mut named = vec![false; function.blocks.len()];
         let mut cloned = vec![false; function.blocks.len()];
         for id in function.scans.clone() {
+            if let Some(count) = &self.module.world_use.scans[id].cardinality {
+                for block in &count.body {
+                    cloned[block.0 - function.blocks.start] = true;
+                }
+            }
             if let Some(small) = &self.module.world_use.scans[id].small {
                 named[small.next.0 - function.blocks.start] = true;
                 for block in &small.blocks {
@@ -639,8 +664,26 @@ impl C<'_, '_> {
     }
 
     pub(super) fn steps(&mut self, range: std::ops::Range<usize>) {
+        let mut refreshed = Vec::new();
         for index in range {
             let step = &self.module.steps[index];
+            // These operations can change a source, enter a different capture
+            // scope, or rebind an alias. Start a new proof after each one.
+            if matches!(
+                step.op,
+                Op::Store(..)
+                    | Op::Call(..)
+                    | Op::Command { .. }
+                    | Op::Observe(..)
+                    | Op::Derived(..)
+                    | Op::ShortCircuit { .. }
+                    | Op::Emit(..)
+                    | Op::Transition(..)
+                    | Op::Bind(..)
+                    | Op::EndLocal(..)
+            ) {
+                refreshed.clear();
+            }
             match &step.op {
                 Op::Literal(out, constant) => {
                     let value = self.constant(constant, self.module.ty(*out), false);
@@ -651,7 +694,7 @@ impl C<'_, '_> {
                     self.line(format_args!("{} = {value};", t(*out)));
                 }
                 Op::Read { out, place, .. } => {
-                    self.refresh_projection_read(*place);
+                    self.refresh_projection_read(*place, &mut refreshed);
                     let site = Site::Value(self.module.places[place.0].origin);
                     let place = self.address(*place);
                     let ty = self.module.ty(*out);
@@ -861,6 +904,7 @@ impl C<'_, '_> {
                     }
                 }
                 Op::Derived(out, id, _) => self.load_derived(*out, *id),
+                Op::NoopCommand { out, .. } => self.line(format_args!("{} = 0;", t(*out))),
                 Op::Command {
                     command,
                     out,
@@ -981,6 +1025,13 @@ impl C<'_, '_> {
         let mut result = loop {
             match self.module.places[id.0].address {
                 Address::Local(local) => {
+                    if let Some(scan) = self.module.world_use.field_scan(local) {
+                        let [field] = path[..] else {
+                            unreachable!("proved single-field storage access");
+                        };
+                        let name = super::query::scan_field(scan, field);
+                        return format!("{name}[q{scan}_row]");
+                    }
                     let index = local.index();
                     break if self.module.storage[index] == Storage::Value {
                         format!("l{index}")

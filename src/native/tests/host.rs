@@ -199,6 +199,35 @@ system Back in Startup after Gone {
 }
 
 #[test]
+fn static_projection_refreshes_after_a_scan_write_without_an_entity_binding() {
+    let source = source(
+        r#"
+struct Score(value: i32 = 1)
+prefab Player { Score }
+tag Bonus()
+first: Player {}
+second: Player { Bonus }
+derive View for (score: Score) { value = score.value; }
+system ShowAndIncrement {
+    for view: View { print("{view.value}"); }
+    for score: Score { score.value += 1; }
+    println("");
+}
+"#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "3"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), b"11\n22\n33\n");
+    }
+}
+
+#[test]
 fn row_reactions_keep_field_invalidations_and_reset_on_reentry() {
     let source = source(
         r#"
@@ -1493,11 +1522,11 @@ derive Caption for (price: ActivePrice) {
 row { Switch: {true} Price: {2} }
 system Work in Startup {
     if let caption = row[Caption] {
-        println("{caption.active}:{caption.label}");
+        println("{caption.active}:{caption.label}/{caption.label}");
         if let toggle = row[Switch] { toggle.enabled = false; }
-        println("{caption.active}:{caption.label}");
+        println("{caption.active}:{caption.label}/{caption.label}");
         scale = 4;
-        println("{caption.active}:{caption.label}");
+        println("{caption.active}:{caption.label}/{caption.label}");
     }
 }
 "#,
@@ -1506,12 +1535,20 @@ system Work in Startup {
     let module = ecs::Module::new(&hir).unwrap();
     let mut machine = oracle::Machine::new(&module);
     machine.startup(&module).unwrap();
-    assert_eq!(machine.stdout, "true:6\nfalse:6\nfalse:10\n");
+    assert_eq!(machine.stdout, "true:6/6\nfalse:6/6\nfalse:10/10\n");
 
     let mut code = emit_c(&source, &hir).unwrap();
     let caption = declaration(&hir, &source, "Caption");
+    assert!(!code.contains("recs_fail_loan"));
     code.insert_str(0, "static unsigned fixture_refreshes;\n");
     for field in hir.declarations[caption].fields.clone() {
+        assert_eq!(
+            code.matches(&format!(
+                "recs_refresh_projection_{field}((recs_projection_{caption} *)l"
+            ))
+            .count(),
+            3
+        );
         let check = format!("if (row->version_{field} == version) return;");
         assert!(code.contains(&check));
         code = code.replace(&check, &format!("{check}\n    ++fixture_refreshes;"));

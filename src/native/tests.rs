@@ -815,6 +815,7 @@ system Start in Startup {
 
 mod conformance;
 mod host;
+mod optimizations;
 
 mod commands;
 mod relations;

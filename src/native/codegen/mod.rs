@@ -7,6 +7,7 @@ mod commands;
 mod dynamic_world;
 mod events;
 mod feedback;
+mod fusion;
 mod gcc;
 mod host;
 mod loans;
@@ -22,6 +23,7 @@ mod row_reactions;
 mod runner;
 mod scalar;
 mod state;
+mod state_dispatch;
 mod world;
 
 mod target;

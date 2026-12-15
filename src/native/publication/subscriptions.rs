@@ -13,6 +13,9 @@ impl Plan {
         let mut feedback = Vec::new();
         for dependency in &hir.analysis.dependencies {
             let owner = dependency.calculation;
+            if !module.has_calculation(hir, owner) {
+                continue;
+            }
             if dependency.dynamic && matches!(owner, Calculation::Field(_)) {
                 pending.push(owner);
             }
@@ -85,6 +88,9 @@ impl Plan {
         let mut functions = Vec::new();
         let mut ranges = Vec::new();
         for node in full {
+            if !module.has_calculation(hir, node) {
+                continue;
+            }
             match node {
                 Calculation::Global(id) => {
                     self.logged_derives.insert(id.index());

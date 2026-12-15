@@ -1,5 +1,5 @@
 //! Compile routes and identify storage required by reachable native code.
-use super::{Binding, Initial, SmallScan, World, record, small_scan};
+use super::{Binding, Initial, SmallScan, World, cardinality, record, small_scan};
 use crate::ir::{Hir, LocalId, Match, Origin, Type};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -44,6 +44,7 @@ pub(in crate::native) struct ScanUse {
     pub columns: Vec<ScanColumn>,
     pub query_match: usize,
     pub small: Option<SmallScan>,
+    pub cardinality: Option<cardinality::Cardinality>,
 }
 
 impl ScanUse {
@@ -84,6 +85,8 @@ pub(in crate::native) struct WorldUse {
     pub entity_arrays: Vec<bool>,
     pub migration_columns: Vec<bool>,
     pub query_matches: Vec<QueryMatch>,
+    pub field_columns: HashMap<DeclId, Vec<crate::ir::FieldId>>,
+    pub field_scans: Vec<Option<usize>>,
 }
 
 impl World {
@@ -276,6 +279,7 @@ impl WorldUse {
                     virtual_sources: false,
                     query_match: 0,
                     small: None,
+                    cardinality: None,
                 });
                 continue;
             }
@@ -377,17 +381,35 @@ impl WorldUse {
                 columns,
                 query_match: 0,
                 small: None,
+                cardinality: None,
             });
         }
+        let mut incoming = None;
         for (index, block) in module.blocks.iter().enumerate() {
-            if !world.dynamic
-                && let Exit::ScanNext { scan, row, end } = block.exit
+            if let Exit::ScanNext { scan, row, end } = block.exit
                 && module.scans[scan].pairs.is_empty()
                 && module.scans[scan].projections.is_empty()
                 && !module.host.row_reaction_scans.contains_key(&scan)
+                && !module.host.row_guards.contains_key(&scan)
+                && !hir.queries[module.scans[scan].query.index()].changed
             {
                 let plan = &mut result.scans[scan];
-                if !hir.queries[module.scans[scan].query.index()].changed {
+                if plan.columns.is_empty()
+                    && plan.source == Handles::Unused
+                    && !plan.virtual_sources
+                {
+                    let incoming = incoming.get_or_insert_with(|| {
+                        let mut counts = vec![0u8; module.blocks.len()];
+                        for block in &module.blocks {
+                            for target in block.exit.targets().into_iter().flatten() {
+                                counts[target.0] = counts[target.0].saturating_add(1);
+                            }
+                        }
+                        counts
+                    });
+                    plan.cardinality = cardinality::plan(module, incoming, BlockId(index), row);
+                }
+                if !world.dynamic {
                     plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
                 }
             }
@@ -512,8 +534,19 @@ impl WorldUse {
                 }
             }
         }
+        super::fields::plan(hir, module, &mut result);
         result.initial = result.initialization(hir, module);
         result
+    }
+
+    pub fn fields(&self, component: DeclId) -> &[crate::ir::FieldId] {
+        self.field_columns
+            .get(&component)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn field_scan(&self, local: LocalId) -> Option<usize> {
+        self.field_scans.get(local.index()).copied().flatten()
     }
 
     pub fn read_only(&self, component: DeclId) -> bool {

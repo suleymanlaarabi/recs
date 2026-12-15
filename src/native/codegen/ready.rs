@@ -8,7 +8,9 @@ impl C<'_, '_> {
     pub(super) fn ready_storage(&mut self) {
         let plan = &self.module.host;
         for work in plan.work_activation.keys() {
-            self.line(format_args!("static bool recs_active_{work};"));
+            if !self.state_dispatch.contains(*work) {
+                self.line(format_args!("static bool recs_active_{work};"));
+            }
         }
         let Some(last) = plan.ready_slots.values().max() else {
             return;
@@ -61,6 +63,9 @@ impl C<'_, '_> {
     pub(super) fn ready_helpers(&mut self) {
         let plan = &self.module.host;
         for (&work, activation) in &plan.work_activation {
+            if self.state_dispatch.contains(work) {
+                continue;
+            }
             self.line(format_args!("static void recs_activate_{work}(void) {{"));
             self.indent += 1;
             let active = self.emit_activation(activation);
@@ -84,7 +89,9 @@ impl C<'_, '_> {
 
     pub(super) fn initialize_ready(&mut self) {
         for work in self.module.host.work_activation.keys() {
-            self.line(format_args!("recs_activate_{work}();"));
+            if !self.state_dispatch.contains(*work) {
+                self.line(format_args!("recs_activate_{work}();"));
+            }
         }
     }
 
@@ -113,7 +120,18 @@ impl C<'_, '_> {
             if let Some(first) = pending.take() {
                 self.run_ready(first..rank);
             }
+            if let Some(work) = self.fusions.start(rank) {
+                self.line(format_args!("recs_fused_{work}();"));
+                continue;
+            }
+            if let Some(group) = self.state_dispatch.groups.get(&rank) {
+                self.run_state_group(group);
+                continue;
+            }
             match slot {
+                SlotKind::Work(id)
+                    if self.fusions.contains(id.index())
+                        || self.state_dispatch.contains(id.index()) => {}
                 SlotKind::Work(id) => self.invocation(id),
                 SlotKind::CadenceGroup => self.cadence_group(plan.slot_groups[&rank], None),
             }
@@ -121,6 +139,62 @@ impl C<'_, '_> {
         if let Some(first) = pending {
             self.run_ready(first..slots.end);
         }
+    }
+
+    fn run_state_group(&mut self, group: &super::state_dispatch::Group) {
+        let machine = group.machine;
+        if (3..=8).contains(&group.cases.len())
+            && group
+                .cases
+                .iter()
+                .enumerate()
+                .all(|(index, &(variant, _))| index == variant as usize)
+        {
+            // Group a dense prefix into pairs. The enclosing ranges let the
+            // second case use the complement of the first comparison.
+            self.line(format_args!("{{"));
+            self.indent += 1;
+            self.line(format_args!(
+                "const uint32_t active = recs_state_{machine}.active;"
+            ));
+            for cases in group.cases.chunks(2) {
+                let (variant, first) = cases[0];
+                let prefix = if variant == 0 { "" } else { "else " };
+                if let [_, (last, second)] = cases {
+                    let upper = last + 1;
+                    self.line(format_args!("{prefix}if (active < {upper}) {{"));
+                    self.indent += 1;
+                    self.line(format_args!("if (active == {variant}) {{"));
+                    self.indent += 1;
+                    self.invocation(first);
+                    self.indent -= 1;
+                    self.line(format_args!("}} else {{"));
+                    self.indent += 1;
+                    self.invocation(*second);
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                } else {
+                    self.line(format_args!("{prefix}if (active == {variant}) {{"));
+                    self.indent += 1;
+                    self.invocation(first);
+                }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        } else {
+            self.line(format_args!("switch (recs_state_{machine}.active) {{"));
+            self.indent += 1;
+            for &(variant, work) in &group.cases {
+                self.line(format_args!("case {variant}: {{"));
+                self.indent += 1;
+                self.invocation(work);
+                self.line(format_args!("break;"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
     }
 
     fn run_ready(&mut self, ranks: Range<u32>) {
