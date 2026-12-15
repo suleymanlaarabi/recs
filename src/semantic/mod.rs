@@ -63,8 +63,42 @@ pub(crate) fn analyze_inner(
     #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
     #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
 ) -> Result<Hir, Vec<Diagnostic>> {
+    let (hir, diagnostics) = analyze_recovering_inner(
+        source,
+        ast,
+        #[cfg(feature = "frontend-profile")]
+        stage,
+        #[cfg(feature = "frontend-profile")]
+        work,
+    );
+    if diagnostics.is_empty() {
+        Ok(hir)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// Run the full analysis and retain the HIR for editor features.
+/// Use `check` for a partially parsed AST.
+pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagnostic>) {
+    analyze_recovering_inner(
+        source,
+        ast,
+        #[cfg(feature = "frontend-profile")]
+        &mut |_| {},
+        #[cfg(feature = "frontend-profile")]
+        &mut crate::profile::Work::new(),
+    )
+}
+
+fn analyze_recovering_inner(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
+    #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
+) -> (Hir, Vec<Diagnostic>) {
     if !ast.matches_source(source) {
-        return Err(vec![Diagnostic::new(
+        return (Hir::default(), vec![Diagnostic::new(
             "E006",
             start_of(source),
             "AST belongs to different source text",
@@ -107,12 +141,7 @@ pub(crate) fn analyze_inner(
     if diagnostics.is_empty() {
         stage(crate::profile::Stage::Verify);
     }
-    let diagnostics = diagnostics.finish();
-    if diagnostics.is_empty() {
-        Ok(hir)
-    } else {
-        Err(diagnostics)
-    }
+    (hir, diagnostics.finish())
 }
 
 fn start_of(source: &Source<'_>) -> Span {

@@ -171,7 +171,7 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         self.require(Kind::Equal, "expected = before the initializer")?;
         let value = self.expr()?;
-        self.require(Kind::Semicolon, "end the declaration with ;")?;
+        self.statement_end("end the declaration with ;")?;
         Ok((name, ty, value))
     }
 

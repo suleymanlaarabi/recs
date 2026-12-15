@@ -1,9 +1,8 @@
 //! Context-aware completion.
 //!
 //! The cursor gets a placeholder identifier and the text is indexed again: the
-//! role recorded for the placeholder says what may appear there. When the
-//! compiler drops the enclosing statement, a `;` is appended and the text is
-//! tried again; tokens before the cursor are the last resort.
+//! role recorded for the placeholder says what may appear there. Tokens before
+//! the cursor provide context when the parser cannot recover a declaration.
 
 use std::collections::HashMap;
 
@@ -30,10 +29,17 @@ pub struct Request<'a> {
 pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     let text = request.text;
     let offset = (request.offset as usize).min(text.len()) as u32;
-    if in_comment_or_string(text, offset) {
+    let Ok(source) = Source::new(FileId(0), "", text) else {
+        return Vec::new();
+    };
+    if !text.is_char_boundary(offset as usize) {
         return Vec::new();
     }
-    let (ix, patched) = context(text, offset);
+    let tokens = recs::syntax::tokens(&source);
+    if in_comment_or_string(text, offset, &tokens) {
+        return Vec::new();
+    }
+    let (ix, patched) = context(text, offset, &tokens);
     let Some(completion) = &ix.completion else {
         return Vec::new();
     };
@@ -51,37 +57,17 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
 }
 
 /// Index the text with the cursor placeholder and return the context.
-pub fn context(text: &str, offset: u32) -> (Index, String) {
+fn context(text: &str, offset: u32, tokens: &[recs::syntax::Token]) -> (Index, String) {
     let at = offset as usize;
     let patched = format!("{}{CURSOR}{}", &text[..at], &text[at..]);
-    let ix = index::build(&patched, Some(offset));
-    if ix.completion.is_some() {
-        return (ix, patched);
+    let mut ix = index::build(&patched, Some(offset));
+    if ix.completion.is_none() {
+        ix.completion = fallback(text, offset, tokens, &ix);
     }
-    // The compiler drops a statement without `;`: terminate the line.
-    let eol = text[at..].find('\n').map_or(text.len(), |i| at + i);
-    let line_rest = text[at..eol].trim_end();
-    if line_rest.ends_with([';', '{']) {
-        let mut ix = ix;
-        ix.completion = fallback(text, offset, &ix);
-        return (ix, patched);
-    }
-    let eol = at + text[at..eol].trim_end().len();
-    let terminated = format!("{}{CURSOR}{};{}", &text[..at], &text[at..eol], &text[eol..]);
-    let ix2 = index::build(&terminated, Some(offset));
-    if ix2.completion.is_some() {
-        return (ix2, terminated);
-    }
-    let mut ix = ix;
-    ix.completion = fallback(text, offset, &ix);
     (ix, patched)
 }
 
-fn in_comment_or_string(text: &str, offset: u32) -> bool {
-    let Ok(source) = Source::new(FileId(0), "", text) else {
-        return true;
-    };
-    let tokens = recs::syntax::tokens(&source);
+fn in_comment_or_string(text: &str, offset: u32, tokens: &[recs::syntax::Token]) -> bool {
     let index = tokens.partition_point(|t| t.end < offset);
     if let Some(token) = tokens.get(index)
         && token.kind == K::Text
@@ -96,29 +82,35 @@ fn in_comment_or_string(text: &str, offset: u32) -> bool {
     } else {
         tokens[index - 1].end.min(offset) as usize
     };
-    let gap = &text[gap_start..offset as usize];
-    let line = gap.rsplit('\n').next().unwrap_or(gap);
-    if line.contains("//") {
-        return true;
+    let mut gap = text[gap_start..offset as usize].trim_start();
+    while let Some(comment) = gap.strip_prefix("//").or_else(|| gap.strip_prefix("/*")) {
+        let end = if gap.starts_with("//") {
+            comment.find(['\r', '\n']).map(|end| end + 1)
+        } else {
+            comment.find("*/").map(|end| end + 2)
+        };
+        let Some(end) = end else {
+            return true;
+        };
+        gap = comment[end..].trim_start();
     }
-    match (gap.rfind("/*"), gap.rfind("*/")) {
-        (Some(open), Some(close)) => open > close,
-        (Some(_), None) => true,
-        _ => false,
-    }
+    false
 }
 
 // ----- token fallback --------------------------------------------------------------
 
-fn fallback(text: &str, offset: u32, ix: &Index) -> Option<Completion> {
-    let source = Source::new(FileId(0), "", text).ok()?;
-    let tokens = recs::syntax::tokens(&source);
+fn fallback(text: &str, offset: u32, tokens: &[recs::syntax::Token], ix: &Index) -> Option<Completion> {
+    // The lexer always appends a zero-width EOF token.
+    let tokens = &tokens[..tokens.len() - 1];
     let mut end = tokens.partition_point(|t| t.end <= offset);
     let mut start = offset;
     if end > 0 {
         let last = tokens[end - 1];
         let word = &text[last.start as usize..last.end as usize];
-        if last.end == offset && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !word.as_bytes()[0].is_ascii_digit() {
+        if last.end == offset
+            && word.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
             start = last.start;
             end -= 1;
         }
@@ -1122,18 +1114,29 @@ impl Collector<'_> {
     }
 
     fn finish(self, request: &Request<'_>) -> Vec<CompletionItem> {
-        let range = request.lines.range(request.text, Span::new(self.completion.span.start, self.offset));
+        let span = Span::new(self.completion.span.start, self.offset);
+        let range = request.lines.range(request.text, span);
+        let prefix = request.text.get(span.start as usize..span.end as usize).unwrap_or_default();
+        let starts_with_prefix = |item: &Item| {
+            item.filter.as_deref().unwrap_or(&item.label)
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
         let mut items = self.items;
-        items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
+        items.sort_by(|a, b| {
+            starts_with_prefix(b).cmp(&starts_with_prefix(a))
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| a.label.cmp(&b.label))
+        });
         let mut seen = std::collections::HashSet::new();
         items.retain(|item| seen.insert(item.label.clone()));
         items
             .into_iter()
             .enumerate()
             .map(|(rank, item)| {
-                let new_text = item.insert.clone().unwrap_or_else(|| item.label.clone());
+                let new_text = item.insert.unwrap_or_else(|| item.label.clone());
                 CompletionItem {
-                    label: item.label.clone(),
+                    label: item.label,
                     label_details: Some(CompletionItemLabelDetails {
                         detail: item.detail,
                         description: item.description,

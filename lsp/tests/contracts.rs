@@ -58,6 +58,16 @@ fn completion_follows_the_syntactic_role() {
 }
 
 #[test]
+fn completion_survives_incomplete_code_at_eof() {
+    assert_eq!(top("s§", 1), ["system"]);
+    assert_eq!(top("t§", 1), ["tag"]);
+    assert_eq!(top("system A for (pos: Position) {\n    pos.x§", 1), ["x"]);
+    assert_eq!(top("system A {\n    let hp = Health { 1 };\n    hp.v§", 1), ["value"]);
+    assert!(labels("// s§").is_empty());
+    assert!(labels("/* // */ s§").iter().any(|label| label == "system"));
+}
+
+#[test]
 fn completion_ranks_by_expected_type() {
     // A condition expects bool: the bool global and state variants come first.
     let condition = top("system A {\n    if § {\n    }\n}\n", 4);
@@ -78,6 +88,27 @@ fn utf16_positions_round_trip_after_non_ascii_text() {
     let position = lines.position(text, offset);
     assert_eq!(position, Position::new(2, 11));
     assert_eq!(lines.offset(text, position), offset);
+}
+
+#[test]
+fn incremental_line_index_matches_a_rebuild() {
+    for encoding in [Encoding::Utf8, Encoding::Utf16] {
+        let mut text = "first\r\nα😀 second\nthird\n".to_owned();
+        let mut lines = Lines::new(&text, encoding);
+        for (start, end, replacement) in [
+            (Position::new(0, 5), Position::new(1, 0), "\n// new\r\n"),
+            (Position::new(1, 0), Position::new(2, 0), ""),
+            (Position::new(1, 0), Position::new(1, 0), "🚀\n"),
+            (Position::new(4, 0), Position::new(4, 0), "end"),
+        ] {
+            lines.apply(&mut text, lsp_types::Range::new(start, end), replacement);
+            let rebuilt = Lines::new(&text, encoding);
+            assert_eq!(lines.line_count(), rebuilt.line_count());
+            for byte in 0..=text.len() as u32 {
+                assert_eq!(lines.position(&text, byte), rebuilt.position(&text, byte));
+            }
+        }
+    }
 }
 
 #[test]

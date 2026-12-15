@@ -10,7 +10,7 @@ pub mod ir;
 pub mod native;
 pub mod semantic;
 
-pub use semantic::{analyze, check};
+pub use semantic::{analyze, analyze_recovering, check};
 
 /// Parse and lower a source into the typed frontend representation.
 pub fn lower(source: &source::Source<'_>) -> Result<ir::Hir, Vec<source::Diagnostic>> {

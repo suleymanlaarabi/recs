@@ -28,3 +28,11 @@ system Coucou every 16ms {
         emit Hit(e, 12);
     }
 }
+
+system AA {
+    for e in Entities {
+        if let h = e[Health] {
+            h.value = 12;
+        }
+    }
+}

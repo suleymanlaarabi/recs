@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use recs::ir::{Hir, Type};
-use recs::source::{FileId, Source};
+use recs::source::{Diagnostic, FileId, Source};
 use recs::syntax::ast::*;
 
 use crate::model::{self, *};
@@ -25,10 +25,27 @@ pub fn build(text: &str, cursor: Option<u32>) -> Index {
         return Index::default();
     };
     let hir = catch_unwind(AssertUnwindSafe(|| recs::check(&source, &ast).0)).ok();
-    let mut walk = Walk::new(&source, &ast, hir.as_ref(), cursor);
+    walk(&source, &ast, hir.as_ref(), cursor)
+}
+
+/// Share parsing and type checking between push diagnostics and the index.
+pub(crate) fn analyze(text: &str) -> (Index, Vec<Diagnostic>) {
+    let source = match Source::new(FileId(0), "", text) {
+        Ok(source) => source,
+        Err(error) => return (Index::default(), vec![error]),
+    };
+    let (ast, syntax) = recs::parse_partial(&source);
+    let (hir, diagnostics) = if syntax.is_empty() {
+        recs::analyze_recovering(&source, &ast)
+    } else {
+        (recs::check(&source, &ast).0, syntax)
+    };
+    (walk(&source, &ast, Some(&hir), None), diagnostics)
+}
+
+fn walk(source: &Source<'_>, ast: &Ast<'_>, hir: Option<&Hir>, cursor: Option<u32>) -> Index {
+    let mut walk = Walk::new(source, ast, hir, cursor);
     walk.run();
-    // Source order: lookups binary-search, and references sharing a span sit together.
-    walk.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
     walk.ix
 }
 
@@ -63,6 +80,8 @@ struct Walk<'a, 's> {
     loops: u32,
     in_fn: bool,
     cursor: Option<u32>,
+    focus: Option<model::Span>,
+    expr_depth: u16,
 }
 
 fn sp(span: recs::source::Span) -> model::Span {
@@ -71,17 +90,28 @@ fn sp(span: recs::source::Span) -> model::Span {
 
 impl<'a, 's> Walk<'a, 's> {
     fn new(source: &'a Source<'s>, ast: &'a Ast<'s>, hir: Option<&'a Hir>, cursor: Option<u32>) -> Self {
+        let focus = cursor.and_then(|offset| {
+            ast.declarations()
+                .find_map(|(_, node)| (node.span.start <= offset && offset <= node.span.end).then(|| sp(node.span)))
+        });
+        let needed = |span: recs::source::Span| {
+            cursor.is_none() || focus.is_some_and(|focus| focus.start <= span.start && span.end <= focus.end)
+        };
         let mut types = HashMap::new();
         let mut local_types = HashMap::new();
         if let Some(hir) = hir {
-            types.reserve(hir.values.len());
+            if cursor.is_none() {
+                types.reserve(hir.values.len());
+            }
             for value in &hir.values {
-                if value.ty != Type::Error {
+                if value.ty != Type::Error && needed(value.span) {
                     types.entry(sp(value.span)).or_insert(value.ty);
                 }
             }
             for local in &hir.locals {
-                local_types.insert(sp(local.span), local.ty);
+                if needed(local.span) {
+                    local_types.insert(sp(local.span), local.ty);
+                }
             }
         }
         Self {
@@ -99,6 +129,8 @@ impl<'a, 's> Walk<'a, 's> {
             loops: 0,
             in_fn: false,
             cursor,
+            focus,
+            expr_depth: 0,
         }
     }
 
@@ -195,7 +227,7 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn fold(&mut self, span: recs::source::Span) {
-        if self.slice(sp(span)).contains('\n') {
+        if self.cursor.is_none() && self.slice(sp(span)).contains('\n') {
             self.ix.folds.push(sp(span));
         }
     }
@@ -255,12 +287,23 @@ impl<'a, 's> Walk<'a, 's> {
             self.members(index);
         }
         for index in 0..count {
+            let node = self.ast.declaration(DeclId::from_index(index));
+            if !self.in_focus(node.span) && matches!(node.kind, Decl::System { .. } | Decl::Handler { .. }) {
+                continue;
+            }
             self.declaration(index);
         }
         self.query_bindings();
-        self.comment_folds();
-        self.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
-        self.ix.folds.sort_by_key(|s| s.start);
+        if self.cursor.is_none() {
+            self.comment_folds();
+            // Lookups binary-search references and folds in source order.
+            self.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
+            self.ix.folds.sort_by_key(|s| s.start);
+        }
+    }
+
+    fn in_focus(&self, span: recs::source::Span) -> bool {
+        self.cursor.is_none() || self.focus == Some(sp(span))
     }
 
     fn decl_type(&self, index: usize) -> Type {
@@ -436,7 +479,9 @@ impl<'a, 's> Walk<'a, 's> {
                 if let Some(result) = result {
                     self.type_ref(result, false);
                 }
-                self.block(body);
+                if self.in_focus(node.span) {
+                    self.block(body);
+                }
             }
             Decl::Query { name, terms } => {
                 decl_name(self, name, Role::NewName);
@@ -936,6 +981,16 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn expr(&mut self, id: ExprId, ctx: Ctx) {
+        // Left-associative and postfix chains can exceed the parser's nesting depth.
+        if self.expr_depth >= 384 {
+            return;
+        }
+        self.expr_depth += 1;
+        self.expr_inner(id, ctx);
+        self.expr_depth -= 1;
+    }
+
+    fn expr_inner(&mut self, id: ExprId, ctx: Ctx) {
         let node = *self.ast.expression(id);
         match node.kind {
             Expr::Name(name) => self.value_name(name, &ctx),

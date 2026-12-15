@@ -1,10 +1,12 @@
 //! LSP loop: documents, requests and the diagnostics worker.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use std::thread;
 
+use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{self as note, Notification as _};
 use lsp_types::request::{self as req, Request as _};
@@ -12,12 +14,14 @@ use lsp_types::*;
 use serde_json::Value;
 
 use crate::model::{Access, Index, Span};
-use crate::text::{self, Encoding, Lines};
+use crate::text::{Encoding, Lines};
 use crate::{actions, complete, diagnostics, hints, hover, index, nav, tokens};
 
 struct Document {
     text: String,
     version: i32,
+    revision: u64,
+    check_at: Option<Instant>,
     lines: Lines,
     index: Option<Rc<Index>>,
 }
@@ -30,10 +34,20 @@ impl Document {
     }
 }
 
+const CHECK_DELAY: Duration = Duration::from_millis(35);
+
 struct Job {
     uri: Uri,
-    version: i32,
+    revision: u64,
     text: String,
+    lines: Lines,
+}
+
+struct Checked {
+    uri: Uri,
+    revision: u64,
+    index: Option<Index>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 pub struct Server {
@@ -41,7 +55,11 @@ pub struct Server {
     documents: HashMap<Uri, Document>,
     encoding: Encoding,
     snippets: bool,
-    jobs: mpsc::Sender<Option<Job>>,
+    revision: u64,
+    jobs: Sender<Job>,
+    checked: Receiver<Checked>,
+    checking: bool,
+    wakeup: Receiver<Instant>,
 }
 
 pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
@@ -52,7 +70,11 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
         }),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::INCREMENTAL)),
         completion_provider: Some(CompletionOptions {
-            trigger_characters: Some([".", ":", "(", "[", "&", "!", "?"].map(String::from).to_vec()),
+            trigger_characters: Some(
+                (b'a'..=b'z').chain(b'A'..=b'Z').chain(b"_.:([&!?".iter().copied())
+                    .map(|byte| char::from(byte).to_string())
+                    .collect(),
+            ),
             ..CompletionOptions::default()
         }),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
@@ -116,57 +138,48 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     };
     connection.initialize_finish(id, serde_json::to_value(result)?)?;
 
-    let (jobs, receiver) = mpsc::channel::<Option<Job>>();
-    let sender = connection.sender.clone();
+    let (jobs, receiver) = bounded(1);
+    let (results, checked) = bounded(1);
     let worker = thread::Builder::new()
         .name("recs-diagnostics".into())
-        .spawn(move || diagnostics_worker(receiver, sender, encoding))?;
+        .spawn(move || diagnostics_worker(receiver, results))?;
 
     let mut server = Server {
         connection,
         documents: HashMap::new(),
         encoding,
         snippets,
+        revision: 0,
         jobs,
+        checked,
+        checking: false,
+        wakeup: never(),
     };
-    server.main_loop()?;
-    let _ = server.jobs.send(None);
+    let result = server.main_loop();
     drop(server);
     let _ = worker.join();
+    result?;
     io.join()?;
     Ok(())
 }
 
-/// Check the newest text of each document; older queued versions are skipped.
-fn diagnostics_worker(receiver: mpsc::Receiver<Option<Job>>, sender: crossbeam_channel::Sender<Message>, encoding: Encoding) {
-    while let Ok(Some(first)) = receiver.recv() {
-        let mut pending: Vec<Job> = vec![first];
-        let mut stop = false;
-        while let Ok(next) = receiver.try_recv() {
-            match next {
-                Some(job) => {
-                    pending.retain(|j| j.uri != job.uri);
-                    pending.push(job);
-                }
-                None => stop = true,
-            }
-        }
-        for job in pending {
-            let lines = Lines::new(&job.text, encoding);
-            let compiled = diagnostics::compile(&job.text);
-            let ix = index::build(&job.text, None);
-            let diagnostics = diagnostics::convert(&job.uri, &job.text, &lines, &ix, &compiled);
-            let params = PublishDiagnosticsParams {
-                uri: job.uri,
-                diagnostics,
-                version: Some(job.version),
-            };
-            let notification = Notification::new(note::PublishDiagnostics::METHOD.into(), params);
-            if sender.send(Message::Notification(notification)).is_err() {
-                return;
-            }
-        }
-        if stop {
+fn diagnostics_worker(receiver: Receiver<Job>, sender: Sender<Checked>) {
+    while let Ok(job) = receiver.recv() {
+        let (index, diagnostics) = catch_unwind(AssertUnwindSafe(|| {
+            let (index, compiled) = index::analyze(&job.text);
+            let diagnostics = diagnostics::convert(&job.uri, &job.text, &job.lines, &index, &compiled);
+            (Some(index), diagnostics)
+        }))
+        .unwrap_or_else(|_| {
+            (None, vec![Diagnostic {
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(NumberOrString::String("I000".into())),
+                source: Some("recs".into()),
+                message: "internal compiler error while checking this file".into(),
+                ..Diagnostic::default()
+            }])
+        });
+        if sender.send(Checked { uri: job.uri, revision: job.revision, index, diagnostics }).is_err() {
             return;
         }
     }
@@ -174,34 +187,81 @@ fn diagnostics_worker(receiver: mpsc::Receiver<Option<Job>>, sender: crossbeam_c
 
 impl Server {
     fn main_loop(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
-        while let Ok(message) = self.connection.receiver.recv() {
-            match message {
-                Message::Request(request) => {
-                    if self.connection.handle_shutdown(&request)? {
-                        return Ok(());
+        loop {
+            select! {
+                recv(self.connection.receiver) -> message => match message {
+                    Ok(Message::Request(request)) => {
+                        if self.connection.handle_shutdown(&request)? {
+                            return Ok(());
+                        }
+                        let id = request.id.clone();
+                        let result = catch_unwind(AssertUnwindSafe(|| self.request(request)))
+                            .unwrap_or_else(|_| Err((ErrorCode::InternalError, "internal error while handling the request".into())));
+                        let response = match result {
+                            Ok(value) => Response::new_ok(id, value),
+                            Err((code, message)) => Response::new_err(id, code as i32, message),
+                        };
+                        self.connection.sender.send(Message::Response(response))?;
                     }
-                    let id = request.id.clone();
-                    let response = match self.request(request) {
-                        Ok(value) => Response::new_ok(id, value),
-                        Err((code, message)) => Response::new_err(id, code as i32, message),
-                    };
-                    self.connection.sender.send(Message::Response(response))?;
+                    Ok(Message::Notification(notification)) => self.notification(notification),
+                    Ok(Message::Response(_)) => {}
+                    Err(_) => return Ok(()),
+                },
+                recv(self.checked) -> result => {
+                    self.checking = false;
+                    self.publish(result?)?;
+                    self.check_ready();
                 }
-                Message::Notification(notification) => self.notification(notification),
-                Message::Response(_) => {}
+                recv(self.wakeup) -> _ => self.check_ready(),
             }
         }
-        Ok(())
     }
 
-    fn schedule(&self, uri: &Uri) {
-        if let Some(document) = self.documents.get(uri) {
-            let _ = self.jobs.send(Some(Job {
-                uri: uri.clone(),
-                version: document.version,
-                text: document.text.clone(),
-            }));
+    fn check_ready(&mut self) {
+        if self.checking {
+            return;
         }
+        let Some((at, (uri, document))) = self.documents.iter_mut()
+            .filter_map(|(uri, document)| Some((document.check_at?, (uri, document))))
+            .min_by_key(|(at, _)| *at)
+        else {
+            self.wakeup = never();
+            return;
+        };
+        let delay = at.saturating_duration_since(Instant::now());
+        if !delay.is_zero() {
+            self.wakeup = after(delay);
+            return;
+        }
+        self.wakeup = never();
+        document.check_at = None;
+        self.checking = self.jobs.send(Job {
+            uri: uri.clone(),
+            revision: document.revision,
+            text: document.text.clone(),
+            lines: document.lines.clone(),
+        }).is_ok();
+    }
+
+    fn publish(&mut self, checked: Checked) -> Result<(), crossbeam_channel::SendError<Message>> {
+        let Some(document) = self.documents.get_mut(&checked.uri) else {
+            return Ok(());
+        };
+        if document.revision != checked.revision {
+            return Ok(());
+        }
+        if document.index.is_none() {
+            document.index = checked.index.map(Rc::new);
+        }
+        let params = PublishDiagnosticsParams {
+            uri: checked.uri,
+            diagnostics: checked.diagnostics,
+            version: Some(document.version),
+        };
+        self.connection.sender.send(Message::Notification(Notification::new(
+            note::PublishDiagnostics::METHOD.into(),
+            params,
+        )))
     }
 
     fn notification(&mut self, notification: Notification) {
@@ -212,16 +272,19 @@ impl Server {
                 };
                 let document = params.text_document;
                 let lines = Lines::new(&document.text, self.encoding);
+                self.revision += 1;
                 self.documents.insert(
                     document.uri.clone(),
                     Document {
                         text: document.text,
                         version: document.version,
+                        revision: self.revision,
+                        check_at: Some(Instant::now()),
                         lines,
                         index: None,
                     },
                 );
-                self.schedule(&document.uri);
+                self.check_ready();
             }
             note::DidChangeTextDocument::METHOD => {
                 let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(notification.params) else {
@@ -231,16 +294,24 @@ impl Server {
                 let Some(document) = self.documents.get_mut(&uri) else {
                     return;
                 };
+                if params.text_document.version <= document.version {
+                    return;
+                }
                 for change in params.content_changes {
                     match change.range {
-                        Some(range) => text::apply(&mut document.text, &document.lines, range, &change.text),
-                        None => document.text = change.text,
+                        Some(range) => document.lines.apply(&mut document.text, range, &change.text),
+                        None => {
+                            document.text = change.text;
+                            document.lines = Lines::new(&document.text, self.encoding);
+                        }
                     }
-                    document.lines = Lines::new(&document.text, self.encoding);
                 }
                 document.version = params.text_document.version;
                 document.index = None;
-                self.schedule(&uri);
+                self.revision += 1;
+                document.revision = self.revision;
+                document.check_at = Some(Instant::now() + CHECK_DELAY);
+                self.check_ready();
             }
             note::DidCloseTextDocument::METHOD => {
                 if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(notification.params) {
@@ -254,6 +325,7 @@ impl Server {
                         note::PublishDiagnostics::METHOD.into(),
                         clear,
                     )));
+                    self.check_ready();
                 }
             }
             _ => {}
@@ -304,13 +376,7 @@ impl Server {
                 let params: SignatureHelpParams = parse(request.params)?;
                 let (document, offset) = self.at(&params.text_document_position_params)?;
                 let ix = document.index();
-                let mut help = hints::signature_help(&ix, &document.text, offset);
-                if help.is_none() {
-                    // The statement may lack its `;` while it is being typed.
-                    let terminated = terminate_line(&document.text, offset);
-                    let ix = index::build(&terminated, None);
-                    help = hints::signature_help(&ix, &terminated, offset);
-                }
+                let help = hints::signature_help(&ix, &document.text, offset);
                 ok(help.map(|s| SignatureHelp {
                     signatures: vec![SignatureInformation {
                         label: s.label,
@@ -567,19 +633,6 @@ impl Server {
         let offset = document.lines.offset(&document.text, position.position);
         Ok((document, offset))
     }
-}
-
-/// The text with `;` at the end of the cursor line, unless it already ends a
-/// statement or opens a block.
-pub fn terminate_line(text: &str, offset: u32) -> String {
-    let at = (offset as usize).min(text.len());
-    let eol = text[at..].find('\n').map_or(text.len(), |i| at + i);
-    let line = text[..eol].trim_end();
-    if line.ends_with([';', '{', '}']) {
-        return text.to_owned();
-    }
-    let end = line.len();
-    format!("{};{}", &text[..end], &text[end..])
 }
 
 fn document_symbol(symbol: &nav::Symbol, text: &str, lines: &Lines) -> DocumentSymbol {

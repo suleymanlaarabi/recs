@@ -16,9 +16,10 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
 
 /// Parse one source file and keep every declaration that parsed, even when
 /// syntax errors are reported. Editor tooling uses this on incomplete code.
-/// A declaration or statement that fails to parse is absent from the AST.
+/// A statement missing its terminator or a block missing its closing brace
+/// may still be kept for editor features.
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
-    let parser = run(source, Lexer::new(source));
+    let parser = run(source, Lexer::new(source), true);
     (parser.ast, parser.diagnostics.finish())
 }
 
@@ -26,7 +27,7 @@ pub(super) fn parse_tokens<'a>(
     source: &Source<'a>,
     tokens: impl TokenStream,
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    let parser = run(source, tokens);
+    let parser = run(source, tokens, false);
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {
         Ok(parser.ast)
@@ -35,8 +36,9 @@ pub(super) fn parse_tokens<'a>(
     }
 }
 
-fn run<'a, T: TokenStream>(source: &Source<'a>, tokens: T) -> Parser<'a, T> {
+fn run<'a, T: TokenStream>(source: &Source<'a>, tokens: T, partial: bool) -> Parser<'a, T> {
     let mut parser = Parser::new(source, tokens);
+    parser.partial = partial;
     while !parser.at(Kind::Eof) {
         let start = parser.current.start;
         if let Ok(kind) = parser.declaration() {
@@ -79,6 +81,7 @@ struct Parser<'a, T> {
     next: Token,
     previous_end: u32,
     depth: u16,
+    partial: bool,
 }
 
 impl<'a, Stream: TokenStream> Parser<'a, Stream> {
@@ -100,6 +103,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             next,
             previous_end: 0,
             depth: 0,
+            partial: false,
         }
     }
 

@@ -22,7 +22,8 @@ impl<T: TokenStream> Parser<'_, T> {
             if matches!(self.current.kind, Kind::Eof | Kind::Else)
                 || declaration_keyword(self.current.kind)
             {
-                return self.expected("expected } to close the block");
+                let error = self.expected("expected } to close the block");
+                return if self.partial { Ok(()) } else { error };
             }
             let start = self.current.start;
             match self.statement() {
@@ -65,11 +66,16 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let simple = self.simple_statement()?;
-                self.require(Kind::Semicolon, "end the instruction with ;")?;
+                self.statement_end("end the instruction with ;")?;
                 simple
             }
         };
         Ok(self.statement_node(start, kind))
+    }
+
+    pub(super) fn statement_end(&mut self, help: &'static str) -> Parsed<()> {
+        let result = self.require(Kind::Semicolon, help);
+        if self.partial { Ok(()) } else { result }
     }
 
     fn simple_statement(&mut self) -> Parsed<Stmt> {

@@ -93,11 +93,24 @@ impl Lines {
         };
         start + bytes as u32
     }
-}
-
-/// Replace `range` in `text`, as an incremental change.
-pub fn apply(text: &mut String, lines: &Lines, range: Range, new: &str) {
-    let start = lines.offset(text, range.start) as usize;
-    let end = (lines.offset(text, range.end) as usize).max(start);
-    text.replace_range(start..end, new);
+    /// Apply one incremental change and update the affected line starts.
+    pub fn apply(&mut self, text: &mut String, range: Range, new: &str) {
+        let start = self.offset(text, range.start);
+        let end = self.offset(text, range.end).max(start);
+        let first = self.starts.partition_point(|&offset| offset <= start);
+        let last = self.starts.partition_point(|&offset| offset <= end);
+        let delta = new.len() as i64 - i64::from(end - start);
+        if delta != 0 {
+            for offset in &mut self.starts[last..] {
+                *offset = (i64::from(*offset) + delta) as u32;
+            }
+        }
+        let inserted = new.bytes().enumerate()
+            .filter(|&(_, byte)| byte == b'\n')
+            .map(|(index, _)| start + index as u32 + 1);
+        if first != last || new.contains('\n') {
+            self.starts.splice(first..last, inserted);
+        }
+        text.replace_range(start as usize..end as usize, new);
+    }
 }
