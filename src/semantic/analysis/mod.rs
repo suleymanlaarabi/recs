@@ -1,5 +1,4 @@
 mod borrow;
-mod conflicts;
 mod effects;
 mod facts;
 mod reactive;
@@ -113,19 +112,18 @@ pub(super) fn run(
     if let Some(definitions) = &definitions {
         pass.check_borrows(predecessors.as_ref().unwrap(), definitions);
     }
-    let schedule = pass.schedule();
+    pass.schedule();
     #[cfg(feature = "frontend-profile")]
     {
         pass.work.order_nodes = pass.out.slots.len()
             + pass.out.phases.len()
             + pass.out.enter_hooks.len()
             + pass.out.exit_hooks.len();
-        pass.work.order_edges = schedule.edges.len();
+        pass.work.order_edges = pass.out.orders.len();
     }
     pass.reactive();
     pass.transitions();
-    pass.check_order(&schedule);
-    pass.finish(&schedule);
+    pass.finish();
     pass.out
 }
 

@@ -20,7 +20,6 @@ pub struct Work {
     pub flow_edges: usize,
     pub call_edges: usize,
     pub summary_updates: usize,
-    pub conflict_candidates: usize,
     pub order_nodes: usize,
     pub order_edges: usize,
 }
@@ -32,7 +31,6 @@ impl Work {
             flow_edges: 0,
             call_edges: 0,
             summary_updates: 0,
-            conflict_candidates: 0,
             order_nodes: 0,
             order_edges: 0,
         }

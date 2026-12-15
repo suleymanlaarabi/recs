@@ -7,7 +7,7 @@ pub(super) enum Overlap {
     Dynamic,
 }
 
-pub(super) fn identity(left: EntityIdentity, right: EntityIdentity) -> Overlap {
+fn identity(left: EntityIdentity, right: EntityIdentity) -> Overlap {
     match (left, right) {
         (EntityIdentity::Static(a), EntityIdentity::Static(b)) if a != b => Overlap::Disjoint,
         (a, b) if a == b && !matches!(a, EntityIdentity::Unknown | EntityIdentity::AnyRow) => {

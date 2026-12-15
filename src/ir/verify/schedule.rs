@@ -130,28 +130,6 @@ impl Verify<'_, '_> {
                 "order edge disagrees with schedule",
             )?;
         }
-        for (index, check) in facts.order_checks.iter().enumerate() {
-            let at = row("order_checks", index, None);
-            self.work(at, check.first)?;
-            self.work(at, check.second)?;
-            self.kind(at, check.resource)?;
-            at.check(
-                check.first != check.second,
-                "order check refers to a single body",
-            )?;
-            for id in [check.first_effect, check.second_effect]
-                .into_iter()
-                .flatten()
-            {
-                at.get(&facts.effects, id.index())?;
-            }
-            for id in [check.first_access, check.second_access]
-                .into_iter()
-                .flatten()
-            {
-                at.get(&facts.accesses, id.index())?;
-            }
-        }
         Ok(())
     }
 

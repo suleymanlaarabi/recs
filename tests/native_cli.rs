@@ -402,6 +402,53 @@ system ObserveHealth in Shutdown {
 }
 
 #[test]
+fn shared_component_writes_respect_optional_order_constraints() {
+    let scratch = Scratch::new("shared-component-writes");
+    let source = r#"
+struct Health(value: u32)
+player { Health: {100} }
+event Hit(target: entity, damage: u32)
+
+system Attack every 1ms { emit Hit(player, 10); }
+on Hit(hit) as ApplyHit after Attack {
+    if let health = hit.target[Health] { health.value -= hit.damage; }
+}
+system Reset {
+    if let health = player[Health] { health.value = 12; }
+}
+system ObserveHealth in Shutdown {
+    if let health = player[Health] { println(health.value); }
+}
+"#;
+    for (order, expected) in [
+        ("", &["2\n", "12\n"][..]),
+        (" before ApplyHit", &["2\n"][..]),
+        (" after ApplyHit", &["12\n"][..]),
+    ] {
+        let source = source.replace("system Reset {", &format!("system Reset{order} {{"));
+        fs::write(scratch.0.join("main.ecs"), source).unwrap();
+        for optimization in ["-O0", "-O3"] {
+            let output = scratch
+                .recs()
+                .args([
+                    "run",
+                    "main.ecs",
+                    optimization,
+                    "--ticks",
+                    "1",
+                    "--tick-period",
+                    "1ms",
+                ])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            success(output);
+            assert!(expected.contains(&stdout.as_str()), "{order}: {stdout:?}");
+        }
+    }
+}
+
+#[test]
 fn runs_reactive_rows_with_a_changed_query_window() {
     let scratch = Scratch::new("reactive-rows");
     fs::write(

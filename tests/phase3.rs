@@ -182,14 +182,18 @@ fn schedule_contracts_groups_and_respects_transitive_orders() {
     let hir = valid(
         "
         mut count = 0;
-        system A every 10ms before B { count = 1; }
-        system B every 16ms before C {}
         system C { count = 2; }
+        system B every 16ms before C {}
+        system A every 10ms before B { count = 1; }
     ",
     );
     assert_eq!(hir.analysis.slots.len(), 2);
     assert_eq!(hir.analysis.slots[0].kind, SlotKind::CadenceGroup);
     assert_eq!(hir.analysis.slots[0].members, 0..2);
+    assert_eq!(
+        hir.analysis.members,
+        [3, 2, 1].map(recs::syntax::ast::DeclId::from_index)
+    );
     rejects(
         "system A every 1ms before B {} system B before C {} system C every 2ms {}",
         "E324",
@@ -203,19 +207,6 @@ fn schedule_contracts_groups_and_respects_transitive_orders() {
     );
     let zero_period = rejects("system A every 0ms {}", "E322", "0ms");
     assert_eq!(zero_period.message, "a cadence needs a positive period");
-    rejects(
-        "mut count = 0; system A { count = 1; } system B { count = 2; }",
-        "E328",
-        "count = 2",
-    );
-    valid(
-        "
-        struct Position(x: i32)
-        tag Team()
-        system A { for p: Position, Team { p.x = 1; } }
-        system B { for p: Position, !Team { p.x = 2; } }
-    ",
-    );
 }
 
 #[test]
@@ -337,42 +328,26 @@ fn transition_conflicts_follow_known_cascades_from_initial_hooks() {
 }
 
 #[test]
-fn conflict_index_keeps_whole_record_and_matching_field_reads() {
-    let prefix = "
-        struct Data(a: i32 = 0, b: i32 = 0, c: i32 = 0, d: i32 = 0, e: i32 = 0)
-        mut data = Data {};
-        system A { data.a = 1; }
-        system B { data.b = 2; }
-        system C { data.c = 3; }
-        system D { data.d = 4; }
-        system E { data.e = 5; }
-        system Reads after A after B after C after D after E {
-            data.a; data.b; data.c; data.d; data.e;
-            copy(data);
-        }
-    ";
-    valid(prefix);
-    let error = rejects(
-        &format!("{prefix} system Conflict {{ data.c; }}"),
-        "E328",
-        "data.c; }",
+fn shared_accesses_do_not_add_order_edges() {
+    let hir = valid(
+        "
+        mut count = 0;
+        derive sample = count;
+        system First every 1ms { count = 1; }
+        system Second every 1ms { count = 2; }
+        system Reader { sample; }
+        state Mode { Ready }
+        on enter Mode.Ready { count = 3; }
+        on enter Mode.Ready { count = 4; }
+        ",
     );
-    rejects(
-        &format!("{prefix} system Whole {{ let result = copy(data); }}"),
-        "E328",
-        "data); }",
-    );
-    assert!(
-        error
-            .notes
-            .iter()
-            .any(|note| note.span.start as usize == prefix.find("data.c =").unwrap())
-    );
+    assert!(hir.analysis.orders.is_empty());
 }
 
 #[test]
-fn relation_conflicts_keep_dynamic_and_transitive_witnesses() {
-    let program = "
+fn structural_effects_allow_unspecified_order_and_validate_initial_relations() {
+    valid(
+        "
         relation Edge(value: i32 = 1) exclusive
         a {}
         b {}
@@ -384,24 +359,9 @@ fn relation_conflicts_keep_dynamic_and_transitive_witnesses() {
             return 0;
         }
         system Writer { write(selected); }
-        system Bridge {}
         system Observer { read(selected); }
-    ";
-    let diagnostic = rejects(program, "E328", "source[(Edge, c)]");
-    for text in [
-        "source.add",
-        "relation Edge",
-        "write(selected)",
-        "read(selected)",
-    ] {
-        assert!(
-            diagnostic
-                .notes
-                .iter()
-                .any(|note| note.span.start as usize == program.find(text).unwrap())
-        );
-    }
-    assert!(diagnostic.help.unwrap().contains("previous state"));
+        ",
+    );
     let cycle = "relation Path() acyclic a { (Path, b) } b { (Path, a) }";
     let diagnostic = rejects(cycle, "E316", "(Path, a)");
     assert!(
@@ -412,22 +372,6 @@ fn relation_conflicts_keep_dynamic_and_transitive_witnesses() {
     );
 
     valid(
-        &program
-            .replace("system Bridge {}", "system Bridge after Writer {}")
-            .replace("system Observer", "system Observer after Bridge"),
-    );
-
-    valid(
-        "
-        relation Link()
-        a {}
-        b {}
-        c {}
-        system Edit { a.add((Link, b)); }
-        system Scan { for (Link, c) {} }
-    ",
-    );
-    rejects(
         "
         relation Link() acyclic
         a {}
@@ -435,29 +379,7 @@ fn relation_conflicts_keep_dynamic_and_transitive_witnesses() {
         system First { a.add((Link, b)); }
         system Second { b.add((Link, a)); }
     ",
-        "E328",
-        "b.add",
     );
-}
-
-#[test]
-fn an_order_diagnostic_follows_a_derived_read_to_its_dependency() {
-    let program = "
-        mut count = 0;
-        fn get() -> i32 { return count; }
-        derive sample = get();
-        system Writer { count = 2; }
-        system Reader { sample; }
-    ";
-    let error = rejects(program, "E328", "sample; }");
-    for text in ["count = 2", "count; }", "get();"] {
-        assert!(
-            error
-                .notes
-                .iter()
-                .any(|note| note.span.start as usize == program.find(text).unwrap())
-        );
-    }
 }
 
 #[test]

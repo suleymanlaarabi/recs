@@ -75,7 +75,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Détecter requêtes impossibles, références inconnues, héritages cycliques et contraintes d'ordre cycliques.
 - [x] Vérifier conditions d'état, destinations de transition, durées positives, contexte temporel, interpolation et comparabilité des résultats dérivés.
 - [x] Inférer les lectures des fonctions pures, rejeter les effets interdits dans `derive` et les cycles de calcul/réaction prouvés ; conserver les obligations dynamiques.
-- [x] Represent memory conflicts, value dependencies, triggers and timing constraints separately in verifiable, backend-independent HIR.
+- [x] Represent access paths, loan checks, value dependencies, triggers and ordering constraints in verifiable, backend-independent HIR.
 
 - [x] Check the argument and result types of `print` and `println`, and propagate their immediate output effect through calls for initializer and purity checks.
 
@@ -142,11 +142,11 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 ### 3.2. Ordonnancement et sûreté des accès
 
 - [x] Construire l’IR ECS complète et le graphe des systèmes, phases, consommateurs et points de publication. Spécialiser les points selon les effets possibles et franchir les publications vides par un test local, omis quand la compilation prouve ce cas.
-- [x] Analyser les conflits transitifs sur champs, composants, globals, relations et mutations structurelles.
-- [x] Distinguer un conflit à sérialiser d'une ambiguïté observable exigeant une contrainte utilisateur ; ne pas inventer silencieusement cet ordre.
+- [x] Carry transitive effects for fields, components, globals, relations and structural mutations into lowering.
+- [x] Accept shared access between unordered work items. Check an allowed result in native execution and the exact result under explicit constraints.
 - [x] Traiter conservativement les accès par entité dynamique, y compris au sein d'une même boucle.
 - [x] Vérifier les conflits d’alias à identité dynamique avant le second emprunt. Générer les accès prouvés compatibles sans contrôle d’alias.
-- [x] Produire des diagnostics avec les deux sources, la donnée, les effets transitifs et les ordres possibles avec leurs conséquences ; reconnaître les ordres transitifs existants et montrer les chemins de cycle ou les contraintes coupant un groupe de cadence. Garder ces explications hors du chemin d’exécution normal.
+- [x] Respect transitive order constraints and diagnose cycles, incompatible placements and constraints that split a cadence group.
 
 ### 3.3. Événements et changements
 
@@ -181,7 +181,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 - [x] Implémenter les systèmes par entité avec première exécution par correspondance, suivi `changed` par champ/ligne et réinitialisation après sortie puis retour dans la requête ; publier leurs commandes à la fin du lot.
 - [x] Générer les comparaisons prévues par type et arrêter la propagation si le résultat est identique ; distinguer cela des notifications d'écriture des sources.
 - [x] Implémenter `when changed` sur une ou plusieurs sources, la première exécution, le regroupement et l'acquittement des notifications après succès. Respecter phases, cadences et créneaux d'ordre ; conserver les invalidations dont le créneau est passé, y compris à l'initialisation.
-- [x] Compiler les rangs par tri topologique, avec départage par déclaration. Utiliser un ensemble de travaux prêts indexé par rang pour sauter les créneaux vides. Vérifier les activations en cours de passage, le report après un créneau passé et l’exécution unique par passage ou échéance.
+- [x] Compile ranks by topological sort and use a rank-indexed ready set to skip empty slots. Check activation during a pass, deferral after a slot and one execution per pass or deadline.
 - [x] Conserver l’invalidation pendant un état inactif, puis actualiser avec les valeurs courantes à la réactivation ; intégrer la prochaine échéance si la réaction est temporisée.
 - [x] Compiler les dépendances fixes par type de projection et par champ. Utiliser des versions partagées pour les sources globales fixes. Instrumenter uniquement les choix dynamiques, dédupliquer leurs lectures et remplacer leurs liens obsolètes. Réutiliser les capacités des tampons.
 - [x] Observer les correspondances de requêtes et les relations, avec invalidation correcte sur ajout/retrait/destruction ; un suivi conservateur reste acceptable avant optimisation.
@@ -283,7 +283,7 @@ native sanitizer tests. See [native subscription and feedback checks](CONFORMANC
 
 ### 4.2. Parallélisme et réductions
 
-- [ ] Ajouter un pool de workers et exécuter les nœuds indépendants du graphe sans franchir les barrières de publication.
+- [ ] Run ready work on a worker pool within publication barriers. Serialize overlapping work in any order allowed by the schedule when it cannot run safely in parallel.
 - [ ] Prouver la disjonction des filtres et des domaines d'entités avant d'autoriser des écritures parallèles.
 - [ ] Autoriser le parallélisme par champ seulement si le stockage, les largeurs des accès machine et les opérations générées n'accèdent pas aux mêmes octets.
 - [ ] Découper les grands lots en tranches contiguës. Mesurer le seuil à partir duquel l’envoi aux workers est rentable et le coût des écritures sur des lignes de cache voisines.

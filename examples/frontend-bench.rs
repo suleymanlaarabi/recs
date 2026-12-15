@@ -304,12 +304,11 @@ fn main() {
     );
     let work = work.unwrap();
     println!(
-        "work flow_nodes={} flow_edges={} call_edges={} summary_updates={} conflict_candidates={} order_nodes={} order_edges={}",
+        "work flow_nodes={} flow_edges={} call_edges={} summary_updates={} order_nodes={} order_edges={}",
         work.flow_nodes,
         work.flow_edges,
         work.call_edges,
         work.summary_updates,
-        work.conflict_candidates,
         work.order_nodes,
         work.order_edges
     );

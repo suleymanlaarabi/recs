@@ -300,7 +300,7 @@ on enter Game.Playing as Begin {
 - Une vague regroupe les demandes du système ou lot initial ; la suivante regroupe celles de tous les hooks de la vague précédente. Aucun appel récursif de hook.
 - Pour chaque vague : tous les hooks de sortie → changement de toutes les machines concernées → tous les hooks d'entrée. Une sortie lit les anciens états ; une entrée lit les nouveaux.
 - Chaque hook termine son corps puis applique ses commandes structurelles : un hook ordonné après lui voit ses écritures et ses entités créées. Ses demandes de transition attendent la vague suivante.
-- Hook constraints determine execution order. Declaration order breaks ties between ready hooks of independent machines, subject to the [event publication rules](#événements). Observable conflicts on shared data require explicit order.
+- Within the exit stage or the entry stage of a wave, `before` and `after` constrain hook execution. The relative order of hooks left unordered is unspecified, including when they write the same data.
 - Deux hooks demandant des destinations différentes pour la même machine provoquent une erreur, même s'ils sont ordonnés ; aucun « dernier gagnant ». Une demande vers l'état déjà actif est ignorée.
 - Les vagues se terminent avant la mise à jour des cadences, les notifications et les événements. L’activation des cadences et l’éligibilité des événements utilisent les états finaux. Les dérivations restent lisibles à jour dans les hooks, sans réveiller les réactions entre deux vagues.
 - Ces règles s'appliquent aussi aux hooks initiaux. Chaque publication autorise au plus 1 024 vagues de transitions par défaut ; dépasser cette limite arrête le programme avec la chaîne de machines et de hooks. La limite se configure avec `--max-transition-waves N` à la compilation, pour un entier strictement positif.
@@ -336,7 +336,7 @@ An ordinary system can read the frame duration directly. For example, `system Lo
 
 Two separate publications that pause and resume `Physics every 16ms` during a frame at simulation time `32ms` set the next deadline to `48ms`. If the same state changes occur within one publication, the final state remains active and the cadence keeps its deadline.
 
-Each ordinary phase has one cadence group for its periodic systems. The group runs deadlines in chronological order and publishes after each invocation. Internal `before` and `after` constraints break deadline ties. The group takes the declaration position of its first member. Ordinary systems and handlers run before or after the group according to the phase's ordering constraints.
+Each ordinary phase has one cadence group for its periodic systems. The group runs deadlines in chronological order and publishes after each invocation. Internal `before` and `after` constraints order work at the same deadline. The relative order of unconstrained work at that deadline is unspecified. The group has one slot in the phase and its order relative to ordinary systems and handlers follows the phase's ordering constraints.
 
 Cadences combine with reactions.
 
@@ -632,7 +632,7 @@ system ReadAfter after Increase { seenAfter = doubled; }
 
 Premier tick : `seenBefore = 0`, puis `score = 1`, puis `seenAfter = 2`.
 Le calcul de `doubled` ne déplace pas `Increase` avant `ReadBefore`. Au deuxième tick, les lectures donnent respectivement 2 et 4.
-Data dependencies do not establish order between systems. An observable conflict on shared data still requires explicit order.
+The read of `doubled` follows the schedule. Without a constraint placing a reader relative to `Increase`, it may observe either the previous value or the value published by `Increase`.
 
 ### Une UI qui suit la sélection
 
@@ -796,7 +796,8 @@ system Render in Rendering {
 
 ### Des places fixes dans chaque phase
 
-- The compiler builds a topological order that respects `before` and `after`. Declaration order breaks ties between ready, independent work items, subject to the [event publication rules](#événements). Observable conflicts on shared data require explicit order. Independent work may run in parallel.
+- The schedule respects `before` and `after`, their transitive constraints, and the ordering rules for phases, deadlines and publications. Work left unordered by those rules may run in either order. Source position and shared access create no ordering constraint, even when both bodies write the same value.
+- Overlapping accesses must preserve the behavior of a valid serial order. Work may run in parallel when this preserves the required order, effects and memory safety.
 - Chaque système sans cadence, handler ou groupe de cadence possède une place dans cet ordre. Un système ordinaire y passe une fois ; une réaction s'y exécute si elle est invalidée et active. Une place sans travail est franchie sans exécuter de corps.
 - Un handler capture les lots en attente à son arrivée, puis les traite dans l'ordre, avec une publication après chaque lot. Un lot reçu pendant son traitement attend son prochain passage ; les lots capturés ne sont ni fusionnés ni abandonnés si l'état change.
 - Une publication peut activer une réaction ou alimenter un handler situé plus loin dans l’ordre, pendant ce même passage. Le passage reprend à la place suivante. Les systèmes sans cadence propre évaluent leur condition d’état à leur place. Une cadence propre suit les états aux publications et teste son éventuel `changed` à l’échéance. L’éligibilité des événements reste celle de leur publication.
@@ -822,14 +823,10 @@ The compiler rejects `Sample → UpdateTitle → Simulate` because the order wou
 - À la publication, seuls les calculs à la fois invalidés et observés sont stabilisés, y compris pour une réaction en pause. Une valeur sans abonné attend sa prochaine lecture ; la présence des projections reste à jour. Une notification déjà acquise reste en attente même si une publication suivante ramène la valeur à son état initial.
 - Une écriture dans `Item.count` invalide les calculs concernés de cet item. Une dépendance globale fixe utilise une version partagée : l’écriture avance cette version, puis la publication traite les lignes abonnées qui en dépendent. Une agrégation peut reparcourir sa requête si le compilateur ne peut pas maintenir son résultat à partir des seules modifications.
 
-### Des diagnostics qui aident à ordonner
+### Order constraints
 
-- Montrer les deux emplacements source, la donnée et les accès transitifs via fonctions ou dérivations.
-- Proposer les ordres compatibles avec les contraintes existantes et leur effet observable, sans choisir pour le développeur.
-- Reconnaître les ordres transitifs existants ; montrer le chemin d'un cycle ou les contraintes qui coupent un groupe de cadence.
-- Activer les traces détaillées uniquement sur demande, sans suivi supplémentaire en exécution normale.
-
-Pour `Increase` qui écrit `score` et `UpdateTitle` qui le lit, le diagnostic propose `UpdateTitle after Increase` pour afficher la nouvelle valeur, ou `before Increase` pour afficher la précédente.
+- Add `UpdateTitle after Increase` to display the value published by `Increase` in the same pass, or `before Increase` to display the preceding value.
+- The compiler reports cyclic constraints and constraints that split a cadence group.
 
 ## Parallélisme automatique
 
@@ -940,7 +937,7 @@ query Impossible(Position, !Position)
 // Erreur : requête impossible.
 ```
 
-- Observable conflicts on shared data require explicit order. Emitting the same event does not by itself create such a conflict between producers.
+- Programs may omit ordering constraints between work items that access the same data. The result can vary with the chosen schedule. Borrow validity and publication rules apply in every schedule.
 - Vérifications statiques quand possible, dynamiques sinon.
 - Emprunts de composants valides, sans copie implicite ni accès à une entité périmée.
 - Cycles de dérivations et rétroactions réactives refusés.

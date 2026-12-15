@@ -186,7 +186,7 @@ impl Pass<'_> {
 
     /// Collect effects of work reached through a publication. A selected hook
     /// or event consumer may still be ineligible at runtime.
-    pub(super) fn publication_effects(&self, owner: usize, events: bool, out: &mut Vec<EffectId>) {
+    pub(super) fn publication_effects(&self, owner: usize, out: &mut Vec<EffectId>) {
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
         let mut enqueue = |effect: EffectKind, queue: &mut Vec<DeclId>| match effect {
@@ -205,7 +205,7 @@ impl Pass<'_> {
                     }
                 }
             }
-            EffectKind::Emit(event) if events => {
+            EffectKind::Emit(event) => {
                 let routes = &self.out.event_routes;
                 let start = routes.partition_point(|(id, _)| id.index() < event.index());
                 for &(_, consumer) in routes[start..].iter().take_while(|(id, _)| *id == event) {
@@ -229,7 +229,7 @@ impl Pass<'_> {
         }
     }
 
-    pub(super) fn finish(&mut self, schedule: &super::schedule::Schedule) {
+    pub(super) fn finish(&mut self) {
         let count = self.hir.declarations.len();
         let event_types: HashSet<_> = self
             .out
@@ -304,7 +304,6 @@ impl Pass<'_> {
                 });
             }
             let consumer = DeclId::from_index(owner);
-            let periodic = schedule.periodic.get(owner).copied().unwrap_or(false);
             if body.boundary.is_some() {
                 let guards =
                     summary.direct[..summary.guard_direct]
@@ -355,7 +354,7 @@ impl Pass<'_> {
             }
             if let Some(effect) = bad_time
                 && body.boundary.is_some()
-                && !periodic
+                && self.out.cadence_owner[owner].is_none()
             {
                 let origin = self.out.effects[effect.index()];
                 self.diagnostics.push(

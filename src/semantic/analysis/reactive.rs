@@ -2,18 +2,8 @@ use super::borrow::{Overlap, overlap};
 use super::*;
 use crate::semantic::graph::strongly_connected;
 
-#[derive(Clone, Copy)]
-pub(super) struct Observed {
-    pub access: AccessId,
-    pub mode: AccessMode,
-    pub effect: EffectId,
-    pub origin: EffectId,
-    pub dynamic: bool,
-    pub deferred: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Signal {
+enum Signal {
     Membership(DeclId),
     State(DeclId),
     EntityMembership,
@@ -142,7 +132,7 @@ impl Pass<'_> {
             let mut observed = Vec::new();
             let mut signals = Vec::new();
             let mut published = Vec::new();
-            self.publication_effects(owner, true, &mut published);
+            self.publication_effects(owner, &mut published);
             for (&effect, deferred) in self.summaries[owner]
                 .effects
                 .iter()
@@ -169,7 +159,7 @@ impl Pass<'_> {
                 self.expand_observed(access, &mut observed, &mut signals);
                 let reads = observed
                     .iter()
-                    .map(|&(path, uncertain, _)| (path, uncertain))
+                    .copied()
                     .chain(std::iter::once((access, false)));
                 let mut dynamic = false;
                 for &(written, witness, deferred) in &writes {
@@ -331,59 +321,10 @@ impl Pass<'_> {
         }
     }
 
-    pub(super) fn observed(
-        &mut self,
-        owner: usize,
-        publication: &[EffectId],
-        out: &mut Vec<Observed>,
-        dependencies: &mut Vec<(Signal, EffectId, bool)>,
-    ) {
-        let mut expanded = Vec::new();
-        let mut signals = Vec::new();
-        let direct = self.summaries[owner].effects.len();
-        for index in 0..direct + publication.len() {
-            let deferred = index >= direct;
-            let effect = if deferred {
-                publication[index - direct]
-            } else {
-                self.summaries[owner].effects[index]
-            };
-            let (access, mode) = match self.out.effects[effect.index()].kind {
-                EffectKind::Access(access, mode) => (access, mode),
-                EffectKind::Observe(access) => (access, AccessMode::Read),
-                _ => continue,
-            };
-            out.push(Observed {
-                access,
-                mode,
-                effect,
-                origin: effect,
-                dynamic: dynamic_path(&self.out.accesses[access.index()]),
-                deferred,
-            });
-            if mode == AccessMode::Read {
-                self.expand_observed(access, &mut expanded, &mut signals);
-                out.extend(
-                    expanded
-                        .drain(..)
-                        .map(|(access, dynamic, origin)| Observed {
-                            access,
-                            mode,
-                            effect,
-                            origin,
-                            dynamic,
-                            deferred,
-                        }),
-                );
-                dependencies.extend(signals.drain(..).map(|signal| (signal, effect, deferred)));
-            }
-        }
-    }
-
     fn expand_observed(
         &mut self,
         access: AccessId,
-        reads: &mut Vec<(AccessId, bool, EffectId)>,
+        reads: &mut Vec<(AccessId, bool)>,
         signals: &mut Vec<Signal>,
     ) {
         let path = &self.out.accesses[access.index()];
@@ -451,7 +392,7 @@ impl Pass<'_> {
                             self.out.effects[effect.index()].kind,
                             EffectKind::Access(_, AccessMode::Read)
                         ) {
-                            reads.push((access, uncertain, effect));
+                            reads.push((access, uncertain));
                         } else if let AccessRoot::Data { data, .. } = path.root {
                             signals.push(Signal::Membership(data));
                         }

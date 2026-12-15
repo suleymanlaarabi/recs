@@ -4,21 +4,14 @@ use std::collections::BinaryHeap;
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Edge {
-    pub from: usize,
-    pub to: usize,
+struct Edge {
+    from: usize,
+    to: usize,
     span: Span,
 }
 
-pub(super) struct Schedule {
-    pub phase: Vec<Option<usize>>,
-    pub periodic: Vec<bool>,
-    pub edges: Vec<Edge>,
-    pub hook: Vec<Option<bool>>,
-}
-
 impl Pass<'_> {
-    pub(super) fn schedule(&mut self) -> Schedule {
+    pub(super) fn schedule(&mut self) {
         let count = self.hir.declarations.len();
         let builtin = |phase| match phase {
             Phase::Startup => 0,
@@ -208,7 +201,6 @@ impl Pass<'_> {
             ranks[phase] = rank * 2 + 1;
         }
         let mut phase = vec![None; count];
-        let mut periodic = vec![false; count];
         self.out.cadence_owner.resize(count, None);
         let mut phase_work = vec![Vec::new(); phase_order.len() * 2 + 1];
         for &index in &work {
@@ -218,10 +210,6 @@ impl Pass<'_> {
             let declaration = &self.hir.declarations[index];
             let (after, before) = anchors[index].unwrap();
             let rank = if let Some(placement) = placements[index] {
-                periodic[index] = self.out.cadences[index].is_some()
-                    || placement
-                        .checked_sub(3)
-                        .is_some_and(|id| self.out.cadences[id].is_some());
                 if self.out.cadences[index].is_some()
                     && (placement == 0
                         || placement == 2
@@ -237,7 +225,6 @@ impl Pass<'_> {
                 }
                 ranks[placement]
             } else {
-                periodic[index] = self.out.cadences[index].is_some();
                 let lower = after.map(|(id, span)| (ranks[id] + 1, span));
                 let upper = before.map(|(id, span)| (ranks[id] - 1, span));
                 if let (Some((a, prior)), Some((b, span))) = (lower, upper)
@@ -381,12 +368,6 @@ impl Pass<'_> {
         self.out
             .event_routes
             .sort_unstable_by_key(|&(event, handler)| (event.index(), handler.index()));
-        Schedule {
-            phase,
-            periodic,
-            edges: work_edges,
-            hook,
-        }
     }
 
     fn phase_slots(&mut self, members: &[usize], edges: &[Edge]) {

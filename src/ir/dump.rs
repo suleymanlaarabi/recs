@@ -77,7 +77,6 @@ impl Hir {
         write_table(out, "schedule_orders", &facts.orders)?;
         tables!(
             facts,
-            order_checks,
             exit_hooks,
             enter_hooks,
             event_routes,

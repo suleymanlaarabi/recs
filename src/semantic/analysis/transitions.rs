@@ -146,6 +146,24 @@ impl Pass<'_> {
         }
     }
 
+    fn state_guard(&self, condition: Option<ValueId>) -> Vec<(DeclId, u32)> {
+        let mut facts = Vec::new();
+        let mut pending = Vec::new();
+        pending.extend(condition);
+        while let Some(id) = pending.pop() {
+            match self.hir.values[id.index()].operation {
+                Operation::Variant { state, index } => facts.push((state, index)),
+                Operation::ShortCircuit {
+                    left,
+                    right,
+                    evaluate_right_on: true,
+                } => pending.extend([left, right]),
+                _ => {}
+            }
+        }
+        facts
+    }
+
     fn prove_waves(
         &mut self,
         mut wave: Vec<Request>,

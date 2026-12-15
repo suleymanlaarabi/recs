@@ -290,17 +290,6 @@ pub struct PhaseSchedule {
     pub slots: std::ops::Range<u32>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct OrderCheck {
-    pub first: DeclId,
-    pub second: DeclId,
-    pub resource: DeclId,
-    pub first_effect: Option<EffectId>,
-    pub second_effect: Option<EffectId>,
-    pub first_access: Option<AccessId>,
-    pub second_access: Option<AccessId>,
-}
-
 #[derive(Default)]
 pub struct Analysis {
     pub bodies: Vec<BodyAnalysis>,
@@ -327,7 +316,6 @@ pub struct Analysis {
     pub members: Vec<DeclId>,
     pub work_slots: Vec<Option<SlotId>>,
     pub orders: Vec<OrderEdge>,
-    pub order_checks: Vec<OrderCheck>,
     pub exit_hooks: Vec<DeclId>,
     pub enter_hooks: Vec<DeclId>,
     pub event_routes: Vec<(DeclId, DeclId)>,
