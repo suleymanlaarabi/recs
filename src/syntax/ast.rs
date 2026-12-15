@@ -388,10 +388,7 @@ impl StringPart {
     /// Decode only text parts. Escape-free parts borrow the original source.
     pub fn text<'a>(self, source: &Source<'a>) -> Option<Cow<'a, str>> {
         let Self::Text(span) = self else { return None };
-        let text = source
-            .text()
-            .get(span.range())
-            .filter(|_| source.id() == span.file)?;
+        let text = super::engine::literal_text(source, span)?;
         let Some(first) = text.find('\\') else {
             return Some(Cow::Borrowed(text));
         };
@@ -495,6 +492,8 @@ macro_rules! list_accessors {
 pub struct Ast<'source> {
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
+    pub(crate) engine: Option<Span>,
+    pub(crate) engine_start: usize,
     pub(crate) declarations: Vec<Node<Decl>>,
     pub(crate) blocks: Vec<Node<List<StmtId>>>,
     pub(crate) statements: Vec<Node<Stmt>>,
@@ -520,10 +519,18 @@ impl Ast<'_> {
     pub(crate) fn symbol_count(&self) -> usize {
         self.symbols.len()
     }
+
+    pub(crate) fn diagnostic_span(&self, source: &Source<'_>, span: Span) -> Span {
+        if span.file == super::engine::file(source.id()) {
+            self.engine.unwrap_or(span)
+        } else {
+            span
+        }
+    }
+
     pub fn spelling<'a>(&self, source: &Source<'a>, symbol: Symbol) -> Option<&'a str> {
         let span = *self.symbols.get(symbol.index())?;
-        (span.file == source.id()).then_some(())?;
-        source.text().get(span.range())
+        super::engine::literal_text(source, span)
     }
 
     pub fn declarations(&self) -> impl ExactSizeIterator<Item = (DeclId, &Node<Decl>)> {
@@ -560,7 +567,7 @@ impl Ast<'_> {
             "symbols",
             self.symbols
                 .iter()
-                .map(|span| source.text().get(span.range()).unwrap_or("<unavailable>")),
+                .map(|span| super::engine::literal_text(source, *span).unwrap_or("<unavailable>")),
         )?;
         write_table(out, "declarations", &self.declarations)?;
         write_table(out, "blocks", &self.blocks)?;

@@ -15,7 +15,8 @@ The [RFC](rfc.md) defines the language. This grammar defines the parser entry po
 Quoted words and characters are terminals. `[x]` is optional, `{x}` is repetition, and `list(x)` is a comma-separated list with an optional final comma. `list+(x)` requires at least one item.
 
 ```text
-source       = { declaration } EOF
+source       = { declaration | engine-use } EOF
+engine-use   = "use" "engine" ";"
 declaration  = "struct" id "(" list(field) ")"
              | "tag" id "(" ")"
              | "relation" id "(" list(field) ")" { "exclusive" | "acyclic" }

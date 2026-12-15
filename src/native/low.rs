@@ -257,6 +257,11 @@ pub(super) struct Projection {
 }
 
 pub(super) struct Module<'a> {
+    pub engine: Option<&'a crate::ir::Engine>,
+    pub engine_graphics: bool,
+    pub engine_changes: Vec<u8>,
+    pub engine_snapshots: [bool; 2],
+    pub engine_input: u8,
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,
     pub relations: super::relations::Plan,

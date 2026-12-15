@@ -5,6 +5,8 @@ line_comments = ["// "]
 block_comment = ["/* ", " */"]
 tab_size = 4
 hard_tabs = false
+# Indent after an opener before the parser has a complete delimiter pair.
+increase_indent_pattern = '^(?:[^"/]|/[^/*]|"(?:[^"\\]|\\.)*")*[({\[][ \t]*$'
 word_characters = ["_"]
 completion_query_characters = ["_"]
 autoclose_before = ";:.,=}])> \n\t"

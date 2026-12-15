@@ -388,6 +388,15 @@ impl Pass<'_> {
         let site = Site::Value(id);
         let value = &self.hir.values[id.index()];
         let effect = match value.operation {
+            Operation::Call(function, _)
+                if self
+                    .hir
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.input_kind(function) != 0) =>
+            {
+                EffectKind::EngineInput
+            }
             Operation::Changed(ref sources) => {
                 for &source in slice(&self.hir.operands, sources.clone()) {
                     let site = Site::Value(source);

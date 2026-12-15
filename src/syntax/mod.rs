@@ -1,4 +1,5 @@
 pub mod ast;
+pub(crate) mod engine;
 mod lexer;
 mod parser;
 

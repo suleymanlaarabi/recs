@@ -112,6 +112,13 @@ impl C<'_, '_> {
         let mut pending = None;
         for rank in slots.clone() {
             let slot = facts.slots[rank as usize].kind;
+            if matches!(slot, SlotKind::Work(id) if self.module.engine.is_some_and(|engine| engine.host_work.contains(&Some(id))))
+            {
+                if let Some(first) = pending.take() {
+                    self.run_ready(first..rank);
+                }
+                continue;
+            }
             if matches!(slot, SlotKind::Work(work) if plan.ready_slots.contains_key(&work.index()))
             {
                 pending.get_or_insert(rank);

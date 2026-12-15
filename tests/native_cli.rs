@@ -52,6 +52,84 @@ fn error(output: Output, code: &str) -> String {
 }
 
 #[test]
+fn engine_virtual_windows_follow_ecs_publications() {
+    let scratch = Scratch::new("engine");
+    let input = scratch.0.join("engine.ecs");
+    fs::write(
+        &input,
+        "use engine; system Start in Startup { println(42); }",
+    )
+    .unwrap();
+    success(
+        scratch
+            .recs()
+            .args(["build", "engine.ecs", "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let c = fs::read_to_string(scratch.0.join("engine.c")).unwrap();
+    assert!(!c.contains("#include <SDL3/SDL.h>"));
+    let available = Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !available {
+        return;
+    }
+
+    fs::write(
+        &input,
+        "
+        use engine;
+        camera { Camera3d: {} Transform3d: {position: Vec3 {0, 0, 4}} }
+        another { Camera3d: {} Transform3d: {position: Vec3 {0, 0, 8}} }
+        screen { Window: {width: 320} (View, camera) }
+        cube : Cube {}
+        mut extra = screen;
+        mut tick = 0;
+        system Windows {
+            tick += 1;
+            if tick == 1 {
+                println(time.delta == 8ms);
+                if let size = screen[WindowSize] { println(size.pixel_width); }
+                println(key_down(screen, Key.Up));
+                println(key_down(Key.Up));
+                extra = spawn { Window: {width: 640} (View, another) };
+                screen.remove((View, camera));
+                screen.add((View, another));
+                screen.remove(Window);
+            }
+            if tick == 2 {
+                println(window_size(screen).width);
+                println(key_pressed(Key.Up));
+                println(key_released(Key.Up));
+                if let view = screen[(View, another)] { println(view.enabled); }
+                if let size = extra[WindowSize] { println(size.width); }
+                despawn another;
+                despawn extra;
+            }
+        }
+        system Finish in Shutdown { println(tick); }
+    ",
+    )
+    .unwrap();
+    let output = scratch
+        .recs()
+        .args(["run", "engine.ecs", "--ticks", "10"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.stdout,
+        b"true\n320\nfalse\nfalse\n0\nfalse\nfalse\ntrue\n640\n2\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    success(output);
+}
+
+#[test]
 fn builds_all_artifacts_and_publishes_only_after_gcc_succeeds() {
     let scratch = Scratch::new("artifacts");
     let input = "hello world.ecs";

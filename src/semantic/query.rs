@@ -38,14 +38,19 @@ impl Checker<'_, '_> {
                     (Match::Source, Type::Entity, false, None)
                 }
                 Selector::Name(name) => {
-                    let Some(id) =
+                    let cube = self.hir.engine.as_ref().and_then(|engine| {
+                        (self.spelling(name) == "Cube")
+                            .then_some(engine.box_mesh)
+                            .flatten()
+                    });
+                    let Some(id) = cube.or_else(|| {
                         self.expect_decl(name, "a component, tag, or projection", |decl| {
                             matches!(
                                 decl,
                                 Decl::Struct { .. } | Decl::Tag { .. } | Decl::Projection { .. }
                             )
                         })
-                    else {
+                    }) else {
                         continue;
                     };
                     let kind = self.ast.declaration(id).kind;

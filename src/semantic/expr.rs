@@ -86,7 +86,7 @@ impl Checker<'_, '_> {
                 for part in ast.parts(parts) {
                     let value = match *part {
                         StringPart::Text(span) => self.value(
-                            span,
+                            ast.diagnostic_span(self.source, span),
                             Type::String,
                             Place::Owned,
                             Operation::Literal(Constant::String(
@@ -370,7 +370,7 @@ impl Checker<'_, '_> {
         negative: bool,
     ) -> ValueId {
         let value = self.number_data(span, number, expected, negative);
-        self.value(span, value.ty, value.place, value.operation)
+        self.value(value.span, value.ty, value.place, value.operation)
     }
 
     pub(super) fn number_data(
@@ -381,7 +381,9 @@ impl Checker<'_, '_> {
         negative: bool,
     ) -> Value {
         let ty = number_type(number, expected);
-        if let Some(value) = literal(&self.source.text()[span.range()], number, ty, negative) {
+        let text = crate::syntax::engine::literal_text(self.source, span).unwrap();
+        let span = self.ast.diagnostic_span(self.source, span);
+        if let Some(value) = literal(text, number, ty, negative) {
             Value {
                 span,
                 ty,
@@ -577,7 +579,32 @@ impl Checker<'_, '_> {
                 if let Some(id) = self.expect_decl(name, "a function", |kind| {
                     matches!(kind, Decl::Function { .. })
                 }) {
-                    if self.initial != Initial::Runtime {
+                    let id =
+                        match self.hir.engine.as_ref().and_then(|engine| {
+                            engine.primary_keys.get(self.spelling(name)).copied()
+                        }) {
+                            Some(primary) if args.len() == 1 => primary,
+                            Some(_) if args.len() != 2 => {
+                                self.error(
+                                    "E309",
+                                    span,
+                                    format!(
+                                        "expected a key or a window and a key, got {} arguments",
+                                        args.len()
+                                    ),
+                                );
+                                return self.bad(span);
+                            }
+                            _ => id,
+                        };
+                    if self.initial != Initial::Runtime
+                        && self
+                            .hir
+                            .engine
+                            .as_ref()
+                            .and_then(|engine| engine.math(id))
+                            .is_none()
+                    {
                         self.world_read(span);
                     }
                     if let Some(caller) = self.function {

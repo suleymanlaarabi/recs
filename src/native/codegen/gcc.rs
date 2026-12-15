@@ -43,6 +43,7 @@ pub enum BuildError {
     AliasesInput,
     Io(io::Error),
     MissingGcc,
+    MissingSdl,
     StartGcc(io::Error),
     Compile(Output),
     Link(Output),
@@ -55,6 +56,10 @@ impl fmt::Display for BuildError {
             Self::AliasesInput => write!(out, "error[N020] — output aliases the source file"),
             Self::Io(error) => write!(out, "error[N021] — cannot stage or publish output: {error}"),
             Self::MissingGcc => write!(out, "error[N022] — GCC was not found on PATH"),
+            Self::MissingSdl => write!(
+                out,
+                "error[N028] — the engine requires SDL3 development files (pkg-config sdl3 >= 3.2)"
+            ),
             Self::StartGcc(error) => write!(out, "error[N023] — cannot start GCC: {error}"),
             Self::Compile(output) => gcc_error(out, "N024", "C compilation", output),
             Self::Run(error) => write!(out, "error[N026] — cannot run executable: {error}"),
@@ -119,6 +124,23 @@ pub(super) fn compile_artifact(
     Ok(match artifact {
         Artifact::C => translation_unit,
         Artifact::Object | Artifact::Executable => {
+            let graphics = c.lines().nth(1) == Some("#define RECS_ENGINE_SDL3 1");
+            let sdl_flags = |mode: &str| -> Result<Vec<String>, BuildError> {
+                if !graphics {
+                    return Ok(Vec::new());
+                }
+                let result = Command::new("pkg-config")
+                    .args([mode, "sdl3 >= 3.2"])
+                    .output()
+                    .map_err(|_| BuildError::MissingSdl)?;
+                if !result.status.success() {
+                    return Err(BuildError::MissingSdl);
+                }
+                Ok(String::from_utf8_lossy(&result.stdout)
+                    .split_ascii_whitespace()
+                    .map(str::to_owned)
+                    .collect())
+            };
             let object = stage.0.join("unit.o");
             let opt = match optimization {
                 Optimization::O0 => "-O0",
@@ -127,6 +149,7 @@ pub(super) fn compile_artifact(
             let output = gcc(
                 Command::new("gcc")
                     .args(LINUX_X86_64.c_flags)
+                    .args(sdl_flags("--cflags")?)
                     .arg(opt)
                     .arg("-c")
                     .arg(&translation_unit)
@@ -144,6 +167,7 @@ pub(super) fn compile_artifact(
                 let output = gcc(
                     Command::new("gcc")
                         .arg(&object)
+                        .args(sdl_flags("--libs")?)
                         .arg("-lm")
                         .arg("-o")
                         .arg(&executable),

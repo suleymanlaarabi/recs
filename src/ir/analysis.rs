@@ -99,6 +99,7 @@ pub enum EffectKind {
     Transition(DeclId, u32),
     State(DeclId),
     Time { elapsed: bool },
+    EngineInput,
     Stop,
     Print,
     Check(RuntimeCheck),

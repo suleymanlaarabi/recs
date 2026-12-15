@@ -131,6 +131,11 @@ impl Evaluator {
                 [range.start as usize..range.end as usize]
                 .get(index)
                 .copied(),
+            Operation::Call(function, range) if hir.engine.as_ref()?.math(*function).is_some() => {
+                hir.operands[range.start as usize..range.end as usize]
+                    .get(index)
+                    .copied()
+            }
             Operation::Record(range) => hir.record_fields[range.start as usize..range.end as usize]
                 .get(index)
                 .map(|&(_, value)| value),
@@ -194,6 +199,45 @@ impl Evaluator {
                 }
                 let second = args.get(1).and_then(|&arg| get(arg));
                 numeric::builtin(*op, get(first)?, second)
+            }
+            Operation::Call(function, range) => {
+                let name = hir.engine.as_ref()?.math(*function)?;
+                let args = &hir.operands[range.start as usize..range.end as usize];
+                let f32_value = |value| match get(value)? {
+                    Constant::F32(number) => Some(*number),
+                    _ => None,
+                };
+                let vector = |value| {
+                    let Constant::Record { fields, .. } = get(value)? else {
+                        return None;
+                    };
+                    let load = |offset| match hir.constants
+                        [hir.constant_fields[(fields.start + offset) as usize].index()]
+                    {
+                        Constant::F32(number) => Some(number),
+                        _ => None,
+                    };
+                    Some([load(0)?, load(1)?, load(2)?])
+                };
+                let &[a, b, c] = args else { return None };
+                let rotation = if name == "look_at" {
+                    super::engine::look_at(vector(a)?, vector(b)?, vector(c)?)
+                } else {
+                    super::engine::rotation_euler(f32_value(a)?, f32_value(b)?, f32_value(c)?)
+                };
+                let Type::Record(owner) = value.ty else {
+                    return None;
+                };
+                let start = checker.hir.constant_fields.len() as u32;
+                for value in rotation {
+                    let id = ConstantId(checker.hir.constants.len() as u32);
+                    checker.hir.constants.push(Constant::F32(value));
+                    checker.hir.constant_fields.push(id);
+                }
+                Some(Constant::Record {
+                    owner,
+                    fields: start..start + 4,
+                })
             }
             Operation::String(parts) => {
                 let mut string = String::new();

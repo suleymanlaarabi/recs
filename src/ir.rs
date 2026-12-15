@@ -374,6 +374,7 @@ pub enum Trigger {
 
 #[derive(Default)]
 pub struct Hir {
+    pub(crate) engine: Option<Engine>,
     pub analysis: Analysis,
     pub declarations: Vec<Declaration>,
     pub fields: Vec<Field>,
@@ -394,6 +395,141 @@ pub struct Hir {
     pub variants: Vec<Span>,
     pub orders: Vec<Node<(crate::syntax::ast::Direction, OrderTarget)>>,
     pub call_groups: Vec<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct Engine {
+    pub window: Option<DeclId>,
+    pub box_mesh: Option<DeclId>,
+    pub camera: Option<DeclId>,
+    pub view: Option<DeclId>,
+    pub light: Option<DeclId>,
+    pub anchor: Option<Span>,
+    pub host_work: [Option<DeclId>; 8],
+    pub window_input: Option<DeclId>,
+    pub window_size: Option<DeclId>,
+    pub resources: std::collections::HashMap<DeclId, u8>,
+    pub functions: std::collections::HashMap<DeclId, &'static str>,
+    pub primary_keys: std::collections::HashMap<&'static str, DeclId>,
+}
+
+impl Engine {
+    pub const SYNC: usize = 0;
+    pub const BOXES: usize = 1;
+    pub const LIGHTS: usize = 2;
+    pub const VIEWS: usize = 3;
+    pub const EVENTS: usize = 4;
+    pub const CLOSE: usize = 5;
+    pub const INPUT: usize = 6;
+    pub const SIZE: usize = 7;
+
+    pub fn snapshot(&self, id: DeclId) -> bool {
+        self.window_input == Some(id) || self.window_size == Some(id)
+    }
+
+    pub fn snapshot_observed(&self, hir: &Hir, work: usize) -> bool {
+        let id = if work == Self::INPUT {
+            self.window_input
+        } else {
+            self.window_size
+        };
+        hir.terms.iter().any(|term| {
+            Some(term.span) != self.anchor
+                && matches!(term.selector, Match::Component(component) if Some(component) == id)
+        }) || hir.analysis.effects.iter().any(|effect| {
+            Some(effect.span) != self.anchor
+                && matches!(effect.kind, EffectKind::Access(index, _) | EffectKind::Observe(index)
+                    if hir.analysis.accesses[index.index()].root.resource() == id)
+        })
+    }
+
+    pub fn changes(&self, hir: &Hir, work: DeclId) -> u8 {
+        hir.effects(hir.analysis.bodies[work.index()].effects.clone()).fold(0, |flags, effect| {
+            flags | match effect.kind {
+                EffectKind::Access(path, AccessMode::Write)
+                | EffectKind::Structure(Structural::Add(path) | Structural::Remove(path)) => hir.analysis
+                    .accesses[path.index()].root.resource().and_then(|id| self.resources.get(&id))
+                    .copied().unwrap_or(0),
+                EffectKind::Structure(Structural::Reserve(prefab)) => {
+                    let initial = prefab.map(|id| {
+                        let range = hir.declarations[id.index()].initial_entries.clone();
+                        hir.initial_entries[range.start as usize..range.end as usize].iter().fold(0, |flags, entry| {
+                            let resource = match entry.key {
+                                StaticKey::Component(id) | StaticKey::Pair(id, _) => id,
+                            };
+                            flags | self.resources.get(&resource).copied().unwrap_or(0)
+                        })
+                    }).unwrap_or(0);
+                    let Site::Value(value) = effect.site else { return flags | initial };
+                    let Operation::Spawn(_, entries) = &hir.values[value.index()].operation else {
+                        return flags | initial;
+                    };
+                    hir.entries[entries.start as usize..entries.end as usize].iter().fold(initial, |bits, entry| {
+                        let resource = match entry.key {
+                            Key::Component(id) | Key::Pair { relation: id, .. } => id,
+                        };
+                        bits | self.resources.get(&resource).copied().unwrap_or(0)
+                    })
+                }
+                EffectKind::Structure(Structural::Despawn(_)) => 15,
+                _ => 0,
+            }
+        })
+    }
+
+    pub fn math(&self, id: DeclId) -> Option<&'static str> {
+        self.functions
+            .get(&id)
+            .copied()
+            .filter(|name| matches!(*name, "rotation_euler" | "look_at"))
+    }
+
+    pub fn input_kind(&self, function: DeclId) -> u8 {
+        match self.functions.get(&function).copied() {
+            Some(
+                "key_down"
+                | "key_pressed"
+                | "key_released"
+                | "__engine_primary_key_down"
+                | "__engine_primary_key_pressed"
+                | "__engine_primary_key_released",
+            ) => 1,
+            Some("mouse_down" | "mouse_pressed" | "mouse_released") => 2,
+            Some("window_input") => 4,
+            Some("window_size") => 8,
+            _ => 0,
+        }
+    }
+
+    pub fn can_open_window(&self, hir: &Hir) -> bool {
+        let Some(window) = self.window else {
+            return false;
+        };
+        let has_window = |id: DeclId| {
+            hir.initial_entries[hir.declarations[id.index()].initial_entries.start as usize
+                ..hir.declarations[id.index()].initial_entries.end as usize]
+                .iter()
+                .any(|entry| entry.key == StaticKey::Component(window))
+        };
+        hir.declaration_info.iter().enumerate().any(|(index, decl)| {
+            matches!(decl.kind, DeclarationKind::Entity) && has_window(DeclId::from_index(index))
+        }) || hir.analysis.bodies.iter()
+            .filter(|body| body.boundary.is_some())
+            .flat_map(|body| hir.effects(body.effects.clone()))
+            .any(|effect| match effect.kind {
+            EffectKind::Structure(Structural::Reserve(prefab)) => {
+                prefab.is_some_and(has_window)
+                    || matches!(effect.site, Site::Value(value) if
+                        matches!(&hir.values[value.index()].operation, Operation::Spawn(_, entries) if
+                            hir.entries[entries.start as usize..entries.end as usize]
+                                .iter().any(|entry| entry.key == Key::Component(window))))
+            }
+            EffectKind::Structure(Structural::Add(access)) => {
+                hir.analysis.accesses[access.index()].root.resource() == Some(window)
+            }
+            _ => false,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

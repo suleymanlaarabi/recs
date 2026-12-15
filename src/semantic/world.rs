@@ -8,7 +8,20 @@ impl Checker<'_, '_> {
                     matches!(kind, Decl::Struct { .. } | Decl::Tag { .. })
                         || readonly && matches!(kind, Decl::Projection { .. })
                 })
-                .map(Key::Component),
+                .map(|id| {
+                    if !readonly
+                        && self.hir.engine.as_ref().is_some_and(|engine| {
+                            engine.snapshot(id) && Some(name.span) != engine.anchor
+                        })
+                    {
+                        self.error(
+                            "E338",
+                            name.span,
+                            "window snapshots are managed by the engine",
+                        );
+                    }
+                    Key::Component(id)
+                }),
             WorldKey::Pair { relation, target } => {
                 let relation = self.expect_decl(relation, "a relation", |kind| {
                     matches!(kind, Decl::Relation { .. })

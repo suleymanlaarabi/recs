@@ -32,6 +32,9 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
     )?;
 
     for id in ecs.schedule.work().chain(ecs.schedule.hooks()) {
+        if !ecs.engine_work_enabled(id) {
+            continue;
+        }
         if let Some(crate::ir::Trigger::Event(event, _)) = hir.declarations[id.index()].trigger
             && !module.host.events.contains_key(&event.index())
         {

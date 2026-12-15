@@ -53,7 +53,7 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
         after: text[offset as usize..].trim_start_matches([' ', '\t']),
     };
     c.collect();
-    c.finish(request)
+    c.finish(request, &tokens)
 }
 
 /// Index the text with the cursor placeholder and return the context.
@@ -1121,9 +1121,16 @@ impl Collector<'_> {
         }
     }
 
-    fn finish(self, request: &Request<'_>) -> Vec<CompletionItem> {
+    fn finish(self, request: &Request<'_>, tokens: &[recs::syntax::Token]) -> Vec<CompletionItem> {
         let span = Span::new(self.completion.span.start, self.offset);
         let range = request.lines.range(request.text, span);
+        let access_close = if self.snippets && matches!(self.completion.role, Role::AccessKey) {
+            access_close(request.text, self.offset, tokens).map(|(end, close)| {
+                (request.lines.range(request.text, Span::new(span.start, end)), close)
+            })
+        } else {
+            None
+        };
         let prefix = request.text.get(span.start as usize..span.end as usize).unwrap_or_default();
         let starts_with_prefix = |item: &Item| {
             item.filter.as_deref().unwrap_or(&item.label)
@@ -1142,7 +1149,14 @@ impl Collector<'_> {
             .into_iter()
             .enumerate()
             .map(|(rank, item)| {
-                let new_text = item.insert.unwrap_or_else(|| item.label.clone());
+                let mut new_text = item.insert.unwrap_or_else(|| item.label.clone());
+                let (range, snippet) = if let Some((range, close)) = access_close {
+                    new_text.push_str(close);
+                    new_text.push_str("$0");
+                    (range, true)
+                } else {
+                    (range, item.snippet)
+                };
                 CompletionItem {
                     label: item.label,
                     label_details: Some(CompletionItemLabelDetails {
@@ -1159,7 +1173,7 @@ impl Collector<'_> {
                     preselect: (rank == 0).then_some(true),
                     sort_text: Some(format!("{rank:05}")),
                     filter_text: item.filter,
-                    insert_text_format: Some(if item.snippet {
+                    insert_text_format: Some(if snippet {
                         InsertTextFormat::SNIPPET
                     } else {
                         InsertTextFormat::PLAIN_TEXT
@@ -1169,6 +1183,27 @@ impl Collector<'_> {
                 }
             })
             .collect()
+    }
+}
+
+/// Include a same-line closing bracket in the snippet so its final tab stop
+/// can sit outside the access. Leave brackets across comments or lines alone.
+fn access_close<'a>(text: &'a str, offset: u32, tokens: &[recs::syntax::Token]) -> Option<(u32, &'a str)> {
+    let index = tokens.partition_point(|token| token.end <= offset && token.kind != K::Eof);
+    let next = tokens.get(index)?;
+    let (end, next) = if next.start < offset && next.kind == K::Name {
+        (next.end, tokens.get(index + 1)?)
+    } else {
+        (offset, next)
+    };
+    if next.kind == K::RBracket {
+        let close = &text[end as usize..next.end as usize];
+        close
+            .trim_start_matches([' ', '\t'])
+            .eq("]")
+            .then_some((next.end, close))
+    } else {
+        Some((end, "]"))
     }
 }
 

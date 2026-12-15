@@ -19,7 +19,8 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
 /// A statement missing its terminator or a block missing its closing brace
 /// may still be kept for editor features.
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
-    let parser = run(source, Lexer::new(source), true);
+    let mut parser = run(source, Lexer::new(source), true);
+    parser.append_engine();
     (parser.ast, parser.diagnostics.finish())
 }
 
@@ -27,7 +28,8 @@ pub(super) fn parse_tokens<'a>(
     source: &Source<'a>,
     tokens: impl TokenStream,
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    let parser = run(source, tokens, false);
+    let mut parser = run(source, tokens, false);
+    parser.append_engine();
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {
         Ok(parser.ast)
@@ -39,15 +41,7 @@ pub(super) fn parse_tokens<'a>(
 fn run<'a, T: TokenStream>(source: &Source<'a>, tokens: T, partial: bool) -> Parser<'a, T> {
     let mut parser = Parser::new(source, tokens);
     parser.partial = partial;
-    while !parser.at(Kind::Eof) {
-        let start = parser.current.start;
-        if let Ok(kind) = parser.declaration() {
-            let span = parser.span_from(start);
-            parser.ast.declarations.push(Node { span, kind });
-        } else {
-            parser.recover_declaration();
-        }
-    }
+    parser.declarations();
     parser
 }
 
@@ -82,6 +76,7 @@ struct Parser<'a, T> {
     previous_end: u32,
     depth: u16,
     partial: bool,
+    synthetic: Option<Span>,
 }
 
 impl<'a, Stream: TokenStream> Parser<'a, Stream> {
@@ -104,7 +99,72 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             previous_end: 0,
             depth: 0,
             partial: false,
+            synthetic: None,
         }
+    }
+
+    fn declarations(&mut self) {
+        while !self.at(Kind::Eof) {
+            let start = self.current.start;
+            if self.at(Kind::Name)
+                && self.next.kind == Kind::Name
+                && &self.source[self.current.span(self.file).range()] == "use"
+            {
+                self.bump();
+                if self.engine_directive(start).is_err() {
+                    self.recover_declaration();
+                }
+            } else if let Ok(kind) = self.declaration() {
+                let span = self.span_from(start);
+                self.ast.declarations.push(Node { span, kind });
+            } else {
+                self.recover_declaration();
+            }
+        }
+    }
+
+    fn engine_directive(&mut self, start: u32) -> Parsed<()> {
+        let name = self.bump();
+        self.require(Kind::Semicolon, "write ; after use engine")?;
+        let span = self.span_from(start);
+        if &self.source[name.span(self.file).range()] != "engine" {
+            self.diagnostics.push(Diagnostic::new(
+                "E208",
+                name.span(self.file),
+                "unknown built-in module",
+            ));
+        } else if let Some(first) = self.ast.engine {
+            self.diagnostics.push(
+                Diagnostic::new("E208", span, "engine is already in scope")
+                    .note(first, "first imported here"),
+            );
+        } else {
+            self.ast.engine = Some(span);
+        }
+        Ok(())
+    }
+
+    fn append_engine(&mut self) {
+        let Some(anchor) = self.ast.engine else {
+            return;
+        };
+        let engine = Source::new(
+            super::engine::file(self.file),
+            "<engine>",
+            super::engine::SOURCE,
+        )
+        .expect("engine source fits in a file");
+        let mut parser = Parser::new(&engine, Lexer::new(&engine));
+        std::mem::swap(&mut self.ast, &mut parser.ast);
+        std::mem::swap(&mut self.symbols, &mut parser.symbols);
+        parser.synthetic = Some(anchor);
+        parser.ast.engine_start = parser.ast.declarations.len();
+        parser.declarations();
+        assert!(
+            parser.diagnostics.finish().is_empty(),
+            "invalid engine declarations"
+        );
+        self.ast = parser.ast;
     }
 
     fn at(&self, kind: Kind) -> bool {
@@ -180,6 +240,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     }
 
     fn span_from(&self, start: u32) -> Span {
+        self.synthetic.unwrap_or_else(|| self.raw_span_from(start))
+    }
+
+    fn raw_span_from(&self, start: u32) -> Span {
         Span {
             file: self.file,
             start,
@@ -203,12 +267,19 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             self.ast.symbols.push(span);
             symbol
         });
-        Name { symbol, span }
+        Name {
+            symbol,
+            span: self.synthetic.unwrap_or(span),
+        }
     }
 
     fn expression_node(&mut self, start: u32, kind: Expr) -> ExprId {
         let id = ExprId::from_index(self.ast.expressions.len());
-        let span = self.span_from(start);
+        let span = if matches!(kind, Expr::Number(_)) {
+            self.raw_span_from(start)
+        } else {
+            self.span_from(start)
+        };
         self.ast.expressions.push(Node { span, kind });
         id
     }

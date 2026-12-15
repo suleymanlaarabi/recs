@@ -80,6 +80,13 @@ impl Loop {
         let index = work.index();
         let function = module.functions[index].as_ref()?;
         if function.expression.is_some()
+            || module
+                .engine_changes
+                .get(index)
+                .is_some_and(|&flags| flags != 0)
+            || module
+                .engine
+                .is_some_and(|engine| engine.host_work.contains(&Some(work)))
             || function.scans.len() != 1
             || function.blocks.len() > 12
             || module.host.ready_slots.contains_key(&index)

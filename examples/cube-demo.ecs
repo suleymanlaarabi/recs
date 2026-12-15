@@ -1,0 +1,68 @@
+use engine;
+
+camera {
+    Transform3d: {position: Vec3 {0, 0, 5}}
+    Camera3d: {}
+}
+
+screen {
+    Window: {title: "RECS Cube Demo"}
+    (View, camera)
+}
+
+tag Turn()
+
+left : Cube {
+    Transform3d: {position: Vec3 {-1.3, 0, 0}}
+    Color: {249, 121, 72}
+    Turn
+}
+
+right : Cube {
+    Transform3d: {position: Vec3 {1.3, 0, 0}}
+    Color: {66, 192, 230}
+    Turn
+}
+
+ground : Cube {
+    Transform3d: {position: Vec3 {0, -0.75, 0}, scale: Vec3 {8, 0.25, 6}}
+    Color: {117, 129, 154}
+}
+
+sun {
+    Transform3d: {rotation: rotation_euler(-0.65, 0.45, 0)}
+    DirectionalLight: {}
+}
+
+mut yaw: f32 = 0;
+mut pitch: f32 = 0;
+mut angle: f32 = 0;
+
+system Fly {
+    let dt = time.delta.seconds() as f32;
+    if let pose = camera[Transform3d] {
+        if key_down(Key.Left) { pose.position.x -= 2 * dt; }
+        if key_down(Key.Right) { pose.position.x += 2 * dt; }
+        if key_down(Key.Up) { pose.position.z -= 2 * dt; }
+        if key_down(Key.Down) { pose.position.z += 2 * dt; }
+        if mouse_down(screen, MouseButton.Left) {
+            if let input = screen[WindowInput] {
+                yaw -= input.dx * 0.005;
+                pitch = max(-1.5, min(1.5, pitch - input.dy * 0.005));
+                pose.rotation = rotation_euler(pitch, yaw, 0);
+            }
+        }
+    }
+    if key_pressed(Key.Escape) {
+        stop;
+    }
+}
+
+query Cubes(transform: Transform3d, Turn)
+
+system Spin {
+    angle += time.delta.seconds() as f32;
+    for transform in Cubes {
+        transform.rotation = rotation_euler(angle * 0.3, angle, 0);
+    }
+}

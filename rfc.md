@@ -752,7 +752,12 @@ on Quit(message) { stop; }
 ```
 
 - L'exécutable crée un monde unique et exécute son initialisation puis `Startup`, sans tick préalable. Il lance ensuite les ticks ; chaque tick parcourt toutes les phases ordinaires et les pas périodiques dus dans leur ordre.
-- La boucle vise un départ de tick toutes les `16ms` par défaut ; `--tick-period D` fixe une durée positive. Elle dort jusqu'au prochain départ prévu, sans attente active. Après un dépassement, elle commence le prochain tick dès que possible, sans rejouer des ticks hôtes manqués ; le départ suivant est alors prévu une période après ce nouveau départ. Le premier tick est prévu une période après la fin de `Startup`.
+- The host targets a tick every 16 ms. Executables that can open a
+  native window use the engine's default period. `--tick-period D`
+  sets a positive period. The host sleeps until the next deadline.
+  If a tick overruns, the next starts as soon as possible and sets
+  its own deadline one period later. The first deadline is one
+  period after startup completes.
 - Simulation time starts at zero and advances once per frame by `time.delta`. Due periodic work catches up on that timeline.
 - Simulation time keeps advancing during a pause. A guard such as `when Game.Playing` controls the systems that declare it.
 - `stop;` demande un arrêt normal, sans interrompre le corps, le lot ni le tick courant. Leurs publications et phases restantes se terminent, puis `Shutdown` s'exécute une fois et le monde est libéré. Plusieurs demandes sont regroupées ; depuis `Startup`, aucun tick ne démarre ; depuis `Shutdown`, la demande est sans effet.
@@ -899,6 +904,127 @@ system Integrate after Accelerate {
 ```
 
 Le compilateur peut fusionner les parcours sur les tables communes si la dépendance reste locale à chaque ligne et si la publication intermédiaire est sans observation. Il traite aussi les tables qui ne correspondent qu’à l’une des requêtes. Une erreur ou un effet dont l’ordre changerait empêche la fusion.
+
+## Native game engine
+
+`use engine;` brings the built-in engine declarations into file scope. Write it
+at most once. The engine is part of the native executable and uses the same
+entities, queries, commands and publication boundaries as the game.
+
+```ecs
+use engine;
+
+camera {
+    Transform3d: {position: Vec3 {0, 0, 4}}
+    Camera3d: {}
+}
+
+screen {
+    Window: {title: "Cube Demo"}
+    (View, camera)
+}
+
+cube : Cube { Color: {255, 115, 64} }
+light { Transform3d: {} DirectionalLight: {} }
+```
+
+### Scene data
+
+- `Vec3` holds three `f32` coordinates with zero defaults. `Quat` holds
+  `x, y, z, w` with the identity as its default. In `Transform3d`, the
+  fields are `position`, `rotation` and `scale`. Scale defaults to one
+  on every axis. Axes form a right-handed frame with +Y up and cameras
+  looking down local -Z.
+- `rotation_euler(pitch, yaw, roll)` uses radians and applies roll, pitch,
+  then yaw to a vector. `look_at(eye, target, up)` creates an orientation
+  facing the target. It returns the identity when the direction or up
+  vector cannot define the orientation. Both functions support constant
+  evaluation.
+- `Cube` is a prefab with `BoxMesh`, `Transform3d` and `Color`. In a query,
+  `Cube` selects `BoxMesh`. That tag draws a centered unit cube with the
+  entity's transform. The cube is white when `Color` is absent.
+  `Color(r, g, b)` holds opaque sRGB bytes, all 255 by default.
+- `DirectionalLight(color, intensity, priority)` defaults to white, one
+  and zero. It shines down local -Z and uses the light entity's rotation.
+  Each view chooses the matching light with the highest priority and breaks
+  ties by ascending entity handle. With a light, the shader adds diffuse
+  light to 25% ambient in linear RGB. With an empty light selection,
+  the cube uses its base color.
+- `RenderLayers(mask: u64 = 1)` controls the layers of an object or light.
+  An entity without this component uses mask one. A view includes entities
+  with a nonzero intersection between the two masks.
+
+### Windows and views
+
+- `Window(title, width, height, clear, close_on_request)` defaults to a
+  resizable window titled `RECS` at 960 × 540 logical units, RGB
+  `{18, 22, 32}`, and automatic closing enabled. Width and height must be
+  positive and fit in `i32`. The host applies title and size changes at
+  window synchronization. A title must contain no null bytes.
+- `Camera3d(fov_y_degrees, near, far)` defaults to 60°, 0.1 and 1000.
+  The vertical field of view is between zero and 180 degrees, and the
+  clip distances satisfy `0 < near < far`. Projection uses the physical
+  pixel dimensions of its view and ignores camera scale.
+- `View(x, y, width, height, order, layers, enabled)` relates a window to a
+  camera. Defaults are the full window, order zero, layer mask one and
+  enabled. The rectangle must fit in the normalized window with origin
+  at the top left. The host rounds its bounds down to pixel coordinates
+  and skips empty pixel rectangles. A higher order draws later, with an
+  independent depth test and the window background in its rectangle.
+  Equal orders draw by ascending camera handle.
+- One camera may serve several windows. A window may have several views
+  with distinct camera targets. Removing a required component keeps a
+  view dormant until the component returns. Removing an endpoint entity
+  removes its relation pairs through the ordinary ECS despawn rule.
+- The engine validates active render parameters and reports invalid data
+  as a native engine error. Box positions and scales must be finite.
+  A box with a zero scale axis draws nothing. Rendered rotations must be
+  finite nonzero quaternions. Light intensity must be finite and
+  nonnegative.
+
+### Input and host boundaries
+
+- `WindowInput` provides `focused`, `x`, `y`, `dx` and `dy` per window.
+  Coordinates are logical client units. `WindowSize` provides `width`,
+  `height`, `pixel_width` and `pixel_height`. These components are
+  read-only in the world. The engine maintains observed snapshots.
+- `key_down`, `key_pressed` and `key_released` take a physical key code
+  such as `Key.Up` or `Key.Escape`. Pass a window first to read that
+  window, as in `key_down(screen, Key.Up)`. With one argument, as in
+  `key_down(Key.Up)`, the call reads the primary window.
+- The primary window is the earliest opened window that is still open.
+  Windows opened in the same synchronization follow the window query's
+  traversal order. The next open window becomes primary when the host
+  synchronizes the removal of the primary window.
+- `mouse_down`, `mouse_pressed` and `mouse_released` take a window
+  entity and a button code such as `MouseButton.Left`.
+  Key and button reads return false when the selected window is absent.
+  A press and a release during one host tick can both be true.
+  Repeated key-down events do not produce new press edges.
+- Poll the host and publish input before the tick's systems. The same
+  edges and motion are visible in every periodic step of that host tick.
+  Losing keyboard focus releases the window's held keys and buttons.
+  `window_input(window)` and `window_size(window)` return snapshot values,
+  with zeroed values for absent windows. Derivations can read the
+  components to subscribe to changes.
+- Synchronize native windows after `Startup` and after the tick's
+  publications. Executables that can open a native window default to an
+  8 ms tick period. `--tick-period` overrides this default in both real
+  and virtual runs. The engine submits the resulting scene when a
+  swapchain image is available, at most once per window per tick.
+  Presentation is synchronized to the display. Uncovered pixels show the
+  window background. Minimized windows skip presentation.
+- A close request emits `WindowCloseRequested(window)` before the tick's
+  scheduled work. At the end of the tick, the engine removes `Window`
+  from the requesting entity if `close_on_request` still holds. A request
+  can be handled in `Update` to change this flag. The last window closes
+  the application normally unless a live entity has `KeepAlive`. The
+  rule starts after the program has opened its first window. Several
+  requests for the same window in a tick produce one event.
+- A finite `--ticks` run uses virtual windows, requested sizes and neutral
+  input. It initializes no display or GPU. On Linux, building an
+  executable with native windows requires development files for SDL3
+  3.2 or newer. Real presentation uses SDL GPU with Vulkan.
 
 ## Compilation
 

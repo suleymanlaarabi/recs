@@ -30,6 +30,65 @@ fn rejects(text: &str, code: &str, at: &str) -> Diagnostic {
 }
 
 #[test]
+fn engine_types_use_regular_queries_and_constant_initializers() {
+    let hir = compile(
+        "use engine;
+        const Identity = rotation_euler(0, 0, 0);
+        first : Cube {}
+        query Cubes(transform: Transform3d, Cube)
+        system Spin {
+            for transform in Cubes { transform.rotation = Identity; }
+        }",
+    );
+    let value = hir.declarations[0].initial_value.unwrap();
+    let Constant::Record { fields, .. } = &hir.constants[value.index()] else {
+        panic!("expected a prepared rotation");
+    };
+    let values: Vec<_> = fields
+        .clone()
+        .map(|field| &hir.constants[hir.constant_fields[field as usize].index()])
+        .collect();
+    assert_eq!(
+        values,
+        [
+            &Constant::F32(0.0),
+            &Constant::F32(0.0),
+            &Constant::F32(0.0),
+            &Constant::F32(1.0)
+        ]
+    );
+    rejects("use graphics;", "E208", "graphics");
+    rejects(
+        "use engine; system Test { key_pressed(); }",
+        "E309",
+        "key_pressed",
+    );
+    rejects(
+        "use engine; screen { Window: {} } system Test { key_down(screen); }",
+        "E305",
+        "screen);",
+    );
+    rejects("screen { Window: {} }", "E302", "Window");
+    rejects(
+        "use engine; screen { Window: {width: 0} }",
+        "E339",
+        "Window",
+    );
+    rejects(
+        "use engine; screen { WindowInput: {} }",
+        "E338",
+        "WindowInput",
+    );
+    rejects(
+        "use engine; screen { Window: {} } system Write {
+            if let input = screen[WindowInput] { input.focused = true; }
+        }",
+        "E338",
+        "input.focused",
+    );
+}
+
+#[test]
 fn checked_integer_boundaries_and_numeric_conversions() {
     for (suffix, min, max) in [
         ("i8", i8::MIN as i128, i8::MAX as i128),

@@ -5,6 +5,7 @@ mod cadences;
 mod changes;
 mod commands;
 mod dynamic_world;
+mod engine;
 mod events;
 mod feedback;
 mod fusion;

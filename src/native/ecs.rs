@@ -141,6 +141,8 @@ impl<'a> Schedule<'a> {
 pub(super) struct Module<'a> {
     pub hir: &'a Hir,
     pub schedule: Schedule<'a>,
+    pub engine_graphics: bool,
+    pub engine_snapshots: [bool; 2],
 }
 
 impl<'a> Module<'a> {
@@ -150,10 +152,43 @@ impl<'a> Module<'a> {
     }
 
     pub(super) fn from_hir(hir: &'a Hir) -> Self {
+        let engine_graphics = hir
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.can_open_window(hir));
+        let engine_snapshots = if let Some(engine) = hir.engine.as_ref().filter(|_| engine_graphics)
+        {
+            [
+                engine.snapshot_observed(hir, crate::ir::Engine::INPUT),
+                engine.snapshot_observed(hir, crate::ir::Engine::SIZE),
+            ]
+        } else {
+            [false; 2]
+        };
         Self {
             hir,
             schedule: Schedule::new(hir),
+            engine_graphics,
+            engine_snapshots,
         }
+    }
+
+    pub fn engine_work_enabled(&self, work: DeclId) -> bool {
+        use crate::ir::Engine;
+        let Some(kind) = self
+            .hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.host_work.iter().position(|&id| id == Some(work)))
+        else {
+            return true;
+        };
+        self.engine_graphics
+            && match kind {
+                Engine::INPUT => self.engine_snapshots[0],
+                Engine::SIZE => self.engine_snapshots[1],
+                _ => true,
+            }
     }
 
     pub fn effects(&self, id: DeclId) -> impl Iterator<Item = EffectKind> + '_ {
@@ -169,6 +204,7 @@ impl<'a> Module<'a> {
         self.schedule
             .points
             .iter()
+            .filter(|point| self.engine_work_enabled(point.producer.0))
             .flat_map(|point| self.body_effects(point.producer.0))
             .filter_map(|effect| {
                 matches!(effect.kind, EffectKind::Structure(_)).then_some(effect.site)

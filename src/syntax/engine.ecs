@@ -1,0 +1,141 @@
+struct Vec3(x: f32 = 0, y: f32 = 0, z: f32 = 0)
+struct Quat(x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1)
+struct Color(r: u8 = 255, g: u8 = 255, b: u8 = 255)
+struct Transform3d(position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 {1, 1, 1})
+struct Window(title: string = "RECS", width: u32 = 960, height: u32 = 540,
+              clear: Color = Color {18, 22, 32}, close_on_request: bool = true)
+struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
+struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0)
+struct RenderLayers(mask: u64 = 1)
+tag BoxMesh()
+tag KeepAlive()
+
+relation View(x: f32 = 0, y: f32 = 0, width: f32 = 1, height: f32 = 1,
+              order: i32 = 0, layers: u64 = 1, enabled: bool = true)
+
+prefab Cube {
+    BoxMesh
+    Transform3d: {}
+    Color: {}
+}
+
+struct PhysicalKeys(A: u16 = 4, D: u16 = 7, S: u16 = 22, W: u16 = 26,
+                    Escape: u16 = 41, Space: u16 = 44,
+                    Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82)
+struct MouseButtons(Left: u16 = 1, Middle: u16 = 2, Right: u16 = 3)
+const Key = PhysicalKeys {};
+const MouseButton = MouseButtons {};
+
+struct WindowInput(focused: bool = false, x: f32 = 0, y: f32 = 0, dx: f32 = 0, dy: f32 = 0)
+struct WindowSize(width: u32 = 0, height: u32 = 0, pixel_width: u32 = 0, pixel_height: u32 = 0)
+event WindowCloseRequested(window: entity)
+
+fn key_down(window: entity, key: u16) -> bool { return false; }
+fn key_pressed(window: entity, key: u16) -> bool { return false; }
+fn key_released(window: entity, key: u16) -> bool { return false; }
+fn __engine_primary_key_down(key: u16) -> bool { return false; }
+fn __engine_primary_key_pressed(key: u16) -> bool { return false; }
+fn __engine_primary_key_released(key: u16) -> bool { return false; }
+fn mouse_down(window: entity, button: u16) -> bool { return false; }
+fn mouse_pressed(window: entity, button: u16) -> bool { return false; }
+fn mouse_released(window: entity, button: u16) -> bool { return false; }
+fn window_input(window: entity) -> WindowInput { return WindowInput {}; }
+fn window_size(window: entity) -> WindowSize { return WindowSize {}; }
+fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
+fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
+
+fn __engine_window(id: entity, window: &Window) {}
+fn __engine_box(transform: &Transform3d, color: &Color, layers: u64) {}
+fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
+fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: &Camera3d, view: &View) {}
+fn __engine_keep_alive() {}
+fn __engine_close_requested(window: entity) -> bool { return false; }
+
+phase __engine_frame after Update
+query __engine_windows(id: entity, window: Window)
+query __engine_running(id: entity, KeepAlive)
+query __engine_mesh_rows(transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
+query __engine_view_rows(window: entity, view: (View, __engine_target_camera))
+query __engine_stale_input(id: entity, WindowInput, !Window)
+query __engine_stale_size(id: entity, WindowSize, !Window)
+
+system __engine_sync in __engine_frame {
+    for id, window in __engine_windows {
+        __engine_window(id, &window);
+    }
+    for id in __engine_running {
+        __engine_keep_alive();
+        break;
+    }
+}
+
+system __engine_boxes in __engine_frame {
+    for transform, color, layers in __engine_mesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_box(&transform, &tint, mask);
+    }
+}
+
+system __engine_lights in __engine_frame {
+    for id, transform, light, layers in __engine_light_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_light(id, &transform, &light, mask);
+    }
+}
+
+system __engine_views in __engine_frame {
+    for window, view, __engine_target_camera in __engine_view_rows {
+        if view.enabled {
+            if let lens = __engine_target_camera[Camera3d] {
+                if let transform = __engine_target_camera[Transform3d] {
+                    __engine_view(window, __engine_target_camera, &transform, &lens, &view);
+                }
+            }
+        }
+    }
+}
+
+system __engine_events in __engine_frame {
+    for id, window in __engine_windows {
+        if __engine_close_requested(id) {
+            emit WindowCloseRequested(id);
+        }
+    }
+}
+
+system __engine_close in __engine_frame {
+    for id, window in __engine_windows {
+        if window.close_on_request && __engine_close_requested(id) {
+            id.remove(Window);
+        }
+    }
+}
+
+system __engine_snapshot_input in __engine_frame {
+    for id, window in __engine_windows {
+        let next = window_input(id);
+        if let current = id[WindowInput] {
+            if copy(current) != next { current = next; }
+        } else {
+            id.add(WindowInput, next);
+        }
+    }
+    for id in __engine_stale_input { id.remove(WindowInput); }
+}
+
+system __engine_snapshot_size in __engine_frame {
+    for id, window in __engine_windows {
+        let next = window_size(id);
+        if let current = id[WindowSize] {
+            if copy(current) != next { current = next; }
+        } else {
+            id.add(WindowSize, next);
+        }
+    }
+    for id in __engine_stale_size { id.remove(WindowSize); }
+}

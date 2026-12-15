@@ -1,5 +1,3 @@
-
-
 struct Health(value: u32)
 
 player { Health: {100} }
@@ -18,8 +16,6 @@ on Hit(hit) as ApplyHit after Attack {
 }
 
 mut fps = 0;
-
-
 
 system LogFps {
     let dt = time.delta.seconds() as f32;

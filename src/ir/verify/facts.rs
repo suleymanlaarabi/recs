@@ -189,6 +189,10 @@ impl Verify<'_, '_> {
                     EffectKind::Time { elapsed } => {
                         matches!(value.operation, Operation::Time { elapsed: flag } if elapsed == flag)
                     }
+                    EffectKind::EngineInput => {
+                        matches!(value.operation, Operation::Call(function, _) if hir.engine.as_ref()
+                            .is_some_and(|engine| engine.input_kind(function) != 0))
+                    }
                     EffectKind::Structure(Structural::Reserve(id)) => {
                         matches!(value.operation, Operation::Spawn(prefab, _) if id == prefab)
                     }
@@ -436,6 +440,7 @@ impl Verify<'_, '_> {
             | EffectKind::Stop
             | EffectKind::Print
             | EffectKind::Check(_)
+            | EffectKind::EngineInput
             | EffectKind::Structure(Structural::Reserve(None)) => {}
         }
         Ok(())

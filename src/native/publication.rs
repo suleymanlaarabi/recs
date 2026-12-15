@@ -520,7 +520,12 @@ impl Plan {
     pub fn bind(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Self {
         let hir = ecs.hir;
         let mut plan = Self {
-            tick_period: hir.analysis.defaults.tick_period_ns,
+            tick_period: if module.engine_graphics {
+                // Leave scheduling headroom below a 120 Hz refresh interval.
+                8_000_000
+            } else {
+                hir.analysis.defaults.tick_period_ns
+            },
             max_transition_waves: hir.analysis.defaults.max_transition_waves,
             stages: vec![Stages::default(); ecs.schedule.points.len()],
             guard_publishes: vec![false; hir.declarations.len()],

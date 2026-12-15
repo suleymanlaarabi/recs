@@ -70,6 +70,28 @@ fn lower_bodies<'a, 'p>(
 ) -> Result<Module<'a>, super::layout::Error> {
     let hir = ecs.hir;
     let count = hir.declarations.len();
+    let engine_graphics = ecs.engine_graphics;
+    let engine_snapshots = ecs.engine_snapshots;
+    let (engine_changes, engine_input) =
+        if let Some(engine) = hir.engine.as_ref().filter(|_| engine_graphics) {
+            let changes = (0..count)
+                .map(|index| engine.changes(hir, DeclId::from_index(index)))
+                .collect();
+            let input = hir
+                .values
+                .iter()
+                .filter(|value| Some(value.span) != engine.anchor)
+                .fold(0, |bits, value| match value.operation {
+                    Operation::Call(function, _) => bits | engine.input_kind(function),
+                    _ => bits,
+                });
+            (
+                changes,
+                input | u8::from(engine_snapshots[0]) * 4 | u8::from(engine_snapshots[1]) * 8,
+            )
+        } else {
+            (Vec::new(), 0)
+        };
     let layouts = Layouts::compute(hir)?;
     let mut world = world::World::plan(hir, &layouts, !command_sites.is_empty())?;
     let commands = super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, bindings)?;
@@ -85,10 +107,11 @@ fn lower_bodies<'a, 'p>(
             .work()
             .chain(ecs.schedule.hooks())
             .filter(|id| {
-                !matches!(
-                    hir.declarations[id.index()].trigger,
-                    Some(crate::ir::Trigger::Event(..))
-                )
+                ecs.engine_work_enabled(*id)
+                    && !matches!(
+                        hir.declarations[id.index()].trigger,
+                        Some(crate::ir::Trigger::Event(..))
+                    )
             })
             .collect(),
         event_handlers,
@@ -103,6 +126,11 @@ fn lower_bodies<'a, 'p>(
         place_path: Vec::new(),
         spine: Vec::new(),
         module: Module {
+            engine: hir.engine.as_ref(),
+            engine_graphics,
+            engine_changes,
+            engine_snapshots,
+            engine_input,
             schedule: ecs.schedule.clone(),
             commands,
             relations: Default::default(),

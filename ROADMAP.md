@@ -57,6 +57,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 - [x] Construire un gestionnaire de sources et des positions conservées jusqu'à la génération de code.
 - [x] Implémenter le lexer, les erreurs lexicales et les littéraux.
+- [x] Check `use engine;`, built-in scene types, constant orientation helpers and read-only window snapshots.
 - [x] Implémenter toutes les constructions de la RFC dans un AST, avec récupération après erreur pour afficher plusieurs diagnostics utiles.
 - [x] Afficher fichier, ligne, colonne, portion de source, message et aide ciblée.
 - [x] Ajouter `recs check <fichier>` et une sortie AST de diagnostic.
@@ -111,6 +112,7 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 ### 2.3. Tools, oracle and acceptance
 
 - [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
+- [x] Build graphical executables through GCC with SDL3 and embedded Vulkan shaders. Keep the display out of virtual runs.
 - [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
 - [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
@@ -204,6 +206,9 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 - [x] Exposer la configuration du rattrapage et les diagnostics de retard ; tester débordements, avancements nuls et grands sauts sans utiliser l'horloge murale dans les tests.
 
 ### 3.7. Conformité complète
+
+- [x] Check dynamic virtual windows, view reassignment and last-window shutdown in the native executable. Check layered viewports, resize, independent closure and per-window input routing on the desktop.
+- [x] Check both keyboard call forms and primary window handoff when windows close.
 
 The [native acceptance scenarios](CONFORMANCE.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
 The reference executor compares state waves, event batches, change windows,
@@ -312,6 +317,8 @@ sparse invalidation after multiple writes or structural changes.
 - [ ] Expliquer pourquoi un système s'est réveillé ou reste suspendu : source invalidée, chemin dérivé, état courant, échéance, dette temporelle ou contrainte d'ordre. Tracer les transitions dépassant leur limite de vagues, avec activation explicite des traces détaillées.
 
 ### 4.4. Validation des performances et livraison
+
+- [ ] Compare engine publication, extraction and upload costs against matched direct C/SDL scenes with one and two windows. Record compiler time, binary size, CPU and GPU costs, and confirm omission of unused SDL and input services.
 
 - [ ] Measure parsing, analysis, ECS transformations, C emission, GCC compilation and linking separately.
 - [ ] Mesurer temps de tick, débit, latence, mémoire, allocations et taille des binaires à charge identique.

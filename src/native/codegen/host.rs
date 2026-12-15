@@ -1,5 +1,6 @@
 //! Emit the host lifecycle and the fixed-step deadline loop.
 use super::c::C;
+use crate::ir::Engine;
 use crate::native::ecs::Stage;
 
 impl C<'_, '_> {
@@ -75,6 +76,15 @@ impl C<'_, '_> {
         for slots in self.module.schedule.stage_slots(Stage::Startup) {
             self.run_slots(slots);
         }
+        if self.module.engine_graphics {
+            self.line(format_args!("eng_virtual = options.finite;"));
+            self.line(format_args!("if (!recs_stop) {{"));
+            self.indent += 1;
+            self.engine_sync();
+            self.engine_snapshots();
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         self.line(format_args!("RECS_TEST_BOUNDARY(0, 0, 0);"));
         self.line(format_args!("uint64_t simulation = 0, real = 0;"));
         self.line(format_args!("if (options.finite) {{"));
@@ -93,6 +103,9 @@ impl C<'_, '_> {
             self.run_slots(slots);
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
+        if self.module.engine_graphics {
+            self.line(format_args!("eng_shutdown();"));
+        }
         self.drop_events();
         if self.module.world.dynamic && !self.module.host.feedback.is_empty() {
             self.line(format_args!("recs_drop_reads(&recs_write_bindings);"));
@@ -157,7 +170,30 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
         }
+        if self.module.engine_graphics {
+            self.line(format_args!("eng_poll();"));
+            self.engine_snapshots();
+            self.line(format_args!("if (eng_any_close) {{"));
+            self.indent += 1;
+            self.engine_invoke(Engine::EVENTS);
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         self.tick_phases();
+        if self.module.engine_graphics {
+            self.line(format_args!("if (eng_any_close) {{"));
+            self.indent += 1;
+            self.engine_invoke(Engine::CLOSE);
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.line(format_args!("if (eng_dirty & 1u) {{"));
+            self.indent += 1;
+            self.engine_sync();
+            self.engine_snapshots();
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.engine_draw();
+        }
         self.line(format_args!("RECS_TEST_BOUNDARY(1, simulation, real);"));
         self.indent -= 1;
         self.line(format_args!("}}"));

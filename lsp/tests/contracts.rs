@@ -1,7 +1,7 @@
 //! Editor contracts: completion context, positions, rename, formatting and
 //! diagnostics. Each case marks the cursor with `§`.
 
-use lsp_types::{CompletionItem, Position};
+use lsp_types::{CompletionItem, CompletionTextEdit, InsertTextFormat, Position};
 use recs_lsp::model::Span;
 use recs_lsp::text::{Encoding, Lines};
 use recs_lsp::{actions, complete, diagnostics, hover, index, nav, tokens};
@@ -23,17 +23,20 @@ fn capped(hp: u32, damage: u32) -> u32 {
 ";
 
 fn labels(case: &str) -> Vec<String> {
+    completions(case, true).into_iter().map(|item| item.label).collect()
+}
+
+fn completions(case: &str, snippets: bool) -> Vec<CompletionItem> {
     let source = format!("{PRELUDE}{case}");
     let offset = source.find('§').expect("cursor") as u32;
     let text = source.replacen('§', "", 1);
     let lines = Lines::new(&text, Encoding::Utf16);
-    let items: Vec<CompletionItem> = complete::complete(&complete::Request {
+    complete::complete(&complete::Request {
         text: &text,
         offset,
         lines: &lines,
-        snippets: true,
-    });
-    items.into_iter().map(|item| item.label).collect()
+        snippets,
+    })
 }
 
 fn top(case: &str, count: usize) -> Vec<String> {
@@ -67,6 +70,36 @@ fn completion_survives_incomplete_code_at_eof() {
     assert_eq!(top("system A {\n    let hp = Health { 1 };\n    hp.v§", 1), ["value"]);
     assert!(labels("// s§").is_empty());
     assert!(labels("/* // */ s§").iter().any(|label| label == "system"));
+}
+
+#[test]
+fn component_completion_places_the_cursor_after_the_access() {
+    for (access, replaced_columns, insert, snippets) in [
+        ("player[§];", 1, "Health]$0", true),
+        ("player[He§ ];", 4, "Health ]$0", true),
+        ("player[He§alth];", 7, "Health]$0", true),
+        ("player[He§;", 2, "Health]$0", true),
+        ("player[§\n    ];", 0, "Health", true),
+        ("player[§];", 0, "Health", false),
+    ] {
+        let case = format!("system A {{\n    let hp = {access}\n}}\n");
+        let item = completions(&case, snippets)
+            .into_iter()
+            .find(|item| item.label == "Health")
+            .expect(access);
+        assert_eq!(
+            item.insert_text_format,
+            Some(if insert.ends_with("$0") { InsertTextFormat::SNIPPET } else { InsertTextFormat::PLAIN_TEXT }),
+            "{access}",
+        );
+        let Some(CompletionTextEdit::Edit(edit)) = item.text_edit else {
+            panic!("missing completion edit for {access}");
+        };
+        assert_eq!(edit.new_text, insert, "{access}");
+        assert_eq!(edit.range.start.line, edit.range.end.line, "{access}");
+        assert_eq!(edit.range.start.character, 20, "{access}");
+        assert_eq!(edit.range.end.character, 20 + replaced_columns, "{access}");
+    }
 }
 
 #[test]

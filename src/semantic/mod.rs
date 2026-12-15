@@ -1,6 +1,7 @@
 //! Name resolution, type checking and initial-world preparation.
 mod analysis;
 mod body;
+pub(crate) mod engine;
 pub(crate) mod eval;
 mod expr;
 mod graph;
@@ -98,11 +99,14 @@ fn analyze_recovering_inner(
     #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
 ) -> (Hir, Vec<Diagnostic>) {
     if !ast.matches_source(source) {
-        return (Hir::default(), vec![Diagnostic::new(
-            "E006",
-            start_of(source),
-            "AST belongs to different source text",
-        )]);
+        return (
+            Hir::default(),
+            vec![Diagnostic::new(
+                "E006",
+                start_of(source),
+                "AST belongs to different source text",
+            )],
+        );
     }
 
     let (mut hir, mut diagnostics) = build_hir(
@@ -120,6 +124,26 @@ fn analyze_recovering_inner(
             #[cfg(feature = "frontend-profile")]
             work,
         );
+        if let Some(engine) = &hir.engine {
+            let mut reported = std::collections::HashSet::new();
+            for effect in &hir.analysis.effects {
+                if Some(effect.span) != engine.anchor
+                    && let EffectKind::Access(path, AccessMode::Write)
+                    | EffectKind::Acquire(path, AccessMode::Write, _) = effect.kind
+                    && hir.analysis.accesses[path.index()]
+                        .root
+                        .resource()
+                        .is_some_and(|id| engine.snapshot(id))
+                    && reported.insert((effect.span.start, effect.span.end))
+                {
+                    diagnostics.push(Diagnostic::new(
+                        "E338",
+                        effect.span,
+                        "window snapshots are read-only",
+                    ));
+                }
+            }
+        }
         #[cfg(feature = "frontend-profile")]
         stage(crate::profile::Stage::Analysis);
     }
@@ -189,6 +213,12 @@ fn build_hir(
         .hir
         .declarations
         .resize_with(count, Default::default);
+    if ast.engine.is_some() {
+        checker.hir.engine = Some(Engine {
+            anchor: ast.engine,
+            ..Engine::default()
+        });
+    }
     checker.collect();
     checker.collect_projections();
     for (id, node) in ast.declarations() {
@@ -205,6 +235,7 @@ fn build_hir(
     #[cfg(feature = "frontend-profile")]
     stage(crate::profile::Stage::Types);
     checker.prepare();
+    engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
     (checker.hir, checker.diagnostics)
 }
 
@@ -314,7 +345,15 @@ impl Checker<'_, '_> {
     }
 
     fn find(&self, name: Name) -> Option<DeclId> {
-        self.symbols[name.symbol.index()]
+        let id = self.symbols[name.symbol.index()]?;
+        if self.ast.engine.is_some()
+            && id.index() >= self.ast.engine_start
+            && self.spelling(name).starts_with("__engine_")
+            && name.span != self.ast.engine.unwrap()
+        {
+            return None;
+        }
+        Some(id)
     }
 
     fn expect_decl(
@@ -393,7 +432,63 @@ impl Checker<'_, '_> {
             });
             if let Some(name) = decl_name(node.kind) {
                 self.hir.declarations[id.index()].name = Some(name.span);
-                let builtin = self.spelling(name);
+                let builtin = ast.spelling(self.source, name.symbol).unwrap();
+                if self.ast.engine.is_some()
+                    && id.index() < self.ast.engine_start
+                    && builtin.starts_with("__engine_")
+                {
+                    self.error("E301", name.span, "name is reserved by the engine");
+                    continue;
+                }
+                if self.ast.engine.is_some() && id.index() >= self.ast.engine_start {
+                    let function = crate::syntax::engine::native_function(builtin);
+                    let work = match builtin {
+                        "__engine_sync" => Some(Engine::SYNC),
+                        "__engine_boxes" => Some(Engine::BOXES),
+                        "__engine_lights" => Some(Engine::LIGHTS),
+                        "__engine_views" => Some(Engine::VIEWS),
+                        "__engine_events" => Some(Engine::EVENTS),
+                        "__engine_close" => Some(Engine::CLOSE),
+                        "__engine_snapshot_input" => Some(Engine::INPUT),
+                        "__engine_snapshot_size" => Some(Engine::SIZE),
+                        _ => None,
+                    };
+                    let window = builtin == "Window";
+                    let engine = self.hir.engine.as_mut().unwrap();
+                    if window {
+                        engine.window = Some(id);
+                    }
+                    if let Some(function) = function {
+                        engine.functions.insert(id, function);
+                        if let Some(key) = function.strip_prefix("__engine_primary_") {
+                            engine.primary_keys.insert(key, id);
+                        }
+                    }
+                    if let Some(index) = work {
+                        engine.host_work[index] = Some(id);
+                    }
+                    match builtin {
+                        "BoxMesh" => engine.box_mesh = Some(id),
+                        "Camera3d" => engine.camera = Some(id),
+                        "View" => engine.view = Some(id),
+                        "DirectionalLight" => engine.light = Some(id),
+                        "WindowInput" => engine.window_input = Some(id),
+                        "WindowSize" => engine.window_size = Some(id),
+                        _ => {}
+                    }
+                    let flags = match builtin {
+                        "Window" | "KeepAlive" => 1,
+                        "BoxMesh" | "Color" => 2,
+                        "DirectionalLight" => 4,
+                        "View" | "Camera3d" => 8,
+                        "RenderLayers" => 2 | 4,
+                        "Transform3d" => 2 | 4 | 8,
+                        _ => 0,
+                    };
+                    if flags != 0 {
+                        engine.resources.insert(id, flags);
+                    }
+                }
                 if primitive(builtin).is_some()
                     || matches!(
                         builtin,
