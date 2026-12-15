@@ -361,21 +361,26 @@ exec "$REAL_GCC" "$@"
 }
 
 #[test]
-fn native_event_example_applies_damage_at_the_first_deadline() {
+fn unordered_event_producers_both_apply_damage_at_the_shared_deadline() {
     let scratch = Scratch::new("events");
-    let source = concat!(
-        include_str!("../main.ecs"),
-        r#"
-mut actual = 0u32;
-system ObserveHealth in Shutdown {
-    if let health = player[Health] { actual = health.value; }
-    println("\n{actual}");
+    let source = r#"
+struct Health(value: u32)
+player { Health: {100} }
+event Hit(target: entity, damage: u32)
+
+system Attack every 1000ms { emit Hit(player, 10); }
+system Sweep every 1000ms { emit Hit(player, 12); }
+on Hit(hit) after Attack {
+    if let health = hit.target[Health] { health.value -= hit.damage; }
 }
-"#
-    );
+
+system ObserveHealth in Shutdown {
+    if let health = player[Health] { println(health.value); }
+}
+"#;
     fs::write(scratch.0.join("main.ecs"), source).unwrap();
     for optimization in ["-O0", "-O3"] {
-        for (period, expected) in [("999ms", "100"), ("1000ms", "90")] {
+        for (period, expected) in [("999ms", "100\n"), ("1000ms", "78\n")] {
             let output = scratch
                 .recs()
                 .args([
@@ -389,11 +394,9 @@ system ObserveHealth in Shutdown {
                 ])
                 .output()
                 .unwrap();
-            assert_eq!(
-                std::str::from_utf8(&output.stdout).unwrap().lines().last(),
-                Some(expected)
-            );
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             success(output);
+            assert_eq!(stdout, expected);
         }
     }
 }

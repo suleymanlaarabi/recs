@@ -26,7 +26,7 @@ on Hit(hit) as ApplyHit after Attack {
 }
 ```
 
-[main.ecs](main.ecs) contient ce programme complet. Avec `recs run main.ecs --ticks 1`, le joueur termine à 90 points de vie. Chaque exemple suivant est un fragment indépendant.
+The first tick of this program leaves the player with 90 health. [main.ecs](main.ecs) demonstrates the same handler with periodic event producers. Each example below is an independent fragment.
 
 ## Types et expressions
 
@@ -300,7 +300,7 @@ on enter Game.Playing as Begin {
 - Une vague regroupe les demandes du système ou lot initial ; la suivante regroupe celles de tous les hooks de la vague précédente. Aucun appel récursif de hook.
 - Pour chaque vague : tous les hooks de sortie → changement de toutes les machines concernées → tous les hooks d'entrée. Une sortie lit les anciens états ; une entrée lit les nouveaux.
 - Chaque hook termine son corps puis applique ses commandes structurelles : un hook ordonné après lui voit ses écritures et ses entités créées. Ses demandes de transition attendent la vague suivante.
-- Les hooks respectent leurs contraintes d'ordre ; entre machines indépendantes, l'ordre de déclaration départage les travaux prêts. Un conflit observable exige toujours un ordre explicite.
+- Hook constraints determine execution order. Declaration order breaks ties between ready hooks of independent machines, subject to the [event publication rules](#événements). Observable conflicts on shared data require explicit order.
 - Deux hooks demandant des destinations différentes pour la même machine provoquent une erreur, même s'ils sont ordonnés ; aucun « dernier gagnant ». Une demande vers l'état déjà actif est ignorée.
 - Les vagues se terminent avant la mise à jour des cadences, les notifications et les événements. L’activation des cadences et l’éligibilité des événements utilisent les états finaux. Les dérivations restent lisibles à jour dans les hooks, sans réveiller les réactions entre deux vagues.
 - Ces règles s'appliquent aussi aux hooks initiaux. Chaque publication autorise au plus 1 024 vagues de transitions par défaut ; dépasser cette limite arrête le programme avec la chaîne de machines et de hooks. La limite se configure avec `--max-transition-waves N` à la compilation, pour un entier strictement positif.
@@ -632,7 +632,7 @@ system ReadAfter after Increase { seenAfter = doubled; }
 
 Premier tick : `seenBefore = 0`, puis `score = 1`, puis `seenAfter = 2`.
 Le calcul de `doubled` ne déplace pas `Increase` avant `ReadBefore`. Au deuxième tick, les lectures donnent respectivement 2 et 4.
-Une dépendance de données ne remplace pas une contrainte d'ordre entre systèmes ; un conflit observable sans ordre explicite reste une erreur.
+Data dependencies do not establish order between systems. An observable conflict on shared data still requires explicit order.
 
 ### Une UI qui suit la sélection
 
@@ -706,6 +706,7 @@ Une écriture sur une dépendance invalide la valeur de la ligne. La prochaine l
 Le [premier programme](#premier-programme) émet un `Hit` et le traite avec `on Hit(hit)`.
 
 - `emit` met en tampon ; chaque publication productrice forme un lot par type d’événement. `on` exécute son corps une fois par événement de ce lot.
+- Several producers may emit the same event without an ordering constraint between them. The relative order of their batches is unspecified whenever the schedule leaves those publications unordered, including when periodic systems share a deadline. Use `before` or `after` to order those producers when the order matters.
 - Publication après les commandes structurelles et les transitions du producteur.
 - Chaque consommateur éligible reçoit chaque événement une fois ; la lecture ne prive pas les autres.
 - `when` fixe l'éligibilité à la publication, pour tout le lot. Un consommateur inactif à cet instant ne reçoit pas ce lot ; un changement d'état ultérieur ne retire pas un lot déjà accepté.
@@ -795,7 +796,7 @@ system Render in Rendering {
 
 ### Des places fixes dans chaque phase
 
-- Le compilateur construit un ordre topologique respectant `before`/`after`. Entre travaux indépendants prêts, l'ordre de déclaration départage ; il ne résout jamais un conflit observable à la place du développeur. Les travaux indépendants peuvent s'exécuter en parallèle.
+- The compiler builds a topological order that respects `before` and `after`. Declaration order breaks ties between ready, independent work items, subject to the [event publication rules](#événements). Observable conflicts on shared data require explicit order. Independent work may run in parallel.
 - Chaque système sans cadence, handler ou groupe de cadence possède une place dans cet ordre. Un système ordinaire y passe une fois ; une réaction s'y exécute si elle est invalidée et active. Une place sans travail est franchie sans exécuter de corps.
 - Un handler capture les lots en attente à son arrivée, puis les traite dans l'ordre, avec une publication après chaque lot. Un lot reçu pendant son traitement attend son prochain passage ; les lots capturés ne sont ni fusionnés ni abandonnés si l'état change.
 - Une publication peut activer une réaction ou alimenter un handler situé plus loin dans l’ordre, pendant ce même passage. Le passage reprend à la place suivante. Les systèmes sans cadence propre évaluent leur condition d’état à leur place. Une cadence propre suit les états aux publications et teste son éventuel `changed` à l’échéance. L’éligibilité des événements reste celle de leur publication.
@@ -939,7 +940,7 @@ query Impossible(Position, !Position)
 // Erreur : requête impossible.
 ```
 
-- Conflit pouvant changer le résultat : ordre explicite requis.
+- Observable conflicts on shared data require explicit order. Emitting the same event does not by itself create such a conflict between producers.
 - Vérifications statiques quand possible, dynamiques sinon.
 - Emprunts de composants valides, sans copie implicite ni accès à une entité périmée.
 - Cycles de dérivations et rétroactions réactives refusés.

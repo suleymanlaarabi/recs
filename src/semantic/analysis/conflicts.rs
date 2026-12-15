@@ -370,6 +370,10 @@ impl Pass<'_> {
         let mut serialized = HashSet::new();
         for (i, Accesses { writers, readers }) in table.iter_mut().enumerate() {
             let (context, resource) = keys[i].unwrap();
+            let compare_writers = !matches!(resource, Resource::Event(_));
+            if !compare_writers && readers.is_empty() {
+                continue;
+            }
             let mut wild = &[][..];
             if (resource == Resource::Entities
                 || matches!(resource, Resource::Data(id) if !matches!(self.kind(id), DeclarationKind::Global { .. } | DeclarationKind::Derive)))
@@ -394,7 +398,12 @@ impl Pass<'_> {
             for (index, &left) in wild.iter().chain(writers.iter()).enumerate() {
                 let remaining_wild = wild.get(index + 1..).unwrap_or_default();
                 let after = (index + 1).saturating_sub(wild.len());
-                let remaining_writers = &writers[after..];
+                // Event producers publish separate batches in scheduler order.
+                let remaining_writers = if compare_writers {
+                    &writers[after..]
+                } else {
+                    &[]
+                };
                 let (common, specific, remaining_writers) = match left
                     .usage
                     .field()

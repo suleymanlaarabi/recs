@@ -161,6 +161,7 @@ The [differential fixtures](src/native/tests/commands.rs) compare by handle with
 | N05 · Pair queries and commands | Named and local queries cover fixed, wildcard, optional and excluded selectors, multiple pair terms, and table creation after startup. The ordered batch grows the indexes and owned value storage, moves rows, replaces exclusive targets, and removes the same pair twice. A failed cycle check reports `N108` and leaves the previous edge intact. |
 | N06 · Entity deletion | The snapshot compares all surviving pairs by full source and target handle. Removing or despawning an endpoint compacts storage and repairs all indexes. A recycled slot has a new generation. A failed addition reports `N106` at the command with the relation declaration as a related span. |
 | Order diagnostics | `E328` reports both work items, the data, and call and derivation witnesses. Transitive order settles a conflict. A fixed-target predicate and an unrelated nonexclusive edit can remain independent. Different edges of an acyclic relation can require order. |
+| Shared event deadlines | `unordered_event_producers_both_apply_damage_at_the_shared_deadline` runs two periodic producers of the same event at `-O0` and `-O3`. Both hits apply at the shared deadline without a relative order between producers. [CLI fixture](tests/native_cli.rs) |
 
 The [native differential fixtures](src/native/tests/relations.rs) compare
 order-independent results at `-O0` and `-O3`. The

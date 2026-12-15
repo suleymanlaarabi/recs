@@ -1,6 +1,6 @@
 struct Health(value: u32)
 
-player { Health: {100u32} }
+player { Health: {100} }
 
 event Hit(target: entity, damage: u32)
 
