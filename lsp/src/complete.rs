@@ -204,6 +204,12 @@ fn fallback(text: &str, offset: u32, tokens: &[recs::syntax::Token], ix: &Index)
             }
             Role::Clause { kind, next }
         }
+        Some(K::LBrace)
+            if kind(1) == Some(K::Spawn)
+                || (kind(1) == Some(K::Name) && kind(2) == Some(K::Spawn)) =>
+        {
+            Role::WorldKey { listed: Vec::new() }
+        }
         Some(K::LBrace) if matches!(decl, Some((_, K::Name | K::Prefab))) && depth == 1 => Role::WorldKey { listed: Vec::new() },
         Some(K::LBrace | K::RBrace | K::Semicolon) if depth == 0 => Role::DeclStart,
         Some(K::LBrace | K::RBrace | K::Semicolon) if in_body => expr(true),
@@ -1023,6 +1029,8 @@ impl Collector<'_> {
         self.keyword("true", "true", 300 + bool_bonus);
         self.keyword("false", "false", 299 + bool_bonus);
         let entity_bonus = if expect == Type::Entity { 400 } else { 0 };
+        let item = self.snippet("spawn", CompletionItemKind::CONSTRUCTOR, "spawn {$0}".into(), 401 + entity_bonus);
+        item.description = Some("new entity".into());
         for def in self.defs(&[DefKind::Prefab]) {
             let name = self.ix.def(def).name.clone();
             let body = format!("spawn {name} {{$0}}");

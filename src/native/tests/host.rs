@@ -2008,7 +2008,6 @@ on enter Other.Ready as Write after Forward {{
 fn entity_only_aggregates_observe_empty_spawns_and_despawns() {
     let source = source(
         r#"
-prefab Empty {}
 anchor {}
 query Entities(e: entity)
 fn count() -> i32 {
@@ -2020,7 +2019,7 @@ derive Count = count();
 derive Doubled = Count * 2;
 mut last = anchor;
 system Spawn in Startup before Observe {
-    last = spawn Empty {};
+    last = spawn {};
 }
 system Observe in Startup {
     println("{Count} {Doubled}");

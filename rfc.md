@@ -504,12 +504,17 @@ system WeakenTrap after ConfigureTrap {
 
 ```ecs
 system Spawn {
-    let e = spawn Monster {
+    let e = spawn {
         Position: {20, 30}
         Velocity: {1, 0}
     };
+    let enemy = spawn Monster { Position: {20, 30} };
 }
 ```
+
+- `spawn { ... }` takes a list of component, tag and relation pair entries. These entries define the entity's initial composition. `spawn {}` creates an entity with no components, tags or pairs.
+- `spawn Prefab { ... }` starts with the named prefab and applies the entries as overrides. Both forms return an `entity`. Entry values and relation targets are evaluated when the command is issued.
+- A spawn site fixes its component, tag and relation types at compilation. A loop or branch can determine how many times a site runs. Later structural commands can change the entity's composition.
 
 ## Modifications structurelles
 
@@ -909,7 +914,7 @@ The executable's set of component, tag and relation types is fixed at compilatio
 | --- | --- | --- |
 | `entity[Health]` | A typed alias into the resolved column and row. | Handle liveness and location, column presence and any alias check that depends on runtime identities. |
 | `hp.value = value` | A typed store through the existing alias. Emit only the change tracking required by observers. Bind value cleanup to the field type. | The new value and any affected rows or dynamic subscriptions. A tracked write still counts when the value stays equal. |
-| `spawn` | A compiled prefab template, typed overrides and a known component insertion path. | A reserved handle, override values, relation targets and table capacity. |
+| `spawn` | A known component insertion path, typed entries and a compiled template when a prefab is named. | A reserved handle, entry values, relation targets and table capacity. |
 | `add` and `remove` | Typed insertion, replacement or removal. Emit only the copy, move, drop and notification work required by the affected types and observers. | Handle liveness and composition at publication, unless proven after accounting for earlier commands. Replacement writes in place. An absent removal stops after the required checks. |
 | `despawn` | Use the cleanup plan for the entity's actual table and the compiled relation operations. | Handle liveness, the current row and the relations attached to the entity. |
 | State transitions | Compile the hook lists and their ranks per machine and variant. | The active and requested variants, any conflicts and the number of waves. Execute the selected exit and entry lists at their defined stages. |

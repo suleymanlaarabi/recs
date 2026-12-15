@@ -132,7 +132,7 @@ pub enum Operation {
     Record(std::ops::Range<u32>),
     Default(FieldId),
     /// Evaluate overrides and reserve a handle before deferred insertion.
-    Spawn(DeclId, std::ops::Range<u32>),
+    Spawn(Option<DeclId>, std::ops::Range<u32>),
     /// At publication, verify source and pair target liveness and check
     /// relation constraints against the preceding commands before replacement.
     Add(ValueId, Entry),
@@ -447,6 +447,12 @@ impl Flow {
 }
 
 impl Hir {
+    pub(crate) fn spawn_template(&self, prefab: Option<DeclId>) -> &[InitialEntry] {
+        let Some(prefab) = prefab else { return &[] };
+        let entries = &self.declarations[prefab.index()].initial_entries;
+        &self.initial_entries[entries.start as usize..entries.end as usize]
+    }
+
     pub(crate) fn membership_filters(
         &self,
         query: QueryId,

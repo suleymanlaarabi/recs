@@ -209,9 +209,17 @@ impl Machine<'_> {
         }
     }
 
-    pub fn spawn(&mut self, prefab: DeclId, overrides: Range<u32>, span: Span) -> Result<Value> {
-        let mut values = template(self.hir, &self.handles, prefab);
-        let mut pairs = pair_template(self.hir, &self.handles, prefab);
+    pub fn spawn(
+        &mut self,
+        prefab: Option<DeclId>,
+        overrides: Range<u32>,
+        span: Span,
+    ) -> Result<Value> {
+        let mut values =
+            prefab.map_or_else(Entries::new, |id| template(self.hir, &self.handles, id));
+        let mut pairs = prefab.map_or_else(Targets::new, |id| {
+            pair_template(self.hir, &self.handles, id)
+        });
         for index in overrides {
             let entry = self.hir.entries[index as usize];
             let key = self.key(entry.key)?;

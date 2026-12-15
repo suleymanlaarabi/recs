@@ -185,8 +185,7 @@ impl Plan {
             let mut keys = BTreeMap::new();
             let mut prepared_pairs = BTreeMap::new();
             let mut pairs = Vec::new();
-            for index in hir.declarations[prefab.index()].initial_entries.clone() {
-                let entry = hir.initial_entries[index as usize];
+            for entry in hir.spawn_template(prefab) {
                 match entry.key {
                     StaticKey::Component(key) => {
                         keys.insert(key.index(), entry.value);

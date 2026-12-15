@@ -3459,12 +3459,20 @@
           "value": "spawn"
         },
         {
-          "type": "FIELD",
-          "name": "prefab",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_type_name"
-          }
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "prefab",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_type_name"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "FIELD",

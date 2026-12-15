@@ -40,7 +40,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         "emit" => "`emit Event(args);` buffers an event. Handlers receive it after the producer publishes.",
         "transition" => "`transition State.Variant;` requests a state change, applied at the end of the system or batch.\n\nOrder: exit hooks → state change → enter hooks → notifications.",
         "despawn" => "`despawn entity;` removes an entity at publication. Its relations are removed too. A repeated despawn has no effect.",
-        "spawn" => "`spawn Prefab { overrides }` reserves a new entity handle immediately; its components become visible at publication.",
+        "spawn" => "`spawn { entries }` creates an entity from inline entries. `spawn Prefab { overrides }` starts with a prefab. Both reserve a handle immediately and publish the entity at the end of the invocation or batch.",
         "stop" => "`stop;` requests a normal shutdown after the current tick. `Shutdown` then runs once.",
         "true" | "false" => "A `bool` literal.",
         _ => return None,

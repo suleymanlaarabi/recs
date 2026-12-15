@@ -81,7 +81,7 @@ impl std::ops::Deref for FieldPath {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Structural {
-    Reserve(DeclId),
+    Reserve(Option<DeclId>),
     Add(AccessId),
     Remove(AccessId),
     Despawn(EntityIdentity),

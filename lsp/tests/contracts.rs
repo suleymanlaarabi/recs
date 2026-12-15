@@ -55,6 +55,8 @@ fn completion_follows_the_syntactic_role() {
     assert_eq!(top("on Hit(§)\n", 1), ["hit"]);
     // Only prefabs after `entity :`.
     assert_eq!(top("player2 : §\n", 1), ["Monster"]);
+    assert!(labels("system A { let e = sp§").iter().any(|label| label == "spawn"));
+    assert!(labels("system A { let e = spawn { He§").iter().any(|label| label.starts_with("Health")));
 }
 
 #[test]

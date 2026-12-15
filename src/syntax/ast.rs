@@ -475,7 +475,7 @@ pub enum Expr {
         fields: List<ValueField>,
     },
     Spawn {
-        prefab: Name,
+        prefab: Option<Name>,
         entries: List<Entry>,
     },
     Changed(List<ExprId>),

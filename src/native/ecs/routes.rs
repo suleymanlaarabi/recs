@@ -144,9 +144,8 @@ pub(super) fn bind(hir: &Hir, schedule: &Schedule<'_>, points: &mut [Publication
                     index.route_data(path.root.resource(), &mut push);
                 }
                 EffectKind::Structure(Structural::Reserve(prefab)) => {
-                    for raw in hir.declarations[prefab.index()].initial_entries.clone() {
-                        let (StaticKey::Component(key) | StaticKey::Pair(key, _)) =
-                            hir.initial_entries[raw as usize].key;
+                    for entry in hir.spawn_template(prefab) {
+                        let (StaticKey::Component(key) | StaticKey::Pair(key, _)) = entry.key;
                         index.route_data(Some(key), &mut push);
                     }
                     if let Site::Value(value) = effect.site

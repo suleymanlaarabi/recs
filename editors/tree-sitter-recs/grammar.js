@@ -338,7 +338,7 @@ module.exports = grammar({
 
     field_initializer: ($) => seq(field('name', alias($.identifier, $.field_identifier)), ':', field('value', $._expression)),
 
-    spawn_expression: ($) => seq('spawn', field('prefab', $._type_name), field('body', $.world_block)),
+    spawn_expression: ($) => seq('spawn', optional(field('prefab', $._type_name)), field('body', $.world_block)),
 
     changed_expression: ($) =>
       prec.right(PREC.postfix + 1, seq('changed', choice($.change_path, seq('(', commaSep1($.change_path), ')')))),

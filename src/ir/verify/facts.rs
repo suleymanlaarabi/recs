@@ -427,7 +427,7 @@ impl Verify<'_, '_> {
                 at.get(&hir.queries, id.index())?;
             }
             EffectKind::ChangedQuery(id) => self.changed_query(at, id)?,
-            EffectKind::Structure(Structural::Reserve(id)) => self.prefab(at, id)?,
+            EffectKind::Structure(Structural::Reserve(Some(id))) => self.prefab(at, id)?,
             EffectKind::Structure(Structural::Despawn(source)) => self.identity(at, source)?,
             EffectKind::Emit(id) => self.event(at, id)?,
             EffectKind::Transition(id, variant) => self.variant(at, id, variant)?,
@@ -435,7 +435,8 @@ impl Verify<'_, '_> {
             EffectKind::Time { .. }
             | EffectKind::Stop
             | EffectKind::Print
-            | EffectKind::Check(_) => {}
+            | EffectKind::Check(_)
+            | EffectKind::Structure(Structural::Reserve(None)) => {}
         }
         Ok(())
     }

@@ -199,10 +199,15 @@ impl Checker<'_, '_> {
                 if self.initial != Initial::Runtime {
                     self.world_read(span);
                 }
-                let Some(prefab) = self.expect_decl(prefab, "a prefab", |kind| {
-                    matches!(kind, Decl::Prefab { .. })
-                }) else {
-                    return self.bad(span);
+                let prefab = if let Some(name) = prefab {
+                    let Some(prefab) = self
+                        .expect_decl(name, "a prefab", |kind| matches!(kind, Decl::Prefab { .. }))
+                    else {
+                        return self.bad(span);
+                    };
+                    Some(prefab)
+                } else {
+                    None
                 };
                 let entries = self.world_entries(ast.entries(entries));
                 (

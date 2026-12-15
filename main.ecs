@@ -1,3 +1,5 @@
+
+
 struct Health(value: u32)
 
 player { Health: {100} }
@@ -11,10 +13,13 @@ system Attack every 1000ms {
 on Hit(hit) as ApplyHit after Attack {
     if let hp = hit.target[Health] {
         hp.value -= min(hp.value, hit.damage);
+        let e = spawn { Health: {hp.value} };
     }
 }
 
 mut fps = 0;
+
+
 
 system LogFps {
     let dt = time.delta.seconds() as f32;

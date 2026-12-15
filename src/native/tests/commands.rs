@@ -363,7 +363,7 @@ system Prepare in Startup {
 
     mut i = 0;
     while i < 80 {
-        let e = spawn Seed { Data: {i} Text: {Label {"row{i}"}} };
+        let e = spawn { Data: {i} Text: {Label {"row{i}"}} };
         e.add(A);
         if i % 2 == 0 { e.add(B); }
         if i % 4 < 2 { e.add(C); }

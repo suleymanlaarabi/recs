@@ -37,7 +37,7 @@ system Batch in Startup {
         writeln!(
             program,
             r#"
-    let e{index} = spawn Seed {{}};
+    let e{index} = spawn {{ (Link, later): {{3, Label {{}}}} }};
     e{index}.add((Link, root), {{{index}, Label {{"edge{index}-{{observed}}"}}}});
     root.add((Link, e{index}));
     e{index}.add((Parent, root));

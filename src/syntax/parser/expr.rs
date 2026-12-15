@@ -130,7 +130,11 @@ impl<T: TokenStream> Parser<'_, T> {
             },
             Kind::Spawn => {
                 self.bump();
-                let prefab = self.name()?;
+                let prefab = if self.at(Kind::LBrace) {
+                    None
+                } else {
+                    Some(self.name()?)
+                };
                 let entries = self.world_entries()?;
                 Expr::Spawn { prefab, entries }
             }

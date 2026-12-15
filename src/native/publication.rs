@@ -937,10 +937,9 @@ impl Plan {
                                     insert(&mut stages.structure_derives, id);
                                     stages.include(Signal::Derivation(id));
                                 }
-                                for raw in hir.declarations[prefab.index()].initial_entries.clone()
-                                {
+                                for entry in hir.spawn_template(prefab) {
                                     let (StaticKey::Component(id) | StaticKey::Pair(id, _)) =
-                                        hir.initial_entries[raw as usize].key;
+                                        entry.key;
                                     invalidate_structure(&mut stages, id.index());
                                 }
                                 if let Site::Value(site) = effect.site

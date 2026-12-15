@@ -59,7 +59,7 @@ statement    = block | if
 if           = "if" ["let" id "="] header-expr block ["else" (if | block)]
 
 atom         = id | number | string | "true" | "false" | "(" expr ")" | pair
-             | [id] record | "spawn" id world
+             | [id] record | "spawn" [id] world
 record       = "{" (list(expr) | list(id ":" expr)) "}"
 postfix      = atom { "." id | "(" list(expr) ")" | "[" key "]" }
 unary        = postfix | ("!" | "-" | "&" ["mut"]) unary
@@ -92,7 +92,7 @@ Each scheduling clause appears at most once, except for `before` and `after`. A 
 | S01 | [Types and expressions](rfc.md#types-et-expressions) | `preserves_precedence_associativity_and_contiguous_nested_lists` expects the operator hierarchy and independent nested argument ranges. `rejects_invalid_shapes_at_their_tokens` rejects invalid exponents and suffixes. |
 | S02 | [Bodies and control flow](rfc.md#corps-et-contrôle-du-flot) | RFC fixtures and the main program cover both forms of `if let`, loops, borrowing, and statement delimiters. Syntactic errors are anchored at the first unexpected token. |
 | S03 | [Components](rfc.md#composants-et-tags), [globals](rfc.md#constantes-et-état-global), [functions](rfc.md#fonctions) | RFC fixtures accept fields, defaults, globals, parameters, and typed returns. Invalid field, tag, parameter, and initializer shapes are rejected. |
-| S04 | [Entities](rfc.md#entités), [prefabs](rfc.md#prefabs), [dynamic creation](rfc.md#création-dynamique) | RFC fixtures accept world entries, inheritance, spawn overrides, and separately named or positional data. Missing delimiters and mixed records are rejected. |
+| S04 | [Entities](rfc.md#entités), [prefabs](rfc.md#prefabs), [dynamic creation](rfc.md#création-dynamique) | RFC fixtures accept world entries, inheritance, spawn with or without a prefab, and separately named or positional data. Missing delimiters and mixed records are rejected. |
 | S05 | [Queries](rfc.md#requêtes), [local queries](rfc.md#requêtes-locales), [change tracking](rfc.md#détection-des-changements) | RFC fixtures accept named or local loops and filter terms. Invalid filter markers and typed terms in named loops are rejected. |
 | S06 | [Relations](rfc.md#relations), [relation data](rfc.md#relations-avec-données), [commands](rfc.md#modifications-structurelles) | RFC fixtures accept pairs, access and member calls. Invalid pair separators and duplicate flags are rejected. |
 | S07 | [Systems](rfc.md#systèmes), [states](rfc.md#états-et-transitions), [events](rfc.md#événements), [phases](rfc.md#phases) | `parses_numeric_units_and_the_full_scheduling_clause_sequence` expects all clauses and both ordering edges in the AST. Extra, moved, and forbidden clauses are rejected. |

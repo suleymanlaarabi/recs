@@ -200,8 +200,10 @@ impl Verify<'_, '_> {
                 let field = at.get(&hir.fields, id.index())?;
                 field.has_default && value.ty == field.ty
             }
-            Operation::Spawn(id, entries) => {
-                self.prefab(at, *id)?;
+            Operation::Spawn(prefab, entries) => {
+                if let Some(id) = prefab {
+                    self.prefab(at, *id)?;
+                }
                 for entry in at.slice(&hir.entries, entries)? {
                     self.entry_inputs(*entry, input)?;
                 }

@@ -144,7 +144,7 @@ The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/nati
 | Scenario | Acceptance evidence |
 | --- | --- |
 | Publication order | The oracle and native executables agree after adding then replacing, repeated removal, and removal followed by re-addition. An earlier scan within the issuing body sees the old composition. Initial hooks and false guards can publish a migration. |
-| Table growth and compaction | A generated workload fills new and precompiled archetypes and grows the command queue, payload arena, slots, columns, signature map, and transition cache. The snapshot checks every live slot, its reverse handle, and each surviving record against the oracle. It covers first, middle and last row compaction, nested owned strings, and a reused index. |
+| Table growth and compaction | A loop spawns entities from inline entries with runtime values. The workload fills new and precompiled archetypes and grows the command queue, payload arena, slots, columns, signature map, and transition cache. The snapshot checks every live slot, its reverse handle, and each surviving record against the oracle. It covers first, middle and last row compaction, nested owned strings, and a reused index. |
 | Query binding | Repeated traversals of a named query share one match list. Required, optional and excluded terms work after table creation. A local query with no startup matches reads rows from newly created tables. |
 | Failure and loans | A stale mutation reports `N106` at the oracle's source location after earlier commands have applied, including migration of an owned value. A queued command from a helper holding a borrowed row applies after the invocation ends. The same fixture leaves query iterations through `continue` and `break`. |
 | Native toolchain | The CLI builds and runs transitions to known and new tables at `-O0` and `-O3`. The known-layout fixture omits the runtime transition resolver. The release acceptance script runs the differential fixtures with GCC AddressSanitizer and UndefinedBehaviorSanitizer. |
@@ -193,7 +193,7 @@ pause and resume in separate publications of the same tick.
 Native fixtures compare chained projection membership, live shared aliases,
 independent copies, late membership and reentry with the reference executor.
 They count projection refreshes after independent field writes, test an
-entity-only aggregate through empty spawns and despawns, and verify that
+entity-only aggregate through `spawn {}` and despawns, and verify that
 destroying a relation target retires the dependent projection cache.
 Timed reactions retain their latest value across pause and resume. An
 observed derivation detects an activated cycle even while its subscriber is

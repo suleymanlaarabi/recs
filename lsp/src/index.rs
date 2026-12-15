@@ -1065,7 +1065,9 @@ impl<'a, 's> Walk<'a, 's> {
                 self.record(node.span, fields, record);
             }
             Expr::Spawn { prefab, entries } => {
-                self.global(prefab, Want::Prefab, |_| Role::Prefab);
+                if let Some(prefab) = prefab {
+                    self.global(prefab, Want::Prefab, |_| Role::Prefab);
+                }
                 self.entries(entries);
             }
             Expr::Changed(paths) => {
