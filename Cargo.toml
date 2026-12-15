@@ -11,3 +11,7 @@ frontend-profile = []
 [[example]]
 name = "frontend-bench"
 required-features = ["frontend-profile"]
+
+[workspace]
+members = ["lsp"]
+exclude = ["editors/zed"]

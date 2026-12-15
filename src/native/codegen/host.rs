@@ -94,6 +94,9 @@ impl C<'_, '_> {
         }
         self.line(format_args!("RECS_TEST_BOUNDARY(2, simulation, real);"));
         self.drop_events();
+        if self.module.world.dynamic && !self.module.host.feedback.is_empty() {
+            self.line(format_args!("recs_drop_reads(&recs_write_bindings);"));
+        }
         self.drop_changes();
         self.drop_projections();
         self.drop_row_reactions();

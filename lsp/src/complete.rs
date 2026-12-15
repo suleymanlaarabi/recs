@@ -1,0 +1,1285 @@
+//! Context-aware completion.
+//!
+//! The cursor gets a placeholder identifier and the text is indexed again: the
+//! role recorded for the placeholder says what may appear there. When the
+//! compiler drops the enclosing statement, a `;` is appended and the text is
+//! tried again; tokens before the cursor are the last resort.
+
+use std::collections::HashMap;
+
+use lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionTextEdit,
+    Documentation, InsertTextFormat, MarkupContent, MarkupKind, TextEdit,
+};
+use recs::ir::Type;
+use recs::source::{FileId, Source};
+use recs::syntax::TokenKind as K;
+
+use crate::docs;
+use crate::index::{self, CURSOR};
+use crate::model::*;
+use crate::text::Lines;
+
+pub struct Request<'a> {
+    pub text: &'a str,
+    pub offset: u32,
+    pub lines: &'a Lines,
+    pub snippets: bool,
+}
+
+pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
+    let text = request.text;
+    let offset = (request.offset as usize).min(text.len()) as u32;
+    if in_comment_or_string(text, offset) {
+        return Vec::new();
+    }
+    let (ix, patched) = context(text, offset);
+    let Some(completion) = &ix.completion else {
+        return Vec::new();
+    };
+    let mut c = Collector {
+        ix: &ix,
+        text: &patched,
+        offset,
+        completion,
+        items: Vec::new(),
+        snippets: request.snippets,
+        after: text[offset as usize..].trim_start_matches([' ', '\t']),
+    };
+    c.collect();
+    c.finish(request)
+}
+
+/// Index the text with the cursor placeholder and return the context.
+pub fn context(text: &str, offset: u32) -> (Index, String) {
+    let at = offset as usize;
+    let patched = format!("{}{CURSOR}{}", &text[..at], &text[at..]);
+    let ix = index::build(&patched, Some(offset));
+    if ix.completion.is_some() {
+        return (ix, patched);
+    }
+    // The compiler drops a statement without `;`: terminate the line.
+    let eol = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let line_rest = text[at..eol].trim_end();
+    if line_rest.ends_with([';', '{']) {
+        let mut ix = ix;
+        ix.completion = fallback(text, offset, &ix);
+        return (ix, patched);
+    }
+    let eol = at + text[at..eol].trim_end().len();
+    let terminated = format!("{}{CURSOR}{};{}", &text[..at], &text[at..eol], &text[eol..]);
+    let ix2 = index::build(&terminated, Some(offset));
+    if ix2.completion.is_some() {
+        return (ix2, terminated);
+    }
+    let mut ix = ix;
+    ix.completion = fallback(text, offset, &ix);
+    (ix, patched)
+}
+
+fn in_comment_or_string(text: &str, offset: u32) -> bool {
+    let Ok(source) = Source::new(FileId(0), "", text) else {
+        return true;
+    };
+    let tokens = recs::syntax::tokens(&source);
+    let index = tokens.partition_point(|t| t.end < offset);
+    if let Some(token) = tokens.get(index)
+        && token.kind == K::Text
+        && token.start < offset
+        && offset <= token.end
+    {
+        return true;
+    }
+    // Comments live between tokens.
+    let gap_start = if index == 0 {
+        0
+    } else {
+        tokens[index - 1].end.min(offset) as usize
+    };
+    let gap = &text[gap_start..offset as usize];
+    let line = gap.rsplit('\n').next().unwrap_or(gap);
+    if line.contains("//") {
+        return true;
+    }
+    match (gap.rfind("/*"), gap.rfind("*/")) {
+        (Some(open), Some(close)) => open > close,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+// ----- token fallback --------------------------------------------------------------
+
+fn fallback(text: &str, offset: u32, ix: &Index) -> Option<Completion> {
+    let source = Source::new(FileId(0), "", text).ok()?;
+    let tokens = recs::syntax::tokens(&source);
+    let mut end = tokens.partition_point(|t| t.end <= offset);
+    let mut start = offset;
+    if end > 0 {
+        let last = tokens[end - 1];
+        let word = &text[last.start as usize..last.end as usize];
+        if last.end == offset && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !word.as_bytes()[0].is_ascii_digit() {
+            start = last.start;
+            end -= 1;
+        }
+    }
+    let before = &tokens[..end];
+    let kind = |i: usize| before.get(before.len().wrapping_sub(i + 1)).map(|t| t.kind);
+    // Structure: bracket depth and the declaration keyword at depth zero.
+    let mut depth = 0i32;
+    let mut parens: Vec<usize> = Vec::new();
+    let mut decl: Option<(usize, K)> = None;
+    for (i, token) in before.iter().enumerate() {
+        match token.kind {
+            K::LBrace | K::Interpolate => depth += 1,
+            K::RBrace | K::InterpolationEnd => depth -= 1,
+            K::LParen => parens.push(i),
+            K::RParen => {
+                parens.pop();
+            }
+            k if depth == 0 && is_decl_keyword(k) => {
+                decl = Some((i, k));
+                parens.clear();
+            }
+            K::Name if depth == 0 && i + 1 < before.len() && matches!(before[i + 1].kind, K::LBrace | K::Colon) && decl.is_none_or(|(d, _)| d + 1 != i) => {
+                decl = Some((i, K::Name));
+            }
+            _ => {}
+        }
+    }
+    let header = depth == 0 && decl.is_some_and(|(_, k)| matches!(k, K::System | K::On | K::Phase));
+    let paren_owner = parens.last().map(|&p| (p, before.get(p.wrapping_sub(1)).map(|t| t.kind), before.get(p.wrapping_sub(2)).map(|t| t.kind)));
+    let in_terms = paren_owner.is_some_and(|(_, k1, k2)| k1 == Some(K::For) || (k1 == Some(K::Name) && matches!(k2, Some(K::Query))) || (k1 == Some(K::For) && k2 == Some(K::Name)));
+    let in_body = depth > 0 && decl.is_some_and(|(_, k)| matches!(k, K::System | K::On | K::Fn | K::Derive));
+    let expr = |statement: bool| Role::Expr { expect: Type::Error, statement, condition: false };
+    let role = match kind(0) {
+        None => Role::DeclStart,
+        Some(K::Dot) => member_role(text, before, ix),
+        Some(K::In) if header => Role::Phase,
+        Some(K::In) => Role::Query,
+        Some(K::Before | K::After) => Role::OrderTarget,
+        Some(K::On) => Role::OnTrigger,
+        Some(K::Enter | K::Exit | K::Transition) => Role::State,
+        Some(K::Emit) => Role::Event,
+        Some(K::Spawn) => Role::Prefab,
+        Some(K::As) if header => Role::NewName,
+        Some(K::As) => Role::Type { cast: true, borrow: false },
+        Some(K::Colon) if in_terms => Role::Term,
+        Some(K::Colon) if depth == 0 && matches!(decl, Some((_, K::Name | K::Prefab))) => Role::Prefab,
+        Some(K::LParen) if kind(1) == Some(K::Name) && kind(2) == Some(K::On) => {
+            let event = before[before.len() - 2];
+            Role::EventBinding { event: text[event.start as usize..event.end as usize].to_owned() }
+        }
+        Some(K::Colon) if depth > 0 && !in_body || matches!(decl, Some((_, K::Name | K::Prefab))) => Role::Expr { expect: Type::Error, statement: false, condition: false },
+        Some(K::Colon) => Role::Type { cast: false, borrow: paren_owner.is_some_and(|(_, _, k2)| k2 == Some(K::Fn)) },
+        Some(K::Amp) if paren_owner.is_some_and(|(_, _, k2)| k2 == Some(K::Fn)) => Role::Type { cast: false, borrow: true },
+        Some(K::Mut) if kind(1) == Some(K::Amp) && paren_owner.is_some_and(|(_, _, k2)| k2 == Some(K::Fn)) => Role::Type { cast: false, borrow: true },
+        Some(K::Arrow) => Role::Type { cast: false, borrow: false },
+        Some(K::LBracket) => Role::AccessKey,
+        Some(K::When | K::And | K::Or | K::Bang) if header || !in_body => Role::Expr { expect: Type::Bool, statement: false, condition: true },
+        Some(K::Changed) => Role::ChangedPath,
+        Some(K::If | K::While) => Role::Expr { expect: Type::Bool, statement: false, condition: true },
+        Some(K::Let) if kind(1) == Some(K::If) => Role::NewName,
+        Some(K::Equal) if kind(2) == Some(K::Let) && kind(3) == Some(K::If) => expr(false),
+        Some(K::Return | K::Despawn | K::Equal | K::PlusEq | K::MinusEq | K::StarEq | K::SlashEq | K::PercentEq) => expr(false),
+        Some(K::Every) => return None,
+        Some(K::For) if in_body => Role::LoopStart,
+        Some(K::For) => return None,
+        Some(K::Let | K::Mut) if in_body => Role::NewName,
+        Some(k) if is_decl_keyword(k) => Role::NewName,
+        Some(K::Exclusive | K::Acyclic) => Role::RelationModifier,
+        Some(K::RParen) if decl.is_some_and(|(_, k)| k == K::Relation) && depth == 0 => Role::RelationModifier,
+        Some(K::LParen | K::Comma) if in_terms => Role::Term,
+        Some(K::Name | K::RParen | K::Number(_)) if header => {
+            let (index, decl_kind) = decl.unwrap();
+            let kind = match decl_kind {
+                K::System => HeaderKind::System,
+                K::Phase => HeaderKind::Phase,
+                _ if matches!(before.get(index + 1).map(|t| t.kind), Some(K::Enter | K::Exit)) => HeaderKind::Hook,
+                _ => HeaderKind::Handler,
+            };
+            let mut next = 0;
+            for token in &before[index..] {
+                next = match token.kind {
+                    K::As => 1,
+                    K::In => 2,
+                    K::For => 3,
+                    K::Every => 4,
+                    K::When => 5,
+                    K::Before | K::After => 5,
+                    _ => next,
+                };
+            }
+            Role::Clause { kind, next }
+        }
+        Some(K::LBrace) if matches!(decl, Some((_, K::Name | K::Prefab))) && depth == 1 => Role::WorldKey { listed: Vec::new() },
+        Some(K::LBrace | K::RBrace | K::Semicolon) if depth == 0 => Role::DeclStart,
+        Some(K::LBrace | K::RBrace | K::Semicolon) if in_body => expr(true),
+        Some(_) if depth == 0 && !header && paren_owner.is_none() => Role::DeclStart,
+        Some(_) => expr(false),
+    };
+    let def = ix.def_at(offset);
+    let locals = ix
+        .locals
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.span.end <= offset && l.scope.start <= offset && offset <= l.scope.end)
+        .filter(|(_, l)| def.is_none() || l.owner == def)
+        .map(|(i, _)| i as LocalId)
+        .collect();
+    Some(Completion {
+        role,
+        span: Span::new(start, offset),
+        locals,
+        def,
+        in_loop: true,
+        in_function: def.is_some_and(|d| ix.def(d).kind == DefKind::Function),
+    })
+}
+
+fn is_decl_keyword(kind: K) -> bool {
+    matches!(
+        kind,
+        K::Struct | K::Tag | K::Relation | K::Event | K::Const | K::Prefab | K::Fn | K::Query | K::State | K::Phase | K::System | K::On | K::Derive
+    )
+}
+
+fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
+    let unknown = Role::Member { base: Type::Error, state: None, time: false };
+    let Some(receiver) = before.len().checked_sub(2).map(|i| before[i]) else {
+        return unknown;
+    };
+    if receiver.kind != K::Name {
+        return unknown;
+    }
+    let name = &text[receiver.start as usize..receiver.end as usize];
+    let span = Span::new(receiver.start, receiver.end);
+    if let Some(r) = ix.refs.iter().find(|r| r.span == span) {
+        let base = match r.target {
+            Target::Local(l) => ix.local(l).ty,
+            Target::Def(d) if ix.def(d).kind == DefKind::State => return Role::Member { base: Type::Error, state: Some(d), time: false },
+            Target::Def(d) => match ix.def(d).kind {
+                DefKind::Entity => Type::Entity,
+                _ => ix.def(d).ty,
+            },
+            Target::Builtin(Builtin::Time) => return Role::Member { base: Type::Error, state: None, time: true },
+            Target::Builtin(Builtin::Delta | Builtin::Elapsed) => Type::Duration,
+            _ => Type::Error,
+        };
+        return Role::Member { base, state: None, time: false };
+    }
+    match name {
+        "time" => Role::Member { base: Type::Error, state: None, time: true },
+        _ => match ix.lookup(name) {
+            Some(d) if ix.def(d).kind == DefKind::State => Role::Member { base: Type::Error, state: Some(d), time: false },
+            Some(d) if ix.def(d).kind == DefKind::Entity => Role::Member { base: Type::Entity, state: None, time: false },
+            Some(d) => Role::Member { base: ix.def(d).ty, state: None, time: false },
+            None => unknown,
+        },
+    }
+}
+
+// ----- items ------------------------------------------------------------------------
+
+struct Item {
+    label: String,
+    kind: CompletionItemKind,
+    detail: Option<String>,
+    description: Option<String>,
+    doc: Option<String>,
+    insert: Option<String>,
+    snippet: bool,
+    score: i32,
+    filter: Option<String>,
+}
+
+struct Collector<'a> {
+    ix: &'a Index,
+    text: &'a str,
+    offset: u32,
+    completion: &'a Completion,
+    items: Vec<Item>,
+    snippets: bool,
+    after: &'a str,
+}
+
+impl Collector<'_> {
+    fn add(&mut self, label: impl Into<String>, kind: CompletionItemKind, score: i32) -> &mut Item {
+        self.items.push(Item {
+            label: label.into(),
+            kind,
+            detail: None,
+            description: None,
+            doc: None,
+            insert: None,
+            snippet: false,
+            score,
+            filter: None,
+        });
+        self.items.last_mut().unwrap()
+    }
+
+    fn slice(&self, span: Span) -> &str {
+        self.text.get(span.start as usize..span.end as usize).unwrap_or("")
+    }
+
+    /// Code block with the declaration header, plus its documentation.
+    fn def_doc(&self, def: DefId) -> String {
+        let d = self.ix.def(def);
+        let head = squeeze(self.slice(d.head));
+        let mut out = format!("```recs\n{head}\n```");
+        if let Some(doc) = &d.doc {
+            out.push_str("\n\n");
+            out.push_str(doc);
+        }
+        out
+    }
+
+    fn def_item(&mut self, def: DefId, score: i32) -> &mut Item {
+        let d = self.ix.def(def);
+        let kind = item_kind(d.kind);
+        let description = Some(d.kind.describe().to_owned());
+        let detail = self.def_detail(def);
+        let doc = Some(self.def_doc(def));
+        let name = d.name.clone();
+        let item = self.add(name, kind, score);
+        item.description = description;
+        item.detail = detail;
+        item.doc = doc;
+        item
+    }
+
+    /// Short detail shown next to the label.
+    fn def_detail(&self, def: DefId) -> Option<String> {
+        let d = self.ix.def(def);
+        match d.kind {
+            DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection => {
+                let fields: Vec<String> = d
+                    .members
+                    .iter()
+                    .map(|&m| format!("{}: {}", self.ix.def(m).name, self.ix.display(self.ix.def(m).ty)))
+                    .collect();
+                Some(format!("({})", fields.join(", ")))
+            }
+            DefKind::Function => {
+                let params: Vec<String> = d
+                    .params
+                    .iter()
+                    .map(|&p| {
+                        let local = self.ix.local(p);
+                        format!("{}: {}{}", local.name, borrow_prefix(local.kind), self.ix.display(local.ty))
+                    })
+                    .collect();
+                let result = if d.ty == Type::Error || d.ty == Type::Unit {
+                    String::new()
+                } else {
+                    format!(" -> {}", self.ix.display(d.ty))
+                };
+                Some(format!("({}){result}", params.join(", ")))
+            }
+            DefKind::Query => {
+                let names: Vec<String> = d.bindings.iter().map(|(n, t)| format!("{n}: {}", self.ix.display(*t))).collect();
+                Some(format!("({})", names.join(", ")))
+            }
+            DefKind::State => {
+                let variants: Vec<&str> = d.members.iter().map(|&m| self.ix.def(m).name.as_str()).collect();
+                Some(format!(" {{ {} }}", variants.join(", ")))
+            }
+            DefKind::Const | DefKind::Mut | DefKind::Derive | DefKind::Field if d.ty != Type::Error => {
+                Some(format!(": {}", self.ix.display(d.ty)))
+            }
+            DefKind::Entity | DefKind::Prefab if !d.listed.is_empty() => Some(format!(" {{ {} }}", d.listed.join(" "))),
+            _ => None,
+        }
+    }
+
+    fn defs(&self, kinds: &[DefKind]) -> Vec<DefId> {
+        self.ix
+            .top_level()
+            .filter(|(_, d)| !d.name.is_empty() && kinds.contains(&d.kind) && !d.name.contains(CURSOR))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn keyword(&mut self, word: &str, snippet: &str, score: i32) {
+        let doc = docs::keyword(word).map(str::to_owned);
+        let snippets = self.snippets;
+        let item = self.add(word, CompletionItemKind::KEYWORD, score);
+        item.doc = doc;
+        if snippets && snippet != word {
+            item.insert = Some(snippet.to_owned());
+            item.snippet = true;
+        }
+    }
+
+    fn snippet(&mut self, label: impl Into<String>, kind: CompletionItemKind, body: String, score: i32) -> &mut Item {
+        let snippets = self.snippets;
+        let label = label.into();
+        let plain = strip_snippet(&body);
+        let item = self.add(label, kind, score);
+        if snippets {
+            item.insert = Some(body);
+            item.snippet = true;
+        } else {
+            item.insert = Some(plain);
+        }
+        item
+    }
+
+    fn followed_by(&self, ch: char) -> bool {
+        self.after.starts_with(ch)
+    }
+
+    fn collect(&mut self) {
+        match self.completion.role.clone() {
+            Role::DeclStart => self.declarations(),
+            Role::NewName => {}
+            Role::EventBinding { event } => {
+                let name = binding_name(&event);
+                self.add(name, CompletionItemKind::VARIABLE, 900).description = Some("event binding".into());
+            }
+            Role::LoopStart => self.loop_start(),
+            Role::Clause { kind, next } => self.clauses(kind, next),
+            Role::Phase => self.phases(false),
+            Role::OrderTarget => self.phases(true),
+            Role::Type { cast, borrow } => self.types(cast, borrow),
+            Role::Prefab => {
+                for def in self.defs(&[DefKind::Prefab]) {
+                    self.def_item(def, 800);
+                }
+            }
+            Role::OnTrigger => self.triggers(),
+            Role::State => {
+                for def in self.defs(&[DefKind::State]) {
+                    let name = self.ix.def(def).name.clone();
+                    self.def_item(def, 800);
+                    for &variant in &self.ix.def(def).members.clone() {
+                        let label = format!("{name}.{}", self.ix.def(variant).name);
+                        let item = self.add(label, CompletionItemKind::ENUM_MEMBER, 700);
+                        item.description = Some("state variant".into());
+                    }
+                }
+            }
+            Role::Variant { state } => {
+                if let Some(state) = state {
+                    for (position, &variant) in self.ix.def(state).members.clone().iter().enumerate() {
+                        let item = self.def_item(variant, 900 - position as i32);
+                        if position == 0 {
+                            item.detail = Some(" initial".into());
+                        }
+                    }
+                }
+            }
+            Role::Event => self.events(),
+            Role::Query => {
+                for def in self.defs(&[DefKind::Query]) {
+                    self.def_item(def, 800);
+                }
+            }
+            Role::Term => self.terms(),
+            Role::PairRelation => {
+                for def in self.defs(&[DefKind::Relation]) {
+                    self.def_item(def, 800);
+                }
+            }
+            Role::PairTarget => {
+                for def in self.defs(&[DefKind::Entity]) {
+                    self.def_item(def, 700);
+                }
+                self.add("target", CompletionItemKind::VARIABLE, 600).description = Some("new binding".into());
+            }
+            Role::WorldKey { listed } => self.world_keys(&listed),
+            Role::RecordField { record, used } => self.record_fields(record, &used),
+            Role::Expr { expect, statement, condition } => self.values(expect, statement, condition),
+            Role::Member { base, state, time } => self.members(base, state, time),
+            Role::AccessKey => self.components(&[DefKind::Struct, DefKind::Projection], true, false),
+            Role::CommandArg => self.components(&[DefKind::Struct, DefKind::Tag], true, true),
+            Role::ChangedPath => self.changed_paths(),
+            Role::RelationModifier => {
+                self.keyword("exclusive", "exclusive", 800);
+                self.keyword("acyclic", "acyclic", 790);
+            }
+        }
+    }
+
+    fn declarations(&mut self) {
+        let k = CompletionItemKind::SNIPPET;
+        self.keyword("system", "system ${1:Name} {\n\t$0\n}", 990);
+        self.keyword("struct", "struct ${1:Name}(${2:value}: ${3:f32})", 985);
+        self.keyword("tag", "tag ${1:Name}()", 980);
+        self.keyword("query", "query ${1:Name}($0)", 975);
+        self.keyword("on", "on ${1:Event}(${2:event}) {\n\t$0\n}", 970);
+        self.keyword("event", "event ${1:Name}($0)", 965);
+        self.keyword("fn", "fn ${1:name}($2) {\n\t$0\n}", 960);
+        self.keyword("mut", "mut ${1:name} = ${2:0};", 955);
+        self.keyword("const", "const ${1:NAME}: ${2:f32} = ${3:0};", 950);
+        self.keyword("state", "state ${1:Name} {\n\t${2:Variant},\n}", 945);
+        self.keyword("relation", "relation ${1:Name}()", 940);
+        self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
+        self.keyword("derive", "derive ${1:name} = $0;", 930);
+        self.keyword("phase", "phase ${1:Name} after ${2:Update}", 925);
+        self.snippet("system … every", k, "system ${1:Name} every ${2:16ms} {\n\t$0\n}".into(), 920).description = Some("periodic system".into());
+        self.snippet("system … in Startup", k, "system ${1:Name} in Startup {\n\t$0\n}".into(), 915).description = Some("runs once at startup".into());
+        self.snippet("system … for (row)", k, "system ${1:Name} for (${2:binding}: ${3:Component}) {\n\t$0\n}".into(), 905).description = Some("runs per row".into());
+        self.snippet("derive … for (projection)", k, "derive ${1:View} for (${2:item}: ${3:Component}) {\n\t${4:field} = $0;\n}".into(), 900).description = Some("per-entity projection".into());
+        self.snippet("entity", k, "${1:name} {\n\t$0\n}".into(), 895).description = Some("static entity".into());
+        // Handlers for each declared event, with an idiomatic binding name.
+        for def in self.defs(&[DefKind::Event]) {
+            let name = self.ix.def(def).name.clone();
+            let binding = binding_name(&name);
+            let body = format!("on {name}({binding}) {{\n\t$0\n}}");
+            let doc = self.def_doc(def);
+            let item = self.snippet(format!("on {name}({binding})"), k, body, 880);
+            item.description = Some("event handler".into());
+            item.doc = Some(doc);
+        }
+        for def in self.defs(&[DefKind::State]) {
+            let state = self.ix.def(def).name.clone();
+            for &variant in &self.ix.def(def).members.clone() {
+                let variant = self.ix.def(variant).name.clone();
+                for (word, score) in [("enter", 860), ("exit", 850)] {
+                    let body = format!("on {word} {state}.{variant} {{\n\t$0\n}}");
+                    self.snippet(format!("on {word} {state}.{variant}"), k, body, score).description = Some("state hook".into());
+                }
+            }
+        }
+        for def in self.defs(&[DefKind::Prefab]) {
+            let name = self.ix.def(def).name.clone();
+            let body = format!("${{1:{}}} : {name} {{\n\t$0\n}}", binding_name(&name));
+            self.snippet(format!("entity : {name}"), k, body, 870).description = Some("instance of prefab".into());
+        }
+    }
+
+    fn loop_start(&mut self) {
+        let braces = !self.followed_by('{');
+        for def in self.defs(&[DefKind::Query]) {
+            let d = self.ix.def(def);
+            let names: Vec<&str> = d.bindings.iter().map(|(n, _)| n.as_str()).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let bindings = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("${{{}:{n}}}", i + 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let name = d.name.clone();
+            let body = if braces {
+                format!("{bindings} in {name} {{\n\t$0\n}}")
+            } else {
+                format!("{bindings} in {name}")
+            };
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(format!("{} in {name}", names.join(", ")), CompletionItemKind::SNIPPET, body, 900);
+            item.description = Some("query loop".into());
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.filter = Some(format!("{name} {}", names.join(" ")));
+        }
+        self.terms();
+    }
+
+    fn clauses(&mut self, kind: HeaderKind, next: u8) {
+        let stages: &[u8] = match kind {
+            HeaderKind::System => &[1, 2, 3, 4, 5],
+            HeaderKind::Handler => &[0, 1, 4, 5],
+            HeaderKind::Hook => &[0, 5],
+            HeaderKind::Phase => &[3, 5],
+        };
+        for &stage in stages.iter().filter(|&&s| s >= next) {
+            let score = 900 - stage as i32 * 10;
+            match stage {
+                0 => self.keyword("as", "as ${1:Name}", score),
+                1 => self.keyword("in", "in ${1:Update}", score),
+                2 => self.keyword("for", "for (${1:binding}: ${2:Component})", score),
+                3 => self.keyword("every", "every ${1:16ms}", score),
+                4 => self.keyword("when", "when ${1:condition}", score),
+                _ => {
+                    self.keyword("after", "after ${1:Name}", score);
+                    self.keyword("before", "before ${1:Name}", score - 1);
+                }
+            }
+        }
+    }
+
+    fn phases(&mut self, systems: bool) {
+        let current = self.completion.def;
+        let kinds: &[DefKind] = if systems {
+            &[DefKind::System, DefKind::Handler, DefKind::Phase]
+        } else {
+            &[DefKind::Phase]
+        };
+        for def in self.defs(kinds) {
+            if Some(def) == current {
+                continue;
+            }
+            // Prefer nearby work: ordering constraints are usually local.
+            let distance = current.map_or(0, |c| (c as i32 - def as i32).abs()).min(200);
+            let score = if self.ix.def(def).kind == DefKind::Phase { 750 } else { 850 - distance };
+            self.def_item(def, score);
+        }
+        for (name, builtin, score) in [("Update", Builtin::Update, 720), ("Startup", Builtin::Startup, 710), ("Shutdown", Builtin::Shutdown, 700)] {
+            let (signature, doc) = docs::builtin(builtin);
+            let item = self.add(name, CompletionItemKind::MODULE, score);
+            item.description = Some("built-in phase".into());
+            item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+        }
+    }
+
+    fn types(&mut self, cast: bool, borrow: bool) {
+        let names: &[&str] = if cast { NUMERIC } else { PRIMITIVES };
+        for (i, &name) in names.iter().enumerate() {
+            let doc = docs::primitive(name).map(str::to_owned);
+            let item = self.add(name, CompletionItemKind::KEYWORD, 800 - i as i32);
+            item.description = Some("built-in type".into());
+            item.doc = doc;
+        }
+        if cast {
+            return;
+        }
+        let score = if borrow { 900 } else { 700 };
+        for def in self.defs(&[DefKind::Struct, DefKind::Relation, DefKind::Event, DefKind::Projection]) {
+            self.def_item(def, score);
+        }
+    }
+
+    fn triggers(&mut self) {
+        for def in self.defs(&[DefKind::Event]) {
+            let name = self.ix.def(def).name.clone();
+            let binding = binding_name(&name);
+            let body = if self.followed_by('(') {
+                name.clone()
+            } else {
+                format!("{name}(${{1:{binding}}})")
+            };
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(name, CompletionItemKind::EVENT, body, 900);
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.description = Some("event".into());
+        }
+        self.keyword("enter", "enter ${1:State.Variant}", 700);
+        self.keyword("exit", "exit ${1:State.Variant}", 690);
+        for def in self.defs(&[DefKind::State]) {
+            let state = self.ix.def(def).name.clone();
+            for &variant in &self.ix.def(def).members.clone() {
+                let variant = self.ix.def(variant).name.clone();
+                for (word, score) in [("enter", 680), ("exit", 670)] {
+                    let item = self.add(format!("{word} {state}.{variant}"), CompletionItemKind::ENUM_MEMBER, score);
+                    item.description = Some("state hook".into());
+                }
+            }
+        }
+    }
+
+    fn events(&mut self) {
+        let parens = !self.followed_by('(');
+        for def in self.defs(&[DefKind::Event]) {
+            let d = self.ix.def(def);
+            let name = d.name.clone();
+            let args = d
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, &m)| format!("${{{}:{}}}", i + 1, self.ix.def(m).name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let semi = if self.followed_by(';') { "" } else { ";" };
+            let body = if parens { format!("{name}({args}){semi}") } else { name.clone() };
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(name, CompletionItemKind::EVENT, body, 900);
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.description = Some("event".into());
+        }
+    }
+
+    /// The binding name most used for a component in this file.
+    fn preferred_binding(&self, component: DefId) -> String {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for local in &self.ix.locals {
+            if local.kind == LocalKind::Binding && self.ix.record(local.ty) == Some(component) {
+                *counts.entry(local.name.as_str()).or_default() += 1;
+            }
+        }
+        for def in self.ix.defs.iter().filter(|d| d.kind == DefKind::Query) {
+            for (name, ty) in &def.bindings {
+                if self.ix.record(*ty) == Some(component) {
+                    *counts.entry(name.as_str()).or_default() += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .filter(|(n, _)| !n.contains(CURSOR))
+            .max_by_key(|&(n, c)| (c, std::cmp::Reverse(n.len())))
+            .map(|(n, _)| n.to_owned())
+            .unwrap_or_else(|| binding_name(&self.ix.def(component).name))
+    }
+
+    fn terms(&mut self) {
+        for def in self.defs(&[DefKind::Struct, DefKind::Projection]) {
+            let name = self.ix.def(def).name.clone();
+            let binding = self.preferred_binding(def);
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(format!("{binding}: {name}"), CompletionItemKind::STRUCT, format!("${{1:{binding}}}: {name}"), 850);
+            item.doc = Some(doc.clone());
+            item.detail = detail;
+            item.description = Some("binding".into());
+            item.filter = Some(format!("{name} {binding}"));
+            let item = self.def_item(def, 700);
+            item.doc = Some(doc);
+        }
+        for def in self.defs(&[DefKind::Tag]) {
+            self.def_item(def, 800);
+            let name = self.ix.def(def).name.clone();
+            let item = self.add(format!("!{name}"), CompletionItemKind::INTERFACE, 600);
+            item.description = Some("exclude tag".into());
+            item.filter = Some(name);
+        }
+        for def in self.defs(&[DefKind::Relation]) {
+            let name = self.ix.def(def).name.clone();
+            let has_data = !self.ix.def(def).members.is_empty();
+            let body = if has_data {
+                format!("${{1:{}}}: ({name}, ${{2:target}})", binding_name(&name))
+            } else {
+                format!("({name}, ${{1:target}})")
+            };
+            let doc = self.def_doc(def);
+            let item = self.snippet(format!("({name}, target)"), CompletionItemKind::CLASS, body, 750);
+            item.doc = Some(doc);
+            item.description = Some("relation pair".into());
+            item.filter = Some(name);
+        }
+        let item = self.snippet("e: entity", CompletionItemKind::KEYWORD, "${1:e}: entity".into(), 650);
+        item.description = Some("the iterated entity".into());
+        item.filter = Some("entity".into());
+        self.keyword("changed", "changed ", 500);
+    }
+
+    fn world_keys(&mut self, listed: &[String]) {
+        // Rank components by how often other entities list them together.
+        let mut usage: HashMap<&str, i32> = HashMap::new();
+        for def in &self.ix.defs {
+            for name in &def.listed {
+                *usage.entry(name.as_str()).or_default() += 1;
+            }
+        }
+        for def in self.defs(&[DefKind::Struct, DefKind::Tag]) {
+            let d = self.ix.def(def);
+            if listed.contains(&d.name) {
+                continue;
+            }
+            let name = d.name.clone();
+            let bonus = usage.get(name.as_str()).copied().unwrap_or(0).min(50) * 4;
+            if d.kind == DefKind::Tag || d.members.is_empty() {
+                self.def_item(def, 800 + bonus);
+                continue;
+            }
+            let body = format!("{name}: {{{}}}", self.positional_placeholders(def, 1));
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(name, item_kind(d.kind), body, 850 + bonus);
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.description = Some("component".into());
+        }
+        for def in self.defs(&[DefKind::Relation]) {
+            let d = self.ix.def(def);
+            let name = d.name.clone();
+            let data = d.members.iter().any(|&m| !self.ix.def(m).default);
+            let body = if data {
+                format!("({name}, ${{1:target}}): {{{}}}", self.positional_placeholders(def, 2))
+            } else {
+                format!("({name}, ${{1:target}})")
+            };
+            let doc = self.def_doc(def);
+            let item = self.snippet(format!("({name}, target)"), CompletionItemKind::CLASS, body, 700);
+            item.doc = Some(doc);
+            item.description = Some("relation pair".into());
+            item.filter = Some(name);
+        }
+    }
+
+    /// `${1:x}, ${2:y}` placeholders: defaults when declared, else neutral values.
+    fn positional_placeholders(&self, record: DefId, first: usize) -> String {
+        self.ix
+            .def(record)
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| {
+                let field = self.ix.def(m);
+                let value = self.default_text(m).unwrap_or_else(|| neutral(field.ty).to_owned());
+                format!("${{{}:{}}}", i + first, value)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn default_text(&self, field: DefId) -> Option<String> {
+        let d = self.ix.def(field);
+        if !d.default {
+            return None;
+        }
+        let text = self.slice(d.full);
+        text.split_once('=').map(|(_, v)| v.trim().to_owned())
+    }
+
+    fn record_fields(&mut self, record: Option<DefId>, used: &[String]) {
+        if let Some(record) = record {
+            for (position, &field) in self.ix.def(record).members.clone().iter().enumerate() {
+                let d = self.ix.def(field);
+                if used.contains(&d.name) {
+                    continue;
+                }
+                let name = d.name.clone();
+                let ty = self.ix.display(d.ty);
+                let doc = self.def_doc(field);
+                let item = self.snippet(format!("{name}:"), CompletionItemKind::FIELD, format!("{name}: $0"), 950 - position as i32);
+                item.detail = Some(format!(" {ty}"));
+                item.description = Some(if d.default { "field (default)".into() } else { "field".into() });
+                item.doc = Some(doc);
+                item.filter = Some(name);
+            }
+        }
+        if used.is_empty() {
+            self.values(Type::Error, false, false);
+        }
+    }
+
+    fn components(&mut self, kinds: &[DefKind], pairs: bool, command: bool) {
+        for def in self.defs(kinds) {
+            self.def_item(def, 800);
+        }
+        if pairs {
+            for def in self.defs(&[DefKind::Relation]) {
+                let name = self.ix.def(def).name.clone();
+                let doc = self.def_doc(def);
+                let item = self.snippet(format!("({name}, target)"), CompletionItemKind::CLASS, format!("({name}, ${{1:target}})"), 700);
+                item.doc = Some(doc);
+                item.description = Some("relation pair".into());
+                item.filter = Some(name);
+            }
+        }
+        if command {
+            // Positional data for a component with fields: `e.add(Data, {..})`.
+            for def in self.defs(&[DefKind::Struct]) {
+                if self.ix.def(def).members.is_empty() {
+                    continue;
+                }
+                let name = self.ix.def(def).name.clone();
+                let body = format!("{name}, {{{}}}", self.positional_placeholders(def, 1));
+                let item = self.snippet(format!("{name}, {{…}}"), CompletionItemKind::STRUCT, body, 750);
+                item.description = Some("component with data".into());
+                item.filter = Some(name);
+            }
+        }
+    }
+
+    fn changed_paths(&mut self) {
+        for def in self.defs(&[DefKind::Mut, DefKind::Derive]) {
+            self.def_item(def, 850);
+        }
+        let locals = self.completion.locals.clone();
+        for local in locals {
+            self.local_item(local, 900, Type::Error);
+        }
+    }
+
+    fn local_item(&mut self, id: LocalId, score: i32, expect: Type) {
+        let local = self.ix.local(id);
+        if local.name.contains(CURSOR) {
+            return;
+        }
+        let bonus = type_bonus(local.ty, expect);
+        let ty = self.ix.display(local.ty);
+        let kind_text = local.kind.describe();
+        let name = local.name.clone();
+        let kind = CompletionItemKind::VARIABLE;
+        let doc = self.ix.record(local.ty).map(|r| self.def_doc(r));
+        let item = self.add(name, kind, score + bonus);
+        if ty != "_" {
+            item.detail = Some(format!(": {ty}"));
+        }
+        item.description = Some(kind_text.into());
+        item.doc = doc;
+    }
+
+    fn values(&mut self, expect: Type, statement: bool, condition: bool) {
+        // Locals: the most recent first.
+        let mut seen = std::collections::HashSet::new();
+        let locals = self.completion.locals.clone();
+        for (rank, &local) in locals.iter().rev().enumerate() {
+            let name = self.ix.local(local).name.clone();
+            if !seen.insert(name) {
+                continue; // shadowed
+            }
+            self.local_item(local, 950 - (rank as i32).min(40), expect);
+        }
+        let current = self.completion.def;
+        for def in self.defs(&[DefKind::Const, DefKind::Mut, DefKind::Derive, DefKind::Entity]) {
+            if Some(def) == current && self.ix.def(def).kind != DefKind::Entity {
+                continue;
+            }
+            let d = self.ix.def(def);
+            let ty = if d.kind == DefKind::Entity { Type::Entity } else { d.ty };
+            let base = if d.kind == DefKind::Entity { 560 } else { 620 };
+            let bonus = type_bonus(ty, expect);
+            self.def_item(def, base + bonus);
+        }
+        let parens = !self.followed_by('(');
+        for def in self.defs(&[DefKind::Function]) {
+            let d = self.ix.def(def);
+            let name = d.name.clone();
+            let args = d
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    let local = self.ix.local(p);
+                    let prefix = match local.kind {
+                        LocalKind::ParamRef => "&",
+                        LocalKind::ParamMut => "&mut ",
+                        _ => "",
+                    };
+                    format!("{prefix}${{{}:{}}}", i + 1, local.name)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let bonus = type_bonus(d.ty, expect);
+            let body = if parens { format!("{name}({args})") } else { name.clone() };
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(name, CompletionItemKind::FUNCTION, body, 580 + bonus);
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.description = Some("function".into());
+        }
+        // State variants read as booleans: `Game.Playing`.
+        for def in self.defs(&[DefKind::State]) {
+            let state = self.ix.def(def).name.clone();
+            let base = if condition || expect == Type::Bool { 880 } else { 380 };
+            for &variant in &self.ix.def(def).members.clone() {
+                let label = format!("{state}.{}", self.ix.def(variant).name);
+                let doc = self.def_doc(def);
+                let item = self.add(label, CompletionItemKind::ENUM_MEMBER, base);
+                item.description = Some("state is active".into());
+                item.detail = Some(": bool".into());
+                item.doc = Some(doc);
+            }
+            self.def_item(def, 300);
+        }
+        // Record constructors.
+        for def in self.defs(&[DefKind::Struct]) {
+            if self.ix.def(def).members.is_empty() {
+                continue;
+            }
+            let name = self.ix.def(def).name.clone();
+            let ty = Type::Record(recs::syntax::ast::DeclId::from_index(def as usize));
+            let bonus = type_bonus(ty, expect);
+            if bonus <= 0 && expect != Type::Error && !statement {
+                continue;
+            }
+            let body = format!("{name} {{{}}}", self.positional_placeholders(def, 1));
+            let doc = self.def_doc(def);
+            let detail = self.def_detail(def);
+            let item = self.snippet(format!("{name} {{…}}"), CompletionItemKind::CONSTRUCTOR, body, 420 + bonus);
+            item.doc = Some(doc);
+            item.detail = detail;
+            item.description = Some("record".into());
+            item.filter = Some(name);
+        }
+        // Built-ins.
+        let numeric = matches!(expect, Type::Int { .. } | Type::Float { .. }) || expect == Type::Error;
+        let builtins: &[(&str, Builtin, bool)] = &[
+            ("min", Builtin::Min, numeric),
+            ("max", Builtin::Max, numeric),
+            ("sqrt", Builtin::Sqrt, matches!(expect, Type::Float { .. } | Type::Error)),
+            ("copy", Builtin::Copy, true),
+            ("println", Builtin::Println, statement),
+            ("print", Builtin::Print, statement),
+        ];
+        for &(name, builtin, relevant) in builtins {
+            if !relevant {
+                continue;
+            }
+            let (signature, doc) = docs::builtin(builtin);
+            let body = match (parens, builtin) {
+                (false, _) => name.to_owned(),
+                (true, Builtin::Min | Builtin::Max) => format!("{name}(${{1:a}}, ${{2:b}})"),
+                (true, Builtin::Println | Builtin::Print) => format!("{name}(\"$1\")"),
+                (true, _) => format!("{name}(${{1}})"),
+            };
+            let score = if statement && builtin == Builtin::Println { 640 } else { 450 };
+            let item = self.snippet(name, CompletionItemKind::FUNCTION, body, score);
+            item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+            item.description = Some("built-in".into());
+        }
+        let time_score = if expect == Type::Duration { 900 } else { 460 };
+        let (signature, doc) = docs::builtin(Builtin::Time);
+        let item = self.add("time", CompletionItemKind::MODULE, time_score);
+        item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+        item.description = Some("frame clock".into());
+        // Literals and keywords.
+        let bool_bonus = if expect == Type::Bool { 500 } else { 0 };
+        self.keyword("true", "true", 300 + bool_bonus);
+        self.keyword("false", "false", 299 + bool_bonus);
+        let entity_bonus = if expect == Type::Entity { 400 } else { 0 };
+        for def in self.defs(&[DefKind::Prefab]) {
+            let name = self.ix.def(def).name.clone();
+            let body = format!("spawn {name} {{$0}}");
+            let item = self.snippet(format!("spawn {name}"), CompletionItemKind::CONSTRUCTOR, body, 400 + entity_bonus);
+            item.description = Some("new entity".into());
+            item.filter = Some(format!("spawn {name}"));
+        }
+        if condition {
+            self.keyword("changed", "changed ${1:source}", 700);
+        }
+        if statement {
+            self.statement_keywords();
+        }
+    }
+
+    fn statement_keywords(&mut self) {
+        let in_fn = self.completion.in_function;
+        let in_loop = self.completion.in_loop;
+        let braces = !self.followed_by('{');
+        let block = |head: &str| if braces { format!("{head} {{\n\t$0\n}}") } else { head.to_owned() };
+        self.keyword("let", "let ${1:name} = $0;", 700);
+        self.keyword("mut", "mut ${1:name} = $0;", 690);
+        let if_body = block("if ${1:condition}");
+        self.keyword("if", &if_body, 685);
+        let if_let = block("if let ${1:alias} = ${2:entity}[${3:Component}]");
+        self.snippet("if let", CompletionItemKind::KEYWORD, if_let, 680).description = Some("optional borrow".into());
+        let for_body = block("for ${1:bindings} in ${2:Query}");
+        self.keyword("for", &for_body, 675);
+        let while_body = block("while ${1:condition}");
+        self.keyword("while", &while_body, 600);
+        self.keyword("emit", "emit ${1:Event}($2);", 660);
+        self.keyword("transition", "transition ${1:State}.${2:Variant};", 560);
+        self.keyword("despawn", "despawn ${1:entity};", 550);
+        if in_fn {
+            self.keyword("return", "return $0;", 670);
+        }
+        if in_loop {
+            self.keyword("break", "break;", 520);
+            self.keyword("continue", "continue;", 510);
+        }
+        if !in_fn {
+            self.keyword("stop", "stop;", 400);
+        }
+    }
+
+    fn members(&mut self, base: Type, state: Option<DefId>, time: bool) {
+        if time {
+            for (name, builtin, score) in [("delta", Builtin::Delta, 900), ("elapsed", Builtin::Elapsed, 890)] {
+                let (signature, doc) = docs::builtin(builtin);
+                let item = self.add(name, CompletionItemKind::PROPERTY, score);
+                item.detail = Some(": duration".into());
+                item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+            }
+            return;
+        }
+        if let Some(state) = state {
+            for (position, &variant) in self.ix.def(state).members.clone().iter().enumerate() {
+                let item = self.def_item(variant, 900 - position as i32);
+                item.detail = Some(": bool".into());
+            }
+            return;
+        }
+        match base {
+            Type::Duration => {
+                let (signature, doc) = docs::builtin(Builtin::Seconds);
+                let body = if self.followed_by('(') { "seconds".to_owned() } else { "seconds()".to_owned() };
+                let item = self.snippet("seconds()", CompletionItemKind::METHOD, body, 900);
+                item.detail = Some(" -> f64".into());
+                item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+                item.filter = Some("seconds".into());
+            }
+            Type::Entity => {
+                for (name, builtin, score) in [("add", Builtin::Add, 900), ("remove", Builtin::Remove, 890)] {
+                    let (signature, doc) = docs::builtin(builtin);
+                    let body = if self.followed_by('(') { name.to_owned() } else { format!("{name}($1)") };
+                    let item = self.snippet(format!("{name}()"), CompletionItemKind::METHOD, body, score);
+                    item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
+                    item.filter = Some(name.into());
+                }
+            }
+            _ => {
+                if let Some(record) = self.ix.record(base) {
+                    for (position, &field) in self.ix.def(record).members.clone().iter().enumerate() {
+                        self.def_item(field, 900 - position as i32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(self, request: &Request<'_>) -> Vec<CompletionItem> {
+        let range = request.lines.range(request.text, Span::new(self.completion.span.start, self.offset));
+        let mut items = self.items;
+        items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|item| seen.insert(item.label.clone()));
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(rank, item)| {
+                let new_text = item.insert.clone().unwrap_or_else(|| item.label.clone());
+                CompletionItem {
+                    label: item.label.clone(),
+                    label_details: Some(CompletionItemLabelDetails {
+                        detail: item.detail,
+                        description: item.description,
+                    }),
+                    kind: Some(item.kind),
+                    documentation: item.doc.map(|value| {
+                        Documentation::MarkupContent(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value,
+                        })
+                    }),
+                    preselect: (rank == 0).then_some(true),
+                    sort_text: Some(format!("{rank:05}")),
+                    filter_text: item.filter,
+                    insert_text_format: Some(if item.snippet {
+                        InsertTextFormat::SNIPPET
+                    } else {
+                        InsertTextFormat::PLAIN_TEXT
+                    }),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                    ..CompletionItem::default()
+                }
+            })
+            .collect()
+    }
+}
+
+fn type_bonus(actual: Type, expected: Type) -> i32 {
+    if expected == Type::Error || actual == Type::Error {
+        0
+    } else if actual == expected {
+        1000
+    } else {
+        -150
+    }
+}
+
+fn item_kind(kind: DefKind) -> CompletionItemKind {
+    match kind {
+        DefKind::Struct | DefKind::Projection => CompletionItemKind::STRUCT,
+        DefKind::Tag => CompletionItemKind::INTERFACE,
+        DefKind::Relation => CompletionItemKind::CLASS,
+        DefKind::Event => CompletionItemKind::EVENT,
+        DefKind::Const => CompletionItemKind::CONSTANT,
+        DefKind::Mut | DefKind::Derive => CompletionItemKind::VARIABLE,
+        DefKind::Entity => CompletionItemKind::CONSTANT,
+        DefKind::Prefab => CompletionItemKind::CLASS,
+        DefKind::Function => CompletionItemKind::FUNCTION,
+        DefKind::Query => CompletionItemKind::REFERENCE,
+        DefKind::State => CompletionItemKind::ENUM,
+        DefKind::Variant => CompletionItemKind::ENUM_MEMBER,
+        DefKind::Phase => CompletionItemKind::MODULE,
+        DefKind::System | DefKind::Handler => CompletionItemKind::METHOD,
+        DefKind::Field => CompletionItemKind::FIELD,
+    }
+}
+
+fn borrow_prefix(kind: LocalKind) -> &'static str {
+    match kind {
+        LocalKind::ParamRef => "&",
+        LocalKind::ParamMut => "&mut ",
+        _ => "",
+    }
+}
+
+/// `Position` → `position`, `ItemView` → `item_view`; short names stay.
+pub fn binding_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, ch) in name.char_indices() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 && !name[..i].ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    if crate::model::primitive(&out).is_some() || recs_keyword(&out) {
+        out.push('_');
+    }
+    out
+}
+
+fn recs_keyword(word: &str) -> bool {
+    docs::keyword(word).is_some()
+}
+
+fn neutral(ty: Type) -> &'static str {
+    match ty {
+        Type::Bool => "false",
+        Type::String => "\"\"",
+        Type::Duration => "0ms",
+        Type::Float { .. } => "0.0",
+        _ => "0",
+    }
+}
+
+fn squeeze(text: &str) -> String {
+    if text.contains('\n') && text.len() < 200 {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Snippet text without tab stops, for clients without snippet support.
+fn strip_snippet(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek() {
+            Some('{') => {
+                chars.next();
+                while chars.peek().is_some_and(char::is_ascii_digit) {
+                    chars.next();
+                }
+                if chars.peek() == Some(&':') {
+                    chars.next();
+                }
+                let mut depth = 1;
+                for c in chars.by_ref() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    out.push(c);
+                }
+            }
+            Some(c) if c.is_ascii_digit() => {
+                while chars.peek().is_some_and(char::is_ascii_digit) {
+                    chars.next();
+                }
+            }
+            _ => out.push('$'),
+        }
+    }
+    out
+}

@@ -173,7 +173,7 @@ and [release measurements](PERFORMANCE.md#native-relations-and-publication).
 
 ### 3.5. Dérivations et réactivité pour la présentation
 
-**Native status.** Typed lazy caches stay current through aliases and shared reborrows. Compiled write routes update fixed dependencies by row and field. Fixed global sources share version words. Dynamic read logs replace their entries on refresh and reuse their buffers. Point-only projections can keep their cached values after an unrelated single write. Structural publications retire caches that lose membership. Row reactions preserve pending observations across pauses. Native checks reject feedback through selected point stores, point commands and observed state predicates before applying the effect. Aggregate query membership and effects from row-originated state hooks still need complete feedback checks. See [native subscription and feedback checks](CONFORMANCE.md#native-subscription-and-feedback-checks).
+**Native status.** Typed lazy caches stay current through aliases and shared reborrows. Compiled write routes update fixed dependencies by row and field. Fixed global sources share version words. Dynamic read logs replace their entries on refresh and reuse their buffers. Point-only projections can keep their cached values after an unrelated single write. Structural publications retire caches that lose membership. Row reactions preserve pending observations across pauses. Native checks reject feedback through point writes, changes to aggregate query membership, deferred commands, state hooks and event batches before applying the offending effect. See [native subscription and feedback checks](CONFORMANCE.md#native-subscription-and-feedback-checks).
 
 - [x] Construire le graphe de valeurs et les caches de résultats dérivés ; invalider dès l'écriture et recalculer avant lecture, y compris dans le même corps. Comparer le résultat final au dernier résultat publié pour notifier, sans propager les résultats intermédiaires.
 - [x] Generate computed components, inferred fields and filters. Keep query aliases, point aliases and shared reborrows live across writes. Reject explicit mutations and multiple-row projection queries.
@@ -242,13 +242,26 @@ checks diagnostic spans after reproducible UTF-8 edits.
 
 ### Critères de sortie
 
-- [ ] Chaque fonctionnalité de la RFC possède au moins un programme natif de conformité et ses principaux cas limites.
-- [ ] Les programmes invalides sont rejetés ; les obligations dynamiques donnent une erreur définie plutôt qu'un comportement mémoire indéfini.
-- [ ] L'oracle, le natif non optimisé et le natif optimisé respectent le même contrat observable.
-- [ ] Les systèmes ordinaires s’exécutent une fois par tick. Systèmes conditionnels, réactions, hooks, consommateurs et cadences respectent leurs déclencheurs, publications et phases. L’oracle valide les traces temporelles et réactives selon les ordres garantis par la RFC.
-- [ ] Le compilateur implémente tout le langage de la RFC, même lorsque son exécution reste séquentielle.
-- [ ] Inspect and measure structural operations and hook routing in release builds. Cover known and dynamic compositions, first use and repeated transitions, payloads with and without cleanup, empty and active hook routes, and observed and unobserved writes. Confirm the steady path reuses bound plans and the generated operations retain the oracle's publication order and errors.
+- [x] Chaque fonctionnalité de la RFC possède au moins un programme natif de conformité et ses principaux cas limites.
+- [x] Les programmes invalides sont rejetés ; les obligations dynamiques donnent une erreur définie plutôt qu'un comportement mémoire indéfini.
+- [x] L'oracle, le natif non optimisé et le natif optimisé respectent le même contrat observable.
+- [x] Les systèmes ordinaires s’exécutent une fois par tick. Systèmes conditionnels, réactions, hooks, consommateurs et cadences respectent leurs déclencheurs, publications et phases. L’oracle valide les traces temporelles et réactives selon les ordres garantis par la RFC.
+- [x] Le compilateur implémente tout le langage de la RFC, même lorsque son exécution reste séquentielle.
+- [x] Inspect and measure structural operations and hook routing in release builds. Cover known and dynamic compositions, first use and repeated transitions, payloads with and without cleanup, empty and active hook routes, and observed and unobserved writes. Confirm the steady path reuses bound plans and the generated operations retain the oracle's publication order and errors.
 - [x] Measure empty publications and sparse `changed` traversal in sequential execution. Count dispatched slots and bitmap reads with one ready reaction among thousands. Count `changed` candidates separately from tick timings. See [release checks](PERFORMANCE.md#phase-2-and-3-release-checks).
+
+GCC 16.2.1 release checks covered known and dynamic migrations, owned string
+cleanup, active and empty hook routes, and observed and unobserved writes.
+The dynamic fixture bound two additional transitions on its first tick and
+reused both on later ticks. The structural benchmark at 4,096 rows recorded
+27 allocation calls on the first migration tick and zero on the second.
+
+Feedback fixtures cover structural effects on observed entity, relation and
+projection queries, stable component identities across migrations, and
+effects from row-originated hooks and handlers. They compare the reference
+executor and GCC builds at `-O0` and `-O3`, including source locations for
+rejected effects. The native acceptance run passed 128 release tests and 83
+native sanitizer tests. See [native subscription and feedback checks](CONFORMANCE.md#native-subscription-and-feedback-checks).
 
 ## Phase 4 — Optimiser, paralléliser et livrer le compilateur complet
 

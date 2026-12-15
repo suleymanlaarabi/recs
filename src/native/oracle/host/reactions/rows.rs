@@ -130,30 +130,30 @@ impl Machine<'_> {
             .row_locals
             .clone();
         self.frames.push(Frame::default());
-        let result =
-            self.bind_row(Site::Value(group.condition), group.query, locals, row)
-                .and_then(|()| {
-                    let mut values = Vec::with_capacity(group.operands.len());
-                    let mut written = false;
-                    for operand in group.operands.clone() {
-                        let id = self.hir.operands[operand as usize];
-                        if self.source_local(id).is_some_and(|local| {
-                            matches!(self.frame().locals[&local], Binding::Absent)
-                        }) {
-                            values.push(None);
-                            continue;
-                        }
-                        let address = self.address(id);
-                        written |= self
-                            .host
-                            .reactions
-                            .writes
-                            .iter()
-                            .any(|write| write.overlaps(&address));
-                        values.push(Some(self.value(id)?));
+        let result = self
+            .bind_row(Site::Value(group.condition), group.query, locals, row)
+            .and_then(|()| {
+                let mut values = Vec::with_capacity(group.operands.len());
+                let mut written = false;
+                for operand in group.operands.clone() {
+                    let id = self.hir.operands[operand as usize];
+                    if self.source_local(id).is_some_and(|local| {
+                        matches!(self.frame().locals[&local], Binding::Absent(_))
+                    }) {
+                        values.push(None);
+                        continue;
                     }
-                    Ok((values, written))
-                });
+                    let address = self.address(id);
+                    written |= self
+                        .host
+                        .reactions
+                        .writes
+                        .iter()
+                        .any(|write| write.overlaps(&address));
+                    values.push(Some(self.value(id)?));
+                }
+                Ok((values, written))
+            });
         self.frames.pop();
         result
     }

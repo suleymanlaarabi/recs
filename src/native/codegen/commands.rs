@@ -41,6 +41,9 @@ impl C<'_, '_> {
         }
         self.line(format_args!("static void recs_publish_commands(void) {{"));
         self.indent += 1;
+        if !self.module.host.feedback.is_empty() {
+            self.line(format_args!("recs_write_bindings.membership_count = 0;"));
+        }
         if !self.module.projections.is_empty() && plan.has_spawn() {
             self.line(format_args!(
                 "recs_grow_projections(recs_slot_count, \"projection storage\");"
@@ -100,6 +103,7 @@ impl C<'_, '_> {
         match &command.action {
             Action::Spawn { table, pairs, .. } => {
                 self.prepare_spawn_pairs(id, pairs);
+                self.check_spawn_query_feedback(*table, pairs);
                 if self.module.commands.migrates() {
                     self.archetype_spawn(id, *table, command);
                 } else {
@@ -121,11 +125,6 @@ impl C<'_, '_> {
                 if command.fields.is_empty() {
                     return;
                 }
-                for field in &command.fields {
-                    if let Payload::Component(key) = field.key {
-                        self.check_feedback_membership("true", &key.to_string(), "0");
-                    }
-                }
                 if let &[table] = tables.as_slice() {
                     self.apply_fields(id, command, table, "slot->row", true);
                 } else {
@@ -146,14 +145,15 @@ impl C<'_, '_> {
             Action::MutationNoop => self.live_receiver(),
             Action::Mutate { component, add } => {
                 self.live_receiver();
+                self.check_feedback_composition(
+                    "true",
+                    &format!(".source = cmd.entity, .table = slot->table, .component = {}, .relation = UINT32_MAX, .add_component = {add}", component.index()),
+                );
                 if !self.module.host.feedback.is_empty() {
                     let key = component.index();
-                    let add_data = *add && !command.fields.is_empty();
                     let present =
                         format!("recs_key_index(recs_tables[slot->table], {key}) != UINT32_MAX");
-                    let changes = if add_data {
-                        "true".into()
-                    } else if *add {
+                    let changes = if *add {
                         format!("!({present})")
                     } else {
                         present
@@ -176,6 +176,19 @@ impl C<'_, '_> {
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
+                self.check_feedback_composition("true", ".source = cmd.entity, .table = slot->table, .component = UINT32_MAX, .relation = UINT32_MAX, .deleted = cmd.entity");
+                if self.has_pair_membership_feedback() {
+                    self.line(format_args!(
+                        "if (recs_reacting) for (uint64_t ref = slot->pairs[1]; ref; ) {{"
+                    ));
+                    self.indent += 1;
+                    self.line(format_args!("const recs_pair *edge = recs_edge_at(ref);"));
+                    self.line(format_args!("ref = edge->next[1];"));
+                    self.line(format_args!("const uint64_t source = edge->endpoint[0];"));
+                    self.check_feedback_composition("source != cmd.entity", ".source = source, .table = recs_slots[(uint32_t)source].table, .component = UINT32_MAX, .relation = UINT32_MAX, .deleted = cmd.entity");
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
                 self.check_feedback_membership("true", "UINT32_MAX", "0");
                 self.clear_projection_rows("(uint32_t)cmd.entity");
                 if !self.module.relations.is_empty() {
@@ -243,6 +256,7 @@ impl C<'_, '_> {
                     format!("{}[{row}]", column(table, component))
                 };
                 if replace {
+                    self.check_feedback_replacement("true", key, "0", &output);
                     self.drop_value(ty, &output);
                 }
                 self.line(format_args!("{output} = {input};"));

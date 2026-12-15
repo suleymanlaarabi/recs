@@ -33,6 +33,30 @@ pub fn analyze(source: &Source<'_>, ast: &Ast<'_>) -> Result<Hir, Vec<Diagnostic
     )
 }
 
+/// Resolve names and types without the scheduling and effect analyses.
+/// Unlike `analyze`, it returns the HIR even when diagnostics are reported,
+/// so tools can read types and resolutions from incomplete programs.
+/// Erroneous values carry `Type::Error`.
+pub fn check(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagnostic>) {
+    if !ast.matches_source(source) {
+        return (
+            Hir::default(),
+            vec![Diagnostic::new(
+                "E006",
+                start_of(source),
+                "AST belongs to different source text",
+            )],
+        );
+    }
+    let (hir, diagnostics) = build_hir(
+        source,
+        ast,
+        #[cfg(feature = "frontend-profile")]
+        &mut |_| {},
+    );
+    (hir, diagnostics.finish())
+}
+
 pub(crate) fn analyze_inner(
     source: &Source<'_>,
     ast: &Ast<'_>,

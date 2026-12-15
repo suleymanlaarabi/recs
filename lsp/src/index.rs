@@ -1,0 +1,1281 @@
+//! Build the editor index from the compiler's partial AST and HIR.
+//!
+//! The compiler parses and checks the text (`recs::parse_partial`,
+//! `recs::check`). This module walks the AST once to record declarations,
+//! scoped locals, references, call sites and the completion context, and
+//! reads every type from the HIR.
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use recs::ir::{Hir, Type};
+use recs::source::{FileId, Source};
+use recs::syntax::ast::*;
+
+use crate::model::{self, *};
+
+/// Placeholder identifier inserted at the cursor for completion.
+pub const CURSOR: &str = "__recs_cursor__";
+
+pub fn build(text: &str, cursor: Option<u32>) -> Index {
+    let Ok(source) = Source::new(FileId(0), "", text) else {
+        return Index::default();
+    };
+    let Ok((ast, _)) = catch_unwind(AssertUnwindSafe(|| recs::parse_partial(&source))) else {
+        return Index::default();
+    };
+    let hir = catch_unwind(AssertUnwindSafe(|| recs::check(&source, &ast).0)).ok();
+    let mut walk = Walk::new(&source, &ast, hir.as_ref(), cursor);
+    walk.run();
+    // Source order: lookups binary-search, and references sharing a span sit together.
+    walk.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
+    walk.ix
+}
+
+#[derive(Clone)]
+struct Ctx {
+    expect: Type,
+    statement: bool,
+    condition: bool,
+    command: bool,
+}
+
+impl Ctx {
+    fn value(expect: Type) -> Self {
+        Self {
+            expect,
+            statement: false,
+            condition: false,
+            command: false,
+        }
+    }
+}
+
+struct Walk<'a, 's> {
+    source: &'a Source<'s>,
+    text: &'s str,
+    ast: &'a Ast<'s>,
+    hir: Option<&'a Hir>,
+    ix: Index,
+    local_types: HashMap<model::Span, Type>,
+    scope: Vec<LocalId>,
+    def: Option<DefId>,
+    loops: u32,
+    in_fn: bool,
+    cursor: Option<u32>,
+}
+
+fn sp(span: recs::source::Span) -> model::Span {
+    model::Span::of(span)
+}
+
+impl<'a, 's> Walk<'a, 's> {
+    fn new(source: &'a Source<'s>, ast: &'a Ast<'s>, hir: Option<&'a Hir>, cursor: Option<u32>) -> Self {
+        let mut types = HashMap::new();
+        let mut local_types = HashMap::new();
+        if let Some(hir) = hir {
+            types.reserve(hir.values.len());
+            for value in &hir.values {
+                if value.ty != Type::Error {
+                    types.entry(sp(value.span)).or_insert(value.ty);
+                }
+            }
+            for local in &hir.locals {
+                local_types.insert(sp(local.span), local.ty);
+            }
+        }
+        Self {
+            source,
+            text: source.text(),
+            ast,
+            hir,
+            ix: Index {
+                types,
+                ..Index::default()
+            },
+            local_types,
+            scope: Vec::new(),
+            def: None,
+            loops: 0,
+            in_fn: false,
+            cursor,
+        }
+    }
+
+    fn name_text(&self, name: Name) -> &'s str {
+        self.ast.spelling(self.source, name.symbol).unwrap_or("")
+    }
+
+    fn slice(&self, span: model::Span) -> &'s str {
+        self.text.get(span.start as usize..span.end as usize).unwrap_or("")
+    }
+
+    fn type_of(&self, expr: ExprId) -> Type {
+        self.ix.type_at(sp(self.ast.expression(expr).span))
+    }
+
+    // ----- completion ----------------------------------------------------------
+
+    fn is_cursor(&self, name: Name) -> bool {
+        self.cursor.is_some_and(|offset| {
+            name.span.start <= offset && name.span.end as usize >= offset as usize + CURSOR.len()
+        })
+    }
+
+    fn note(&mut self, name: Name, role: impl FnOnce(&Self) -> Role) {
+        if self.ix.completion.is_none() && self.is_cursor(name) {
+            let role = role(self);
+            self.ix.completion = Some(Completion {
+                role,
+                span: model::Span::new(name.span.start, self.cursor.unwrap()),
+                locals: self.scope.clone(),
+                def: self.def,
+                in_loop: self.loops > 0,
+                in_function: self.in_fn,
+            });
+        }
+    }
+
+    // ----- references ------------------------------------------------------------
+
+    fn push(&mut self, span: model::Span, target: Target, access: Access, want: Want) {
+        self.ix.refs.push(Ref {
+            span,
+            target,
+            access,
+            want,
+        });
+    }
+
+    /// A global name: resolved through the file's single namespace.
+    fn global(&mut self, name: Name, want: Want, role: impl FnOnce(&Self) -> Role) -> Target {
+        self.note(name, role);
+        let text = self.name_text(name);
+        let target = match self.ix.lookup(text) {
+            Some(def) => Target::Def(def),
+            None => match want {
+                Want::Phase | Want::Schedulable => Builtin::phase(text).map_or(Target::Unresolved, Target::Builtin),
+                Want::Type | Want::Component if model::primitive(text).is_some() => Target::Builtin(Builtin::Type),
+                _ => Target::Unresolved,
+            },
+        };
+        self.push(sp(name.span), target, Access::Read, want);
+        target
+    }
+
+    fn declare_def(&mut self, def: Def) -> DefId {
+        let id = self.ix.defs.len() as DefId;
+        self.ix.defs.push(def);
+        id
+    }
+
+    fn declare_local(&mut self, name: Name, kind: LocalKind, scope: model::Span, fallback: Type) -> LocalId {
+        let span = sp(name.span);
+        let ty = self.local_types.get(&span).copied().unwrap_or(fallback);
+        let id = self.ix.locals.len() as LocalId;
+        self.ix.locals.push(Local {
+            name: self.name_text(name).to_owned(),
+            span,
+            kind,
+            ty,
+            scope,
+            owner: self.def,
+        });
+        self.push(span, Target::Local(id), Access::Decl, Want::Value);
+        self.scope.push(id);
+        id
+    }
+
+    fn find_local(&self, text: &str) -> Option<LocalId> {
+        self.scope
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.ix.locals[id as usize].name == text)
+    }
+
+    fn fold(&mut self, span: recs::source::Span) {
+        if self.slice(sp(span)).contains('\n') {
+            self.ix.folds.push(sp(span));
+        }
+    }
+
+    // ----- declarations ------------------------------------------------------------
+
+    fn run(&mut self) {
+        // Declarations first: the namespace is global to the file.
+        let count = self.ast.declarations().len();
+        for (id, node) in self.ast.declarations() {
+            let (kind, name) = match node.kind {
+                Decl::Struct { name, .. } => (DefKind::Struct, Some(name)),
+                Decl::Tag { name } => (DefKind::Tag, Some(name)),
+                Decl::Relation { name, .. } => (DefKind::Relation, Some(name)),
+                Decl::Event { name, .. } => (DefKind::Event, Some(name)),
+                Decl::Global { mutable, name, .. } => (if mutable { DefKind::Mut } else { DefKind::Const }, Some(name)),
+                Decl::Entity { name, .. } => (DefKind::Entity, Some(name)),
+                Decl::Prefab { name, .. } => (DefKind::Prefab, Some(name)),
+                Decl::Function { name, .. } => (DefKind::Function, Some(name)),
+                Decl::Query { name, .. } => (DefKind::Query, Some(name)),
+                Decl::State { name, .. } => (DefKind::State, Some(name)),
+                Decl::Phase { name, .. } => (DefKind::Phase, Some(name)),
+                Decl::System { name, .. } => (DefKind::System, Some(name)),
+                Decl::Handler { name, .. } => (DefKind::Handler, name),
+                Decl::Derive { name, .. } => (DefKind::Derive, Some(name)),
+                Decl::Projection { name, .. } => (DefKind::Projection, Some(name)),
+            };
+            let full = sp(node.span);
+            let head = self.head(node);
+            let (name_text, name_span) = match name {
+                Some(name) => (self.name_text(name).to_owned(), sp(name.span)),
+                None => (String::new(), model::Span::new(full.start, full.start)),
+            };
+            let ty = self.decl_type(id.index());
+            let def = Def {
+                kind,
+                name: name_text.clone(),
+                name_span,
+                full,
+                head,
+                parent: None,
+                members: Vec::new(),
+                doc: doc_before(self.text, full.start),
+                ty,
+                default: false,
+                params: Vec::new(),
+                bindings: Vec::new(),
+                listed: Vec::new(),
+            };
+            self.declare_def(def);
+            if !name_text.is_empty() {
+                self.ix.globals.entry(name_text).or_insert(id.index() as DefId);
+            }
+        }
+        // Members after all top-level declarations, so DefId == DeclId index.
+        for index in 0..count {
+            self.members(index);
+        }
+        for index in 0..count {
+            self.declaration(index);
+        }
+        self.query_bindings();
+        self.comment_folds();
+        self.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
+        self.ix.folds.sort_by_key(|s| s.start);
+    }
+
+    fn decl_type(&self, index: usize) -> Type {
+        let Some(hir) = self.hir else { return Type::Error };
+        let Some(decl) = hir.declarations.get(index) else {
+            return Type::Error;
+        };
+        if let Some(result) = decl.result {
+            return result;
+        }
+        decl.value
+            .and_then(|v| hir.values.get(v.index()))
+            .map_or(Type::Error, |v| v.ty)
+    }
+
+    /// The declaration header without its body.
+    fn head(&self, node: &Node<Decl>) -> model::Span {
+        let body = match node.kind {
+            Decl::Function { body, .. } | Decl::System { body, .. } | Decl::Handler { body, .. } => {
+                Some(self.ast.block(body).span.start)
+            }
+            Decl::Entity { .. } | Decl::Prefab { .. } | Decl::State { .. } | Decl::Projection { .. } => {
+                self.slice(sp(node.span)).find('{').map(|i| node.span.start + i as u32)
+            }
+            _ => None,
+        };
+        let end = body.unwrap_or(node.span.end);
+        let head = self.slice(model::Span::new(node.span.start, end)).trim_end();
+        model::Span::new(node.span.start, node.span.start + head.len() as u32)
+    }
+
+    fn members(&mut self, index: usize) {
+        let node = self.ast.declaration(DeclId::from_index(index));
+        let owner = index as DefId;
+        let fields: Vec<(Name, Option<TypeRef>, Option<ExprId>, model::Span)> = match node.kind {
+            Decl::Struct { fields, .. } | Decl::Relation { fields, .. } | Decl::Event { fields, .. } => self
+                .ast
+                .fields(fields)
+                .iter()
+                .map(|f| {
+                    let end = f.default.map_or(f.ty.span.end, |d| self.ast.expression(d).span.end);
+                    (f.name, Some(f.ty), f.default, model::Span::new(f.name.span.start, end))
+                })
+                .collect(),
+            Decl::Projection { fields, .. } => self
+                .ast
+                .values(fields)
+                .iter()
+                .filter_map(|f| {
+                    let name = f.name?;
+                    let end = self.ast.expression(f.value).span.end;
+                    Some((name, None, Some(f.value), model::Span::new(name.span.start, end)))
+                })
+                .collect(),
+            Decl::State { variants, .. } => {
+                for &variant in self.ast.variants(variants) {
+                    let def = self.member_def(owner, DefKind::Variant, variant, sp(variant.span), Type::Error, false);
+                    self.ix.defs[owner as usize].members.push(def);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let hir_fields: Vec<Type> = self
+            .hir
+            .and_then(|hir| {
+                let decl = hir.declarations.get(index)?;
+                Some(
+                    hir.fields[decl.fields.start as usize..decl.fields.end as usize]
+                        .iter()
+                        .map(|f| f.ty)
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        for (position, (name, ty, default, full)) in fields.into_iter().enumerate() {
+            let hir_ty = hir_fields.get(position).copied().unwrap_or(Type::Error);
+            let ty = if hir_ty != Type::Error {
+                hir_ty
+            } else {
+                ty.map_or(Type::Error, |t| self.ix.type_name(self.name_text(t.name)))
+            };
+            let def = self.member_def(owner, DefKind::Field, name, full, ty, default.is_some());
+            self.ix.defs[owner as usize].members.push(def);
+        }
+    }
+
+    fn member_def(&mut self, owner: DefId, kind: DefKind, name: Name, full: model::Span, ty: Type, default: bool) -> DefId {
+        let def = Def {
+            kind,
+            name: self.name_text(name).to_owned(),
+            name_span: sp(name.span),
+            full,
+            head: full,
+            parent: Some(owner),
+            members: Vec::new(),
+            doc: doc_before(self.text, full.start),
+            ty,
+            default,
+            params: Vec::new(),
+            bindings: Vec::new(),
+            listed: Vec::new(),
+        };
+        self.declare_def(def)
+    }
+
+    fn decl_ref(&mut self, id: DefId) {
+        let def = &self.ix.defs[id as usize];
+        if !def.name.is_empty() {
+            let span = def.name_span;
+            self.push(span, Target::Def(id), Access::Decl, Want::Value);
+        }
+    }
+
+    fn declaration(&mut self, index: usize) {
+        let node = *self.ast.declaration(DeclId::from_index(index));
+        let id = index as DefId;
+        self.def = Some(id);
+        self.in_fn = false;
+        self.loops = 0;
+        self.scope.clear();
+        self.fold(node.span);
+        // Names being declared: only the cursor role matters.
+        let decl_name = |w: &mut Self, name: Name, role: Role| w.note(name, |_| role);
+        match node.kind {
+            Decl::Struct { name, fields } | Decl::Relation { name, fields, .. } | Decl::Event { name, fields } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.field_decls(id, fields);
+            }
+            Decl::Tag { name } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+            }
+            Decl::Global { name, ty, value, .. } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                let expect = ty.map_or(Type::Error, |t| self.type_ref(t, false));
+                self.expr_record(value, Ctx::value(expect), ty.and_then(|t| self.record_def(t.name)));
+            }
+            Decl::Entity { name, base, entries } | Decl::Prefab { name, base, entries } => {
+                if matches!(node.kind, Decl::Prefab { .. }) {
+                    decl_name(self, name, Role::NewName);
+                } else if self.at_line_start(name.span.start) {
+                    // A new line at top level starts a declaration. Elsewhere the
+                    // parser only recovered at the placeholder: let the token
+                    // fallback decide.
+                    decl_name(self, name, Role::DeclStart);
+                }
+                self.decl_ref(id);
+                if let Some(base) = base {
+                    self.global(base, Want::Prefab, |_| Role::Prefab);
+                }
+                let listed = self.entries(entries);
+                self.ix.defs[id as usize].listed = listed;
+            }
+            Decl::Function { name, params, result, body } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.in_fn = true;
+                let body_span = sp(self.ast.block(body).span);
+                for field in self.ast.fields(params).to_vec() {
+                    self.note(field.name, |_| Role::NewName);
+                    let ty = self.type_ref(field.ty, true);
+                    let kind = match field.ty.mode {
+                        PassMode::Value => LocalKind::Param,
+                        PassMode::Shared => LocalKind::ParamRef,
+                        PassMode::Exclusive => LocalKind::ParamMut,
+                    };
+                    let local = self.declare_local(field.name, kind, body_span, ty);
+                    self.ix.defs[id as usize].params.push(local);
+                }
+                if let Some(result) = result {
+                    self.type_ref(result, false);
+                }
+                self.block(body);
+            }
+            Decl::Query { name, terms } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.terms(terms, None);
+            }
+            Decl::State { name, .. } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                for member in self.ix.defs[id as usize].members.clone() {
+                    self.decl_ref(member);
+                }
+            }
+            Decl::Phase { name, cadence, order } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                if let Some(cadence) = cadence {
+                    self.header_expr(cadence.period, Type::Duration, false);
+                }
+                self.orders(order);
+            }
+            Decl::System { name, schedule, body } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                let scope = model::Span::new(node.span.start, node.span.end);
+                self.schedule(schedule, scope);
+                self.block(body);
+            }
+            Decl::Handler { trigger, name, schedule, body } => {
+                let scope = sp(node.span);
+                match trigger {
+                    Trigger::Event { event, binding } => {
+                        let target = self.global(event, Want::Event, |_| Role::OnTrigger);
+                        let event_text = self.name_text(event).to_owned();
+                        self.note(binding, |_| Role::EventBinding { event: event_text });
+                        let fallback = match target {
+                            Target::Def(def) => self.record_type(def),
+                            _ => Type::Error,
+                        };
+                        self.declare_local(binding, LocalKind::Event, scope, fallback);
+                    }
+                    Trigger::State { state, variant, .. } => self.state_variant(state, variant),
+                }
+                if let Some(name) = name {
+                    decl_name(self, name, Role::NewName);
+                    self.decl_ref(id);
+                }
+                self.schedule(schedule, scope);
+                self.block(body);
+            }
+            Decl::Derive { name, value } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.expr(value, Ctx::value(Type::Error));
+            }
+            Decl::Projection { name, query, fields } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.terms(query, Some(sp(node.span)));
+                let members = self.ix.defs[id as usize].members.clone();
+                let mut members = members.into_iter();
+                for field in self.ast.values(fields).to_vec() {
+                    if let Some(name) = field.name {
+                        self.note(name, |_| Role::NewName);
+                        if let Some(member) = members.next() {
+                            self.decl_ref(member);
+                        }
+                    }
+                    self.expr(field.value, Ctx::value(Type::Error));
+                }
+            }
+        }
+    }
+
+    fn at_line_start(&self, offset: u32) -> bool {
+        let before = &self.text[..offset as usize];
+        before[before.rfind('\n').map_or(0, |i| i + 1)..].trim().is_empty()
+    }
+
+    fn record_type(&self, def: DefId) -> Type {
+        Type::Record(DeclId::from_index(def as usize))
+    }
+
+    fn record_def(&self, name: Name) -> Option<DefId> {
+        self.ix.lookup(self.name_text(name)).filter(|&d| {
+            matches!(
+                self.ix.def(d).kind,
+                DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection
+            )
+        })
+    }
+
+    fn field_decls(&mut self, owner: DefId, fields: List<Field>) {
+        let members = self.ix.defs[owner as usize].members.clone();
+        for (field, member) in self.ast.fields(fields).to_vec().into_iter().zip(members) {
+            self.note(field.name, |_| Role::NewName);
+            self.decl_ref(member);
+            let ty = self.type_ref(field.ty, false);
+            if let Some(default) = field.default {
+                let record = self.record_def(field.ty.name);
+                self.expr_record(default, Ctx::value(ty), record);
+            }
+        }
+    }
+
+    fn type_ref(&mut self, ty: TypeRef, borrow: bool) -> Type {
+        self.global(ty.name, Want::Type, |_| Role::Type { cast: false, borrow });
+        self.ix.type_name(self.name_text(ty.name))
+    }
+
+    fn schedule(&mut self, schedule: Schedule, scope: model::Span) {
+        if let Some(phase) = schedule.phase {
+            self.global(phase, Want::Phase, |_| Role::Phase);
+        }
+        if let Some(query) = schedule.query {
+            self.terms(query, Some(scope));
+        }
+        if let Some(cadence) = schedule.cadence {
+            self.header_expr(cadence.period, Type::Duration, false);
+        }
+        if let Some(condition) = schedule.condition {
+            self.header_expr(condition, Type::Bool, true);
+        }
+        self.orders(schedule.order);
+    }
+
+    fn header_expr(&mut self, expr: ExprId, expect: Type, condition: bool) {
+        let mut ctx = Ctx::value(expect);
+        ctx.condition = condition;
+        self.expr(expr, ctx);
+    }
+
+    fn orders(&mut self, order: List<Order>) {
+        for order in self.ast.orders(order).to_vec() {
+            self.global(order.target, Want::Schedulable, |_| Role::OrderTarget);
+        }
+    }
+
+    fn state_variant(&mut self, state: Name, variant: Name) {
+        let target = self.global(state, Want::State, |_| Role::State);
+        let state_def = match target {
+            Target::Def(def) if self.ix.def(def).kind == DefKind::State => Some(def),
+            _ => None,
+        };
+        self.note(variant, |_| Role::Variant { state: state_def });
+        let text = self.name_text(variant);
+        let target = state_def
+            .and_then(|s| self.ix.member(s, text))
+            .map_or(Target::Unresolved, Target::Def);
+        self.push(sp(variant.span), target, Access::Read, Want::Member);
+    }
+
+    /// Query terms. With a scope, bindings and pair targets become locals.
+    fn terms(&mut self, terms: List<QueryTerm>, scope: Option<model::Span>) {
+        for term in self.ast.terms(terms).to_vec() {
+            let selector_ty = match term.selector {
+                Selector::Name(name) => {
+                    if self.name_text(name) == "entity" {
+                        self.note(name, |_| Role::Term);
+                        self.push(sp(name.span), Target::Builtin(Builtin::Type), Access::Read, Want::Component);
+                        Type::Entity
+                    } else {
+                        self.global(name, Want::Component, |_| Role::Term);
+                        self.ix.type_name(self.name_text(name))
+                    }
+                }
+                Selector::Pair { relation, target } => {
+                    self.global(relation, Want::Relation, |_| Role::PairRelation);
+                    self.note(target, |_| Role::PairTarget);
+                    let text = self.name_text(target);
+                    match self.ix.lookup(text).filter(|&d| self.ix.def(d).kind == DefKind::Entity) {
+                        Some(def) => self.push(sp(target.span), Target::Def(def), Access::Read, Want::PairTarget),
+                        None => match scope {
+                            Some(scope) => {
+                                self.declare_local(target, LocalKind::Binding, scope, Type::Entity);
+                            }
+                            None => self.push(sp(target.span), Target::Unresolved, Access::Decl, Want::PairTarget),
+                        },
+                    }
+                    self.ix.type_name(self.name_text(relation))
+                }
+            };
+            if let Some(binding) = term.binding {
+                self.note(binding, |_| Role::NewName);
+                match scope {
+                    Some(scope) if term.filter != Filter::Excluded => {
+                        self.declare_local(binding, LocalKind::Binding, scope, selector_ty);
+                    }
+                    _ => self.push(sp(binding.span), Target::Unresolved, Access::Decl, Want::Value),
+                }
+            }
+        }
+    }
+
+    /// Loop bindings of each named query, in loop order.
+    fn query_bindings(&mut self) {
+        for index in 0..self.ast.declarations().len() {
+            let Decl::Query { terms, .. } = self.ast.declaration(DeclId::from_index(index)).kind else {
+                continue;
+            };
+            let mut bindings = Vec::new();
+            for term in self.ast.terms(terms) {
+                if term.filter == Filter::Excluded {
+                    continue;
+                }
+                let selector_ty = match term.selector {
+                    Selector::Name(name) => self.ix.type_name(self.name_text(name)),
+                    Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
+                };
+                if let Some(binding) = term.binding {
+                    bindings.push((self.name_text(binding).to_owned(), selector_ty));
+                }
+                if let Selector::Pair { target, .. } = term.selector {
+                    let text = self.name_text(target);
+                    if !self.ix.lookup(text).is_some_and(|d| self.ix.def(d).kind == DefKind::Entity) {
+                        bindings.push((text.to_owned(), Type::Entity));
+                    }
+                }
+            }
+            self.ix.defs[index].bindings = bindings;
+        }
+    }
+
+    /// World entries of an entity, prefab or spawn. Returns the listed keys.
+    fn entries(&mut self, entries: List<Entry>) -> Vec<String> {
+        let mut listed = Vec::new();
+        for entry in self.ast.entries(entries).to_vec() {
+            let record = match entry.key {
+                WorldKey::Component(name) => {
+                    let snapshot = listed.clone();
+                    self.global(name, Want::Component, move |_| Role::WorldKey { listed: snapshot });
+                    listed.push(self.name_text(name).to_owned());
+                    self.record_def(name)
+                }
+                WorldKey::Pair { relation, target } => {
+                    self.global(relation, Want::Relation, |_| Role::PairRelation);
+                    self.expr(target, Ctx::value(Type::Entity));
+                    listed.push(format!("({}, {})", self.name_text(relation), self.slice(sp(self.ast.expression(target).span))));
+                    self.record_def(relation)
+                }
+            };
+            if let Some(value) = entry.value {
+                self.expr_record(value, Ctx::value(Type::Error), record);
+            }
+        }
+        listed
+    }
+
+    // ----- statements ----------------------------------------------------------------
+
+    fn block(&mut self, id: BlockId) {
+        let node = *self.ast.block(id);
+        self.fold(node.span);
+        let mark = self.scope.len();
+        let block_span = sp(node.span);
+        for &statement in self.ast.instructions(node.kind).to_vec().iter() {
+            self.statement(statement, block_span);
+        }
+        self.scope.truncate(mark);
+    }
+
+    fn statement(&mut self, id: StmtId, block: model::Span) {
+        let node = *self.ast.statement(id);
+        match node.kind {
+            Stmt::Block(inner) => self.block(inner),
+            Stmt::Bind { mutable, name, ty, value } => {
+                let expect = ty.map_or(Type::Error, |t| self.type_ref(t, false));
+                self.expr_record(value, Ctx::value(expect), ty.and_then(|t| self.record_def(t.name)));
+                self.note(name, |_| Role::NewName);
+                let fallback = if expect != Type::Error { expect } else { self.type_of(value) };
+                let kind = if mutable { LocalKind::Mut } else { LocalKind::Let };
+                self.declare_local(name, kind, model::Span::new(node.span.end, block.end), fallback);
+            }
+            Stmt::Assign { target, value, .. } => {
+                let mut ctx = Ctx::value(Type::Error);
+                ctx.statement = true;
+                self.expr(target, ctx);
+                self.mark_write(target);
+                let expect = self.type_of(target);
+                self.expr(value, Ctx::value(expect));
+            }
+            Stmt::Expr(expr) => {
+                let mut ctx = Ctx::value(Type::Error);
+                ctx.statement = true;
+                self.expr(expr, ctx);
+            }
+            Stmt::If { condition, body, alternative } => {
+                let mark = self.scope.len();
+                match condition {
+                    Condition::Value(value) => self.header_expr(value, Type::Bool, true),
+                    Condition::Let { binding, value } => {
+                        self.expr(value, Ctx::value(Type::Error));
+                        self.note(binding, |_| Role::NewName);
+                        let fallback = self.type_of(value);
+                        let scope = sp(self.ast.block(body).span);
+                        self.declare_local(binding, LocalKind::Alias, scope, fallback);
+                    }
+                }
+                self.block(body);
+                self.scope.truncate(mark);
+                match alternative {
+                    Some(Else::Block(block)) => self.block(block),
+                    Some(Else::If(statement)) => self.statement(statement, block),
+                    None => {}
+                }
+            }
+            Stmt::While { condition, body } => {
+                self.header_expr(condition, Type::Bool, true);
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+            }
+            Stmt::For { terms, query, body } => {
+                let mark = self.scope.len();
+                let scope = sp(self.ast.block(body).span);
+                match query {
+                    Some(query) => {
+                        let target = self.global(query, Want::Query, |_| Role::Query);
+                        let bindings = match target {
+                            Target::Def(def) => self.query_binding_types(def),
+                            _ => Vec::new(),
+                        };
+                        for (index, term) in self.ast.terms(terms).to_vec().into_iter().enumerate() {
+                            if let Selector::Name(name) = term.selector {
+                                self.note(name, |_| Role::NewName);
+                                let fallback = bindings.get(index).copied().unwrap_or(Type::Error);
+                                self.declare_local(name, LocalKind::Binding, scope, fallback);
+                            }
+                        }
+                    }
+                    None => self.terms(terms, Some(scope)),
+                }
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+                self.scope.truncate(mark);
+            }
+            Stmt::Return(value) => {
+                if let Some(value) = value {
+                    let expect = self.def.map_or(Type::Error, |d| self.ix.def(d).ty);
+                    self.expr(value, Ctx::value(expect));
+                }
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Stop => {}
+            Stmt::Emit { event, args } => {
+                let target = self.global(event, Want::Event, |_| Role::Event);
+                let args = self.ast.args(args).to_vec();
+                let fields: Vec<Type> = match target {
+                    Target::Def(def) => self.field_types(def),
+                    _ => Vec::new(),
+                };
+                for (index, &arg) in args.iter().enumerate() {
+                    let expect = fields.get(index).copied().unwrap_or(Type::Error);
+                    self.expr(arg, Ctx::value(expect));
+                }
+                if let Target::Def(def) = target {
+                    let open = self.find_after(event.span.end, '(');
+                    self.call_site(Callee::Record(def), open, node.span.end, &args, None);
+                }
+            }
+            Stmt::Transition { state, variant } => self.state_variant(state, variant),
+            Stmt::Despawn(value) => self.expr(value, Ctx::value(Type::Entity)),
+        }
+    }
+
+    fn query_binding_types(&self, query: DefId) -> Vec<Type> {
+        // Bindings are computed after the walk; derive them now from terms.
+        let Decl::Query { terms, .. } = self.ast.declaration(DeclId::from_index(query as usize)).kind else {
+            return Vec::new();
+        };
+        let mut types = Vec::new();
+        for term in self.ast.terms(terms) {
+            if term.filter == Filter::Excluded {
+                continue;
+            }
+            let selector_ty = match term.selector {
+                Selector::Name(name) => self.ix.type_name(self.name_text(name)),
+                Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
+            };
+            if term.binding.is_some() {
+                types.push(selector_ty);
+            }
+            if let Selector::Pair { target, .. } = term.selector
+                && !self.ix.lookup(self.name_text(target)).is_some_and(|d| self.ix.def(d).kind == DefKind::Entity)
+            {
+                types.push(Type::Entity);
+            }
+        }
+        types
+    }
+
+    fn field_types(&self, def: DefId) -> Vec<Type> {
+        self.ix
+            .def(def)
+            .members
+            .iter()
+            .map(|&m| self.ix.def(m).ty)
+            .collect()
+    }
+
+    fn mark_write(&mut self, target: ExprId) {
+        let node = self.ast.expression(target);
+        let span = match node.kind {
+            Expr::Name(name) => name.span,
+            Expr::Member { field, .. } => field.span,
+            Expr::Group(inner) => return self.mark_write(inner),
+            _ => return,
+        };
+        let span = sp(span);
+        if let Some(reference) = self.ix.refs.iter_mut().rev().find(|r| r.span == span) {
+            reference.access = Access::Write;
+        }
+    }
+
+    // ----- expressions ---------------------------------------------------------------
+
+    fn find_after(&self, offset: u32, ch: char) -> u32 {
+        self.text
+            .get(offset as usize..)
+            .and_then(|rest| rest.find(ch))
+            .map_or(offset, |i| offset + i as u32)
+    }
+
+    fn call_site(&mut self, callee: Callee, open: u32, end: u32, args: &[ExprId], names: Option<Vec<Option<String>>>) {
+        let args = args
+            .iter()
+            .enumerate()
+            .map(|(i, &arg)| {
+                let node = self.ast.expression(arg);
+                Arg {
+                    span: sp(node.span),
+                    name: names.as_ref().and_then(|n| n.get(i).cloned().flatten()),
+                    plain: match node.kind {
+                        Expr::Name(name) => Some(self.name_text(name).to_owned()),
+                        Expr::Member { field, .. } => Some(self.name_text(field).to_owned()),
+                        _ => None,
+                    },
+                }
+            })
+            .collect();
+        self.ix.calls.push(CallSite {
+            callee,
+            span: model::Span::new(open, end),
+            args,
+        });
+    }
+
+    /// An expression that may be a record literal of a type known from context.
+    fn expr_record(&mut self, id: ExprId, ctx: Ctx, record: Option<DefId>) {
+        let node = *self.ast.expression(id);
+        if let Expr::Record { ty: None, fields } = node.kind {
+            self.record(node.span, fields, record);
+        } else {
+            self.expr(id, ctx);
+        }
+    }
+
+    fn record(&mut self, span: recs::source::Span, fields: List<ValueField>, record: Option<DefId>) {
+        self.fold(span);
+        let fields = self.ast.values(fields).to_vec();
+        let members: Vec<DefId> = record.map(|r| self.ix.def(r).members.clone()).unwrap_or_default();
+        let used: Vec<String> = fields
+            .iter()
+            .filter_map(|f| f.name.map(|n| self.name_text(n).to_owned()))
+            .collect();
+        let mut names = Vec::with_capacity(fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            let member = match field.name {
+                Some(name) => {
+                    let used = used.clone();
+                    self.note(name, |_| Role::RecordField { record, used });
+                    let text = self.name_text(name);
+                    let member = record.and_then(|r| self.ix.member(r, text));
+                    let target = member.map_or(Target::Unresolved, Target::Def);
+                    self.push(sp(name.span), target, Access::Write, Want::Member);
+                    names.push(Some(text.to_owned()));
+                    member
+                }
+                None => {
+                    if let Expr::Name(name) = self.ast.expression(field.value).kind {
+                        let used = used.clone();
+                        self.note(name, |_| Role::RecordField { record, used });
+                    }
+                    names.push(None);
+                    members.get(index).copied()
+                }
+            };
+            let expect = member.map_or(Type::Error, |m| self.ix.def(m).ty);
+            let nested = member.and_then(|m| self.ix.record(self.ix.def(m).ty));
+            self.expr_record(field.value, Ctx::value(expect), nested);
+        }
+        if let Some(record) = record {
+            let open = self.find_after(span.start, '{');
+            let values: Vec<ExprId> = fields.iter().map(|f| f.value).collect();
+            self.call_site(Callee::Record(record), open, span.end, &values, Some(names));
+        }
+    }
+
+    fn expr(&mut self, id: ExprId, ctx: Ctx) {
+        let node = *self.ast.expression(id);
+        match node.kind {
+            Expr::Name(name) => self.value_name(name, &ctx),
+            Expr::Bool(_) | Expr::Number(_) => {}
+            Expr::String(parts) => {
+                for part in self.ast.parts(parts).to_vec() {
+                    if let StringPart::Interpolation(inner) = part {
+                        self.expr(inner, Ctx::value(Type::Error));
+                    }
+                }
+            }
+            Expr::Group(inner) => {
+                let ctx = Ctx {
+                    statement: false,
+                    ..ctx
+                };
+                self.expr(inner, ctx)
+            }
+            Expr::Unary { op, arg } => {
+                let expect = if op == Unary::Not { Type::Bool } else { ctx.expect };
+                let mut inner = Ctx::value(expect);
+                inner.condition = ctx.condition;
+                self.expr(arg, inner);
+            }
+            Expr::Binary { op, left, right } => {
+                let logic = matches!(op, Binary::And | Binary::Or);
+                let comparison = matches!(
+                    op,
+                    Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual | Binary::Equal | Binary::NotEqual
+                );
+                let left_expect = if logic {
+                    Type::Bool
+                } else if comparison {
+                    Type::Error
+                } else {
+                    ctx.expect
+                };
+                let mut left_ctx = Ctx::value(left_expect);
+                left_ctx.condition = ctx.condition;
+                left_ctx.statement = ctx.statement;
+                self.expr(left, left_ctx);
+                let right_expect = if logic { Type::Bool } else { self.type_of(left) };
+                let mut right_ctx = Ctx::value(right_expect);
+                right_ctx.condition = ctx.condition;
+                self.expr(right, right_ctx);
+            }
+            Expr::Cast { value, ty } => {
+                self.expr(value, Ctx::value(Type::Error));
+                self.global(ty, Want::Type, |_| Role::Type { cast: true, borrow: false });
+            }
+            Expr::Call { callee, args } => self.call(node.span, callee, args, ctx),
+            Expr::Member { base, field } => self.member(base, field, ctx),
+            Expr::Access { base, key } => {
+                self.expr(base, Ctx::value(Type::Entity));
+                self.key(key);
+            }
+            Expr::Pair { relation, target } => {
+                let role = if ctx.command { Role::CommandArg } else { Role::PairRelation };
+                self.global(relation, Want::Relation, |_| role);
+                self.expr(target, Ctx::value(Type::Entity));
+            }
+            Expr::Record { ty, fields } => {
+                let record = ty.and_then(|t| {
+                    let expect = ctx.expect;
+                    self.global(t, Want::Type, |_| Role::Expr {
+                        expect,
+                        statement: false,
+                        condition: false,
+                    });
+                    self.record_def(t)
+                });
+                self.record(node.span, fields, record);
+            }
+            Expr::Spawn { prefab, entries } => {
+                self.global(prefab, Want::Prefab, |_| Role::Prefab);
+                self.entries(entries);
+            }
+            Expr::Changed(paths) => {
+                for &path in self.ast.args(paths).to_vec().iter() {
+                    self.changed_path(path);
+                }
+            }
+        }
+    }
+
+    fn changed_path(&mut self, id: ExprId) {
+        let node = *self.ast.expression(id);
+        match node.kind {
+            Expr::Name(name) => {
+                self.note(name, |_| Role::ChangedPath);
+                self.resolve_value(name, Want::Value);
+            }
+            Expr::Member { base, field } => {
+                self.changed_path(base);
+                self.member_ref(base, field);
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, key: WorldKey) {
+        match key {
+            WorldKey::Component(name) => {
+                self.global(name, Want::Component, |_| Role::AccessKey);
+            }
+            WorldKey::Pair { relation, target } => {
+                self.global(relation, Want::Relation, |_| Role::PairRelation);
+                self.expr(target, Ctx::value(Type::Entity));
+            }
+        }
+    }
+
+    fn value_name(&mut self, name: Name, ctx: &Ctx) {
+        let role = if ctx.command {
+            Role::CommandArg
+        } else {
+            Role::Expr {
+                expect: ctx.expect,
+                statement: ctx.statement,
+                condition: ctx.condition,
+            }
+        };
+        self.note(name, |_| role);
+        let want = if ctx.command { Want::Component } else { Want::Value };
+        self.resolve_value(name, want);
+    }
+
+    fn resolve_value(&mut self, name: Name, want: Want) -> Target {
+        let text = self.name_text(name);
+        let target = if let Some(local) = self.find_local(text) {
+            Target::Local(local)
+        } else if let Some(builtin) = Builtin::value(text) {
+            Target::Builtin(builtin)
+        } else {
+            self.ix.lookup(text).map_or(Target::Unresolved, Target::Def)
+        };
+        self.push(sp(name.span), target, Access::Read, want);
+        target
+    }
+
+    fn call(&mut self, span: recs::source::Span, callee: ExprId, args: List<ExprId>, ctx: Ctx) {
+        let args = self.ast.args(args).to_vec();
+        let callee_node = *self.ast.expression(callee);
+        let mut expects: Vec<Type> = Vec::new();
+        let mut command = false;
+        let site = match callee_node.kind {
+            Expr::Name(name) => {
+                let role = Role::Expr {
+                    expect: ctx.expect,
+                    statement: ctx.statement,
+                    condition: ctx.condition,
+                };
+                self.note(name, |_| role);
+                match self.resolve_value(name, Want::Function) {
+                    Target::Def(def) if self.ix.def(def).kind == DefKind::Function => {
+                        expects = self.ix.def(def).params.iter().map(|&p| self.ix.local(p).ty).collect();
+                        Some(Callee::Function(def))
+                    }
+                    Target::Builtin(builtin) if builtin.is_function() => {
+                        if matches!(builtin, Builtin::Min | Builtin::Max) {
+                            expects = vec![ctx.expect, ctx.expect];
+                        }
+                        Some(Callee::Builtin(builtin))
+                    }
+                    _ => None,
+                }
+            }
+            Expr::Member { base, field } => {
+                let mut base_ctx = Ctx::value(Type::Error);
+                base_ctx.statement = ctx.statement;
+                self.expr(base, base_ctx);
+                let base_ty = self.type_of(base);
+                let state = self.state_of(base);
+                self.note(field, |_| Role::Member { base: base_ty, state, time: false });
+                let builtin = match self.name_text(field) {
+                    "add" => Some(Builtin::Add),
+                    "remove" => Some(Builtin::Remove),
+                    "seconds" => Some(Builtin::Seconds),
+                    _ => None,
+                };
+                let target = builtin.map_or(Target::Unresolved, Target::Builtin);
+                self.push(sp(field.span), target, Access::Read, Want::Member);
+                command = matches!(builtin, Some(Builtin::Add | Builtin::Remove));
+                match builtin {
+                    Some(Builtin::Add) => Some(Callee::Add),
+                    Some(Builtin::Remove) => Some(Callee::Remove),
+                    _ => None,
+                }
+            }
+            _ => {
+                self.expr(callee, Ctx::value(Type::Error));
+                None
+            }
+        };
+        // `e.add(Data, {..})` and `e.add((Rel, t), {..})` type their record.
+        let command_record = if command {
+            args.first().and_then(|&first| match self.ast.expression(first).kind {
+                Expr::Name(name) => self.record_def(name),
+                Expr::Pair { relation, .. } => self.record_def(relation),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        for (index, &arg) in args.iter().enumerate() {
+            let mut arg_ctx = Ctx::value(expects.get(index).copied().unwrap_or(Type::Error));
+            arg_ctx.command = command && index == 0;
+            if command && index == 1 {
+                self.expr_record(arg, arg_ctx, command_record);
+            } else {
+                self.expr(arg, arg_ctx);
+            }
+        }
+        if let Some(site) = site {
+            let open = self.find_after(callee_node.span.end, '(');
+            self.call_site(site, open, span.end, &args, None);
+        }
+    }
+
+    fn state_of(&self, base: ExprId) -> Option<DefId> {
+        let Expr::Name(name) = self.ast.expression(base).kind else {
+            return None;
+        };
+        let text = self.name_text(name);
+        if self.find_local(text).is_some() {
+            return None;
+        }
+        self.ix.lookup(text).filter(|&d| self.ix.def(d).kind == DefKind::State)
+    }
+
+    fn member(&mut self, base: ExprId, field: Name, ctx: Ctx) {
+        let mut base_ctx = Ctx::value(Type::Error);
+        base_ctx.statement = ctx.statement;
+        base_ctx.condition = ctx.condition;
+        self.expr(base, base_ctx);
+        self.member_ref(base, field);
+    }
+
+    fn member_ref(&mut self, base: ExprId, field: Name) {
+        let base_ty = self.type_of(base);
+        let state = self.state_of(base);
+        let time = matches!(self.ast.expression(base).kind, Expr::Name(n) if self.name_text(n) == "time" && self.find_local("time").is_none());
+        self.note(field, |_| Role::Member { base: base_ty, state, time });
+        let text = self.name_text(field);
+        let target = if let Some(state) = state {
+            self.ix.member(state, text).map_or(Target::Unresolved, Target::Def)
+        } else if time {
+            match text {
+                "delta" => Target::Builtin(Builtin::Delta),
+                "elapsed" => Target::Builtin(Builtin::Elapsed),
+                _ => Target::Unresolved,
+            }
+        } else if let Some(record) = self.ix.record(base_ty) {
+            self.ix.member(record, text).map_or(Target::Unresolved, Target::Def)
+        } else {
+            Target::Unresolved
+        };
+        self.push(sp(field.span), target, Access::Read, Want::Member);
+    }
+
+    // ----- comments ----------------------------------------------------------------------
+
+    /// Fold consecutive line comments and multi-line block comments. Comments
+    /// are the non-blank text between compiler tokens.
+    fn comment_folds(&mut self) {
+        let mut start: Option<u32> = None;
+        let mut end = 0u32;
+        let mut lines = 0;
+        for (offset, line) in line_offsets(self.text) {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                let line_start = offset + (line.len() - trimmed.len()) as u32;
+                if start.is_none() {
+                    start = Some(line_start);
+                    lines = 0;
+                }
+                end = offset + line.trim_end().len() as u32;
+                lines += 1;
+            } else {
+                if let Some(s) = start.take()
+                    && lines > 1
+                {
+                    self.ix.folds.push(model::Span::new(s, end));
+                }
+                if let Some(i) = trimmed.find("/*") {
+                    let begin = offset as usize + (line.len() - trimmed.len()) + i;
+                    if let Some(close) = self.text[begin..].find("*/") {
+                        let close = begin + close + 2;
+                        if self.text[begin..close].contains('\n') {
+                            self.ix.folds.push(model::Span::new(begin as u32, close as u32));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(s) = start
+            && lines > 1
+        {
+            self.ix.folds.push(model::Span::new(s, end));
+        }
+    }
+}
+
+fn line_offsets(text: &str) -> impl Iterator<Item = (u32, &str)> {
+    let mut offset = 0u32;
+    text.split_inclusive('\n').map(move |line| {
+        let start = offset;
+        offset += line.len() as u32;
+        (start, line.trim_end_matches(['\n', '\r']))
+    })
+}
+
+/// Line comments directly above `start`, without a blank line between.
+pub fn doc_before(text: &str, start: u32) -> Option<String> {
+    let before = text.get(..start as usize)?;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    if !before[line_start..].trim().is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    let mut rest = &before[..line_start];
+    loop {
+        let trimmed = rest.strip_suffix('\n').unwrap_or(rest);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if trimmed.len() == rest.len() && rest.is_empty() {
+            break;
+        }
+        let start = trimmed.rfind('\n').map_or(0, |i| i + 1);
+        let line = trimmed[start..].trim();
+        let Some(comment) = line.strip_prefix("//") else { break };
+        let comment = comment.trim_start_matches('/');
+        lines.push(comment.strip_prefix(' ').unwrap_or(comment).trim_end().to_owned());
+        rest = &trimmed[..start];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join("\n")).filter(|d| !d.trim().is_empty())
+}

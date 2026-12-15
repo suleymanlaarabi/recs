@@ -345,6 +345,11 @@ impl Lower<'_> {
                     let projections = world::projection_terms(self.hir, query);
                     self.module.scans.push(Scan {
                         query,
+                        membership_filters: self.hir.membership_filters(query).map(|filters| {
+                            filters
+                                .filter(|&(key, _)| !world::projection(self.hir, key))
+                                .collect()
+                        }),
                         next,
                         tables,
                         bindings,

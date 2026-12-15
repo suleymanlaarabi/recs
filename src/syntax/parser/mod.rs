@@ -14,10 +14,28 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     parse_tokens(source, Lexer::new(source))
 }
 
+/// Parse one source file and keep every declaration that parsed, even when
+/// syntax errors are reported. Editor tooling uses this on incomplete code.
+/// A declaration or statement that fails to parse is absent from the AST.
+pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
+    let parser = run(source, Lexer::new(source));
+    (parser.ast, parser.diagnostics.finish())
+}
+
 pub(super) fn parse_tokens<'a>(
     source: &Source<'a>,
     tokens: impl TokenStream,
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
+    let parser = run(source, tokens);
+    let diagnostics = parser.diagnostics.finish();
+    if diagnostics.is_empty() {
+        Ok(parser.ast)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+fn run<'a, T: TokenStream>(source: &Source<'a>, tokens: T) -> Parser<'a, T> {
     let mut parser = Parser::new(source, tokens);
     while !parser.at(Kind::Eof) {
         let start = parser.current.start;
@@ -28,12 +46,7 @@ pub(super) fn parse_tokens<'a>(
             parser.recover_declaration();
         }
     }
-    let diagnostics = parser.diagnostics.finish();
-    if diagnostics.is_empty() {
-        Ok(parser.ast)
-    } else {
-        Err(diagnostics)
-    }
+    parser
 }
 
 pub(super) trait TokenStream {

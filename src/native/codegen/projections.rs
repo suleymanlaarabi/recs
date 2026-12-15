@@ -87,7 +87,10 @@ impl C<'_, '_> {
                 ));
             }
             self.line(format_args!(
-                "static const {ty} *recs_find_{id}(uint64_t entity);"
+                "static const {ty} *recs_find_{id}_impl(uint64_t entity, bool track);"
+            ));
+            self.line(format_args!(
+                "static inline const {ty} *recs_find_{id}(uint64_t entity) {{ return recs_find_{id}_impl(entity, true); }}"
             ));
             for (field, _) in &projection.fields {
                 let field = field.index();
@@ -176,10 +179,12 @@ impl C<'_, '_> {
             let record = Type::Record(DeclId::from_index(id));
             let ty = c_type(record);
             self.line(format_args!(
-                "static const {ty} *recs_find_{id}(uint64_t entity) {{"
+                "static const {ty} *recs_find_{id}_impl(uint64_t entity, bool track) {{"
             ));
             self.indent += 1;
             if self.module.host.uses_subscriptions() && self.module.world.dynamic {
+                self.line(format_args!("if (track) {{"));
+                self.indent += 1;
                 // Record filters before an early exit so a later command can be checked
                 // against failed point lookups as well as successful ones.
                 for &(key, filter) in &projection.components {
@@ -204,6 +209,8 @@ impl C<'_, '_> {
                         &format!("UINT64_C({target})"),
                     );
                 }
+                self.indent -= 1;
+                self.line(format_args!("}}"));
             }
             if self.module.world.dynamic {
                 self.line(format_args!(
@@ -292,7 +299,7 @@ impl C<'_, '_> {
                 if filter != Filter::Optional && self.module.projections.contains_key(&key) {
                     let not = if filter == Filter::Excluded { "" } else { "!" };
                     self.line(format_args!(
-                        "if ({not}recs_find_{key}(entity)) return NULL;"
+                        "if ({not}recs_find_{key}_impl(entity, track)) return NULL;"
                     ));
                 }
             }
@@ -771,7 +778,8 @@ impl C<'_, '_> {
             let key = key.index();
             if bound.insert(key) {
                 let ty = c_type(Type::Record(DeclId::from_index(key)));
-                self.line(format_args!("const {ty} *q{id}_pview_{key} = recs_find_{key}(q{id}_virtual_sources[q{id}_row]);"));
+                let track = filter == Filter::Optional || scan.membership_filters.is_none();
+                self.line(format_args!("const {ty} *q{id}_pview_{key} = recs_find_{key}_impl(q{id}_virtual_sources[q{id}_row], {track});"));
             }
             if filter != Filter::Optional {
                 let not = if filter == Filter::Excluded { "" } else { "!" };

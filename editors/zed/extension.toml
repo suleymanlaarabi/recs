@@ -1,0 +1,17 @@
+id = "recs"
+name = "RECS"
+version = "0.1.0"
+schema_version = 1
+description = "Language support for RECS: highlighting, completion, navigation and diagnostics."
+
+[language_servers.recs-lsp]
+name = "RECS LSP"
+languages = ["RECS"]
+
+[language_servers.recs-lsp.language_ids]
+RECS = "recs"
+
+# `make install-zed` installs the compiled grammar alongside this manifest.
+[grammars.recs]
+repository = ""
+rev = ""

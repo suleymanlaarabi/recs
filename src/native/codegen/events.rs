@@ -15,13 +15,28 @@ impl C<'_, '_> {
             let ty = Type::Record(DeclId::from_index(event));
             self.use_type(ty);
             let ty = c_type(ty);
-            self.line(format_args!("typedef struct {{"));
+            let row_feedback = self.event_row_feedback(event);
+            let row = if row_feedback {
+                self.line(format_args!("typedef struct {{ {ty} value; recs_read_log feedback; }} recs_event_row_{event};"));
+                format!("recs_event_row_{event}")
+            } else {
+                ty.clone()
+            };
+            let guard_feedback = self.event_guard_row_feedback(event);
+            self.line(format_args!("typedef struct recs_batch_{event} {{"));
             self.indent += 1;
             self.line(format_args!("size_t count, capacity;"));
+            if guard_feedback {
+                self.line(format_args!("recs_read_log guard_feedback;"));
+                self.line(format_args!("struct recs_batch_{event} *discard_next;"));
+            }
             if handlers.len() > 1 {
                 self.line(format_args!("size_t readers;"));
             }
-            self.line(format_args!("{ty} rows[];"));
+            if self.module.host.feedback_events.contains(&event) {
+                self.line(format_args!("uint32_t reaction;"));
+            }
+            self.line(format_args!("{row} rows[];"));
             self.indent -= 1;
             self.line(format_args!("}} recs_batch_{event};"));
             self.line(format_args!(
@@ -33,6 +48,11 @@ impl C<'_, '_> {
             self.line(format_args!(
                 "static recs_batch_{event} *recs_batch_spare_{event};"
             ));
+            if guard_feedback {
+                self.line(format_args!(
+                    "static recs_batch_{event} *recs_guard_discards_{event};"
+                ));
+            }
             for handler in handlers {
                 self.line(format_args!(
                     "static recs_event_queue recs_queue_{};",
@@ -67,6 +87,11 @@ impl C<'_, '_> {
             self.line(format_args!("if (!batch) recs_storage_error(site);"));
             self.line(format_args!("batch->count = count;"));
             self.line(format_args!("batch->capacity = capacity;"));
+            if guard_feedback {
+                self.line(format_args!(
+                    "if (!count) batch->guard_feedback = (recs_read_log){{0}};"
+                ));
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
             self.line(format_args!("recs_batch_build_{event} = batch;"));
@@ -81,7 +106,30 @@ impl C<'_, '_> {
                 "recs_batch_{event} *batch = recs_batch_build_{event};"
             ));
             self.line(format_args!("if (__builtin_expect(batch->count == batch->capacity, 0)) batch = recs_grow_batch_{event}(batch, site);"));
-            self.line(format_args!("batch->rows[batch->count++] = value;"));
+            if self.module.host.feedback_events.contains(&event) {
+                self.line(format_args!(
+                    "if (!batch->count) batch->reaction = recs_reacting;"
+                ));
+            }
+            if row_feedback {
+                self.line(format_args!(
+                    "recs_event_row_{event} *row = &batch->rows[batch->count++];"
+                ));
+                self.line(format_args!(
+                    "*row = (recs_event_row_{event}){{ .value = value }};"
+                ));
+                self.line(format_args!("if (recs_feedback_row) {{"));
+                self.indent += 1;
+                self.line(format_args!("recs_begin_reads(&row->feedback);"));
+                self.line(format_args!(
+                    "recs_merge_reads(&row->feedback, recs_feedback_row);"
+                ));
+                self.line(format_args!("recs_finish_reads(&row->feedback);"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            } else {
+                self.line(format_args!("batch->rows[batch->count++] = value;"));
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
@@ -95,10 +143,23 @@ impl C<'_, '_> {
                 "static void recs_recycle_{event}(recs_batch_{event} *batch) {{"
             ));
             self.indent += 1;
-            if self.module.layouts.get(ty).owned {
+            let row_feedback = self.event_row_feedback(event);
+            let guard_feedback = self.event_guard_row_feedback(event);
+            if guard_feedback {
+                self.line(format_args!("recs_drop_reads(&batch->guard_feedback);"));
+                self.line(format_args!(
+                    "batch->guard_feedback = (recs_read_log){{0}};"
+                ));
+            }
+            if self.module.layouts.get(ty).owned || row_feedback {
                 self.line(format_args!("for (size_t i = 0; i < batch->count; ++i) {{"));
                 self.indent += 1;
-                self.drop_value(ty, "batch->rows[i]");
+                if row_feedback {
+                    self.line(format_args!("recs_drop_reads(&batch->rows[i].feedback);"));
+                    self.drop_value(ty, "batch->rows[i].value");
+                } else {
+                    self.drop_value(ty, "batch->rows[i]");
+                }
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }
@@ -152,6 +213,15 @@ impl C<'_, '_> {
                     "recs_batch_build_{event} = &recs_batch_empty_{event};"
                 ));
             }
+            if guard_feedback {
+                self.line(format_args!("if (batch->reaction) {{"));
+                self.indent += 1;
+                self.line(format_args!("recs_begin_reads(&batch->guard_feedback);"));
+                self.line(format_args!("for (size_t i = 0; i < batch->count; ++i) recs_merge_reads(&batch->guard_feedback, &batch->rows[i].feedback);"));
+                self.line(format_args!("recs_finish_reads(&batch->guard_feedback);"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
             self.line(format_args!("size_t readers = 0;"));
             for handler in handlers {
                 let index = handler.index();
@@ -162,9 +232,15 @@ impl C<'_, '_> {
                         self.line(format_args!("if (recs_active_{index}) {{"));
                     } else {
                         self.begin_changes(*handler);
+                        if guard_feedback {
+                            self.line(format_args!("recs_feedback_row = batch->reaction ? &batch->guard_feedback : NULL;"));
+                        }
                         self.line(format_args!(
                             "const bool eligible_{index} = recs_guard_{index}();"
                         ));
+                        if guard_feedback {
+                            self.reset_row_feedback();
+                        }
                         self.ack_changes(*handler);
                         self.line(format_args!("if (eligible_{index}) {{"));
                     }
@@ -185,7 +261,18 @@ impl C<'_, '_> {
             if handlers.len() > 1 {
                 self.line(format_args!("batch->readers = readers;"));
             }
-            self.line(format_args!("if (!readers) recs_recycle_{event}(batch);"));
+            if guard_feedback {
+                self.line(format_args!("if (!readers) {{"));
+                self.indent += 1;
+                self.line(format_args!(
+                    "batch->discard_next = recs_guard_discards_{event};"
+                ));
+                self.line(format_args!("recs_guard_discards_{event} = batch;"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            } else {
+                self.line(format_args!("if (!readers) recs_recycle_{event}(batch);"));
+            }
             if stage_guards {
                 let publishes = handlers.iter().any(|handler| {
                     self.module
@@ -204,6 +291,21 @@ impl C<'_, '_> {
             ));
             self.indent += 1;
             self.publish_stages(&self.module.host.event_guard_stages, false);
+            for &event in self.module.host.events.keys() {
+                if self.event_guard_row_feedback(event) {
+                    self.line(format_args!("while (recs_guard_discards_{event}) {{"));
+                    self.indent += 1;
+                    self.line(format_args!(
+                        "recs_batch_{event} *batch = recs_guard_discards_{event};"
+                    ));
+                    self.line(format_args!(
+                        "recs_guard_discards_{event} = batch->discard_next;"
+                    ));
+                    self.line(format_args!("recs_recycle_{event}(batch);"));
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
@@ -295,13 +397,29 @@ impl C<'_, '_> {
             "recs_batch_{event} *batch = recs_take_event(&recs_queue_{id});"
         ));
         let plan = &self.module.host;
-        if plan.feedback.contains(&id) {
-            self.line(format_args!("recs_reacting = UINT32_C({});", id + 1));
+        let attributed = plan.feedback_events.contains(&event);
+        if attributed {
+            self.line(format_args!("recs_reacting = batch->reaction;"));
         }
         self.begin_changes(handler);
-        self.line(format_args!(
-            "for (size_t i = 0; i < batch->count; ++i) f{id}(&batch->rows[i]);"
-        ));
+        if self.event_row_feedback(event) {
+            self.line(format_args!("for (size_t i = 0; i < batch->count; ++i) {{"));
+            self.indent += 1;
+            self.line(format_args!(
+                "const recs_event_row_{event} *row = &batch->rows[i];"
+            ));
+            self.line(format_args!(
+                "recs_feedback_row = row->feedback.epoch ? &row->feedback : NULL;"
+            ));
+            self.line(format_args!("f{id}(&row->value);"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.reset_row_feedback();
+        } else {
+            self.line(format_args!(
+                "for (size_t i = 0; i < batch->count; ++i) f{id}(&batch->rows[i]);"
+            ));
+        }
         self.ack_changes(handler);
         if let Some(groups) = plan.reactions.get(&id) {
             for group in groups {
@@ -309,12 +427,26 @@ impl C<'_, '_> {
             }
         }
         self.publish(handler);
-        if plan.feedback.contains(&id) {
+        if attributed {
             self.line(format_args!("recs_reacting = 0;"));
         }
         self.line(format_args!("recs_release_{event}(batch);"));
         self.indent -= 1;
         self.line(format_args!("}}"));
+    }
+
+    fn event_row_feedback(&self, event: usize) -> bool {
+        self.module.host.feedback_events.contains(&event) && self.has_row_feedback()
+    }
+
+    fn event_guard_row_feedback(&self, event: usize) -> bool {
+        self.event_row_feedback(event)
+            && self.module.host.events[&event].iter().any(|handler| {
+                self.module
+                    .host
+                    .event_guard_effects
+                    .contains(&handler.index())
+            })
     }
 
     pub(super) fn drop_events(&mut self) {

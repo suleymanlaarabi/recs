@@ -2,7 +2,8 @@ pub mod ast;
 mod lexer;
 mod parser;
 
-pub use parser::parse;
+pub use lexer::{Kind as TokenKind, Token, tokens};
+pub use parser::{parse, parse_partial};
 
 #[cfg(feature = "frontend-profile")]
 pub(crate) mod profile;

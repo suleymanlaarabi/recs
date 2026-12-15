@@ -1,0 +1,13 @@
+{
+  "name": "tree-sitter-recs",
+  "version": "0.1.0",
+  "description": "RECS grammar for tree-sitter",
+  "main": "bindings/node",
+  "license": "MIT",
+  "tree-sitter": [
+    {
+      "scope": "source.recs",
+      "file-types": ["ecs"]
+    }
+  ]
+}

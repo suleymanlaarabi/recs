@@ -154,6 +154,7 @@ impl Pass<'_> {
             for (signal, effect, deferred) in presence.drain(..) {
                 let (resource, usage) = match signal {
                     Signal::Membership(data) => (Resource::Data(data), Use::Presence),
+                    Signal::EntityMembership => (Resource::Entities, Use::Presence),
                     Signal::State(state) => (Resource::State(state), Use::Consume),
                 };
                 insert(resource, usage, Some(effect), false, deferred);

@@ -1,0 +1,146 @@
+//! Editor contracts: completion context, positions, rename, formatting and
+//! diagnostics. Each case marks the cursor with `§`.
+
+use lsp_types::{CompletionItem, Position};
+use recs_lsp::model::Span;
+use recs_lsp::text::{Encoding, Lines};
+use recs_lsp::{actions, complete, diagnostics, hover, index, nav, tokens};
+
+const PRELUDE: &str = "\
+struct Health(value: u32 = 100)
+struct Position(x: f32, y: f32)
+struct Velocity(x: f32, y: f32)
+tag Enemy()
+event Hit(target: entity, damage: u32)
+state Game { Menu, Playing }
+prefab Monster { Health: {50} Enemy }
+player { Health: {100u32} }
+query Movable(pos: Position, vel: Velocity, !Enemy)
+mut score: u32 = 0;
+fn capped(hp: u32, damage: u32) -> u32 {
+    return min(hp, damage);
+}
+";
+
+fn labels(case: &str) -> Vec<String> {
+    let source = format!("{PRELUDE}{case}");
+    let offset = source.find('§').expect("cursor") as u32;
+    let text = source.replacen('§', "", 1);
+    let lines = Lines::new(&text, Encoding::Utf16);
+    let items: Vec<CompletionItem> = complete::complete(&complete::Request {
+        text: &text,
+        offset,
+        lines: &lines,
+        snippets: true,
+    });
+    items.into_iter().map(|item| item.label).collect()
+}
+
+fn top(case: &str, count: usize) -> Vec<String> {
+    labels(case).into_iter().take(count).collect()
+}
+
+#[test]
+fn completion_follows_the_syntactic_role() {
+    // Members of a query binding come from the component's fields.
+    assert_eq!(top("system A {\n    for pos, vel in Movable {\n        pos.§\n    }\n}\n", 2), ["x", "y"]);
+    // Record fields, even in a statement that lacks its `;`.
+    assert_eq!(top("system A {\n    let p = Position { § }\n}\n", 2), ["x:", "y:"]);
+    // Event fields through the handler binding.
+    assert_eq!(top("on Hit(hit) {\n    let d = hit.§\n}\n", 2), ["target", "damage"]);
+    // Clauses not yet used, in their syntactic order.
+    let clauses = top("system B every 16ms § {\n}\n", 3);
+    assert_eq!(clauses, ["when", "after", "before"]);
+    // A handler binding is named after its event.
+    assert_eq!(top("on Hit(§)\n", 1), ["hit"]);
+    // Only prefabs after `entity :`.
+    assert_eq!(top("player2 : §\n", 1), ["Monster"]);
+}
+
+#[test]
+fn completion_ranks_by_expected_type() {
+    // A condition expects bool: the bool global and state variants come first.
+    let condition = top("system A {\n    if § {\n    }\n}\n", 4);
+    assert!(condition.iter().any(|l| l == "Game.Playing" || l == "Playing"), "{condition:?}");
+    assert!(!condition.iter().any(|l| l == "score"), "{condition:?}");
+    // The second argument of `emit Hit(...)` expects u32.
+    let argument = top("system A {\n    emit Hit(player, §\n}\n", 1);
+    assert_eq!(argument, ["score"]);
+}
+
+#[test]
+fn utf16_positions_round_trip_after_non_ascii_text() {
+    let text = "// é😀\nmut score = 1;\nsystem A { score += 1; }\n";
+    let lines = Lines::new(text, Encoding::Utf16);
+    // `é` is one UTF-16 unit and `😀` two: the line has 3 + 3 + 1 units.
+    assert_eq!(lines.position(text, text.find('\n').unwrap() as u32), Position::new(0, 6));
+    let offset = text.rfind("score").unwrap() as u32;
+    let position = lines.position(text, offset);
+    assert_eq!(position, Position::new(2, 11));
+    assert_eq!(lines.offset(text, position), offset);
+}
+
+#[test]
+fn hover_shows_inferred_types_and_documentation() {
+    let text = "// Health of an entity.\nstruct Health(value: u32 = 100)\nmut ratio = 1.5f32;\nsystem A { ratio += 1.0; }\n";
+    let ix = index::build(text, None);
+    let declaration = hover::hover(&ix, text, text.find("Health(").unwrap() as u32).unwrap();
+    assert!(declaration.markdown.contains("struct Health(value: u32 = 100)"));
+    assert!(declaration.markdown.contains("Health of an entity."));
+    let global = hover::hover(&ix, text, text.rfind("ratio").unwrap() as u32).unwrap();
+    assert!(global.markdown.contains("mut ratio: f32"), "{}", global.markdown);
+}
+
+#[test]
+fn rename_rejects_keywords_and_conflicts() {
+    let text = "struct Health(value: u32)\nevent Hit(damage: u32)\nsystem A { for hp: Health { hp.value += 1; } }\n";
+    let ix = index::build(text, None);
+    let at = text.find("Health").unwrap() as u32;
+    assert!(matches!(nav::rename(&ix, at, "Hit"), Err(nav::RenameError::Conflict(_))));
+    assert!(matches!(nav::rename(&ix, at, "system"), Err(nav::RenameError::Invalid(_))));
+    let spans = nav::rename(&ix, at, "Life").ok().unwrap();
+    let renamed: Vec<&str> = spans.iter().map(|s| &text[s.start as usize..s.end as usize]).collect();
+    assert_eq!(renamed, ["Health", "Health"]);
+}
+
+#[test]
+fn formatting_reindents_by_bracket_depth_and_keeps_strings() {
+    let text = "system A {\nlet s = \"a\n   b\";   \n        if true {\n/* x\n  y */ print(s); // a /*\n  }\n}\n";
+    let mut formatted = text.to_owned();
+    for (span, new) in actions::format(text, "    ").into_iter().rev() {
+        formatted.replace_range(span.start as usize..span.end as usize, &new);
+    }
+    assert_eq!(formatted, "system A {\n    let s = \"a\n   b\";\n    if true {\n        /* x\n  y */ print(s); // a /*\n    }\n}\n");
+}
+
+#[test]
+fn quick_fixes_suggest_close_names_and_declarations() {
+    let text = "fn f(hp: u32, damage: u32) -> u32 {\n    return mni(hp, damage);\n}\n";
+    let ix = index::build(text, None);
+    let at = text.find("mni").unwrap() as u32;
+    let titles: Vec<String> = actions::fixes(&ix, text, Span::new(at, at + 3)).into_iter().map(|f| f.title).collect();
+    assert_eq!(titles, ["Replace with `min`", "Declare `fn mni(hp: u32, damage: u32)`"]);
+}
+
+#[test]
+fn diagnostics_keep_compiler_codes_and_locations() {
+    let text = "system A {\n    let x = missing;\n}\n";
+    let compiled = diagnostics::compile(text);
+    let error = compiled.iter().find(|d| d.code == "E302").expect("unknown name");
+    assert_eq!(&text[error.primary.start as usize..error.primary.end as usize], "missing");
+}
+
+#[test]
+fn semantic_tokens_classify_names_by_resolution() {
+    let text = "const limit = 3;\nsystem A { let n = limit; }\n";
+    let ix = index::build(text, None);
+    let lines = Lines::new(text, Encoding::Utf16);
+    let data = tokens::encode(&ix, text, &lines, None);
+    let legend = tokens::legend();
+    let kinds: Vec<(&str, u32)> = data
+        .iter()
+        .map(|t| (legend.token_types[t.token_type as usize].as_str(), t.token_modifiers_bitset))
+        .collect();
+    // `limit` (declaration, readonly, static), `A`, `n` (declaration, readonly), `limit`.
+    assert_eq!(kinds, [("variable", 0b111), ("method", 0b1), ("variable", 0b11), ("variable", 0b110)]);
+}

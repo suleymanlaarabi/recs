@@ -309,6 +309,7 @@ impl C<'_, '_> {
         no: &str,
         site: Site,
         known_table: Option<usize>,
+        capture: bool,
     ) {
         let local = alias.index();
         let ty = self.module.local_types[local];
@@ -331,6 +332,13 @@ impl C<'_, '_> {
                 self.line(format_args!("if (!pair_{local}) goto {no};"));
                 if address {
                     self.line(format_args!("l{local} = r{id}_values + pair_{local} - 1;"));
+                    self.capture_value_binding(
+                        capture,
+                        &t(source),
+                        id,
+                        &t(target),
+                        &format!("l{local}"),
+                    );
                 }
                 self.indent -= 1;
                 self.line(format_args!("}}"));
@@ -357,6 +365,15 @@ impl C<'_, '_> {
                 if address {
                     self.line(format_args!("l{local} = {find};"));
                     self.line(format_args!("if (!l{local}) goto {no};"));
+                    if !self.module.projections.contains_key(&index) {
+                        self.capture_value_binding(
+                            capture,
+                            &input,
+                            index,
+                            "0",
+                            &format!("l{local}"),
+                        );
+                    }
                 } else {
                     self.line(format_args!("if (!{find}) goto {no};"));
                 }
@@ -386,6 +403,15 @@ impl C<'_, '_> {
                 }
                 if address {
                     self.line(format_args!("l{local} = {base} + q{scan}_row;"));
+                    if capture {
+                        self.capture_value_binding(
+                            true,
+                            &format!("q{scan}_virtual_sources[q{scan}_row]"),
+                            component.index(),
+                            "0",
+                            &format!("l{local}"),
+                        );
+                    }
                 }
             }
         }

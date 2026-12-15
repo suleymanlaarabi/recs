@@ -61,7 +61,7 @@ struct Frame {
 enum Binding {
     Owned(Value),
     Alias(Address),
-    Absent,
+    Absent(Option<Root>),
 }
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -95,7 +95,7 @@ pub(super) struct Machine<'a> {
     pub entities: world::Entities,
     pub pairs: world::Pairs,
     pub handles: world::Handles,
-    commands: Vec<(Option<world::Row>, world::Command)>,
+    commands: Vec<(Vec<world::Row>, world::Command)>,
     frames: Vec<Frame>,
     host: host::Host,
     projections: projections::Projections,
@@ -249,6 +249,7 @@ impl<'a> Machine<'a> {
                 }
                 Flow::QueryStart { query, next } => {
                     self.host.traverse(self.hir, query);
+                    self.capture_composition_query(query);
                     let matching = self.matching(query);
                     self.frame_mut().scans.insert(next, matching.into_iter());
                     next
@@ -306,8 +307,8 @@ impl<'a> Machine<'a> {
                     next
                 }
                 Flow::Transition(state, variant, next) => {
-                    let row = self.feedback_row().cloned();
-                    self.host.request(state, variant, node.span, row);
+                    let rows = self.current_feedback_rows().to_vec();
+                    self.host.request(state, variant, node.span, rows);
                     next
                 }
                 Flow::Emit(event, ref args, next) => {
@@ -315,7 +316,8 @@ impl<'a> Machine<'a> {
                         .clone()
                         .map(|index| self.value(hir.operands[index as usize]))
                         .collect::<Result<Vec<_>>>()?;
-                    self.host.emit(event, Value::Record(event, values));
+                    let rows = self.current_feedback_rows().to_vec();
+                    self.host.emit(event, Value::Record(event, values), rows);
                     next
                 }
             };
@@ -521,8 +523,17 @@ impl<'a> Machine<'a> {
                 })
             }
             Operation::Local(local) => match &self.frame().locals[&local] {
-                Binding::Alias(address) => Some(address.clone()),
-                Binding::Absent => None,
+                Binding::Alias(address) => {
+                    let address = address.clone();
+                    self.capture_presence(address.root);
+                    Some(address)
+                }
+                Binding::Absent(root) => {
+                    if let Some(root) = *root {
+                        self.capture_presence(root);
+                    }
+                    None
+                }
                 Binding::Owned(_) => Some(Address {
                     root: Root::Local(self.frames.len() - 1, local),
                     fields: Vec::new(),
@@ -555,7 +566,7 @@ impl<'a> Machine<'a> {
                             address.fields.extend(fields);
                             address
                         }
-                        Binding::Absent => unreachable!("absent address"),
+                        Binding::Absent(_) => unreachable!("absent address"),
                     };
                 }
                 Operation::Field(base, field) => {

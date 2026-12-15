@@ -20,3 +20,11 @@ system LogFps {
     let dt = time.delta.seconds() as f32;
     println("dt: {1 / dt}");
 }
+
+query Entities(e: entity)
+
+system Coucou every 16ms {
+    for e in Entities {
+        emit Hit(e, 12);
+    }
+}

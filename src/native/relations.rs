@@ -44,10 +44,19 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
             }
         }
     }
-    for scan in &module.scans {
+    let feedback_scans = module.feedback_scans().collect::<Vec<_>>();
+    for id in module.feedback_projections(&feedback_scans) {
+        for term in &module.projections[&id].pairs {
+            use_relation(&mut used, hir, term.relation).indexes |= SOURCE;
+        }
+    }
+    for (id, scan) in module.scans.iter().enumerate() {
         if !scan.tables.is_empty() || module.commands.creates_tables() {
             for term in &scan.pairs {
                 let plan = use_relation(&mut used, hir, term.relation);
+                if feedback_scans.contains(&id) {
+                    plan.indexes |= SOURCE;
+                }
                 plan.indexes |= match (scan.pair_driver, term.target) {
                     (true, Some(_)) => TARGET,
                     (true, None) => 0,

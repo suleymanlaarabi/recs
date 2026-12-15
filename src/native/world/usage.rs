@@ -211,7 +211,15 @@ impl WorldUse {
             }
         }
         let mut scan_columns = vec![BTreeMap::new(); module.scans.len()];
-        for block in &module.blocks {
+        let mut membership_sources = vec![false; module.scans.len()];
+        for scan in module.feedback_scans() {
+            membership_sources[scan] =
+                module.scans[scan].bindings.iter().any(|&(local, binding)| {
+                    matches!(binding, Binding::Column(key) if !is_projection(key))
+                        && result.locals[local.index()]
+                });
+        }
+        for (index, block) in module.blocks.iter().enumerate() {
             match block.exit {
                 Exit::StaticPresence {
                     location: Some(at),
@@ -243,6 +251,12 @@ impl WorldUse {
                         }
                         Presence::Pair { .. } | Presence::OptionalLocal { .. } => unreachable!(),
                         Presence::Scan { scan, .. } => {
+                            if world.dynamic
+                                && !module.host.feedback.is_empty()
+                                && module.host.subscription_blocks.contains(&index)
+                            {
+                                membership_sources[scan] = true;
+                            }
                             *scan_columns[scan].entry(component.index()).or_insert(false) |=
                                 address;
                         }
@@ -266,7 +280,8 @@ impl WorldUse {
                 continue;
             }
             let mut handles = Handles::Unused;
-            let virtual_sources = !scan.projections.is_empty()
+            let virtual_sources = membership_sources[result.scans.len()]
+                || !scan.projections.is_empty()
                 || module
                     .host
                     .row_reaction_scans

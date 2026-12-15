@@ -301,6 +301,15 @@ impl C<'_, '_> {
             self.line(format_args!("l{local_id} = {value};"));
         }
         if matches!(binding, Binding::PairData { .. }) {
+            if self.feedback_scans.binary_search(&id).is_ok() {
+                self.capture_value_binding(
+                    true,
+                    &format!("r{relation}.rows[{name} - 1].endpoint[0]"),
+                    relation,
+                    &format!("r{relation}.rows[{name} - 1].endpoint[1]"),
+                    &format!("l{local_id}"),
+                );
+            }
             self.binding_loan_checks(Site::Flow(scan.next), local, optional);
         }
         true

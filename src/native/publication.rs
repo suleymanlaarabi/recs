@@ -395,6 +395,7 @@ pub(super) struct Plan {
     pub machines: BTreeSet<usize>,
     pub cascading_hooks: BTreeMap<usize, Span>,
     pub events: BTreeMap<usize, Vec<DeclId>>,
+    pub feedback_events: BTreeSet<usize>,
     pub handlers: BTreeMap<usize, (DeclId, LocalId, Span)>,
     pub row_guards: BTreeMap<usize, usize>,
     pub derives: BTreeMap<usize, Derivation>,
@@ -482,6 +483,37 @@ impl Plan {
             .publication(ecs::WorkId(work))
             .expect("publication owner")
             .0]
+    }
+
+    fn bind_feedback_events(&mut self, hir: &crate::ir::Hir) {
+        let facts = &hir.analysis;
+        let mut pending = self.feedback.iter().copied().collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        while let Some(work) = pending.pop() {
+            if !seen.insert(work) {
+                continue;
+            }
+            for effect in hir.effects(facts.bodies[work].effects.clone()) {
+                match effect.kind {
+                    EffectKind::Emit(event) => {
+                        let event = event.index();
+                        if let Some(handlers) = self.events.get(&event)
+                            && self.feedback_events.insert(event)
+                        {
+                            pending.extend(handlers.iter().map(|handler| handler.index()));
+                        }
+                    }
+                    EffectKind::Transition(state, destination) => {
+                        pending.extend(facts.hook_routes.iter().filter_map(|route| {
+                            (route.state == state
+                                && route.entering == (route.variant == destination))
+                                .then_some(route.hook.index())
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub fn bind(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Self {
@@ -798,6 +830,7 @@ impl Plan {
             .extend(hir.analysis.dynamic_feedback.iter().map(|id| id.index()));
         plan.bind_dynamic_derivations(hir, module);
         plan.bind_subscriptions(hir, module);
+        plan.bind_feedback_events(hir);
         let DerivationWrites {
             mut data_writes,
             membership,

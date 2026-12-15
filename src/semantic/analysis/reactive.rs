@@ -16,6 +16,7 @@ pub(super) struct Observed {
 pub(super) enum Signal {
     Membership(DeclId),
     State(DeclId),
+    EntityMembership,
 }
 
 impl Pass<'_> {
@@ -192,13 +193,16 @@ impl Pass<'_> {
                         }
                         Structural::Reserve(_) | Structural::Despawn(_) => true,
                     };
-                    dynamic |= signals
-                        .iter()
-                        .any(|signal| matches!(signal, Signal::Membership(data) if affects(*data)))
-                        || reads.clone().any(|(path, _)| {
-                            matches!(self.out.accesses[path.index()].root,
+                    dynamic |= signals.iter().any(|signal| match signal {
+                        Signal::Membership(data) => affects(*data),
+                        Signal::EntityMembership => {
+                            matches!(structure, Structural::Reserve(_) | Structural::Despawn(_))
+                        }
+                        Signal::State(_) => false,
+                    }) || reads.clone().any(|(path, _)| {
+                        matches!(self.out.accesses[path.index()].root,
                             AccessRoot::Data { data, .. } if affects(data))
-                        });
+                    });
                 }
                 dynamic |= transitions
                     .iter()
@@ -459,6 +463,12 @@ impl Pass<'_> {
                         );
                     }
                     EffectKind::Scan(query) => {
+                        if self.terms(query).iter().all(|term| {
+                            matches!(term.selector, Match::Source)
+                                || matches!(term.filter, Filter::Optional | Filter::Excluded)
+                        }) {
+                            signals.push(Signal::EntityMembership);
+                        }
                         for term in self.terms(query) {
                             match term.selector {
                                 Match::Component(data) => {

@@ -20,8 +20,13 @@ pub(super) fn emit(
                 .map(|(offset, _)| offset + 1),
         )
         .collect();
+    let mut feedback_scans = module.feedback_scans().collect::<Vec<_>>();
+    feedback_scans.sort_unstable();
+    let feedback_projections = module.feedback_projections(&feedback_scans);
     let mut c = C {
         module,
+        feedback_scans,
+        feedback_projections,
         source,
         lines,
         out: String::new(),
@@ -73,6 +78,8 @@ struct RecordUse {
 
 pub(super) struct C<'a, 's> {
     pub(super) module: &'a Module<'a>,
+    pub(super) feedback_scans: Vec<usize>,
+    pub(super) feedback_projections: std::collections::BTreeSet<usize>,
     pub(super) source: &'s Source<'s>,
     pub(super) lines: Vec<usize>,
     pub(super) out: String,
@@ -315,6 +322,12 @@ impl C<'_, '_> {
         }
         self.host_helpers();
         self.feedback_helpers();
+        if self.module.world.dynamic {
+            self.feedback_bound_value_helper();
+        }
+        if !self.feedback_scans.is_empty() {
+            self.composition_feedback_helpers();
+        }
         self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
@@ -531,6 +544,19 @@ impl C<'_, '_> {
                         );
                     }
                     self.bind_static(at, alias, Site::Flow(block.origin));
+                    if self.module.world.dynamic && self.module.world_use.locals[alias.index()] {
+                        let Type::Record(key) = self.module.local_types[alias.index()] else {
+                            unreachable!()
+                        };
+                        let capture = self.module.host.subscription_blocks.contains(&id.0);
+                        self.capture_value_binding(
+                            capture,
+                            &format!("UINT64_C({})", at.handle()),
+                            key.index(),
+                            "0",
+                            &format!("l{}", alias.index()),
+                        );
+                    }
                 }
                 self.line(format_args!("goto {};", label(next)));
             }
@@ -566,7 +592,17 @@ impl C<'_, '_> {
                         } => {
                             self.capture_membership(&t(source), relation.index(), &t(target));
                         }
-                        _ => {}
+                        Presence::Scan { scan, .. } => {
+                            let Type::Record(key) = self.module.local_types[alias.index()] else {
+                                unreachable!("optional query component")
+                            };
+                            self.capture_membership(
+                                &format!("q{scan}_virtual_sources[q{scan}_row]"),
+                                key.index(),
+                                "0",
+                            );
+                        }
+                        Presence::OptionalLocal { .. } => {}
                     }
                 }
                 self.present(
@@ -576,9 +612,18 @@ impl C<'_, '_> {
                     &label(no),
                     Site::Flow(block.origin),
                     known_table,
+                    self.module.world.dynamic
+                        && self.module.host.subscription_blocks.contains(&id.0),
                 );
             }
-            Exit::ScanStart { scan, next } => self.scan_start(scan, next),
+            Exit::ScanStart { scan, next } => {
+                if self.feedback_scans.binary_search(&scan).is_ok() {
+                    self.line(format_args!(
+                        "if (recs_active_reads) recs_record_membership(recs_active_reads, 0, RECS_QUERY_MEMBERSHIP, {scan});"
+                    ));
+                }
+                self.scan_start(scan, next);
+            }
             Exit::ScanNext { scan, row, end } => {
                 if let Some(small) = &self.module.world_use.scans[scan].small {
                     self.small_scan(scan, small, row, end, result);

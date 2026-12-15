@@ -290,6 +290,7 @@ impl C<'_, '_> {
             self.line(format_args!(
                 "{cty} *out = ({cty} *)source->entries[edge->column].base + slot->row;"
             ));
+            self.check_feedback_replacement("true", key, "0", "*out");
             self.drop_value(ty, "*out");
             self.line(format_args!("*out = payload->c{key};"));
             if tracked {

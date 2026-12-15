@@ -267,6 +267,12 @@ impl C<'_, '_> {
     }
 
     pub(super) fn begin_changes(&mut self, work: DeclId) {
+        if self.module.world.dynamic && !self.module.host.feedback.is_empty() {
+            self.line(format_args!(
+                "if (recs_reacting) recs_write_bindings.membership_count = 0;"
+            ));
+        }
+
         let work = work.index();
         if let Some(queries) = self.module.host.change_queries.get(&work) {
             for query in queries {

@@ -206,11 +206,17 @@ verify that losing membership retires the owned string and its read log. Cycle c
 report R015 when a target change closes their dependency cycle.
 
 Feedback fixtures compare the reference executor and native builds at `-O0`
-and `-O3`. They exercise a write to an observed field, a component removal
-queued by a specific row, and a state transition. R013 points to the offending
-effect. The transition fails before exit hooks run. Feedback through aggregate
-query membership and through row-originated state hooks still needs coverage
-and implementation.
+and `-O3`. They check the source span of R013 and the effects that precede
+the fault. Covered cases include point writes, optional component presence,
+aggregate scans over entities and pairs, and nested projection filters.
+The fixtures also move a component before replacing or writing it. A write to
+the entity compacted into its former row remains valid.
+
+Deferred commands, state hooks, event batches and event guards retain the
+reaction responsible for the effect. The fixtures check that an unrelated
+row can perform the same operation, that a conflicting transition fails
+before exit hooks, and that effects of a rejected event guard are still
+checked at publication. [Host tests](src/native/tests/host.rs)
 
 ### Compiled projection dependencies
 

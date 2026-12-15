@@ -447,6 +447,26 @@ impl Flow {
 }
 
 impl Hir {
+    pub(crate) fn membership_filters(
+        &self,
+        query: QueryId,
+    ) -> Option<impl Iterator<Item = (DeclId, bool)> + '_> {
+        let terms = self.queries[query.index()].terms.clone();
+        let terms = &self.terms[terms.start as usize..terms.end as usize];
+        if terms.iter().any(|term| term.filter == Filter::Changed) {
+            return None;
+        }
+        Some(
+            terms
+                .iter()
+                .filter_map(|term| match (term.selector, term.filter) {
+                    (Match::Component(key), Filter::Required) => Some((key, true)),
+                    (Match::Component(key), Filter::Excluded) => Some((key, false)),
+                    _ => None,
+                }),
+        )
+    }
+
     pub(crate) fn known_bool(&self, mut id: ValueId) -> Option<bool> {
         let mut negate = false;
         loop {

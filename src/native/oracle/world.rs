@@ -89,7 +89,7 @@ impl Handles {
     }
 }
 
-type Entries = HashMap<DeclId, Option<Value>>;
+pub(super) type Entries = HashMap<DeclId, Option<Value>>;
 pub(super) type Entities = HashMap<Handle, Entries>;
 
 pub(super) fn initial(hir: &Hir, handles: &Handles) -> Entities {
@@ -172,6 +172,14 @@ impl EntryKey {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum MembershipChange<'a> {
+    Spawn(&'a Targets),
+    Despawn(Handle),
+    Component(DeclId, bool),
+    Pair(DeclId, Option<Handle>, Option<Handle>),
+}
+
 pub(super) enum Command {
     Spawn(Handle, Entries, Targets, Span),
     Add(Handle, EntryKey, Option<Value>, Span),
@@ -226,14 +234,14 @@ impl Machine<'_> {
     }
 
     pub(super) fn queue_command(&mut self, command: Command) {
-        let row = self.feedback_row().cloned();
-        self.commands.push((row, command));
+        let rows = self.current_feedback_rows().to_vec();
+        self.commands.push((rows, command));
     }
 
     pub fn publish_commands(&mut self) -> Result<()> {
         let structural = !self.commands.is_empty();
         for (row, command) in std::mem::take(&mut self.commands) {
-            let row = row.as_ref();
+            let row = row.as_slice();
             let deleted = |span| Fault { code: "N106", span };
             match command {
                 Command::Spawn(handle, entries, pairs, span) => {
@@ -256,6 +264,13 @@ impl Machine<'_> {
                             return Err(Fault { code: "N109", span });
                         }
                     }
+                    self.check_composition_feedback(
+                        row,
+                        handle,
+                        &entries,
+                        MembershipChange::Spawn(&pairs),
+                        span,
+                    )?;
                     let state = &mut self.handles.states[handle.index()];
                     assert_eq!(*state, State::Reserved(handle.generation()));
                     for &key in entries.keys() {
@@ -276,7 +291,18 @@ impl Machine<'_> {
                 Command::Add(handle, EntryKey::Component(key), value, span) => {
                     let writes_value = value.is_some();
                     let entries = self.entities.get(&handle).ok_or_else(|| deleted(span))?;
-                    if writes_value || !entries.contains_key(&key) {
+                    self.check_composition_feedback(
+                        row,
+                        handle,
+                        entries,
+                        MembershipChange::Component(key, true),
+                        span,
+                    )?;
+                    if entries.contains_key(&key) {
+                        if writes_value {
+                            self.check_replacement_feedback(row, Root::Data(handle, key), span)?;
+                        }
+                    } else {
                         self.check_structural_feedback(
                             row,
                             handle,
@@ -295,6 +321,13 @@ impl Machine<'_> {
                 }
                 Command::Remove(handle, EntryKey::Component(key), span) => {
                     let entries = self.entities.get(&handle).ok_or_else(|| deleted(span))?;
+                    self.check_composition_feedback(
+                        row,
+                        handle,
+                        entries,
+                        MembershipChange::Component(key, false),
+                        span,
+                    )?;
                     if entries.contains_key(&key) {
                         self.check_structural_feedback(
                             row,
@@ -327,7 +360,27 @@ impl Machine<'_> {
                     if acyclic && self.reaches(relation, target, source) {
                         return Err(Fault { code: "N108", span });
                     }
-                    self.check_structural_feedback(row, source, Some(Root::Pair(pair)), span)?;
+                    if !self.pairs.contains_key(&pair) {
+                        let removed = exclusive
+                            .then(|| {
+                                self.pairs.keys().find_map(|&(from, key, to)| {
+                                    (from == source && key == relation).then_some(to)
+                                })
+                            })
+                            .flatten();
+                        self.check_composition_feedback(
+                            row,
+                            source,
+                            &self.entities[&source],
+                            MembershipChange::Pair(relation, removed, Some(target)),
+                            span,
+                        )?;
+                    }
+                    if self.pairs.contains_key(&pair) {
+                        self.check_replacement_feedback(row, Root::Pair(pair), span)?;
+                    } else {
+                        self.check_structural_feedback(row, source, Some(Root::Pair(pair)), span)?;
+                    }
                     if exclusive {
                         for &(from, key, to) in self.pairs.keys() {
                             if from == source && key == relation && to != target {
@@ -357,13 +410,38 @@ impl Machine<'_> {
                 Command::Remove(source, EntryKey::Pair(relation, target), span) => {
                     let pair = (source, relation, target);
                     if self.pairs.contains_key(&pair) {
+                        self.check_composition_feedback(
+                            row,
+                            source,
+                            &self.entities[&source],
+                            MembershipChange::Pair(relation, Some(target), None),
+                            span,
+                        )?;
                         self.check_structural_feedback(row, source, Some(Root::Pair(pair)), span)?;
                     }
                     self.pairs.remove(&(source, relation, target));
                     self.host.remove(Root::Pair((source, relation, target)));
                 }
                 Command::Despawn(handle, span) => {
-                    if self.entities.contains_key(&handle) {
+                    if let Some(entries) = self.entities.get(&handle) {
+                        self.check_composition_feedback(
+                            row,
+                            handle,
+                            entries,
+                            MembershipChange::Despawn(handle),
+                            span,
+                        )?;
+                        for &(source, _, target) in self.pairs.keys() {
+                            if target == handle && source != handle {
+                                self.check_composition_feedback(
+                                    row,
+                                    source,
+                                    &self.entities[&source],
+                                    MembershipChange::Despawn(handle),
+                                    span,
+                                )?;
+                            }
+                        }
                         self.check_structural_feedback(row, handle, None, span)?;
                     }
                     if let Some(entries) = self.entities.remove(&handle) {
@@ -524,12 +602,12 @@ impl Machine<'_> {
                             },
                         )?;
                     } else {
-                        self.bind(local, Binding::Absent);
+                        self.bind(local, Binding::Absent(key.map(|key| key.root(entity))));
                     }
                 }
                 BindingKind::Target => self.bind(
                     local,
-                    target().map_or(Binding::Absent, |target| {
+                    target().map_or(Binding::Absent(None), |target| {
                         Binding::Owned(Value::Entity(target))
                     }),
                 ),

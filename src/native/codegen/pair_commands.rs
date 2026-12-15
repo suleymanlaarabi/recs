@@ -28,8 +28,18 @@ impl C<'_, '_> {
             }
             if !self.module.host.feedback.is_empty() {
                 self.line(format_args!("const uint32_t previous = recs_pair_find(&r{relation}, cmd.entity, payload->t0, {});", plan.exclusive));
-                let condition = if plan.data { "true" } else { "!previous" };
-                self.check_feedback_membership(condition, &relation.to_string(), "payload->t0");
+                if plan.acyclic {
+                    self.line(format_args!("if (!previous) recs_check_cycle_{relation}(cmd.entity, payload->t0, cmd.site);"));
+                }
+                self.check_feedback_membership("!previous", &relation.to_string(), "payload->t0");
+                if plan.data {
+                    self.check_feedback_replacement(
+                        "previous",
+                        relation,
+                        "payload->t0",
+                        &format!("r{relation}_values[previous - 1]"),
+                    );
+                }
                 if plan.exclusive {
                     self.line(format_args!(
                         "const uint32_t existing = recs_pair_first(&r{relation}, 0, cmd.entity);"
@@ -40,8 +50,23 @@ impl C<'_, '_> {
                         &format!("r{relation}.rows[existing - 1].endpoint[1]"),
                     );
                 }
+                let removed = if plan.exclusive {
+                    &format!("existing ? r{relation}.rows[existing - 1].endpoint[1] : 0")
+                } else {
+                    "0"
+                };
+                self.check_feedback_composition(
+                    "!previous",
+                    &format!(".source = cmd.entity, .table = recs_slots[(uint32_t)cmd.entity].table, .component = UINT32_MAX, .relation = {relation}, .removed = {removed}, .added = payload->t0"),
+                );
             }
-            let check = if plan.acyclic { ", true" } else { "" };
+            let check = if !plan.acyclic {
+                ""
+            } else if self.module.host.feedback.is_empty() {
+                ", true"
+            } else {
+                ", false"
+            };
             let value = if !plan.data {
                 String::new()
             } else if command
@@ -79,6 +104,10 @@ impl C<'_, '_> {
                 plan.exclusive
             ));
             self.check_feedback_membership("row", &relation.to_string(), "payload->t0");
+            self.check_feedback_composition(
+                "row",
+                &format!(".source = cmd.entity, .table = recs_slots[(uint32_t)cmd.entity].table, .component = UINT32_MAX, .relation = {relation}, .removed = payload->t0"),
+            );
             self.line(format_args!("if (row) recs_remove_pair_{relation}(row);"));
         }
     }
@@ -119,6 +148,32 @@ impl C<'_, '_> {
                 self.line(format_args!("if ({target} != {previous}) recs_fail(\"N109\", cmd.site, \"spawn has multiple targets for an exclusive relation\");"));
             }
         }
+    }
+
+    pub(super) fn check_spawn_query_feedback(&mut self, table: usize, pairs: &[SpawnPair]) {
+        if self.feedback_scans.is_empty() {
+            return;
+        }
+        let fields = if pairs.is_empty() {
+            String::new()
+        } else {
+            let pairs = pairs
+                .iter()
+                .map(|&pair| {
+                    let (relation, target) = self.spawn_pair(pair);
+                    format!("{{{relation}, {target}}}")
+                })
+                .collect::<Vec<_>>();
+            format!(
+                ", .pairs = (const recs_membership_pair_entry[]){{{}}}, .pair_count = {}",
+                pairs.join(", "),
+                pairs.len()
+            )
+        };
+        self.check_feedback_composition(
+            "true",
+            &format!(".source = cmd.entity, .table = {table}, .component = UINT32_MAX, .relation = UINT32_MAX, .spawn = true{fields}"),
+        );
     }
 
     pub(super) fn apply_spawn_pairs(&mut self, pairs: &[SpawnPair]) {

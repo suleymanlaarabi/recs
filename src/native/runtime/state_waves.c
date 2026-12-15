@@ -59,6 +59,9 @@ static inline void recs_request_state(
         return;
     if (!machine->requested) {
         machine->requested = true;
+#ifdef RECS_ROW_HOOK_FEEDBACK
+        machine->pending_index = recs_state_count;
+#endif
         recs_state_pending[recs_state_count++] = (recs_state_request){
             .machine = machine, .destination = destination, .site = site,
 #ifdef RECS_STATE_CASCADE_TRACE
@@ -69,6 +72,14 @@ static inline void recs_request_state(
     } else if (machine->pending_destination != destination && !recs_state_conflict) {
         recs_state_conflict = site;
     }
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    if (recs_feedback_row && machine->pending_destination == destination) {
+        recs_read_log *log = &recs_state_pending[machine->pending_index].feedback;
+        if (!log->epoch)
+            recs_begin_reads(log);
+        recs_merge_reads(log, recs_feedback_row);
+    }
+#endif
 }
 
 #if defined(RECS_SINGLE_STATE_HOOKS)
@@ -79,7 +90,13 @@ static inline void recs_run_state_hooks(
 #ifdef RECS_STATE_CASCADE_TRACE
     recs_transition_parent = wave->trace;
 #endif
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    recs_feedback_row = wave->feedback.epoch ? &wave->feedback : NULL;
+#endif
     recs_single_state_hooks(wave->machine->active, entering);
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    recs_feedback_row = NULL;
+#endif
 }
 #elif defined(RECS_MERGE_STATE_HOOKS)
 static inline void recs_run_state_hooks(
@@ -94,6 +111,9 @@ static inline void recs_run_state_hooks(
         recs_hook_route route = machine->route(machine->active, entering);
         if (!route.next)
             continue;
+#ifdef RECS_ROW_HOOK_FEEDBACK
+        route.feedback = wave[i].feedback.epoch ? &wave[i].feedback : NULL;
+#endif
 #ifdef RECS_STATE_CASCADE_TRACE
         route.cause = wave[i].trace;
 #endif
@@ -113,6 +133,9 @@ static inline void recs_run_state_hooks(
         recs_transition_parent = route.cause;
         recs_transition_hook = route.next->site;
 #endif
+#ifdef RECS_ROW_HOOK_FEEDBACK
+        recs_feedback_row = route.feedback;
+#endif
         route.next->run();
         if (++route.next == route.end)
             route = ready[--length];
@@ -130,6 +153,9 @@ static inline void recs_run_state_hooks(
         }
         ready[at] = route;
     }
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    recs_feedback_row = NULL;
+#endif
 }
 #else
 #define recs_run_state_hooks(wave, count, entering) ((void)0)
@@ -156,6 +182,10 @@ static void recs_state_waves(bool initial_wave)
         const size_t count = recs_state_count;
         for (size_t i = 0; i < count; ++i) {
             wave[i] = recs_state_pending[i];
+#ifdef RECS_ROW_HOOK_FEEDBACK
+            recs_state_pending[i].feedback = (recs_read_log){0};
+            recs_finish_reads(&wave[i].feedback);
+#endif
             recs_machine *machine = wave[i].machine;
             machine->requested = false;
             machine->effective = wave[i].destination;
@@ -179,6 +209,12 @@ static void recs_state_waves(bool initial_wave)
         }
 #endif
         recs_run_state_hooks(wave, count, true);
+#ifdef RECS_ROW_HOOK_FEEDBACK
+        for (size_t i = 0; i < count; ++i) {
+            recs_drop_reads(&wave[i].feedback);
+            wave[i].feedback = (recs_read_log){0};
+        }
+#endif
     }
 #ifdef RECS_STATE_ACTIVATION_ROUTES
     for (size_t i = 0; i < touched_count; ++i) {

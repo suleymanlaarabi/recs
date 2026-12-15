@@ -1,7 +1,12 @@
 // Actual reads for a calculation whose source can change between evaluations.
 typedef struct { uintptr_t address; size_t size; } recs_read_source;
 #ifdef RECS_READ_MEMBERSHIP
-typedef struct { uint64_t source, target; uint32_t resource; } recs_read_membership;
+typedef struct {
+    uint64_t source, target;
+    uint32_t resource;
+    uintptr_t base;
+    size_t size;
+} recs_read_membership;
 #endif
 typedef struct { size_t index; uint64_t epoch; } recs_read_bucket;
 typedef struct {
@@ -165,12 +170,15 @@ static inline void recs_begin_reads(recs_read_log *log)
 }
 
 #ifdef RECS_READ_MEMBERSHIP
-static inline void recs_record_membership(recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+static inline void recs_record_membership_entry(recs_read_log *log, recs_read_membership entry)
 {
-    for (size_t i = 0; i < log->membership_count; ++i) {
-        const recs_read_membership read = log->memberships[i];
-        if (read.source == source && read.resource == resource && read.target == target)
-            return;
+    if (!entry.size) {
+        for (size_t i = 0; i < log->membership_count; ++i) {
+            const recs_read_membership read = log->memberships[i];
+            if (!read.size && read.source == entry.source &&
+                read.resource == entry.resource && read.target == entry.target)
+                return;
+        }
     }
     if (log->membership_count == log->membership_capacity) {
         const char *site = "derived membership dependencies";
@@ -181,15 +189,65 @@ static inline void recs_record_membership(recs_read_log *log, uint64_t source, u
         log->memberships = RECS_GROW(log->memberships, NULL, log->membership_count, capacity, site);
         log->membership_capacity = capacity;
     }
-    log->memberships[log->membership_count++] = (recs_read_membership){source, target, resource};
+    log->memberships[log->membership_count++] = entry;
+}
+
+static inline void recs_record_membership(recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+{
+    recs_record_membership_entry(log, (recs_read_membership){.source = source, .target = target, .resource = resource});
+}
+
+static inline void recs_record_binding(recs_read_log *log, uint64_t source, uint32_t resource,
+    uint64_t target, const void *base, size_t size)
+{
+    recs_record_membership_entry(log, (recs_read_membership){
+        .source = source, .target = target, .resource = resource, .base = (uintptr_t)base, .size = size,
+    });
+}
+
+static inline bool recs_storage_ranges_overlap(uintptr_t a, size_t a_size, uintptr_t b, size_t b_size)
+{
+    return a < b ? b - a < a_size : a - b < b_size;
+}
+
+static inline bool recs_reads_replaced_value(const recs_read_log *log, uint64_t source,
+    uint32_t resource, uint64_t target, const void *address, size_t size, size_t offset)
+{
+    // Match bound reads by identity even when a migration moved their bytes.
+    for (size_t i = 0; i < log->membership_count; ++i) {
+        const recs_read_membership read = log->memberships[i];
+        if (size <= read.size && offset <= read.size - size &&
+            source == read.source && resource == read.resource && target == read.target &&
+            recs_reads_overlap(log, (const void *)(read.base + offset), size))
+            return true;
+    }
+    const recs_read_source *sources = recs_read_sources(log);
+    for (size_t i = 0; i < log->count; ++i) {
+        const recs_read_source read = sources[i];
+        if (!recs_storage_ranges_overlap(read.address, read.size, (uintptr_t)address, size))
+            continue;
+        const uintptr_t begin = read.address > (uintptr_t)address ? read.address : (uintptr_t)address;
+        const size_t read_tail = read.size - (begin - read.address);
+        const size_t write_tail = size - (begin - (uintptr_t)address);
+        const size_t overlap = read_tail < write_tail ? read_tail : write_tail;
+        bool bound = false;
+        for (size_t j = 0; j < log->membership_count; ++j) {
+            const recs_read_membership binding = log->memberships[j];
+            if (begin >= binding.base && overlap <= binding.size &&
+                begin - binding.base <= binding.size - overlap) {
+                bound = true;
+                break;
+            }
+        }
+        if (!bound)
+            return true;
+    }
+    return false;
 }
 #endif
 
-static inline void recs_include_reads(const recs_read_log *input)
+static inline void recs_merge_reads(recs_read_log *log, const recs_read_log *input)
 {
-    recs_read_log *log = recs_active_reads;
-    if (!log)
-        return;
     const recs_read_source *sources = recs_read_sources(input);
     for (size_t i = 0; i < input->count; ++i) {
         const recs_read_source read = sources[i];
@@ -197,10 +255,15 @@ static inline void recs_include_reads(const recs_read_log *input)
     }
 #ifdef RECS_READ_MEMBERSHIP
     for (size_t i = 0; i < input->membership_count; ++i) {
-        const recs_read_membership read = input->memberships[i];
-        recs_record_membership(log, read.source, read.resource, read.target);
+        recs_record_membership_entry(log, input->memberships[i]);
     }
 #endif
+}
+
+static inline void recs_include_reads(const recs_read_log *input)
+{
+    if (recs_active_reads)
+        recs_merge_reads(recs_active_reads, input);
 }
 
 static inline void recs_drop_reads(recs_read_log *log)
@@ -213,10 +276,14 @@ static inline void recs_drop_reads(recs_read_log *log)
 }
 
 #ifdef RECS_READ_MEMBERSHIP
+#define RECS_QUERY_MEMBERSHIP (UINT32_MAX - 1)
+
 static inline bool recs_reads_membership(const recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
 {
     for (size_t i = 0; i < log->membership_count; ++i) {
         const recs_read_membership read = log->memberships[i];
+        if (read.size && !recs_reads_overlap(log, (const void *)read.base, read.size))
+            continue;
         if (resource == UINT32_MAX) {
             if (source == read.source || source == read.target)
                 return true;
@@ -230,7 +297,6 @@ static inline bool recs_reads_membership(const recs_read_log *log, uint64_t sour
 
 static inline bool recs_ranges_overlap(const void *left, size_t left_size, const void *right, size_t right_size)
 {
-    const uintptr_t a = (uintptr_t)left, b = (uintptr_t)right;
-    return a < b ? b - a < left_size : a - b < right_size;
+    return recs_storage_ranges_overlap((uintptr_t)left, left_size, (uintptr_t)right, right_size);
 }
 #endif

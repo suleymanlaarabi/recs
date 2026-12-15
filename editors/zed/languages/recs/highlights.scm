@@ -1,0 +1,110 @@
+; Base highlighting from the syntax tree. The language server refines names
+; by what they resolve to (semantic tokens).
+
+(identifier) @variable
+
+; ----- declarations ----------------------------------------------------------
+
+(struct_declaration name: (type_identifier) @type)
+(tag_declaration name: (type_identifier) @type)
+(relation_declaration name: (type_identifier) @type)
+(event_declaration name: (type_identifier) @type)
+(projection_declaration name: (type_identifier) @type)
+(query_declaration name: (type_identifier) @type)
+(prefab_declaration name: (type_identifier) @type)
+(state_declaration name: (type_identifier) @enum)
+(phase_declaration name: (type_identifier) @namespace)
+(entity_declaration name: (identifier) @constant)
+(global_declaration kind: "const" name: (identifier) @constant)
+(global_declaration kind: "mut" name: (identifier) @variable.special)
+(derive_declaration name: (identifier) @variable.special)
+(function_declaration name: (identifier) @function)
+(system_declaration name: (identifier) @function)
+(handler_name name: (identifier) @function)
+(handler_declaration binding: (identifier) @variable.parameter)
+(parameter name: (identifier) @variable.parameter)
+(loop_bindings binding: (identifier) @variable.parameter)
+(query_term binding: (identifier) @variable.parameter)
+(term_pair target: (identifier) @variable.parameter)
+(let_condition name: (identifier) @variable)
+
+(state_variant) @variant
+(field_identifier) @property
+(relation_modifier) @attribute
+
+; ----- types -------------------------------------------------------------------
+
+(type_identifier) @type
+(primitive_type) @type.builtin
+(phase_clause phase: (phase_identifier) @namespace)
+(phase_identifier) @namespace
+(order target: (identifier) @function)
+
+((identifier) @type.builtin
+  (#match? @type.builtin "^(Startup|Update|Shutdown)$"))
+
+; ----- expressions ---------------------------------------------------------------
+
+(call_expression function: (identifier) @function)
+(call_expression function: (field_expression field: (field_identifier) @function.method))
+
+((call_expression function: (identifier) @function.builtin)
+  (#match? @function.builtin "^(min|max|sqrt|copy|print|println)$"))
+
+((identifier) @variable.special
+  (#eq? @variable.special "time"))
+
+(record_expression type: (type_identifier) @constructor)
+(field_initializer name: (field_identifier) @property)
+(spawn_expression prefab: (type_identifier) @constructor)
+(emit_statement event: (type_identifier) @constructor)
+(handler_declaration event: (type_identifier) @constructor)
+(pair relation: (type_identifier) @type)
+(term_pair relation: (type_identifier) @type)
+(world_entry key: (type_identifier) @type)
+(state_path state: (type_identifier) @enum)
+(change_path (identifier) @variable)
+
+; ----- literals ---------------------------------------------------------------------
+
+(number) @number
+(boolean) @boolean
+(string) @string
+(string_content) @string
+(escape_sequence) @string.escape
+(interpolation "{" @punctuation.special "}" @punctuation.special)
+(line_comment) @comment
+(block_comment) @comment
+((line_comment) @comment.doc
+  (#match? @comment.doc "^///"))
+
+; ----- keywords ------------------------------------------------------------------------
+
+[
+  "struct" "tag" "relation" "event" "const" "mut" "prefab" "fn" "query"
+  "state" "phase" "system" "on" "derive" "let"
+] @keyword
+
+[
+  "in" "for" "every" "when" "before" "after" "as" "enter" "exit"
+] @keyword
+
+[
+  "if" "else" "while" "return" "break" "continue" "stop"
+] @keyword
+
+[
+  "emit" "transition" "despawn" "spawn" "changed"
+] @keyword
+
+["exclusive" "acyclic"] @attribute
+
+; ----- punctuation ---------------------------------------------------------------------
+
+[
+  "=" "+=" "-=" "*=" "/=" "%=" "==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "/" "%"
+  "&&" "||" "!" "&" "?" "->"
+] @operator
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["." "," ":" ";"] @punctuation.delimiter

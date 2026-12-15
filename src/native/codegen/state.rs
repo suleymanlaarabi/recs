@@ -14,6 +14,9 @@ impl C<'_, '_> {
             .iter()
             .any(|&machine| self.machine_hooks(machine).next().is_some())
         {
+            if self.has_row_feedback() {
+                self.line(format_args!("#define RECS_ROW_HOOK_FEEDBACK"));
+            }
             if machines.len() == 1 {
                 self.line(format_args!("#define RECS_SINGLE_STATE_HOOKS"));
                 self.line(format_args!(

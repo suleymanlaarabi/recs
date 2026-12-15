@@ -9,6 +9,9 @@ typedef struct {
 
 typedef struct {
     const recs_state_hook *next, *end;
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    const recs_read_log *feedback;
+#endif
 #ifdef RECS_STATE_CASCADE_TRACE
     size_t cause;
 #endif
@@ -18,6 +21,9 @@ typedef struct {
 typedef struct {
     uint32_t active, effective, pending_destination;
     bool requested;
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    size_t pending_index;
+#endif
 #ifdef RECS_MERGE_STATE_HOOKS
     recs_hook_route (*route)(uint32_t, bool);
 #endif
@@ -35,6 +41,9 @@ typedef struct {
     recs_machine *machine;
     uint32_t destination;
     const char *site;
+#ifdef RECS_ROW_HOOK_FEEDBACK
+    recs_read_log feedback;
+#endif
 #ifdef RECS_STATE_CASCADE_TRACE
     size_t trace;
 #endif

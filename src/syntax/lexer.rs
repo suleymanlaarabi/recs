@@ -2,9 +2,10 @@ use crate::source::{Diagnostic, Diagnostics, FileId, Source, Span};
 
 use super::ast::Number;
 
+/// Token kinds. Comments and whitespace produce no token.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(super) enum Kind {
+pub enum Kind {
     Eof,
     Invalid,
     Name,
@@ -88,8 +89,8 @@ pub(super) enum Kind {
     False,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Token {
+#[derive(Clone, Copy, Debug)]
+pub struct Token {
     pub kind: Kind,
     pub start: u32,
     pub end: u32,
@@ -101,6 +102,21 @@ impl Token {
             file,
             start: self.start,
             end: self.end,
+        }
+    }
+}
+
+/// Tokenize a whole source for tooling. Lexical errors are dropped: an
+/// invalid character or literal becomes a `Kind::Invalid` token.
+pub fn tokens(source: &Source<'_>) -> Vec<Token> {
+    let mut lexer = Lexer::new(source);
+    let mut diagnostics = Diagnostics::default();
+    let mut tokens = Vec::with_capacity(source.text().len() / 4 + 1);
+    loop {
+        let token = lexer.next(&mut diagnostics);
+        tokens.push(token);
+        if token.kind == Kind::Eof {
+            return tokens;
         }
     }
 }

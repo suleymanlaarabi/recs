@@ -17,7 +17,7 @@ macro_rules! node_ids {
             pub struct $id(NonZeroU32);
 
             impl $id {
-                pub(crate) fn from_index(index: usize) -> Self {
+                pub fn from_index(index: usize) -> Self {
                     // IDs are bounded by the number of source bytes.
                     Self(NonZeroU32::new((index + 1) as u32).expect("AST index overflow"))
                 }

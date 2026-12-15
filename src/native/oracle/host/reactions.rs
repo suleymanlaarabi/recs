@@ -1,13 +1,13 @@
 //! Compare observed values directly at each publication.
 mod rows;
 use super::{Fault, Machine, Result, Root, Value};
-use crate::ir::{AccessRoot, Constant, DeclarationKind, Hir, Operation, ValueId};
+use crate::ir::{AccessRoot, Constant, DeclarationKind, Hir, Match, Operation, ValueId};
 use crate::native::oracle::{
-    Address, member,
-    world::{Handle, Row},
+    Address, QueryId, member,
+    world::{Entries, Handle, MembershipChange, Row},
 };
 use crate::source::Span;
-use crate::syntax::ast::DeclId;
+use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{HashMap, HashSet};
 
 struct Group {
@@ -21,6 +21,7 @@ pub(in crate::native::oracle) struct Reads {
     values: Vec<Address>,
     membership: Vec<Root>,
     states: Vec<(DeclId, u32)>,
+    composition_queries: Vec<QueryId>,
 }
 
 #[derive(Default)]
@@ -185,6 +186,124 @@ impl Machine<'_> {
         }
     }
 
+    pub(in crate::native::oracle) fn capture_composition_query(&mut self, query: QueryId) {
+        if let Some(reads) = &mut self.host.reactions.capturing
+            && self.hir.membership_filters(query).is_some()
+            && !reads.composition_queries.contains(&query)
+        {
+            reads.composition_queries.push(query);
+        }
+    }
+
+    pub(in crate::native::oracle) fn check_composition_feedback(
+        &self,
+        row: &[Row],
+        source: Handle,
+        entries: &Entries,
+        change: MembershipChange<'_>,
+        span: Span,
+    ) -> Result<()> {
+        if let Some(consumer) = self.feedback_consumer()
+            && self.feedback_reads(consumer, row).any(|reads| {
+                reads.composition_queries.iter().any(|&query| {
+                    let before = self.composition_match(query, source, entries, change, false);
+                    let after = self.composition_match(query, source, entries, change, true);
+                    before != after
+                })
+            })
+        {
+            return Err(Fault { code: "R013", span });
+        }
+        Ok(())
+    }
+
+    fn composition_match(
+        &self,
+        query: QueryId,
+        source: Handle,
+        entries: &Entries,
+        change: MembershipChange<'_>,
+        after: bool,
+    ) -> Option<Vec<Vec<Handle>>> {
+        if matches!(change, MembershipChange::Spawn(_)) && !after
+            || matches!(change, MembershipChange::Despawn(target) if target == source) && after
+        {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for index in self.hir.queries[query.index()].terms.clone() {
+            let term = &self.hir.terms[index as usize];
+            match term.selector {
+                Match::Source => {}
+                Match::Component(key) => {
+                    let present = match change {
+                        MembershipChange::Component(changed, add) if after && key == changed => add,
+                        _ if matches!(
+                            self.hir.declaration_info[key.index()].kind,
+                            DeclarationKind::Projection
+                        ) =>
+                        {
+                            self.composition_match(
+                                self.hir.declarations[key.index()].query.unwrap(),
+                                source,
+                                entries,
+                                change,
+                                after,
+                            )
+                            .is_some()
+                        }
+                        _ => entries.contains_key(&key),
+                    };
+                    if term.filter != Filter::Optional
+                        && present == (term.filter == Filter::Excluded)
+                    {
+                        return None;
+                    }
+                }
+                Match::Pair { relation, target } => {
+                    let fixed = target.map(|entity| self.handles.named(entity));
+                    let matches = |target| fixed.is_none_or(|fixed| fixed == target);
+                    let mut targets = Vec::new();
+                    if let MembershipChange::Spawn(added) = change {
+                        targets.extend(added.keys().filter_map(|&(key, target)| {
+                            (key == relation && matches(target)).then_some(target)
+                        }));
+                    } else {
+                        targets.extend(self.pairs.keys().filter_map(|&(from, key, target)| {
+                            let removed = after
+                                && match change {
+                                    MembershipChange::Despawn(deleted) => deleted == target,
+                                    MembershipChange::Pair(changed, removed, _) => {
+                                        changed == key && removed == Some(target)
+                                    }
+                                    _ => false,
+                                };
+                            (from == source && key == relation && matches(target) && !removed)
+                                .then_some(target)
+                        }));
+                        if after
+                            && let MembershipChange::Pair(changed, _, Some(added)) = change
+                            && changed == relation
+                            && matches(added)
+                        {
+                            targets.push(added);
+                        }
+                    }
+                    match (term.filter, targets.is_empty()) {
+                        (Filter::Excluded, true) => {}
+                        (Filter::Excluded, false) | (Filter::Required, true) => return None,
+                        _ => {
+                            targets.sort_unstable();
+                            targets.dedup();
+                            pairs.push(targets);
+                        }
+                    }
+                }
+            }
+        }
+        Some(pairs)
+    }
+
     pub(in crate::native::oracle) fn capture_presence(&mut self, root: Root) {
         if let Some(reads) = &mut self.host.reactions.capturing {
             reads.membership.push(root);
@@ -206,7 +325,7 @@ impl Machine<'_> {
                 .flat_map(|group| &group.sources)
                 .any(|source| address.overlaps(source))
                 || self
-                    .feedback_reads(consumer, self.feedback_row())
+                    .feedback_reads(consumer, self.current_feedback_rows())
                     .any(|reads| reads.values.iter().any(|source| address.overlaps(source))))
         {
             return Err(Fault { code: "R013", span });
@@ -226,17 +345,18 @@ impl Machine<'_> {
             .filter(|consumer| self.hir.analysis.dynamic_feedback.contains(consumer))
     }
 
-    pub(in crate::native::oracle) fn feedback_row(&self) -> Option<&Row> {
+    pub(in crate::native::oracle) fn current_feedback_rows(&self) -> &[Row] {
         self.frames
             .iter()
             .rev()
             .find_map(|frame| frame.row.as_ref())
+            .map_or(self.host.hook_rows.as_slice(), std::slice::from_ref)
     }
 
     fn feedback_reads<'a>(
         &'a self,
         consumer: DeclId,
-        row: Option<&'a Row>,
+        row: &'a [Row],
     ) -> impl Iterator<Item = &'a Reads> {
         let globals = self
             .host
@@ -251,20 +371,20 @@ impl Machine<'_> {
                 };
                 self.host.reactions.derived_reads.get(&id)
             });
-        globals.chain(self.host.reactions.rows.reads(consumer, row))
+        globals.chain(
+            row.iter()
+                .flat_map(move |row| self.host.reactions.rows.reads(consumer, Some(row))),
+        )
     }
 
     pub(super) fn check_state_feedback(&self, request: &super::Request) -> Result<()> {
         if let Some(consumer) = self.feedback_consumer()
-            && self
-                .feedback_reads(consumer, request.row.as_ref())
-                .any(|reads| {
-                    reads.states.iter().any(|&(machine, variant)| {
-                        machine == request.machine
-                            && (variant == request.destination
-                                || variant == self.host.state(machine))
-                    })
+            && self.feedback_reads(consumer, &request.rows).any(|reads| {
+                reads.states.iter().any(|&(machine, variant)| {
+                    machine == request.machine
+                        && (variant == request.destination || variant == self.host.state(machine))
                 })
+            })
         {
             return Err(Fault {
                 code: "R013",
@@ -274,9 +394,25 @@ impl Machine<'_> {
         Ok(())
     }
 
+    pub(in crate::native::oracle) fn check_replacement_feedback(
+        &self,
+        rows: &[Row],
+        root: Root,
+        span: Span,
+    ) -> Result<()> {
+        if let Some(consumer) = self.feedback_consumer()
+            && self
+                .feedback_reads(consumer, rows)
+                .any(|reads| reads.values.iter().any(|address| address.root == root))
+        {
+            return Err(Fault { code: "R013", span });
+        }
+        Ok(())
+    }
+
     pub(in crate::native::oracle) fn check_structural_feedback(
         &self,
-        row: Option<&Row>,
+        row: &[Row],
         entity: Handle,
         key: Option<Root>,
         span: Span,

@@ -1536,6 +1536,438 @@ int main(void) {
 }
 
 #[test]
+fn aggregate_feedback_checks_the_executed_scan_before_publication() {
+    for (enabled, effect, expected) in [
+        (true, "spawn Empty {};", "1\n"),
+        (true, "despawn anchor;", "1\n"),
+        (false, "spawn Empty {};", "0\n"),
+    ] {
+        let text = format!(
+            r#"prefab Empty {{}}
+anchor {{}}
+mut enabled = {enabled};
+query Entities(row: entity)
+fn count() -> i32 {{
+    mut total = 0;
+    if enabled {{
+        for row in Entities {{ total += 1; }}
+    }}
+    return total;
+}}
+derive Count = count();
+system React when changed Count {{
+    println(Count);
+    {effect}
+}}
+"#
+        );
+        let source = source(&text);
+        let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let module = ecs::Module::new(&hir).unwrap();
+        let mut machine = oracle::Machine::new(&module);
+        let result = machine.run(&module, Time::Finite(2), 1, 8, |_, _| {});
+        if enabled {
+            let fault = result.unwrap_err();
+            assert_eq!(fault.code, "R013");
+            assert_eq!(
+                fault.span.start as usize,
+                source.text().find(effect).unwrap()
+            );
+            assert_eq!(machine.entities.len(), 1);
+        } else {
+            result.unwrap();
+            assert_eq!(machine.entities.len(), 2);
+        }
+        assert_eq!(machine.stdout, expected);
+
+        let code = emit_c(&source, &hir).unwrap();
+        let scratch = Scratch::new();
+        for opt in OPTIMIZATIONS {
+            let output = Command::new(scratch.build(&code, opt))
+                .args(["--ticks", "2", "--tick-period", "1ns"])
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, expected.as_bytes());
+            if enabled {
+                assert_eq!(output.status.code(), Some(1));
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(error.contains("error[R013]"), "{error}");
+                assert!(error.contains("fixture.ecs:15:5"), "{error}");
+            } else {
+                success(output);
+            }
+        }
+    }
+}
+
+fn check_feedback_effect(text: &str, expected: &str, rejected: Option<&str>) {
+    let source = source(text);
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    let result = machine.run(&module, Time::Finite(1), 1, 8, |_, _| {});
+    let site = rejected.map(|effect| {
+        let start = text.find(effect).unwrap();
+        let fault = result.as_ref().unwrap_err();
+        assert_eq!(fault.code, "R013");
+        assert_eq!(fault.span.start as usize, start);
+        let prefix = &text[..start];
+        let line = prefix.lines().count();
+        let column = prefix.rsplit('\n').next().unwrap().len() + 1;
+        format!("fixture.ecs:{line}:{column}")
+    });
+    if site.is_none() {
+        result.unwrap();
+    }
+    assert_eq!(machine.stdout, expected);
+
+    let code = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "1", "--tick-period", "1ns"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.stdout,
+            expected.as_bytes(),
+            "{text}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if let Some(site) = &site {
+            assert_eq!(output.status.code(), Some(1));
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains("error[R013]"), "{error}");
+            assert!(error.contains(site), "{error}");
+        } else {
+            success(output);
+        }
+    }
+}
+
+#[test]
+fn aggregate_feedback_checks_membership_of_the_affected_composition() {
+    for (effect, rejected) in [
+        ("spawn Seed {};", true),
+        ("spawn Other {};", false),
+        ("anchor.add(Hidden);", true),
+        ("anchor.remove(Visible);", true),
+        ("anchor.add(Visible);", false),
+        ("other.add(Visible);", false),
+    ] {
+        check_feedback_effect(
+            &format!(
+                r#"tag Visible()
+tag Hidden()
+prefab Seed {{ Visible }}
+prefab Other {{ Visible Hidden }}
+anchor : Seed {{}}
+other : Other {{}}
+fn count() -> i32 {{
+    mut total = 0;
+    for row: entity, Visible, !Hidden {{ total += 1; }}
+    return total;
+}}
+derive Count = count();
+system React when changed Count {{
+    println(Count);
+    {effect}
+}}
+system Finish in Shutdown {{ println("finished"); }}
+"#
+            ),
+            if rejected { "1\n" } else { "1\nfinished\n" },
+            rejected.then_some(effect),
+        );
+    }
+}
+
+#[test]
+fn aggregate_feedback_checks_pair_membership_before_the_edge_changes() {
+    for (effect, rejected, count) in [
+        ("left.add((Link, target));", true, 0),
+        ("other.add((Link, target));", false, 0),
+        ("spawn Seed {};", true, 0),
+        ("left.remove((Link, target));", true, 1),
+        ("despawn target;", true, 1),
+        ("left.add((Link, right));", true, 1),
+        ("left.add((Link, target));", false, 1),
+    ] {
+        let initial = if count == 0 { "" } else { "(Link, target)" };
+        check_feedback_effect(
+            &format!(
+                r#"relation Link(weight: i32 = 1) exclusive
+tag Counted()
+target {{}}
+right {{}}
+left {{ Counted {initial} }}
+other {{}}
+prefab Seed {{ Counted (Link, target) }}
+fn count() -> i32 {{
+    mut total = 0;
+    for edge: (Link, to), Counted {{ total += 1; }}
+    return total;
+}}
+derive Total = count();
+system React when changed Total {{
+    println(Total);
+    {effect}
+}}
+system Finish in Shutdown {{ println("finished"); }}
+"#
+            ),
+            &format!("{count}\n{}", if rejected { "" } else { "finished\n" }),
+            rejected.then_some(effect),
+        );
+    }
+}
+
+#[test]
+fn aggregate_feedback_checks_optional_presence_and_values_independently() {
+    for (initial, read, effect, rejected, total) in [
+        ("", "total += 1;", "anchor.add(Data, {2});", true, 0),
+        (
+            "Data: {1}",
+            "total += 1;",
+            "anchor.add(Data, {2});",
+            false,
+            1,
+        ),
+        (
+            "Data: {1}",
+            "total += data.value;",
+            "anchor.add(Data, {2});",
+            true,
+            1,
+        ),
+        ("Data: {1}", "total += 1;", "anchor.remove(Data);", true, 1),
+    ] {
+        check_feedback_effect(
+            &format!(
+                r#"struct Data(value: i32)
+anchor {{ {initial} }}
+fn count() -> i32 {{
+    mut total = 0;
+    for row: entity, input: ?Data {{
+        if let data = input {{ {read} }}
+    }}
+    return total;
+}}
+derive Total = count();
+system React when changed Total {{
+    println(Total);
+    {effect}
+}}
+system Finish in Shutdown {{ println("finished"); }}
+"#
+            ),
+            &format!("{total}\n{}", if rejected { "" } else { "finished\n" }),
+            rejected.then_some(effect),
+        );
+    }
+}
+
+#[test]
+fn aggregate_feedback_follows_projection_membership_through_nested_filters() {
+    for (receiver, rejected) in [("anchor", true), ("other", false)] {
+        let effect = format!("{receiver}.add(Hidden);");
+        check_feedback_effect(
+            &format!(
+                r#"tag Visible()
+tag Hidden()
+tag Selected()
+anchor {{ Visible Selected }}
+other {{ Selected }}
+derive View for (Visible, !Hidden) {{ value = 1; }}
+derive SelectedView for (view: View, Selected) {{ value = view.value; }}
+fn count() -> i32 {{
+    mut total = 0;
+    for view: SelectedView {{ total += 1; }}
+    return total;
+}}
+derive Total = count();
+system React when changed Total {{
+    println(Total);
+    {effect}
+}}
+system Finish in Shutdown {{ println("finished"); }}
+"#
+            ),
+            if rejected { "1\n" } else { "1\nfinished\n" },
+            rejected.then_some(&effect),
+        );
+    }
+}
+
+#[test]
+fn events_keep_the_original_reaction_for_deferred_feedback() {
+    check_feedback_effect(
+        r#"mut health = 100;
+event Hit()
+event Damage()
+system React when changed health {
+    println(health);
+    emit Hit();
+}
+on Hit(hit) as Relay after React { emit Damage(); }
+on Damage(damage) as Apply after Relay { health -= 1; }
+"#,
+        "100\n",
+        Some("health -= 1;"),
+    );
+
+    for (requester, rejected) in [("first", true), ("second", false)] {
+        check_feedback_effect(
+            &format!(
+                r#"struct Data(value: i32)
+struct Selection(target: entity)
+event Write()
+left {{ Data: {{1}} }}
+right {{ Data: {{2}} }}
+first {{ Selection: {{left}} }}
+second {{ Selection: {{right}} }}
+fn value_of(target: entity) -> i32 {{
+    if let data = target[Data] {{ return data.value; }}
+    return 0;
+}}
+derive Label for (selection: Selection) {{ value = value_of(selection.target); }}
+system React for (row: entity, label: Label) when changed label.value {{
+    if row == {requester} {{ emit Write(); }}
+}}
+on Write(write) as Apply after React {{
+    if let data = left[Data] {{ data.value = 3; }}
+    println("handler finished");
+}}
+"#
+            ),
+            if rejected { "" } else { "handler finished\n" },
+            rejected.then_some("data.value = 3;"),
+        );
+    }
+}
+
+#[test]
+fn rejecting_an_event_guard_keeps_its_feedback_until_publication() {
+    check_feedback_effect(
+        r#"struct Data(value: i32)
+struct Selection(target: entity)
+event Write()
+left { Data: {1} }
+row { Selection: {left} }
+fn value_of(target: entity) -> i32 {
+    if let data = target[Data] { return data.value; }
+    return 0;
+}
+derive Label for (selection: Selection) { value = value_of(selection.target); }
+system React for (label: Label) when changed label.value { emit Write(); }
+fn accepts() -> bool {
+    left.remove(Data);
+    return false;
+}
+on Write(write) as Apply when accepts() after React { println("handler"); }
+"#,
+        "",
+        Some("left.remove(Data);"),
+    );
+}
+
+#[test]
+fn feedback_follows_a_retained_component_after_an_earlier_command_moves_it() {
+    for (receiver, rejected) in [("anchor", true), ("other", false)] {
+        let effect = format!("{receiver}.add(Data, {{2}});");
+        check_feedback_effect(
+            &format!(
+                r#"struct Data(value: i32)
+tag Extra()
+anchor {{ Data: {{1}} }}
+other {{ Data: {{1}} }}
+mut selected = anchor;
+fn value_of(chosen: entity) -> i32 {{
+    if let data = chosen[Data] {{ return data.value; }}
+    return 0;
+}}
+derive Total = value_of(selected);
+system React when changed Total {{
+    anchor.add(Extra);
+    {effect}
+}}
+"#
+            ),
+            "",
+            rejected.then_some(&effect),
+        );
+    }
+}
+
+#[test]
+fn feedback_matches_the_field_after_a_prior_handler_moves_it() {
+    for (receiver, rejected) in [("anchor", true), ("other", false)] {
+        check_feedback_effect(
+            &format!(
+                r#"struct Data(value: i32)
+tag Extra()
+anchor {{ Data: {{1}} }}
+other {{ Data: {{1}} }}
+mut selected = anchor;
+event Move()
+event Store()
+fn value_of(chosen: entity) -> i32 {{
+    if let data = chosen[Data] {{ return data.value; }}
+    return 0;
+}}
+derive Total = value_of(selected);
+system React when changed Total {{ emit Move(); }}
+on Move(move) as Relocate after React {{
+    anchor.add(Extra);
+    emit Store();
+}}
+on Store(store) as Write after Relocate {{
+    if let data = {receiver}[Data] {{ data.value = 2; }}
+    println("finished");
+}}
+"#
+            ),
+            if rejected { "" } else { "finished\n" },
+            rejected.then_some("data.value = 2;"),
+        );
+    }
+}
+
+#[test]
+fn state_hooks_keep_only_the_rows_that_requested_the_transition() {
+    for (requester, rejected) in [("first", true), ("second", false)] {
+        check_feedback_effect(
+            &format!(
+                r#"struct Data(value: i32)
+struct Selection(target: entity)
+state Mode {{ Initial, Next }}
+state Other {{ Idle, Ready }}
+left {{ Data: {{1}} }}
+right {{ Data: {{2}} }}
+first {{ Selection: {{left}} }}
+second {{ Selection: {{right}} }}
+fn value_of(target: entity) -> i32 {{
+    if let data = target[Data] {{ return data.value; }}
+    return 0;
+}}
+derive Label for (selection: Selection) {{ value = value_of(selection.target); }}
+system React for (row: entity, label: Label) when changed label.value {{
+    if row == {requester} {{ transition Mode.Next; }}
+}}
+on enter Mode.Next as Forward {{ transition Other.Ready; }}
+on enter Other.Ready as Write after Forward {{
+    if let data = left[Data] {{ data.value = 3; }}
+    println("hook finished");
+}}
+"#
+            ),
+            if rejected { "" } else { "hook finished\n" },
+            rejected.then_some("data.value = 3;"),
+        );
+    }
+}
+
+#[test]
 fn entity_only_aggregates_observe_empty_spawns_and_despawns() {
     let source = source(
         r#"

@@ -463,6 +463,15 @@ impl C<'_, '_> {
                     (value, col.availability != Availability::Always)
                 };
                 self.line(format_args!("l{} = {value};", local.index()));
+                if self.feedback_scans.binary_search(&id).is_ok() {
+                    self.capture_value_binding(
+                        true,
+                        &format!("q{id}_virtual_sources[q{id}_row]"),
+                        component.index(),
+                        "0",
+                        &format!("l{}", local.index()),
+                    );
+                }
                 self.binding_loan_checks(Site::Flow(scan.next), local, nullable);
             }
         }
