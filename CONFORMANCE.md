@@ -553,3 +553,85 @@ python3 examples/measure-scene.py
 
 Define `ENG_STATS` when compiling the generated C to print frame times,
 triangles, instances and draws once per second.
+
+### Lighting and bloom measurements
+
+[Lighting](examples/lighting.ecs) has 30 point lights, two shadow-enabled
+spots, the sun and several emissive meshes. The comparison used GCC
+`-O3` on Intel Arc integrated graphics with SDL 3.4.22 and Mesa
+26.3.2. The moving camera kept its orientation and advanced camera X
+from 5 by 0.006 units per tick, wrapping every 180 ticks. Each 1920 × 1080
+run submitted 360 frames and discarded the first 60. The Pine Hollow
+run advanced X by 0.02 per tick across the 100 × 100 grid at 1280 × 720
+and kept 180 samples.
+
+The harness substituted an sRGB offscreen target for the swapchain and
+waited on each submission after recording CPU time. CPU time covers ECS
+work and render command preparation. Mesa `INTEL_MEASURE=batch` provided
+Vulkan GPU timestamps. The direct C run used the same prepared scene
+and renderer, with subsequent camera updates issued through the native
+render interface. The plain runs used the same visible geometry with
+bloom and local lights absent and sun shadows disabled.
+
+| Scene | CPU p50 / p95 (ms) | GPU p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Plain, previous renderer | 0.105 / 0.185 | 0.097 / 0.186 |
+| Plain, current renderer | 0.068 / 0.112 | 0.097 / 0.133 |
+| Lighting, moving camera | 0.187 / 0.368 | 0.925 / 1.145 |
+| Lighting, direct C camera update | 0.165 / 0.302 | 0.920 / 1.089 |
+| Lighting, stationary camera | 0.119 / 0.201 | 0.861 / 1.120 |
+| Pine Hollow, moving camera | 0.166 / 0.277 | 1.116 / 1.475 |
+
+The lighting delta over the current plain renderer was 0.256 ms CPU
+and 1.012 ms GPU at p95. The stationary view built one light grid and
+four shadow maps, all during warm-up. The CPU-to-GPU upload count stayed
+at 16 from frame 60 through frame 360. Initial profiling attributed
+2.373 ms at p95 to filling tile lists directly in mapped transfer memory.
+The renderer fills them in normal CPU memory and then performs a
+sequential upload.
+The measured interval excludes display presentation and GPU fence wait.
+
+A separate run sampled user-space CPU counters over the same moving
+camera workload. Median cycles, branch misses and cache misses per
+frame were 204,639, 2,266 and 1,741 for the plain renderer, and
+396,718, 3,921 and 1,444 with lighting.
+
+The matching plain executable grew from 106,544 to 111,712 bytes.
+The lighting example built to 244,560 bytes and Pine Hollow to 276,760
+bytes. One warm build invocation took approximately 0.57, 0.66, 0.94
+and 1.03 seconds respectively, including C compilation and linking.
+
+The lighting polish was measured with the same scene inputs before and
+after the renderer changes. The two moving-camera trials reversed
+execution order. At 1080p, GPU p95 fell from 1.56–1.58 ms to 1.28–1.35 ms
+and CPU p95 from 0.36–0.41 ms to 0.30–0.34 ms. The stationary view
+went from 1.28 to 1.14 ms GPU p95 and retained one light-grid build and
+four shadow renders, all during warm-up. Pine Hollow at 1280 × 720
+measured 1.36 and 1.40 ms GPU p95, respectively, and 0.31 ms CPU p95
+in both runs. The moving-lighting executable grew from 244,560 to
+252,872 bytes. A warm build took about 0.95 seconds.
+
+Sun shadow selection uses camera distance and a configurable range. An
+offscreen check rotated a fixed camera in Port Soleil by 2° per frame and
+compared the same world rays 16° apart. With the previous 64-unit depth
+limit, the shadow of a whole tower disappeared. With `shadow_distance`
+set to 160, no tower shadow changed and the worst pair fell from 1.03% to
+0.42% changed pixels. The rest came from coplanar scene faces and
+aliased edges. A projection check over 4,000 random cameras and six
+rotations each found every sampled visible point inside its map and
+every sampled caster 900 units toward the sun retained.
+
+The second cascade grew from 512² to 2048² texels, or from 0.5 to 8 MiB
+per view. Three 1080p trials per version alternated the order and kept
+300 frames each. The table gives the range of the trial medians. GPU p95
+varied more between trials than between versions.
+
+| Scene | CPU p50 before / after (ms) | GPU p50 before / after (ms) |
+| --- | ---: | ---: |
+| Lighting, moving camera | 0.188–0.195 / 0.185–0.195 | 0.668–0.768 / 0.675–0.862 |
+| Port Soleil, rotating camera | 0.300–0.341 / 0.313–0.342 | 0.774–0.884 / 0.976–1.177 |
+
+The shadow tent groups each pair of taps through the
+[Vulkan comparison sampler](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-depth-compare-operation).
+The bloom composite reads two textures per pixel. The light grid
+projects tighter light bounds only for the retained candidates.

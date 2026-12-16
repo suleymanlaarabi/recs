@@ -2,20 +2,41 @@
 //! ECS storage. Rendering shares the template and computes the retained root poses.
 use super::pose::Pose;
 use crate::ir::{
-    Constant, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, SceneFloat, StaticKey,
+    Constant, ConstantId, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, SceneFloat,
+    StaticKey,
 };
 use crate::syntax::ast::Filter;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Bloom {
+    pub color: [u8; 3],
+    pub intensity: f32,
+}
+
+pub(super) struct LocalLight {
+    pub pose: Pose,
+    pub color: [u8; 3],
+    pub intensity: f32,
+    pub range: f32,
+    pub priority: i32,
+    pub angle: f32,
+    pub shadows: bool,
+    pub layers: u64,
+}
 
 pub(super) struct Leaf {
     pub pose: Pose,
     pub color: [u8; 3],
     pub layers: u64,
     pub mesh: usize,
+    pub bloom: Bloom,
+    pub casts: bool,
 }
 
 /// The meshes below one template root, in its local space.
 pub(super) struct Cells {
     pub leaves: Vec<Leaf>,
+    pub lights: Vec<LocalLight>,
     pub count: u32,
     pub root: Pose,
     /// Columns for position, rotation and scale. Absent ones use the root.
@@ -131,6 +152,9 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
         let mut parent = None;
         let mut color = [255; 3];
         let mut layers = 1;
+        let mut bloom = Bloom::default();
+        let mut casts = true;
+        let mut lights = Vec::new();
         let mut meshes = [false; Engine::PRIMITIVES.len()];
         for (entry, data) in entries(hir, index) {
             let varying = set.varying.iter().any(|value| value.entry == entry);
@@ -154,21 +178,76 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                 ));
             } else if let Some(mesh) = engine.meshes.iter().position(|&mesh| mesh == Some(id)) {
                 meshes[mesh] = true;
-            } else if role && let Some(value) = data.value {
-                let Constant::Record { fields, .. } = &hir.constants[value.index()] else {
-                    return None;
+            } else if Some(id) == engine.no_shadow_cast {
+                casts = false;
+            } else if [
+                engine.color,
+                engine.layers,
+                engine.bloom,
+                engine.point_light,
+                engine.spot_light,
+            ]
+            .contains(&Some(id))
+            {
+                let field = |value, offset: usize| {
+                    let Constant::Record { fields, .. } = &hir.constants[ConstantId::index(value)]
+                    else {
+                        unreachable!();
+                    };
+                    hir.constant_fields[fields.start as usize + offset]
                 };
-                let number = |offset: u32| {
-                    let id = hir.constant_fields[(fields.start + offset) as usize];
-                    match hir.constants[id.index()] {
-                        Constant::Int(value) => Some(value as u64),
-                        _ => None,
+                let get = |value, offset| &hir.constants[field(value, offset).index()];
+                let read_color = |value| {
+                    std::array::from_fn(|axis| match get(value, axis) {
+                        Constant::Int(byte) => *byte as u8,
+                        _ => unreachable!(),
+                    })
+                };
+                let value = data.value?;
+                let number = |offset| match get(value, offset) {
+                    Constant::F32(number) => *number,
+                    _ => unreachable!(),
+                };
+                if Some(id) == engine.color {
+                    color = read_color(value);
+                } else if Some(id) == engine.layers {
+                    let Constant::Int(mask) = get(value, 0) else {
+                        unreachable!()
+                    };
+                    layers = *mask as u64;
+                } else if Some(id) == engine.bloom {
+                    let intensity = number(1);
+                    if !(0. ..=16.).contains(&intensity) {
+                        return None;
                     }
-                };
-                if fields.len() == 3 {
-                    color = [number(0)? as u8, number(1)? as u8, number(2)? as u8];
+                    bloom = Bloom {
+                        color: read_color(field(value, 0)),
+                        intensity,
+                    };
                 } else {
-                    layers = number(0)?;
+                    let spot = Some(id) == engine.spot_light;
+                    let Constant::Int(priority) = get(value, 3) else {
+                        unreachable!()
+                    };
+                    let light = LocalLight {
+                        pose: Pose::default(),
+                        color: read_color(field(value, 0)),
+                        intensity: number(1),
+                        range: number(2),
+                        priority: *priority as i32,
+                        angle: if spot { number(4) } else { 0. },
+                        shadows: spot && matches!(get(value, 5), Constant::Bool(true)),
+                        layers: 0,
+                    };
+                    if !light.intensity.is_finite()
+                        || light.intensity < 0.
+                        || !light.range.is_finite()
+                        || light.range <= 0.
+                        || spot && !(light.angle > 0. && light.angle < 180.)
+                    {
+                        return None;
+                    }
+                    lights.push(light);
                 }
             }
         }
@@ -179,6 +258,7 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
             None => {
                 let mut cells = Cells {
                     leaves: Vec::new(),
+                    lights: Vec::new(),
                     count: set.count,
                     root: pose,
                     columns: Default::default(),
@@ -250,8 +330,18 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                         color,
                         layers,
                         mesh,
+                        bloom,
+                        casts,
                     });
                 }
+            }
+            for mut light in lights {
+                if !finite {
+                    return None;
+                }
+                light.pose = pose?;
+                light.layers = layers;
+                output[node.root].lights.push(light);
             }
         }
         nodes.push(node);
@@ -259,7 +349,7 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
     for cells in &output[start..] {
         cells.validate()?;
     }
-    output.retain(|cells| !cells.leaves.is_empty());
+    output.retain(|cells| !cells.leaves.is_empty() || !cells.lights.is_empty());
     Some(())
 }
 

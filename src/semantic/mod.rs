@@ -538,14 +538,20 @@ impl Checker<'_, '_> {
                         "Camera3d" => engine.camera = Some(id),
                         "View" => engine.view = Some(id),
                         "DirectionalLight" => engine.light = Some(id),
+                        "PointLight" => engine.point_light = Some(id),
+                        "SpotLight" => engine.spot_light = Some(id),
+                        "Bloom" => engine.bloom = Some(id),
+                        "NoShadowCast" => engine.no_shadow_cast = Some(id),
+                        "Color" => engine.color = Some(id),
+                        "RenderLayers" => engine.layers = Some(id),
                         "WindowInput" => engine.window_input = Some(id),
                         "WindowSize" => engine.window_size = Some(id),
                         _ => {}
                     }
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
-                        "Color" => 2,
-                        "DirectionalLight" => 4,
+                        "Color" | "Bloom" | "NoShadowCast" => 2,
+                        "DirectionalLight" | "PointLight" | "SpotLight" => 4,
                         "View" | "Camera3d" => 8,
                         "RenderLayers" => 2 | 4,
                         "Transform3d" => 2 | 4 | 8,

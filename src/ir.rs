@@ -469,6 +469,12 @@ pub(crate) struct Engine {
     pub camera: Option<DeclId>,
     pub view: Option<DeclId>,
     pub light: Option<DeclId>,
+    pub point_light: Option<DeclId>,
+    pub spot_light: Option<DeclId>,
+    pub bloom: Option<DeclId>,
+    pub no_shadow_cast: Option<DeclId>,
+    pub color: Option<DeclId>,
+    pub layers: Option<DeclId>,
     pub anchor: Option<Span>,
     pub host_work: [Option<DeclId>; 10],
     pub window_input: Option<DeclId>,
@@ -479,6 +485,9 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    pub const LOCAL_LIGHTS: u8 = 1;
+    pub const SHADOWS: u8 = 2;
+    pub const BLOOM: u8 = 4;
     pub const PRIMITIVES: [(&str, &str); 6] = [
         ("Cube", "BoxMesh"),
         ("Cylinder", "CylinderMesh"),
@@ -578,31 +587,85 @@ impl Engine {
         Self::can_have_component(hir, window)
     }
 
+    pub fn render_effects(&self, hir: &Hir) -> u8 {
+        let local = [self.point_light, self.spot_light]
+            .into_iter()
+            .flatten()
+            .any(|id| Self::can_have_component(hir, id));
+        let shadows = [(self.light, 3), (self.spot_light, 5)]
+            .into_iter()
+            .any(|(id, field)| {
+                id.is_some_and(|id| {
+                    Self::field_can_match(hir, id, field, |value| {
+                        !matches!(value, Constant::Bool(false))
+                    })
+                })
+            });
+        let bloom = self.bloom.is_some_and(|id| {
+            Self::field_can_match(hir, id, 1, |value| !matches!(value, Constant::F32(0.0)))
+        });
+        (u8::from(local) * Self::LOCAL_LIGHTS)
+            | (u8::from(shadows) * Self::SHADOWS)
+            | (u8::from(bloom) * Self::BLOOM)
+    }
+
+    fn field_can_match(
+        hir: &Hir,
+        component: DeclId,
+        offset: usize,
+        matches: impl Fn(&Constant) -> bool,
+    ) -> bool {
+        let field = FieldId(hir.declarations[component.index()].fields.start + offset as u32);
+        Self::can_have_matching_component(hir, component, Some(field), |entry| {
+            let Some(value) = entry.value else {
+                return true;
+            };
+            let Constant::Record { fields, .. } = &hir.constants[value.index()] else {
+                return true;
+            };
+            matches(&hir.constants[hir.constant_fields[fields.start as usize + offset].index()])
+        })
+    }
+
     pub fn can_have_component(hir: &Hir, component: DeclId) -> bool {
-        let has_component = |id: DeclId| {
-            hir.initial_entries[hir.declarations[id.index()].initial_entries.start as usize
-                ..hir.declarations[id.index()].initial_entries.end as usize]
+        Self::can_have_matching_component(hir, component, None, |_| true)
+    }
+
+    fn can_have_matching_component(
+        hir: &Hir,
+        component: DeclId,
+        field: Option<FieldId>,
+        matches: impl Fn(&InitialEntry) -> bool,
+    ) -> bool {
+        let has_component = |index: usize| {
+            let entries = hir.declarations[index].initial_entries.clone();
+            hir.initial_entries[entries.start as usize..entries.end as usize]
                 .iter()
-                .any(|entry| entry.key == StaticKey::Component(component))
+                .any(|entry| entry.key == StaticKey::Component(component) && matches(entry))
         };
         hir.declaration_info.iter().enumerate().any(|(index, decl)| {
-            matches!(decl.kind, DeclarationKind::Entity) && has_component(DeclId::from_index(index))
+            matches!(decl.kind, DeclarationKind::Entity) && has_component(index)
         }) || hir.analysis.bodies.iter()
             .filter(|body| body.boundary.is_some())
             .flat_map(|body| hir.effects(body.effects.clone()))
             .any(|effect| match effect.kind {
-            EffectKind::Structure(Structural::Reserve(prefab)) => {
-                prefab.is_some_and(has_component)
-                    || matches!(effect.site, Site::Value(value) if
-                        matches!(&hir.values[value.index()].operation, Operation::Spawn(_, entries) if
-                            hir.entries[entries.start as usize..entries.end as usize]
-                                .iter().any(|entry| entry.key == Key::Component(component))))
-            }
-            EffectKind::Structure(Structural::Add(access)) => {
-                hir.analysis.accesses[access.index()].root.resource() == Some(component)
-            }
-            _ => false,
-        })
+                EffectKind::Structure(Structural::Reserve(prefab)) => {
+                    prefab.is_some_and(|id| has_component(id.index()))
+                        || matches!(effect.site, Site::Value(value) if
+                            matches!(&hir.values[value.index()].operation, Operation::Spawn(_, entries) if
+                                hir.entries[entries.start as usize..entries.end as usize]
+                                    .iter().any(|entry| entry.key == Key::Component(component))))
+                }
+                EffectKind::Structure(Structural::Add(access)) => {
+                    hir.analysis.accesses[access.index()].root.resource() == Some(component)
+                }
+                EffectKind::Access(access, AccessMode::Write) if field.is_some() => {
+                    let path = &hir.analysis.accesses[access.index()];
+                    path.root.resource() == Some(component)
+                        && path.fields.first().is_none_or(|written| Some(*written) == field)
+                }
+                _ => false,
+            })
     }
 }
 

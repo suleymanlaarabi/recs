@@ -6,7 +6,12 @@ struct Transform3d(position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Ve
 struct Window(title: string = "RECS", width: u32 = 960, height: u32 = 540,
               clear: Color = Color {18, 22, 32}, close_on_request: bool = true)
 struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
-struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0)
+struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0,
+                        shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64)
+struct PointLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0)
+struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0,
+                 outer_angle_degrees: f32 = 60, shadows: bool = false)
+struct Bloom(color: Color = Color {}, intensity: f32 = 1)
 struct RenderLayers(mask: u64 = 1)
 tag BoxMesh()
 tag CylinderMesh()
@@ -15,6 +20,7 @@ tag TorusMesh()
 tag ConeMesh()
 tag TriangularPrismMesh()
 tag KeepAlive()
+tag NoShadowCast()
 
 relation View(x: f32 = 0, y: f32 = 0, width: f32 = 1, height: f32 = 1,
               order: i32 = 0, layers: u64 = 1, enabled: bool = true)
@@ -57,7 +63,8 @@ prefab TriangularPrism : Mesh3d {
 
 struct PhysicalKeys(A: u16 = 4, D: u16 = 7, S: u16 = 22, W: u16 = 26,
                     Escape: u16 = 41, LeftShift: u16 = 225, RightShift: u16 = 229, Space: u16 = 44,
-                    Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82)
+                    LeftCtrl: u16 = 224, RightCtrl: u16 = 228,
+                    Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82, N: u16 = 17)
 struct MouseButtons(Left: u16 = 1, Middle: u16 = 2, Right: u16 = 3)
 const Key = PhysicalKeys {};
 const MouseButton = MouseButtons {};
@@ -82,9 +89,11 @@ fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
 fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
 fn __engine_window(id: entity, window: &Window) {}
-fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8) {}
+fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8, bloom: &Bloom, casts: bool) {}
 
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
+fn __engine_point(id: entity, transform: &Transform3d, light: &PointLight, layers: u64) {}
+fn __engine_spot(id: entity, transform: &Transform3d, light: &SpotLight, layers: u64) {}
 fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: &Camera3d, view: &View) {}
 fn __engine_keep_alive() {}
 fn __engine_close_requested(window: entity) -> bool { return false; }
@@ -92,13 +101,21 @@ fn __engine_close_requested(window: entity) -> bool { return false; }
 phase __engine_frame after Update
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
-query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers)
-query __engine_cylindermesh_rows(id: entity, transform: Transform3d, CylinderMesh, color: ?Color, layers: ?RenderLayers)
-query __engine_spheremesh_rows(id: entity, transform: Transform3d, SphereMesh, color: ?Color, layers: ?RenderLayers)
-query __engine_torusmesh_rows(id: entity, transform: Transform3d, TorusMesh, color: ?Color, layers: ?RenderLayers)
-query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers)
-query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_boxmesh_uncast_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_cylindermesh_rows(id: entity, transform: Transform3d, CylinderMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_cylindermesh_uncast_rows(id: entity, transform: Transform3d, CylinderMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_spheremesh_rows(id: entity, transform: Transform3d, SphereMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_spheremesh_uncast_rows(id: entity, transform: Transform3d, SphereMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_torusmesh_rows(id: entity, transform: Transform3d, TorusMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_torusmesh_uncast_rows(id: entity, transform: Transform3d, TorusMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_conemesh_uncast_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_triangularprismmesh_uncast_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
+query __engine_point_rows(id: entity, transform: Transform3d, light: PointLight, layers: ?RenderLayers)
+query __engine_spot_rows(id: entity, transform: Transform3d, light: SpotLight, layers: ?RenderLayers)
 query __engine_view_rows(window: entity, view: (View, as __engine_target_camera))
 query __engine_stale_input(id: entity, WindowInput, !Window)
 query __engine_stale_size(id: entity, WindowSize, !Window)
@@ -114,47 +131,113 @@ system __engine_sync in __engine_frame {
 }
 
 system __engine_meshes in __engine_frame {
-    for id, transform, color, layers in __engine_boxmesh_rows {
+    for id, transform, color, layers, bloom in __engine_boxmesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 0);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 0, &glow, true);
     }
-    for id, transform, color, layers in __engine_cylindermesh_rows {
+    for id, transform, color, layers, bloom in __engine_boxmesh_uncast_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 1);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 0, &glow, false);
     }
-    for id, transform, color, layers in __engine_spheremesh_rows {
+    for id, transform, color, layers, bloom in __engine_cylindermesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 2);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 1, &glow, true);
     }
-    for id, transform, color, layers in __engine_torusmesh_rows {
+    for id, transform, color, layers, bloom in __engine_cylindermesh_uncast_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 3);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 1, &glow, false);
     }
-    for id, transform, color, layers in __engine_conemesh_rows {
+    for id, transform, color, layers, bloom in __engine_spheremesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 4);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 2, &glow, true);
     }
-    for id, transform, color, layers in __engine_triangularprismmesh_rows {
+    for id, transform, color, layers, bloom in __engine_spheremesh_uncast_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_mesh(id, &transform, &tint, mask, 5);
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 2, &glow, false);
+    }
+    for id, transform, color, layers, bloom in __engine_torusmesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 3, &glow, true);
+    }
+    for id, transform, color, layers, bloom in __engine_torusmesh_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 3, &glow, false);
+    }
+    for id, transform, color, layers, bloom in __engine_conemesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 4, &glow, true);
+    }
+    for id, transform, color, layers, bloom in __engine_conemesh_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 4, &glow, false);
+    }
+    for id, transform, color, layers, bloom in __engine_triangularprismmesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 5, &glow, true);
+    }
+    for id, transform, color, layers, bloom in __engine_triangularprismmesh_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, 5, &glow, false);
     }
 }
 
@@ -163,6 +246,16 @@ system __engine_lights in __engine_frame {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
         __engine_light(id, &transform, &light, mask);
+    }
+    for id, transform, light, layers in __engine_point_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_point(id, &transform, &light, mask);
+    }
+    for id, transform, light, layers in __engine_spot_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_spot(id, &transform, &light, mask);
     }
 }
 

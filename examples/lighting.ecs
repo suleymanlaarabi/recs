@@ -1,0 +1,102 @@
+use engine;
+
+screen : Window {
+    title: "Lighting"
+    size: {1920, 1080}
+    clear: #151929
+    camera : Camera3d { position: {5, 5, 12} look_at: {0, 0.7, 0} }
+}
+sun : DirectionalLight { rotation: {-52deg, 26deg, 0} intensity: 0 ambient: 0.065 shadows: true }
+
+ground : Cube { scale: {23, 0.25, 30} color: #777e8a }
+blocker : Cube { position: {0, 0.9, 0} scale: {1.4, 1.8, 1.4} color: #ab724f }
+
+signal : Cube {
+    position: {4.15, 1.2, 0.55}
+    scale: 0.9
+    rotation: {30deg, 45deg, 0}
+    color: #ffffff
+    Bloom: {color: #79ffe8, intensity: 1.6}
+}
+
+street_lamp : Spatial {
+    position: {-3, 0, 2.5}
+    Cylinder { position: {0, 1.6, 0} scale: {0.15, 3.2, 0.15} color: #423c36 }
+    Cube {
+        position: {0.2, 3.1, 0}
+        scale: {0.4, 0.12, 0.35}
+        color: #fff5d8
+        NoShadowCast
+        Bloom: {color: #ffba68, intensity: 0.9}
+    }
+    SpotLight {
+        position: {0.3, 3, 0}
+        look_at: {0.8, 0, -1.2}
+        color: #ffc078
+        intensity: 2.6
+        range: 8
+        outer_angle_degrees: 71
+        priority: 2
+        shadows: true
+    }
+}
+
+house : Spatial {
+    position: {2.6, 0, -3.4}
+    Cube { position: {0, 1, 0} scale: {2.8, 2, 2} color: #a88c72 }
+    Cube {
+        position: {0, 1.3, 1.04}
+        scale: {1.1, 0.7, 0.08}
+        color: #fff0c8
+        NoShadowCast
+        Bloom: {color: #ffb268, intensity: 0.85}
+    }
+    SpotLight {
+        position: {0, 1.3, 1.11}
+        look_at: {-0.35, 0, 3.2}
+        color: #ffb260
+        intensity: 3.2
+        range: 5.5
+        outer_angle_degrees: 87
+        priority: 1
+        shadows: true
+    }
+}
+
+prefab GardenLamp : Spatial {
+    Sphere {
+        position: {0, 0.72, 0}
+        scale: 0.19
+        color: #dadfff
+        Bloom: {color: #82a8ff, intensity: 0.65}
+    }
+    Cylinder { position: {0, 0.32, 0} scale: {0.07, 0.64, 0.07} color: #514854 }
+    PointLight { position: {0, 0.81, 0} color: #8eafff intensity: 1.25 range: 2.0 }
+}
+
+// 30 point lights and two spots, shared across repeated instances.
+for x in 0..6 {
+    for z in 0..5 {
+        GardenLamp { position: {x * 2.1 - 5.9, 0, -z * 1.55 - 1} }
+    }
+}
+
+mut night = true;
+system DayNight {
+    if key_pressed(screen, Key.N) {
+        night = !night;
+        if let source = sun[DirectionalLight] {
+            if night {
+                source.intensity = 0.0;
+                source.ambient = 0.065;
+            } else {
+                source.intensity = 0.6;
+                source.ambient = 0.25;
+            }
+        }
+        if let window = screen[Window] {
+            if night { window.clear = #151929; }
+            else { window.clear = #869ebd; }
+        }
+    }
+}

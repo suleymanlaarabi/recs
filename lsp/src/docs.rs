@@ -76,7 +76,11 @@ pub fn engine(name: &str) -> Option<&'static str> {
     Some(match name {
         "Window" => "Configures a native window. In `name : Window { ... }`, use `size: {width, height}` for its initial size in logical pixels and `clear` for its background. Attach a camera with `(View, camera)`.",
         "Camera3d" => "Configures a perspective camera. Its view comes from the entity's `Transform3d`. A `View` relation attaches it to a window.",
-        "DirectionalLight" => "Lights the scene from a fixed direction. The entity's rotation sets the direction.",
+        "DirectionalLight" => "Lights the scene from local -Z. Set `shadows: true` to cast shadows up to `shadow_distance` world units from the camera, 64 by default. `ambient` sets the uniform fill from zero to one and defaults to 0.25.",
+        "PointLight" => "Lights nearby surfaces in every direction up to its `range` in world units.",
+        "SpotLight" => "Lights a cone along local -Z. Use `look_at` to aim it and `shadows: true` to request a shadow map.",
+        "Bloom" => "Adds a colored halo to a visible mesh. Its `intensity` is between zero and sixteen. Local lights illuminate nearby surfaces.",
+        "NoShadowCast" => "Keeps a mesh out of shadow maps. The mesh still receives shadows.",
         "Color" => "An RGB color with three 8-bit channels. A literal such as `#afdbea` initializes all three channels.",
         _ => return None,
     })

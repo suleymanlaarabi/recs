@@ -29,21 +29,48 @@ impl C<'_, '_> {
         self.services.math = true;
         self.services.failure = true;
         let interface = format!(
-            "#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n{}{}",
+            "#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n#define ENG_EFFECTS {}\n{}{}",
             self.module.engine_input,
             u8::from(engine.hierarchy()),
+            self.module.engine_effects,
             include_str!("../runtime/engine_math.c"),
             include_str!("../runtime/engine_api.c"),
         );
         self.out.push_str(&interface);
         let start = self.out.len();
-        self.out.push_str("#include <SDL3/SDL.h>\n");
         self.out
-            .push_str(include_str!("../runtime/engine_shaders.inc"));
-        self.out.push_str(include_str!("../runtime/engine.c"));
+            .push_str("#include <SDL3/SDL.h>\n#include <float.h>\n");
+        let effects = self.module.engine_effects;
+        for section in include_str!("../runtime/engine_shaders.inc")
+            .split("/* shader ")
+            .skip(1)
+        {
+            let (flags, code) = section.split_once(" */\n").unwrap();
+            let (required, stride) = flags.split_once(' ').unwrap();
+            let required: u8 = required.parse().unwrap();
+            let stride: u8 = stride.parse().unwrap();
+            if effects & required == required
+                && (stride == 2 || u8::from(effects & Engine::BLOOM != 0) == stride)
+            {
+                self.out.push_str(code);
+            }
+        }
+        let (before, after) = include_str!("../runtime/engine.c")
+            .split_once("/* Engine lighting and bloom implementation. */")
+            .unwrap();
+        self.out.push_str(before);
+        if self.module.engine_effects != 0 {
+            self.out
+                .push_str(include_str!("../runtime/engine_effects.c"));
+        }
+        self.out.push_str(after);
         let end = self.out.len();
         super::engine_meshes::emit(&mut self.out, self.module.engine_meshes);
-        super::engine_cells::emit(&mut self.out, &self.module.engine_cells);
+        super::engine_cells::emit(
+            &mut self.out,
+            &self.module.engine_cells,
+            self.module.engine_effects,
+        );
         let mutable = self
             .module
             .commands
@@ -65,6 +92,9 @@ impl C<'_, '_> {
             ".vertex_bytes = sizeof(eng_vertices) - 1, .index_bytes = sizeof(eng_indices) - 1,"
         ));
         if !cells.is_empty() {
+            if self.module.engine_effects & Engine::LOCAL_LIGHTS != 0 {
+                self.line(format_args!(".light_leaves = eng_light_leaves,"));
+            }
             self.line(format_args!(
                 ".leaves = eng_leaves, .groups = eng_groups, .sets = eng_sets,"
             ));
@@ -229,7 +259,12 @@ impl C<'_, '_> {
                 "eng_begin_meshes()",
                 "eng_finish_meshes()",
             ),
-            (4, Engine::LIGHTS, "eng_light_count = 0", ""),
+            (
+                4,
+                Engine::LIGHTS,
+                "eng_begin_lights()",
+                "eng_finish_lights()",
+            ),
             (8, Engine::VIEWS, "eng_view_count = 0", "eng_finish_views()"),
         ] {
             self.line(format_args!("if (eng_dirty & {flag}u) {{"));
@@ -316,22 +351,56 @@ impl C<'_, '_> {
                     args[0].0
                 )
             }
-            "__engine_mesh" => format!(
-                "eng_add_mesh({}, {}, {}, {});",
-                world_pose(0, 1, 2),
-                record(2, "eng_color", 3),
-                args[3].0,
-                args[4].0
-            ),
+            "__engine_mesh" => {
+                let bloom = if self.module.engine_effects & Engine::BLOOM != 0 {
+                    let color = component(5, 0, "eng_color", 3);
+                    let (intensity, _) = member(5, 1);
+                    format!("(eng_bloom){{{color}, {intensity}}}")
+                } else {
+                    "(eng_bloom){0}".into()
+                };
+                format!(
+                    "eng_add_mesh({}, {}, {}, {}, {bloom}, {});",
+                    world_pose(0, 1, 2),
+                    record(2, "eng_color", 3),
+                    args[3].0,
+                    args[4].0,
+                    args[6].0,
+                )
+            }
             "__engine_light" => {
                 let color = component(2, 0, "eng_color", 3);
                 let (intensity, _) = member(2, 1);
                 let (priority, _) = member(2, 2);
+                let (shadows, _) = member(2, 3);
+                let (ambient, _) = member(2, 4);
+                let (shadow_distance, _) = member(2, 5);
                 format!(
-                    "eng_add_light({}, {}, {color}, {intensity}, {priority}, {});",
+                    "eng_add_light({}, {}, {color}, {intensity}, {priority}, {}, {shadows}, {ambient}, {shadow_distance});",
                     args[0].0,
                     world_pose(0, 1, 4),
                     args[3].0
+                )
+            }
+            "__engine_point" | "__engine_spot" => {
+                if self.module.engine_effects & Engine::LOCAL_LIGHTS == 0 {
+                    return true;
+                }
+                let color = component(2, 0, "eng_color", 3);
+                let (intensity, _) = member(2, 1);
+                let (range, _) = member(2, 2);
+                let (priority, _) = member(2, 3);
+                let (angle, shadows) = if name == "__engine_spot" {
+                    (member(2, 4).0, member(2, 5).0)
+                } else {
+                    ("0".into(), "false".into())
+                };
+                format!(
+                    "eng_add_local_light({}, {}, {color}, {intensity}, {range}, {priority}, {}, {angle}, {shadows}, {});",
+                    args[0].0,
+                    world_pose(0, 1, 4),
+                    args[3].0,
+                    name == "__engine_spot",
                 )
             }
             "__engine_view" => format!(

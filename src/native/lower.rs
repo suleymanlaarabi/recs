@@ -163,6 +163,11 @@ fn lower_bodies<'a, 'p>(
             engine: hir.engine.as_ref(),
             engine_graphics,
             engine_cells: Vec::new(),
+            engine_effects: hir
+                .engine
+                .as_ref()
+                .filter(|_| engine_graphics)
+                .map_or(0, |engine| engine.render_effects(hir)),
             engine_meshes: hir.engine.as_ref().map_or(
                 [false; crate::ir::Engine::PRIMITIVES.len()],
                 |engine| {

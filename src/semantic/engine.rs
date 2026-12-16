@@ -42,9 +42,14 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
                 && y + height <= 1.0))
                 .then_some("View rectangle must be nonempty and inside the normalized Window")
         } else if resource == engine.light {
-            let intensity = float(1);
-            (!intensity.is_finite() || intensity < 0.0)
-                .then_some("DirectionalLight intensity must be finite and nonnegative")
+            let (intensity, shadow_distance) = (float(1), float(5));
+            if !intensity.is_finite() || intensity < 0.0 {
+                Some("DirectionalLight intensity must be finite and nonnegative")
+            } else if !shadow_distance.is_finite() || shadow_distance <= 0.0 {
+                Some("DirectionalLight shadow_distance must be finite and positive")
+            } else {
+                None
+            }
         } else {
             None
         };

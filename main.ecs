@@ -1,14 +1,11 @@
 use engine;
 
-const focus = Vec3 {0, 1.34, 0};
-
-camera {
-    Transform3d: {position: Vec3 {y: 0.55, z: 6}}
-    Camera3d: {}
+camera : Camera3d {
+    position: {18, 29, 33}
+    rotation: {-36deg, 30deg, 0}
 }
-
 screen : Window {
-    title: "Pine Hollow"
+    title: "Port Soleil"
     size: {1280, 720}
     clear: #afdbea
 
@@ -16,154 +13,943 @@ screen : Window {
 }
 
 sun : DirectionalLight {
-    rotation: {-49deg, 32deg, 0}
+    rotation: {-44deg, -52deg, 0}
     intensity: 1.12
+    shadows: true
+    shadow_distance: 160
 }
 
-prefab Timber : Cube { color: #66372c }
-prefab Plaster : Cube { color: #ffdea4 }
-prefab Glass : Cube { color: #59beca }
-prefab Stone : Cube { color: #cbb290 }
+prefab Pane : Cube { color: #236087 NoShadowCast }
+prefab Trim : Cube { color: #fff0cb }
+prefab Glow : Cube { color: #ffce75 Bloom: {color: #ffb74c, intensity: 0.62} NoShadowCast }
 
-prefab FlowerWindow : Spatial {
-    Timber { scale: {1.26, 1.45, 0.13} }
-    Glass { position: {0, 0, 0.08} scale: {1.05, 1.23, 0.06} }
-    Plaster { position: {0, 0, 0.12} scale: {0.07, 1.28, 0.06} }
-    Plaster { position: {0, 0, 0.12} scale: {1.09, 0.07, 0.06} }
+// One floor spans two local units, about three metres.
+tag Occupied()
+query Rooms(light: Bloom, tint: Color, Occupied)
 
-    planter : Spatial {
-        position: {0, -0.75, 0.16}
-        Cube { scale: {1.4, 0.25, 0.42} color: #d4432d }
-        Cube { position: {0, 0.15, 0.02} scale: {1.29, 0.13, 0.37} color: #418e41 }
-        Sphere { position: {-0.42, 0.27, 0.1} scale: 0.23 color: #ffc33b }
-        Sphere { position: {0, 0.28, 0.1} scale: 0.26 color: #ff656f }
-        Sphere { position: {0.42, 0.27, 0.1} scale: 0.23 color: #fff2c5 }
-    }
+prefab Room : Cube {
+    Occupied
+    color: #387699
+    Bloom: {color: #ffc471, intensity: 0}
+    NoShadowCast
 }
 
-prefab Door : Spatial {
-    Timber { scale: {1.31, 2.47, 0.22} }
-    Cube { position: {0, 0, 0.13} scale: {1.05, 2.21, 0.1} color: #1b807d }
-    Plaster { position: {0, 0.57, 0.19} scale: {0.75, 0.69, 0.06} }
-    Glass { position: {0, 0.57, 0.23} scale: {0.63, 0.57, 0.04} }
-    Plaster { position: {0, 0.57, 0.26} scale: {0.05, 0.58, 0.04} }
-    handle : Sphere { position: {0.35, -0.12, 0.22} scale: 0.17 color: #ffb51e }
-}
-
-prefab Roof : Spatial {
-    gable : TriangularPrism {
-        position: {0, 1, 0}
-        rotation: {-90deg, 0, 0}
-        scale: {5, 4, 2}
-        color: #ffdea4
-    }
+// Origin at the threshold. The door opens toward local +Z.
+prefab Entrance : Spatial {
+    Cube { position: {0, 0.81, 0.07} scale: {1.72, 1.62, 0.17} color: #203348 }
     for side in [-1, 1] {
-        Cube {
-            position: {side * 1.45, 0.92, 0}
-            rotation: {0, 0, -38.66deg * side}
-            scale: {3.8, 0.21, 4.85}
-            color: #d4432d
-        }
-        Cube {
-            position: {side * 1.45, 0.84, 2.44}
-            rotation: {0, 0, -38.66deg * side}
-            scale: {3.84, 0.24, 0.16}
-            color: #873125
-        }
-        Timber { position: {side * 2.9, -0.27, 0} scale: {0.18, 0.24, 5} }
-        for i in 1..5 {
-            Cube {
-                position: {side * i * 0.58, 2.22 - i * 0.464, 0}
-                scale: {0.09, 0.08, 4.81}
-                color: #b53626
-            }
-        }
+        Pane { position: {side * 0.39, 0.87, 0.17} scale: {0.7, 1.27, 0.05} color: #478aaa }
+        Trim { position: {side * 0.11, 0.72, 0.23} scale: {0.047, 0.42, 0.08} }
+        Trim { position: {side * 0.88, 0.83, 0.11} scale: {0.1, 1.66, 0.3} }
     }
-    ridge : Cube { position: {0, 2.08, 0} scale: {0.22, 0.19, 5.02} color: #d4432d }
-
-    chimney : Spatial {
-        position: {1.54, 1.28, -0.85}
-        Cube { scale: {0.67, 2.1, 0.72} color: #9d4934 }
-        Stone { position: {0, 1.06, 0} scale: {0.87, 0.2, 0.92} }
-        Timber { position: {0, 1.17, 0} scale: {0.54, 0.04, 0.59} }
-    }
-    skylight : Spatial {
-        position: {0, 0.77, 2.04}
-        rotation: {90deg, 0, 0}
-        Cylinder { scale: {0.88, 0.09, 0.88} color: #59beca }
-        Torus { position: {0, 0.06, 0} scale: {1.1, 0.65, 1.1} color: #793e27 }
-    }
+    Trim { position: {0, 1.66, 0.18} scale: {1.96, 0.1, 0.5} }
+    Cube { position: {0, 0.035, 0.39} scale: {1.96, 0.07, 0.81} color: #897b70 }
 }
 
-prefab Cottage : Spatial {
-    walls : Plaster { position: {0, 1.5, 0} scale: {5, 3, 4} }
-    Stone { position: {0, 0.19, 0} scale: {5.14, 0.38, 4.14} }
-    Timber { position: {0, 2.9, 0} scale: {5.16, 0.22, 4.2} }
-    roof : Roof { position: {0, 3, 0} }
-    door : Door { position: {0, 1.26, 2.09} }
-    Stone { position: {0, 0.13, 2.45} scale: {1.58, 0.26, 0.72} }
+prefab Condenser : Spatial {
+    Cube { position: {0, 0.1, 0} scale: {1.46, 0.2, 1.64} color: #435062 }
+    Trim { position: {0, 0.53, 0} scale: {1.7, 0.72, 1.88} }
+    Cylinder { position: {0, 0.91, 0} scale: {1.42, 0.08, 1.42} color: #86969b }
+    Cylinder { position: {0, 0.96, 0} scale: {1.28, 0.04, 1.28} color: #213444 }
+    for angle in [0deg, 60deg, 120deg] {
+        Cube { position: {0, 0.99, 0} rotation: {0, angle, 0} scale: {1.2, 0.04, 0.16} color: #52697a }
+    }
+    Cylinder { position: {0, 1.02, 0} scale: {0.36, 0.06, 0.36} color: #acb7bd }
     for side in [-1, 1] {
-        Timber { position: {side * 2.43, 1.5, 2} scale: {0.19, 3, 0.18} }
-        FlowerWindow { position: {side * 1.55, 1.63, 2.04} }
-        FlowerWindow { position: {side * 2.54, 1.63, 0} rotation: {0, side * 90deg, 0} }
+        for y in [0.34, 0.49, 0.64, 0.79] {
+            Cube { position: {0, y, side * 0.94} scale: {1.36, 0.055, 0.05} color: #586976 }
+        }
     }
 }
 
-prefab Pine(height: f32 = 4) : Spatial {
-    Cylinder { scale: {2, 0.025, 1.7} color: #6fa84c }
-    Cylinder { position: {0, height * 0.15, 0} scale: {0.38, height * 0.3, 0.38} color: #6c4129 }
-    Cone { position: {0, height * 0.45, 0} scale: {2.4, height * 0.55, 2.4} color: #1e745e }
-    Cone { position: {0, height * 0.725, 0} scale: {1.8, height * 0.625, 1.8} color: #349d6f }
-}
-
-prefab Mushroom : Spatial {
-    Cylinder { position: {0, 0.2, 0} scale: {0.21, 0.4, 0.21} color: #fff2c8 }
-    Sphere { position: {0, 0.4, 0} scale: {0.6, 0.39, 0.6} color: #ee462e }
-    Sphere { position: {0, 0.53, 0.17} scale: 0.12 color: #ffdea4 }
-}
-
-prefab Island : Spatial {
-    Cylinder { position: {0, -0.5, 0} scale: {13, 0.8, 10.6} color: #9b6645 }
-    Cylinder { position: {0, -0.15, 0} scale: {13.2, 0.3, 10.8} color: #98c762 }
-    house : Cottage {}
-
-    garden {
-        Pine { position: {-4.3, 0, -1.5} scale: 1.28 }
-        Pine(height: 3.8) { position: {-4.65, 0, 0.78} scale: 0.84 }
-        Pine { position: {3.88, 0, -2.05} scale: 1.12 }
-        Pine { position: {5.15, 0, -0.37} scale: 0.68 }
-        Mushroom { position: {3.12, 0, 2.85} scale: 0.96 }
-        Mushroom { position: {3.59, 0, 2.59} scale: 0.64 }
-        Mushroom { position: {-2.7, 0, 3.18} scale: 0.72 }
-        with Color: #3e9249 {
-            Sphere { position: {-2.8, 0.37, 2.11} scale: 1.33 }
-            Sphere { position: {2.87, 0.32, 1.92} scale: 1.21 }
-            Sphere { position: {-2.23, 0.21, 2.58} scale: 0.8 color: #64b145 }
-            Sphere { position: {3.38, 0.18, 1.43} scale: 0.82 color: #64b145 }
+prefab Solar : Spatial {
+    for x in [-1.25, 1.25] {
+        Cube { position: {x, 0.26, 0.67} scale: {0.12, 0.52, 0.12} color: #677489 }
+        Cube { position: {x, 0.09, -0.65} scale: {0.12, 0.18, 0.12} color: #677489 }
+    }
+    Spatial {
+        position: {0, 0.41, 0}
+        rotation: {-16deg, 0, 0}
+        Cube { scale: {3.68, 0.14, 1.87} color: #abbac8 }
+        Pane { position: {0, 0.08, 0} scale: {3.54, 0.04, 1.74} color: #164277 }
+        for i in 0..7 {
+            Pane { position: {-1.32 + i * 0.44, 0.11, 0} scale: {0.023, 0.026, 1.74} color: #7797b7 }
         }
-        with Color: #e7d2aa {
-            for i in 0..4 {
-                Cylinder { position: {i * i * 0.1, 0.04, 3.16 + i * 0.59} scale: {1.05, 0.1, 0.5} }
+        for z in [-0.43, 0, 0.43] {
+            Pane { position: {0, 0.11, z} scale: {3.54, 0.026, 0.024} color: #7797b7 }
+        }
+    }
+}
+
+// Mount on a wall facing local +Z, centered on the opening.
+prefab Casement : Spatial {
+    Trim { position: {0, 0.32, 0.18} scale: {1.42, 0.065, 0.08} NoShadowCast }
+    Trim { position: {0, 0, 0.035} scale: {1.58, 1.43, 0.1} }
+    Pane { position: {0, 0, 0.09} scale: {1.36, 1.22, 0.08} }
+    Trim { position: {0, 0, 0.18} scale: {0.085, 1.26, 0.08} NoShadowCast }
+    Trim { position: {0, -0.69, 0.14} scale: {1.73, 0.13, 0.45} }
+}
+
+prefab FlowerBox : Spatial {
+    Cube { position: {0, 0.13, 0} scale: {1.6, 0.26, 0.46} color: #a64b34 }
+    Cube { position: {0, 0.32, 0} scale: {1.68, 0.23, 0.52} color: #479442 }
+    for x in [-0.55, 0, 0.55] {
+        Sphere { position: {x, 0.46, 0.1} scale: 0.29 color: #ff414c }
+    }
+}
+
+prefab Flats(const floors: u32, paint: Color, awning: Color = #ec4940) : Spatial {
+    Cube { position: {0, 1 + (floors as f32), 0} scale: {9, 2 + (floors as f32) * 2, 9} color: paint }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Pane { position: {0, 0.89, 4.52} scale: {7.8, 1.78, 0.1} }
+            Room { position: {-1, 3, 4.64} scale: {1.28, 1.13, 0.04} }
+            Room { position: {3, 1 + (floors as f32) * 2, 4.64} scale: {1.28, 1.13, 0.04} }
+            for x in [-3, -1, 1, 3] {
+                Trim { position: {x, 0.9, 4.6} scale: {0.14, 1.8, 0.12} }
+            }
+            FlowerBox { position: {1, 2.41, 4.83} }
+            for i in 0..floors {
+                for x in [-3, -1, 1, 3] {
+                    Casement { position: {x, 3 + i * 2, 4.5} }
+                }
+                Trim { position: {0, 2.26 + i * 2, 4.58} scale: {9.25, 0.16, 0.24} }
+            }
+        }
+    }
+    Trim { position: {0, 2.1 + (floors as f32) * 2, 0} scale: {9.48, 0.26, 9.48} }
+    Cube { position: {0, 2.26 + (floors as f32) * 2, 0} scale: {8.6, 0.1, 8.6} color: #aa9984 }
+    Spatial {
+        position: {0, 2.31 + (floors as f32) * 2, 0}
+        for x in [-2, 2] {
+            Solar { position: {x, 0, 2} }
+        }
+        for x in [-2, 0] {
+            Condenser { position: {x, 0, -2} }
+        }
+        Cube { position: {1, 0.13, -2} scale: {4, 0.22, 0.26} color: #75818b }
+    }
+    Entrance { position: {0, 0, 4.61} }
+    Cube { position: {0, 1.94, 5} rotation: {12deg, 0, 0} scale: {8, 0.26, 1.32} color: awning }
+    for i in 0..5 {
+        Trim { position: {-3.2 + i * 1.6, 1.94, 5} rotation: {12deg, 0, 0} scale: {0.64, 0.29, 1.36} }
+    }
+}
+
+prefab Tower(const levels: u32, glass: Color = #187397, frame: Color = #f6e8cd) : Spatial {
+    Cube { position: {0, levels as f32, 0} scale: {8, (levels as f32) * 2, 8} color: glass }
+    Entrance { position: {0, 0, 4.23} }
+    Trim { position: {0, 1.82, 4.67} scale: {3.8, 0.16, 1.42} }
+    Condenser { position: {2.65, 0.08 + (levels as f32) * 2, 1.2} }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Room { position: {0.95, 2.92, 4.02} scale: {1.76, 1.7, 0.07} }
+            Room { position: {-2.85, 4.92, 4.02} scale: {1.76, 1.7, 0.07} }
+            Room { position: {-0.95, (levels as f32) * 2 - 1.08, 4.02} scale: {1.76, 1.7, 0.07} }
+            for x in [-2.85, -0.95, 0.95, 2.85] {
+                Cube { position: {x, levels as f32, 4.09} scale: {0.064, (levels as f32) * 2, 0.095} color: frame }
+            }
+        }
+    }
+    for i in 0..levels {
+        Cube { position: {0, 1.42 + i * 2, 0} scale: {8.19, 0.075, 8.19} color: frame }
+        Cube { position: {0, 0.21 + i * 2, 0} scale: {8.15, 0.32, 8.15} color: #26465d }
+        Cube { position: {0, 1.92 + i * 2, 0} scale: {8.4, 0.32, 8.4} color: frame }
+    }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            for x in [-3.8, -1.9, 0, 1.9, 3.8] {
+                Cube { position: {x, levels as f32, 4.08} scale: {0.17, (levels as f32) * 2, 0.28} color: frame }
+            }
+        }
+    }
+    Cube { position: {-1, 1 + (levels as f32) * 2, 0} scale: {5, 2, 6} color: frame }
+    Pane { position: {-1, 1.38 + (levels as f32) * 2, 0} scale: {5.1, 0.62, 6.1} }
+    Cylinder { position: {-2, 3.8 + (levels as f32) * 2, 1} scale: {0.14, 4, 0.14} color: #405168 }
+    Glow { position: {-2, 5.84 + (levels as f32) * 2, 1} scale: 0.32 }
+}
+
+prefab Tree(leaf: Color = #80b937, shade: Color = #378447) : Spatial {
+    Cylinder { position: {0, 0.06, 0} scale: {1.38, 0.12, 1.38} color: #78843c }
+    Cylinder { position: {0, 1.08, 0} scale: {0.36, 2.16, 0.36} color: #75412b }
+    for side in [-1, 1] {
+        Cylinder { position: {side * 0.37, 1.76, side * 0.18} rotation: {side * 16deg, 0, side * -39deg} scale: {0.19, 1.6, 0.19} color: #784b2e }
+        Sphere { position: {side * 0.73, 2.56 + side * 0.27, side * 0.37} scale: {1.63, 1.84, 1.57} color: shade }
+    }
+    Sphere { position: {0.31, 2.68, -0.61} scale: {1.91, 2.08, 1.8} color: leaf }
+    Sphere { position: {-0.33, 2.97, 0.55} scale: {1.87, 2.11, 1.75} color: leaf }
+    Sphere { position: {-0.18, 3.64, -0.18} scale: {1.96, 2, 1.94} color: leaf }
+}
+
+prefab Pine : Spatial {
+    Cylinder { position: {0, 0.85, 0} scale: {0.35, 1.7, 0.35} color: #724027 }
+    Cone { position: {0, 2, 0} scale: {2.3, 2.4, 2.3} color: #206949 }
+    Cone { position: {0, 2.96, 0} scale: {1.91, 2.48, 1.91} color: #308756 }
+    Cone { position: {0, 3.9, 0} scale: {1.38, 2.58, 1.38} color: #61aa51 }
+}
+
+prefab Lamp : Spatial {
+    Cylinder { position: {0, 0.19, 0} scale: {0.19, 0.38, 0.19} color: #233244 }
+    Cylinder { position: {0, 1.65, 0} scale: {0.085, 3.3, 0.085} color: #354757 }
+    PointLight { position: {0, 3, 0} color: #ffa450 intensity: 1.25 range: 1.95 }
+    Cylinder { position: {0, 3.28, 0} scale: {0.23, 0.1, 0.23} color: #233244 }
+    Glow { position: {0, 3.49, 0} scale: {0.27, 0.33, 0.27} }
+    Cube { position: {0, 3.69, 0} scale: {0.39, 0.08, 0.39} color: #28384a }
+}
+
+prefab Signal(red: Color, green: Color) : Spatial {
+    Cylinder { position: {0, 0.1, 0} scale: {0.18, 0.2, 0.18} color: #243444 }
+    Cylinder { position: {0, 0.87, 0} scale: {0.085, 1.74, 0.085} color: #465563 }
+    Cube { position: {0, 1.91, 0} scale: {0.28, 0.75, 0.18} color: #172539 }
+    for y in [1.68, 1.91, 2.14] {
+        Cube { position: {0, y + 0.095, 0.14} scale: {0.22, 0.025, 0.14} color: #253444 }
+    }
+    Sphere { position: {0, 2.14, 0.09} scale: {0.17, 0.17, 0.08} color: red Bloom: {color: red, intensity: 0.85} }
+    Sphere { position: {0, 1.91, 0.09} scale: {0.17, 0.17, 0.08} color: #744721 }
+    Sphere { position: {0, 1.68, 0.09} scale: {0.17, 0.17, 0.08} color: green Bloom: {color: green, intensity: 0.85} }
+}
+
+prefab Shelter : Spatial {
+    Bench {}
+    for x in [-2, 2] {
+        Pane { position: {x, 1.36, 0} scale: {0.15, 2.72, 0.16} }
+    }
+    Pane { position: {0, 1.48, -0.5} scale: {4.1, 2.32, 0.09} }
+    Cube { position: {0, 2.8, 0} scale: {4.6, 0.24, 1.66} color: #00a89e }
+    Glow { position: {0, 2.64, 0.6} scale: {4, 0.1, 0.16} }
+    Trim { position: {1.38, 1.75, -0.4} scale: {0.86, 1.32, 0.08} }
+    for y in [1.5, 1.8, 2.1] {
+        Pane { position: {1.38, y, -0.34} scale: {0.62, 0.1, 0.06} }
+    }
+}
+
+prefab Hydrant : Spatial {
+    Cylinder { position: {0, 0.45, 0} scale: {0.44, 0.9, 0.44} color: #dd3322 }
+    Cylinder { position: {0, 0.51, 0} rotation: {0, 0, 90deg} scale: {0.28, 0.79, 0.28} color: #be281b }
+    Sphere { position: {0, 0.9, 0} scale: {0.54, 0.4, 0.54} color: #ffb620 }
+}
+
+// A 32-unit grid leaves two 3.6 m lanes between the raised sidewalks.
+// The sidewalk extends past the road slab on both canal banks.
+prefab Block : Spatial {
+    Hydrant { position: {-8.8, 0, 12.86} scale: 0.59 }
+    Cube { position: {0, -0.35, 0} scale: {27.2, 0.7, 27.2} color: #cdc5ad }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Lamp { position: {11.7, 0, 11.7} }
+            Pine { position: {-7.6, 0, 12.43} scale: 0.86 }
+            Tree(leaf: #b4cf43) { position: {0, 0, 12.43} }
+            Trim { position: {0, -0.046, 13.53} scale: {27, 0.12, 0.18} }
+        }
+    }
+}
+
+prefab RoadPaint : Trim { NoShadowCast }
+
+prefab Lane(red: Color, green: Color) : Spatial {
+    for turn in [0deg, 180deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Signal(red: red, green: green) { position: {2.86, 0, -10.64} }
+            RoadPaint { position: {1.2, -0.097, -10.64} scale: {2.24, 0.016, 0.16} }
+            for i in 0..7 {
+                RoadPaint { position: {-1.92 + i * 0.64, -0.097, -12.1} scale: {0.33, 0.016, 2} }
+            }
+        }
+    }
+    for i in 0..6 {
+        RoadPaint { position: {0, -0.097, -7.5 + i * 3} scale: {0.09, 0.016, 1.6} }
+    }
+}
+
+prefab Bridge : Spatial {
+    Cube { position: {0, -0.27, 0} scale: {7.52, 0.34, 6} color: #495463 }
+    for side in [-1, 1] {
+        Trim { position: {side * 3.05, -0.135, 0} scale: {1.3, 0.27, 4.8} }
+        with Color: #f24423 {
+            for y in [0.2, 1.5] {
+                Cube { position: {side * 3.62, y, 0} scale: {0.13, 0.14, 4.84} }
+            }
+            for z in [-2.4, 0, 2.4] {
+                Cube { position: {side * 3.62, 0.8, z} scale: {0.16, 1.6, 0.16} }
+            }
+            for i in [-1, 1] {
+                Cube { position: {side * 3.62, 0.85, i * 1.2} rotation: {i * 61.56deg, 0, 0} scale: {0.11, 2.73, 0.11} }
             }
         }
     }
 }
 
-const size: u32 = 100;
-
-for x in 0..size {
-    for z in 0..size {
-        _ : Island {
-            Transform3d: {
-                position: {x: x * 14, z: z * 14}
-            }
+prefab Streets : Spatial {
+    Cube { position: {0, -1.52, 0} scale: {6200, 0.5, 6200} color: #309dbb }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Cube { position: {148.7, -0.75, 148.7} scale: {4.6, 1.5, 4.6} color: #d3c4a8 }
+            Cube { position: {0, -0.75, 148.7} scale: {292.8, 1.5, 4.6} color: #d3c4a8 }
+            Trim { position: {0, 0.16, 150.8} scale: {294, 0.32, 0.4} }
+        }
+    }
+    Cube { position: {0, -0.6, -67} scale: {294, 1, 160} color: #495463 }
+    Cube { position: {0, -0.6, 83} scale: {294, 1, 128} color: #495463 }
+    Cube { position: {0, -0.75, 16} scale: {294, 0.4, 6} color: #29c7db }
+    for x in [-144, -112, -80, -48, -16, 16, 48, 80, 112, 144] {
+        Bridge { position: {x, 0, 16} }
+        for z in [-128, -96, -64, -32, 0, 32, 64, 96, 128] {
+            Lane(red: #ff2010, green: #10312a) { position: {x, 0, z} }
+        }
+    }
+    for x in [-128, -96, -64, -32, 0, 32, 64, 96, 128] {
+        for bank in [13.38, 18.62] {
+            CanalRail { position: {x, 0, bank} }
+        }
+        for z in [-144, -112, -80, -48, -16, 48, 80, 112, 144] {
+            Lane(red: #401922, green: #00ff80) { position: {x, 0, z} rotation: {0, 90deg, 0} }
         }
     }
 }
 
-mut yaw: f32 = 0;
-mut pitch: f32 = 0;
-mut angle: f32 = 0;
+// Tangent segments keep the paint thin at every radius.
+prefab CourtArc : Spatial {
+    for i in 0..18 {
+        Spatial {
+            rotation: {0, 5deg + i * 10deg, 0}
+            RoadPaint { position: {-1.195, 0, 0} scale: {0.05, 0.012, 0.215} }
+        }
+    }
+}
+
+prefab Basket : Spatial {
+    // Origin on the baseline. The rim faces local -Z, 3.05 m above the court.
+    Cube { position: {0, 1.14, 0.46} scale: {0.12, 2.28, 0.12} color: #2b4658 }
+    Cube { position: {0, 0.51, 0.46} scale: {0.24, 1.02, 0.24} color: #146290 }
+    Cube { position: {0, 2.24, -0.13} scale: {0.11, 0.11, 1.18} color: #2b4658 }
+    Cube { position: {0, 1.94, -0.13} rotation: {64deg, 0, 0} scale: {0.08, 1.31, 0.08} color: #2b4658 }
+    Pane { position: {0, 2.32, -0.76} scale: {1.24, 0.81, 0.08} color: #1c415a }
+    Trim { position: {0, 2.32, -0.81} scale: {1.17, 0.74, 0.03} }
+    Cube { position: {0, 2.19, -0.835} scale: {0.43, 0.33, 0.025} color: #dc4523 }
+    Trim { position: {0, 2.19, -0.85} scale: {0.36, 0.26, 0.018} }
+    Cube { position: {0, 2.02, -0.9} scale: {0.12, 0.05, 0.2} color: #f5551c }
+    Spatial {
+        position: {0, 2.03, -1.08}
+        for i in 0..12 {
+            Spatial {
+                rotation: {0, i * 30deg, 0}
+                Cube { position: {0, 0, 0.16} scale: {0.094, 0.027, 0.026} color: #ff5515 }
+                Trim { position: {0, -0.137, 0.129} rotation: {12deg, 0, 0} scale: {0.012, 0.28, 0.012} NoShadowCast }
+            }
+        }
+        Torus { position: {0, -0.27, 0} scale: {0.25, 0.06, 0.25} color: #fff4de NoShadowCast }
+    }
+}
+
+prefab Backstop : Spatial {
+    with Color: #284859 {
+        for x in [-5, -2.5, 0, 2.5, 5] {
+            Cube { position: {x, 1.02, 0} scale: {0.075, 2.04, 0.075} }
+        }
+        for y in [0.2, 1.08, 1.98] {
+            Cube { position: {0, y, 0} scale: {10, 0.055, 0.06} }
+        }
+        for i in 0..20 {
+            Cube { position: {-4.75 + i * 0.5, 1.09, 0} scale: {0.023, 1.78, 0.024} NoShadowCast }
+        }
+    }
+}
+
+prefab Court : Spatial {
+    Cube { position: {0, 0.025, 0} scale: {10.64, 0.05, 20.7} color: #ab4434 }
+    Pane { position: {0, 0.057, 0} scale: {10, 0.018, 18.66} color: #e67449 }
+    Cylinder { position: {0, 0.071, 0} scale: {2.4, 0.016, 2.4} color: #167296 NoShadowCast }
+    RoadPaint { position: {0, 0.088, 0} scale: {10, 0.012, 0.055} }
+    for turn in [0deg, 180deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            CourtArc { position: {0, 0.09, 0} }
+            RoadPaint { position: {5, 0.082, 0} scale: {0.06, 0.012, 18.72} }
+            RoadPaint { position: {0, 0.082, 9.33} scale: {9.94, 0.012, 0.06} }
+            Pane { position: {0, 0.071, 7.38} scale: {3.26, 0.016, 3.84} color: #167296 }
+            RoadPaint { position: {0, 0.091, 5.46} scale: {3.3, 0.012, 0.06} }
+            CourtArc { position: {0, 0.09, 5.46} rotation: {0, 180deg, 0} }
+            for side in [-1, 1] {
+                RoadPaint { position: {side * 1.63, 0.09, 7.38} scale: {0.055, 0.012, 3.84} }
+                RoadPaint { position: {side * 4.5, 0.085, 8.775} scale: {0.055, 0.012, 1.05} }
+                for z in [6.07, 6.64, 7.21, 7.78] {
+                    RoadPaint { position: {side * 1.72, 0.085, z} scale: {0.14, 0.012, 0.055} }
+                }
+            }
+            Spatial {
+                position: {0, 0.085, 8.25}
+                for i in 0..30 {
+                    Spatial {
+                        rotation: {0, 3deg + i * 6deg, 0}
+                        RoadPaint { position: {4.494, 0, 0} scale: {0.055, 0.012, 0.476} }
+                    }
+                }
+            }
+            Basket { position: {0, 0.079, 9.33} }
+            Backstop { position: {0, 0, 10.36} }
+        }
+    }
+}
+
+prefab Plaza : Block {
+    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    for x in [-7, 7] {
+        for z in [-7, 7] {
+            Cube { position: {x, 0.09, z} scale: {7, 0.18, 7} color: #83b943 }
+            Tree { position: {x, 0.18, z} scale: 1.22 }
+            Tree(leaf: #c7d638, shade: #8fb535) { position: {x + 2, 0.18, z - 2} }
+            Bench { position: {x, 0.18, z + 2} }
+            Cube { position: {x - 0.5, 0.38, z - 2} scale: {3.8, 0.4, 0.85} color: #44892c }
+            for i in 0..5 {
+                Sphere { position: {x - 2 + i * 0.75, 0.62, z - 2} scale: 0.48 color: #ff673e }
+            }
+        }
+    }
+    PointLight { position: {0, 3, 0} intensity: 4 range: 3.2 color: #37caff }
+    Cylinder { position: {0, 0.32, 0} scale: {8, 0.64, 8} color: #fff4d8 }
+    Cylinder { position: {0, 0.65, 0} scale: {7.3, 0.1, 7.3} color: #2abbdb }
+    Cylinder { position: {0, 1.55, 0} scale: {1.1, 2, 1.1} color: #ffefd0 }
+    Torus { position: {0, 3.6, 0} rotation: {90deg, 0, 0} scale: 3.4 color: #ff9a16 }
+}
+
+prefab Villa(roof: Color = #e84d29) : Spatial {
+    Cube { position: {0, 0.05, 0} scale: {10, 0.1, 10} color: #91bf47 }
+    Cube { position: {0, 0.11, 4} scale: {1.38, 0.08, 2} color: #dec8ac }
+    Cube { position: {0, 1.36, 0} scale: {7, 2.72, 6} color: #efd4a8 }
+    Trim { position: {0, 0.23, 0} scale: {7.14, 0.31, 6.14} }
+    TriangularPrism { position: {0, 3.91, 0} rotation: {-90deg, 0, 0} scale: {8, 7, 2.5} color: roof }
+    Trim { position: {0, 2.63, 0} scale: {8, 0.14, 7} }
+    Cylinder { position: {0, 5.14, 0} rotation: {90deg, 0, 0} scale: {0.19, 7.08, 0.19} color: roof }
+    Cube { position: {2, 4.12, -1.6} scale: {0.68, 2.1, 0.72} color: #b34227 }
+    Trim { position: {2, 5.18, -1.6} scale: {0.86, 0.17, 0.92} }
+    Pane { position: {2, 5.28, -1.6} scale: {0.49, 0.06, 0.5} }
+    for side in [-1, 1] {
+        for z in [-1.52, 1.52] {
+            Casement { position: {side * 3.5, 1.42, z} rotation: {0, side * 90deg, 0} scale: 0.83 }
+        }
+        for x in [-2.14, 2.14] {
+            Casement { position: {x, 1.42, side * 3} rotation: {0, 90deg + side * -90deg, 0} scale: 0.83 }
+            for shutter in [-1, 1] {
+                Cube { position: {x + shutter * 0.84, 1.42, side * 3.07} scale: {0.31, 1.15, 0.13} color: roof }
+            }
+        }
+        Room { position: {side * 2.14, 1.42, 3.115} scale: {1.09, 0.98, 0.022} }
+        FlowerBox { position: {side * 2.14, 0.63, 3.25} scale: 0.86 }
+        Tree { position: {side * 4.12, 0.1, 3.76} scale: 0.59 }
+        Cube { position: {side * 3, 0.42, -4.4} scale: {3.8, 0.84, 0.9} color: #438d36 }
+        Trim { position: {side * 0.64, 1.16, 3.06} scale: {0.13, 1.68, 0.18} }
+    }
+    Trim { position: {0, 0.23, 3.42} scale: {1.64, 0.18, 0.91} }
+    Cube { position: {0, 1.11, 3.06} scale: {1.18, 1.6, 0.14} color: #73402a }
+    Pane { position: {0, 1.49, 3.14} scale: {0.84, 0.55, 0.04} }
+    Trim { position: {0, 1.46, 3.18} scale: {0.05, 0.56, 0.06} }
+    Sphere { position: {0.43, 1, 3.18} scale: 0.13 color: #ffc14b }
+    Cube { position: {0, 2.06, 3.43} scale: {1.73, 0.16, 1.1} color: roof }
+}
+
+prefab Arcade : Spatial {
+    Entrance { position: {0.5, 0, 4.12} }
+    Pane { position: {0, 2.2, 0} scale: {20, 4.4, 8} }
+    for i in 0..8 {
+        Trim { position: {-8.75 + i * 2.5, 2.2, 4.26} scale: {0.34, 4.4, 0.6} }
+    }
+    Cube { position: {0, 4.5, 0} scale: {21, 1, 9.5} color: #ef2772 }
+    for i in 0..7 {
+        Cube { position: {-9 + i * 3, 5.85, 0} rotation: {0, 0, 19deg} scale: {3.45, 1.25, 10} color: #ffb700 }
+    }
+    for x in [-7, -2, 3, 8] {
+        Cube { position: {x, 2, 4.52} scale: {2.3, 3.9, 0.72} color: #892592 }
+        Glow { position: {x, 3.2, 4.94} scale: {1.9, 0.46, 0.16} }
+    }
+    Glow { position: {0, 4.48, 4.8} scale: {14, 0.23, 0.1} }
+}
+
+prefab Terrace(const height: u32, tint: Color) : Block {
+    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    Flats(floors: height, paint: tint) { position: {-6, 0, -6} rotation: {0, 180deg, 0} }
+    Balcony(rows: 4, wall: #f48950) { position: {6, 0, -6} rotation: {0, 90deg, 0} }
+    Flats(floors: 3, paint: #ffc465) { position: {-6, 0, 6} }
+    Flats(floors: height, paint: #f6e5bb, awning: tint) { position: {6, 0, 6} }
+}
+
+prefab Business(const high: u32, tint: Color) : Block {
+    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    Tower(levels: high, glass: tint, frame: #364766) { position: {-6, 0, -6} }
+    Tower(levels: 7, frame: #ffc756) { position: {6, 0, -6} }
+    Flats(floors: 5, paint: #dc6442) { position: {-6, 0, 6} }
+    Balcony(rows: 3, wall: tint) { position: {6, 0, 6} }
+}
+
+prefab Gardens : Block {
+    Court { position: {-6, 0, 0} }
+    Villa { position: {6, 0, -6} }
+    Villa(roof: #2857ac) { position: {6, 0, 6} }
+}
+
+prefab Beacon : Spatial {
+    Entrance { position: {0, 0, 4.56} }
+    Cylinder { position: {0, 10, 0} scale: {9, 20, 9} color: #155c86 }
+    for i in 0..10 {
+        Cylinder { position: {0, 1.88 + i * 2, 0} scale: {9.42, 0.32, 9.42} color: #f5e2bd }
+    }
+    for i in 0..12 {
+        Spatial {
+            rotation: {0, i * 30deg, 0}
+            Trim { position: {0, 9, 4.45} scale: {0.14, 18, 0.2} }
+        }
+    }
+    Cylinder { position: {0, 20.7, 0} scale: {8, 1.3, 8} color: #f55523 }
+    Cylinder { position: {0, 22, 0} scale: {6, 1.4, 6} color: #243750 }
+    Cone { position: {0, 25.6, 0} scale: {5, 6, 5} color: #43b9c9 }
+    Glow { position: {0, 28.7, 0} scale: 0.45 }
+}
+
+prefab Clinic : Spatial {
+    Entrance { position: {-1.6, 0, 4.56} }
+    Trim { position: {0, 4, 0} scale: {10, 7.94, 9} }
+    for i in 0..4 {
+        Pane { position: {0, 1 + i * 2, 0} scale: {10.1, 1.24, 9.1} }
+        Cube { position: {0, 1.78 + i * 2, 0} scale: {10.4, 0.4, 9.4} color: #ec4931 }
+    }
+    Trim { position: {2, 4.4, 4.68} scale: {3, 8.8, 0.53} }
+    with Color: #f02821 {
+        Cube { position: {2, 7, 5} scale: {2.4, 0.82, 0.16} }
+        Cube { position: {2, 7, 5} scale: {0.82, 2.4, 0.18} }
+    }
+    Cylinder { position: {0, 8.26, 0} scale: {7, 0.42, 7} color: #349e95 }
+    Trim { position: {0, 8.5, 0} scale: {3, 0.1, 0.7} }
+    for x in [-1.4, 1.4] {
+        Trim { position: {x, 8.5, 0} scale: {0.7, 0.1, 4} }
+    }
+}
+
+prefab Balcony(const rows: u32, wall: Color) : Spatial {
+    Entrance { position: {0, 0, 4.2} }
+    Cube { position: {0, rows as f32, 0} scale: {8, (rows as f32) * 2, 8} color: wall }
+    for i in 0..rows {
+        Pane { position: {0, 1 + i * 2, 0} scale: {8.1, 1.5, 8.1} }
+        Trim { position: {0, 1.9 + i * 2, 0} scale: {9.8, 0.24, 9.8} }
+        for side in [-1, 1] {
+            Cube { position: {0, 2.26 + i * 2, side * 4.8} scale: {9.7, 0.54, 0.16} color: wall }
+            Cube { position: {side * 3, 2.6 + i * 2, side * 4.45} scale: {1.8, 0.6, 0.58} color: #78ae34 }
+        }
+    }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            for x in [-3, -1.5, 0, 1.5, 3] {
+                Trim { position: {x, rows as f32, 4.09} scale: {0.12, (rows as f32) * 2, 0.11} }
+            }
+        }
+    }
+    for x in [-3.8, 3.8] {
+        Trim { position: {x, rows as f32, 4.41} scale: {0.35, (rows as f32) * 2, 0.5} }
+    }
+    Cube { position: {0, 0.14 + (rows as f32) * 2, 0} scale: {6, 0.35, 6} color: #87c645 }
+    Tree { position: {-1, 0.3 + (rows as f32) * 2, 1} scale: 0.78 }
+}
+
+prefab Kiosk(canvas: Color) : Spatial {
+    Cube { position: {0, 0.6, 0} scale: {3.6, 1.2, 2} color: #af5735 }
+    for x in [-1.62, 1.62] {
+        Trim { position: {x, 1.5, 0} scale: {0.12, 3, 0.12} }
+    }
+    for i in 0..4 {
+        Cube { position: {-1.75 + i, 2.8, 0} scale: {0.5, 0.23, 3} color: canvas }
+        Trim { position: {-1.25 + i, 2.8, 0} scale: {0.5, 0.23, 3} }
+        Sphere { position: {-1.2 + i * 0.8, 1.36, 0.4} scale: 0.55 color: #ffc315 }
+    }
+}
+
+prefab Promenade : Spatial {
+    for x in [-9, -6, -3, 3, 6, 9] {
+        Tree { position: {x, 0, 0} }
+        Cube { position: {x, 0.36, 0} scale: {2.8, 0.72, 1.6} color: #559832 }
+    }
+}
+
+prefab ClockHall : Spatial {
+    Entrance { position: {0, 0, 4.78} }
+    Cube { position: {0, 3, 0} scale: {18, 6, 8} color: #b94529 }
+    TriangularPrism { position: {0, 7.4, 0} rotation: {-90deg, 90deg, 0} scale: {9, 19, 3} color: #32857e }
+    for x in [-8, -6, -4, 4, 6, 8] {
+        Trim { position: {x, 3, 4.1} scale: {1.56, 4.8, 0.3} }
+        Pane { position: {x, 3, 4.3} scale: {1.14, 4.4, 0.2} }
+    }
+    Trim { position: {0, 6, 2} scale: {5, 12, 5} }
+    Pane { position: {0, 2, 4.6} scale: {3, 4, 0.32} }
+    Cylinder { position: {0, 9.5, 4.6} rotation: {90deg, 0, 0} scale: {3.8, 0.3, 3.8} color: #233856 }
+    Glow { position: {0, 10.1, 4.8} scale: {0.17, 1.4, 0.16} }
+    Glow { position: {0.48, 9.5, 4.8} scale: {1.12, 0.17, 0.16} }
+    Cone { position: {0, 15, 2} scale: {7, 6, 7} color: #1d827a }
+    Sphere { position: {0, 18, 2} scale: 0.86 color: #ffbf24 }
+}
+
+prefab Bench : Spatial {
+    scale: 0.63
+    for x in [-1, 1] {
+        Pane { position: {x, 0.28, 0} scale: {0.2, 0.56, 0.8} }
+    }
+    for y in [0.6, 0.98] {
+        Cube { position: {0, y, -0.32} scale: {3, 0.28, 0.16} color: #b05927 }
+    }
+    Cube { position: {0, 0.5, 0} scale: {3, 0.14, 0.78} color: #e48635 }
+}
+
+prefab CanalRail : Spatial {
+    for i in 0..13 {
+        Pane { position: {-12 + i * 2, 0.39, 0} scale: {0.08, 0.78, 0.08} }
+    }
+    for y in [0.39, 0.75] {
+        Pane { position: {0, y, 0} scale: {24.7, 0.06, 0.07} }
+    }
+}
+
+prefab BoulevardLight : Spatial {
+    Pane { position: {0, 2.1, 0} scale: {0.18, 4.2, 0.18} }
+    Pane { position: {0, 4.36, 0.68} rotation: {-16deg, 0, 0} scale: {0.18, 0.18, 1.58} }
+    Glow { position: {0, 4.48, 1.6} scale: {0.48, 0.2, 1.1} }
+    PointLight { position: {0, 4, 1.6} color: #ffe79d intensity: 1.4 range: 2.6 }
+}
+
+prefab MarketHall(tile: Color) : Spatial {
+    for x in [-6, 0, 6] {
+        TriangularPrism { position: {x, 4.7, 0} rotation: {-90deg, 0, 0} scale: {6, 9, 2} color: tile }
+        Trim { position: {x, 3.7, 0} scale: {6, 0.3, 9} }
+        Glow { position: {x, 3.48, 0} scale: {0.35, 0.18, 7} }
+        Kiosk(canvas: tile) { position: {x, 0, 0} }
+    }
+    for x in [-8.8, -3, 3, 8.8] {
+        for z in [-4, 4] {
+            Cube { position: {x, 1.8, z} scale: {0.4, 3.6, 0.4} color: #355361 }
+        }
+    }
+}
+
+prefab Orchard : Block {
+    for x in [-8, -4, 0, 4, 8] {
+        Tree { position: {x, 0, -8} scale: 1.4 }
+        Tree(leaf: #ef9434, shade: #bf4929) { position: {x, 0, -4} scale: 1.15 }
+    }
+    Villa(roof: #a33029) { position: {-6, 0, 5} }
+    Villa(roof: #ef9420) { position: {6, 0, 5} }
+}
+
+prefab OldTown(brick: Color, tile: Color) : Block {
+    for x in [-7, 0, 7] {
+        Spatial {
+            position: {x, 0, 5}
+            Cube { position: {0, 3.4, 0} scale: {6.72, 6.8, 8} color: brick }
+            TriangularPrism { position: {0, 8, 0} rotation: {-90deg, 0, 0} scale: {7, 8.6, 2.5} color: tile }
+            Trim { position: {0, 6.76, 0} scale: {6.98, 0.23, 8.44} }
+            Trim { position: {-1.9, 8.15, -2} scale: {0.8, 2.4, 0.85} }
+            Casement { position: {0, 7.72, 4.3} scale: 0.78 }
+            for y in [3.4, 5.55] {
+                for bay in [-2, 0, 2] {
+                    Casement { position: {bay, y, 4} }
+                    Casement { position: {bay, y, -4} rotation: {0, 180deg, 0} }
+                }
+            }
+            FlowerBox { position: {0, 2.8, 4.36} }
+            Pane { position: {0, 1.06, 4} scale: {5.8, 2.12, 0.16} }
+            Entrance { position: {0, 0, 4.12} }
+            for post in [-1, 1] {
+                Trim { position: {post, 1.06, 4.12} scale: {0.16, 2.12, 0.2} }
+            }
+            Cube { position: {0, 2.18, 4.5} scale: {6.1, 0.2, 1.28} color: tile }
+        }
+    }
+    MarketHall(tile: tile) { position: {0, 0, -5.8} }
+}
+
+prefab Campus(tint: Color, const levels: u32) : Block {
+    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    Tower(levels: levels, glass: tint) { position: {6, 0, -6} }
+    Balcony(rows: 4, wall: tint) { position: {-6, 0, -6} }
+    for x in [-6, 6] {
+        Cylinder { position: {x, 1.52, 5} scale: {9, 3, 9} color: tint }
+        Cylinder { position: {x, 2.1, 5} scale: {9.1, 1.32, 9.1} color: #284468 }
+        Cylinder { position: {x, 3.1, 5} scale: {9.5, 0.3, 9.5} color: #fff1d2 }
+        Sphere { position: {x, 3.2, 5} scale: {8, 5, 8} color: #63cbde }
+        for turn in [0deg, 30deg, 60deg, 90deg, 120deg, 150deg] {
+            Trim { position: {x, 3.21, 5} rotation: {0, turn, 0} scale: {0.14, 0.22, 8.8} }
+        }
+        Entrance { position: {x, 0, 9.57} }
+        Pane { position: {x, 1.18, 9.46} scale: {2.3, 2.36, 0.23} }
+        Glow { position: {x, 2.51, 9.55} scale: {3, 0.18, 1} }
+    }
+}
+
+prefab Grove : Block {
+    for x in [-9, -5, 5, 9] {
+        for z in [-9, -4, 4, 9] {
+            Pine { position: {x, 0, z} scale: 1.32 }
+            Tree { position: {x - 1, 0, z + 1.6} scale: 0.88 }
+        }
+        Cube { position: {x, 0.03, 0} scale: {4, 0.06, 22} color: #84ad40 }
+    }
+    for z in [-5, 5] {
+        Bench { position: {-2, 0, z} rotation: {0, 90deg, 0} }
+        Lamp { position: {2, 0, z} }
+    }
+}
+
+prefab Freight(tint: Color) : Spatial {
+    Cube { position: {0, 0.88, 0} scale: {6.1, 1.76, 1.7} color: tint }
+    for i in 0..11 {
+        Cube { position: {-2.8 + i * 0.56, 0.88, 0} scale: {0.09, 1.8, 1.82} color: tint }
+    }
+    for z in [-0.46, 0.46] {
+        Trim { position: {0, 0.87, z} scale: {6.16, 1.52, 0.065} }
+    }
+}
+
+prefab Docks(paint: Color) : Block {
+    for x in [-5, 5] {
+        Cube { position: {x, 2.4, -5} scale: {9.7, 4.8, 9} color: paint }
+        TriangularPrism { position: {x, 5.7, -5} rotation: {-90deg, 0, 0} scale: {10, 9.5, 2} color: #647988 }
+        Pane { position: {x, 3.99, -5} scale: {9.77, 0.8, 9.08} }
+        Cube { position: {x - 1, 1.54, -0.44} scale: {4.7, 3.08, 0.17} color: #475567 }
+        for i in 0..8 {
+            Cube { position: {x - 1, 0.27 + i * 0.37, -0.32} scale: {4.54, 0.29, 0.1} color: #95a9ab }
+        }
+        Entrance { position: {x + 3, 0, -0.5} }
+    }
+    for x in [-7, 0, 7] {
+        Freight(tint: #cf4626) { position: {x, 0, 8} }
+        Freight(tint: paint) { position: {x, 0, 5.6} }
+    }
+    Freight(tint: #177c94) { position: {-7, 1.8, 8} }
+    Freight(tint: #ffb325) { position: {0, 1.8, 5.6} }
+}
+
+prefab Lido(tile: Color) : Block {
+    Cube { position: {-3, 0.06, 0} scale: {14, 0.12, 21} color: #fff3da }
+    Cube { position: {-3, 0.13, 0} scale: {12, 0.04, 19} color: #16c2db }
+    for x in [-6, -3, 0] {
+        Cube { position: {x, 0.16, 0} scale: {0.13, 0.04, 18.9} color: tile }
+    }
+    for z in [-7, -2, 3, 8] {
+        Cylinder { position: {7, 1.11, z} scale: {0.1, 2.22, 0.1} color: #825535 }
+        Cone { position: {7, 2.36, z} scale: {3.8, 0.79, 3.8} color: tile }
+        for x in [5.7, 8.3] {
+            Trim { position: {x, 0.21, z} scale: {0.88, 0.28, 2.5} }
+            Cube { position: {x, 0.54, z - 0.93} rotation: {32deg, 0, 0} scale: {0.86, 0.16, 0.94} color: tile }
+        }
+    }
+}
+
+prefab Museum(stone: Color) : Block {
+    Cube { position: {0, 0.12, 0} scale: {21, 0.24, 16} color: stone }
+    Cube { position: {0, 3.1, -1} scale: {18, 5.8, 12} color: stone }
+    Pane { position: {0, 3.2, -1} scale: {18.12, 4.6, 12.12} }
+    Entrance { position: {0, 0.24, 5.07} }
+    for x in [-9, -6, -3, 3, 6, 9] {
+        Cylinder { position: {x, 3.1, 6.7} scale: {0.74, 5.8, 0.74} color: stone }
+        Trim { position: {x, 0.42, 6.7} scale: {1.14, 0.4, 1.14} }
+    }
+    Trim { position: {0, 6, 0} scale: {20, 0.48, 16} }
+    TriangularPrism { position: {0, 7.6, 0} rotation: {-90deg, 0, 0} scale: {20, 16, 2.8} color: stone }
+    TriangularPrism { position: {0, 7.5, 8} rotation: {-90deg, 0, 0} scale: {15, 0.15, 1.83} color: #346679 }
+    Trim { position: {0, 0.06, 8.3} scale: {7, 0.12, 0.6} }
+    for x in [-7, 7] {
+        Bench { position: {x, 0, 9} }
+    }
+}
+
+prefab Foundry : Block {
+    for x in [-8, -3, 2] {
+        Cylinder { position: {x, 4, -6} scale: {4.6, 8, 4.6} color: #d3ded7 }
+        Cone { position: {x, 8.8, -6} scale: {4.8, 1.6, 4.8} color: #41647a }
+        for y in [1, 6, 7.8] {
+            Cylinder { position: {x, y, -6} scale: {4.76, 0.22, 4.76} color: #607688 }
+        }
+    }
+    Cylinder { position: {8, 7, -6} scale: {2.32, 14, 2.32} color: #c0492c }
+    for y in [9, 11, 13] {
+        Cylinder { position: {8, y, -6} scale: {2.36, 1, 2.36} color: #fff0d6 }
+    }
+    Cube { position: {0, 2.47, 4} scale: {19, 4.94, 10} color: #be5b3e }
+    Entrance { position: {0, 0, 9} }
+    for x in [-8, -6, -4, -2, 0, 2, 4, 6, 8] {
+        Casement { position: {x, 3.46, 9} }
+    }
+    for x in [-6, 0, 6] {
+        Solar { position: {x, 4.94, 5} }
+        Condenser { position: {x, 4.94, 1} }
+    }
+}
+
+// Port Soleil
+city : Spatial {
+    scale: 0.36
+    _ : Streets {}
+    _ : Foundry { position: {-128, 0, -128} rotation: {0, 90deg, 0} }
+    _ : Docks(paint: #32878b) { position: {-96, 0, -128} }
+    _ : Grove { position: {-64, 0, -128} }
+    _ : Museum(stone: #e6aa73) { position: {-32, 0, -128} }
+    _ : Campus(tint: #437abb, levels: 14) { position: {0, 0, -128} }
+    _ : Business(high: 11, tint: #227998) { position: {32, 0, -128} }
+    _ : Foundry { position: {64, 0, -128} }
+    _ : Docks(paint: #e39b34) { position: {96, 0, -128} }
+    _ : Grove { position: {128, 0, -128} rotation: {0, -90deg, 0} }
+    _ : Docks(paint: #446fac) { position: {-128, 0, -96} rotation: {0, 90deg, 0} }
+    _ : Lido(tile: #ef4853) { position: {128, 0, -96} rotation: {0, -90deg, 0} }
+    _ : Foundry { position: {-128, 0, -64} rotation: {0, 90deg, 0} }
+    _ : Gardens { position: {128, 0, -64} rotation: {0, -90deg, 0} }
+    _ : Grove { position: {-128, 0, -32} rotation: {0, 90deg, 0} }
+    _ : Museum(stone: #eab890) { position: {128, 0, -32} rotation: {0, -90deg, 0} }
+    _ : OldTown(brick: #cd7561, tile: #227878) { position: {-128, 0, 0} rotation: {0, 90deg, 0} }
+    _ : OldTown(brick: #efa350, tile: #236494) { position: {128, 0, 0} rotation: {0, -90deg, 0} }
+    _ : Museum(stone: #ffd393) { position: {-128, 0, 32} rotation: {0, 90deg, 0} }
+    _ : Lido(tile: #008a95) { position: {128, 0, 32} rotation: {0, -90deg, 0} }
+    _ : Orchard { position: {-128, 0, 64} rotation: {0, 90deg, 0} }
+    _ : Terrace(height: 4, tint: #e58b39) { position: {128, 0, 64} rotation: {0, -90deg, 0} }
+    _ : Lido(tile: #ff9534) { position: {-128, 0, 96} rotation: {0, 90deg, 0} }
+    _ : Grove { position: {128, 0, 96} rotation: {0, -90deg, 0} }
+    _ : Gardens { position: {-128, 0, 128} rotation: {0, 90deg, 0} }
+    _ : Lido(tile: #307ec8) { position: {-96, 0, 128} rotation: {0, 180deg, 0} }
+    _ : OldTown(brick: #ca5153, tile: #318687) { position: {-64, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Museum(stone: #b7cacc) { position: {-32, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Plaza { position: {0, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Lido(tile: #e74b21) { position: {32, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Gardens { position: {64, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Campus(tint: #2764a4, levels: 8) { position: {96, 0, 128} rotation: {0, 180deg, 0} }
+    _ : Orchard { position: {128, 0, 128} rotation: {0, -90deg, 0} }
+
+    _ : Grove { position: {-96, 0, -96} rotation: {0, 90deg, 0} }
+    _ : OldTown(brick: #dd7541, tile: #285d78) { position: {-64, 0, -96} rotation: {0, 0deg, 0} }
+    _ : Campus(tint: #138592, levels: 10) { position: {-32, 0, -96} rotation: {0, 0deg, 0} }
+    _ : Grove { position: {0, 0, -96} rotation: {0, 0deg, 0} }
+    _ : Business(high: 16, tint: #217888) { position: {32, 0, -96} rotation: {0, 0deg, 0} }
+    _ : OldTown(brick: #f5bb68, tile: #b34525) { position: {64, 0, -96} rotation: {0, 0deg, 0} }
+    _ : Gardens { position: {96, 0, -96} rotation: {0, -90deg, 0} }
+    _ : Gardens { position: {-96, 0, -64} rotation: {0, 90deg, 0} }
+    _ : Campus(tint: #be5134, levels: 6) { position: {96, 0, -64} rotation: {0, -90deg, 0} }
+    _ : OldTown(brick: #ebbd98, tile: #277777) { position: {-96, 0, -32} rotation: {0, 90deg, 0} }
+    _ : Grove { position: {96, 0, -32} rotation: {0, -90deg, 0} }
+    _ : Campus(tint: #6358a2, levels: 12) { position: {-96, 0, 0} rotation: {0, 90deg, 0} }
+    _ : Business(high: 10, tint: #377caa) { position: {96, 0, 0} rotation: {0, -90deg, 0} }
+    _ : Grove { position: {-96, 0, 32} rotation: {0, 90deg, 0} }
+    _ : OldTown(brick: #ce4839, tile: #364862) { position: {96, 0, 32} rotation: {0, -90deg, 0} }
+    _ : Terrace(height: 3, tint: #e99836) { position: {-96, 0, 64} rotation: {0, 90deg, 0} }
+    _ : Gardens { position: {96, 0, 64} rotation: {0, -90deg, 0} }
+    _ : Campus(tint: #3a8ba9, levels: 7) { position: {-96, 0, 96} rotation: {0, 90deg, 0} }
+    _ : Grove { position: {-64, 0, 96} rotation: {0, 180deg, 0} }
+    _ : OldTown(brick: #eb9752, tile: #8e3b29) { position: {-32, 0, 96} rotation: {0, 180deg, 0} }
+    _ : Gardens { position: {0, 0, 96} rotation: {0, 180deg, 0} }
+    _ : Campus(tint: #2a768d, levels: 5) { position: {32, 0, 96} rotation: {0, 180deg, 0} }
+    _ : Orchard { position: {64, 0, 96} rotation: {0, 180deg, 0} }
+    _ : Grove { position: {96, 0, 96} rotation: {0, -90deg, 0} }
+
+    _ : Business(high: 12, tint: #314a8b) { position: {-64, 0, -64} }
+    _ : Terrace(height: 7, tint: #ef8355) { position: {-32, 0, -64} rotation: {0, 90deg, 0} }
+    _ : Business(high: 9, tint: #279fa7) { position: {0, 0, -64} rotation: {0, -90deg, 0} }
+    _ : Terrace(height: 5, tint: #ae4b69) { position: {32, 0, -64} }
+    _ : Business(high: 15, tint: #493695) { position: {64, 0, -64} rotation: {0, 180deg, 0} }
+
+    _ : Terrace(height: 6, tint: #ba68b3) { position: {-64, 0, -32} }
+    _ : Orchard { position: {64, 0, -32} rotation: {0, 90deg, 0} }
+    _ : Business(high: 8, tint: #4087cb) { position: {-64, 0, 0} rotation: {0, 90deg, 0} }
+    _ : Terrace(height: 4, tint: #70bc56) { position: {64, 0, 0} rotation: {0, 180deg, 0} }
+    _ : Gardens { position: {-64, 0, 32} }
+    _ : Plaza { position: {64, 0, 32} }
+
+    _ : Orchard { position: {-64, 0, 64} }
+    _ : Terrace(height: 2, tint: #e68795) { position: {-32, 0, 64} rotation: {0, -90deg, 0} }
+    _ : Gardens { position: {0, 0, 64} rotation: {0, 180deg, 0} }
+    _ : Orchard { position: {32, 0, 64} rotation: {0, -90deg, 0} }
+    _ : Terrace(height: 3, tint: #389d9c) { position: {64, 0, 64} }
+
+    station : Block {
+        position: {-32, 0, -32}
+        ClockHall { position: {0, 0, 5} }
+        Balcony(rows: 8, wall: #ffae21) { position: {-6, 0, -6} }
+        Tower(levels: 5, glass: #21b7a3, frame: #355069) { position: {6, 0, -6} }
+    }
+    cinema : Block {
+        position: {0, 0, -32}
+        Tower(levels: 9, glass: #249ea9) { position: {-6, 0, -6} }
+        Flats(floors: 6, paint: #c95476) { position: {6, 0, -6} }
+        Arcade { position: {0, 0, 6} }
+    }
+    campus : Block {
+        position: {32, 0, -32}
+        Court { position: {6, 0, 0} }
+        Flats(floors: 3, paint: #93c544) { position: {-6, 0, 6} }
+        Tower(levels: 8, glass: #6259a9, frame: #f79b45) { position: {-6, 0, -6} }
+    }
+    hotel : Block {
+        position: {-32, 0, 0}
+        Tower(levels: 13, glass: #154491, frame: #24364e) { position: {-6, 0, -6} }
+        Balcony(rows: 6, wall: #ea5442) { position: {6, 0, -6} }
+        Flats(floors: 4, paint: #f5a347) { position: {-6, 0, 6} rotation: {0, -90deg, 0} }
+        Villa(roof: #138f82) { position: {6, 0, 6} }
+    }
+    square : Plaza {
+        Kiosk(canvas: #fb3826) { position: {-8, 0, 0} }
+        Kiosk(canvas: #179aca) { position: {0, 0, 8} rotation: {0, -90deg, 0} }
+    }
+    marina : Block {
+        position: {32, 0, 0}
+        Clinic { position: {-6, 0, -6} }
+        Tower(levels: 6, glass: #42baca) { position: {6, 0, -6} }
+        Beacon { position: {6, 0, 6} }
+        Balcony(rows: 4, wall: #eb679f) { position: {-6, 0, 6} rotation: {0, 90deg, 0} }
+    }
+    bazaar : Block {
+        position: {-32, 0, 32}
+        MarketHall(tile: #3a97a8) { position: {0, 0, 6} }
+        Promenade { position: {0, 0, -8} }
+        for x in [-6, 0, 6] {
+            Kiosk(canvas: #ff661c) { position: {x, 0, -3} }
+        }
+    }
+    quay : Block {
+        position: {0, 0, 32}
+        Promenade { position: {0, 0, -9} }
+        Flats(floors: 3, paint: #cf77b3) { position: {-7, 0, -2} rotation: {0, 180deg, 0} scale: {0.78, 1, 0.78} }
+        Balcony(rows: 5, wall: #1cadac) { position: {2, 0, -2} scale: {0.86, 1, 0.86} }
+        Villa { position: {-5, 0, 7} scale: {0.8, 1, 0.8} }
+        Tree { position: {9, 0, -3} scale: 1.6 }
+        Villa(roof: #33459d) { position: {6, 0, 7} scale: {0.8, 1, 0.8} }
+    }
+    park : Gardens { position: {32, 0, 32} rotation: {0, 90deg, 0} }
+}
+
+mut yaw: f32 = 30deg;
+mut pitch: f32 = -36deg;
+
+mut night = false;
+
+system DayNight {
+    if key_pressed(screen, Key.N) {
+        night = !night;
+        for &mut light, &mut tint in Rooms {
+            if night { light.intensity = 0.48; tint = #ffcd89; }
+            else { light.intensity = 0; tint = #387699; }
+        }
+        if let source = sun[DirectionalLight] {
+            if night {
+                source.intensity = 0.0;
+                source.ambient = 0.065;
+            } else {
+                source.intensity = 1.12;
+                source.ambient = 0.25;
+            }
+        }
+        if let window = screen[Window] {
+            if night { window.clear = #1c233b; }
+            else { window.clear = #afdbea; }
+        }
+    }
+}
 
 system Fly {
     let dt = time.delta.seconds() as f32;
@@ -194,7 +980,10 @@ system Fly {
             pose.position.z += right_z * speed;
         }
         if key_down(Key.Space) {
-            pose.position.y += 10 * multiplier * dt;
+            pose.position.y += speed;
+        }
+        if key_down(Key.LeftCtrl) || key_down(Key.RightCtrl) {
+            pose.position.y -= speed;
         }
         if mouse_down(screen, MouseButton.Left) {
             if let input = screen[WindowInput] {

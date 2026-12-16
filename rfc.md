@@ -1046,7 +1046,7 @@ model : Spatial {
   A scalar scale supplies all three axes. A positional rotation triple
   calls `rotation_euler`. The `deg` suffix converts a literal to radians
   as an `f32`. A six-digit RGB literal such as `#ff8040` builds a `Color`.
-- `Window`, `Camera3d` and `DirectionalLight` in the base position construct
+- `Window`, `Camera3d`, `DirectionalLight`, `PointLight` and `SpotLight` in the base position construct
   entities with the corresponding component and expose its fields.
   Window `size` sets width and height. Direct camera children create a
   full-window `View` each. Cameras and lights also have spatial properties.
@@ -1090,15 +1090,65 @@ model : Spatial {
   half a pixel. These choices never change components or query results.
   Shapes are white when `Color` is absent.
   `Color(r, g, b)` holds opaque sRGB bytes, all 255 by default.
-- `DirectionalLight(color, intensity, priority)` defaults to white, one
-  and zero. It shines down local -Z and uses the light entity's rotation.
-  Each view chooses the matching light with the highest priority and breaks
-  ties by ascending entity handle. With a light, the shader adds diffuse
-  light to 25% ambient in linear RGB. With an empty light selection,
-  the mesh uses its base color.
-- `RenderLayers(mask: u64 = 1)` controls the layers of an object or light.
-  An entity without this component uses mask one. A view includes entities
-  with a nonzero intersection between the two masks.
+### Lighting and bloom
+
+- `DirectionalLight(color, intensity, priority, shadows, ambient, shadow_distance)`
+  defaults to white, one, zero, false, 0.25 and 64. It shines down local -Z. A view chooses
+  the light with the highest priority on its layers and breaks ties by
+  ascending entity handle. The selected light supplies diffuse lighting
+  and uniform ambient light scaled by `ambient` in linear RGB. The ambient
+  level is independent of intensity and must be between zero and one.
+  With an empty selection, ambient light equals the base color.
+- `PointLight(color, intensity, range, priority)` defaults to white, one,
+  six world units and zero. `SpotLight` adds `outer_angle_degrees` and
+  `shadows`, which default to 60 and false. Point lights emit in all
+  directions and spots emit toward local -Z. Both use the world position
+  and ignore transform scale. Diffuse contribution falls to zero at
+  `range` using `(1 - distance² / range²)²` inside the range. Spot
+  falloff interpolates between the cosines of the inner and outer
+  half-angles. The inner angle is 80% of the outer angle.
+- `RenderLayers(mask: u64 = 1)` controls matching between a view and an
+  object or light. A local light and a mesh must share a layer in the view.
+  The renderer retains up to 256 local lights per view and up to eight
+  per 32 × 32 physical-pixel tile. It orders candidates by descending
+  priority, then by maximum linear light color channel times the smaller
+  of one and squared range divided by squared camera distance. Stored
+  entities break ties by ascending handle and precede compact copies,
+  which break ties by template leaf and then by loop index.
+- A view can draw shadows from the selected directional light and at most
+  two shadow-enabled spots, in local light selection order. The sun
+  draws shadows up to `shadow_distance` world units from the camera,
+  clipped to the far distance. Two cascades end at one quarter of this
+  range and at its full length. Both use the distance to the camera, so
+  turning it keeps the same surfaces in range. A shorter range gives
+  sharper shadows. They fade across its last 10%. A shadow
+  caster shares a layer with the light and view, and may be outside the
+  view. The `NoShadowCast` tag lets a mesh receive shadows while excluding
+  it from all maps.
+- `Bloom(color, intensity)` defaults to white and one. Put it on the same
+  entity as a mesh tag to give its visible surface a halo of the specified
+  color. The mesh color sets the core, which retains at least its base
+  brightness multiplied by intensity clamped to one. Intensity zero
+  disables the effect. The halo is filtered within each view after depth
+  testing. Use a local light with bloom to illuminate surrounding objects.
+
+```ecs
+use engine;
+
+lamp : Spatial {
+    Sphere {
+        position: {0, 3, 0}
+        color: #ffffff
+        Bloom: {color: #79ffe8, intensity: 1.5}
+    }
+    SpotLight {
+        position: {0, 2.7, 0}
+        rotation: {-90deg, 0, 0}
+        color: #79ffe8
+        range: 7
+    }
+}
+```
 
 ### Windows and views
 
@@ -1126,7 +1176,9 @@ model : Spatial {
   as a native engine error. Mesh positions and scales must be finite.
   A mesh with a zero scale axis draws nothing. Rendered rotations must be
   finite nonzero quaternions. Light intensity must be finite and
-  nonnegative.
+  nonnegative. A `shadow_distance` must be finite and positive. A local light needs a finite position and a finite positive
+  range. A spot angle is strictly between zero and 180 degrees. Bloom
+  intensity must be between zero and sixteen, inclusive.
 
 ### Input and host boundaries
 

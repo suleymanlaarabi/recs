@@ -23,23 +23,18 @@ struct eng_window {
 #endif
 };
 
-// Templates and instances share one GPU layout. Linear color is stored as
-// half floats. A leaf with zero alpha takes the color of its cell.
-typedef struct {
-    float position[3];
-    uint32_t color_rg;
-    float rotation[4];
-    float scale[3];
-    uint32_t color_ba;
-} eng_item;
-_Static_assert(sizeof(eng_item) == 48, "GPU item layout");
-
 typedef struct { float x, y, z, radius; } eng_bounds;
-typedef struct { uint64_t layers; uint32_t count; uint8_t mesh; } eng_batch;
+typedef struct { uint64_t layers; uint32_t count; uint8_t mesh; bool casts, bloom; } eng_batch;
 typedef struct {
     uint32_t first_leaf, leaf_count, first_visible, visible;
     uint8_t mesh, level;
     bool cells;
+#if ENG_EFFECTS & 1
+    uint64_t layers;
+#endif
+#if ENG_EFFECTS & 4
+    bool bloom;
+#endif
 } eng_draw;
 
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
@@ -50,6 +45,12 @@ typedef struct {
     uint32_t visible_capacity, transfer_capacity;
     eng_draw *draws;
     size_t draw_count, draw_capacity;
+#if ENG_EFFECTS & 4
+    bool has_bloom;
+#endif
+#if ENG_EFFECTS
+    struct eng_effect_view *effects;
+#endif
 } eng_visibility;
 
 typedef struct {
@@ -57,6 +58,11 @@ typedef struct {
     int32_t priority;
     eng_vec direction;
     float color[3];
+    float ambient;
+#if ENG_EFFECTS & 2
+    float shadow_distance;
+    bool shadows;
+#endif
 } eng_light;
 
 typedef struct {
@@ -72,9 +78,17 @@ typedef struct {
     bool stale;
     float focal_x, focal_y;
     eng_uniforms uniforms;
+#if ENG_EFFECTS & 2
+    const eng_light *sun;
+#endif
 } eng_view;
 
-typedef struct { SDL_GPUTextureFormat format; bool mirrored; SDL_GPUGraphicsPipeline *handle; } eng_pipeline;
+typedef struct {
+    SDL_GPUTextureFormat format;
+    bool mirrored;
+    uint8_t features;
+    SDL_GPUGraphicsPipeline *handle;
+} eng_pipeline;
 
 ENG_API bool eng_keep_alive, eng_any_close;
 ENG_API unsigned eng_dirty;
@@ -104,6 +118,21 @@ static eng_item *eng_items;
 static uint32_t eng_gpu_capacity, eng_upload_capacity;
 static unsigned eng_clean_frames;
 static bool eng_upload, eng_mirrored;
+#if ENG_EFFECTS & 2
+typedef struct { eng_pose pose; uint64_t layers; uint8_t mesh; } eng_caster;
+typedef struct { eng_bounds bounds; uint64_t layers; } eng_caster_change;
+static eng_caster *eng_casters;
+static eng_caster_change *eng_caster_changes;
+static size_t eng_caster_count, eng_caster_capacity, eng_next_caster_count;
+static size_t eng_caster_change_count, eng_caster_change_capacity;
+static uint64_t eng_caster_version;
+#endif
+#if ENG_EFFECTS & 1
+static eng_local_light *eng_local_lights;
+static size_t eng_local_count, eng_local_capacity, eng_previous_local_count;
+static uint64_t eng_local_version;
+static bool eng_local_changed;
+#endif
 #if ENG_HIERARCHY
 static eng_node *eng_nodes;
 static uint32_t *eng_updates;
@@ -524,6 +553,26 @@ static void eng_rotation_matrix(eng_quat rotation, float *matrix)
 }
 
 #if ENG_HIERARCHY
+static eng_pose eng_compose(eng_pose parent, eng_pose local)
+{
+    float m[16];
+    const eng_quat p = eng_unit_quat(parent.rotation), q = local.rotation;
+    eng_rotation_matrix(p, m);
+    const float x = parent.scale.x * local.position.x;
+    const float y = parent.scale.y * local.position.y;
+    const float z = parent.scale.z * local.position.z;
+    return (eng_pose){
+        {parent.position.x + m[0]*x + m[4]*y + m[8]*z,
+         parent.position.y + m[1]*x + m[5]*y + m[9]*z,
+         parent.position.z + m[2]*x + m[6]*y + m[10]*z},
+        {p.w*q.x + p.x*q.w + p.y*q.z - p.z*q.y,
+         p.w*q.y - p.x*q.z + p.y*q.w + p.z*q.x,
+         p.w*q.z + p.x*q.y - p.y*q.x + p.z*q.w,
+         p.w*q.w - p.x*q.x - p.y*q.y - p.z*q.z},
+        {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z}
+    };
+}
+
 ENG_API void eng_reset_tree(void)
 {
     if (eng_node_capacity)
@@ -571,26 +620,6 @@ ENG_API void eng_local(uint64_t id, eng_pose pose)
     eng_updates[eng_update_count++] = slot;
 }
 
-static eng_pose eng_compose(eng_pose parent, eng_pose local)
-{
-    float m[16];
-    const eng_quat p = eng_unit_quat(parent.rotation), q = local.rotation;
-    eng_rotation_matrix(p, m);
-    const float x = parent.scale.x * local.position.x;
-    const float y = parent.scale.y * local.position.y;
-    const float z = parent.scale.z * local.position.z;
-    return (eng_pose){
-        {parent.position.x + m[0]*x + m[4]*y + m[8]*z,
-         parent.position.y + m[1]*x + m[5]*y + m[9]*z,
-         parent.position.z + m[2]*x + m[6]*y + m[10]*z},
-        {p.w*q.x + p.x*q.w + p.y*q.z - p.z*q.y,
-         p.w*q.y - p.x*q.z + p.y*q.w + p.z*q.x,
-         p.w*q.z + p.x*q.y - p.y*q.x + p.z*q.w,
-         p.w*q.w - p.x*q.x - p.y*q.y - p.z*q.z},
-        {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z}
-    };
-}
-
 ENG_API void eng_propagate(void)
 {
     for (size_t i = 0; i < eng_update_count; ++i) {
@@ -634,7 +663,8 @@ ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer)
 
 static uint32_t eng_half(float value)
 {
-    // Linear channels are zero or at least 1 / (255 * 12.92), a normal half.
+    if (value < 0x1p-14f)
+        return (uint32_t)lrintf(value * 0x1p24f);
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
     return bits ? (bits + 0x1000 - (UINT32_C(112) << 23)) >> 13 : 0;
@@ -684,11 +714,54 @@ static SDL_GPUBuffer *eng_new_buffer(SDL_GPUBufferUsageFlags usage, uint32_t siz
     return buffer;
 }
 
+#if ENG_EFFECTS & 4
+static void eng_item_bloom(eng_item *item, eng_bloom bloom)
+{
+    item->bloom_rg = eng_half(eng_linear(bloom.color.r)) | (eng_half(eng_linear(bloom.color.g)) << 16);
+    item->bloom_bi = eng_half(eng_linear(bloom.color.b)) | (eng_half(bloom.intensity) << 16);
+}
+#endif
+
+static eng_bounds eng_pose_bounds(eng_pose pose)
+{
+    const eng_vec p = pose.position, s = pose.scale;
+    return (eng_bounds){p.x, p.y, p.z, 0.5f * sqrtf(s.x*s.x + s.y*s.y + s.z*s.z)};
+}
+
+#if ENG_EFFECTS & 2
+static void eng_record_caster(const eng_caster *caster)
+{
+    eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
+                                   eng_caster_change_count + 1, sizeof(*eng_caster_changes));
+    eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
+        eng_pose_bounds(caster->pose), caster->layers
+    };
+}
+
+static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
+{
+    const size_t row = eng_next_caster_count++;
+    eng_casters = eng_reserve(eng_casters, &eng_caster_capacity, row + 1, sizeof(*eng_casters));
+    eng_caster *before = &eng_casters[row];
+    if (row < eng_caster_count) {
+        if (before->mesh == mesh && before->layers == layers && !memcmp(&before->pose, &pose, sizeof(pose)))
+            return;
+        eng_record_caster(before);
+    }
+    *before = (eng_caster){pose, layers, mesh};
+    eng_record_caster(before);
+}
+#endif
+
 ENG_API void eng_begin_meshes(void)
 {
     eng_instance_count = 0;
     eng_batch_count = 0;
     eng_mirrored = false;
+#if ENG_EFFECTS & 2
+    eng_next_caster_count = 0;
+    eng_caster_change_count = 0;
+#endif
     if (eng_upload_buffer)
         eng_items = eng_map(eng_upload_buffer);
 }
@@ -713,19 +786,21 @@ static void eng_grow_items(void)
     eng_items = items;
 }
 
-static uint16_t eng_batch_of(uint8_t mesh, uint64_t layers)
+static uint16_t eng_batch_of(uint8_t mesh, uint64_t layers, bool casts, bool bloom)
 {
     for (size_t i = eng_batch_count; i-- > 0;)
-        if (eng_batches[i].mesh == mesh && eng_batches[i].layers == layers)
+        if (eng_batches[i].mesh == mesh && eng_batches[i].layers == layers
+            && eng_batches[i].casts == casts && eng_batches[i].bloom == bloom)
             return (uint16_t)i;
     if (eng_batch_count == UINT16_MAX / ENG_LODS)
         eng_error("too many combinations of meshes and render layers");
     eng_batches = eng_reserve(eng_batches, &eng_batch_capacity, eng_batch_count + 1, sizeof(*eng_batches));
-    eng_batches[eng_batch_count] = (eng_batch){.layers = layers, .mesh = mesh};
+    eng_batches[eng_batch_count] = (eng_batch){.layers = layers, .mesh = mesh, .casts = casts, .bloom = bloom};
     return (uint16_t)eng_batch_count++;
 }
 
-ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh)
+ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh,
+                          eng_bloom bloom, bool casts)
 {
     if (!layers)
         return;
@@ -736,19 +811,25 @@ ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8
         return;
     eng_item item = eng_pose_item(pose);
     eng_item_color(&item, color);
+#if ENG_EFFECTS & 4
+    if (!(bloom.intensity >= 0 && bloom.intensity <= 16))
+        eng_error("Bloom intensity must be between zero and sixteen");
+    eng_item_bloom(&item, bloom);
+#endif
+#if ENG_EFFECTS & 2
+    if (casts)
+        eng_update_caster(pose, layers, mesh);
+#endif
     if (eng_instance_count == eng_bounds_capacity || eng_instance_count == eng_batches_capacity) {
         eng_instance_bounds = eng_reserve(eng_instance_bounds, &eng_bounds_capacity,
                                           eng_instance_count + 1, sizeof(*eng_instance_bounds));
         eng_instance_batches = eng_reserve(eng_instance_batches, &eng_batches_capacity,
                                            eng_instance_count + 1, sizeof(*eng_instance_batches));
     }
-    const uint16_t batch = eng_batch_of(mesh, layers);
+    const uint16_t batch = eng_batch_of(mesh, layers, (ENG_EFFECTS & 2) && casts, (ENG_EFFECTS & 4) && bloom.intensity > 0);
     ++eng_batches[batch].count;
     eng_instance_batches[eng_instance_count] = batch;
-    eng_instance_bounds[eng_instance_count] = (eng_bounds){
-        pose.position.x, pose.position.y, pose.position.z,
-        0.5f * sqrtf(s.x*s.x + s.y*s.y + s.z*s.z)
-    };
+    eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);
     eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
     if (eng_device) {
         if (eng_instance_count == eng_upload_capacity)
@@ -759,18 +840,99 @@ ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8
 }
 
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
-                          int32_t priority, uint64_t layers)
+                          int32_t priority, uint64_t layers, bool shadows, float ambient,
+                          float shadow_distance)
 {
     if (!isfinite(intensity) || intensity < 0)
         eng_error("DirectionalLight intensity must be finite and nonnegative");
+    if (!(ambient >= 0 && ambient <= 1))
+        eng_error("DirectionalLight ambient must be between zero and one");
+    if (!isfinite(shadow_distance) || shadow_distance <= 0)
+        eng_error("DirectionalLight shadow_distance must be finite and positive");
     float rotation[16];
     eng_rotation_matrix(pose.rotation, rotation);
     eng_lights = eng_reserve(eng_lights, &eng_light_capacity, eng_light_count + 1, sizeof(*eng_lights));
     eng_lights[eng_light_count++] = (eng_light){
         id, layers, priority, {rotation[8], rotation[9], rotation[10]},
-        {eng_linear(color.r) * intensity, eng_linear(color.g) * intensity, eng_linear(color.b) * intensity}
+        {eng_linear(color.r) * intensity, eng_linear(color.g) * intensity, eng_linear(color.b) * intensity},
+        ambient
+#if ENG_EFFECTS & 2
+        , shadow_distance, shadows && intensity > 0
+#endif
     };
 }
+
+ENG_API void eng_begin_lights(void)
+{
+    eng_light_count = 0;
+#if ENG_EFFECTS & 1
+    eng_previous_local_count = eng_local_count;
+    eng_local_count = 0;
+    eng_local_changed = false;
+#endif
+}
+
+ENG_API void eng_finish_lights(void)
+{
+#if ENG_EFFECTS & 1
+    if (eng_local_changed || eng_local_count != eng_previous_local_count)
+        ++eng_local_version;
+#endif
+}
+
+#if ENG_EFFECTS & 1
+static eng_local_light eng_make_local_light(uint64_t id, eng_pose pose, eng_color color,
+    float intensity, float range, int32_t priority, uint64_t layers, float angle, bool shadows)
+{
+    eng_local_light light = {0};
+    light.id = id;
+    light.position = pose.position;
+    light.layers = layers;
+    light.range = range;
+    light.angle = angle;
+    light.priority = priority;
+    light.shadows = shadows;
+    light.color[0] = eng_linear(color.r) * intensity;
+    light.color[1] = eng_linear(color.g) * intensity;
+    light.color[2] = eng_linear(color.b) * intensity;
+    light.energy = fmaxf(light.color[0], fmaxf(light.color[1], light.color[2]));
+    if (angle > 0) {
+        float rotation[16];
+        eng_rotation_matrix(pose.rotation, rotation);
+        light.direction = (eng_vec){-rotation[8], -rotation[9], -rotation[10]};
+        const double half_angle = (double)angle * (3.14159265358979323846 / 360);
+        light.outer_cos = (float)cos(half_angle);
+        light.blend_scale = (float)(1 / fmax(cos(0.8 * half_angle) - cos(half_angle), 1e-10));
+    }
+    return light;
+}
+
+ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
+                                 float range, int32_t priority, uint64_t layers, float angle,
+                                 bool shadows, bool spot)
+{
+    if (!isfinite(intensity) || intensity < 0 || !isfinite(range) || range <= 0
+        || !eng_finite_vec(pose.position))
+        eng_error("Local light needs a finite position, nonnegative intensity and positive range");
+    if (spot && !(angle > 0 && angle < 180))
+        eng_error("SpotLight outer_angle_degrees must be between zero and 180");
+    if (!layers || !intensity)
+        return;
+    eng_local_light light = eng_make_local_light(id, pose, color, intensity, range, priority,
+                                                 layers, angle, shadows);
+    if (!eng_local_changed && eng_local_count < eng_previous_local_count) {
+        const eng_local_light *before = &eng_local_lights[eng_local_count];
+        eng_local_changed = before->id != id || before->layers != layers || before->priority != priority
+            || before->range != range || before->angle != angle || before->shadows != shadows
+            || memcmp(&before->position, &light.position, sizeof(light.position))
+            || memcmp(&before->direction, &light.direction, sizeof(light.direction))
+            || memcmp(before->color, light.color, sizeof(light.color));
+    }
+    eng_local_lights = eng_reserve(eng_local_lights, &eng_local_capacity, eng_local_count + 1,
+                                    sizeof(*eng_local_lights));
+    eng_local_lights[eng_local_count++] = light;
+}
+#endif
 
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect)
 {
@@ -808,6 +970,13 @@ ENG_API void eng_finish_meshes(void)
         eng_items = NULL;
     }
     eng_upload = eng_device && eng_instance_count;
+#if ENG_EFFECTS & 2
+    for (size_t i = eng_next_caster_count; i < eng_caster_count; ++i)
+        eng_record_caster(&eng_casters[i]);
+    eng_caster_count = eng_next_caster_count;
+    if (eng_caster_change_count)
+        ++eng_caster_version;
+#endif
     eng_stale_views();
 }
 
@@ -828,11 +997,14 @@ ENG_API void eng_update_lighting(void)
                 || (candidate->priority == light->priority && candidate->id < light->id)))
                 light = candidate;
         }
+#if ENG_EFFECTS & 2
+        view->sun = light;
+#endif
         if (light) {
             view->uniforms.light_direction[0] = light->direction.x;
             view->uniforms.light_direction[1] = light->direction.y;
             view->uniforms.light_direction[2] = light->direction.z;
-            view->uniforms.light_direction[3] = 0.25f;
+            view->uniforms.light_direction[3] = light->ambient;
             memcpy(view->uniforms.light_color, light->color, sizeof(light->color));
         } else {
             memset(view->uniforms.light_color, 0, sizeof(view->uniforms.light_color));
@@ -869,13 +1041,31 @@ static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height)
     matrix[15] = -(matrix[3]*p.x + matrix[7]*p.y + matrix[11]*p.z);
 }
 
-static SDL_GPUShader *eng_shader(SDL_GPUShaderStage stage, const unsigned char *code, size_t size)
+typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
+#define ENG_CODE(module) (eng_shader_code){module, sizeof(module)}
+#define ENG_JOIN_INNER(a, b) a##b
+#define ENG_JOIN(a, b) ENG_JOIN_INNER(a, b)
+#if ENG_EFFECTS & 4
+#define ENG_VERTEX(mask) ENG_JOIN(eng_vert_, ENG_JOIN(mask, _1))
+#else
+#define ENG_VERTEX(mask) ENG_JOIN(eng_vert_, ENG_JOIN(mask, _0))
+#endif
+#define ENG_FORWARD_CASE(mask) \
+    case mask: vertex_code = ENG_CODE(ENG_VERTEX(mask)); \
+               fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
+
+enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE };
+#if ENG_EFFECTS & 4
+static SDL_GPUTextureFormat eng_glow_format;
+#endif
+
+static SDL_GPUShader *eng_shader(SDL_GPUShaderStage stage, eng_shader_code code,
+    unsigned samplers, unsigned uniforms, unsigned storage)
 {
     SDL_GPUShaderCreateInfo info = {
-        .code_size = size, .code = code, .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV,
-        .stage = stage,
-        .num_uniform_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX ? 2 : 1,
-        .num_storage_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX ? 3 : 0
+        .code_size = code.bytes, .code = (const unsigned char *)code.words,
+        .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV, .stage = stage,
+        .num_samplers = samplers, .num_uniform_buffers = uniforms, .num_storage_buffers = storage
     };
     SDL_GPUShader *shader = SDL_CreateGPUShader(eng_device, &info);
     if (!shader)
@@ -883,13 +1073,65 @@ static SDL_GPUShader *eng_shader(SDL_GPUShaderStage stage, const unsigned char *
     return shader;
 }
 
-static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bool mirrored)
+static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bool mirrored, unsigned features)
 {
     for (size_t i = 0; i < eng_pipeline_count; ++i)
-        if (eng_pipelines[i].format == format && eng_pipelines[i].mirrored == mirrored)
+        if (eng_pipelines[i].format == format && eng_pipelines[i].mirrored == mirrored
+            && eng_pipelines[i].features == features)
             return eng_pipelines[i].handle;
-    SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, eng_vertex_shader, sizeof(eng_vertex_shader));
-    SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, eng_fragment_shader, sizeof(eng_fragment_shader));
+
+    eng_shader_code vertex_code, fragment_code = {0};
+    switch (features) {
+        ENG_FORWARD_CASE(0);
+#if ENG_EFFECTS & 1
+        ENG_FORWARD_CASE(1);
+#endif
+#if ENG_EFFECTS & 2
+        ENG_FORWARD_CASE(2);
+        case ENG_DEPTH_PASS:
+            vertex_code = ENG_CODE(eng_shadow_vert);
+            fragment_code = ENG_CODE(eng_shadow_frag);
+            break;
+#endif
+#if (ENG_EFFECTS & 3) == 3
+            case 3: vertex_code = ENG_CODE(ENG_VERTEX(1)); fragment_code = ENG_CODE(eng_frag_3); break;
+#endif
+#if ENG_EFFECTS & 4
+        ENG_FORWARD_CASE(4);
+#if ENG_EFFECTS & 1
+        ENG_FORWARD_CASE(5);
+#endif
+#if ENG_EFFECTS & 2
+        ENG_FORWARD_CASE(6);
+#endif
+#if (ENG_EFFECTS & 3) == 3
+        case 7: vertex_code = ENG_CODE(ENG_VERTEX(5)); fragment_code = ENG_CODE(eng_frag_7); break;
+#endif
+        case ENG_DOWNSAMPLE:
+            vertex_code = ENG_CODE(eng_post_vert);
+            fragment_code = ENG_CODE(eng_down_frag);
+            break;
+        case ENG_BLUR:
+            vertex_code = ENG_CODE(eng_post_vert);
+            fragment_code = ENG_CODE(eng_blur_frag);
+            break;
+        case ENG_COMPOSITE:
+            vertex_code = ENG_CODE(eng_post_vert);
+            fragment_code = ENG_CODE(eng_compose_frag);
+            break;
+#endif
+        default: eng_error("unavailable engine pipeline");
+    }
+    const bool depth_only = features == ENG_DEPTH_PASS;
+    const bool post = features > ENG_DEPTH_PASS;
+    const bool shadow = features < ENG_DEPTH_PASS && (features & ENG_SHADOWS);
+    const bool local = features < ENG_DEPTH_PASS && (features & ENG_LOCAL_LIGHTS);
+    const bool glow = features < ENG_DEPTH_PASS && (features & ENG_BLOOM);
+    SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, vertex_code, 0,
+                                         post ? 0 : 2, post ? 0 : 3);
+    SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT,
+        fragment_code, post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0),
+        depth_only ? 0 : shadow ? 2 : 1, local ? 2 : 0);
     const SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = 16, .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
     };
@@ -897,17 +1139,25 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
         {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM, 0},
         {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM, 8}
     };
-    const SDL_GPUColorTargetDescription color = {.format = format};
+    const SDL_GPUColorTargetDescription colors[] = {
+        {.format = format},
+#if ENG_EFFECTS & 4
+        {.format = eng_glow_format}
+#endif
+    };
     const SDL_GPUGraphicsPipelineCreateInfo info = {
         .vertex_shader = vertex, .fragment_shader = fragment,
-        .vertex_input_state = {&buffer, 1, attributes, 2},
+        .vertex_input_state = {&buffer, post ? 0 : 1, attributes, post ? 0 : depth_only ? 1 : 2},
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
-        // A negative scale reverses winding. Draw both sides in such scenes.
-        .rasterizer_state = {.cull_mode = mirrored ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK},
-        .depth_stencil_state = {.enable_depth_test = true, .enable_depth_write = true,
+        .rasterizer_state = {.cull_mode = mirrored || post ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK,
+            .enable_depth_bias = depth_only, .depth_bias_constant_factor = 2.25f,
+            .depth_bias_slope_factor = 2.5f},
+        .depth_stencil_state = {.enable_depth_test = !post, .enable_depth_write = !post,
             .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL},
-        .target_info = {.color_target_descriptions = &color, .num_color_targets = 1,
-            .has_depth_stencil_target = true, .depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT}
+        .target_info = {.color_target_descriptions = colors,
+            .num_color_targets = depth_only ? 0 : glow ? 2 : 1,
+            .has_depth_stencil_target = !post,
+            .depth_stencil_format = depth_only ? format : SDL_GPU_TEXTUREFORMAT_D32_FLOAT}
     };
     SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(eng_device, &info);
     SDL_ReleaseGPUShader(eng_device, vertex);
@@ -916,9 +1166,14 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
         eng_sdl_error("cannot create engine graphics pipeline");
     eng_pipelines = eng_reserve(eng_pipelines, &eng_pipeline_capacity, eng_pipeline_count + 1,
                                 sizeof(*eng_pipelines));
-    eng_pipelines[eng_pipeline_count++] = (eng_pipeline){format, mirrored, pipeline};
+    eng_pipelines[eng_pipeline_count++] = (eng_pipeline){format, mirrored, (uint8_t)features, pipeline};
     return pipeline;
 }
+#undef ENG_FORWARD_CASE
+#undef ENG_VERTEX
+#undef ENG_JOIN
+#undef ENG_JOIN_INNER
+#undef ENG_CODE
 
 static void eng_copy(SDL_GPUCopyPass *pass, SDL_GPUTransferBuffer *source, uint32_t offset,
                      SDL_GPUBuffer *target, uint32_t size, bool cycle)
@@ -938,11 +1193,8 @@ static void eng_upload_static(SDL_GPUCommandBuffer *commands)
     SDL_GPUTransferBuffer *transfer = eng_new_transfer(leaves + vertices + indices);
     eng_item *items = eng_map(transfer);
     items[0] = eng_pose_item((eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}});
-    for (uint32_t i = 0; i < eng_scene.leaf_count; ++i) {
-        eng_item item = eng_pose_item(eng_scene.leaves[i].pose);
-        eng_item_color(&item, eng_scene.leaves[i].color);
-        items[i + 1] = item;
-    }
+    if (eng_scene.leaf_count)
+        memcpy(items + 1, eng_scene.leaves, (size_t)eng_scene.leaf_count * sizeof(*items));
     char *data = (char *)items + leaves;
     memcpy(data, eng_scene.vertices, vertices);
     memcpy(data + vertices, eng_scene.indices, indices);
@@ -992,6 +1244,9 @@ typedef struct {
     float matrix[16];
     eng_vec origin;
     float side_x, side_y, limit_x, limit_y, near, far;
+#if ENG_EFFECTS & 2
+    float half_width;
+#endif
 } eng_frustum;
 
 static eng_frustum eng_view_frustum(const eng_view *view)
@@ -1017,6 +1272,11 @@ static inline float eng_visible_depth(const eng_frustum *f, float x, float y, fl
     const float right = fabsf(m[0]*x + m[1]*y + m[2]*z);
     const float up = fabsf(m[4]*x + m[5]*y + m[6]*z);
     const float depth = -(m[8]*x + m[9]*y + m[10]*z);
+#if ENG_EFFECTS & 2
+    if (f->half_width > 0)
+        return right > f->half_width + radius || up > f->half_width + radius
+            || depth + radius < f->near || depth - radius > f->far ? -1 : 1;
+#endif
     const bool outside = (right * f->side_x - depth * f->limit_x > radius)
         | (up * f->side_y - depth * f->limit_y > radius)
         | (depth + radius < f->near) | (depth - radius > f->far);
@@ -1028,6 +1288,9 @@ static void eng_push_draw(eng_visibility *out, eng_draw draw)
 {
     out->draws = eng_reserve(out->draws, &out->draw_capacity, out->draw_count + 1, sizeof(*out->draws));
     out->draws[out->draw_count++] = draw;
+#if ENG_EFFECTS & 4
+    out->has_bloom |= draw.bloom;
+#endif
 }
 
 enum { ENG_HIDDEN = UINT16_MAX, ENG_DEPTHS = 64 };
@@ -1059,18 +1322,35 @@ typedef struct {
     const eng_frustum *frustum;
     const eng_set *set;
     float focal, radius;
+#if ENG_EFFECTS & 1
+    float light_range;
+    void (*visit)(void *context, eng_pose pose, uint32_t row);
+    void *context;
+#endif
     uint32_t counts[ENG_DEPTHS];
 } eng_cell_cull;
 
-static void eng_retain_cell(eng_cell_cull *cull, eng_pose pose)
+static void eng_retain_cell(eng_cell_cull *cull, eng_pose pose, uint32_t row)
 {
     const float x = fabsf(pose.scale.x), y = fabsf(pose.scale.y), z = fabsf(pose.scale.z);
     const float xy = x > y ? x : y, scale = xy > z ? xy : z;
+#if ENG_EFFECTS & 1
+    if (cull->visit) {
+        if (eng_visible_depth(cull->frustum, pose.position.x, pose.position.y, pose.position.z,
+                              scale * cull->radius + cull->light_range) >= 0)
+            cull->visit(cull->context, pose, row);
+        return;
+    }
+#endif
     const float depth = eng_visible_depth(cull->frustum, pose.position.x, pose.position.y,
                                           pose.position.z, scale * cull->set->radius);
     if (depth < 0)
         return;
+#if ENG_EFFECTS & 2
+    const unsigned slice = cull->frustum->half_width > 0 ? eng_slice(1 / scale) : eng_slice(depth / scale);
+#else
     const unsigned slice = eng_slice(depth / scale);
+#endif
     if (cull->radius * cull->focal / eng_slice_start(slice) < 0.5f)
         return;
     if (eng_retained_count >= UINT32_MAX / sizeof(eng_item))
@@ -1100,12 +1380,26 @@ static bool eng_cell_range_visible(const eng_cell_cull *cull, const eng_interval
             position[i] += axis * center[j];
             extent[i] += fabs(axis) * half[j];
         }
-    const double radius = (double)(cull->set->max_scale * cull->set->radius) + pad;
+    double radius = (double)(cull->set->max_scale * cull->set->radius) + pad;
+#if ENG_EFFECTS & 1
+    if (cull->visit)
+        radius = (double)cull->set->max_scale * cull->radius + cull->light_range + pad;
+#endif
     const double farthest = -position[2] + extent[2], nearest = -position[2] - extent[2];
-    if (farthest + radius < f->near || nearest - radius > f->far
-        || (fabs(position[0]) - extent[0]) * f->side_x - farthest * f->limit_x > radius
+    if (farthest + radius < f->near || nearest - radius > f->far)
+        return false;
+#if ENG_EFFECTS & 2
+    if (f->half_width > 0)
+        return fabs(position[0]) - extent[0] <= f->half_width + radius
+            && fabs(position[1]) - extent[1] <= f->half_width + radius;
+#endif
+    if ( (fabs(position[0]) - extent[0]) * f->side_x - farthest * f->limit_x > radius
         || (fabs(position[1]) - extent[1]) * f->side_y - farthest * f->limit_y > radius)
         return false;
+#if ENG_EFFECTS & 1
+    if (cull->visit)
+        return true;
+#endif
     const double depth = nearest - radius > f->near ? nearest - radius : f->near;
     const unsigned slice = eng_slice((float)(depth / cull->set->max_scale));
     return cull->radius * cull->focal / eng_slice_start(slice) >= 0.5f;
@@ -1135,7 +1429,14 @@ static void eng_cull_range(eng_cell_cull *cull, uint32_t *lo, uint32_t *hi)
         }
     }
     if (!width) {
-        eng_retain_cell(cull, set->pose ? set->pose(lo) : set->root);
+        uint32_t row = 0;
+#if ENG_EFFECTS & 1
+        if (cull->visit)
+            for (unsigned axis = 0; axis < set->dimensions; ++axis)
+                row = row * (set->domain[axis].hi - set->domain[axis].lo + 1)
+                    + (lo[axis] - set->domain[axis].lo);
+#endif
+        eng_retain_cell(cull, set->pose ? set->pose(lo) : set->root, row);
         return;
     }
     const uint32_t first = lo[split], last = hi[split], mid = first + width / 2;
@@ -1168,16 +1469,16 @@ static void eng_cull_cells(eng_cell_cull *cull)
                 memcpy(&values[axis], set->columns[axis] + (size_t)row * sizeof(float), sizeof(float));
         eng_pose pose;
         memcpy(&pose, values, sizeof(pose));
-        eng_retain_cell(cull, pose);
+        eng_retain_cell(cull, pose, row);
     }
 }
 
 static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t layers, float focal,
-                           const uint32_t *starts)
+                           const uint32_t *starts, bool shadow)
 {
     for (uint32_t i = set->first_group; i < set->last_group; ++i) {
         const eng_group *group = &eng_scene.groups[i];
-        if (!(group->layers & layers))
+        if (!(group->layers & layers) || (shadow && !group->casts))
             continue;
         for (unsigned slice = 0; slice < ENG_DEPTHS;) {
             const float pixels = group->radius * focal / eng_slice_start(slice);
@@ -1193,7 +1494,14 @@ static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t lay
                 const uint32_t limit = UINT32_MAX / group->count;
                 const uint32_t count = remaining < limit ? remaining : limit;
                 eng_push_draw(out, (eng_draw){group->first, group->count, row, count,
-                                             group->mesh, (uint8_t)level, true});
+                                             group->mesh, (uint8_t)level, true
+#if ENG_EFFECTS & 1
+                                             , group->layers & layers
+#endif
+#if ENG_EFFECTS & 4
+                                             , group->bloom
+#endif
+                                             });
                 row += count;
             }
         }
@@ -1222,21 +1530,22 @@ static uint32_t *eng_visible_rows(eng_visibility *out, uint32_t used, uint32_t a
     return rows || !required ? rows : eng_map(out->transfer);
 }
 
-static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_visibility *out)
+static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
+                              uint64_t layers, eng_visibility *out, bool shadow)
 {
-    const eng_frustum frustum = eng_view_frustum(view);
-    const float focal = view->focal_y * (float)view->height * 0.5f;
-    const uint64_t layers = view->rect.layers;
     uint32_t used = 0, *rows = NULL;
     out->draw_count = 0;
+#if ENG_EFFECTS & 4
+    out->has_bloom = false;
+#endif
     eng_marks = eng_reserve(eng_marks, &eng_mark_capacity, eng_instance_count, sizeof(*eng_marks));
 
     eng_retained_count = 0;
     for (size_t i = 0; i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
-        eng_cell_cull cull = {.frustum = &frustum, .set = set, .focal = focal};
+        eng_cell_cull cull = {.frustum = frustum, .set = set, .focal = focal};
         for (uint32_t group = set->first_group; group < set->last_group; ++group)
-            if (eng_scene.groups[group].layers & layers)
+            if ((eng_scene.groups[group].layers & layers) && (!shadow || eng_scene.groups[group].casts))
                 cull.radius = fmaxf(cull.radius, eng_scene.groups[group].radius);
         if (!cull.radius)
             continue;
@@ -1253,7 +1562,7 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
             starts[ENG_DEPTHS] = used;
             for (size_t row = first; row < eng_retained_count; ++row)
                 rows[cursor[eng_retained_cells[row].slice]++] = (uint32_t)row;
-            eng_draw_cells(out, set, layers, focal, starts);
+            eng_draw_cells(out, set, layers, focal, starts, shadow);
         }
     }
 
@@ -1288,10 +1597,11 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
         for (size_t i = 0; i < eng_instance_count; ++i) {
             const eng_bounds bounds = eng_instance_bounds[i];
             const uint16_t batch = eng_instance_batches[i];
-            const float depth = eng_visible_depth(&frustum, bounds.x, bounds.y, bounds.z, bounds.radius);
+            const float depth = eng_visible_depth(frustum, bounds.x, bounds.y, bounds.z, bounds.radius);
             const float pixels = bounds.radius * focal / depth;
             eng_marks[i] = ENG_HIDDEN;
-            if (depth < 0 || pixels < 0.5f || !(eng_batches[batch].layers & layers))
+            if (depth < 0 || pixels < 0.5f || !(eng_batches[batch].layers & layers)
+                || (shadow && !eng_batches[batch].casts))
                 continue;
             eng_marks[i] = (uint16_t)(batch * ENG_LODS + eng_level(pixels));
             ++counts[eng_marks[i]];
@@ -1302,9 +1612,18 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
             for (size_t key = 0; key < keys; ++key) {
                 const uint32_t count = counts[key];
                 counts[key] = used;
-                if (count)
-                    eng_push_draw(out, (eng_draw){0, 1, used, count, eng_batches[key / ENG_LODS].mesh,
-                        (uint8_t)(key % ENG_LODS), false});
+                if (count) {
+                    const eng_batch *batch = &eng_batches[key / ENG_LODS];
+                    eng_push_draw(out, (eng_draw){0, 1, used, count, batch->mesh,
+                        (uint8_t)(key % ENG_LODS), false
+#if ENG_EFFECTS & 1
+                        , batch->layers & layers
+#endif
+#if ENG_EFFECTS & 4
+                        , batch->bloom
+#endif
+                    });
+                }
                 used += count;
             }
             for (size_t i = 0; i < eng_instance_count; ++i)
@@ -1326,10 +1645,17 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
         eng_copy(pass, out->transfer, 0, out->visible, used * (uint32_t)sizeof(uint32_t), true);
         SDL_EndGPUCopyPass(pass);
     }
+}
+
+static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_visibility *out)
+{
+    const eng_frustum frustum = eng_view_frustum(view);
+    eng_cull_geometry(commands, &frustum, view->focal_y * view->height * 0.5f,
+                      view->rect.layers, out, false);
     view->stale = false;
 }
 
-static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_visibility *visibility)
+static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_visibility *visibility, unsigned features)
 {
     for (size_t i = 0; i < visibility->draw_count; ++i) {
         const eng_draw draw = visibility->draws[i];
@@ -1337,8 +1663,17 @@ static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pas
             SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){
                 eng_leaves_gpu, draw.cells ? visibility->cells : eng_instances_gpu, visibility->visible
             }, 3);
-        const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0};
-        SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
+#if ENG_EFFECTS & 1
+        if (features & ENG_LOCAL_LIGHTS) {
+            const uint32_t constants[8] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0,
+                                         (uint32_t)draw.layers, (uint32_t)(draw.layers >> 32)};
+            SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
+        } else
+#endif
+        {
+            const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0};
+            SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
+        }
         const uint32_t count = eng_scene.meshes[draw.mesh][draw.level].count;
         const uint32_t instances = draw.visible * draw.leaf_count;
         SDL_DrawGPUIndexedPrimitives(pass, count, instances, eng_scene.meshes[draw.mesh][draw.level].first, 0, 0);
@@ -1367,6 +1702,28 @@ static SDL_GPUTexture *eng_depth(eng_window *window, uint32_t width, uint32_t he
     window->depth_height = height;
     return window->depth;
 }
+
+static void eng_bind_geometry(SDL_GPURenderPass *pass)
+{
+    SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){eng_vertices_gpu, 0}, 1);
+    SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){eng_leaves_gpu, eng_leaves_gpu, eng_leaves_gpu}, 3);
+    SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){eng_indices_gpu, 0}, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+}
+
+static void eng_release_visibility(eng_visibility *visibility)
+{
+    if (visibility->visible)
+        SDL_ReleaseGPUBuffer(eng_device, visibility->visible);
+    if (visibility->transfer)
+        SDL_ReleaseGPUTransferBuffer(eng_device, visibility->transfer);
+    if (visibility->cells) {
+        SDL_ReleaseGPUTransferBuffer(eng_device, visibility->cell_transfer);
+        SDL_ReleaseGPUBuffer(eng_device, visibility->cells);
+    }
+    free(visibility->draws);
+}
+
+/* Engine lighting and bloom implementation. */
 
 static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window)
 {
@@ -1416,6 +1773,19 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         eng_visibility *visibility = &eng_visibilities[i];
         if (view->stale)
             eng_cull_view(commands, view, visibility);
+        unsigned features = 0;
+#if ENG_EFFECTS
+        eng_effect_view *effects = eng_view_effects(visibility, view);
+        features = eng_prepare_effects(commands, view, visibility, effects, mirrored);
+#if ENG_EFFECTS & 4
+        if (features & ENG_BLOOM) {
+            eng_render_bloom_view(commands, &target, view, visibility, effects, features,
+                                  x, y, w, h, red, green, blue, format, mirrored, encode);
+            past_view = true;
+            continue;
+        }
+#endif
+#endif
         SDL_GPUDepthStencilTargetInfo depth = {
             .texture = eng_depth(window, width, height), .clear_depth = 1,
             .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_DONT_CARE,
@@ -1423,20 +1793,22 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
             .cycle = !past_view
         };
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
-        SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, mirrored));
-        SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){eng_vertices_gpu, 0}, 1);
-        SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){eng_leaves_gpu, eng_leaves_gpu, eng_leaves_gpu}, 3);
-        SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){eng_indices_gpu, 0}, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+        SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, mirrored, features));
+        eng_bind_geometry(pass);
         SDL_SetGPUViewport(pass, &(SDL_GPUViewport){(float)x, (float)y, (float)w, (float)h, 0, 1});
         SDL_SetGPUScissor(pass, &(SDL_Rect){(int)x, (int)y, (int)w, (int)h});
+#if ENG_EFFECTS
+        eng_bind_effects(commands, pass, view, effects, features, x, y, encode);
+#else
         SDL_PushGPUFragmentUniformData(commands, 0, (float[4]){encode, 0, 0, 0}, 16);
+#endif
         if (past_view) {
             eng_uniforms background = {.background = {red, green, blue, 1}};
             SDL_PushGPUVertexUniformData(commands, 0, &background, sizeof(background));
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         }
         SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-        eng_draw_view(commands, pass, visibility);
+        eng_draw_view(commands, pass, visibility, features);
         SDL_EndGPURenderPass(pass);
         past_view = true;
     }
@@ -1476,6 +1848,12 @@ ENG_API void eng_present(void)
                                    sizeof(*eng_visibilities));
     while (eng_visibility_count < eng_view_count)
         eng_visibilities[eng_visibility_count++] = (eng_visibility){0};
+#if ENG_EFFECTS
+    for (size_t i = eng_view_count; i < eng_visibility_count; ++i) {
+        eng_release_effects(eng_visibilities[i].effects);
+        eng_visibilities[i].effects = NULL;
+    }
+#endif
     for (size_t i = first; i < eng_window_count; ++i)
         submit |= eng_render_window(commands, &eng_windows[i]);
     #ifdef ENG_STATS
@@ -1523,16 +1901,14 @@ ENG_API void eng_shutdown(void)
         if (eng_leaves_gpu)
             SDL_ReleaseGPUBuffer(eng_device, eng_leaves_gpu);
         for (size_t i = 0; i < eng_visibility_count; ++i) {
-            if (eng_visibilities[i].visible)
-                SDL_ReleaseGPUBuffer(eng_device, eng_visibilities[i].visible);
-            if (eng_visibilities[i].transfer)
-                SDL_ReleaseGPUTransferBuffer(eng_device, eng_visibilities[i].transfer);
-            if (eng_visibilities[i].cells) {
-                SDL_ReleaseGPUTransferBuffer(eng_device, eng_visibilities[i].cell_transfer);
-                SDL_ReleaseGPUBuffer(eng_device, eng_visibilities[i].cells);
-            }
-            free(eng_visibilities[i].draws);
+#if ENG_EFFECTS
+            eng_release_effects(eng_visibilities[i].effects);
+#endif
+            eng_release_visibility(&eng_visibilities[i]);
         }
+#if ENG_EFFECTS
+        eng_release_effect_resources();
+#endif
         SDL_DestroyGPUDevice(eng_device);
     }
     if (eng_video)
@@ -1550,6 +1926,13 @@ ENG_API void eng_shutdown(void)
     free(eng_marks);
     free(eng_batches);
     free(eng_lights);
+#if ENG_EFFECTS & 2
+    free(eng_casters);
+    free(eng_caster_changes);
+#endif
+#if ENG_EFFECTS & 1
+    free(eng_local_lights);
+#endif
     free(eng_views);
     free(eng_pipelines);
 }

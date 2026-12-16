@@ -139,6 +139,116 @@ fn engine_virtual_windows_follow_ecs_publications() {
 }
 
 #[test]
+fn engine_lighting_specializes_compact_scenes_and_accepts_published_changes() {
+    let scratch = Scratch::new("lighting");
+    let input = scratch.0.join("lighting.ecs");
+    let base = "
+        use engine;
+        camera : Camera3d { position: {0, 3, 10} }
+        screen : Window { (View, camera) }
+        sun : DirectionalLight { intensity: 1 ambient: 0.125 }
+        cube : Cube { Bloom: {intensity: 0} }
+        system Day {
+            if let light = sun[DirectionalLight] {
+                light.intensity = 0.5;
+                light.ambient = 0.0625;
+            }
+        }
+    ";
+    fs::write(&input, base).unwrap();
+    let emit = || {
+        success(
+            scratch
+                .recs()
+                .args(["build", "lighting.ecs", "--emit=c"])
+                .output()
+                .unwrap(),
+        );
+        fs::read_to_string(scratch.0.join("lighting.c")).unwrap()
+    };
+    let c = emit();
+    assert!(c.contains("#define ENG_EFFECTS 0"));
+    assert!(!c.contains("eng_shadow_vert[]") && !c.contains("eng_down_frag[]"));
+
+    fs::write(
+        &input,
+        format!(
+            "{base}
+        prefab Lamp : Spatial {{
+            Sphere {{ NoShadowCast Bloom: {{color: #79ffe8}} }}
+            PointLight {{ range: 3 }}
+        }}
+        for x in 0..100 {{
+            Lamp {{ position: {{x * 4, 0, 0}} }}
+        }}
+        "
+        ),
+    )
+    .unwrap();
+    let c = emit();
+    assert!(c.contains("#define ENG_EFFECTS 5"));
+    assert!(c.contains(".set_count = 1") && c.contains(".light_leaves = eng_light_leaves"));
+    assert!(!c.contains("eng_shadow_vert[]"));
+
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    fs::write(
+        &input,
+        format!(
+            "{base}
+        beam : SpotLight {{ position: {{0, 1, 0}} }}
+        mut step = 0;
+        system Lighting {{
+            step += 1;
+            if step == 1 {{
+                if let light = beam[SpotLight] {{ light.shadows = true; }}
+                if let source = sun[DirectionalLight] {{ source.shadow_distance = 160.0; }}
+                cube.add(NoShadowCast);
+                cube.remove(Bloom);
+            }}
+            if step == 2 {{
+                cube.add(Bloom, Bloom {{intensity: 1.5}});
+            }}
+            if step == 3 {{
+                if let glow = cube[Bloom] {{ println(glow.intensity == 1.5); }}
+                if let source = sun[DirectionalLight] {{ println(source.ambient == 0.0625 && source.shadow_distance == 160); }}
+                if let light = beam[SpotLight] {{
+                    println(light.shadows && light.range == 6);
+                    light.range = -1;
+                }}
+            }}
+        }}
+        "
+        ),
+    )
+    .unwrap();
+    let output = scratch
+        .recs()
+        .args(["run", "lighting.ecs", "--ticks", "3"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"true\ntrue\ntrue\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("error[R030]") && stderr.contains("positive range"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn builds_all_artifacts_and_publishes_only_after_gcc_succeeds() {
     let scratch = Scratch::new("artifacts");
     let input = "hello world.ecs";

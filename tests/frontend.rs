@@ -192,6 +192,11 @@ fn engine_types_use_regular_queries_and_constant_initializers() {
         "Window",
     );
     rejects(
+        "use engine; sun { DirectionalLight: {shadow_distance: 0} }",
+        "E339",
+        "DirectionalLight",
+    );
+    rejects(
         "use engine; screen { WindowInput: {} }",
         "E338",
         "WindowInput",

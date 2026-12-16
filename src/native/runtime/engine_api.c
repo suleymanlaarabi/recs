@@ -11,6 +11,8 @@
 enum { ENG_LODS = 4 };
 
 typedef struct { uint8_t r, g, b; } eng_color;
+typedef struct { eng_color color; float intensity; } eng_bloom;
+enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4 };
 typedef struct { float fov, near, far; } eng_lens;
 typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
 typedef struct { bool focused; float x, y, dx, dy; } eng_input;
@@ -27,10 +29,32 @@ typedef struct {
 } eng_node;
 
 // Frozen scene loops. A set repeats its template leaves at each root pose.
-typedef struct { eng_pose pose; eng_color color; } eng_leaf;
+// Templates and instances share a packed GPU layout. A leaf with zero
+// alpha takes the base color and emission of its cell.
+typedef struct {
+    float position[3];
+    uint32_t color_rg;
+    float rotation[4];
+    float scale[3];
+    uint32_t color_ba;
+#if ENG_EFFECTS & 4
+    uint32_t bloom_rg, bloom_bi, padding[2];
+#endif
+} eng_item;
+_Static_assert(sizeof(eng_item) == ((ENG_EFFECTS & 4) ? 64 : 48), "GPU item layout");
+
+#if ENG_EFFECTS & 1
+typedef struct {
+    eng_vec position, direction;
+    float color[3], range, angle, outer_cos, blend_scale, energy;
+    uint64_t id, layers;
+    int32_t priority;
+    bool shadows, compact;
+} eng_local_light;
+#endif
 typedef struct { uint32_t lo, hi; } eng_index_range;
 typedef struct { float lo, hi; } eng_interval;
-typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; } eng_group;
+typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; bool casts, bloom; } eng_group;
 typedef struct {
     uint32_t count, first_group, last_group;
     float radius;
@@ -43,6 +67,11 @@ typedef struct {
     eng_pose (*pose)(const uint32_t *index);
     void (*bounds)(const uint32_t *lo, const uint32_t *hi, eng_interval *out);
     float max_scale;
+#if ENG_EFFECTS & 1
+    uint32_t first_light, last_light;
+    float light_radius, light_range;
+    uint64_t light_layers;
+#endif
 } eng_set;
 typedef struct { uint32_t first, count; } eng_range;
 
@@ -51,8 +80,11 @@ typedef struct {
     const char *vertices, *indices;
     uint32_t vertex_bytes, index_bytes;
     const eng_range (*meshes)[ENG_LODS];
-    const eng_leaf *leaves;
+    const eng_item *leaves;
     const eng_group *groups;
+#if ENG_EFFECTS & 1
+    const eng_local_light *light_leaves;
+#endif
     const eng_set *sets;
     uint32_t leaf_count, set_count;
     // The whole tree, when no work can change its links.
@@ -81,10 +113,18 @@ ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, b
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
 ENG_API void eng_begin_meshes(void);
-ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh);
+ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
 ENG_API void eng_finish_meshes(void);
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
-                           int32_t priority, uint64_t layers);
+                           int32_t priority, uint64_t layers, bool shadows, float ambient,
+                           float shadow_distance);
+ENG_API void eng_begin_lights(void);
+ENG_API void eng_finish_lights(void);
+#if ENG_EFFECTS & 1
+ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
+                                 float range, int32_t priority, uint64_t layers, float angle,
+                                 bool shadows, bool spot);
+#endif
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
 ENG_API void eng_finish_views(void);
 ENG_API void eng_update_lighting(void);

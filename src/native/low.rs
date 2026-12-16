@@ -261,6 +261,7 @@ pub(super) struct Module<'a> {
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
     pub engine_cells: Vec<super::instances::Cells>,
+    pub engine_effects: u8,
     pub engine_meshes: [bool; crate::ir::Engine::PRIMITIVES.len()],
     pub engine_changes: Vec<u8>,
     pub engine_pose_sources: Option<Vec<DeclId>>,

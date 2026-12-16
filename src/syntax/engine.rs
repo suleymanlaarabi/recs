@@ -25,6 +25,8 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_parent",
         "__engine_local",
         "__engine_light",
+        "__engine_point",
+        "__engine_spot",
         "__engine_view",
         "__engine_keep_alive",
         "__engine_close_requested",
@@ -53,7 +55,25 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
     } else if is("Camera3d") {
         &["fov_y_degrees", "near", "far"]
     } else if is("DirectionalLight") {
-        &["color", "intensity", "priority"]
+        &[
+            "color",
+            "intensity",
+            "priority",
+            "shadows",
+            "ambient",
+            "shadow_distance",
+        ]
+    } else if is("PointLight") {
+        &["color", "intensity", "range", "priority"]
+    } else if is("SpotLight") {
+        &[
+            "color",
+            "intensity",
+            "range",
+            "priority",
+            "outer_angle_degrees",
+            "shadows",
+        ]
     } else {
         &[]
     }

@@ -1,5 +1,5 @@
 //! Emit shared render templates and specialized root pose evaluators.
-use crate::ir::{SceneExpr, SceneFloat};
+use crate::ir::{Engine, SceneExpr, SceneFloat};
 use crate::native::instances::{Cells, Leaf};
 use crate::native::pose::Pose;
 use crate::syntax::ast::Binary;
@@ -7,8 +7,14 @@ use std::fmt::Write;
 
 // Leaves of a group share one draw. Their radii stay within a factor of two
 // so one level of detail suits them all.
-fn group(leaf: &Leaf) -> (usize, u64, i32) {
-    (leaf.mesh, leaf.layers, radius(leaf).log2().ceil() as i32)
+fn group(leaf: &Leaf) -> (usize, u64, i32, bool, bool) {
+    (
+        leaf.mesh,
+        leaf.layers,
+        radius(leaf).log2().ceil() as i32,
+        leaf.casts,
+        leaf.bloom.intensity > 0.,
+    )
 }
 
 // Every primitive fits in its unit box.
@@ -134,7 +140,27 @@ fn program(output: &mut String, index: usize, cells: &Cells) {
     }
 }
 
-pub(super) fn emit(output: &mut String, sets: &[Cells]) {
+fn linear(byte: u8) -> f32 {
+    let channel = f64::from(byte) / 255.;
+    if channel <= 0.04045 {
+        (channel / 12.92) as f32
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4) as f32
+    }
+}
+
+fn half(value: f32) -> u32 {
+    if value < f32::from_bits(0x3880_0000) {
+        return (value * 16_777_216.).round_ties_even() as u32;
+    }
+    (value.to_bits() + 0x1000 - (112 << 23)) >> 13
+}
+
+fn half_pair(first: f32, second: f32) -> u32 {
+    half(first) | (half(second) << 16)
+}
+
+pub(super) fn emit(output: &mut String, sets: &[Cells], effects: u8) {
     if sets.is_empty() {
         return;
     }
@@ -146,6 +172,8 @@ pub(super) fn emit(output: &mut String, sets: &[Cells]) {
     }
     let mut leaves = String::new();
     let mut groups = String::new();
+    let mut lights = String::new();
+    let mut light_count = 0;
     let mut table = String::new();
     // Leaf zero is the identity used by individual instances.
     let (mut leaf_count, mut group_count) = (1, 0);
@@ -158,19 +186,36 @@ pub(super) fn emit(output: &mut String, sets: &[Cells]) {
             let largest = chunk.iter().map(|leaf| radius(leaf)).fold(0., f32::max);
             writeln!(
                 groups,
-                "    {{{leaf_count}, {}, UINT64_C({}), {largest:?}f, {}}},",
+                "    {{{leaf_count}, {}, UINT64_C({}), {largest:?}f, {}, {}, {}}},",
                 chunk.len(),
                 chunk[0].layers,
-                chunk[0].mesh
+                chunk[0].mesh,
+                chunk[0].casts,
+                chunk[0].bloom.intensity > 0.
             )
             .unwrap();
             for leaf in chunk {
                 let [x, y, z] = leaf.pose.position;
                 bounds = bounds.max((x * x + y * y + z * z).sqrt() + radius(leaf));
                 leaves.push_str("    {");
-                pose(&mut leaves, &leaf.pose);
-                let [r, g, b] = leaf.color;
-                writeln!(leaves, ", {{{r}, {g}, {b}}}}},").unwrap();
+                let [r, g, b] = leaf.color.map(linear);
+                floats(&mut leaves, &leaf.pose.position);
+                write!(leaves, ", 0x{:08x}, ", half_pair(r, g)).unwrap();
+                floats(&mut leaves, &leaf.pose.rotation);
+                leaves.push_str(", ");
+                floats(&mut leaves, &leaf.pose.scale);
+                write!(leaves, ", 0x{:08x}", half_pair(b, 1.)).unwrap();
+                if effects & Engine::BLOOM != 0 {
+                    let [r, g, b] = leaf.bloom.color.map(linear);
+                    write!(
+                        leaves,
+                        ", 0x{:08x}, 0x{:08x}, {{0}}",
+                        half_pair(r, g),
+                        half_pair(b, leaf.bloom.intensity)
+                    )
+                    .unwrap();
+                }
+                leaves.push_str("},\n");
             }
             leaf_count += chunk.len();
             group_count += 1;
@@ -205,8 +250,53 @@ pub(super) fn emit(output: &mut String, sets: &[Cells]) {
             }
         }
         table.push_str("}, ");
+        let mut light_radius = 0f32;
+        let mut light_range = 0f32;
+        let mut light_layers = 0;
+        let first_light = light_count;
+        for light in &cells.lights {
+            light_layers |= light.layers;
+            let [x, y, z] = light.pose.position;
+            light_radius = light_radius.max(x.hypot(y).hypot(z));
+            light_range = light_range.max(light.range);
+            let color = light.color.map(|byte| linear(byte) * light.intensity);
+            let energy = color.into_iter().fold(0., f32::max);
+            let [x, y, z, w] = light.pose.rotation;
+            let (direction, outer, blend) = if light.angle > 0. {
+                let half_angle = f64::from(light.angle).to_radians() * 0.5;
+                (
+                    [
+                        -2. * (x * z + w * y),
+                        -2. * (y * z - w * x),
+                        2. * (x * x + y * y) - 1.,
+                    ],
+                    half_angle.cos() as f32,
+                    (1. / ((0.8 * half_angle).cos() - half_angle.cos()).max(1e-10)) as f32,
+                )
+            } else {
+                ([0.; 3], 0., 0.)
+            };
+            lights.push_str("    {");
+            floats(&mut lights, &light.pose.position);
+            lights.push_str(", ");
+            floats(&mut lights, &direction);
+            lights.push_str(", ");
+            floats(&mut lights, &color);
+            writeln!(
+                lights,
+                ", {:?}f, {:?}f, {outer:?}f, {blend:?}f, {energy:?}f, 0, UINT64_C({}), {}, {}}},",
+                light.range, light.angle, light.layers, light.priority, light.shadows
+            )
+            .unwrap();
+            light_count += 1;
+        }
+        let light_fields = if effects & Engine::LOCAL_LIGHTS != 0 {
+            format!(", {first_light}, {light_count}, {light_radius:?}f, {light_range:?}f, UINT64_C({light_layers})")
+        } else {
+            String::new()
+        };
         if cells.irregular() {
-            table.push_str("0, NULL, NULL, NULL, 0},\n");
+            writeln!(table, "0, NULL, NULL, NULL, 0{light_fields}}},").unwrap();
         } else {
             program(output, index, cells);
             let pose = if cells.expressions.iter().any(Option::is_some) {
@@ -230,15 +320,31 @@ pub(super) fn emit(output: &mut String, sets: &[Cells]) {
                 .fold(0., f32::max);
             writeln!(
                 table,
-                "{}, eng_domain{index}, {pose}, {bound}, {scale:?}f}},",
+                "{}, eng_domain{index}, {pose}, {bound}, {scale:?}f{light_fields}}},",
                 cells.ranges.len()
             )
             .unwrap();
         }
     }
+    if leaves.is_empty() {
+        leaves.push_str("    {0},\n");
+    }
+    if groups.is_empty() {
+        groups.push_str("    {0},\n");
+    }
+    if effects & Engine::LOCAL_LIGHTS != 0 {
+        if lights.is_empty() {
+            lights.push_str("    {0},\n");
+        }
+        writeln!(
+            output,
+            "static const eng_local_light eng_light_leaves[] = {{\n{lights}}};"
+        )
+        .unwrap();
+    }
     writeln!(
         output,
-        "static const eng_leaf eng_leaves[] = {{\n{leaves}}};"
+        "static const eng_item eng_leaves[] = {{\n{leaves}}};"
     )
     .unwrap();
     writeln!(
