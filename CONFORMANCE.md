@@ -139,6 +139,23 @@ cover the generated hot paths.
 
 The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/native_cli.rs) run in the clean GCC acceptance suite. The suite also recompiles generated C and runs native differential tests under address and undefined-behavior sanitizers.
 
+## Constant scenes and verified execution choices
+
+- The [constant grid test](src/native/tests.rs) creates 25 prefab instances with
+  constant bounds and checks the sum of each axis at `-O0` and `-O3`. The prefab
+  constructor test also binds a constant shape parameter and a dynamic payload
+  in the same spawn.
+- The [frontend tests](tests/frontend.rs) check constant recursion, numeric
+  failure locations, explicit relation targets and borrow permissions. The
+  pair-loan differential test checks a conditional acquisition after a known
+  handle passes through multiple calls.
+- Successful bounded integer and boolean call evaluations can replace runtime
+  calls with literals. The test pairs a folded division with a division by zero
+  that keeps its runtime call and fault location.
+- The native verifier rebinds scan fusion, state dispatch and feedback routes.
+  The emitter consumes the verified plans. The same known and dynamic
+  8,192-row structural workloads emit identical C to `f168a34`.
+
 ## Native archetype migration acceptance
 
 | Scenario | Acceptance evidence |
@@ -416,3 +433,54 @@ cargo build --release --bin recs
 python3 examples/measure-native.py --phase4-baseline /path/to/353bdc3/recs \
     --cpu 2 --warmups 2 --samples 7 --build-samples 3 --hardware 16 32 64 8192 65536
 ```
+
+## Repeated scenes and engine rendering
+
+- A root scene loop has one representative instance in the HIR. The compiler
+  evaluates only the values that depend on loop variables for each iteration.
+  Programs whose instances differ in shape, or whose evaluation fails, use the
+  full expansion and keep its diagnostics.
+- A loop is frozen when no query can match its entities and no host service
+  reads them. Frozen entities have no ECS rows. The engine combines template
+  leaves with root poses in the vertex shader.
+- Frozen loops also require root scales that compose exactly. A nonuniform
+  root scale above a rotated child uses the full expansion.
+
+[Differential tests](src/native/tests.rs) compare the mesh, layers, position and
+radius of each frozen instance with the expanded program, and check each condition
+that requires expansion. The [CLI tests](tests/native_cli.rs) check that
+`recs run` reuses an executable only for the same program and options.
+
+### Release measurements
+
+`main.ecs` repeats a 126-entity island on a 60 × 60 grid, 453,603 entities in
+total. The host is an Intel Core Ultra 9 185H with its integrated Arc GPU, GCC
+16.2.1 and SDL 3.4.22. The baseline expands each entity.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| `recs check` | 1,880 ms, 1,367 MiB | 2.9 ms |
+| Generated C | 258.6 MB | 0.41 MB |
+| Emit C and compile with `-O3` | 29.8 s, 3,016 MiB | 0.59 s, 83 MiB |
+| `recs run` after an edit | — | 218 ms |
+| `recs run`, unchanged | — | 5.5 ms |
+| Game memory, PSS | 154 MiB | 54 MiB |
+| GPU memory, resident | 252 MiB | 133 MiB |
+| Frames per second, start view, no display synchronization | 29 | 2,860 |
+| Frames per second, whole grid visible, no display synchronization | 28 | 380 |
+
+The same game with one island uses 47 MiB of PSS and 133 MiB of GPU memory, so
+the scene itself adds 7 MiB. The whole-grid view draws 6.1 million triangles
+instead of 95 million. Captures of four 1280 × 720 views on a 10 × 10 grid
+differ by more than 8/255 in at most 0.44% of pixels.
+
+A system that queries the islands still expands them. That 60 × 60 program
+takes 5.3 s to compile and uses 1.5 GiB, and the game uses 128 MiB of PSS.
+
+```sh
+cargo build --release --bin recs
+python3 examples/measure-scene.py
+```
+
+Define `ENG_STATS` when compiling the generated C to print frame times,
+triangles, instances and draws once per second.

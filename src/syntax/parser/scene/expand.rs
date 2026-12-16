@@ -1,6 +1,9 @@
 use super::values::Bindings;
 use super::*;
 
+const MAX_ENTITIES: usize = 1_000_000;
+const MAX_ITERATIONS: usize = 1_000_000;
+
 #[derive(Default)]
 struct Expansion {
     prefabs: HashMap<Symbol, Rc<Scene>>,
@@ -9,8 +12,16 @@ struct Expansion {
     active: Vec<Symbol>,
     count: usize,
     iterations: usize,
+    exhausted: bool,
     records: HashMap<Symbol, List<Field>>,
+    bounds: HashMap<ExprId, Option<u32>>,
+    ranges: HashMap<(ExprId, ExprId, u32, u32), Rc<[ExprId]>>,
     constructor: Option<Constructor>,
+    /// Constants whose value changes between instances of the current set.
+    varying: std::collections::HashSet<Symbol>,
+    in_set: bool,
+    slots: usize,
+    sets: Vec<InstanceSet>,
 }
 
 #[derive(Default)]
@@ -26,6 +37,7 @@ impl Constructor {
             name,
             ty,
             default: None,
+            constant: false,
         });
         self.args.push(value);
     }
@@ -115,6 +127,12 @@ impl<T: TokenStream> Parser<'_, T> {
             &scenes.groups,
             &Scope::default(),
         );
+        let first = self.ast.declarations.len();
+        for mut set in std::mem::take(&mut expansion.sets) {
+            set.declarations.start += first;
+            set.declarations.end += first;
+            self.ast.instances.push(set);
+        }
         self.install(grouped, None);
         for (id, scene) in scenes.spawns {
             let mut entities = Vec::new();
@@ -161,6 +179,11 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.ast.engine.is_some() {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
+            let moved = original - self.ast.engine_start;
+            for set in &mut self.ast.instances {
+                set.declarations.start -= moved;
+                set.declarations.end -= moved;
+            }
             self.ast.engine_start += extra;
         }
     }
@@ -267,7 +290,10 @@ impl<T: TokenStream> Parser<'_, T> {
             resolved_paths.insert(placeholder.symbol, name.symbol);
         }
         for term in self.ast.terms.iter_mut() {
-            if let Selector::Pair { target, .. } = &mut term.selector
+            if let Selector::Pair {
+                target: QueryTarget::Fixed(target),
+                ..
+            } = &mut term.selector
                 && let Some(symbol) = resolved_paths.get(&target.symbol)
             {
                 target.symbol = *symbol;
@@ -329,7 +355,7 @@ impl<T: TokenStream> Parser<'_, T> {
         prefab: &Scene,
         outer: &Bindings,
         caller: bool,
-        constructor: &mut Option<Constructor>,
+        expansion: &mut Expansion,
     ) -> Bindings {
         let mut bindings = Bindings::new();
         let params = self.ast.fields(prefab.params).to_vec();
@@ -358,7 +384,12 @@ impl<T: TokenStream> Parser<'_, T> {
             };
             let span = self.ast.expression(value).span;
             let name = self.fresh(span);
-            if let Some(constructor) = constructor {
+            if expansion.in_set && self.varies(value, &expansion.varying) {
+                expansion.varying.insert(name.symbol);
+            }
+            if let Some(constructor) = &mut expansion.constructor
+                && !param.constant
+            {
                 if caller && explicit.is_some() {
                     constructor.argument(name, param.ty, value);
                 } else {
@@ -403,11 +434,11 @@ impl<T: TokenStream> Parser<'_, T> {
             ..Instance::default()
         };
         let mut chain = Vec::new();
-        let mut source = scene;
+        let mut source: Option<Rc<Scene>> = None;
         let mut bindings = scope.bindings.clone();
         let mut current = base;
         while let Some(name) = current {
-            let Some(prefab) = expansion.prefabs.get(&name.symbol) else {
+            let Some(prefab) = expansion.prefabs.get(&name.symbol).cloned() else {
                 if chain.is_empty() {
                     self.engine_base(name, &mut instance);
                 }
@@ -420,16 +451,16 @@ impl<T: TokenStream> Parser<'_, T> {
                 break;
             }
             bindings = self.bind_params(
-                source,
-                prefab,
+                source.as_deref().unwrap_or(scene),
+                &prefab,
                 &bindings,
                 scope.caller && chain.is_empty(),
-                &mut expansion.constructor,
+                expansion,
             );
             chain.push((prefab.clone(), bindings.clone()));
             instance.aliases.extend_from_slice(&prefab.aliases);
             current = prefab.base;
-            source = prefab;
+            source = Some(prefab);
         }
         if chain.is_empty() && !scene.args.is_empty() {
             self.issue(scene.name.span, "arguments require a parameterized prefab");
@@ -609,8 +640,16 @@ impl<T: TokenStream> Parser<'_, T> {
         scope: &Scope,
     ) {
         let span = scene.name.span;
-        if expansion.active.len() >= 48 || expansion.count >= 100_000 {
-            self.issue(span, "scene expansion limit reached");
+        if expansion.exhausted {
+            return;
+        }
+        if expansion.active.len() >= 48 {
+            self.issue(span, "prefab nesting limit reached");
+            return;
+        }
+        if expansion.count == MAX_ENTITIES {
+            self.issue(span, "scene expands to more than one million entities");
+            expansion.exhausted = true;
             return;
         }
         expansion.count += 1;
@@ -710,7 +749,7 @@ impl<T: TokenStream> Parser<'_, T> {
         scope: &Scope,
     ) {
         for item in items {
-            if self.diagnostics.is_saturated() {
+            if expansion.exhausted || self.diagnostics.is_saturated() {
                 return;
             }
             match item {
@@ -734,7 +773,49 @@ impl<T: TokenStream> Parser<'_, T> {
                         },
                     );
                 }
-                Item::Repeat(var, values, children) => {
+                Item::Repeat(..)
+                    if self.compact
+                        && !expansion.in_set
+                        && scope.parent.is_none()
+                        && expansion.constructor.is_none()
+                        && self.instance_set(expansion, entities, item, scope) => {}
+                Item::Repeat(var, iteration, children) => {
+                    let range_values;
+                    let values = match iteration {
+                        Iteration::List(values) => values.as_slice(),
+                        Iteration::Range(from, to) => {
+                            let Some(start) = self.range_bound(expansion, *from, &scope.bindings)
+                            else {
+                                continue;
+                            };
+                            let Some(end) = self.range_bound(expansion, *to, &scope.bindings)
+                            else {
+                                continue;
+                            };
+                            if end.saturating_sub(start) > 65_536 {
+                                self.issue(
+                                    var.span,
+                                    "a static range can contain at most 65536 iterations",
+                                );
+                                continue;
+                            }
+                            range_values = expansion
+                                .ranges
+                                .entry((*from, *to, start, end))
+                                .or_insert_with(|| {
+                                    (start..end)
+                                        .map(|value| {
+                                            self.node(
+                                                var.span,
+                                                Expr::Number(Number::Generated(value)),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .clone();
+                            &range_values
+                        }
+                    };
                     let mut inner = Scope {
                         parent: scope.parent,
                         caller: scope.caller,
@@ -743,8 +824,15 @@ impl<T: TokenStream> Parser<'_, T> {
                     };
                     for &value in values {
                         expansion.iterations += 1;
-                        if expansion.iterations > 100_000 {
-                            self.issue(var.span, "static iteration budget exceeded");
+                        if expansion.exhausted {
+                            return;
+                        }
+                        if expansion.iterations > MAX_ITERATIONS {
+                            self.issue(
+                                var.span,
+                                "scene expands to more than one million loop iterations",
+                            );
+                            expansion.exhausted = true;
                             return;
                         }
                         if self.diagnostics.is_saturated() {
@@ -758,6 +846,172 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
         }
+    }
+
+    /// Instantiate the body of a root range once. Nested loops share the set
+    /// when the body has no other item. Return false to unroll the loop.
+    fn instance_set(
+        &mut self,
+        expansion: &mut Expansion,
+        entities: &mut Vec<Entity>,
+        item: &Item,
+        scope: &Scope,
+    ) -> bool {
+        let mut vars: Vec<Symbol> = Vec::new();
+        let mut ranges = Vec::new();
+        let mut nest = std::slice::from_ref(item);
+        let mut loop_bindings = scope.bindings.clone();
+        while let [Item::Repeat(var, Iteration::Range(from, to), children)] = nest {
+            let outer = vars.iter().copied().collect();
+            if vars.contains(&var.symbol) || self.varies(*from, &outer) || self.varies(*to, &outer)
+            {
+                break;
+            }
+            let start = self.range_bound(expansion, *from, &scope.bindings);
+            let end = self.range_bound(expansion, *to, &scope.bindings);
+            let (Some(start), Some(end)) = (start, end) else {
+                return true;
+            };
+            if end.saturating_sub(start) > 65_536 {
+                self.ast.needs_expansion = true;
+                return true;
+            }
+            vars.push(var.symbol);
+            ranges.push((start, end.max(start)));
+            nest = children;
+        }
+        let count = ranges
+            .iter()
+            .map(|&(a, b)| u64::from(b - a))
+            .product::<u64>();
+        if vars.is_empty() || count < 2 || !self.anonymous(expansion, nest) {
+            return false;
+        }
+        let first_slot = expansion.slots;
+        expansion.slots += vars.len();
+        if expansion.slots > usize::from(u16::MAX) {
+            self.ast.needs_expansion = true;
+            return true;
+        }
+        for (offset, (&var, &(value, _))) in vars.iter().zip(&ranges).enumerate() {
+            let slot = (first_slot + offset) as u16;
+            let span = self.ast.symbols[var.index()];
+            let number = self.node(span, Expr::Number(Number::Iteration { slot, value }));
+            loop_bindings.insert(var, number);
+        }
+        let inner = Scope {
+            parent: None,
+            caller: scope.caller,
+            defaults: scope.defaults.clone(),
+            bindings: loop_bindings,
+        };
+        let start = entities.len();
+        let iterations = expansion.iterations;
+        expansion.in_set = true;
+        self.items(expansion, entities, nest, &inner);
+        expansion.in_set = false;
+        expansion.varying.clear();
+        let nodes = entities.len() - start;
+        let steps = (expansion.iterations - iterations) as u64 + vars.len() as u64;
+        let total = (expansion.count - nodes) as u64 + count * nodes as u64;
+        if total > MAX_ENTITIES as u64 || iterations as u64 + count * steps > MAX_ITERATIONS as u64
+        {
+            // The exact expansion reports the limit at the entity that exceeds it.
+            self.ast.needs_expansion = true;
+            return true;
+        }
+        expansion.count = total as usize;
+        expansion.iterations = iterations + (count * steps) as usize;
+        if nodes != 0 {
+            expansion.sets.push(InstanceSet {
+                ranges,
+                first_slot: first_slot as u16,
+                declarations: start..entities.len(),
+            });
+        }
+        true
+    }
+
+    // A named entity repeated by a loop is a duplicate declaration.
+    fn anonymous(&self, expansion: &Expansion, items: &[Item]) -> bool {
+        items.iter().all(|item| match item {
+            Item::Entity(scene) => {
+                self.is(scene.name, "_")
+                    || scene.base.is_none() && expansion.prefabs.contains_key(&scene.name.symbol)
+            }
+            Item::With(_, children) | Item::Repeat(_, _, children) => {
+                self.anonymous(expansion, children)
+            }
+        })
+    }
+
+    fn varies(&self, id: ExprId, names: &std::collections::HashSet<Symbol>) -> bool {
+        match self.ast.expression(id).kind {
+            Expr::Number(number) => matches!(number, Number::Iteration { .. }),
+            Expr::Name(name) => names.contains(&name.symbol),
+            Expr::Bool(_) => false,
+            Expr::Group(v) | Expr::Unary { arg: v, .. } | Expr::Cast { value: v, .. } => {
+                self.varies(v, names)
+            }
+            Expr::Member { base, .. } => self.varies(base, names),
+            Expr::Binary { left, right, .. } => {
+                self.varies(left, names) || self.varies(right, names)
+            }
+            Expr::Call { args, .. } => self.ast.args(args).iter().any(|&v| self.varies(v, names)),
+            Expr::Record { fields, .. } => self
+                .ast
+                .values(fields)
+                .iter()
+                .any(|v| self.varies(v.value, names)),
+            Expr::String(parts) => {
+                self.ast.parts(parts).iter().any(
+                    |part| matches!(part, StringPart::Interpolation(v) if self.varies(*v, names)),
+                )
+            }
+            _ => true,
+        }
+    }
+
+    fn range_bound(
+        &mut self,
+        expansion: &mut Expansion,
+        expr: ExprId,
+        bindings: &Bindings,
+    ) -> Option<u32> {
+        let expr = self.substitute(expr, bindings);
+        if expansion.in_set && self.varies(expr, &expansion.varying) {
+            // Instances have different shapes.
+            self.ast.needs_expansion = true;
+            return None;
+        }
+        let node = self.ast.expression(expr);
+        let value = match node.kind {
+            Expr::Number(Number::Generated(n)) => return Some(n),
+            Expr::Number(Number::Integer) if node.span.file == self.file => self
+                .source
+                .get(node.span.range())
+                .and_then(|text| text.parse().ok()),
+            _ => None,
+        };
+        if value.is_some() {
+            return value;
+        }
+        if let Some(value) = expansion.bounds.get(&expr) {
+            return *value;
+        }
+        let source =
+            Source::new(self.file, "", self.source).expect("source length already checked");
+        let value = match crate::semantic::scene_bound(&source, &self.ast, expr) {
+            Ok(value) => Some(value),
+            Err(diagnostics) => {
+                for diagnostic in diagnostics {
+                    self.diagnostics.push(diagnostic);
+                }
+                None
+            }
+        };
+        expansion.bounds.insert(expr, value);
+        value
     }
 
     fn spawn_tree(&mut self, id: ExprId, entities: Vec<Entity>, constructor: Constructor) {
@@ -830,6 +1084,8 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             kind: Decl::Function {
                 name: function,
+                constant: false,
+                inline: false,
                 params,
                 result: Some(ty),
                 body,

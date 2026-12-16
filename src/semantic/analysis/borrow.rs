@@ -455,7 +455,10 @@ impl Pass<'_> {
             &self.out.accesses[second.access.index()],
         ) {
             Overlap::Disjoint => {}
-            Overlap::Same => {
+            Overlap::Same
+                if !through_call
+                    .is_some_and(|(_, effect)| self.out.effects[effect.index()].conditional) =>
+            {
                 let mut diagnostic = Diagnostic::new(
                     "E320",
                     self.span(second.start),
@@ -470,7 +473,7 @@ impl Pass<'_> {
                 }
                 self.diagnostics.push(diagnostic);
             }
-            Overlap::Dynamic => self.out.alias_checks.push(AliasCheck {
+            Overlap::Same | Overlap::Dynamic => self.out.alias_checks.push(AliasCheck {
                 first,
                 second,
                 when_present: true,

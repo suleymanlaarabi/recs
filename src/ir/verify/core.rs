@@ -15,7 +15,13 @@ impl Verify<'_, '_> {
             .zip(&hir.declaration_info)
             .enumerate()
         {
-            self.declaration(row("declarations", index, info.span), decl, info.kind)?;
+            let at = row("declarations", index, info.span);
+            at.check(
+                !(decl.constant_function || decl.inline_function)
+                    || matches!(info.kind, DeclarationKind::Function),
+                "function policy attached to a non-function declaration",
+            )?;
+            self.declaration(at, decl, info.kind)?;
         }
         for (index, &span) in hir.variants.iter().enumerate() {
             self.span(row("variants", index, span), span)?;
@@ -64,8 +70,12 @@ impl Verify<'_, '_> {
                 Origin::Owned | Origin::Parameter(_) => {}
                 Origin::Presence(id) => {
                     let value = self.value(at, id)?;
+                    let Place::Optional { mutable } = value.place else {
+                        return at.check(false, "invalid presence origin");
+                    };
+                    let place = Place::Addressable { mutable, alias: value.ty != Type::Entity };
                     at.check(
-                        value.ty == local.ty && matches!(value.place, Place::Optional { .. }),
+                        value.ty == local.ty && (local.place == place || local.place == place.read_only()),
                         "invalid presence origin",
                     )?;
                 }
@@ -77,7 +87,8 @@ impl Verify<'_, '_> {
                     )?;
                     let descriptor = at.get(&hir.bindings, binding as usize)?;
                     at.check(
-                        local.ty == descriptor.ty && local.place == descriptor.place,
+                        local.ty == descriptor.ty
+                            && (local.place == descriptor.place || local.place == descriptor.place.read_only()),
                         "invalid query local",
                     )?;
                 }

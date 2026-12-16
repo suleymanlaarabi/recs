@@ -867,6 +867,49 @@ system Second in Startup after First { println("last"); }
 }
 
 #[test]
+fn constant_scene_bounds_build_independent_rows() {
+    let source = source(
+        r#"
+        use engine;
+        const size: u32 = grid_size(2);
+        inline const fn grid_size(seed: u32) -> u32 {
+            mut result = seed;
+            while result < 5 { result += 1; }
+            return result;
+        }
+        tag IslandMarker()
+        prefab Island { IslandMarker Transform3d: {} }
+        for x in 0..size {
+            for z in 0..size {
+                _ : Island { Transform3d: {position: {x: x * 14, z: z * 14}} }
+            }
+        }
+        system Inspect in Startup {
+            mut count = 0;
+            mut x_total: f32 = 0;
+            mut z_total: f32 = 0;
+            for &t: Transform3d, IslandMarker {
+                count += 1;
+                x_total += t.position.x;
+                z_total += t.position.z;
+            }
+            println("{count} {x_total} {z_total} {grid_size(count as u32)}");
+        }
+        "#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let c = emit_c(&source, &hir).unwrap();
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&c, opt))
+            .args(["--ticks", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), b"25 700 700 25\n");
+    }
+}
+
+#[test]
 fn scene_constructors_bind_parameters_and_children_per_instance() {
     let source = source(
         r#"
@@ -876,18 +919,18 @@ fn scene_constructors_bind_parameters_and_children_per_instance() {
             Size: {1, 7}
             expose Size.x as width
         }
-        prefab Rack(width: i32 = 3) {
+        prefab Rack(const shelves: u32 = 3, width: i32 = 3) {
             shelf : Part { width: width }
             with Selected {
-                for i in 0..3 { Part { width: width + i } }
+                for i in 0..shelves { Part { width: width + i } }
             }
         }
         room { rack : Rack {} }
-        query Items(size: Size, Selected, (ChildOf, room.rack))
-        query All(size: Size, (ChildOf, parent))
+        query Items(size: Size, Selected, (ChildOf, = room.rack))
+        query All(size: Size, (ChildOf, as parent))
         system Begin in Startup {
             let n = 20;
-            let rack = spawn Rack(width: n) {};
+            let rack = spawn Rack(shelves: 3, width: n) {};
         }
         system Check {
             if let s = room.rack.shelf[Size] { println(s.y); }
@@ -951,15 +994,14 @@ fn local_transforms_propagate_once_per_changed_branch() {
         let code = emit_c(&source, &hir)
             .unwrap()
             .replace(
-                "static void eng_propagate(void)",
-                "static int visits;\nstatic void eng_propagate(void)",
+                "ENG_API void eng_propagate(void)\n{",
+                "static int visits;\nENG_API void eng_propagate(void)\n{",
             )
             .replace("node->queued = false;", "node->queued = false; visits++;")
             .replace(
                 "eng_present();",
                 r#"
-                const float *model = eng_instances[0].gpu.model;
-                printf("%d %.0f %.0f\n", visits, model[12], model[13]);
+                printf("%d %.0f %.0f\n", visits, eng_instance_bounds[0].x, eng_instance_bounds[0].y);
                 visits = 0;
                 eng_present();"#,
             );
@@ -971,4 +1013,137 @@ fn local_transforms_propagate_once_per_changed_branch() {
             .unwrap();
         assert_eq!(success(output), expected.as_bytes());
     }
+}
+
+#[test]
+fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
+    use super::instances;
+    let scene = r#"
+        use engine;
+        screen : Window { camera : Camera3d {} }
+        prefab Tree(const branches: u32 = 2) : Spatial {
+            Cylinder { RenderLayers: {mask: 3} color: #66372c scale: {0.1, 2, 0.1} }
+            Spatial {
+                rotation: {0, 30deg, 0}
+                for i in 0..branches {
+                    Cone { position: {i * 0.5, 1 + i, 0} rotation: {0, 0, i * 20deg} }
+                }
+            }
+        }
+        const gap: f32 = 3;
+        for x in 0..3 {
+            for z in 1..5 {
+                _ : Tree(branches: 3) {
+                    Transform3d: {
+                        position: {x: -x * gap, y: x as f32 / z as f32, z: z * gap},
+                        rotation: Quat {y: 1, w: 1},
+                        scale: Vec3 {2, 2, 2}
+                    }
+                }
+            }
+        }
+    "#;
+    let input = source(scene);
+    let mut hir = crate::lower_compact(&input).unwrap();
+    assert_eq!(hir.instances[0].count, 12);
+    let cells = instances::freeze(&mut hir).expect("unobserved instances are frozen");
+    let [cells] = &cells[..] else {
+        panic!("one root per instance")
+    };
+    let mut frozen = Vec::new();
+    for row in 0..cells.count as usize {
+        let field = |axis: usize, base: f32| cells.columns[axis].as_ref().map_or(base, |c| c[row]);
+        let root = super::pose::Pose {
+            position: std::array::from_fn(|i| field(i, cells.root.position[i])),
+            rotation: std::array::from_fn(|i| field(i + 3, cells.root.rotation[i])),
+            scale: std::array::from_fn(|i| field(i + 7, cells.root.scale[i])),
+        };
+        for leaf in &cells.leaves {
+            let pose = root.compose(leaf.pose).unwrap();
+            let [x, y, z] = pose.position.map(|v| v + 0.);
+            let radius = pose.scale.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5;
+            let layers = leaf.layers;
+            frozen.push(format!(
+                "{} {layers} {x:.2} {y:.2} {z:.2} {radius:.2}",
+                leaf.mesh
+            ));
+        }
+    }
+    frozen.sort();
+
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap().replace(
+        "eng_present();",
+        r#"for (size_t i = 0; i < eng_instance_count; ++i) {
+            const eng_bounds b = eng_instance_bounds[i];
+            const eng_batch *batch = &eng_batches[eng_instance_batches[i]];
+            printf("%d %d %.2f %.2f %.2f %.2f\n", batch->mesh, (int)batch->layers, b.x + 0.0f, b.y, b.z, b.radius);
+        }
+        eng_present();"#,
+    );
+    let scratch = Scratch::new();
+    let program = scratch.build(&code, Optimization::O1);
+    let output = success(
+        Command::new(program)
+            .args(["--ticks", "1"])
+            .output()
+            .unwrap(),
+    );
+    let mut expanded: Vec<_> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| line.replace("-0.00", "0.00"))
+        .collect();
+    expanded.sort();
+    assert_eq!(frozen, expanded);
+}
+
+#[test]
+fn scene_loops_expand_when_instances_need_their_own_entities() {
+    use super::instances;
+    let frozen = |text: &str| {
+        let text = format!("use engine; screen : Window {{ camera : Camera3d {{}} }} {text}");
+        let source = source(&text);
+        let mut hir = crate::lower_compact(&source).unwrap();
+        hir.instances.len() == 1 && instances::freeze(&mut hir).is_some()
+    };
+    let scene = "tag Mark() for i in 0..4 { _ : Cube { Mark position: {i, 0, 0} } }";
+    assert!(frozen(scene));
+    for (query, expected) in [
+        ("for t: Transform3d, Mark { println(t.scale.x); }", false),
+        ("for e: entity, Cylinder { println(1); }", true),
+        ("for e: entity, !Window { println(1); }", false),
+    ] {
+        let system = format!("{scene} system Read {{ {query} }}");
+        assert_eq!(frozen(&system), expected, "{query}");
+    }
+    for expanded in [
+        // The shape depends on the instance.
+        "for i in 1..4 { _ : Spatial { for j in 0..i { Cube {} } } }",
+        // The root scale skews a rotated child differently in each axis.
+        "for i in 1..4 { _ : Spatial { scale: {1, i, 1} Spatial { rotation: {0, 0, 1} Cube {} } } }",
+        "for i in 0..4 { _ : Cube { color: Color {r: i as u8} } }",
+    ] {
+        assert!(!frozen(expanded), "{expanded}");
+    }
+
+    // A failure in a later instance keeps its diagnostic.
+    let text = "struct Cell(v: i32) for i in 0..4 { _ { Cell: {12 / (2 - i)} } }";
+    let source = source(text);
+    let codes = |result: Result<crate::ir::Hir, Vec<crate::source::Diagnostic>>| {
+        let errors = result.err().unwrap();
+        errors
+            .iter()
+            .map(|e| (e.code, e.primary.start))
+            .collect::<Vec<_>>()
+    };
+    let expected = codes(crate::lower(&source));
+    assert!(!expected.is_empty());
+    assert_eq!(codes(crate::lower_compact(&source)), expected);
 }

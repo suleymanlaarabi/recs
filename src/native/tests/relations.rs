@@ -56,8 +56,8 @@ system Batch in Startup {
     program.push_str(
         r#"
 }
-query Fixed(d: (Link, later))
-query Fanout(e: entity, d: (Link, target))
+query Fixed(d: (Link, = later))
+query Fanout(e: entity, d: (Link, as target))
 system Read in Startup after Batch {
     for d in Fixed { observed += d.weight; }
     for e, d, target in Fanout {
@@ -65,7 +65,7 @@ system Read in Startup after Batch {
         if let number = e[Number] { observed += number.value; }
         if let number = target[Number] { observed += number.value; }
     }
-    for n: Number, Marked, d: (Link, near), ?(Parent, parent), ! (Link, isolated) {
+    for n: Number, Marked, d: (Link, as near), ?(Parent, as parent), ! (Link, = isolated) {
         if let to = parent { if to == isolated { observed += 10000; } }
         if near == first { observed += n.value + d.weight; }
     }
@@ -78,7 +78,7 @@ system Recycle in Startup after Read {
     first.add((Link, recycled), {31, Label {"new{observed}"}});
 }
 system Verify in Startup after Recycle {
-    for a: (Link, x), b: ?(Link, y) {
+    for a: (Link, as x), b: ?(Link, as y) {
         if let alternate = b { observed += a.weight + alternate.weight; }
         if let other = y { if x == other { observed += 1; } }
     }
@@ -258,7 +258,7 @@ fn via_argument(x: &mut i32, source: entity, endpoint: entity) {
     relay(source, endpoint);
     x = 2;
 }
-query Links(e: entity, p: (Link, target))
+query Links(e: entity, p: (Link, as target))
 system Run in Startup {
     for e, p, target in Links {
         both(&mut p.weight, &mut p.spare);
@@ -339,7 +339,7 @@ system Read in Startup {
         if let pair = e[(Edge, b)] { total += pair.weight; }
         total += d.value;
     }
-    for pair: (Edge, target) { chosen = pair.weight; break; }
+    for pair: (Edge, as target) { chosen = pair.weight; break; }
 }
 "#,
     );

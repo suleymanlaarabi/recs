@@ -128,7 +128,7 @@ victim { Health: {100} }
 other { Health: {20} }
 event Impact(target: entity, amount: i32)
 system Attack in Startup {
-    for source: entity, hit: (Hit, to) {
+    for source: entity, hit: (Hit, as to) {
         if source != to { emit Impact(to, hit.amount); }
     }
 }

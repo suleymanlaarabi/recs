@@ -73,7 +73,7 @@ a : Template { Data: { value: -1 } }
 prefab Template { Data: {} (Parent, b) }
 b {}
 mut selected = b;
-query Q(d: Data, (Parent, b))
+query Q(d: Data, (Parent, = b))
 "#,
     );
     let constant =
@@ -209,7 +209,7 @@ fn rejects_semantic_errors_at_the_relevant_source() {
         ("system Run { break; }", "E310", "break"),
         ("tag Foo() query Q(Foo, !Foo)", "E314", "!Foo"),
         (
-            "relation Link() derive View for ((Link, target)) { n = 0; }",
+            "relation Link() derive View for ((Link, as target)) { n = 0; }",
             "E314",
             "(Link",
         ),

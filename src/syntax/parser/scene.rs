@@ -34,7 +34,12 @@ struct Alias {
 pub(super) enum Item {
     Entity(Rc<Scene>),
     With(Vec<Entry>, Vec<Item>),
-    Repeat(Name, Vec<ExprId>, Vec<Item>),
+    Repeat(Name, Iteration, Vec<Item>),
+}
+
+pub(super) enum Iteration {
+    List(Vec<ExprId>),
+    Range(ExprId, ExprId),
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -97,7 +102,7 @@ impl<T: TokenStream> Parser<'_, T> {
 
     pub(super) fn scene_declaration(&mut self, name: Name, prefab: bool) -> Parsed<Decl> {
         let params = if prefab && self.at(Kind::LParen) {
-            self.fields(decl::FieldContext::Fields)?
+            self.fields(decl::FieldContext::Prefab)?
         } else {
             List::default()
         };
@@ -264,8 +269,8 @@ impl<T: TokenStream> Parser<'_, T> {
             let repeat = if p.eat(Kind::For) {
                 let var = p.name()?;
                 p.require(Kind::In, "expected in before the static range")?;
-                let mut values = Vec::new();
-                if p.eat(Kind::LBracket) {
+                let values = if p.eat(Kind::LBracket) {
+                    let mut values = Vec::new();
                     while !p.at(Kind::RBracket) {
                         values.push(p.expr()?);
                         if !p.eat(Kind::Comma) {
@@ -273,22 +278,13 @@ impl<T: TokenStream> Parser<'_, T> {
                         }
                     }
                     p.require(Kind::RBracket, "expected ] after the static list")?;
+                    Iteration::List(values)
                 } else {
-                    let start = p.bound()?;
-                    p.require(Kind::Dot, "expected .. in the static range")?;
-                    p.require(Kind::Dot, "expected .. in the static range")?;
-                    let end = p.bound()?;
-                    if end.saturating_sub(start) > 65536 {
-                        return p.error(
-                            "E209",
-                            "static range too large",
-                            "use at most 65536 iterations",
-                        );
-                    }
-                    for value in start..end {
-                        values.push(p.node(var.span, Expr::Number(Number::Generated(value))));
-                    }
-                }
+                    let start = p.header_expr(false)?;
+                    p.require(Kind::DotDot, "expected .. in the static range")?;
+                    let end = p.header_expr(false)?;
+                    Iteration::Range(start, end)
+                };
                 Some((var, values))
             } else {
                 p.bump();
@@ -317,15 +313,5 @@ impl<T: TokenStream> Parser<'_, T> {
                 None => Item::With(defaults, children),
             })
         })
-    }
-
-    fn bound(&mut self) -> Parsed<u32> {
-        if self.at(Kind::Number(Number::Integer)) {
-            let token = self.bump();
-            if let Ok(value) = self.source[token.span(self.file).range()].parse() {
-                return Ok(value);
-            }
-        }
-        self.expected("expected an unsigned 32-bit integer bound")
     }
 }

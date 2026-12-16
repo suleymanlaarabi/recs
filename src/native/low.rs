@@ -234,6 +234,7 @@ pub(super) struct Expression {
 
 pub(super) struct Function {
     pub expression: Option<Expression>,
+    pub inline: bool,
     pub result: Type,
     pub parameters: Range<u32>,
     pub blocks: Range<usize>,
@@ -259,6 +260,7 @@ pub(super) struct Projection {
 pub(super) struct Module<'a> {
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
+    pub engine_cells: Vec<super::instances::Cells>,
     pub engine_meshes: [bool; crate::ir::Engine::PRIMITIVES.len()],
     pub engine_changes: Vec<u8>,
     pub engine_pose_sources: Option<Vec<DeclId>>,
@@ -286,6 +288,7 @@ pub(super) struct Module<'a> {
     pub functions: Vec<Option<Function>>,
     pub projections: BTreeMap<usize, Projection>,
     pub host: super::publication::Plan,
+    pub execution: super::execution::Plan,
     pub blocks: Vec<Block>,
     pub steps: Vec<Step>,
     pub temps: Vec<Type>,

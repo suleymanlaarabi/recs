@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {
     let numeric = expected.filter(|ty| ty.is_numeric());
     match number {
-        Number::Integer | Number::Generated(_) => numeric.unwrap_or(I32),
+        Number::Integer | Number::Generated(_) | Number::Iteration { .. } => numeric.unwrap_or(I32),
         Number::Decimal => numeric.unwrap_or(F64),
         Number::I8 => int(true, 8),
         Number::I16 => int(true, 16),
@@ -34,7 +34,7 @@ pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
 }
 
 pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
-    if let Number::Generated(value) = number {
+    if let Number::Generated(value) | Number::Iteration { value, .. } = number {
         let signed = if negative {
             -i128::from(value)
         } else {

@@ -2,16 +2,17 @@ use engine;
 
 const focus = Vec3 {0, 1.34, 0};
 
+camera {
+    Transform3d: {position: Vec3 {y: 0.55, z: 6}}
+    Camera3d: {}
+}
+
 screen : Window {
     title: "Pine Hollow"
     size: {1280, 720}
     clear: #afdbea
 
-    camera : Camera3d {
-        position: {10, 8.5, 19}
-        look_at: focus
-        fov_y_degrees: 28
-    }
+    (View, camera)
 }
 
 sun : DirectionalLight {
@@ -121,7 +122,7 @@ prefab Mushroom : Spatial {
     Sphere { position: {0, 0.53, 0.17} scale: 0.12 color: #ffdea4 }
 }
 
-island : Spatial {
+prefab Island : Spatial {
     Cylinder { position: {0, -0.5, 0} scale: {13, 0.8, 10.6} color: #9b6645 }
     Cylinder { position: {0, -0.15, 0} scale: {13.2, 0.3, 10.8} color: #98c762 }
     house : Cottage {}
@@ -148,31 +149,38 @@ island : Spatial {
     }
 }
 
-fn moveCamera(step: f32) {
-    let left = key_down(Key.Left);
-    let right = key_down(Key.Right);
-    let forward = key_down(Key.Up);
-    let back = key_down(Key.Down);
-    let drag = mouse_down(screen, MouseButton.Left);
-    if !left && !right && !forward && !back && !drag { return; }
-    if let pose = screen.camera[Transform3d] {
-        if left { pose.position.x -= step; }
-        if right { pose.position.x += step; }
-        if forward { pose.position.z -= step; }
-        if back { pose.position.z += step; }
-        if drag {
-            let input = window_input(screen);
-            pose.position.x -= input.dx * 0.04;
-            pose.position.y += input.dy * 0.04;
+const size: u32 = 60;
+
+for x in 0..size {
+    for z in 0..size {
+        _ : Island {
+            Transform3d: {
+                position: {x: x * 14, z: z * 14}
+            }
         }
-        pose.position.x = max(-20, min(20, pose.position.x));
-        pose.position.y = max(1, min(18, pose.position.y));
-        pose.position.z = max(7, min(32, pose.position.z));
-        pose.rotation = look_at(copy(pose.position), focus, Vec3 {0, 1, 0});
     }
 }
 
-system Explore {
-    if key_pressed(Key.Escape) { stop; }
-    moveCamera(time.delta.seconds() as f32 * 8);
+mut yaw: f32 = 0;
+mut pitch: f32 = 0;
+mut angle: f32 = 0;
+
+system Fly {
+    let dt = time.delta.seconds() as f32;
+    if let pose = camera[Transform3d] {
+        if key_down(Key.A) { pose.position.x -= 2 * dt; }
+        if key_down(Key.D) { pose.position.x += 2 * dt; }
+        if key_down(Key.W) { pose.position.z -= 2 * dt; }
+        if key_down(Key.S) { pose.position.z += 2 * dt; }
+        if key_down(Key.Space) {
+            pose.position.y += 2 * dt;
+        }
+        if mouse_down(screen, MouseButton.Left) {
+            if let input = screen[WindowInput] {
+                yaw -= input.dx * 0.005;
+                pitch = max(-1.5, min(1.5, pitch - input.dy * 0.005));
+                pose.rotation = rotation_euler(pitch, yaw, 0);
+            }
+        }
+    }
 }

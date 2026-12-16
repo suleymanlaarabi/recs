@@ -33,7 +33,7 @@ impl<'a> TokenBuffer<'a> {
     }
 
     pub fn parse(&self) -> Result<Ast<'a>, Vec<Diagnostic>> {
-        parse_tokens(self.source, Replay(self.tokens.iter()))
+        parse_tokens(self.source, Replay(self.tokens.iter()), false)
     }
 }
 

@@ -48,6 +48,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     module.world_use = world::WorldUse::plan(hir, &module);
     module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
     module.relations = super::relations::plan(hir, &module);
+    module.execution = super::execution::Plan::bind(&module);
     for (&id, relation) in &module.relations {
         let count = relation.initial.len() as u64;
         let id = DeclId::from_index(id);
@@ -161,6 +162,7 @@ fn lower_bodies<'a, 'p>(
         module: Module {
             engine: hir.engine.as_ref(),
             engine_graphics,
+            engine_cells: Vec::new(),
             engine_meshes: hir.engine.as_ref().map_or(
                 [false; crate::ir::Engine::PRIMITIVES.len()],
                 |engine| {
@@ -204,6 +206,7 @@ fn lower_bodies<'a, 'p>(
             functions: (0..count).map(|_| None).collect(),
             projections: Default::default(),
             host: super::publication::Plan::default(),
+            execution: super::execution::Plan::default(),
             blocks: Vec::new(),
             steps: Vec::new(),
             temps: Vec::new(),
@@ -533,6 +536,7 @@ impl Lower<'_, '_> {
         }
         flows.clear();
         self.module.functions[id.index()] = Some(Function {
+            inline: self.hir.declarations[id.index()].inline_function,
             expression,
             result: decl.result.unwrap_or(Type::Unit),
             parameters: decl.parameters.clone(),

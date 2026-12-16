@@ -15,9 +15,8 @@ pub fn compile(text: &str) -> Vec<recs::source::Diagnostic> {
         Ok(source) => source,
         Err(diagnostic) => return vec![diagnostic],
     };
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match recs::parse(&source) {
-        Err(diagnostics) => diagnostics,
-        Ok(ast) => recs::analyze(&source, &ast).err().unwrap_or_default(),
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recs::lower_compact(&source).err().unwrap_or_default()
     }));
     run.unwrap_or_else(|_| {
         vec![recs::source::Diagnostic::new(

@@ -2,6 +2,7 @@
 // row numbers so growth needs no pointer fixups. Zero denotes an empty link.
 // The compiled mask enables source (bit 0), target (bit 1) and pair (bit 2).
 typedef struct { uint32_t next, previous; } recs_link;
+typedef uint64_t recs_endpoints[2];
 typedef struct {
     uint64_t endpoint[2];
     recs_link link[3];

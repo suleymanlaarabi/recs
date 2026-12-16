@@ -156,10 +156,10 @@ impl C<'_, '_> {
             self.out
                 .push_str(include_str!("../runtime/membership_pairs.c"));
         }
-        for &projection in &self.feedback_projections.clone() {
+        for &projection in self.feedback_projections {
             self.line(format_args!("static bool recs_membership_projection_{projection}(const recs_membership_change *, bool);"));
         }
-        for &projection in &self.feedback_projections.clone() {
+        for &projection in self.feedback_projections {
             self.feedback_projection_test(projection);
         }
         self.line(format_args!("static inline bool recs_reads_composition(const recs_read_log *reads, const recs_membership_change *change) {{"));
@@ -176,7 +176,7 @@ impl C<'_, '_> {
                 "if (read.resource != RECS_QUERY_MEMBERSHIP) continue;"
             ));
             self.line(format_args!("switch (read.target) {{"));
-            for id in self.feedback_scans.clone() {
+            for &id in self.feedback_scans {
                 self.line(format_args!("case {id}: {{"));
                 self.indent += 1;
                 self.feedback_query_test(id);

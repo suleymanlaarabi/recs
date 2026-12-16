@@ -60,6 +60,20 @@ pub enum Place {
     Reference { mutable: bool },
 }
 
+impl Place {
+    pub(crate) fn read_only(self) -> Self {
+        match self {
+            Self::Addressable { alias, .. } => Self::Addressable {
+                mutable: false,
+                alias,
+            },
+            Self::Optional { .. } => Self::Optional { mutable: false },
+            Self::Reference { .. } => Self::Reference { mutable: false },
+            Self::Owned => Self::Owned,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Constant {
     Unit,
@@ -346,6 +360,8 @@ pub struct Declaration {
     pub variants: std::ops::Range<u32>,
     pub fields: std::ops::Range<u32>,
     pub parameters: std::ops::Range<u32>,
+    pub constant_function: bool,
+    pub inline_function: bool,
     pub result: Option<Type>,
     pub root: Option<FlowId>,
     pub condition: Option<ValueId>,
@@ -372,8 +388,27 @@ pub enum Trigger {
     },
 }
 
+/// Entities repeated by a root scene loop. The declarations hold the first
+/// instance. Columns hold the initial values that change between instances.
+#[derive(Clone, Debug)]
+pub(crate) struct InstanceSet {
+    pub declarations: std::ops::Range<u32>,
+    pub count: u32,
+    pub varying: Vec<Varying>,
+}
+
+/// An initial component value, as one column of raw bits per scalar field.
+#[derive(Clone, Debug)]
+pub(crate) struct Varying {
+    pub entry: u32,
+    pub columns: Vec<Vec<u64>>,
+}
+
 #[derive(Default)]
 pub struct Hir {
+    pub(crate) instances: Vec<InstanceSet>,
+    /// A set cannot be evaluated from one template. Expand the source instead.
+    pub needs_expansion: bool,
     pub(crate) engine: Option<Engine>,
     pub analysis: Analysis,
     pub declarations: Vec<Declaration>,
@@ -426,6 +461,7 @@ impl Engine {
     ];
 
     // Window, meshes, lights, views, local transforms and tree topology.
+    pub const SYNC_MASK: u8 = 1;
     pub const LOCAL: u8 = 16;
     pub const TREE: u8 = 32 | Self::LOCAL | 14;
     pub const SYNC: usize = 0;

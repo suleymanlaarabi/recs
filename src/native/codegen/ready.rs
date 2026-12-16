@@ -148,15 +148,9 @@ impl C<'_, '_> {
         }
     }
 
-    fn run_state_group(&mut self, group: &super::state_dispatch::Group) {
+    fn run_state_group(&mut self, group: &crate::native::execution::state_dispatch::Group) {
         let machine = group.machine;
-        if (3..=8).contains(&group.cases.len())
-            && group
-                .cases
-                .iter()
-                .enumerate()
-                .all(|(index, &(variant, _))| index == variant as usize)
-        {
+        if group.dense {
             // Group a dense prefix into pairs. The enclosing ranges let the
             // second case use the complement of the first comparison.
             self.line(format_args!("{{"));

@@ -370,7 +370,11 @@ impl Checker<'_, '_> {
         negative: bool,
     ) -> ValueId {
         let value = self.number_data(span, number, expected, negative);
-        self.value(value.span, value.ty, value.place, value.operation)
+        let id = self.value(value.span, value.ty, value.place, value.operation);
+        if let Number::Iteration { slot, .. } = number {
+            self.iterations.push((id, slot, negative));
+        }
+        id
     }
 
     pub(super) fn number_data(
@@ -381,7 +385,7 @@ impl Checker<'_, '_> {
         negative: bool,
     ) -> Value {
         let ty = number_type(number, expected);
-        let text = crate::syntax::engine::literal_text(self.source, span).unwrap();
+        let text = crate::syntax::engine::literal_text(self.source, span).unwrap_or_default();
         let span = self.ast.diagnostic_span(self.source, span);
         if let Some(value) = literal(text, number, ty, negative) {
             Value {
@@ -418,7 +422,7 @@ impl Checker<'_, '_> {
         if let Some(id) = self.find(name) {
             let (ty, place) = match self.ast.declaration(id).kind {
                 Decl::Entity { .. } => {
-                    if self.initial == Initial::Const {
+                    if matches!(self.initial, Initial::Const | Initial::Function) {
                         self.world_read(name.span);
                     }
                     (Type::Entity, Place::Owned)
@@ -547,7 +551,9 @@ impl Checker<'_, '_> {
                     op: Unary::Negate,
                     arg: inner,
                 } => id = inner,
-                Expr::Number(Number::Generated(_)) => return Some(Number::Integer),
+                Expr::Number(Number::Generated(_) | Number::Iteration { .. }) => {
+                    return Some(Number::Integer);
+                }
                 Expr::Number(number @ (Number::Integer | Number::Decimal)) => return Some(number),
                 _ => return None,
             }
@@ -610,28 +616,29 @@ impl Checker<'_, '_> {
                 if let Some(id) = self.expect_decl(name, "a function", |kind| {
                     matches!(kind, Decl::Function { .. })
                 }) {
-                    if self.spelling(name) == "__engine_uniform" && self.ast.engine == Some(name.span)
+                    if self.spelling(name) == "__engine_uniform"
+                        && self.ast.engine == Some(name.span)
                         && let [arg] = args
                     {
                         return self.scale_argument(span, id, *arg);
                     }
-                    let id =
-                        match self.hir.primary_key_overload(self.spelling(name)) {
-                            Some(primary) if args.len() == 1 => primary,
-                            Some(_) if args.len() != 2 => {
-                                self.error(
-                                    "E309",
-                                    span,
-                                    format!(
-                                        "expected a key or a window and a key, got {} arguments",
-                                        args.len()
-                                    ),
-                                );
-                                return self.bad(span);
-                            }
-                            _ => id,
-                        };
+                    let id = match self.hir.primary_key_overload(self.spelling(name)) {
+                        Some(primary) if args.len() == 1 => primary,
+                        Some(_) if args.len() != 2 => {
+                            self.error(
+                                "E309",
+                                span,
+                                format!(
+                                    "expected a key or a window and a key, got {} arguments",
+                                    args.len()
+                                ),
+                            );
+                            return self.bad(span);
+                        }
+                        _ => id,
+                    };
                     if self.initial != Initial::Runtime
+                        && !self.hir.declarations[id.index()].constant_function
                         && self
                             .hir
                             .engine
@@ -639,7 +646,15 @@ impl Checker<'_, '_> {
                             .and_then(|engine| engine.math(id))
                             .is_none()
                     {
-                        self.world_read(span);
+                        if self.initial == Initial::Function {
+                            self.error(
+                                "E311",
+                                span,
+                                "constant functions can only call other constant functions",
+                            );
+                        } else {
+                            self.world_read(span);
+                        }
                     }
                     if let Some(caller) = self.function {
                         self.calls.push((caller, id, span));
@@ -850,7 +865,7 @@ impl Checker<'_, '_> {
                 );
                 continue;
             }
-            if self.initial == Initial::Runtime {
+            if matches!(self.initial, Initial::Runtime | Initial::Function) {
                 self.runtime_defaults.push(FieldId(index));
             }
             let value = self.value(

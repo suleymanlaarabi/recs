@@ -1,7 +1,9 @@
 use std::f32::consts::{PI, TAU};
 use std::fmt::Write;
 
-const SEGMENTS: usize = 32;
+/// Segments around each curved shape. The engine picks a level from the
+/// projected radius. The runtime's `ENG_LODS` and limits match.
+pub(super) const LEVELS: [usize; 4] = [32, 16, 8, 6];
 type Vec3 = [f32; 3];
 
 #[derive(Default)]
@@ -61,7 +63,7 @@ impl Mesh {
         }
     }
 
-    fn cube(&mut self) {
+    fn cube(&mut self, _: usize) {
         let axes = [
             [1., 0., 0.],
             [-1., 0., 0.],
@@ -83,35 +85,35 @@ impl Mesh {
         }
     }
 
-    fn cylinder(&mut self) {
-        let ring: Vec<_> = (0..SEGMENTS).map(bearing).collect();
+    fn cylinder(&mut self, segments: usize) {
+        let ring: Vec<_> = (0..segments).map(|i| bearing(i, segments)).collect();
         cap(self, &ring, -0.5);
         cap(self, &ring, 0.5);
-        self.grid(1, SEGMENTS, false, false, |row, column| {
+        self.grid(1, segments, false, false, |row, column| {
             let [x, z] = ring[column];
             ([0.5 * x, row as f32 - 0.5, 0.5 * z], [x, 0., z])
         });
     }
 
-    fn sphere(&mut self) {
-        const STACKS: usize = 16;
-        self.grid(STACKS, SEGMENTS, false, true, |row, column| {
+    fn sphere(&mut self, segments: usize) {
+        let stacks = segments / 2;
+        self.grid(stacks, segments, false, true, |row, column| {
             let (y, radius) = match row {
                 0 => (-1., 0.),
-                STACKS => (1., 0.),
-                _ => (PI * (row as f32 / STACKS as f32 - 0.5)).sin_cos(),
+                _ if row == stacks => (1., 0.),
+                _ => (PI * (row as f32 / stacks as f32 - 0.5)).sin_cos(),
             };
-            let [x, z] = bearing(column);
+            let [x, z] = bearing(column, segments);
             let normal = [radius * x, y, radius * z];
             (normal.map(|axis| axis * 0.5), normal)
         });
     }
 
-    fn torus(&mut self) {
-        const SIDES: usize = 16;
-        self.grid(SIDES, SEGMENTS, true, false, |row, column| {
-            let (y, radial) = (TAU * row as f32 / SIDES as f32).sin_cos();
-            let [x, z] = bearing(column);
+    fn torus(&mut self, segments: usize) {
+        let sides = segments / 2;
+        self.grid(sides, segments, true, false, |row, column| {
+            let (y, radial) = (TAU * row as f32 / sides as f32).sin_cos();
+            let [x, z] = bearing(column, segments);
             let radius = 0.375 + 0.125 * radial;
             (
                 [radius * x, 0.125 * y, radius * z],
@@ -120,23 +122,23 @@ impl Mesh {
         });
     }
 
-    fn cone(&mut self) {
-        let ring: Vec<_> = (0..SEGMENTS).map(bearing).collect();
+    fn cone(&mut self, segments: usize) {
+        let ring: Vec<_> = (0..segments).map(|i| bearing(i, segments)).collect();
         cap(self, &ring, -0.5);
         let normal = |[x, z]: [f32; 2]| [x * 0.8944272, 0.4472136, z * 0.8944272];
         let base: Vec<_> = ring
             .iter()
             .map(|&(point @ [x, z])| self.vertex([x * 0.5, -0.5, z * 0.5], normal(point)))
             .collect();
-        for column in 0..SEGMENTS {
-            let (z, x) = (TAU * (column as f32 + 0.5) / SEGMENTS as f32).sin_cos();
+        for column in 0..segments {
+            let (z, x) = (TAU * (column as f32 + 0.5) / segments as f32).sin_cos();
             let tip = self.vertex([0., 0.5, 0.], normal([x, z]));
             self.indices
-                .extend([base[column], tip, base[(column + 1) % SEGMENTS]]);
+                .extend([base[column], tip, base[(column + 1) % segments]]);
         }
     }
 
-    fn prism(&mut self) {
+    fn prism(&mut self, _: usize) {
         let ring = [[-1., -1.], [1., -1.], [0., 1.]];
         cap(self, &ring, -0.5);
         cap(self, &ring, 0.5);
@@ -157,8 +159,8 @@ impl Mesh {
     }
 }
 
-fn bearing(index: usize) -> [f32; 2] {
-    let (z, x) = (TAU * index as f32 / SEGMENTS as f32).sin_cos();
+fn bearing(index: usize, segments: usize) -> [f32; 2] {
+    let (z, x) = (TAU * index as f32 / segments as f32).sin_cos();
     [x, z]
 }
 
@@ -170,46 +172,61 @@ fn cap(mesh: &mut Mesh, ring: &[[f32; 2]], y: f32) {
     mesh.flat_face(&positions, [0., y.signum(), 0.]);
 }
 
-pub(super) fn emit(output: &mut String, enabled: [bool; crate::ir::Engine::PRIMITIVES.len()]) {
+const BUILDERS: [fn(&mut Mesh, usize); crate::ir::Engine::PRIMITIVES.len()] = [
+    Mesh::cube,
+    Mesh::cylinder,
+    Mesh::sphere,
+    Mesh::torus,
+    Mesh::cone,
+    Mesh::prism,
+];
+
+/// Emit each vertex as eight signed normalized shorts. Positions are doubled
+/// so the faces of a unit shape are exact.
+pub(super) fn emit(output: &mut String, enabled: [bool; BUILDERS.len()]) {
     let mut mesh = Mesh::default();
-    let mut ranges = [(0, 0); crate::ir::Engine::PRIMITIVES.len()];
-    let build = [
-        Mesh::cube,
-        Mesh::cylinder,
-        Mesh::sphere,
-        Mesh::torus,
-        Mesh::cone,
-        Mesh::prism,
-    ];
-    for ((enabled, range), build) in enabled.into_iter().zip(&mut ranges).zip(build) {
-        if enabled {
-            let start = mesh.indices.len();
-            build(&mut mesh);
-            *range = (start, mesh.indices.len() - start);
+    let mut ranges = [[(0, 0); LEVELS.len()]; BUILDERS.len()];
+    for (shape, build) in BUILDERS.into_iter().enumerate() {
+        if !enabled[shape] {
+            continue;
+        }
+        let curved = !matches!(shape, 0 | 5);
+        for level in 0..LEVELS.len() {
+            ranges[shape][level] = if curved || level == 0 {
+                let start = mesh.indices.len();
+                build(&mut mesh, LEVELS[level]);
+                (start, mesh.indices.len() - start)
+            } else {
+                ranges[shape][0]
+            };
         }
     }
     mesh.vertices
         .resize(mesh.vertices.len().max(3), ([0.; 3], [0.; 3]));
-    output.push_str("static const float eng_vertices[][6] = {\n");
-    for ([x, y, z], [nx, ny, nz]) in mesh.vertices {
-        writeln!(
-            output,
-            "    {{{x:e}f, {y:e}f, {z:e}f, {nx:e}f, {ny:e}f, {nz:e}f}},"
-        )
-        .unwrap();
-    }
-    output.push_str("};\nstatic const uint16_t eng_indices[] = {\n");
     mesh.indices.resize(mesh.indices.len().max(2), 0);
-    for line in mesh.indices.chunks(18) {
-        output.push_str("    ");
-        for index in line {
-            write!(output, "{index}, ").unwrap();
+    let short = |value: f32| (value.clamp(-1., 1.) * 32767.).round() as i16;
+    let vertices: Vec<u8> = mesh
+        .vertices
+        .iter()
+        .flat_map(|([x, y, z], [nx, ny, nz])| {
+            [x * 2., y * 2., z * 2., 0., *nx, *ny, *nz, 0.].map(|v| short(v).to_le_bytes())
+        })
+        .flatten()
+        .collect();
+    let indices: Vec<u8> = mesh
+        .indices
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    super::data::bytes(output, "eng_vertices", &vertices);
+    super::data::bytes(output, "eng_indices", &indices);
+    output.push_str("static const eng_range eng_mesh_ranges[][ENG_LODS] = {\n");
+    for levels in ranges {
+        output.push_str("    {");
+        for (first, count) in levels {
+            write!(output, "{{{first}, {count}}}, ").unwrap();
         }
-        output.push('\n');
-    }
-    output.push_str("};\nstatic const struct { uint32_t first, count; } eng_mesh_ranges[] = {\n");
-    for (first, count) in ranges {
-        writeln!(output, "    {{{first}, {count}}},").unwrap();
+        output.push_str("},\n");
     }
     output.push_str("};\n");
 }
@@ -220,28 +237,22 @@ mod tests {
 
     #[test]
     fn primitive_triangles_face_their_normals() {
-        let build = [
-            Mesh::cube,
-            Mesh::cylinder,
-            Mesh::sphere,
-            Mesh::torus,
-            Mesh::cone,
-            Mesh::prism,
-        ];
-        for ((name, _), build) in crate::ir::Engine::PRIMITIVES.into_iter().zip(build) {
-            let mut mesh = Mesh::default();
-            build(&mut mesh);
-            assert!(!mesh.indices.is_empty(), "{name}");
-            assert_eq!(mesh.indices.len() % 3, 0, "{name}");
-            for triangle in mesh.indices.chunks_exact(3) {
-                let (a, na) = mesh.vertices[triangle[0] as usize];
-                let (b, nb) = mesh.vertices[triangle[1] as usize];
-                let (c, nc) = mesh.vertices[triangle[2] as usize];
-                let [ux, uy, uz] = std::array::from_fn(|i| b[i] - a[i]);
-                let [vx, vy, vz] = std::array::from_fn(|i| c[i] - a[i]);
-                let cross = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-                let alignment: f32 = (0..3).map(|i| cross[i] * (na[i] + nb[i] + nc[i])).sum();
-                assert!(alignment > 0., "{name}: {triangle:?}");
+        for ((name, _), build) in crate::ir::Engine::PRIMITIVES.into_iter().zip(BUILDERS) {
+            for segments in LEVELS {
+                let mut mesh = Mesh::default();
+                build(&mut mesh, segments);
+                assert!(!mesh.indices.is_empty(), "{name}");
+                assert_eq!(mesh.indices.len() % 3, 0, "{name}");
+                for triangle in mesh.indices.chunks_exact(3) {
+                    let (a, na) = mesh.vertices[triangle[0] as usize];
+                    let (b, nb) = mesh.vertices[triangle[1] as usize];
+                    let (c, nc) = mesh.vertices[triangle[2] as usize];
+                    let [ux, uy, uz] = std::array::from_fn(|i| b[i] - a[i]);
+                    let [vx, vy, vz] = std::array::from_fn(|i| c[i] - a[i]);
+                    let cross = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+                    let alignment: f32 = (0..3).map(|i| cross[i] * (na[i] + nb[i] + nc[i])).sum();
+                    assert!(alignment > 0., "{name} {segments}: {triangle:?}");
+                }
             }
         }
     }

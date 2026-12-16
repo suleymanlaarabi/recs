@@ -40,6 +40,12 @@ pub(crate) fn analyze(text: &str) -> (Index, Vec<Diagnostic>) {
     } else {
         (recs::check(&source, &ast).0, syntax)
     };
+    // Instances that need their own evaluation can report their own errors.
+    let diagnostics = if hir.needs_expansion {
+        recs::lower(&source).err().unwrap_or_default()
+    } else {
+        diagnostics
+    };
     (walk(&source, &ast, Some(&hir), None), diagnostics)
 }
 
@@ -484,7 +490,7 @@ impl<'a, 's> Walk<'a, 's> {
                 let listed = self.entries(entries);
                 self.ix.defs[id as usize].listed = listed;
             }
-            Decl::Function { name, params, result, body } => {
+            Decl::Function { name, params, result, body, .. } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.in_fn = true;
@@ -682,16 +688,17 @@ impl<'a, 's> Walk<'a, 's> {
                 }
                 Selector::Pair { relation, target } => {
                     self.global(relation, Want::Relation, |_| Role::PairRelation);
-                    self.note(target, |_| Role::PairTarget);
-                    let text = self.name_text(target);
-                    match self.ix.lookup(text).filter(|&d| self.ix.def(d).kind == DefKind::Entity) {
-                        Some(def) => self.push(sp(target.span), Target::Def(def), Access::Read, Want::PairTarget),
-                        None => match scope {
+                    match target {
+                        QueryTarget::Fixed(target) => {
+                            self.global(target, Want::PairTarget, |_| Role::PairTarget);
+                        }
+                        QueryTarget::Binding(target) => match scope {
                             Some(scope) => {
                                 self.declare_local(target, LocalKind::Binding, scope, Type::Entity);
                             }
                             None => self.push(sp(target.span), Target::Unresolved, Access::Decl, Want::PairTarget),
                         },
+                        QueryTarget::Any => {}
                     }
                     self.ix.type_name(self.name_text(relation))
                 }
@@ -726,11 +733,8 @@ impl<'a, 's> Walk<'a, 's> {
                 if let Some(binding) = term.binding {
                     bindings.push((self.name_text(binding).to_owned(), selector_ty));
                 }
-                if let Selector::Pair { target, .. } = term.selector {
-                    let text = self.name_text(target);
-                    if !self.ix.lookup(text).is_some_and(|d| self.ix.def(d).kind == DefKind::Entity) {
-                        bindings.push((text.to_owned(), Type::Entity));
-                    }
+                if let Selector::Pair { target: QueryTarget::Binding(target), .. } = term.selector {
+                    bindings.push((self.name_text(target).to_owned(), Type::Entity));
                 }
             }
             self.ix.defs[index].bindings = bindings;
@@ -810,7 +814,7 @@ impl<'a, 's> Walk<'a, 's> {
                 let mark = self.scope.len();
                 match condition {
                     Condition::Value(value) => self.header_expr(value, Type::Bool, true),
-                    Condition::Let { binding, value } => {
+                    Condition::Let { binding, value, .. } => {
                         self.expr(value, Ctx::value(Type::Error));
                         self.note(binding, |_| Role::NewName);
                         let fallback = self.type_of(value);
@@ -902,9 +906,7 @@ impl<'a, 's> Walk<'a, 's> {
             if term.binding.is_some() {
                 types.push(selector_ty);
             }
-            if let Selector::Pair { target, .. } = term.selector
-                && !self.ix.lookup(self.name_text(target)).is_some_and(|d| self.ix.def(d).kind == DefKind::Entity)
-            {
+            if let Selector::Pair { target: QueryTarget::Binding(_), .. } = term.selector {
                 types.push(Type::Entity);
             }
         }

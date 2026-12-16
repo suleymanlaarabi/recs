@@ -12,7 +12,18 @@ use super::lexer::{Kind, Lexer, Token};
 
 /// Parse one source file, returning an AST only when syntax analysis succeeds.
 pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    parse_tokens(source, Lexer::new(source))
+    parse_tokens(source, Lexer::new(source), false)
+}
+
+/// Parse a source and keep each root scene loop as one representative
+/// instance. The caller must parse again when `needs_expansion` is set.
+pub fn parse_compact<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
+    let ast = parse_tokens(source, Lexer::new(source), true)?;
+    if ast.needs_expansion {
+        parse(source)
+    } else {
+        Ok(ast)
+    }
 }
 
 /// Parse one source file and keep every declaration that parsed, even when
@@ -20,19 +31,32 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
 /// A statement missing its terminator or a block missing its closing brace
 /// may still be kept for editor features.
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
-    let mut parser = run(source, Lexer::new(source), true);
-    parser.append_engine();
-    parser.expand_scenes();
+    let partial = |compact| {
+        let mut parser = run(source, Lexer::new(source), true);
+        parser.compact = compact;
+        parser.append_engine();
+        parser.expand_scenes();
+        parser
+    };
+    let mut parser = partial(true);
+    if parser.ast.needs_expansion {
+        parser = partial(false);
+    }
     (parser.ast, parser.diagnostics.finish())
 }
 
 pub(super) fn parse_tokens<'a>(
     source: &Source<'a>,
     tokens: impl TokenStream,
+    compact: bool,
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run(source, tokens, false);
+    parser.compact = compact;
     parser.append_engine();
     parser.expand_scenes();
+    if parser.ast.needs_expansion {
+        return Ok(parser.ast);
+    }
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {
         Ok(parser.ast)
@@ -80,6 +104,7 @@ struct Parser<'a, T> {
     previous_end: u32,
     depth: u16,
     partial: bool,
+    compact: bool,
     synthetic: Option<Span>,
     scenes: scene::Scenes,
 }
@@ -105,6 +130,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             previous_end: 0,
             depth: 0,
             partial: false,
+            compact: false,
             synthetic: None,
             scenes: scene::Scenes::default(),
         }
@@ -442,6 +468,7 @@ fn declaration_keyword(kind: Kind) -> bool {
             | Kind::Const
             | Kind::Prefab
             | Kind::Fn
+            | Kind::Inline
             | Kind::Query
             | Kind::State
             | Kind::Phase

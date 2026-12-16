@@ -1,7 +1,7 @@
 fn __engine_parent(id: entity, parent: entity) {}
 fn __engine_local(id: entity, transform: &Transform3d) {}
 
-query __engine_links(id: entity, (ChildOf, __engine_parent_id))
+query __engine_links(id: entity, (ChildOf, as __engine_parent_id))
 query __engine_locals(id: entity, transform: Transform3d)
 
 system __engine_topology in __engine_frame {

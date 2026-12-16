@@ -3,52 +3,90 @@ use crate::ir::{Engine, Type};
 use crate::native::low::{Function, Storage};
 use crate::syntax::ast::DeclId;
 
+pub(super) struct EngineUnit {
+    /// Configuration and declarations shared with the program.
+    pub interface: String,
+    /// The engine source inside the program text.
+    pub body: std::ops::Range<usize>,
+}
+
 impl C<'_, '_> {
-    pub(super) fn engine_runtime(&mut self) {
-        let Some(engine) = self.module.engine else {
-            return;
-        };
+    /// Emit the program side of the engine boundary and return the engine's
+    /// own source. The engine depends only on its configuration.
+    pub(super) fn engine_runtime(&mut self) -> Option<EngineUnit> {
+        let engine = self.module.engine?;
         let uses_math = engine.functions.iter().any(|(id, name)| {
             matches!(*name, "rotation_euler" | "look_at")
                 && self.module.functions[id.index()].is_some()
         });
-        if uses_math || self.module.engine_graphics {
-            self.services.math = true;
-            self.out.push_str(include_str!("../runtime/engine_math.c"));
-        }
-        if self.module.engine_graphics {
-            self.line(format_args!(
-                "#define ENG_INPUT {}",
-                self.module.engine_input
-            ));
-            self.line(format_args!(
-                "#define ENG_HIERARCHY {}",
-                u8::from(engine.hierarchy())
-            ));
-            self.out.push_str("#include <SDL3/SDL.h>\n");
-            self.out
-                .push_str(include_str!("../runtime/engine_shaders.inc"));
-            super::engine_meshes::emit(&mut self.out, self.module.engine_meshes);
-            let mutable = self
-                .module
-                .commands
-                .commands
-                .iter()
-                .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
-            let tree = if mutable {
-                None
-            } else {
-                super::engine_tree::initial_tree(self.module)
-            };
-            let fixed = tree
-                .as_ref()
-                .map_or(0, |_| self.module.world.entities.len());
-            self.line(format_args!("#define ENG_FIXED_NODES {fixed}"));
-            self.out.push_str(include_str!("../runtime/engine.c"));
-            if let Some(tree) = tree {
-                self.out.push_str(&tree);
+        if !self.module.engine_graphics {
+            if uses_math {
+                self.services.math = true;
+                self.out.push_str(include_str!("../runtime/engine_math.c"));
             }
+            return None;
         }
+        self.services.math = true;
+        self.services.failure = true;
+        let interface = format!(
+            "#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n{}{}",
+            self.module.engine_input,
+            u8::from(engine.hierarchy()),
+            include_str!("../runtime/engine_math.c"),
+            include_str!("../runtime/engine_api.c"),
+        );
+        self.out.push_str(&interface);
+        let start = self.out.len();
+        self.out.push_str("#include <SDL3/SDL.h>\n");
+        self.out
+            .push_str(include_str!("../runtime/engine_shaders.inc"));
+        self.out.push_str(include_str!("../runtime/engine.c"));
+        let end = self.out.len();
+        super::engine_meshes::emit(&mut self.out, self.module.engine_meshes);
+        super::engine_cells::emit(&mut self.out, &self.module.engine_cells);
+        let mutable = self
+            .module
+            .commands
+            .commands
+            .iter()
+            .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
+        let tree = (!mutable)
+            .then(|| super::engine_tree::initial_tree(self.module))
+            .flatten();
+        let cells = &self.module.engine_cells;
+        let leaves: usize = cells.iter().map(|cells| cells.leaves.len()).sum();
+        let count: usize = cells.iter().map(|cells| cells.count as usize).sum();
+        self.out.push_str(tree.as_deref().unwrap_or_default());
+        self.line(format_args!("ENG_API const eng_program eng_scene = {{"));
+        self.indent += 1;
+        self.line(format_args!(
+            ".vertices = eng_vertices, .indices = eng_indices, .meshes = eng_mesh_ranges,"
+        ));
+        self.line(format_args!(
+            ".vertex_bytes = sizeof(eng_vertices) - 1, .index_bytes = sizeof(eng_indices) - 1,"
+        ));
+        if !cells.is_empty() {
+            self.line(format_args!(
+                ".leaves = eng_leaves, .groups = eng_groups, .sets = eng_sets,"
+            ));
+            self.line(format_args!(
+                ".leaf_count = {leaves}, .set_count = {}, .cell_count = {count},",
+                cells.len()
+            ));
+        }
+        if tree.is_some() {
+            self.line(format_args!(
+                ".nodes = eng_fixed_nodes, .node_count = {},",
+                self.module.world.entities.len()
+            ));
+        }
+        self.line(format_args!(".stop = &recs_stop"));
+        self.indent -= 1;
+        self.line(format_args!("}};"));
+        Some(EngineUnit {
+            interface,
+            body: start..end,
+        })
     }
 
     pub(super) fn engine_invoke(&mut self, work: usize) {
@@ -145,7 +183,9 @@ impl C<'_, '_> {
         } else {
             ""
         };
-        self.line(format_args!("if (!ENG_FIXED_NODES && (eng_dirty & 32u)) {{"));
+        self.line(format_args!(
+            "if (!eng_scene.node_count && (eng_dirty & 32u)) {{"
+        ));
         self.indent += 1;
         self.engine_invoke(Engine::TRANSFORMS);
         self.indent -= 1;
@@ -168,7 +208,9 @@ impl C<'_, '_> {
         self.line(format_args!("if (eng_window_count) {{"));
         self.indent += 1;
         if self.module.engine.unwrap().hierarchy() {
-            self.line(format_args!("if (!ENG_FIXED_NODES && (eng_dirty & 32u)) {{"));
+            self.line(format_args!(
+                "if (!eng_scene.node_count && (eng_dirty & 32u)) {{"
+            ));
             self.indent += 1;
             self.line(format_args!("eng_reset_tree();"));
             self.engine_invoke(Engine::TOPOLOGY);

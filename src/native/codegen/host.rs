@@ -77,7 +77,7 @@ impl C<'_, '_> {
             self.run_slots(slots);
         }
         if self.module.engine_graphics {
-            self.line(format_args!("eng_virtual = options.finite;"));
+            self.line(format_args!("eng_start(options.finite);"));
             self.line(format_args!("if (!recs_stop) {{"));
             self.indent += 1;
             self.engine_sync();

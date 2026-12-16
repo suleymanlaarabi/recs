@@ -125,6 +125,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
     };
     for (index, func) in module.functions.iter().enumerate() {
         if let Some(func) = func {
+            require(
+                func.inline == hir.declarations[index].inline_function,
+                "inline policy",
+            )?;
             verifier
                 .function(DeclId::from_index(index), func)
                 .map_err(|error| format!("declaration {index}: {error}"))?;
@@ -167,6 +171,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
     require(
         super::commands::Mutations::bind(ecs, module, &verifier.bindings) == module.mutations,
         "mutation routes or publication source proof",
+    )?;
+    require(
+        super::execution::Plan::bind(module) == module.execution,
+        "execution routes, scan fusion or state dispatch",
     )?;
     Ok(Verified(module))
 }

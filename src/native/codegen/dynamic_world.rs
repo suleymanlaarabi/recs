@@ -38,7 +38,25 @@ impl C<'_, '_> {
             "typedef struct {{ uint32_t generation, table, row;{pairs}{projection} }} recs_slot;"
         ));
         let slots = world.entities.len();
-        if slots != 0 {
+        let packed = pairs.is_empty()
+            && projection.is_empty()
+            && super::data::array(
+                &mut self.out,
+                "",
+                "recs_slot",
+                "recs_initial_slots",
+                slots,
+                |bytes| {
+                    for &entity in &world.entities {
+                        let at = world.location(entity);
+                        for value in [1, at.table as u32, at.row] {
+                            bytes.extend(value.to_le_bytes());
+                        }
+                    }
+                    Some(())
+                },
+            );
+        if slots != 0 && !packed {
             self.line(format_args!("static recs_slot recs_initial_slots[] = {{"));
             self.indent += 1;
             for &entity in &world.entities {

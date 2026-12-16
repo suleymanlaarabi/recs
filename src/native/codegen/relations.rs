@@ -263,22 +263,37 @@ impl C<'_, '_> {
     }
 
     fn relation_image(&mut self, id: usize, plan: &Relation, ty: Type) {
-        self.line(format_args!(
-            "static const uint64_t r{id}_endpoints[][2] = {{"
-        ));
-        self.indent += 1;
-        for &(source, entry) in &plan.initial {
+        let world = &self.module.world;
+        let pairs = plan.initial.iter().map(|&(source, entry)| {
             let StaticKey::Pair(_, target) = entry.key else {
                 unreachable!()
             };
-            let source = self.module.world.location(source).handle();
-            let target = self.module.world.location(target).handle();
-            self.line(format_args!(
-                "{{ UINT64_C({source}), UINT64_C({target}) }},"
-            ));
+            [source, target].map(|id| world.location(id).handle())
+        });
+        let name = format!("r{id}_endpoints");
+        if !super::data::array(
+            &mut self.out,
+            "const ",
+            "recs_endpoints",
+            &name,
+            plan.initial.len(),
+            |bytes| {
+                for handle in pairs.clone().flatten() {
+                    super::data::word(bytes, handle);
+                }
+                Some(())
+            },
+        ) {
+            self.line(format_args!("static const recs_endpoints {name}[] = {{"));
+            self.indent += 1;
+            for [source, target] in pairs {
+                self.line(format_args!(
+                    "{{ UINT64_C({source}), UINT64_C({target}) }},"
+                ));
+            }
+            self.indent -= 1;
+            self.line(format_args!("}};"));
         }
-        self.indent -= 1;
-        self.line(format_args!("}};"));
         if plan.data {
             self.line(format_args!(
                 "static const {} r{id}_initial_values[] = {{",

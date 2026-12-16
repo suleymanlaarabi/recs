@@ -1,11 +1,14 @@
 mod archetype_queries;
 mod archetypes;
 mod c;
+mod cache;
 mod cadences;
 mod changes;
 mod commands;
+mod data;
 mod dynamic_world;
 mod engine;
+mod engine_cells;
 mod engine_meshes;
 mod engine_tree;
 mod events;
@@ -26,7 +29,6 @@ mod row_reactions;
 mod runner;
 mod scalar;
 mod state;
-mod state_dispatch;
 mod world;
 
 mod target;
@@ -34,9 +36,10 @@ mod target;
 use super::verify::Verified;
 use crate::source::Source;
 
-pub(super) fn emit(source: &Source<'_>, module: Verified<'_>, max_catch_up: u32) -> String {
+pub(super) fn emit(source: &Source<'_>, module: Verified<'_>, max_catch_up: u32) -> Unit {
     c::emit(source, module, &target::LINUX_X86_64, max_catch_up)
 }
+pub use c::Unit;
 pub use gcc::{Artifact, BuildError, Optimization, publish};
 
 pub use runner::Runner;

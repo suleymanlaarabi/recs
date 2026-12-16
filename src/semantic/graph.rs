@@ -211,6 +211,19 @@ impl Checker<'_, '_> {
                 continue;
             }
             let node = self.ast.declaration(caller);
+            if self.hir.declarations[caller.index()].inline_function
+                && !std::mem::replace(&mut reported[caller.index()], true)
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E342",
+                        node.span,
+                        "recursive functions cannot require inlining",
+                    )
+                    .note(span, "call within the recursive group")
+                    .note(self.ast.declaration(callee).span, "callee declared here"),
+                );
+            }
             if matches!(node.kind, Decl::Function { result: None, .. })
                 && !std::mem::replace(&mut reported[caller.index()], true)
             {

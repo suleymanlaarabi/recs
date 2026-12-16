@@ -79,6 +79,18 @@ impl Checker<'_, '_> {
         let node = *self.ast.statement(id);
         let span = node.span;
         self.hir.flows[at.index()].span = span;
+        if self.initial == Initial::Function
+            && matches!(
+                node.kind,
+                Stmt::For { .. }
+                    | Stmt::Emit { .. }
+                    | Stmt::Transition { .. }
+                    | Stmt::Despawn(_)
+                    | Stmt::Stop
+            )
+        {
+            self.world_read(span);
+        }
         let op = match node.kind {
             Stmt::Block(block) => {
                 let start = self.flow(span, Flow::End);
@@ -133,7 +145,11 @@ impl Checker<'_, '_> {
                         self.block(body, yes, after);
                         Flow::Branch { condition, yes, no }
                     }
-                    Condition::Let { binding, value } => {
+                    Condition::Let {
+                        binding,
+                        borrow,
+                        value,
+                    } => {
                         let value = self.expression(value, None);
                         let input = self.get(value);
                         let mutable = match input.place {
@@ -150,6 +166,12 @@ impl Checker<'_, '_> {
                             }
                         };
                         let ty = self.get(value).ty;
+                        let mutable = self.binding_mutability(
+                            borrow,
+                            mutable,
+                            ty != Type::Entity,
+                            binding.span,
+                        );
                         self.scope.enter();
                         let alias = self.bind(
                             binding,
@@ -194,13 +216,16 @@ impl Checker<'_, '_> {
                 }
             }
             Stmt::For { terms, query, body } => {
-                let (query, names) = match query {
+                let scopes = self.scope.marks.len();
+                self.scope.enter();
+                let (query, locals) = match query {
                     Some(name) => {
                         let id = self.expect_decl(name, "a named query", |kind| {
                             matches!(kind, Decl::Query { .. })
                         });
                         let Some(query) = id.and_then(|id| self.hir.declarations[id.index()].query)
                         else {
+                            self.scope.leave();
                             self.patch(at, Flow::Jump(after));
                             return;
                         };
@@ -209,7 +234,7 @@ impl Checker<'_, '_> {
                             .terms(terms)
                             .iter()
                             .filter_map(|term| match term.selector {
-                                Selector::Name(name) => Some(name),
+                                Selector::Name(name) => Some((name, term.borrow)),
                                 _ => None,
                             })
                             .collect();
@@ -218,19 +243,20 @@ impl Checker<'_, '_> {
                             names.len(),
                             self.hir.queries[query.index()].bindings.len(),
                         );
-                        (query, names)
+                        (query, self.bind_query_modes(query, names))
                     }
-                    None => self.query_with_names(terms, false),
+                    None => {
+                        let (query, names) = self.query_with_names(terms, false);
+                        (query, self.bind_query(query, names))
+                    }
                 };
                 let next = self.flow(span, Flow::End);
                 let row = self.flow(span, Flow::End);
                 self.loops.push(Loop {
                     next,
                     exit: after,
-                    scopes: self.scope.marks.len(),
+                    scopes,
                 });
-                self.scope.enter();
-                let locals = self.bind_query(query, names);
                 self.block_in_scope(body, row, next);
                 self.scope.leave();
                 self.loops.pop();

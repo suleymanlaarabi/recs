@@ -1,5 +1,6 @@
-use super::gcc::{Stage, compile_artifact};
-use super::{Artifact, BuildError, Optimization};
+use super::cache::Cache;
+use super::gcc::{Stage, compile_artifact, prepare};
+use super::{Artifact, BuildError, Optimization, Unit};
 use std::ffi::{OsString, c_int, c_ulong};
 use std::io;
 use std::process::{Command, ExitStatus};
@@ -92,11 +93,23 @@ impl Runner {
     pub fn run(
         &self,
         optimization: Optimization,
-        c: &str,
+        unit: &Unit,
         arguments: &[OsString],
     ) -> Result<ExitStatus, BuildError> {
-        let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
-        let executable = compile_artifact(&stage, Artifact::Executable, optimization, c, true)?;
+        let stage;
+        let executable = match Cache::open() {
+            Some(cache) => prepare(&cache, optimization, unit)?,
+            None => {
+                stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
+                compile_artifact(
+                    &stage,
+                    Artifact::Executable,
+                    optimization,
+                    &unit.source,
+                    true,
+                )?
+            }
+        };
         // Keep the terminal's foreground process group and inherit the blocked
         // stop mask. The executable unblocks it after installing its handlers.
         // If the terminal also signals the child, both requests share its latch.

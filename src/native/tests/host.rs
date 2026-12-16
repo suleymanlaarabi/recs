@@ -346,7 +346,7 @@ system Edit {
         if let weight = row[(Weight, second)] { weight.value = 3u32; }
     }
 }
-system Observe for (weight: (Weight, target)) when changed weight.value after Edit {
+system Observe for (weight: (Weight, as target)) when changed weight.value after Edit {
     count += weight.value;
 }
 system Summary after Observe { println(count); }
@@ -376,7 +376,9 @@ fn schedule_publications_and_deadline_debt_match_oracle() {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let module = ecs::Module::new(&hir).unwrap();
     let trace = declaration(&hir, &source, "trace");
-    let code = emit_with_limit(&source, &hir, 1).unwrap();
+    let code = emit_with_limit(&source, &hir, Vec::new(), 1)
+        .unwrap()
+        .source;
     let scratch = Scratch::new();
     let times = [50, 100, 113, 145, 155, 165];
     let injected = r#"
@@ -814,7 +816,13 @@ system Draw in Render { trace = "{trace} D"; }
     );
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
-    let harness = instrument(&emit_with_limit(&source, &hir, 2).unwrap(), trace, "");
+    let harness = instrument(
+        &emit_with_limit(&source, &hir, Vec::new(), 2)
+            .unwrap()
+            .source,
+        trace,
+        "",
+    );
     let expected = reference_trace(&hir, trace, 2, 7, 2);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
@@ -1254,9 +1262,9 @@ a { Data (Link, left) (Link, right) (Parent, left) }
 b { (Link, left) }
 left {}
 right {}
-query Links(e: entity, pair: changed (Link, target))
-query Filtered(e: entity, Data, pair: changed (Link, left))
-query Parents(e: entity, changed (Parent, right))
+query Links(e: entity, pair: changed (Link, as target))
+query Filtered(e: entity, Data, pair: changed (Link, = left))
+query Parents(e: entity, changed (Parent, = right))
 mut tick = 0;
 mut trace = "";
 fn bump(weight: &mut i32) { weight += 1; }
@@ -1742,7 +1750,7 @@ other {{}}
 prefab Seed {{ Counted (Link, target) }}
 fn count() -> i32 {{
     mut total = 0;
-    for edge: (Link, to), Counted {{ total += 1; }}
+    for edge: (Link, as to), Counted {{ total += 1; }}
     return total;
 }}
 derive Total = count();
@@ -2113,7 +2121,7 @@ fn removing_a_relation_target_retires_cached_projection_values() {
 relation Link()
 target {}
 owner { (Link, target) }
-derive Linked for ((Link, target)) { label = "linked"; }
+derive Linked for ((Link, = target)) { label = "linked"; }
 derive Caption for (linked: Linked) { value = "{linked.label}!"; }
 system Read in Startup {
     if let caption = owner[Caption] { println(caption.value); }
@@ -2712,7 +2720,7 @@ left {}
 right {}
 first { (Link, left): {1} (Link, right): {2} }
 second { (Link, left): {3} }
-derive Weight for (link: (Link, left)) { value = link.value; }
+derive Weight for (link: (Link, = left)) { value = link.value; }
 derive Label for (weight: Weight) { text = "{weight.value}"; }
 fn bump(value: &mut i32) { value += 1; }
 system Read in Startup {

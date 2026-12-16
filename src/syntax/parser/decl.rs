@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum FieldContext {
     Fields,
+    Prefab,
     Parameters,
     Event,
 }
@@ -67,6 +68,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 let fields = self.fields(FieldContext::Event)?;
                 Ok(Decl::Event { name, fields })
             }
+            Kind::Const if self.eat(Kind::Fn) => self.function(true, false),
             Kind::Mut | Kind::Const => {
                 let (name, ty, value) = self.binding()?;
                 Ok(Decl::Global {
@@ -80,25 +82,24 @@ impl<T: TokenStream> Parser<'_, T> {
                 let name = self.name()?;
                 self.scene_declaration(name, true)
             }
-            Kind::Fn => {
-                let name = self.name()?;
-                let params = self.fields(FieldContext::Parameters)?;
-                let result = if self.eat(Kind::Arrow) {
-                    Some(self.type_ref(false)?)
-                } else {
-                    None
-                };
-                let body = self.block()?;
-                Ok(Decl::Function {
-                    name,
-                    params,
-                    result,
-                    body,
-                })
+            Kind::Fn => self.function(false, false),
+            Kind::Inline => {
+                let constant = self.eat(Kind::Const);
+                self.require(Kind::Fn, "inline applies to a function")?;
+                self.function(constant, true)
             }
             Kind::Query => {
                 let name = self.name()?;
                 let terms = self.query_terms()?;
+                for term in self.ast.terms(terms) {
+                    if term.borrow.is_some() {
+                        self.diagnostics.push(Diagnostic::new(
+                            "E207",
+                            term.span,
+                            "put the borrow on the loop that uses this query",
+                        ));
+                    }
+                }
                 Ok(Decl::Query { name, terms })
             }
             Kind::State => {
@@ -142,6 +143,25 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    fn function(&mut self, constant: bool, inline: bool) -> Parsed<Decl> {
+        let name = self.name()?;
+        let params = self.fields(FieldContext::Parameters)?;
+        let result = if self.eat(Kind::Arrow) {
+            Some(self.type_ref(false)?)
+        } else {
+            None
+        };
+        let body = self.block()?;
+        Ok(Decl::Function {
+            name,
+            constant,
+            inline,
+            params,
+            result,
+            body,
+        })
+    }
+
     pub(super) fn prefab_base(&mut self) -> Parsed<Option<Name>> {
         if self.eat(Kind::Colon) {
             self.name().map(Some)
@@ -173,27 +193,31 @@ impl<T: TokenStream> Parser<'_, T> {
             true,
             |ast| &mut ast.fields,
             |p| {
+                let constant = matches!(context, FieldContext::Prefab) && p.eat(Kind::Const);
                 let name = p.name()?;
                 p.require(Kind::Colon, "expected : between the name and its type")?;
                 let ty = p.type_ref(matches!(context, FieldContext::Parameters))?;
-                let default = if matches!(context, FieldContext::Fields) && p.eat(Kind::Equal) {
+                let default = if matches!(context, FieldContext::Fields | FieldContext::Prefab)
+                    && p.eat(Kind::Equal)
+                {
                     Some(p.expr()?)
                 } else {
                     None
                 };
-                Ok(Field { name, ty, default })
+                Ok(Field {
+                    name,
+                    ty,
+                    default,
+                    constant,
+                })
             },
         )
     }
 
     fn type_ref(&mut self, allow_borrow: bool) -> Parsed<TypeRef> {
         let start = self.current.start;
-        let mode = if allow_borrow && self.eat(Kind::Amp) {
-            if self.eat(Kind::Mut) {
-                PassMode::Exclusive
-            } else {
-                PassMode::Shared
-            }
+        let mode = if allow_borrow {
+            self.binding_borrow().unwrap_or(PassMode::Value)
         } else {
             PassMode::Value
         };
@@ -202,6 +226,16 @@ impl<T: TokenStream> Parser<'_, T> {
             span: self.span_from(start),
             name,
             mode,
+        })
+    }
+
+    pub(super) fn binding_borrow(&mut self) -> Option<PassMode> {
+        self.eat(Kind::Amp).then(|| {
+            if self.eat(Kind::Mut) {
+                PassMode::Exclusive
+            } else {
+                PassMode::Shared
+            }
         })
     }
 
@@ -217,6 +251,7 @@ impl<T: TokenStream> Parser<'_, T> {
 
     pub(super) fn query_term(&mut self) -> Parsed<QueryTerm> {
         let start = self.current.start;
+        let borrow = self.binding_borrow();
         let binding = if self.at(Kind::Name) && self.next.kind == Kind::Colon {
             let name = self.name()?;
             self.bump();
@@ -239,7 +274,22 @@ impl<T: TokenStream> Parser<'_, T> {
                 Kind::Comma,
                 "expected , between the relation and its target",
             )?;
-            let target = self.scene_target()?;
+            let target = if self.eat(Kind::Equal) {
+                QueryTarget::Fixed(self.scene_target()?)
+            } else if self.eat(Kind::As) {
+                QueryTarget::Binding(self.name()?)
+            } else if self.at(Kind::Name)
+                && &self.source[self.current.span(self.file).range()] == "_"
+            {
+                self.bump();
+                QueryTarget::Any
+            } else {
+                return self.error(
+                    "E204",
+                    "expected an explicit query target",
+                    "write = entity to match a target, as name to bind it, or _ for any target",
+                );
+            };
             self.require(Kind::RParen, "expected ) after the relation target")?;
             Selector::Pair { relation, target }
         } else {
@@ -248,6 +298,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(QueryTerm {
             span: self.span_from(start),
             binding,
+            borrow,
             filter,
             selector,
         })

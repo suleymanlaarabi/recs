@@ -58,7 +58,7 @@ system Queue in Startup {
     despawn target;
 }
 system Read in Startup after Queue {
-    for p: (Link, to) {
+    for p: (Link, as to) {
         if let data = to[Data] {
             both(&mut data.x, &mut data.y);
             total += p.weight + data.x + data.y;

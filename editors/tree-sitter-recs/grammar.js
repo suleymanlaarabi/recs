@@ -73,7 +73,7 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   supertypes: ($) => [$._declaration, $._statement],
-  conflicts: ($) => [[$._type_name, $.loop_bindings]],
+  conflicts: ($) => [[$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -87,6 +87,8 @@ module.exports = grammar({
         $.event_declaration,
         $.global_declaration,
         $.entity_declaration,
+        $.scene_repetition,
+        $.scene_defaults,
         $.prefab_declaration,
         $.function_declaration,
         $.query_declaration,
@@ -154,15 +156,44 @@ module.exports = grammar({
       seq(
         field('name', choice($.identifier, alias('use', $.identifier))),
         optional(seq(':', field('base', $._type_name))),
+        optional($.prefab_arguments),
         field('body', $.world_block),
       ),
 
     prefab_declaration: ($) =>
-      seq('prefab', field('name', $._type_name), optional(seq(':', field('base', $._type_name))), field('body', $.world_block)),
+      seq('prefab', field('name', $._type_name),
+        optional(seq('(', commaSep($.prefab_parameter), ')')),
+        optional(seq(':', field('base', $._type_name))), field('body', $.world_block)),
 
-    world_block: ($) => seq('{', repeat($.world_entry), '}'),
+    prefab_parameter: ($) => seq(optional('const'), field('name', $.identifier), ':', field('type', $._type),
+      optional(seq('=', field('default', $._expression)))),
 
-    world_entry: ($) => seq(field('key', choice($._type_name, $.pair)), optional(seq(':', field('value', $.record)))),
+    prefab_arguments: ($) => seq('(', commaSep($.field_initializer), ')'),
+
+    world_block: ($) => seq('{', repeat(choice($.world_entry, $._scene_child, $.scene_expose)), '}'),
+
+    _scene_child: ($) => choice($.entity_declaration, $.scene_repetition, $.scene_defaults),
+
+    _scene_group_body: ($) => seq('{', repeat($._scene_child), '}'),
+
+    scene_repetition: ($) => seq('for', field('binding', $.identifier), 'in',
+      choice(
+        seq(field('start', $._header_expression), '..', field('end', $._header_expression)),
+        seq('[', commaSep($._expression), ']'),
+      ),
+      $._scene_group_body),
+
+    scene_defaults: ($) => seq('with', commaSep1($.world_entry), $._scene_group_body),
+
+    scene_expose: ($) => seq('expose', field('component', $._type_name),
+      optional(seq('.', alias($.identifier, $.field_identifier))),
+      optional(seq('as', alias($.identifier, $.field_identifier)))),
+
+    world_entry: ($) => seq(field('key', choice($._type_name, $.pair)),
+      optional(seq(':', field('value', choice($.record, $.scene_record, $._header_expression))))),
+
+    scene_record: ($) => seq(
+      field('type', alias(choice('Vec3', 'Quat', 'Color'), $.type_identifier)), field('fields', $.record)),
 
     pair: ($) => seq('(', field('relation', $._type_name), ',', field('target', $._expression), ')'),
 
@@ -170,6 +201,8 @@ module.exports = grammar({
 
     function_declaration: ($) =>
       seq(
+        optional('inline'),
+        optional('const'),
         'fn',
         field('name', $.identifier),
         field('parameters', $.parameter_list),
@@ -189,12 +222,15 @@ module.exports = grammar({
 
     query_term: ($) =>
       seq(
-        optional(seq(field('binding', $.identifier), ':')),
+        optional(seq(optional($.borrow), field('binding', $.identifier), ':')),
         optional(field('filter', choice('!', '?', 'changed'))),
         choice(field('component', choice($._type_name, $.primitive_type)), $.term_pair),
       ),
 
-    term_pair: ($) => seq('(', field('relation', $._type_name), ',', field('target', $.identifier), ')'),
+    term_pair: ($) => seq('(', field('relation', $._type_name), ',',
+      choice(seq('=', field('target', $.entity_path)), seq('as', field('target', $.identifier)), '_'), ')'),
+
+    entity_path: ($) => seq($.identifier, repeat(seq('.', $.identifier))),
 
     // ----- states and phases ------------------------------------------------------------
 
@@ -305,13 +341,13 @@ module.exports = grammar({
         optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
       ),
 
-    let_condition: ($) => seq('let', field('name', $.identifier), '=', field('value', $._header_expression)),
+    let_condition: ($) => seq('let', optional($.borrow), field('name', $.identifier), '=', field('value', $._header_expression)),
 
     while_statement: ($) => seq('while', field('condition', $._header_expression), field('body', $.block)),
 
     for_statement: ($) => seq('for', choice($.loop_bindings, commaSep1($.query_term)), field('body', $.block)),
 
-    loop_bindings: ($) => seq(commaSep1(field('binding', $.identifier)), 'in', field('query', $._type_name)),
+    loop_bindings: ($) => seq(commaSep1(seq(optional($.borrow), field('binding', $.identifier))), 'in', field('query', $._type_name)),
 
     return_statement: ($) => seq('return', optional($._expression), ';'),
     break_statement: (_) => seq('break', ';'),
@@ -330,6 +366,7 @@ module.exports = grammar({
       choice(
         $.identifier,
         $.number,
+        $.color,
         $.boolean,
         $.string,
         $.parenthesized_expression,
@@ -357,7 +394,9 @@ module.exports = grammar({
 
     boolean: (_) => choice('true', 'false'),
 
-    number: (_) => /\d+(\.\d+)?([eE][+-]?\d+)?(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|ns|us|ms|s)?/,
+    number: (_) => /\d+(\.\d+)?([eE][+-]?\d+)?(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|deg|ns|us|ms|s)?/,
+
+    color: (_) => /#[0-9a-fA-F]{6}/,
 
     string: ($) => seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
 

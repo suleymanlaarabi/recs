@@ -142,7 +142,7 @@ player {}
 
 - Une `const` est évaluée à la compilation. Elle peut référencer d’autres constantes déclarées n’importe où dans le fichier. Un cycle entre constantes ou champs par défaut, ou un calcul de constante invalide, est une erreur de compilation.
 - Les initialiseurs de déclaration utilisent les littéraux, les constantes, les opérations intégrées et les constructions de valeurs. Ceux des globales `mut`, des entités, des prefabs et des champs par défaut peuvent aussi utiliser les handles des entités statiques.
-- Ces règles s’appliquent aussi aux valeurs par défaut utilisées par l’expression. Les lectures de globales mutables, de composants, de requêtes, de dérivations, d’états ou d’horloges et les appels aux fonctions utilisateur sont refusés. Pour calculer une valeur initiale à partir du monde, on fait l’affectation dans un `system ... in Startup`.
+- Initializers and field defaults can call `const fn` and the constant built-ins. World access, mutable globals, time, state, and ordinary function calls are forbidden. Use a `Startup` system to compute a value from the world.
 - Les accès aux globales pendant l’exécution participent à l’analyse des dépendances.
 
 ## Entités
@@ -226,7 +226,7 @@ village {
     cottage : House(span: 4) {}
 }
 
-query Parts(d: Dimensions, (ChildOf, village.cottage))
+query Parts(d: Dimensions, (ChildOf, = village.cottage))
 
 system Inspect in Startup {
     if let d = village.cottage.door[Dimensions] { println(d.width); }
@@ -253,6 +253,9 @@ system Inspect in Startup {
   the prefab name. Missing arguments use their declared defaults or produce
   an error. Arguments for static entities must be constant. Arguments of a
   dynamic instance are bound once in parameter order.
+- A prefab parameter declared with `const`, as in `prefab Grid(const size: u32)`,
+  takes a compile-time argument in both static and dynamic instances. It can
+  determine the shape of the instance through a scene loop bound.
 - `expose Component.field` makes the field an initializer property.
   `expose Component as alias` exposes the whole component. Both allow an
   explicit alias with `as`. A property patches the corresponding field of
@@ -260,8 +263,9 @@ system Inspect in Startup {
 - `with Tag, Component: { ... } { ... }` supplies defaults to the entities
   directly in its scope. Inner defaults and explicit entries take priority
   in that order. Defaults do not cross an entity boundary.
-- Scene loops expand at compilation. `for i in 0..4` uses unsigned integer
-  literal bounds and excludes the upper bound. `for x in [-1, 1]` iterates
+- Scene loops expand at compilation. `for i in 0..size` accepts constant
+  `u32` bounds and excludes the upper bound. Equal or reversed bounds give
+  an empty range. A range can iterate at most 65,536 times. `for x in [-1, 1]` iterates
   a list in source order. Each iteration has its own value binding. Names
   must remain unique after expansion. These loops are distinct from query
   loops inside executable bodies.
@@ -279,18 +283,25 @@ query OptionalHealth(pos: Position, hp: ?Health)
 
 `!` exclut un composant. `?` rend sa présence facultative. Les accès en lecture et écriture sont déduits de chaque utilisation.
 
+A loop can request a read borrow with `for &position in Positions` or allow
+writes with `for &mut position in Positions`. A local query places the same
+marker before the binding, as in `for &mut position: Position`. Named queries
+declare their selection once and each loop chooses its access. An unmarked
+binding infers access from its use. `if let &position = e[Position]` and
+`if let &mut position = e[Position]` use the same markers.
+
 ## Systèmes
 
 ```ecs
 system Move {
-    for pos, vel in Movable {
+    for &mut pos, &vel in Movable {
         pos.x += vel.x * DELTA_TIME;
         pos.y += vel.y * DELTA_TIME;
     }
 }
 
 system Gravity before Move {
-    for pos, vel in Movable {
+    for pos, &mut vel in Movable {
         vel.y -= gravity * DELTA_TIME;
     }
 }
@@ -457,6 +468,18 @@ system Acceleration {
 - `copy` copie les champs et le contenu des chaînes, sans partager de données mutables.
 - Types de retour et effets des fonctions inférés, y compris à travers les emprunts.
 
+A `const fn` takes parameters by value. It may read constants, build values,
+update local variables, branch, loop, and call other constant functions. A call
+in a constant initializer is evaluated during compilation. Each evaluation
+permits up to 256 active calls and one million evaluated expressions and flow
+steps in constant functions. An exceeded limit or an invalid calculation is
+diagnosed at the operation. Calls in executable bodies use ordinary function
+execution and its runtime checks.
+
+An `inline fn` requires native inlining at direct call sites, including in
+unoptimized builds. It can also be declared `inline const fn`. A function
+in a recursive call group cannot require inlining.
+
 ### Durée des emprunts
 
 ```ecs
@@ -474,6 +497,7 @@ system HealTwice {
 - L’emprunt commence à la liaison d’un alias de boucle ou de `if let`, ou à l’évaluation de `&` ou `&mut`. Hors passage d’argument, il se termine dès qu’aucun chemin encore possible ne réutilise l’alias, au plus tard à la sortie de son bloc ou tour de boucle.
 - `&` et `&mut` peuvent réemprunter par un alias existant. Pendant le réemprunt, les accès incompatibles par l’alias d’origine sont suspendus. Un argument emprunté reste réservé jusqu’au retour de l’appel, y compris pendant l’évaluation des autres arguments.
 - Un conflit prouvé est signalé à la compilation avec les deux accès. Si le conflit dépend de l’identité à l’exécution, le contrôle précède le second emprunt. Une absence reste un `if let` non satisfait. Les accès prouvés compatibles se passent de contrôle dynamique.
+- A conditional acquisition reached through a function is checked when that acquisition executes, including when the caller provides a known entity.
 
 ## Relations
 
@@ -489,8 +513,8 @@ enemy : Monster {
     (Targeting, player)
 }
 
-query Children(pos: Position, (ChildOf, Level1))
-query Targets(e: entity, (Targeting, target))
+query Children(pos: Position, (ChildOf, = Level1))
+query Targets(e: entity, (Targeting, as target))
 
 system Follow {
     for e, target in Targets {
@@ -500,7 +524,7 @@ system Follow {
 ```
 
 - Une paire `(relation, cible)` est unique par source ; plusieurs cibles sont autorisées.
-- Une cible résolue comme entité globale filtre la requête ; un nom non déclaré lie la cible parcourue.
+- In a query, `(Link, = entity)` filters by a static entity. `(Link, as target)` binds each matched target. `(Link, _)` matches any target without binding it. Excluded terms use `=` or `_`.
 - Supprimer une entité retire ses relations entrantes et sortantes, sans supprimer les autres entités.
 - Ajouter une paire existante remplace ses données ; retirer une paire absente ne fait rien.
 
@@ -520,7 +544,7 @@ trap {
     (Damages, player): {25}
 }
 
-query DamageSources(source: entity, d: (Damages, victim))
+query DamageSources(source: entity, d: (Damages, as victim))
 
 system ApplyDamage {
     for source, d, victim in DamageSources {
@@ -828,6 +852,7 @@ on Quit(message) { stop; }
 - `stop;` demande un arrêt normal, sans interrompre le corps, le lot ni le tick courant. Leurs publications et phases restantes se terminent, puis `Shutdown` s'exécute une fois et le monde est libéré. Plusieurs demandes sont regroupées ; depuis `Startup`, aucun tick ne démarre ; depuis `Shutdown`, la demande est sans effet.
 - `stop` est un effet interdit dans `derive`. Un signal d'interruption ou de terminaison de l'exécutable demande le même arrêt normal ; une erreur fatale arrête sans exécuter `Shutdown`.
 - `recs run file.ecs --ticks N --tick-period D` runs up to `N` frames on a virtual clock without waiting. Each frame sets `time.delta` to `D` and advances simulation time by `D`. Initialization and body execution take no virtual time. Zero frames run initialization, `Startup` and `Shutdown`. The generated executable accepts the same options.
+- `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the generated program, GCC and options are the same.
 - À paramètres identiques, ce mode fixe les avances d’horloge. Les résultats et l’ordre des effets sont reproductibles si le programme est insensible aux ordres que la [section Garanties](#garanties) laisse libres.
 
 ## Phases
@@ -1051,7 +1076,10 @@ model : Spatial {
 
   Each mesh tag on an entity with `Transform3d` draws its own shape.
   `Transform3d.scale` sets its dimensions from the local geometry.
-  Curved surfaces use fixed tessellation and smooth shading.
+  Curved surfaces use smooth shading. The engine chooses their tessellation
+  from the projected size so the silhouette stays within about half a pixel
+  of the finest shape. It can skip a mesh whose projected radius is below
+  half a pixel. These choices never change components or query results.
   Shapes are white when `Color` is absent.
   `Color(r, g, b)` holds opaque sRGB bytes, all 255 by default.
 - `DirectionalLight(color, intensity, priority)` defaults to white, one

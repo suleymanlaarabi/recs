@@ -3,13 +3,15 @@ use crate::native::{ecs::Stage, low::Module, publication::StateTest};
 use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Group {
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::native) struct Group {
     pub machine: usize,
     pub cases: Vec<(u32, DeclId)>,
+    pub dense: bool,
 }
 
-#[derive(Default)]
-pub(super) struct StateDispatch {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::native) struct StateDispatch {
     pub groups: BTreeMap<u32, Group>,
     members: BTreeSet<usize>,
 }
@@ -46,6 +48,7 @@ impl StateDispatch {
                                 Group {
                                     machine,
                                     cases: vec![(variant, id)],
+                                    dense: false,
                                 },
                             ));
                         }
@@ -94,6 +97,12 @@ impl StateDispatch {
             && group.cases.len() > 1
         {
             group.cases.sort_unstable_by_key(|&(variant, _)| variant);
+            group.dense = (3..=8).contains(&group.cases.len())
+                && group
+                    .cases
+                    .iter()
+                    .enumerate()
+                    .all(|(index, &(variant, _))| index == variant as usize);
             self.members
                 .extend(group.cases.iter().map(|&(_, work)| work.index()));
             self.groups.insert(slot, group);

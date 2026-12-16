@@ -30,6 +30,113 @@ fn rejects(text: &str, code: &str, at: &str) -> Diagnostic {
 }
 
 #[test]
+fn constant_functions_share_types_and_report_invalid_evaluations() {
+    let hir = compile(
+        "struct Pair(x: u32, y: u32)
+         const limit: u32 = 3;
+         const fn total(n: u32) -> u32 {
+             if n == 0 { return 0; }
+             mut pair = Pair {n, limit};
+             pair.x += total(n - 1);
+             return pair.x + pair.y;
+         }
+         const result = total(2);",
+    );
+    let result = hir.declarations.last().unwrap().initial_value.unwrap();
+    assert!(matches!(hir.constants[result.index()], Constant::Int(9)));
+
+    let recursive = "const fn forever() -> u32 { return forever(); } const n = forever();";
+    let diagnostic = rejects(recursive, "E341", "forever();");
+    assert!(!diagnostic.notes.is_empty());
+    let invalid = "const fn divide(n: u32) -> u32 { return 6 / n; } const n = divide(0);";
+    let diagnostic = rejects(invalid, "E307", "6 / n");
+    assert_eq!(&invalid[diagnostic.notes[0].span.range()], "divide(0)");
+    rejects(
+        "inline fn repeat() -> u32 { return repeat(); }",
+        "E342",
+        "inline",
+    );
+    rejects(
+        "mut size: u32 = 3; for x in 0..size { _ {} }",
+        "E311",
+        "size {",
+    );
+    rejects("const fn bad() { println(0); }", "E311", "println");
+    rejects("for index in 0..65537 { _ {} }", "E209", "index");
+
+    let text = "const fn divide(n: i32) -> i32 { return 12 / n; }
+                system Run { println(divide(3)); println(divide(0)); }";
+    let hir = compile(text);
+    assert!(hir.values.iter().any(|value| {
+        matches!(value.operation, Operation::Literal(Constant::Int(4)))
+            && &text[value.span.range()] == "divide(3)"
+    }));
+    assert!(hir.values.iter().any(|value| {
+        matches!(value.operation, Operation::Call(..)) && &text[value.span.range()] == "divide(0)"
+    }));
+}
+
+#[test]
+fn explicit_query_bindings_are_independent_of_global_names() {
+    let hir = compile(
+        "relation Link()
+         a { (Link, b) }
+         b {}
+         target {}
+         query All(e: entity, (Link, as target))
+         query One(e: entity, (Link, = target))
+         query Any(e: entity, (Link, _))",
+    );
+    let counts: Vec<_> = hir
+        .queries
+        .iter()
+        .map(|query| query.bindings.len())
+        .collect();
+    assert_eq!(counts, [2, 1, 1]);
+    rejects(
+        "relation Link() query Old((Link, target))",
+        "E204",
+        "target",
+    );
+    rejects(
+        "relation Link() query Unknown((Link, = missing))",
+        "E302",
+        "missing",
+    );
+    compile(
+        "struct Data(x: i32 = 0) target { Data } query Q(d: Data)
+         system Scan { for &mut d in Q { d.x = 2; } }
+         system Point { if let &mut d = target[Data] { d.x = 3; } }",
+    );
+    rejects(
+        "struct Data(x: i32) query Q(d: Data) system Scan { for &d in Q { d.x = 2; } }",
+        "E306",
+        "d.x",
+    );
+}
+
+#[test]
+fn call_effects_substitute_entity_parameters_through_a_relay() {
+    use recs::ir::{AccessMode, AccessRoot, EntityIdentity};
+
+    let hir = compile(
+        "struct Data(x: i32 = 0)
+         destination { Data }
+         fn write(e: entity) { if let d = e[Data] { d.x = 2; } }
+         fn relay(e: entity) { write(e); }
+         system Run { relay(destination); }",
+    );
+    let body = hir.analysis.bodies.last().unwrap();
+    assert!(hir.effects(body.effects.clone()).any(|effect| {
+        let EffectKind::Access(access, AccessMode::Write) = effect.kind else {
+            return false;
+        };
+        matches!(hir.analysis.accesses[access.index()].root,
+            AccessRoot::Data { source: EntityIdentity::Static(entity), .. } if entity.index() == 1)
+    }));
+}
+
+#[test]
 fn engine_types_use_regular_queries_and_constant_initializers() {
     let hir = compile(
         "use engine;
@@ -171,7 +278,7 @@ fn scope_and_initializer_errors_preserve_witnesses() {
     );
     rejects("fn escape(v: &i32) { return &v; }", "E306", "&v");
     rejects(
-        "relation Link() query Q(source: entity, (Link, source))",
+        "relation Link() query Q(source: entity, (Link, as source))",
         "E301",
         "source))",
     );

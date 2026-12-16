@@ -122,9 +122,9 @@ impl Pass<'_> {
             EffectKind::Structure(Structural::Remove(access)) => {
                 EffectKind::Structure(Structural::Remove(self.instantiate(access, call, callee)?))
             }
-            EffectKind::Structure(Structural::Despawn(source)) => {
-                EffectKind::Structure(Structural::Despawn(lift_identity(source)))
-            }
+            EffectKind::Structure(Structural::Despawn(source)) => EffectKind::Structure(
+                Structural::Despawn(self.instantiate_identity(source, call, callee)),
+            ),
             kind => kind,
         })
     }
@@ -146,8 +146,8 @@ impl Pass<'_> {
             {
                 let root = AccessRoot::Data {
                     data,
-                    source: lift_identity(source),
-                    target: target.map(lift_identity),
+                    source: self.instantiate_identity(source, call, callee),
+                    target: target.map(|target| self.instantiate_identity(target, call, callee)),
                     query,
                 };
                 if root != path.root {
@@ -159,11 +159,7 @@ impl Pass<'_> {
             }
             return Some(access);
         };
-        let Operation::Call(_, ref args) = self.hir.values[call.index()].operation else {
-            unreachable!();
-        };
-        let parameter = parameter.0 - self.hir.declarations[callee].parameters.start;
-        let argument = self.hir.operands[(args.start + parameter) as usize];
+        let argument = self.call_argument(call, callee, parameter)?;
         let Operation::Unary(Unary::Borrow | Unary::BorrowMut, argument) =
             self.hir.values[argument.index()].operation
         else {
@@ -182,6 +178,38 @@ impl Pass<'_> {
             root: base.root,
             fields: fields.into(),
         }))
+    }
+
+    fn call_argument(&self, call: ValueId, callee: usize, parameter: LocalId) -> Option<ValueId> {
+        let params = &self.hir.declarations[callee].parameters;
+        if !params.contains(&parameter.0) {
+            return None;
+        }
+        let Operation::Call(_, ref args) = self.hir.values[call.index()].operation else {
+            unreachable!();
+        };
+        Some(self.hir.operands[(args.start + parameter.0 - params.start) as usize])
+    }
+
+    fn instantiate_identity(
+        &self,
+        identity: EntityIdentity,
+        call: ValueId,
+        callee: usize,
+    ) -> EntityIdentity {
+        if let EntityIdentity::Local(local) = identity
+            && matches!(
+                self.hir.locals[local.index()].origin,
+                Origin::Parameter(PassMode::Value)
+            )
+            && let Some(argument) = self.call_argument(call, callee, local)
+        {
+            return match self.identity(argument) {
+                EntityIdentity::Value(_) => EntityIdentity::Unknown,
+                identity => identity,
+            };
+        }
+        lift_identity(identity)
     }
 
     /// Collect effects of work reached through a publication. A selected hook

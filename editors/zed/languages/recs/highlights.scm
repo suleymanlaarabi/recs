@@ -24,9 +24,12 @@
 (handler_name name: (identifier) @function)
 (handler_declaration binding: (identifier) @variable.parameter)
 (parameter name: (identifier) @variable.parameter)
+(prefab_parameter name: (identifier) @variable.parameter)
 (loop_bindings binding: (identifier) @variable.parameter)
 (query_term binding: (identifier) @variable.parameter)
 (term_pair target: (identifier) @variable.parameter)
+(term_pair target: (entity_path (identifier) @variable))
+(scene_repetition binding: (identifier) @variable.parameter)
 (let_condition name: (identifier) @variable)
 
 (state_variant) @variant
@@ -37,12 +40,8 @@
 
 (type_identifier) @type
 (primitive_type) @type.builtin
-(phase_clause phase: (phase_identifier) @namespace)
 (phase_identifier) @namespace
 (order target: (identifier) @function)
-
-((identifier) @type.builtin
-  (#match? @type.builtin "^(Startup|Update|Shutdown)$"))
 
 ; ----- expressions ---------------------------------------------------------------
 
@@ -56,8 +55,11 @@
   (#eq? @variable.special "time"))
 
 (record_expression type: (type_identifier) @constructor)
+(scene_record type: (type_identifier) @constructor)
 (field_initializer name: (field_identifier) @property)
 (spawn_expression prefab: (type_identifier) @constructor)
+(entity_declaration base: (type_identifier) @constructor)
+(prefab_declaration base: (type_identifier) @constructor)
 (emit_statement event: (type_identifier) @constructor)
 (handler_declaration event: (type_identifier) @constructor)
 (pair relation: (type_identifier) @type)
@@ -69,6 +71,7 @@
 ; ----- literals ---------------------------------------------------------------------
 
 (number) @number
+(color) @number
 (boolean) @boolean
 (string) @string
 (string_content) @string
@@ -82,8 +85,8 @@
 ; ----- keywords ------------------------------------------------------------------------
 
 [
-  "struct" "tag" "relation" "event" "const" "mut" "prefab" "fn" "query"
-  "state" "phase" "system" "on" "derive" "let"
+  "struct" "tag" "relation" "event" "const" "mut" "prefab" "fn" "inline" "query"
+  "state" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 
 [
@@ -104,7 +107,7 @@
 
 [
   "=" "+=" "-=" "*=" "/=" "%=" "==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "/" "%"
-  "&&" "||" "!" "&" "?" "->"
+  "&&" "||" "!" "&" "?" "->" ".."
 ] @operator
 
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket

@@ -78,7 +78,7 @@ fn dynamic_loan_check_is_conditioned_on_the_second_binding() {
         player { Data: {1} }
         system Run {
             if let a = player[Data] {
-                for (Link, target) {
+                for (Link, as target) {
                     if let b = target[Data] { b.x = 3; }
                     a.x = 4;
                 }

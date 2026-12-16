@@ -2,11 +2,14 @@
 mod codegen;
 mod commands;
 mod ecs;
+mod execution;
 mod guards;
+mod instances;
 mod layout;
 mod loans;
 mod low;
 mod lower;
+mod pose;
 mod publication;
 mod relations;
 mod support;
@@ -18,7 +21,7 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{Artifact, BuildError, Optimization, Runner, publish};
+pub use codegen::{Artifact, BuildError, Optimization, Runner, Unit, publish};
 
 use crate::{
     ir::Hir,
@@ -34,41 +37,50 @@ pub enum CompileError {
 
 /// Parse, check and translate a source file to a standalone C translation unit.
 pub fn compile(source: &Source<'_>) -> Result<String, CompileError> {
-    compile_with_limits(source, None, None)
+    compile_with_limits(source, None, None).map(|unit| unit.source)
 }
 
 pub fn compile_with_limit(
     source: &Source<'_>,
     max_catch_up: std::num::NonZeroU32,
 ) -> Result<String, CompileError> {
-    compile_with_limits(source, Some(max_catch_up), None)
+    compile_with_limits(source, Some(max_catch_up), None).map(|unit| unit.source)
 }
 
 pub fn compile_with_limits(
     source: &Source<'_>,
     max_catch_up: Option<std::num::NonZeroU32>,
     max_transition_waves: Option<std::num::NonZeroU32>,
-) -> Result<String, CompileError> {
-    let mut hir = crate::lower(source).map_err(CompileError::Frontend)?;
+) -> Result<Unit, CompileError> {
+    let mut hir = crate::lower_compact(source).map_err(CompileError::Frontend)?;
+    let cells = match instances::freeze(&mut hir) {
+        Some(cells) => cells,
+        None => {
+            hir = crate::lower(source).map_err(CompileError::Frontend)?;
+            Vec::new()
+        }
+    };
     if let Some(limit) = max_transition_waves {
         hir.analysis.defaults.max_transition_waves = limit.get();
     }
     let catch_up = max_catch_up.map_or(hir.analysis.defaults.max_catch_up, |limit| limit.get());
-    emit_with_limit(source, &hir, catch_up)
+    emit_with_limit(source, &hir, cells, catch_up)
 }
 
 #[cfg(test)]
 fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
-    emit_with_limit(source, hir, hir.analysis.defaults.max_catch_up)
+    emit_with_limit(source, hir, Vec::new(), hir.analysis.defaults.max_catch_up)
+        .map(|unit| unit.source)
 }
 
 fn emit_with_limit(
     source: &Source<'_>,
     hir: &Hir,
+    cells: Vec<instances::Cells>,
     max_catch_up: u32,
-) -> Result<String, CompileError> {
+) -> Result<Unit, CompileError> {
     let ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
-    let low = lower::lower(&ecs).map_err(|error| match error {
+    let mut low = lower::lower(&ecs).map_err(|error| match error {
         layout::Error::Cycle => CompileError::Defect("recursive record layout".into()),
         layout::Error::WorldTooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
             "N009",
@@ -81,6 +93,12 @@ fn emit_with_limit(
             "record exceeds target object size",
         )]),
     })?;
+    if low.engine_graphics {
+        for leaf in cells.iter().flat_map(|cells| &cells.leaves) {
+            low.engine_meshes[leaf.mesh] = true;
+        }
+        low.engine_cells = cells;
+    }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     Ok(codegen::emit(source, verified, max_catch_up))
 }

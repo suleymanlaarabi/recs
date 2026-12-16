@@ -253,7 +253,7 @@ fn token_hover(text: &str, offset: u32) -> Option<Hover> {
 fn number_markdown(word: &str, number: recs::syntax::ast::Number) -> String {
     use recs::syntax::ast::Number as N;
     let ty = match number {
-        N::Integer | N::Generated(_) => "i32 (or the type the context requires)",
+        N::Integer | N::Generated(_) | N::Iteration { .. } => "i32 (or the type the context requires)",
         N::Decimal => "f64 (or the float type the context requires)",
         N::I8 => "i8",
         N::I16 => "i16",

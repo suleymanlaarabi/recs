@@ -77,26 +77,39 @@ impl Checker<'_, '_> {
                     else {
                         unreachable!()
                     };
-                    let target_id = if self.find(target).is_some() {
-                        self.expect_decl(target, "a static entity", |decl| {
-                            matches!(decl, Decl::Entity { .. })
-                        })
-                    } else {
-                        if term.filter != Filter::Excluded {
-                            target_name = Some(target);
+                    let target_id = match target {
+                        QueryTarget::Fixed(name) => {
+                            let Some(target) = self.expect_decl(name, "a static entity", |decl| {
+                                matches!(decl, Decl::Entity { .. })
+                            }) else {
+                                continue;
+                            };
+                            Some(target)
                         }
-                        if term.filter != Filter::Excluded && !exclusive {
-                            multiple_rows = true;
-                            if projection {
+                        QueryTarget::Binding(name) => {
+                            if term.filter == Filter::Excluded {
                                 self.error(
                                     "E314",
-                                    term.span,
-                                    "projection query may produce multiple rows per entity",
+                                    name.span,
+                                    "excluded terms cannot bind a target",
                                 );
+                            } else {
+                                target_name = Some(name);
                             }
+                            None
                         }
-                        None
+                        QueryTarget::Any => None,
                     };
+                    if target_id.is_none() && term.filter != Filter::Excluded && !exclusive {
+                        multiple_rows = true;
+                        if projection {
+                            self.error(
+                                "E314",
+                                term.span,
+                                "projection query may produce multiple rows per entity",
+                            );
+                        }
+                    }
                     if exclusive
                         && matches!(term.filter, Filter::Required | Filter::Changed)
                         && let Some(target) = target_id
@@ -146,6 +159,19 @@ impl Checker<'_, '_> {
                 self.error("E314", term.span, "excluded terms cannot bind data");
             }
             let source = matches!(selector, Match::Source);
+            if projection && matches!(term.borrow, Some(PassMode::Exclusive)) {
+                self.error(
+                    "E314",
+                    term.span,
+                    "a projection can only borrow data for reading",
+                );
+            }
+            let mutable = self.binding_mutability(
+                term.borrow,
+                mutable,
+                !source && term.binding.is_some(),
+                term.span,
+            );
             let place = if term.filter == Filter::Optional {
                 Place::Optional { mutable }
             } else {
@@ -246,13 +272,54 @@ impl Checker<'_, '_> {
         query: QueryId,
         names: impl IntoIterator<Item = Name>,
     ) -> std::ops::Range<u32> {
+        self.bind_query_modes(query, names.into_iter().map(|name| (name, None)))
+    }
+
+    pub(super) fn bind_query_modes(
+        &mut self,
+        query: QueryId,
+        names: impl IntoIterator<Item = (Name, Option<PassMode>)>,
+    ) -> std::ops::Range<u32> {
         let descriptors = self.hir.queries[query.index()].bindings.clone();
         let mut locals = Vec::with_capacity(descriptors.len());
-        for (name, binding) in names.into_iter().zip(descriptors) {
+        for ((name, borrow), binding) in names.into_iter().zip(descriptors) {
             let info = self.hir.bindings[binding as usize];
-            locals.push(self.bind(name, info.ty, info.place, Origin::Query(query, binding)));
+            let data = matches!(info.kind, BindingKind::Data);
+            let place = if borrow.is_none() {
+                info.place
+            } else {
+                let mutable = matches!(info.place, Place::Addressable { mutable: true, .. } | Place::Optional { mutable: true });
+                if self.binding_mutability(borrow, mutable, data, name.span) {
+                    info.place
+                } else {
+                    info.place.read_only()
+                }
+            };
+            locals.push(self.bind(name, info.ty, place, Origin::Query(query, binding)));
         }
         self.local_list(locals)
+    }
+
+    pub(super) fn binding_mutability(
+        &mut self,
+        borrow: Option<PassMode>,
+        mutable: bool,
+        data: bool,
+        span: Span,
+    ) -> bool {
+        if borrow.is_some() && !data {
+            self.error("E306", span, "an explicit borrow needs a data binding");
+        }
+        match borrow {
+            Some(PassMode::Shared) => false,
+            Some(PassMode::Exclusive) => {
+                if data && !mutable {
+                    self.error("E306", span, "an exclusive borrow needs writable data");
+                }
+                mutable
+            }
+            _ => mutable,
+        }
     }
 
     pub(super) fn local_list(

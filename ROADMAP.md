@@ -59,6 +59,8 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Implémenter le lexer, les erreurs lexicales et les littéraux.
 - [x] Check `use engine;`, built-in scene types, constant orientation helpers and read-only window snapshots.
 - [x] Check entity scopes, prefab parameters, exposed fields, static loops, scoped defaults, dotted paths and per-instance child handles.
+- [x] Resolve typed constant scene bounds and constant prefab parameters before materializing the world. Check the same function body for compile-time and native calls.
+- [x] Resolve relation target selectors explicitly across the frontend and editor. Keep conditional acquisitions checked when they run, even when a call supplies a known entity.
 - [x] Check primitive query aliases, native mesh winding and dynamic mesh tag addition.
 - [x] Implémenter toutes les constructions de la RFC dans un AST, avec récupération après erreur pour afficher plusieurs diagnostics utiles.
 - [x] Afficher fichier, ligne, colonne, portion de source, message et aide ciblée.
@@ -311,6 +313,7 @@ sparse invalidation after multiple writes or structural changes.
 
 ### 4.3. Native optimization and observability
 
+- [x] Bind scan fusion, state dispatch and feedback routes in the verified execution plan. Carry required native function inlining through the verified function signature.
 - [ ] Configure GCC optimization flags for the supported build modes. Preserve the language's numeric and effect semantics.
 - [ ] Exposer des boucles vectorisables avec des accès réguliers et traiter correctement les queues de boucles.
 - [ ] Prouver et éliminer les contrôles redondants, par exemple le risque de passer sous zéro dans `hp.value -= min(hp.value, hit.damage)`. Vérifier dans l’IR ou le code machine les accès directs, les contrôles déplacés hors boucle et les cas dynamiques qui les conservent.
@@ -322,6 +325,10 @@ sparse invalidation after multiple writes or structural changes.
 
 ### 4.4. Validation des performances et livraison
 
+- [x] Lower a root scene loop once and keep the values that change between instances in columns. Expand it when the shape varies, a value needs the general evaluator, or any work can observe its entities.
+- [x] Draw unobserved scene loops from one template and one pose per root. Cull instances, select tessellation by projected size and upload static data once.
+- [x] Reuse a prepared `-O3` engine and unchanged executables in `recs run`.
+- [ ] Store observed scene loops as regular columns with computed handles and parents instead of expanding every entity in the compiler.
 - [ ] Compare engine publication, extraction and upload costs against matched direct C/SDL scenes with one and two windows. Record compiler time, binary size, CPU and GPU costs, and confirm omission of unused SDL and input services.
 
 - [ ] Measure parsing, analysis, ECS transformations, C emission, GCC compilation and linking separately.

@@ -1,0 +1,90 @@
+// The boundary between a program and the engine. One translation unit makes
+// every symbol static. `recs run` links the same runtime from a prepared object.
+#ifdef RECS_SPLIT_ENGINE
+#define ENG_API
+#define ENG_SHARED extern
+#else
+#define ENG_API static
+#define ENG_SHARED static
+#endif
+
+enum { ENG_LODS = 4 };
+
+typedef struct { uint8_t r, g, b; } eng_color;
+typedef struct { float fov, near, far; } eng_lens;
+typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
+typedef struct { bool focused; float x, y, dx, dy; } eng_input;
+typedef struct { uint32_t width, height, pixel_width, pixel_height; } eng_size;
+typedef struct eng_window eng_window;
+
+// Entity slots are stable between structural publications. Rebuild links
+// only after a structural change, then reuse them for local pose updates.
+typedef struct {
+    eng_pose local, world;
+    uint32_t parent, child, sibling;
+    uint8_t consumers;
+    bool queued, initialized;
+} eng_node;
+
+// Frozen scene loops. A set repeats its template leaves at each root pose.
+typedef struct { eng_pose pose; eng_color color; } eng_leaf;
+typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; } eng_group;
+typedef struct {
+    uint32_t count, first_group, last_group;
+    float radius;
+    bool mirrored;
+    eng_pose root;
+    // Raw f32 columns for the pose fields that change between roots.
+    const char *columns[10];
+} eng_set;
+typedef struct { uint32_t first, count; } eng_range;
+
+// Compile-time data of one program. Counts are zero for unused parts.
+typedef struct {
+    const char *vertices, *indices;
+    uint32_t vertex_bytes, index_bytes;
+    const eng_range (*meshes)[ENG_LODS];
+    const eng_leaf *leaves;
+    const eng_group *groups;
+    const eng_set *sets;
+    uint32_t leaf_count, set_count, cell_count;
+    // The whole tree, when no work can change its links.
+    uint32_t node_count;
+    eng_node *nodes;
+    volatile sig_atomic_t *stop;
+} eng_program;
+
+ENG_SHARED const eng_program eng_scene;
+ENG_SHARED bool eng_keep_alive, eng_any_close;
+ENG_SHARED unsigned eng_dirty;
+ENG_SHARED eng_window *eng_windows;
+ENG_SHARED size_t eng_window_count, eng_light_count, eng_view_count;
+
+ENG_API void eng_start(bool finite);
+ENG_API void eng_shutdown(void);
+ENG_API void eng_poll(void);
+ENG_API void eng_present(void);
+ENG_API void eng_begin_sync(void);
+ENG_API void eng_end_sync(void);
+ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
+                            uint32_t height, eng_color clear);
+ENG_API eng_window *eng_find_window(uint64_t id);
+ENG_API bool eng_close_requested(uint64_t id);
+ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
+ENG_API eng_input eng_get_input(uint64_t id);
+ENG_API eng_size eng_get_size(uint64_t id);
+ENG_API void eng_begin_meshes(void);
+ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh);
+ENG_API void eng_finish_meshes(void);
+ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
+                           int32_t priority, uint64_t layers);
+ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
+ENG_API void eng_finish_views(void);
+ENG_API void eng_update_lighting(void);
+#if ENG_HIERARCHY
+ENG_API void eng_reset_tree(void);
+ENG_API void eng_parent(uint64_t id, uint64_t parent);
+ENG_API void eng_local(uint64_t id, eng_pose pose);
+ENG_API void eng_propagate(void);
+ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer);
+#endif

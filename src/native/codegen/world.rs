@@ -1,4 +1,5 @@
 use super::c::{C, c_type, t};
+use super::data;
 use crate::ir::{Constant, ConstantId, FieldId, LocalId, Site, Type};
 use crate::native::low::Presence;
 use crate::native::world::{
@@ -87,13 +88,23 @@ impl C<'_, '_> {
     }
 
     fn field_value(&self, col: &Column, value: ConstantId, field: FieldId) -> String {
+        let (value, ty) = self.field_constant(col, value, field);
+        self.prepared(value, ty, true)
+    }
+
+    fn field_constant(
+        &self,
+        col: &Column,
+        value: ConstantId,
+        field: FieldId,
+    ) -> (ConstantId, Type) {
         let Constant::Record { fields, .. } = &self.module.constants[value.index()] else {
             unreachable!("prepared field column record");
         };
         let offset = field.0 - self.module.records[col.component.index()].start;
         let index = fields.start + offset;
         let value = self.module.constant_fields[index as usize];
-        self.prepared(value, self.module.field_types[field.index()], true)
+        (value, self.module.field_types[field.index()])
     }
 
     fn field_image(
@@ -109,6 +120,17 @@ impl C<'_, '_> {
         let len = col.values.len();
         if initial != Initial::Image {
             self.line(format_args!("static {ty} {name}[{len}];"));
+            return;
+        }
+        let mut out = std::mem::take(&mut self.out);
+        let packed = data::array(&mut out, qualifier, &ty, &name, len, |bytes| {
+            col.values.iter().try_for_each(|&value| {
+                let (value, ty) = self.field_constant(col, value, field);
+                self.constant_bytes(bytes, value, ty)
+            })
+        });
+        self.out = out;
+        if packed {
             return;
         }
         self.line(format_args!("static {qualifier}{ty} {name}[{len}] = {{"));
@@ -136,6 +158,16 @@ impl C<'_, '_> {
             self.line(format_args!("static {cty} {name}[{len}];"));
             return;
         }
+        let mut out = std::mem::take(&mut self.out);
+        let packed = data::array(&mut out, qualifier, &cty, name, len, |bytes| {
+            col.values
+                .iter()
+                .try_for_each(|&value| self.constant_bytes(bytes, value, ty))
+        });
+        self.out = out;
+        if packed {
+            return;
+        }
         self.line(format_args!("static {qualifier}{cty} {name}[{len}] = {{"));
         self.indent += 1;
         for &value in &col.values {
@@ -148,6 +180,22 @@ impl C<'_, '_> {
 
     pub(super) fn entity_image(&mut self, table: usize, name: &str, qualifier: &str) {
         let world = &self.module.world;
+        let entities = &world.tables[table].entities;
+        if data::array(
+            &mut self.out,
+            qualifier,
+            "uint64_t",
+            name,
+            entities.len(),
+            |bytes| {
+                for &entity in entities {
+                    data::word(bytes, world.location(entity).handle());
+                }
+                Some(())
+            },
+        ) {
+            return;
+        }
         self.line(format_args!("static {qualifier}uint64_t {name}[] = {{"));
         self.indent += 1;
         for &entity in &world.tables[table].entities {

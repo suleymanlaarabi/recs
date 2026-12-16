@@ -14,18 +14,24 @@ impl Scratch {
 
     fn recs(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_recs"));
-        command.current_dir(&self.0);
+        command
+            .current_dir(&self.0)
+            .env("XDG_CACHE_HOME", self.0.join("cache"));
         command
     }
 
     fn staged(&self) -> bool {
-        self.0.read_dir().unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(b".recs-")
-        })
+        [self.0.clone(), self.0.join("cache/recs")]
+            .iter()
+            .filter_map(|path| path.read_dir().ok())
+            .flatten()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".recs-")
+            })
     }
 }
 
@@ -359,7 +365,7 @@ fn stop_signals_wake_native_sleep_and_remove_run_artifacts() {
         &bin.join("gcc"),
         r#"#!/bin/sh
 for arg do
-    if [ "$arg" = -c ]; then exec "$REAL_GCC" -include "$HOST_HEADER" "$@"; fi
+    case "$arg" in *.c) exec "$REAL_GCC" -include "$HOST_HEADER" "$@";; esac
 done
 exec "$REAL_GCC" "$@"
 "#,
@@ -439,6 +445,36 @@ exec "$REAL_GCC" "$@"
         assert_eq!(receive.try_iter().collect::<Vec<_>>(), ["boundary 2"]);
         assert!(!scratch.staged());
     }
+}
+
+#[test]
+fn run_reuses_an_executable_until_the_program_changes() {
+    let scratch = Scratch::new("cache");
+    let input = scratch.0.join("value.ecs");
+    let entries = || {
+        let directory = scratch.0.join("cache/recs").read_dir().unwrap();
+        let mut names: Vec<_> = directory.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let run = |value: i32, flag: &str| {
+        let text = format!("system Show in Startup {{ println({value}); }}");
+        fs::write(&input, text).unwrap();
+        let output = scratch
+            .recs()
+            .args(["run", "value.ecs", flag, "--ticks", "1"])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, format!("{value}\n").as_bytes());
+        success(output);
+        entries()
+    };
+    let first = run(1, "-O1");
+    assert_eq!(first.len(), 1);
+    assert_eq!(run(1, "-O1"), first);
+    assert_eq!(run(2, "-O1").len(), 2);
+    assert_eq!(run(2, "-O0").len(), 3);
+    assert!(!scratch.staged());
 }
 
 #[test]

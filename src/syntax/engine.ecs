@@ -99,7 +99,7 @@ query __engine_torusmesh_rows(id: entity, transform: Transform3d, TorusMesh, col
 query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers)
 query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
-query __engine_view_rows(window: entity, view: (View, __engine_target_camera))
+query __engine_view_rows(window: entity, view: (View, as __engine_target_camera))
 query __engine_stale_input(id: entity, WindowInput, !Window)
 query __engine_stale_size(id: entity, WindowSize, !Window)
 

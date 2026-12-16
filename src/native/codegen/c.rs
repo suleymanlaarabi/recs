@@ -10,7 +10,7 @@ pub(super) fn emit(
     module: Verified<'_>,
     target: &Target,
     max_catch_up: u32,
-) -> String {
+) -> Unit {
     let module = module.module();
     let lines = std::iter::once(0)
         .chain(
@@ -20,17 +20,12 @@ pub(super) fn emit(
                 .map(|(offset, _)| offset + 1),
         )
         .collect();
-    let mut feedback_scans = module.feedback_scans().collect::<Vec<_>>();
-    feedback_scans.sort_unstable();
-    let feedback_projections = module.feedback_projections(&feedback_scans);
-    let fusions = super::fusion::Fusions::plan(module);
-    let state_dispatch = super::state_dispatch::StateDispatch::plan(module);
     let mut c = C {
         module,
-        feedback_scans,
-        feedback_projections,
-        fusions: &fusions,
-        state_dispatch: &state_dispatch,
+        feedback_scans: &module.execution.feedback_scans,
+        feedback_projections: &module.execution.feedback_projections,
+        fusions: &module.execution.fusions,
+        state_dispatch: &module.execution.state_dispatch,
         source,
         lines,
         out: String::new(),
@@ -38,7 +33,7 @@ pub(super) fn emit(
         services: Services::default(),
         records: vec![RecordUse::default(); module.records.len()],
     };
-    c.program();
+    let engine = c.program();
     let body = std::mem::take(&mut c.out);
     c.types_and_helpers();
     let types = std::mem::take(&mut c.out);
@@ -52,9 +47,61 @@ pub(super) fn emit(
     let configuration = std::mem::take(&mut c.out);
     c.prelude(target, &configuration);
     c.out.push_str(&types);
+    let start = c.out.len();
     c.out.push_str(&body);
-    c.out
+    let engine = engine.map(|unit| Engine {
+        interface: unit.interface,
+        body: start + unit.body.start..start + unit.body.end,
+    });
+    Unit {
+        source: c.out,
+        engine,
+    }
 }
+
+/// One generated program. Its source is a complete translation unit.
+pub struct Unit {
+    pub source: String,
+    engine: Option<Engine>,
+}
+
+struct Engine {
+    interface: String,
+    body: std::ops::Range<usize>,
+}
+
+impl Unit {
+    /// Separate the engine from the program. Return the engine source, then
+    /// the program source in two parts. Both define `RECS_SPLIT_ENGINE`.
+    pub(super) fn split(&self) -> Option<(String, [&str; 2])> {
+        let engine = self.engine.as_ref()?;
+        let mut unit = String::from("#define _POSIX_C_SOURCE 200809L\n#define RECS_SPLIT_ENGINE\n");
+        for header in HEADERS.into_iter().chain(["math.h", "stdio.h", "stdlib.h"]) {
+            writeln!(unit, "#include <{header}>").unwrap();
+        }
+        unit.push_str(include_str!("../runtime/failure.c"));
+        unit.push_str(&engine.interface);
+        unit.push_str(&self.source[engine.body.clone()]);
+        let parts = [
+            &self.source[..engine.body.start],
+            &self.source[engine.body.end..],
+        ];
+        Some((unit, parts))
+    }
+}
+
+const HEADERS: [&str; 10] = [
+    "stdbool.h",
+    "stdint.h",
+    "stddef.h",
+    "limits.h",
+    "float.h",
+    "string.h",
+    "signal.h",
+    "time.h",
+    "sys/select.h",
+    "errno.h",
+];
 
 #[derive(Default)]
 pub(super) struct Services {
@@ -82,10 +129,10 @@ struct RecordUse {
 
 pub(super) struct C<'a, 's> {
     pub(super) module: &'a Module<'a>,
-    pub(super) feedback_scans: Vec<usize>,
-    pub(super) feedback_projections: std::collections::BTreeSet<usize>,
-    pub(super) fusions: &'a super::fusion::Fusions,
-    pub(super) state_dispatch: &'a super::state_dispatch::StateDispatch,
+    pub(super) feedback_scans: &'a [usize],
+    pub(super) feedback_projections: &'a std::collections::BTreeSet<usize>,
+    pub(super) fusions: &'a crate::native::execution::fusion::Fusions,
+    pub(super) state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
     pub(super) source: &'s Source<'s>,
     pub(super) lines: Vec<usize>,
     pub(super) out: String,
@@ -102,18 +149,7 @@ impl C<'_, '_> {
         }
         self.out
             .push_str("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n");
-        for header in [
-            "stdbool.h",
-            "stdint.h",
-            "stddef.h",
-            "limits.h",
-            "float.h",
-            "string.h",
-            "signal.h",
-            "time.h",
-            "sys/select.h",
-            "errno.h",
-        ] {
+        for header in HEADERS {
             writeln!(self.out, "#include <{header}>").unwrap();
         }
         let use_ = &self.services;
@@ -252,8 +288,8 @@ impl C<'_, '_> {
         }
     }
 
-    fn program(&mut self) {
-        self.engine_runtime();
+    fn program(&mut self) -> Option<super::engine::EngineUnit> {
+        let engine = self.engine_runtime();
         if self.module.world.dynamic
             || !self.module.relations.is_empty()
             || !self.module.host.events.is_empty()
@@ -348,6 +384,7 @@ impl C<'_, '_> {
         self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
+        engine
     }
 
     fn expression(&mut self, index: usize, function: &Function, expr: &Expression) {
@@ -373,7 +410,12 @@ impl C<'_, '_> {
         } else {
             c_type(function.result)
         };
-        let mut s = format!("static {result} f{index}(");
+        let inline = if function.inline {
+            "inline __attribute__((always_inline)) "
+        } else {
+            ""
+        };
+        let mut s = format!("static {inline}{result} f{index}(");
         let hidden = &self.module.loans.parameters[index];
         let event = self.module.host.handlers.get(&index);
         if let Some(&(event, local, _)) = event {

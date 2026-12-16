@@ -142,10 +142,12 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {
         let condition = if self.eat(Kind::Let) {
+            let borrow = self.binding_borrow();
             let binding = self.name()?;
             self.require(Kind::Equal, "expected = after the if let binding")?;
             Condition::Let {
                 binding,
+                borrow,
                 value: self.header_expr(false)?,
             }
         } else {

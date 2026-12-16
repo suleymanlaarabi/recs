@@ -11,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Optimization};
 use recs::source::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, Span, render_diagnostics};
 use recs::{analyze, parse};
 
-const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
+const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
 const FILE: FileId = FileId(0);
 
 fn main() -> ExitCode {
@@ -84,6 +84,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                     "--emit=c" if !run && artifact.is_none() => artifact = Some(Artifact::C),
                     "--emit=obj" if !run && artifact.is_none() => artifact = Some(Artifact::Object),
                     "-O0" if optimization.is_none() => optimization = Some(Optimization::O0),
+                    "-O1" if optimization.is_none() => optimization = Some(Optimization::O1),
                     "-O3" if optimization.is_none() => optimization = Some(Optimization::O3),
                     "--max-catch-up" if max_catch_up.is_none() => {
                         max_catch_up = Some(positive_limit(args.next()?)?);
@@ -111,7 +112,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             Action::Build {
                 destination,
                 artifact: artifact.unwrap_or_default(),
-                optimization: optimization.unwrap_or_default(),
+                optimization: optimization.unwrap_or(if run {
+                    Optimization::O1
+                } else {
+                    Optimization::O3
+                }),
                 max_catch_up,
                 max_transition_waves,
                 run: run.then_some(runtime_args),
@@ -176,7 +181,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             run,
         } => {
             let input = Path::new(&path);
-            let c = native::compile_with_limits(&source, max_catch_up, max_transition_waves)
+            let unit = native::compile_with_limits(&source, max_catch_up, max_transition_waves)
                 .map_err(|error| match error {
                     CompileError::Frontend(diagnostics)
                     | CompileError::Unsupported(diagnostics) => report(&source, &diagnostics),
@@ -186,7 +191,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                 })?;
             if let (Some(runner), Some(arguments)) = (runner, run) {
                 let status = runner
-                    .run(optimization, &c, &arguments)
+                    .run(optimization, &unit, &arguments)
                     .map_err(|error| eprintln!("{error}"))?;
                 Ok(status
                     .code()
@@ -194,7 +199,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             } else {
                 let destination =
                     destination.map_or_else(|| artifact.destination(input), Into::into);
-                native::publish(input, &destination, artifact, optimization, &c)
+                native::publish(input, &destination, artifact, optimization, &unit.source)
                     .map_err(|error| eprintln!("{error}"))?;
                 Ok(0)
             }
@@ -203,6 +208,11 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
 }
 
 fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
+    if emit.is_none() {
+        return recs::lower_compact(source)
+            .map(drop)
+            .map_err(|diagnostics| report(source, &diagnostics));
+    }
     let ast = parse(source).map_err(|diagnostics| report(source, &diagnostics))?;
     if matches!(emit, Some(Emit::Ast)) {
         return dump("AST", |out| ast.dump(out, source));

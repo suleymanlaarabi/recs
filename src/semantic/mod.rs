@@ -5,6 +5,7 @@ pub(crate) mod engine;
 pub(crate) mod eval;
 mod expr;
 mod graph;
+mod instances;
 pub(crate) mod numeric;
 mod projection;
 mod query;
@@ -181,6 +182,29 @@ fn build_hir(
     ast: &Ast<'_>,
     #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
 ) -> (Hir, Diagnostics) {
+    let mut checker = checker(source, ast);
+    checker.collect();
+    checker.collect_projections();
+    for (id, node) in ast.declarations() {
+        if let Decl::Query { terms, .. } = node.kind {
+            let query = checker.query(terms, false);
+            checker.hir.declarations[id.index()].query = Some(query);
+        }
+    }
+    for index in checker.dependency_order() {
+        checker.resolve(DeclId::from_index(index));
+    }
+    checker.check_calls();
+    checker.check_record_types();
+    #[cfg(feature = "frontend-profile")]
+    stage(crate::profile::Stage::Types);
+    checker.prepare();
+    eval::fold_calls(&mut checker);
+    engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
+    (checker.hir, checker.diagnostics)
+}
+
+fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a, 'src> {
     let count = ast.declarations().len();
     let mut checker = Checker {
         ast,
@@ -204,7 +228,9 @@ fn build_hir(
         loops: Vec::new(),
         initial: Initial::Runtime,
         calls: Vec::new(),
+        has_constant_functions: false,
         runtime_defaults: Vec::new(),
+        iterations: Vec::new(),
         active: Vec::new(),
         binary_stack: Vec::new(),
         cast_stack: Vec::new(),
@@ -219,24 +245,51 @@ fn build_hir(
             ..Engine::default()
         });
     }
+    checker
+}
+
+pub(crate) fn scene_bound(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    expression: ExprId,
+) -> Result<u32, Vec<Diagnostic>> {
+    let mut checker = checker(source, ast);
     checker.collect();
-    checker.collect_projections();
-    for (id, node) in ast.declarations() {
-        if let Decl::Query { terms, .. } = node.kind {
-            let query = checker.query(terms, false);
-            checker.hir.declarations[id.index()].query = Some(query);
+    for index in checker.dependency_order() {
+        let id = DeclId::from_index(index);
+        if matches!(
+            ast.declaration(id).kind,
+            Decl::Global { mutable: false, .. } | Decl::Function { constant: true, .. }
+        ) {
+            checker.resolve(id);
         }
     }
-    for index in checker.dependency_order() {
-        checker.resolve(DeclId::from_index(index));
-    }
     checker.check_calls();
-    checker.check_record_types();
-    #[cfg(feature = "frontend-profile")]
-    stage(crate::profile::Stage::Types);
-    checker.prepare();
-    engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
-    (checker.hir, checker.diagnostics)
+    checker.initial = Initial::Const;
+    let ty = Type::Int {
+        signed: false,
+        bits: 32,
+    };
+    let value = checker.owned(expression, Some(ty), true);
+    checker.lower_defaults();
+    if checker.diagnostics.is_empty() {
+        let mut evaluator =
+            eval::Evaluator::new(checker.hir.values.len(), checker.has_constant_functions);
+        if let Some(result) = evaluator.evaluate(&mut checker, value, true)
+            && let Constant::Int(number) = checker.hir.constants[result.index()]
+            && let Ok(bound) = u32::try_from(number)
+        {
+            return Ok(bound);
+        }
+    }
+    if checker.diagnostics.is_empty() {
+        checker.error(
+            "E209",
+            ast.expression(expression).span,
+            "expected a constant u32 range bound",
+        );
+    }
+    Err(checker.diagnostics.finish())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +304,7 @@ enum Initial {
     Runtime,
     Static,
     Const,
+    Function,
 }
 
 type ScopedLocal = (LocalId, usize);
@@ -314,7 +368,10 @@ struct Checker<'a, 's> {
     loops: Vec<body::Loop>,
     initial: Initial,
     calls: Vec<(DeclId, DeclId, Span)>,
+    has_constant_functions: bool,
     runtime_defaults: Vec<FieldId>,
+    /// Literals bound to a scene loop, with their slot and sign.
+    iterations: Vec<(ValueId, u16, bool)>,
     active: Vec<DeclId>,
     binary_stack: Vec<BinaryFrame>,
     cast_stack: Vec<(Span, Name)>,
@@ -578,10 +635,26 @@ impl Checker<'_, '_> {
             self.hir.declarations[id.index()].fields = start..self.hir.fields.len() as u32;
         }
         for (id, node) in ast.declarations() {
-            if let Decl::Function { params, .. } = node.kind {
+            if let Decl::Function {
+                params,
+                constant,
+                inline,
+                ..
+            } = node.kind
+            {
+                self.hir.declarations[id.index()].constant_function = constant;
+                self.has_constant_functions |= constant;
+                self.hir.declarations[id.index()].inline_function = inline;
                 let start = self.hir.locals.len() as u32;
                 self.scope.enter();
                 for param in ast.fields(params) {
+                    if constant && !matches!(param.ty.mode, PassMode::Value) {
+                        self.error(
+                            "E311",
+                            param.ty.name.span,
+                            "constant functions take parameters by value",
+                        );
+                    }
                     let ty = self.type_ref(param.ty, true);
                     let place = Place::Addressable {
                         mutable: matches!(param.ty.mode, PassMode::Exclusive),
@@ -710,6 +783,14 @@ impl Checker<'_, '_> {
 
     #[cold]
     fn world_read(&mut self, span: Span) {
+        if self.initial == Initial::Function {
+            self.error(
+                "E311",
+                span,
+                "world access is forbidden in a constant function",
+            );
+            return;
+        }
         self.diagnostics.push(
             Diagnostic::new("E311", span, "world access is forbidden in an initializer")
                 .help("compute the value in a system in Startup"),
@@ -825,7 +906,15 @@ impl Checker<'_, '_> {
     fn resolve_declaration(&mut self, id: DeclId, node: Node<Decl>) {
         let index = id.index();
         match node.kind {
-            Decl::Function { params, body, .. } => {
+            Decl::Function {
+                params,
+                body,
+                constant,
+                ..
+            } => {
+                if constant {
+                    self.initial = Initial::Function;
+                }
                 let params = self.ast.fields(params);
                 for (param, local) in params
                     .iter()

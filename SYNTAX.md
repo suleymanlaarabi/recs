@@ -23,7 +23,7 @@ declaration  = "struct" id "(" list(field) ")"
              | "event" id "(" list(typed-name) ")"
              | ("const" | "mut") binding
              | ["prefab"] id [":" id] world
-             | "fn" id "(" list(parameter) ")" ["->" id] block
+             | ["inline"] ["const"] "fn" id "(" list(parameter) ")" ["->" id] block
              | "query" id query
              | "state" id "{" list+(id) "}"
              | "phase" id [cadence] orders
@@ -40,7 +40,8 @@ world        = "{" { key [":" record] } "}"
 key          = id | pair
 pair         = "(" id "," expr ")"
 query        = "(" list(term) ")"
-term         = [id ":"] ["!" | "?" | "changed"] (id | "(" id "," id ")")
+term         = [[["&" ["mut"]] id] ":"] ["!" | "?" | "changed"] (id | "(" id "," target ")")
+target       = "=" path | "as" id | "_"
 cadence      = "every" header-expr
 orders       = { ("before" | "after") id }
 variant      = id "." id
@@ -48,7 +49,7 @@ variant      = id "." id
 block        = "{" { statement } "}"
 statement    = block | if
              | "while" header-expr block
-             | "for" list+(id) "in" id block
+             | "for" list+(loop-binding) "in" id block
              | "for" list+(term) block
              | ("let" | "mut") binding
              | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=") expr] ";"
@@ -57,7 +58,8 @@ statement    = block | if
              | "emit" id "(" list(expr) ")" ";"
              | "transition" variant ";"
              | "despawn" expr ";"
-if           = "if" ["let" id "="] header-expr block ["else" (if | block)]
+loop-binding = ["&" ["mut"]] id
+if           = "if" ["let" loop-binding "="] header-expr block ["else" (if | block)]
 
 atom         = id | number | string | "true" | "false" | "(" expr ")" | pair
              | [id] record | "spawn" [id] world

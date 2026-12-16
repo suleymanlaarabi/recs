@@ -125,12 +125,16 @@ impl Checker<'_, '_> {
         self.value(span, Type::Unit, Place::Owned, operation)
     }
 
-    pub(super) fn prepare(&mut self) {
-        self.initial = Initial::Static;
+    pub(super) fn lower_defaults(&mut self) {
         for (field, expression) in std::mem::take(&mut self.pending_defaults) {
             let value = self.owned(expression, Some(self.hir.fields[field.index()].ty), true);
             self.hir.fields[field.index()].default = Some(value);
         }
+    }
+
+    pub(super) fn prepare(&mut self) {
+        self.initial = Initial::Static;
+        self.lower_defaults();
         let has_world = self
             .hir
             .declaration_info
@@ -151,7 +155,8 @@ impl Checker<'_, '_> {
         } else {
             (Vec::new(), Vec::new())
         };
-        let mut evaluator = eval::Evaluator::new(self.hir.values.len());
+        let mut evaluator =
+            eval::Evaluator::new(self.hir.values.len(), self.has_constant_functions);
         for (id, node) in self.ast.declarations() {
             let constant = match node.kind {
                 Decl::Global { mutable, .. } => self.hir.declarations[id.index()]
@@ -213,6 +218,7 @@ impl Checker<'_, '_> {
         let count = self.hir.declarations.len();
         let mut visited = vec![false; count];
         let mut positions = HashMap::new();
+        let mut set_entries = Vec::new();
         for index in graph::postorder(count, |node| inheritance[node].as_slice()) {
             let id = DeclId::from_index(index);
             let node = self.ast.declaration(id);
@@ -249,6 +255,11 @@ impl Checker<'_, '_> {
                     self.diagnostics.push(diagnostic);
                 }
             }
+            let repeated = self
+                .ast
+                .instances
+                .iter()
+                .any(|set| set.declarations.contains(&index));
             for index in input[index].clone() {
                 let entry = self.hir.entries[index as usize];
                 let key = match entry.key {
@@ -271,6 +282,12 @@ impl Checker<'_, '_> {
                     value,
                     span: entry.span,
                 };
+                if repeated && let Some(value) = entry.value {
+                    let at = positions
+                        .get(&key)
+                        .map_or(self.hir.initial_entries.len(), |&(index, _)| index);
+                    set_entries.push((at as u32, value));
+                }
                 match positions.entry(key) {
                     std::collections::hash_map::Entry::Occupied(mut slot) => {
                         let (index, declared) = *slot.get();
@@ -292,6 +309,7 @@ impl Checker<'_, '_> {
             visited[index] = true;
         }
         self.validate_relations();
+        self.evaluate_instances(&set_entries, evaluator);
     }
 
     fn validate_relations(&mut self) {

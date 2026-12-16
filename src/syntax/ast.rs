@@ -147,6 +147,7 @@ pub struct Field {
     pub name: Name,
     pub ty: TypeRef,
     pub default: Option<ExprId>,
+    pub constant: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,15 +178,23 @@ pub enum Filter {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum QueryTarget {
+    Fixed(Name),
+    Binding(Name),
+    Any,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Selector {
     Name(Name),
-    Pair { relation: Name, target: Name },
+    Pair { relation: Name, target: QueryTarget },
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct QueryTerm {
     pub span: Span,
     pub binding: Option<Name>,
+    pub borrow: Option<PassMode>,
     pub filter: Filter,
     pub selector: Selector,
 }
@@ -267,6 +276,8 @@ pub enum Decl {
     },
     Function {
         name: Name,
+        constant: bool,
+        inline: bool,
         params: List<Field>,
         result: Option<TypeRef>,
         body: BlockId,
@@ -309,7 +320,11 @@ pub enum Decl {
 #[derive(Clone, Copy, Debug)]
 pub enum Condition {
     Value(ExprId),
-    Let { binding: Name, value: ExprId },
+    Let {
+        binding: Name,
+        borrow: Option<PassMode>,
+        value: ExprId,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -376,6 +391,11 @@ pub enum Stmt {
 pub enum Number {
     Integer,
     Generated(u32),
+    /// A scene loop variable. Its value is that of the first instance.
+    Iteration {
+        slot: u16,
+        value: u32,
+    },
     Degrees,
     Decimal,
     I8,
@@ -504,8 +524,28 @@ macro_rules! list_accessors {
     };
 }
 
+/// One scene loop nest. Only its first instance appears in the declarations.
+#[derive(Clone, Debug)]
+pub(crate) struct InstanceSet {
+    /// Bounds of each loop, outermost first. Slots are consecutive.
+    pub ranges: Vec<(u32, u32)>,
+    pub first_slot: u16,
+    pub declarations: std::ops::Range<usize>,
+}
+
+impl InstanceSet {
+    pub fn count(&self) -> usize {
+        self.ranges
+            .iter()
+            .map(|&(start, end)| (end - start) as usize)
+            .product()
+    }
+}
+
 #[derive(Default)]
 pub struct Ast<'source> {
+    pub(crate) instances: Vec<InstanceSet>,
+    pub(crate) needs_expansion: bool,
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
     pub(crate) engine: Option<Span>,
