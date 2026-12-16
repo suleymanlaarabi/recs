@@ -429,6 +429,65 @@ system End in Shutdown {{ println(value); }}
 }
 
 #[test]
+fn mutation_routes_use_the_table_at_publication() {
+    let program = r#"
+struct Data(value: string = "kept")
+tag Mark()
+tag Extra()
+first { Data }
+second { Data }
+other { Data Mark Extra }
+system Add in Startup {
+    for e: entity, Data, !Mark, !Extra { PREVIOUS e.add(Mark); }
+}
+system Read in Startup after Add {
+    mut marked = 0;
+    for d: Data, Mark { if d.value == "kept" { marked += 1; } }
+    mut extra = 0;
+    for d: Data, Mark, Extra { extra += 1; }
+    println("{marked} {extra}");
+}
+system Remove in Startup after Read {
+    for e: entity, Data, Mark { e.remove(Mark); }
+}
+system End in Startup after Remove {
+    for d: Data, Mark { println(d.value); }
+}
+"#;
+    for (previous, expected) in [("", "3 1\n"), ("e.add(Extra);", "3 3\n")] {
+        let text = program.replace("PREVIOUS", previous);
+        let source = source(&text);
+        let hir = crate::lower(&source).unwrap();
+        let ecs = ecs::Module::new(&hir).unwrap();
+        let module = lower::lower(&ecs).unwrap();
+        let marker = declaration(&hir, &source, "Mark");
+        let code = emit_c(&source, &hir).unwrap();
+        for (id, mutation) in module.mutations.0.iter().enumerate() {
+            let Some(mutation) = mutation else { continue };
+            if mutation.component.index() != marker {
+                continue;
+            }
+            let name = format!("static inline void recs_apply_mutation_{id}(");
+            let (_, function) = code.split_once(&name).unwrap();
+            let (body, _) = function.split_once("\n}\n").unwrap();
+            let selectors = body.matches("switch (slot->table)").count();
+            if mutation.add && previous.is_empty() {
+                assert_eq!(mutation.routes.len(), 1);
+                assert_eq!(selectors, 0);
+                assert!(body.contains("recs_typed_migrate_"));
+            } else {
+                assert_eq!(selectors, 1);
+                if !mutation.add {
+                    assert_eq!(mutation.routes.len(), 2);
+                }
+            }
+            assert!(!body.contains("if (edge == "));
+        }
+        check(&text, 0, 1, expected);
+    }
+}
+
+#[test]
 fn generated_structural_programs_match_at_each_publication() {
     for seed in 0u32..8 {
         let mut random = seed;

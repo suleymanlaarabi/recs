@@ -651,7 +651,10 @@ system Verify in Startup after Delete {
                 .unwrap(),
         );
         let c = fs::read_to_string(scratch.0.join(migration).with_extension("c")).unwrap();
-        assert!(c.contains("recs_migrate_bound_"));
+        assert!(
+            c.lines()
+                .any(|line| line.trim_start().starts_with("recs_typed_migrate_"))
+        );
         assert!(!c.contains("recs_resolve_edge"));
     }
 }

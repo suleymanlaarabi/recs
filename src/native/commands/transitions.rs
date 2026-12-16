@@ -5,7 +5,7 @@ use crate::native::world::World;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Eq, PartialEq)]
-pub(in crate::native) struct Transition {
+pub(super) struct Transition {
     pub source: usize,
     pub destination: Option<usize>,
     pub column: Option<usize>,

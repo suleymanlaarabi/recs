@@ -266,6 +266,7 @@ pub(super) struct Module<'a> {
     pub engine_input: u8,
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,
+    pub mutations: super::commands::Mutations,
     pub relations: super::relations::Plan,
     pub payloads: Vec<(super::commands::Payload, Temp)>,
     pub layouts: super::layout::Layouts,

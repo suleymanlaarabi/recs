@@ -278,6 +278,7 @@ native sanitizer tests. See [native subscription and feedback checks](CONFORMANC
 ### 4.1. Optimisations ECS et représentation mémoire
 
 - [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
+- [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code. [Validation](CONFORMANCE.md#native-archetype-migration-acceptance)
 - [x] Supprimer code, composants, champs, événements et suivi `changed` inutilisés lorsque leur absence ne change aucun effet observable.
 - [x] Implémenter les représentations AoS, SoA et hybrides avec une ABI interne cohérente ; choisir la représentation à partir des accès et d'un modèle de coût mesurable.
 - [x] Fusionner les boucles compatibles en préservant leurs domaines complets, dépendances, commandes, événements et observations `changed`.

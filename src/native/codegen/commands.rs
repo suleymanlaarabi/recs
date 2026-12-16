@@ -153,18 +153,7 @@ impl C<'_, '_> {
                     "true",
                     &format!(".source = cmd.entity, .table = slot->table, .component = {}, .relation = UINT32_MAX, .add_component = {add}", component.index()),
                 );
-                if !self.module.host.feedback.is_empty() {
-                    let key = component.index();
-                    let present =
-                        format!("recs_key_index(recs_tables[slot->table], {key}) != UINT32_MAX");
-                    let changes = if *add {
-                        format!("!({present})")
-                    } else {
-                        present
-                    };
-                    self.check_feedback_membership(&changes, &key.to_string(), "0");
-                }
-                self.mutate_component(id, command, *component, *add);
+                self.line(format_args!("recs_apply_mutation_{id}(cmd, slot);"));
                 if self
                     .module
                     .host

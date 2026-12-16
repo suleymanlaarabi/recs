@@ -113,12 +113,13 @@ def order(variants, sample):
     return tuple(variants) if sample % 2 == 0 else tuple(reversed(variants))
 
 
-def emit(args, path):
-    generated = path.with_suffix(".generated.c")
-    timings = [command([args.recs, "build", path, "--emit=c", "-o", generated])
+def emit(args, path, compiler=None, variant="generated"):
+    generated = path.with_suffix(f".{variant}.c")
+    timings = [command([compiler or args.recs, "build", path, "--emit=c", "-o", generated])
                for _ in range(args.build_samples + 1)]
     elapsed, peak, _ = zip(*timings[1:])
-    print(path.stem, "C emission ms", spread(elapsed, 1e6), "peak KiB", spread(peak),
+    label = path.stem if compiler is None else f"{path.stem} {variant}"
+    print(label, "C emission ms", spread(elapsed, 1e6), "peak KiB", spread(peak),
           "generated C bytes", generated.stat().st_size, flush=True)
     return generated
 
@@ -385,10 +386,10 @@ def relations(args, rows):
                         [3, length, repeats], repeats, length * repeats)
 
 
-def structural_fixture(rows):
+def structural_fixture(rows, dynamic=False):
     return """
 struct Data(value: u64 = 1u64)
-tag Active()
+""" + ("struct Active(value: u64 = 0u64)\n" if dynamic else "tag Active()\n") + """
 tag Never()
 mut mode: i32 = 0;
 mut observed = 0u64;
@@ -441,9 +442,9 @@ def direct_migration(code):
 
 
 def structural(args, rows):
-    stem = f"structural-{rows}"
+    stem = f"structural-{'dynamic-' if args.structural_dynamic else ''}{rows}"
     fixture = args.out / f"{stem}.ecs"
-    fixture.write_text(structural_fixture(rows))
+    fixture.write_text(structural_fixture(rows, args.structural_dynamic))
     code = emit(args, fixture).read_text()
     prefix = """
 #define _GNU_SOURCE
@@ -453,8 +454,11 @@ static void boundary(int kind);
 #define RECS_TEST_TICK_ENTRY() enter()
 #define RECS_TEST_BOUNDARY(kind, sim, real) boundary(kind)
 """
+    programs = {"recs": code, "direct": direct_migration(code)}
+    if args.structural_baseline:
+        programs["baseline"] = emit(args, fixture, args.structural_baseline, "baseline-generated").read_text()
     sources = {}
-    for kind, program in (("recs", code), ("direct", direct_migration(code))):
+    for kind, program in programs.items():
         source = args.out / f"{stem}.{kind}.c"
         source.write_text(prefix + program + '\n#undef main\n#include "structural.c"\n')
         sources[kind] = source
@@ -465,7 +469,7 @@ static void boundary(int kind);
         operations = ticks * rows if mode < 4 else ticks
         expected = (rows * 7 if mode == 1 else 0 if mode == 3 else rows)
         expected += ticks if mode == 5 else 1
-        variants = binaries if mode == 0 else {"recs": binaries["recs"]}
+        variants = binaries if mode == 0 else {kind: binary for kind, binary in binaries.items() if kind != "direct"}
         structural_sample(args, stem, variants, case, mode, ticks, expected, operations)
 
 
@@ -675,6 +679,8 @@ def main():
     bench_group.add_argument("--relations", action="store_true", help="measure relation kernels against direct C")
     bench_group.add_argument("--structural", action="store_true", help="measure structural commands and publication")
     bench_group.add_argument("--phase4-baseline", type=Path, help="compare ECS optimizations against this RECS binary")
+    parser.add_argument("--structural-baseline", type=Path, help="compare structural publication against this RECS binary")
+    parser.add_argument("--structural-dynamic", action="store_true", help="discover the migration target at runtime")
     parser.add_argument("--unused-relations", type=int, default=0, help="add unused declarations in relation fixtures")
     parser.add_argument("--recs", type=Path, default=Path("target/release/recs"))
     parser.add_argument("--out", type=Path, default=Path("target/native-performance"))
@@ -683,6 +689,10 @@ def main():
         parser.error("sample counts must be positive and warm-ups nonnegative")
     if args.unused_relations < 0:
         parser.error("unused relation count must be nonnegative")
+    if (args.structural_baseline or args.structural_dynamic) and not args.structural:
+        parser.error("structural options require --structural")
+    if args.structural_baseline:
+        args.structural_baseline = args.structural_baseline.resolve()
     if any(rows < 2 or rows % 2 for rows in args.sizes):
         parser.error("world sizes must be even and at least two")
     print("Affinity before pinning", sorted(os.sched_getaffinity(0)), flush=True)

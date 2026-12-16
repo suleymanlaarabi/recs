@@ -164,6 +164,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         super::publication::Plan::bind(ecs, module) == module.host,
         "publication plan",
     )?;
+    require(
+        super::commands::Mutations::bind(ecs, module, &verifier.bindings) == module.mutations,
+        "mutation routes or publication source proof",
+    )?;
     Ok(Verified(module))
 }
 

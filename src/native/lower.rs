@@ -46,6 +46,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     bind_views(&mut module);
     module.loans = super::loans::Plan::bind(hir, &module);
     module.world_use = world::WorldUse::plan(hir, &module);
+    module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
     module.relations = super::relations::plan(hir, &module);
     for (&id, relation) in &module.relations {
         let count = relation.initial.len() as u64;
@@ -175,6 +176,7 @@ fn lower_bodies<'a, 'p>(
             engine_input,
             schedule: ecs.schedule.clone(),
             commands,
+            mutations: Default::default(),
             relations: Default::default(),
             payloads: Vec::new(),
             layouts,

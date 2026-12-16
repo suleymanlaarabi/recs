@@ -144,12 +144,53 @@ The [differential tests](src/native/tests/commands.rs) and [CLI test](tests/nati
 | Scenario | Acceptance evidence |
 | --- | --- |
 | Publication order | The oracle and native executables agree after adding then replacing, repeated removal, and removal followed by re-addition. An earlier scan within the issuing body sees the old composition. Initial hooks and false guards can publish a migration. |
+| Bound mutation routes | A scan that queues one command per distinct entity binds its possible source tables. The single-source fixture emits a direct migration. The two-source fixture selects a table once. Adding a preceding mutation to the same scan exercises the current table at publication. Both fixtures preserve the owned component and agree with the oracle at `-O0` and `-O3`. |
 | Table growth and compaction | A loop spawns entities from inline entries with runtime values. The workload fills new and precompiled archetypes and grows the command queue, payload arena, slots, columns, signature map, and transition cache. The snapshot checks every live slot, its reverse handle, and each surviving record against the oracle. It covers first, middle and last row compaction, nested owned strings, and a reused index. |
 | Query binding | Repeated traversals of a named query share one match list. Required, optional and excluded terms work after table creation. A local query with no startup matches reads rows from newly created tables. |
 | Failure and loans | A stale mutation reports `N106` at the oracle's source location after earlier commands have applied, including migration of an owned value. A queued command from a helper holding a borrowed row applies after the invocation ends. The same fixture leaves query iterations through `continue` and `break`. |
 | Native toolchain | The CLI builds and runs transitions to known and new tables at `-O0` and `-O3`. The known-layout fixture omits the runtime transition resolver. The release acceptance script runs the differential fixtures with GCC AddressSanitizer and UndefinedBehaviorSanitizer. |
 
-The [differential fixtures](src/native/tests/commands.rs) compare by handle without imposing a query traversal order. [Performance measurements](PERFORMANCE.md#native-archetype-migration) cover repeated migrations after the first publication.
+The differential fixtures compare by handle without imposing a query traversal order. The route fixture checks the selected C paths and the resulting world. [Command fixtures](src/native/tests/commands.rs) · [Route fixture](src/native/tests/conformance.rs)
+
+### Bound mutation measurements
+
+The structural benchmark uses the same command stream, storage, and digest for
+the baseline and the new plan. The direct C variant replaces the generic
+column transfer with typed moves in the same host. Values are medians of nine
+interleaved samples after two warmups on logical CPU 2 of an Intel Core Ultra 9
+185H with GCC 16.2.1 at `-O3`. The baseline is `74289a7`. Each migration
+iteration adds and removes the marker from 8,192 rows.
+
+| Workload | Baseline ns/row | New plan ns/row | Direct C ns/row | Baseline → new cycles/row |
+| --- | ---: | ---: | ---: | ---: |
+| Known-table round trip | 6.308 | 6.279 | 6.351 | 28.587 → 28.309 |
+| Component replacement | 2.992 | 2.694 | | 13.884 → 12.503 |
+| Runtime-table round trip | 11.445 | 11.437 | 8.317 | 49.680 → 50.114 |
+
+The first runtime-table tick took 312 µs before and 301 µs with the new plan,
+including transition discovery and table growth. Both variants made 53
+allocation calls on that tick and zero on the second. The second tick took
+82 µs before and 80 µs with the new plan. Branch and cache misses were at most
+0.002 per row in the migration measurements. C emission took 8.45 → 8.33 ms for
+the known table and 8.54 → 8.53 ms for the runtime table. GCC build time was
+220.4 → 216.1 ms and 313.1 → 314.5 ms, respectively. The known-table
+executable was 257,616 bytes in both builds. The runtime-table executable
+changed from 263,616 to 263,608 bytes.
+
+In the known-table disassembly, GCC inlines append, move and compaction into
+publication. The path checks the handle, branches on capacity and checks
+whether it must fill the old row. The two-source fixture selects the table
+once before the typed moves. The runtime-table path uses the transition cache
+and still moves retained columns through the shared transfer loop.
+
+```sh
+cargo build --release --locked --bin recs
+python3 examples/measure-native.py --structural --structural-baseline /path/to/74289a7/recs \
+    --cpu 2 --warmups 2 --samples 9 --build-samples 5 --hardware 8192
+python3 examples/measure-native.py --structural --structural-dynamic \
+    --structural-baseline /path/to/74289a7/recs \
+    --cpu 2 --warmups 2 --samples 9 --build-samples 5 --hardware 8192
+```
 
 ## Native relation and scheduling acceptance
 

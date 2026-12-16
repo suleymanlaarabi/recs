@@ -1,7 +1,9 @@
 //! Bind structural command sites to closed-world application and payload plans.
+mod mutations;
 mod transitions;
 
-pub(super) use transitions::Transition;
+pub(super) use mutations::{Mutation, MutationEffect, MutationRoute, Mutations, VersionMove};
+use transitions::Transition;
 
 use super::{ecs, layout, world};
 use crate::ir::{ConstantId, Flow, Key, Operation, Site, StaticKey, Type, ValueId};
@@ -143,7 +145,7 @@ pub(super) struct Plan {
     owned: bool,
     migrates: bool,
     creates_tables: bool,
-    pub transitions: Vec<Vec<Transition>>,
+    transitions: Vec<Vec<Transition>>,
 }
 
 impl Plan {
