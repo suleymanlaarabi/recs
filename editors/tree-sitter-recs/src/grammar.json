@@ -15,6 +15,10 @@
       "members": [
         {
           "type": "SYMBOL",
+          "name": "use_directive"
+        },
+        {
+          "type": "SYMBOL",
           "name": "struct_declaration"
         },
         {
@@ -76,6 +80,27 @@
         {
           "type": "SYMBOL",
           "name": "projection_declaration"
+        }
+      ]
+    },
+    "use_directive": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "use"
+        },
+        {
+          "type": "FIELD",
+          "name": "module",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ";"
         }
       ]
     },
@@ -502,8 +527,22 @@
           "type": "FIELD",
           "name": "name",
           "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "STRING",
+                  "value": "use"
+                },
+                "named": true,
+                "value": "identifier"
+              }
+            ]
           }
         },
         {
@@ -2257,11 +2296,11 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_call_expression"
+          "name": "call_expression"
         },
         {
           "type": "SYMBOL",
-          "name": "_field_expression"
+          "name": "field_expression"
         },
         {
           "type": "SYMBOL",
@@ -2604,7 +2643,7 @@
         ]
       }
     },
-    "_call_expression": {
+    "call_expression": {
       "type": "PREC",
       "value": 9,
       "content": {
@@ -2629,7 +2668,7 @@
         ]
       }
     },
-    "_field_expression": {
+    "field_expression": {
       "type": "PREC",
       "value": 9,
       "content": {

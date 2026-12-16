@@ -73,6 +73,102 @@ fn completion_survives_incomplete_code_at_eof() {
 }
 
 #[test]
+fn engine_import_completion_inserts_a_complete_directive() {
+    for (case, label, insert, replaced) in [
+        ("u§", "use", "use engine;", 1),
+        ("use §", "engine", "engine;", 0),
+        ("use en§", "engine", "engine;", 2),
+        ("use en§gine;", "engine", "engine", 6),
+    ] {
+        let item = completions(case, false).into_iter().next().unwrap();
+        assert_eq!(item.label, label, "{case}");
+        let Some(CompletionTextEdit::Edit(edit)) = item.text_edit else {
+            panic!("missing completion edit for {case}");
+        };
+        assert_eq!(edit.new_text, insert, "{case}");
+        assert_eq!(edit.range.end.character - edit.range.start.character, replaced, "{case}");
+    }
+    assert!(labels("use engine;
+u§").iter().all(|label| label != "use"));
+    assert!(labels("system A { let use = 0; use §").iter().all(|label| label != "engine"));
+}
+
+#[test]
+fn engine_calls_have_tokens_and_only_source_bindings_get_hints() {
+    let demo = include_str!("../../examples/cube-demo.ecs");
+    let text = format!("{demo}
+fn unused(button: u16) {{}}
+");
+    let ix = index::build(&text, None);
+    let lines = Lines::new(&text, Encoding::Utf16);
+    let uri = "file:///cube-demo.ecs".parse().unwrap();
+    let diagnostics = diagnostics::convert(&uri, &text, &lines, &ix, &diagnostics::compile(&text));
+    let unused: Vec<_> = diagnostics.iter().filter(|d| d.message.contains("`button` is never used")).collect();
+    assert_eq!(unused.len(), 1);
+    let button = text.rfind("button").unwrap() as u32;
+    assert_eq!(unused[0].range, lines.range(&text, Span::new(button, button + 6)));
+    assert!(diagnostics.iter().all(|d| d.range.start.line > 0));
+
+    let mut at = Position::default();
+    let mut calls = Vec::new();
+    for token in tokens::encode(&ix, &text, &lines, None) {
+        at.line += token.delta_line;
+        at.character = if token.delta_line == 0 { at.character + token.delta_start } else { token.delta_start };
+        assert!(at.line > 0);
+        let start = lines.offset(&text, at) as usize;
+        let name = &text[start..start + token.length as usize];
+        if matches!(name, "rotation_euler" | "key_down") {
+            assert_eq!(tokens::TYPES[token.token_type as usize], lsp_types::SemanticTokenType::FUNCTION);
+            assert_eq!(token.token_modifiers_bitset, 0b1000);
+            calls.push(name);
+        }
+    }
+    for name in ["rotation_euler", "key_down"] {
+        assert_eq!(calls.iter().filter(|&&call| call == name).count(), text.matches(&format!("{name}(")).count());
+    }
+    let rotate = text.find("rotation_euler").unwrap() as u32;
+    assert!(hover::hover(&ix, &text, rotate).unwrap().markdown.contains("fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat"));
+    assert!(nav::prepare_rename(&ix, rotate).is_none());
+}
+
+#[test]
+fn keyboard_completion_prefers_the_primary_window() {
+    for name in ["key_down", "key_pressed", "key_released"] {
+        let case = format!("use engine;\nsystem Input {{ if {name}§ {{}} }}");
+        let items = completions(&case, true);
+        let explicit = format!("{name}(window, key)");
+        let mut overloads = items.iter().filter(|item| item.label == name || item.label == explicit);
+        for (label, detail, insert) in [
+            (name, "(key: u16) -> bool", format!("{name}(${{1:key}})")),
+            (explicit.as_str(), "(window: entity, key: u16) -> bool", format!("{name}(${{1:window}}, ${{2:key}})")),
+        ] {
+            let item = overloads.next().unwrap();
+            assert_eq!(item.label, label);
+            assert_eq!(item.label_details.as_ref().unwrap().detail.as_deref(), Some(detail));
+            let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+                panic!("missing completion edit for {label}");
+            };
+            assert_eq!(edit.new_text, insert);
+        }
+        assert_eq!(items[0].label, name);
+    }
+    assert_eq!(
+        top("fn key_down(window: entity) -> bool { return false; }\nsystem Input { if key_d§ {} }", 1),
+        ["key_down"],
+    );
+
+    let text = "use engine;\nscreen {}\nsystem Input { if key_down(Key.Up) || key_down(screen, Key.Up) {} }";
+    let ix = index::build(text, None);
+    for (argument, label) in [
+        ("Key.Up)", "fn key_down(key: u16) -> bool"),
+        ("screen, Key.Up)", "fn key_down(window: entity, key: u16) -> bool"),
+    ] {
+        let offset = text.find(argument).unwrap() as u32;
+        assert_eq!(recs_lsp::hints::signature_help(&ix, text, offset).unwrap().label, label);
+    }
+}
+
+#[test]
 fn component_completion_places_the_cursor_after_the_access() {
     for (access, replaced_columns, insert, snippets) in [
         ("player[§];", 1, "Health]$0", true),

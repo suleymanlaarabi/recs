@@ -48,6 +48,9 @@ fn code(text: &str) -> String {
 /// The declaration header, compacted when it spans a few lines.
 pub fn signature(ix: &Index, text: &str, def: DefId) -> String {
     let d = ix.def(def);
+    if d.library {
+        return library_signature(ix, d);
+    }
     let head = slice(text, d.head);
     let head = if head.contains('\n') && head.len() < 240 {
         head.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -95,6 +98,21 @@ pub fn signature(ix: &Index, text: &str, def: DefId) -> String {
             }
         }
         _ => head,
+    }
+}
+
+fn library_signature(ix: &Index, def: &Def) -> String {
+    match def.kind {
+        DefKind::Function => {
+            let params: Vec<_> = def.params.iter().map(|&id| ix.parameter_label(id)).collect();
+            format!("fn {}({}){}", def.name, params.join(", "), ix.function_result(def.ty))
+        }
+        DefKind::Field => {
+            let owner = def.parent.map_or("", |id| ix.def(id).name.as_str());
+            format!("{owner}.{}: {}", def.name, ix.display(def.ty))
+        }
+        DefKind::Const => format!("const {}: {}", def.name, ix.display(def.ty)),
+        _ => format!("{} {}", def.kind.describe(), def.name),
     }
 }
 

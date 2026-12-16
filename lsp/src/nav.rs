@@ -12,7 +12,7 @@ pub fn symbol_at(ix: &Index, offset: u32) -> Option<(Target, Span)> {
 
 pub fn definition(ix: &Index, offset: u32) -> Option<Span> {
     match symbol_at(ix, offset)?.0 {
-        Target::Def(def) => Some(ix.def(def).name_span),
+        Target::Def(def) => location(ix, def),
         Target::Local(local) => Some(ix.local(local).span),
         _ => None,
     }
@@ -22,12 +22,17 @@ pub fn type_definition(ix: &Index, offset: u32) -> Option<Span> {
     let ty = match symbol_at(ix, offset)?.0 {
         Target::Local(local) => ix.local(local).ty,
         Target::Def(def) => match ix.def(def).kind {
-            DefKind::Variant => return ix.def(def).parent.map(|p| ix.def(p).name_span),
+            DefKind::Variant => return ix.def(def).parent.and_then(|p| location(ix, p)),
             _ => ix.def(def).ty,
         },
         _ => Type::Error,
     };
-    ix.record(ty).map(|def| ix.def(def).name_span)
+    ix.record(ty).and_then(|def| location(ix, def))
+}
+
+fn location(ix: &Index, def: DefId) -> Option<Span> {
+    let def = ix.def(def);
+    (!def.library).then_some(def.name_span)
 }
 
 /// Every occurrence of the symbol at `offset`, declaration included.
@@ -55,7 +60,7 @@ pub enum RenameError {
 pub fn prepare_rename(ix: &Index, offset: u32) -> Option<Span> {
     let (target, span) = symbol_at(ix, offset)?;
     let name = match target {
-        Target::Def(def) => &ix.def(def).name,
+        Target::Def(def) if !ix.def(def).library => &ix.def(def).name,
         Target::Local(local) => &ix.local(local).name,
         _ => return None,
     };
@@ -66,6 +71,9 @@ pub fn rename(ix: &Index, offset: u32, new_name: &str) -> Result<Vec<Span>, Rena
     let Some((target, _)) = symbol_at(ix, offset) else {
         return Err(RenameError::NotRenamable);
     };
+    if matches!(target, Target::Def(def) if ix.def(def).library) {
+        return Err(RenameError::NotRenamable);
+    }
     if !is_identifier(new_name) {
         return Err(RenameError::Invalid("not a valid identifier"));
     }
@@ -127,7 +135,7 @@ pub struct Symbol {
 }
 
 pub fn symbols(ix: &Index, text: &str) -> Vec<Symbol> {
-    ix.top_level()
+    ix.source_declarations()
         .map(|(id, d)| {
             let name = if d.name.is_empty() {
                 // Anonymous handlers and hooks: show their trigger.

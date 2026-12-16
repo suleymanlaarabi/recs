@@ -533,6 +533,11 @@ impl Ast<'_> {
         super::engine::literal_text(source, span)
     }
 
+    /// The source range used to anchor the built-in engine declarations.
+    pub fn engine_import(&self) -> Option<Span> {
+        self.engine
+    }
+
     pub fn declarations(&self) -> impl ExactSizeIterator<Item = (DeclId, &Node<Decl>)> {
         self.declarations
             .iter()

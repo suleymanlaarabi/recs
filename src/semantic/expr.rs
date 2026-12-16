@@ -580,9 +580,7 @@ impl Checker<'_, '_> {
                     matches!(kind, Decl::Function { .. })
                 }) {
                     let id =
-                        match self.hir.engine.as_ref().and_then(|engine| {
-                            engine.primary_keys.get(self.spelling(name)).copied()
-                        }) {
+                        match self.hir.primary_key_overload(self.spelling(name)) {
                             Some(primary) if args.len() == 1 => primary,
                             Some(_) if args.len() != 2 => {
                                 self.error(

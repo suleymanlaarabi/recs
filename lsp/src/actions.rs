@@ -234,7 +234,7 @@ fn push_field(ix: &Index, text: &str, span: Span, fields: &mut Vec<String>, inde
 
 /// After the last declaration of the same kind, else before the first system.
 fn insertion_point(ix: &Index, text: &str, kind: DefKind) -> (u32, &'static str, &'static str) {
-    if let Some((_, last)) = ix.top_level().filter(|(_, d)| d.kind == kind).last() {
+    if let Some((_, last)) = ix.source_declarations().filter(|(_, d)| d.kind == kind).last() {
         return (line_end(text, last.full.end), "\n", "");
     }
     let order = |k: DefKind| match k {
@@ -244,10 +244,10 @@ fn insertion_point(ix: &Index, text: &str, kind: DefKind) -> (u32, &'static str,
         _ => 3,
     };
     let rank = order(kind);
-    if let Some((_, before)) = ix.top_level().filter(|(_, d)| order(d.kind) <= rank).last() {
+    if let Some((_, before)) = ix.source_declarations().filter(|(_, d)| order(d.kind) <= rank).last() {
         return (line_end(text, before.full.end), "\n", "");
     }
-    match ix.top_level().next() {
+    match ix.source_declarations().next() {
         Some((_, first)) => (first.full.start, "", "\n\n"),
         None => (text.len() as u32, "", "\n"),
     }

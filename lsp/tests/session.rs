@@ -87,7 +87,7 @@ fn typing_at_eof_keeps_completion_and_current_diagnostics_live() {
     let triggers = init["capabilities"]["completionProvider"]["triggerCharacters"]
         .as_array()
         .unwrap();
-    for trigger in ["s", "H", "_", "."] {
+    for trigger in ["s", "H", "_", ".", " "] {
         assert!(triggers.contains(&json!(trigger)));
     }
     server.notify("initialized", json!({}));
@@ -169,9 +169,29 @@ fn typing_at_eof_keeps_completion_and_current_diagnostics_live() {
     let report = server.diagnostics();
     assert_eq!(report["version"], 5);
     assert_eq!(report["diagnostics"], json!([]));
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 6},
+            "contentChanges": [{"text": "use "}]
+        }),
+    );
+    let import = server.request(
+        3,
+        "textDocument/completion",
+        json!({
+            "textDocument": doc,
+            "position": {"line": 0, "character": 4},
+            "context": {"triggerKind": 2, "triggerCharacter": " "},
+        }),
+    );
+    assert_eq!(import["items"][0]["label"], "engine");
+    assert_eq!(import["items"][0]["textEdit"]["newText"], "engine;");
+    assert_eq!(server.diagnostics()["version"], 6);
+
     server.notify("textDocument/didClose", json!({"textDocument": doc}));
     assert_eq!(server.diagnostics(), json!({"uri": uri, "diagnostics": []}));
-    server.request(3, "shutdown", Value::Null);
+    server.request(4, "shutdown", Value::Null);
     server.notify("exit", Value::Null);
     assert!(server.child.wait().unwrap().success());
 }

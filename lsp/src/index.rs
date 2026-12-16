@@ -90,12 +90,14 @@ fn sp(span: recs::source::Span) -> model::Span {
 
 impl<'a, 's> Walk<'a, 's> {
     fn new(source: &'a Source<'s>, ast: &'a Ast<'s>, hir: Option<&'a Hir>, cursor: Option<u32>) -> Self {
+        let engine_import = ast.engine_import();
         let focus = cursor.and_then(|offset| {
             ast.declarations()
-                .find_map(|(_, node)| (node.span.start <= offset && offset <= node.span.end).then(|| sp(node.span)))
+                .find_map(|(_, node)| (Some(node.span) != engine_import && node.span.start <= offset && offset <= node.span.end).then(|| sp(node.span)))
         });
         let needed = |span: recs::source::Span| {
-            cursor.is_none() || focus.is_some_and(|focus| focus.start <= span.start && span.end <= focus.end)
+            Some(span) != engine_import
+                && (cursor.is_none() || focus.is_some_and(|focus| focus.start <= span.start && span.end <= focus.end))
         };
         let mut types = HashMap::new();
         let mut local_types = HashMap::new();
@@ -121,6 +123,7 @@ impl<'a, 's> Walk<'a, 's> {
             hir,
             ix: Index {
                 types,
+                engine_import: engine_import.map(sp),
                 ..Index::default()
             },
             local_types,
@@ -202,7 +205,8 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn declare_local(&mut self, name: Name, kind: LocalKind, scope: model::Span, fallback: Type) -> LocalId {
-        let span = sp(name.span);
+        let library = self.def.is_some_and(|id| self.ix.def(id).library);
+        let span = if library { model::Span::default() } else { sp(name.span) };
         let ty = self.local_types.get(&span).copied().unwrap_or(fallback);
         let id = self.ix.locals.len() as LocalId;
         self.ix.locals.push(Local {
@@ -213,8 +217,10 @@ impl<'a, 's> Walk<'a, 's> {
             scope,
             owner: self.def,
         });
-        self.push(span, Target::Local(id), Access::Decl, Want::Value);
-        self.scope.push(id);
+        if !library {
+            self.push(span, Target::Local(id), Access::Decl, Want::Value);
+            self.scope.push(id);
+        }
         id
     }
 
@@ -255,10 +261,11 @@ impl<'a, 's> Walk<'a, 's> {
                 Decl::Derive { name, .. } => (DefKind::Derive, Some(name)),
                 Decl::Projection { name, .. } => (DefKind::Projection, Some(name)),
             };
-            let full = sp(node.span);
-            let head = self.head(node);
+            let library = Some(node.span) == self.ast.engine_import();
+            let full = if library { model::Span::default() } else { sp(node.span) };
+            let head = if library { full } else { self.head(node) };
             let (name_text, name_span) = match name {
-                Some(name) => (self.name_text(name).to_owned(), sp(name.span)),
+                Some(name) => (self.name_text(name).to_owned(), if library { full } else { sp(name.span) }),
                 None => (String::new(), model::Span::new(full.start, full.start)),
             };
             let ty = self.decl_type(id.index());
@@ -269,16 +276,21 @@ impl<'a, 's> Walk<'a, 's> {
                 full,
                 head,
                 parent: None,
+                library,
                 members: Vec::new(),
-                doc: doc_before(self.text, full.start),
+                doc: if library { None } else { doc_before(self.text, full.start) },
                 ty,
                 default: false,
                 params: Vec::new(),
+                primary_overload: self.hir
+                    .filter(|_| library && kind == DefKind::Function)
+                    .and_then(|hir| hir.primary_key_overload(&name_text))
+                    .map(|id| id.index() as DefId),
                 bindings: Vec::new(),
                 listed: Vec::new(),
             };
             self.declare_def(def);
-            if !name_text.is_empty() {
+            if !name_text.is_empty() && !(library && name_text.starts_with("__engine_")) {
                 self.ix.globals.entry(name_text).or_insert(id.index() as DefId);
             }
         }
@@ -392,18 +404,22 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn member_def(&mut self, owner: DefId, kind: DefKind, name: Name, full: model::Span, ty: Type, default: bool) -> DefId {
+        let library = self.ix.def(owner).library;
+        let full = if library { model::Span::default() } else { full };
         let def = Def {
             kind,
             name: self.name_text(name).to_owned(),
-            name_span: sp(name.span),
+            name_span: if library { full } else { sp(name.span) },
             full,
             head: full,
             parent: Some(owner),
+            library,
             members: Vec::new(),
-            doc: doc_before(self.text, full.start),
+            doc: if library { None } else { doc_before(self.text, full.start) },
             ty,
             default,
             params: Vec::new(),
+            primary_overload: None,
             bindings: Vec::new(),
             listed: Vec::new(),
         };
@@ -425,6 +441,14 @@ impl<'a, 's> Walk<'a, 's> {
         self.in_fn = false;
         self.loops = 0;
         self.scope.clear();
+        if self.ix.def(id).library {
+            match node.kind {
+                Decl::Function { params, .. } => self.function_params(id, params, model::Span::default()),
+                Decl::Prefab { entries, .. } => self.ix.defs[id as usize].listed = self.entries(entries),
+                _ => {}
+            }
+            return;
+        }
         self.fold(node.span);
         // Names being declared: only the cursor role matters.
         let decl_name = |w: &mut Self, name: Name, role: Role| w.note(name, |_| role);
@@ -464,18 +488,7 @@ impl<'a, 's> Walk<'a, 's> {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.in_fn = true;
-                let body_span = sp(self.ast.block(body).span);
-                for field in self.ast.fields(params).to_vec() {
-                    self.note(field.name, |_| Role::NewName);
-                    let ty = self.type_ref(field.ty, true);
-                    let kind = match field.ty.mode {
-                        PassMode::Value => LocalKind::Param,
-                        PassMode::Shared => LocalKind::ParamRef,
-                        PassMode::Exclusive => LocalKind::ParamMut,
-                    };
-                    let local = self.declare_local(field.name, kind, body_span, ty);
-                    self.ix.defs[id as usize].params.push(local);
-                }
+                self.function_params(id, params, sp(self.ast.block(body).span));
                 if let Some(result) = result {
                     self.type_ref(result, false);
                 }
@@ -553,6 +566,25 @@ impl<'a, 's> Walk<'a, 's> {
                     self.expr(field.value, Ctx::value(Type::Error));
                 }
             }
+        }
+    }
+
+    fn function_params(&mut self, id: DefId, params: List<Field>, scope: model::Span) {
+        let library = self.ix.def(id).library;
+        for field in self.ast.fields(params).to_vec() {
+            let ty = if library {
+                self.ix.type_name(self.name_text(field.ty.name))
+            } else {
+                self.note(field.name, |_| Role::NewName);
+                self.type_ref(field.ty, true)
+            };
+            let kind = match field.ty.mode {
+                PassMode::Value => LocalKind::Param,
+                PassMode::Shared => LocalKind::ParamRef,
+                PassMode::Exclusive => LocalKind::ParamMut,
+            };
+            let local = self.declare_local(field.name, kind, scope, ty);
+            self.ix.defs[id as usize].params.push(local);
         }
     }
 
@@ -707,15 +739,21 @@ impl<'a, 's> Walk<'a, 's> {
 
     /// World entries of an entity, prefab or spawn. Returns the listed keys.
     fn entries(&mut self, entries: List<Entry>) -> Vec<String> {
+        let library = self.def.is_some_and(|id| self.ix.def(id).library);
         let mut listed = Vec::new();
         for entry in self.ast.entries(entries).to_vec() {
             let record = match entry.key {
                 WorldKey::Component(name) => {
+                    if library {
+                        listed.push(self.name_text(name).to_owned());
+                        continue;
+                    }
                     let snapshot = listed.clone();
                     self.global(name, Want::Component, move |_| Role::WorldKey { listed: snapshot });
                     listed.push(self.name_text(name).to_owned());
                     self.record_def(name)
                 }
+                WorldKey::Pair { .. } if library => continue,
                 WorldKey::Pair { relation, target } => {
                     self.global(relation, Want::Relation, |_| Role::PairRelation);
                     self.expr(target, Ctx::value(Type::Entity));
@@ -1148,8 +1186,13 @@ impl<'a, 's> Walk<'a, 's> {
                 self.note(name, |_| role);
                 match self.resolve_value(name, Want::Function) {
                     Target::Def(def) if self.ix.def(def).kind == DefKind::Function => {
-                        expects = self.ix.def(def).params.iter().map(|&p| self.ix.local(p).ty).collect();
-                        Some(Callee::Function(def))
+                        let signature = if args.len() <= 1 {
+                            self.ix.def(def).primary_overload.unwrap_or(def)
+                        } else {
+                            def
+                        };
+                        expects = self.ix.def(signature).params.iter().map(|&p| self.ix.local(p).ty).collect();
+                        Some(Callee::Function { def, signature })
                     }
                     Target::Builtin(builtin) if builtin.is_function() => {
                         if matches!(builtin, Builtin::Min | Builtin::Max) {

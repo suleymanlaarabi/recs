@@ -71,7 +71,7 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::INCREMENTAL)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(
-                (b'a'..=b'z').chain(b'A'..=b'Z').chain(b"_.:([&!?".iter().copied())
+                (b'a'..=b'z').chain(b'A'..=b'Z').chain(b"_.:([&!? ".iter().copied())
                     .map(|byte| char::from(byte).to_string())
                     .collect(),
             ),
@@ -348,6 +348,11 @@ impl Server {
                     return ok(Value::Null);
                 };
                 let offset = document.lines.offset(&document.text, position.position);
+                if params.context.as_ref().is_some_and(|context| context.trigger_character.as_deref() == Some(" "))
+                    && document.text[..offset as usize].trim_end().rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').next() != Some("use")
+                {
+                    return ok(CompletionResponse::Array(Vec::new()));
+                }
                 let items = complete::complete(&complete::Request {
                     text: &document.text,
                     offset,

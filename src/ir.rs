@@ -583,6 +583,11 @@ impl Flow {
 }
 
 impl Hir {
+    /// The one-argument form of an engine keyboard function.
+    pub fn primary_key_overload(&self, name: &str) -> Option<DeclId> {
+        self.engine.as_ref()?.primary_keys.get(name).copied()
+    }
+
     pub(crate) fn spawn_template(&self, prefab: Option<DeclId>) -> &[InitialEntry] {
         let Some(prefab) = prefab else { return &[] };
         let entries = &self.declarations[prefab.index()].initial_entries;

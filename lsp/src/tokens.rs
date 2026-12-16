@@ -81,6 +81,9 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
         Target::Unresolved if reference.access == Access::Decl => (8, 0),
         Target::Unresolved => return None,
     };
+    if matches!(reference.target, Target::Def(def) if ix.def(def).library) {
+        modifiers |= LIBRARY;
+    }
     match reference.access {
         Access::Decl => modifiers |= DECLARATION,
         Access::Write => modifiers |= MODIFICATION,

@@ -43,6 +43,14 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     let Some(completion) = &ix.completion else {
         return Vec::new();
     };
+    let edit_end = if matches!(completion.role, Role::Import) {
+        let index = tokens.partition_point(|token| token.end <= offset && token.kind != K::Eof);
+        tokens.get(index)
+            .filter(|token| token.kind == K::Name && token.start == completion.span.start)
+            .map_or(offset, |token| token.end)
+    } else {
+        offset
+    };
     let mut c = Collector {
         ix: &ix,
         text: &patched,
@@ -50,10 +58,10 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
         completion,
         items: Vec::new(),
         snippets: request.snippets,
-        after: text[offset as usize..].trim_start_matches([' ', '\t']),
+        after: text[edit_end as usize..].trim_start_matches([' ', '\t']),
     };
     c.collect();
-    c.finish(request, &tokens)
+    c.finish(request, &tokens, edit_end)
 }
 
 /// Index the text with the cursor placeholder and return the context.
@@ -115,6 +123,11 @@ fn fallback(text: &str, offset: u32, tokens: &[recs::syntax::Token], ix: &Index)
             end -= 1;
         }
     }
+    if let Some(token) = tokens.get(end)
+        && token.kind == K::Name && token.start < offset && offset < token.end
+    {
+        start = token.start;
+    }
     let before = &tokens[..end];
     let kind = |i: usize| before.get(before.len().wrapping_sub(i + 1)).map(|t| t.kind);
     // Structure: bracket depth and the declaration keyword at depth zero.
@@ -146,6 +159,9 @@ fn fallback(text: &str, offset: u32, tokens: &[recs::syntax::Token], ix: &Index)
     let expr = |statement: bool| Role::Expr { expect: Type::Error, statement, condition: false };
     let role = match kind(0) {
         None => Role::DeclStart,
+        Some(K::Name) if depth == 0 && paren_owner.is_none() && before.last().is_some_and(|token| {
+            &text[token.start as usize..token.end as usize] == "use" && token.end < start
+        }) => Role::Import,
         Some(K::Dot) => member_role(text, before, ix),
         Some(K::In) if header => Role::Phase,
         Some(K::In) => Role::Query,
@@ -360,19 +376,8 @@ impl Collector<'_> {
                 Some(format!("({})", fields.join(", ")))
             }
             DefKind::Function => {
-                let params: Vec<String> = d
-                    .params
-                    .iter()
-                    .map(|&p| {
-                        let local = self.ix.local(p);
-                        format!("{}: {}{}", local.name, borrow_prefix(local.kind), self.ix.display(local.ty))
-                    })
-                    .collect();
-                let result = if d.ty == Type::Error || d.ty == Type::Unit {
-                    String::new()
-                } else {
-                    format!(" -> {}", self.ix.display(d.ty))
-                };
+                let params: Vec<_> = d.params.iter().map(|&id| self.ix.parameter_label(id)).collect();
+                let result = self.ix.function_result(d.ty);
                 Some(format!("({}){result}", params.join(", ")))
             }
             DefKind::Query => {
@@ -394,7 +399,7 @@ impl Collector<'_> {
     fn defs(&self, kinds: &[DefKind]) -> Vec<DefId> {
         self.ix
             .top_level()
-            .filter(|(_, d)| !d.name.is_empty() && kinds.contains(&d.kind) && !d.name.contains(CURSOR))
+            .filter(|(_, d)| !d.name.is_empty() && kinds.contains(&d.kind) && !d.name.contains(CURSOR) && !(d.library && d.name.starts_with("__engine_")))
             .map(|(i, _)| i)
             .collect()
     }
@@ -431,6 +436,15 @@ impl Collector<'_> {
     fn collect(&mut self) {
         match self.completion.role.clone() {
             Role::DeclStart => self.declarations(),
+            Role::Import => {
+                if self.ix.engine_import.is_none() {
+                    let has_semicolon = self.followed_by(';');
+                    let item = self.add("engine", CompletionItemKind::MODULE, 990);
+                    if !has_semicolon {
+                        item.insert = Some("engine;".into());
+                    }
+                }
+            }
             Role::NewName => {}
             Role::EventBinding { event } => {
                 let name = binding_name(&event);
@@ -502,6 +516,10 @@ impl Collector<'_> {
 
     fn declarations(&mut self) {
         let k = CompletionItemKind::SNIPPET;
+        if self.ix.engine_import.is_none() {
+            let import = if self.followed_by(';') { "use engine" } else { "use engine;" };
+            self.add("use", CompletionItemKind::KEYWORD, 922).insert = Some(import.into());
+        }
         self.keyword("system", "system ${1:Name} {\n\t$0\n}", 990);
         self.keyword("struct", "struct ${1:Name}(${2:value}: ${3:f32})", 985);
         self.keyword("tag", "tag ${1:Name}()", 980);
@@ -934,30 +952,16 @@ impl Collector<'_> {
         let parens = !self.followed_by('(');
         for def in self.defs(&[DefKind::Function]) {
             let d = self.ix.def(def);
-            let name = d.name.clone();
-            let args = d
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, &p)| {
-                    let local = self.ix.local(p);
-                    let prefix = match local.kind {
-                        LocalKind::ParamRef => "&",
-                        LocalKind::ParamMut => "&mut ",
-                        _ => "",
-                    };
-                    format!("{prefix}${{{}:{}}}", i + 1, local.name)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let bonus = type_bonus(d.ty, expect);
-            let body = if parens { format!("{name}({args})") } else { name.clone() };
-            let doc = self.def_doc(def);
-            let detail = self.def_detail(def);
-            let item = self.snippet(name, CompletionItemKind::FUNCTION, body, 580 + bonus);
-            item.doc = Some(doc);
-            item.detail = detail;
-            item.description = Some("function".into());
+            let name = d.name.as_str();
+            let score = 580 + type_bonus(d.ty, expect);
+            if let Some(primary) = d.primary_overload {
+                self.function_item(primary, name, name.to_owned(), score, parens);
+                let params: Vec<_> = d.params.iter().map(|&id| self.ix.local(id).name.as_str()).collect();
+                let label = format!("{name}({})", params.join(", "));
+                self.function_item(def, name, label, score - 1, parens).filter = Some(name.to_owned());
+            } else {
+                self.function_item(def, name, name.to_owned(), score, parens);
+            }
         }
         // State variants read as booleans: `Game.Playing`.
         for def in self.defs(&[DefKind::State]) {
@@ -1046,6 +1050,35 @@ impl Collector<'_> {
         }
     }
 
+    fn function_item(&mut self, def: DefId, name: &str, label: String, score: i32, parens: bool) -> &mut Item {
+        let d = self.ix.def(def);
+        let body = if parens {
+            let args = d.params.iter().enumerate().map(|(i, &id)| {
+                let local = self.ix.local(id);
+                let prefix = match local.kind {
+                    LocalKind::ParamRef => "&",
+                    LocalKind::ParamMut => "&mut ",
+                    _ => "",
+                };
+                format!("{prefix}${{{}:{}}}", i + 1, local.name)
+            }).collect::<Vec<_>>().join(", ");
+            format!("{name}({args})")
+        } else {
+            name.to_owned()
+        };
+        let detail = self.def_detail(def);
+        let doc = if d.library {
+            format!("```recs\nfn {name}{}\n```", detail.as_deref().unwrap_or_default())
+        } else {
+            self.def_doc(def)
+        };
+        let item = self.snippet(label, CompletionItemKind::FUNCTION, body, score);
+        item.doc = Some(doc);
+        item.detail = detail;
+        item.description = Some("function".into());
+        item
+    }
+
     fn statement_keywords(&mut self) {
         let in_fn = self.completion.in_function;
         let in_loop = self.completion.in_loop;
@@ -1121,9 +1154,9 @@ impl Collector<'_> {
         }
     }
 
-    fn finish(self, request: &Request<'_>, tokens: &[recs::syntax::Token]) -> Vec<CompletionItem> {
+    fn finish(self, request: &Request<'_>, tokens: &[recs::syntax::Token], edit_end: u32) -> Vec<CompletionItem> {
         let span = Span::new(self.completion.span.start, self.offset);
-        let range = request.lines.range(request.text, span);
+        let range = request.lines.range(request.text, Span::new(span.start, edit_end));
         let access_close = if self.snippets && matches!(self.completion.role, Role::AccessKey) {
             access_close(request.text, self.offset, tokens).map(|(end, close)| {
                 (request.lines.range(request.text, Span::new(span.start, end)), close)
@@ -1234,14 +1267,6 @@ fn item_kind(kind: DefKind) -> CompletionItemKind {
         DefKind::Phase => CompletionItemKind::MODULE,
         DefKind::System | DefKind::Handler => CompletionItemKind::METHOD,
         DefKind::Field => CompletionItemKind::FIELD,
-    }
-}
-
-fn borrow_prefix(kind: LocalKind) -> &'static str {
-    match kind {
-        LocalKind::ParamRef => "&",
-        LocalKind::ParamMut => "&mut ",
-        _ => "",
     }
 }
 

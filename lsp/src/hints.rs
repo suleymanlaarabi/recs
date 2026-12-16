@@ -33,7 +33,7 @@ pub fn inlay_hints(ix: &Index, text: &str, range: Span) -> Vec<Hint> {
             });
         }
     }
-    for (_, d) in ix.top_level() {
+    for (_, d) in ix.source_declarations() {
         if matches!(d.kind, DefKind::Mut | DefKind::Const | DefKind::Derive)
             && range.contains(d.name_span.start)
             && d.ty != Type::Error
@@ -81,7 +81,7 @@ fn is_pair_target(ix: &Index, local: &Local) -> bool {
 
 fn parameter_names(ix: &Index, callee: &Callee) -> Vec<String> {
     match callee {
-        Callee::Function(def) => ix.def(*def).params.iter().map(|&p| ix.local(p).name.clone()).collect(),
+        Callee::Function { signature, .. } => ix.def(*signature).params.iter().map(|&p| ix.local(p).name.clone()).collect(),
         Callee::Record(def) => ix.def(*def).members.iter().map(|&m| ix.def(m).name.clone()).collect(),
         Callee::Builtin(_) | Callee::Add | Callee::Remove => Vec::new(),
     }
@@ -103,26 +103,10 @@ pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> 
         .filter(|c| c.span.start < offset && offset < c.span.end.max(c.span.start + 1))
         .min_by_key(|c| c.span.len())?;
     let (prefix, params, suffix, doc): (String, Vec<String>, String, Option<String>) = match &call.callee {
-        Callee::Function(def) => {
+        Callee::Function { def, signature } => {
             let d = ix.def(*def);
-            let params = d
-                .params
-                .iter()
-                .map(|&p| {
-                    let l = ix.local(p);
-                    let borrow = match l.kind {
-                        LocalKind::ParamRef => "&",
-                        LocalKind::ParamMut => "&mut ",
-                        _ => "",
-                    };
-                    format!("{}: {borrow}{}", l.name, ix.display(l.ty))
-                })
-                .collect();
-            let result = if d.ty == Type::Error || d.ty == Type::Unit {
-                String::new()
-            } else {
-                format!(" -> {}", ix.display(d.ty))
-            };
+            let params = ix.def(*signature).params.iter().map(|&id| ix.parameter_label(id)).collect();
+            let result = ix.function_result(d.ty);
             (format!("fn {}(", d.name), params, format!("){result}"), d.doc.clone())
         }
         Callee::Record(def) => {

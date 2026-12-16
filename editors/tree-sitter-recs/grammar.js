@@ -28,7 +28,9 @@ const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)), optional(','));
  */
 function expressionRules(header) {
   const p = header ? '_header_' : '_';
-  const node = ($, base) => (header ? alias($[`${p}${base}`], $[base]) : $[`${p}${base}`]);
+  const call = header ? '_header_call_expression' : 'call_expression';
+  const fieldAccess = header ? '_header_field_expression' : 'field_expression';
+  const node = ($, base) => header ? alias($[`${p}${base}`], $[base]) : $[`${p}${base}`];
   const e = ($) => $[`${p}expression`];
   const rules = {};
   rules[`${p}expression`] = ($) =>
@@ -37,8 +39,8 @@ function expressionRules(header) {
       node($, 'binary_expression'),
       node($, 'unary_expression'),
       node($, 'cast_expression'),
-      node($, 'call_expression'),
-      node($, 'field_expression'),
+      header ? alias($[call], $.call_expression) : $[call],
+      header ? alias($[fieldAccess], $.field_expression) : $[fieldAccess],
       node($, 'access_expression'),
       header ? $.changed_expression : $.record_expression,
     );
@@ -55,8 +57,8 @@ function expressionRules(header) {
   rules[`${p}unary_expression`] = ($) =>
     prec(PREC.unary, seq(field('operator', choice('!', '-', '&', seq('&', 'mut'))), field('argument', e($))));
   rules[`${p}cast_expression`] = ($) => prec.left(PREC.cast, seq(field('value', e($)), 'as', field('type', $._type)));
-  rules[`${p}call_expression`] = ($) => prec(PREC.postfix, seq(field('function', e($)), field('arguments', $.arguments)));
-  rules[`${p}field_expression`] = ($) =>
+  rules[call] = ($) => prec(PREC.postfix, seq(field('function', e($)), field('arguments', $.arguments)));
+  rules[fieldAccess] = ($) =>
     prec(PREC.postfix, seq(field('value', e($)), '.', field('field', alias($.identifier, $.field_identifier))));
   rules[`${p}access_expression`] = ($) =>
     prec(PREC.postfix, seq(field('value', e($)), '[', field('key', choice($._type_name, $.pair)), ']'));
@@ -78,6 +80,7 @@ module.exports = grammar({
 
     _declaration: ($) =>
       choice(
+        $.use_directive,
         $.struct_declaration,
         $.tag_declaration,
         $.relation_declaration,
@@ -95,6 +98,8 @@ module.exports = grammar({
         $.derive_declaration,
         $.projection_declaration,
       ),
+
+    use_directive: ($) => seq('use', field('module', $.identifier), ';'),
 
     // ----- types and names ---------------------------------------------------
 
@@ -146,7 +151,11 @@ module.exports = grammar({
     // ----- entities and prefabs -----------------------------------------------------
 
     entity_declaration: ($) =>
-      seq(field('name', $.identifier), optional(seq(':', field('base', $._type_name))), field('body', $.world_block)),
+      seq(
+        field('name', choice($.identifier, alias('use', $.identifier))),
+        optional(seq(':', field('base', $._type_name))),
+        field('body', $.world_block),
+      ),
 
     prefab_declaration: ($) =>
       seq('prefab', field('name', $._type_name), optional(seq(':', field('base', $._type_name))), field('body', $.world_block)),

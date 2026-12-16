@@ -97,6 +97,7 @@ pub struct Def {
     /// The declaration without its body: used as its signature.
     pub head: Span,
     pub parent: Option<DefId>,
+    pub library: bool,
     pub members: Vec<DefId>,
     pub doc: Option<String>,
     /// Value type of globals, derives and fields; result of functions.
@@ -105,6 +106,8 @@ pub struct Def {
     pub default: bool,
     /// Parameters of functions, in order.
     pub params: Vec<LocalId>,
+    /// The one-argument form of a keyboard function.
+    pub primary_overload: Option<DefId>,
     /// Loop bindings of a named query, in loop order, with their types.
     pub bindings: Vec<(String, Type)>,
     /// Components and relations listed by an entity or prefab.
@@ -300,7 +303,7 @@ pub struct Arg {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    Function(DefId),
+    Function { def: DefId, signature: DefId },
     Builtin(Builtin),
     Add,
     Remove,
@@ -319,6 +322,7 @@ pub enum HeaderKind {
 #[derive(Clone, Debug)]
 pub enum Role {
     DeclStart,
+    Import,
     /// A name being declared: nothing to complete.
     NewName,
     EventBinding { event: String },
@@ -368,6 +372,7 @@ pub struct Index {
     /// Types of expressions, keyed by span, from the compiler.
     pub types: HashMap<Span, Type>,
     pub completion: Option<Completion>,
+    pub engine_import: Option<Span>,
 }
 
 impl Index {
@@ -416,7 +421,7 @@ impl Index {
     pub fn def_at(&self, offset: u32) -> Option<DefId> {
         self.defs
             .iter()
-            .position(|d| d.parent.is_none() && d.full.start <= offset && offset < d.full.end.max(d.full.start + 1))
+            .position(|d| !d.library && d.parent.is_none() && d.full.start <= offset && offset < d.full.end.max(d.full.start + 1))
             .map(|i| i as DefId)
     }
 
@@ -426,6 +431,28 @@ impl Index {
             .enumerate()
             .filter(|(_, d)| d.parent.is_none())
             .map(|(i, d)| (i as DefId, d))
+    }
+
+    pub fn source_declarations(&self) -> impl Iterator<Item = (DefId, &Def)> {
+        self.top_level().filter(|(_, d)| !d.library)
+    }
+
+    pub fn parameter_label(&self, id: LocalId) -> String {
+        let local = self.local(id);
+        let borrow = match local.kind {
+            LocalKind::ParamRef => "&",
+            LocalKind::ParamMut => "&mut ",
+            _ => "",
+        };
+        format!("{}: {borrow}{}", local.name, self.display(local.ty))
+    }
+
+    pub fn function_result(&self, ty: Type) -> String {
+        if matches!(ty, Type::Error | Type::Unit) {
+            String::new()
+        } else {
+            format!(" -> {}", self.display(ty))
+        }
     }
 
     pub fn display(&self, ty: Type) -> String {
