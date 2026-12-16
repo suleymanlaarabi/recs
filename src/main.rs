@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use recs::native::{self, Artifact, CompileError, Optimization};
 
 use recs::source::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, Span, render_diagnostics};
-use recs::{analyze, parse};
+use recs::{lower_compact, parse_compact};
 
 const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
 const FILE: FileId = FileId(0);
@@ -208,16 +208,11 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
 }
 
 fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
-    if emit.is_none() {
-        return recs::lower_compact(source)
-            .map(drop)
-            .map_err(|diagnostics| report(source, &diagnostics));
-    }
-    let ast = parse(source).map_err(|diagnostics| report(source, &diagnostics))?;
     if matches!(emit, Some(Emit::Ast)) {
+        let ast = parse_compact(source).map_err(|diagnostics| report(source, &diagnostics))?;
         return dump("AST", |out| ast.dump(out, source));
     }
-    let hir = analyze(source, &ast).map_err(|diagnostics| report(source, &diagnostics))?;
+    let hir = lower_compact(source).map_err(|diagnostics| report(source, &diagnostics))?;
     if matches!(emit, Some(Emit::Hir)) {
         dump("HIR", |out| hir.dump(out, source))?;
     }

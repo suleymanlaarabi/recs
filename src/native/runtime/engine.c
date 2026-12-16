@@ -44,8 +44,9 @@ typedef struct {
 
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
 typedef struct {
-    SDL_GPUBuffer *visible;
-    SDL_GPUTransferBuffer *transfer;
+    SDL_GPUBuffer *visible, *cells;
+    SDL_GPUTransferBuffer *transfer, *cell_transfer;
+    uint32_t cell_capacity;
     uint32_t visible_capacity, transfer_capacity;
     eng_draw *draws;
     size_t draw_count, draw_capacity;
@@ -97,7 +98,7 @@ static size_t eng_view_capacity;
 static eng_pipeline *eng_pipelines;
 static size_t eng_pipeline_count, eng_pipeline_capacity;
 static SDL_GPUDevice *eng_device;
-static SDL_GPUBuffer *eng_instances_gpu, *eng_vertices_gpu, *eng_indices_gpu, *eng_leaves_gpu, *eng_cells_gpu;
+static SDL_GPUBuffer *eng_instances_gpu, *eng_vertices_gpu, *eng_indices_gpu, *eng_leaves_gpu;
 static SDL_GPUTransferBuffer *eng_upload_buffer;
 static eng_item *eng_items;
 static uint32_t eng_gpu_capacity, eng_upload_capacity;
@@ -926,50 +927,23 @@ static void eng_copy(SDL_GPUCopyPass *pass, SDL_GPUTransferBuffer *source, uint3
         &(SDL_GPUBufferRegion){target, 0, size}, cycle);
 }
 
-static eng_bounds *eng_cell_bounds;
-
-static void eng_prepare_cells(eng_item *items)
-{
-    for (size_t i = 0, cell = 0; i < eng_scene.set_count; ++i) {
-        const eng_set *set = &eng_scene.sets[i];
-        for (uint32_t row = 0; row < set->count; ++row, ++cell) {
-            float values[10];
-            memcpy(values, &set->root, sizeof(values));
-            for (int axis = 0; axis < 10; ++axis)
-                if (set->columns[axis])
-                    memcpy(&values[axis], set->columns[axis] + row * sizeof(float), sizeof(float));
-            eng_pose pose;
-            memcpy(&pose, values, sizeof(pose));
-            items[cell] = eng_pose_item(pose);
-            const float scale = fmaxf(fabsf(pose.scale.x), fmaxf(fabsf(pose.scale.y), fabsf(pose.scale.z)));
-            eng_cell_bounds[cell] = (eng_bounds){pose.position.x, pose.position.y, pose.position.z, scale};
-        }
-    }
-}
-
-// Geometry, templates and frozen poses are uploaded once.
+// Geometry and shared templates are uploaded once.
 static void eng_upload_static(SDL_GPUCommandBuffer *commands)
 {
     const uint32_t vertices = eng_scene.vertex_bytes, indices = eng_scene.index_bytes;
-    const uint32_t leaf_count = 1 + eng_scene.leaf_count;
-    const uint32_t leaves = leaf_count * (uint32_t)sizeof(eng_item);
-    const uint32_t cells = eng_scene.cell_count * (uint32_t)sizeof(eng_item);
-    // Items come first so they keep their alignment.
-    SDL_GPUTransferBuffer *transfer = eng_new_transfer(leaves + cells + vertices + indices);
+    const uint64_t leaf_bytes = (UINT64_C(1) + eng_scene.leaf_count) * sizeof(eng_item);
+    if (leaf_bytes + vertices + indices > UINT32_MAX)
+        eng_error("static geometry exceeds GPU buffer capacity");
+    const uint32_t leaves = (uint32_t)leaf_bytes;
+    SDL_GPUTransferBuffer *transfer = eng_new_transfer(leaves + vertices + indices);
     eng_item *items = eng_map(transfer);
     items[0] = eng_pose_item((eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}});
-    for (uint32_t i = 1; i < leaf_count; ++i) {
-        eng_item item = eng_pose_item(eng_scene.leaves[i - 1].pose);
-        eng_item_color(&item, eng_scene.leaves[i - 1].color);
-        items[i] = item;
+    for (uint32_t i = 0; i < eng_scene.leaf_count; ++i) {
+        eng_item item = eng_pose_item(eng_scene.leaves[i].pose);
+        eng_item_color(&item, eng_scene.leaves[i].color);
+        items[i + 1] = item;
     }
-    if (cells) {
-        size_t capacity = 0;
-        eng_cell_bounds = eng_reserve(NULL, &capacity, eng_scene.cell_count, sizeof(*eng_cell_bounds));
-        eng_prepare_cells(items + leaf_count);
-        eng_cells_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, cells);
-    }
-    char *data = (char *)items + leaves + cells;
+    char *data = (char *)items + leaves;
     memcpy(data, eng_scene.vertices, vertices);
     memcpy(data + vertices, eng_scene.indices, indices);
     SDL_UnmapGPUTransferBuffer(eng_device, transfer);
@@ -978,10 +952,8 @@ static void eng_upload_static(SDL_GPUCommandBuffer *commands)
     eng_indices_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_INDEX, indices);
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
     eng_copy(pass, transfer, 0, eng_leaves_gpu, leaves, false);
-    if (cells)
-        eng_copy(pass, transfer, leaves, eng_cells_gpu, cells, false);
-    eng_copy(pass, transfer, leaves + cells, eng_vertices_gpu, vertices, false);
-    eng_copy(pass, transfer, leaves + cells + vertices, eng_indices_gpu, indices, false);
+    eng_copy(pass, transfer, leaves, eng_vertices_gpu, vertices, false);
+    eng_copy(pass, transfer, leaves + vertices, eng_indices_gpu, indices, false);
     SDL_EndGPUCopyPass(pass);
     SDL_ReleaseGPUTransferBuffer(eng_device, transfer);
 }
@@ -1079,21 +1051,125 @@ static float eng_slice_start(unsigned slice)
     return depth;
 }
 
-static uint32_t eng_cull_cells(const eng_frustum *frustum, const eng_set *set, size_t first, uint32_t *counts)
+typedef struct { eng_pose pose; uint8_t slice; } eng_retained_cell;
+static eng_retained_cell *eng_retained_cells;
+static size_t eng_retained_count, eng_retained_capacity;
+
+typedef struct {
+    const eng_frustum *frustum;
+    const eng_set *set;
+    float focal, radius;
+    uint32_t counts[ENG_DEPTHS];
+} eng_cell_cull;
+
+static void eng_retain_cell(eng_cell_cull *cull, eng_pose pose)
 {
-    uint32_t total = 0;
-    for (uint32_t row = 0; row < set->count; ++row) {
-        const eng_bounds cell = eng_cell_bounds[first + row];
-        const float depth = eng_visible_depth(frustum, cell.x, cell.y, cell.z, cell.radius * set->radius);
-        // Compare detail at the template's scale.
-        const uint16_t slice = depth < 0 ? ENG_HIDDEN : (uint16_t)eng_slice(depth / cell.radius);
-        eng_marks[row] = slice;
-        if (slice != ENG_HIDDEN) {
-            ++counts[slice];
-            ++total;
+    const float x = fabsf(pose.scale.x), y = fabsf(pose.scale.y), z = fabsf(pose.scale.z);
+    const float xy = x > y ? x : y, scale = xy > z ? xy : z;
+    const float depth = eng_visible_depth(cull->frustum, pose.position.x, pose.position.y,
+                                          pose.position.z, scale * cull->set->radius);
+    if (depth < 0)
+        return;
+    const unsigned slice = eng_slice(depth / scale);
+    if (cull->radius * cull->focal / eng_slice_start(slice) < 0.5f)
+        return;
+    if (eng_retained_count >= UINT32_MAX / sizeof(eng_item))
+        eng_error("visible cells exceed GPU buffer capacity");
+    ++cull->counts[slice];
+    eng_retained_cells = eng_reserve(eng_retained_cells, &eng_retained_capacity,
+                                     eng_retained_count + 1, sizeof(*eng_retained_cells));
+    eng_retained_cells[eng_retained_count++] = (eng_retained_cell){pose, (uint8_t)slice};
+}
+
+// Bound the projection of the box onto the camera axes. Double precision
+// keeps the enclosure stable for large or narrow world-coordinate ranges.
+static bool eng_cell_range_visible(const eng_cell_cull *cull, const eng_interval *box)
+{
+    const eng_frustum *f = cull->frustum;
+    const float origin[] = {f->origin.x, f->origin.y, f->origin.z};
+    double center[3], half[3], pad = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        center[i] = ((double)box[i].lo + box[i].hi) * 0.5 - origin[i];
+        half[i] = ((double)box[i].hi - box[i].lo) * 0.5;
+        pad += (fabs(center[i]) + half[i]) * (16 * 0x1p-23);
+    }
+    double position[3] = {0}, extent[3] = {0};
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            const double axis = f->matrix[4*i + j];
+            position[i] += axis * center[j];
+            extent[i] += fabs(axis) * half[j];
+        }
+    const double radius = (double)(cull->set->max_scale * cull->set->radius) + pad;
+    const double farthest = -position[2] + extent[2], nearest = -position[2] - extent[2];
+    if (farthest + radius < f->near || nearest - radius > f->far
+        || (fabs(position[0]) - extent[0]) * f->side_x - farthest * f->limit_x > radius
+        || (fabs(position[1]) - extent[1]) * f->side_y - farthest * f->limit_y > radius)
+        return false;
+    const double depth = nearest - radius > f->near ? nearest - radius : f->near;
+    const unsigned slice = eng_slice((float)(depth / cull->set->max_scale));
+    return cull->radius * cull->focal / eng_slice_start(slice) >= 0.5f;
+}
+
+static void eng_cull_range(eng_cell_cull *cull, uint32_t *lo, uint32_t *hi)
+{
+    const eng_set *set = cull->set;
+    eng_interval box[3];
+    if (set->bounds) {
+        set->bounds(lo, hi, box);
+    } else {
+        const eng_vec p = set->root.position;
+        box[0] = (eng_interval){p.x, p.x};
+        box[1] = (eng_interval){p.y, p.y};
+        box[2] = (eng_interval){p.z, p.z};
+    }
+    if (!eng_cell_range_visible(cull, box))
+        return;
+
+    unsigned split = 0;
+    uint32_t width = 0;
+    for (unsigned axis = 0; axis < set->dimensions; ++axis) {
+        if (hi[axis] - lo[axis] > width) {
+            split = axis;
+            width = hi[axis] - lo[axis];
         }
     }
-    return total;
+    if (!width) {
+        eng_retain_cell(cull, set->pose ? set->pose(lo) : set->root);
+        return;
+    }
+    const uint32_t first = lo[split], last = hi[split], mid = first + width / 2;
+    hi[split] = mid;
+    eng_cull_range(cull, lo, hi);
+    hi[split] = last;
+    lo[split] = mid + 1;
+    eng_cull_range(cull, lo, hi);
+    lo[split] = first;
+}
+
+static void eng_cull_cells(eng_cell_cull *cull)
+{
+    const eng_set *set = cull->set;
+    if (set->dimensions) {
+        // At most 31 dimensions can have two or more elements in a u32 count.
+        uint32_t lo[32], hi[32];
+        for (unsigned i = 0; i < set->dimensions; ++i) {
+            lo[i] = set->domain[i].lo;
+            hi[i] = set->domain[i].hi;
+        }
+        eng_cull_range(cull, lo, hi);
+        return;
+    }
+    for (uint32_t row = 0; row < set->count; ++row) {
+        float values[10];
+        memcpy(values, &set->root, sizeof(values));
+        for (unsigned axis = 0; axis < 10; ++axis)
+            if (set->columns[axis])
+                memcpy(&values[axis], set->columns[axis] + (size_t)row * sizeof(float), sizeof(float));
+        eng_pose pose;
+        memcpy(&pose, values, sizeof(pose));
+        eng_retain_cell(cull, pose);
+    }
 }
 
 static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t layers, float focal,
@@ -1112,15 +1188,22 @@ static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t lay
                 ++slice;
             while (slice < ENG_DEPTHS && group->radius * focal / eng_slice_start(slice) >= 0.5f
                    && eng_level(group->radius * focal / eng_slice_start(slice)) == level);
-            if (starts[slice] != starts[first])
-                eng_push_draw(out, (eng_draw){group->first, group->count, starts[first],
-                    starts[slice] - starts[first], group->mesh, (uint8_t)level, true});
+            for (uint32_t row = starts[first]; row < starts[slice];) {
+                const uint32_t remaining = starts[slice] - row;
+                const uint32_t limit = UINT32_MAX / group->count;
+                const uint32_t count = remaining < limit ? remaining : limit;
+                eng_push_draw(out, (eng_draw){group->first, group->count, row, count,
+                                             group->mesh, (uint8_t)level, true});
+                row += count;
+            }
         }
     }
 }
 
 static uint32_t *eng_visible_rows(eng_visibility *out, uint32_t used, uint32_t added, uint32_t *rows)
 {
+    if (added > UINT32_MAX / sizeof(uint32_t) - used)
+        eng_error("visible rows exceed GPU buffer capacity");
     const uint32_t required = used + added;
     if (required > out->transfer_capacity) {
         const uint32_t capacity = required > UINT32_MAX / 8 ? required : required + required / 2;
@@ -1146,27 +1229,53 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
     const uint64_t layers = view->rect.layers;
     uint32_t used = 0, *rows = NULL;
     out->draw_count = 0;
-    const size_t marks = eng_instance_count > eng_scene.cell_count ? eng_instance_count : eng_scene.cell_count;
-    eng_marks = eng_reserve(eng_marks, &eng_mark_capacity, marks, sizeof(*eng_marks));
+    eng_marks = eng_reserve(eng_marks, &eng_mark_capacity, eng_instance_count, sizeof(*eng_marks));
 
-    size_t cell = 0;
+    eng_retained_count = 0;
     for (size_t i = 0; i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
-        uint32_t counts[ENG_DEPTHS] = {0}, starts[ENG_DEPTHS + 1], cursor[ENG_DEPTHS];
-        const uint32_t total = eng_cull_cells(&frustum, set, cell, counts);
+        eng_cell_cull cull = {.frustum = &frustum, .set = set, .focal = focal};
+        for (uint32_t group = set->first_group; group < set->last_group; ++group)
+            if (eng_scene.groups[group].layers & layers)
+                cull.radius = fmaxf(cull.radius, eng_scene.groups[group].radius);
+        if (!cull.radius)
+            continue;
+        const size_t first = eng_retained_count;
+        eng_cull_cells(&cull);
+        const uint32_t total = (uint32_t)(eng_retained_count - first);
         if (total) {
+            uint32_t starts[ENG_DEPTHS + 1], cursor[ENG_DEPTHS];
             rows = eng_visible_rows(out, used, total, rows);
             for (unsigned slice = 0; slice < ENG_DEPTHS; ++slice) {
                 starts[slice] = cursor[slice] = used;
-                used += counts[slice];
+                used += cull.counts[slice];
             }
             starts[ENG_DEPTHS] = used;
-            for (uint32_t row = 0; row < set->count; ++row)
-                if (eng_marks[row] != ENG_HIDDEN)
-                    rows[cursor[eng_marks[row]]++] = (uint32_t)cell + row;
+            for (size_t row = first; row < eng_retained_count; ++row)
+                rows[cursor[eng_retained_cells[row].slice]++] = (uint32_t)row;
             eng_draw_cells(out, set, layers, focal, starts);
         }
-        cell += set->count;
+    }
+
+    if (eng_retained_count) {
+        const uint32_t bytes = (uint32_t)(eng_retained_count * sizeof(eng_item));
+        if (bytes > out->cell_capacity) {
+            const uint32_t capacity = bytes > UINT32_MAX / 2 ? bytes : bytes + bytes / 2;
+            if (out->cells) {
+                SDL_ReleaseGPUTransferBuffer(eng_device, out->cell_transfer);
+                SDL_ReleaseGPUBuffer(eng_device, out->cells);
+            }
+            out->cell_transfer = eng_new_transfer(capacity);
+            out->cells = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, capacity);
+            out->cell_capacity = capacity;
+        }
+        eng_item *items = eng_map(out->cell_transfer);
+        for (size_t i = 0; i < eng_retained_count; ++i)
+            items[i] = eng_pose_item(eng_retained_cells[i].pose);
+        SDL_UnmapGPUTransferBuffer(eng_device, out->cell_transfer);
+        SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+        eng_copy(pass, out->cell_transfer, 0, out->cells, bytes, true);
+        SDL_EndGPUCopyPass(pass);
     }
 
     if (eng_instance_count) {
@@ -1226,7 +1335,7 @@ static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pas
         const eng_draw draw = visibility->draws[i];
         if (!i || draw.cells != visibility->draws[i - 1].cells)
             SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){
-                eng_leaves_gpu, draw.cells ? eng_cells_gpu : eng_instances_gpu, visibility->visible
+                eng_leaves_gpu, draw.cells ? visibility->cells : eng_instances_gpu, visibility->visible
             }, 3);
         const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0};
         SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
@@ -1413,13 +1522,15 @@ ENG_API void eng_shutdown(void)
             SDL_ReleaseGPUBuffer(eng_device, eng_indices_gpu);
         if (eng_leaves_gpu)
             SDL_ReleaseGPUBuffer(eng_device, eng_leaves_gpu);
-        if (eng_cells_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_cells_gpu);
         for (size_t i = 0; i < eng_visibility_count; ++i) {
             if (eng_visibilities[i].visible)
                 SDL_ReleaseGPUBuffer(eng_device, eng_visibilities[i].visible);
             if (eng_visibilities[i].transfer)
                 SDL_ReleaseGPUTransferBuffer(eng_device, eng_visibilities[i].transfer);
+            if (eng_visibilities[i].cells) {
+                SDL_ReleaseGPUTransferBuffer(eng_device, eng_visibilities[i].cell_transfer);
+                SDL_ReleaseGPUBuffer(eng_device, eng_visibilities[i].cells);
+            }
             free(eng_visibilities[i].draws);
         }
         SDL_DestroyGPUDevice(eng_device);
@@ -1432,7 +1543,7 @@ ENG_API void eng_shutdown(void)
         free(eng_nodes);
     free(eng_updates);
 #endif
-    free(eng_cell_bounds);
+    free(eng_retained_cells);
     free(eng_instance_bounds);
     free(eng_instance_batches);
     free(eng_visibilities);

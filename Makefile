@@ -67,6 +67,7 @@ install-zed:
 	mkdir -p "$$stage/recs/grammars" "$$stage/recs/bin"; \
 	cp -R "$(ZED_SOURCE)/languages" "$$stage/recs/"; \
 	cp "$(ZED_SOURCE)/extension.toml" "$$stage/recs/"; \
+	install -m 644 "$(CURDIR)/src/syntax/engine.ecs" "$$stage/recs/bin/engine.ecs"; \
 	install -m 755 "$(CURDIR)/target/release/recs-lsp" "$$stage/recs/bin/recs-lsp"; \
 	RECS_ZED_SERVER="$$destination/bin/recs-lsp" cargo build --release \
 		--manifest-path "$(ZED_SOURCE)/Cargo.toml" --target wasm32-wasip2 --target-dir "$(ZED_WASM_BUILD)"; \
@@ -79,5 +80,5 @@ install-zed:
 	trap - EXIT; \
 	rm -rf "$$stage"; \
 	printf 'RECS installed in %s\n' "$$destination"; \
-	printf '%s\n' 'Restart Zed (or run "zed: reload extensions"). For colors from the server, add to settings.json:' \
+	printf '%s\n' 'Restart Zed (or run "zed: reload extensions"). For semantic highlighting, add to settings.json:' \
 		'  "languages": { "RECS": { "semantic_tokens": "combined" } }'

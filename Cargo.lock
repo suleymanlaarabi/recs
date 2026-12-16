@@ -103,6 +103,7 @@ name = "recs-lsp"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "fluent-uri",
  "lsp-server",
  "lsp-types",
  "recs",

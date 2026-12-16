@@ -527,6 +527,7 @@ macro_rules! list_accessors {
 /// One scene loop nest. Only its first instance appears in the declarations.
 #[derive(Clone, Debug)]
 pub(crate) struct InstanceSet {
+    pub span: Span,
     /// Bounds of each loop, outermost first. Slots are consecutive.
     pub ranges: Vec<(u32, u32)>,
     pub first_slot: u16,
@@ -545,11 +546,12 @@ impl InstanceSet {
 #[derive(Default)]
 pub struct Ast<'source> {
     pub(crate) instances: Vec<InstanceSet>,
-    pub(crate) needs_expansion: bool,
+    pub(crate) expanded_ranges: Vec<Span>,
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
     pub(crate) engine: Option<Span>,
     pub(crate) engine_start: usize,
+    pub(crate) editor_scenes: Option<Box<(usize, super::Scenes)>>,
     pub(crate) declarations: Vec<Node<Decl>>,
     pub(crate) blocks: Vec<Node<List<StmtId>>>,
     pub(crate) statements: Vec<Node<Stmt>>,
@@ -594,6 +596,18 @@ impl Ast<'_> {
         self.engine
     }
 
+    /// Scene syntax before elaboration, and the range of generated declarations.
+    pub fn editor_scenes(&self) -> Option<(std::ops::Range<usize>, &super::Scenes)> {
+        self.editor_scenes.as_deref().map(|(count, scenes)| {
+            let end = if self.engine.is_some() {
+                self.engine_start
+            } else {
+                self.declarations.len()
+            };
+            (*count..end, scenes)
+        })
+    }
+
     pub fn declarations(&self) -> impl ExactSizeIterator<Item = (DeclId, &Node<Decl>)> {
         self.declarations
             .iter()
@@ -630,6 +644,7 @@ impl Ast<'_> {
                 .iter()
                 .map(|span| super::engine::literal_text(source, *span).unwrap_or("<unavailable>")),
         )?;
+        write_table(out, "instances", &self.instances)?;
         write_table(out, "declarations", &self.declarations)?;
         write_table(out, "blocks", &self.blocks)?;
         write_table(out, "statements", &self.statements)?;

@@ -195,3 +195,87 @@ fn typing_at_eof_keeps_completion_and_current_diagnostics_live() {
     server.notify("exit", Value::Null);
     assert!(server.child.wait().unwrap().success());
 }
+
+#[test]
+fn scene_hover_navigation_and_colors_use_source_locations() {
+    use recs_lsp::text::{Encoding, Lines};
+
+    let mut server = Session::start();
+    let init = server.request(1, "initialize", json!({"capabilities": {}}));
+    assert_eq!(init["capabilities"]["colorProvider"], true);
+    server.notify("initialized", json!({}));
+
+    let uri = "file:///pine-hollow/main.ecs";
+    let text = include_str!("../../main.ecs");
+    let lines = Lines::new(text, Encoding::Utf16);
+    let size_declaration = text
+        .lines()
+        .find(|line| line.starts_with("const size:"))
+        .unwrap();
+    let at = |needle: &str, delta: usize| {
+        let offset = text.find(needle).unwrap() + delta;
+        lines.position(text, offset as u32)
+    };
+    server.notify("textDocument/didOpen", json!({
+        "textDocument": {"uri": uri, "languageId": "recs", "version": 1, "text": text}
+    }));
+    for (id, needle, delta, expected) in [
+        (2, "use engine;", 5, "Imports the built-in engine"),
+        (3, "0..size", 1, "constant `u32` bounds"),
+        (4, "0..size", 4, size_declaration),
+        (5, ": Window", 3, "initial size in logical pixels"),
+        (6, "clear: #afdbea", 10, "(175, 219, 234)"),
+        (7, "clear: #afdbea", 2, "Window.clear: Color"),
+    ] {
+        let hover = server.request(id, "textDocument/hover", json!({
+            "textDocument": {"uri": uri}, "position": at(needle, delta)
+        }));
+        assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{needle}: {hover}");
+    }
+
+    for (id, method, needle, delta, declaration, start) in [
+        (8, "definition", "0..size", 4, "const size:", 6),
+        (9, "declaration", "x * 14", 0, "for x in", 4),
+        (10, "definition", ": Island {", 3, "prefab Island", 7),
+    ] {
+        let result = server.request(id, &format!("textDocument/{method}"), json!({
+            "textDocument": {"uri": uri}, "position": at(needle, delta)
+        }));
+        assert_eq!(result["uri"], uri);
+        assert_eq!(result["range"]["start"], json!(at(declaration, start)));
+    }
+
+    let engine = include_str!("../../src/syntax/engine.ecs");
+    let engine_lines = Lines::new(engine, Encoding::Utf16);
+    for (id, method, needle, delta, expected_offset) in [
+        (11, "definition", "use engine;", 5, 0),
+        (12, "typeDefinition", "screen : Window", 1, engine.find("struct Window(").unwrap() + 7),
+        (13, "definition", "clear: #afdbea", 1, engine.find("clear: Color").unwrap()),
+        (14, "definition", "key_down(Key.A)", 1, engine.find("fn key_down(").unwrap() + 3),
+    ] {
+        let result = server.request(id, &format!("textDocument/{method}"), json!({
+            "textDocument": {"uri": uri}, "position": at(needle, delta)
+        }));
+        assert!(result["uri"].as_str().is_some_and(|uri| uri.ends_with("/engine.ecs")), "{result}");
+        assert_eq!(result["range"]["start"], json!(engine_lines.position(engine, expected_offset as u32)));
+    }
+
+    let colors = server.request(15, "textDocument/documentColor", json!({"textDocument": {"uri": uri}}));
+    let clear = &colors[0];
+    assert_eq!(clear["range"]["start"], json!(at("#afdbea", 0)));
+    assert_eq!(clear["range"]["end"], json!(at("#afdbea", 7)));
+    assert!((clear["color"]["red"].as_f64().unwrap() - 175.0 / 255.0).abs() < 1e-6);
+    let presentations = server.request(16, "textDocument/colorPresentation", json!({
+        "textDocument": {"uri": uri}, "range": clear["range"], "color": clear["color"]
+    }));
+    assert_eq!(presentations[0]["textEdit"]["newText"], "#afdbea");
+
+    let uri = "file:///colors.ecs";
+    server.notify("textDocument/didOpen", json!({
+        "textDocument": {"uri": uri, "languageId": "recs", "version": 1,
+            "text": "use engine;\n// #ffffff\nconst label = \"🌲 #111111\"; const color = #ABCDEF;\nconst bad = #abc;"}
+    }));
+    let colors = server.request(17, "textDocument/documentColor", json!({"textDocument": {"uri": uri}}));
+    assert_eq!(colors.as_array().unwrap().len(), 1);
+    assert_eq!(colors[0]["range"]["start"], json!({"line": 2, "character": 42}));
+}

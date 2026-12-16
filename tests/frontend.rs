@@ -62,7 +62,17 @@ fn constant_functions_share_types_and_report_invalid_evaluations() {
         "size {",
     );
     rejects("const fn bad() { println(0); }", "E311", "println");
-    rejects("for index in 0..65537 { _ {} }", "E209", "index");
+    rejects("for index in 0..1000001 { _ {} }", "E209", "index");
+    recs::lower_compact(&source("for index in 0..1000001 { _ {} }")).unwrap();
+    let overflow = source("for index in 0..65536 { for inner in 0..65536 { _ {} } }");
+    let errors = recs::lower_compact(&overflow).err().unwrap();
+    assert_eq!(errors[0].code, "E209");
+    assert_eq!(&overflow.text()[errors[0].primary.range()], "index");
+    let overflow = source("for a in 0..3000000000 { _ {} } for b in 0..3000000000 { _ {} }");
+    let errors = recs::lower_compact(&overflow).err().unwrap();
+    assert_eq!(errors[0].code, "E209");
+    assert_eq!(&overflow.text()[errors[0].primary.range()], "b");
+    recs::lower_compact(&source("for a in 0..0 { for b in 0..unknown { _ {} } }")).unwrap();
 
     let text = "const fn divide(n: i32) -> i32 { return 12 / n; }
                 system Run { println(divide(3)); println(divide(0)); }";

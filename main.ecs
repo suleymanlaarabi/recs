@@ -149,7 +149,7 @@ prefab Island : Spatial {
     }
 }
 
-const size: u32 = 60;
+const size: u32 = 100;
 
 for x in 0..size {
     for z in 0..size {
@@ -168,12 +168,33 @@ mut angle: f32 = 0;
 system Fly {
     let dt = time.delta.seconds() as f32;
     if let pose = camera[Transform3d] {
-        if key_down(Key.A) { pose.position.x -= 2 * dt; }
-        if key_down(Key.D) { pose.position.x += 2 * dt; }
-        if key_down(Key.W) { pose.position.z -= 2 * dt; }
-        if key_down(Key.S) { pose.position.z += 2 * dt; }
+        let forward_x = -2 * (pose.rotation.x * pose.rotation.z + pose.rotation.y * pose.rotation.w);
+        let forward_z = -(1 - 2 * (pose.rotation.x * pose.rotation.x + pose.rotation.y * pose.rotation.y));
+        let right_x = 1 - 2 * (pose.rotation.y * pose.rotation.y + pose.rotation.z * pose.rotation.z);
+        let right_z = 2 * (pose.rotation.x * pose.rotation.y - pose.rotation.z * pose.rotation.w);
+        mut multiplier: f32 = 1;
+        if key_down(Key.LeftShift) || key_down(Key.RightShift) {
+            multiplier = 8.0;
+        }
+        let speed = 10 * multiplier * dt;
+        if key_down(Key.W) {
+            pose.position.x += forward_x * speed;
+            pose.position.z += forward_z * speed;
+        }
+        if key_down(Key.S) {
+            pose.position.x -= forward_x * speed;
+            pose.position.z -= forward_z * speed;
+        }
+        if key_down(Key.A) {
+            pose.position.x -= right_x * speed;
+            pose.position.z -= right_z * speed;
+        }
+        if key_down(Key.D) {
+            pose.position.x += right_x * speed;
+            pose.position.z += right_z * speed;
+        }
         if key_down(Key.Space) {
-            pose.position.y += 2 * dt;
+            pose.position.y += 10 * multiplier * dt;
         }
         if mouse_down(screen, MouseButton.Left) {
             if let input = screen[WindowInput] {

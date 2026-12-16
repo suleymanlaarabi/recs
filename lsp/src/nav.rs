@@ -10,29 +10,42 @@ pub fn symbol_at(ix: &Index, offset: u32) -> Option<(Target, Span)> {
     matches!(reference.target, Target::Def(_) | Target::Local(_)).then_some((reference.target, reference.span))
 }
 
-pub fn definition(ix: &Index, offset: u32) -> Option<Span> {
+pub enum Destination {
+    Source(Span),
+    Engine(Option<DefId>),
+}
+
+pub fn definition(ix: &Index, offset: u32) -> Option<Destination> {
+    if ix.engine_import.is_some_and(|span| span.contains(offset)) {
+        return Some(Destination::Engine(None));
+    }
     match symbol_at(ix, offset)?.0 {
-        Target::Def(def) => location(ix, def),
-        Target::Local(local) => Some(ix.local(local).span),
+        Target::Def(def) => Some(location(ix, def)),
+        Target::Local(local) => Some(Destination::Source(ix.local(local).span)),
         _ => None,
     }
 }
 
-pub fn type_definition(ix: &Index, offset: u32) -> Option<Span> {
+pub fn type_definition(ix: &Index, offset: u32) -> Option<Destination> {
     let ty = match symbol_at(ix, offset)?.0 {
         Target::Local(local) => ix.local(local).ty,
         Target::Def(def) => match ix.def(def).kind {
-            DefKind::Variant => return ix.def(def).parent.and_then(|p| location(ix, p)),
+            DefKind::Variant => return ix.def(def).parent.map(|p| location(ix, p)),
+            DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection => return Some(location(ix, def)),
+            DefKind::Entity | DefKind::Prefab => return ix.scene_bases.get(&def).map(|&base| location(ix, base)),
             _ => ix.def(def).ty,
         },
         _ => Type::Error,
     };
-    ix.record(ty).and_then(|def| location(ix, def))
+    ix.record(ty).map(|def| location(ix, def))
 }
 
-fn location(ix: &Index, def: DefId) -> Option<Span> {
-    let def = ix.def(def);
-    (!def.library).then_some(def.name_span)
+fn location(ix: &Index, def: DefId) -> Destination {
+    if ix.def(def).library {
+        Destination::Engine(Some(def))
+    } else {
+        Destination::Source(ix.def(def).name_span)
+    }
 }
 
 /// Every occurrence of the symbol at `offset`, declaration included.

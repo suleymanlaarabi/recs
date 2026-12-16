@@ -5,6 +5,7 @@
 //! every feature reads.
 
 pub mod actions;
+mod colors;
 pub mod complete;
 pub mod diagnostics;
 pub mod docs;

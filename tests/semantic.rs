@@ -43,7 +43,7 @@ fn lowers_the_rfc_examples_and_example_program() {
             valid(&input);
         }
     }
-    valid(include_str!("../main.ecs"));
+    recs::lower_compact(&source(include_str!("../main.ecs"))).unwrap();
     let hir = valid(include_str!("support/hit.ecs"));
     assert!(
         hir.flows

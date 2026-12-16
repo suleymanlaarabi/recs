@@ -1,6 +1,10 @@
 //! Evaluate the initial values that change between instances of a scene loop.
 //! The template is already evaluated. Only its dependent values run again.
+mod expressions;
+
 use super::*;
+
+const MAX_EXHAUSTIVE_WORK: usize = 1_000_000;
 
 const UNCHANGED: u32 = u32::MAX;
 const UNKNOWN: u32 = u32::MAX - 1;
@@ -75,7 +79,9 @@ impl Checker<'_, '_> {
             dependents.order.push(value);
         }
         let ast = self.ast;
+        let mut budget = MAX_EXHAUSTIVE_WORK;
         for set in &ast.instances {
+            dependents.unsupported = false;
             let declarations = set.declarations.start as u32..set.declarations.end as u32;
             let first = dependents.order.len();
             let mut varying = Vec::new();
@@ -93,10 +99,19 @@ impl Checker<'_, '_> {
                 || varying
                     .iter()
                     .any(|&(entry, _)| self.validated_resource(entry))
-                || !self.evaluate_set(set, &iterations, &dependents, first, evaluator, &varying)
+                || !self.evaluate_set(
+                    set,
+                    &iterations,
+                    &dependents,
+                    first,
+                    evaluator,
+                    &varying,
+                    &mut budget,
+                )
             {
                 self.hir.needs_expansion = true;
-                return;
+                self.hir.expansion_ranges.push(set.span);
+                continue;
             }
             debug_assert_eq!(
                 self.hir.instances.last().unwrap().declarations,
@@ -123,15 +138,9 @@ impl Checker<'_, '_> {
         first: usize,
         evaluator: &eval::Evaluator,
         varying: &[(u32, ValueId)],
+        budget: &mut usize,
     ) -> bool {
         let count = set.count();
-        let mut columns: Vec<_> = varying
-            .iter()
-            .map(|&(entry, _)| Varying {
-                entry,
-                columns: Vec::new(),
-            })
-            .collect();
         let slots = set.first_slot..set.first_slot + set.ranges.len() as u16;
         let literals: Vec<_> = iterations
             .iter()
@@ -139,6 +148,52 @@ impl Checker<'_, '_> {
             .filter(|(_, (_, slot, _))| slots.contains(slot))
             .map(|(index, &(value, slot, negative))| {
                 (index, value, usize::from(slot - set.first_slot), negative)
+            })
+            .collect();
+        let mut expressions = expressions::Expressions {
+            set,
+            literals: &literals,
+            dependents,
+            evaluator,
+            remaining: 4096,
+        };
+        let compact: Option<Vec<_>> = varying
+            .iter()
+            .map(|&(entry, value)| {
+                let mut fields = Vec::new();
+                expressions.flatten(self, value, 48, &mut fields)?;
+                Some(Varying {
+                    entry,
+                    columns: Vec::new(),
+                    expressions: fields,
+                })
+            })
+            .collect();
+        if let Some(varying) = compact {
+            self.hir.instances.push(ir::InstanceSet {
+                span: set.span,
+                declarations: set.declarations.start as u32..set.declarations.end as u32,
+                count: count as u32,
+                ranges: set.ranges.clone(),
+                varying,
+            });
+            return true;
+        }
+
+        let cost = literals.len() + dependents.order.len() - first + varying.len();
+        let Some(remaining) = count
+            .checked_mul(cost)
+            .and_then(|work| budget.checked_sub(work))
+        else {
+            return false;
+        };
+        *budget = remaining;
+        let mut columns: Vec<_> = varying
+            .iter()
+            .map(|&(entry, _)| Varying {
+                entry,
+                columns: Vec::new(),
+                expressions: Vec::new(),
             })
             .collect();
         let marks = (self.hir.constants.len(), self.hir.constant_fields.len());
@@ -196,8 +251,10 @@ impl Checker<'_, '_> {
             }
         }
         self.hir.instances.push(ir::InstanceSet {
+            span: set.span,
             declarations: set.declarations.start as u32..set.declarations.end as u32,
             count: count as u32,
+            ranges: set.ranges.clone(),
             varying: columns,
         });
         true

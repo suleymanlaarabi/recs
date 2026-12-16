@@ -52,12 +52,13 @@ pub fn compile_with_limits(
     max_catch_up: Option<std::num::NonZeroU32>,
     max_transition_waves: Option<std::num::NonZeroU32>,
 ) -> Result<Unit, CompileError> {
-    let mut hir = crate::lower_compact(source).map_err(CompileError::Frontend)?;
-    let cells = match instances::freeze(&mut hir) {
-        Some(cells) => cells,
-        None => {
-            hir = crate::lower(source).map_err(CompileError::Frontend)?;
-            Vec::new()
+    let mut expanded = Vec::new();
+    let (mut hir, cells) = loop {
+        let mut hir =
+            crate::lower_selected(source, &mut expanded).map_err(CompileError::Frontend)?;
+        match instances::freeze_selected(&mut hir) {
+            Ok(cells) => break (hir, cells),
+            Err(mut ranges) => expanded.append(&mut ranges),
         }
     };
     if let Some(limit) = max_transition_waves {

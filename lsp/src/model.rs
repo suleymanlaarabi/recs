@@ -125,6 +125,8 @@ pub enum LocalKind {
     Alias,
     /// A query loop or row binding.
     Binding,
+    /// An iteration variable in a compile-time scene loop.
+    SceneIteration,
     /// An event handler binding.
     Event,
 }
@@ -137,6 +139,7 @@ impl LocalKind {
             LocalKind::Param | LocalKind::ParamRef | LocalKind::ParamMut => "parameter",
             LocalKind::Alias => "if let alias",
             LocalKind::Binding => "query binding",
+            LocalKind::SceneIteration => "scene loop binding",
             LocalKind::Event => "event binding",
         }
     }
@@ -156,6 +159,9 @@ pub struct Local {
 /// Built-in names with fixed meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Builtin {
+    Engine,
+    WindowSize,
+    LookAtProperty,
     Min,
     Max,
     Sqrt,
@@ -373,6 +379,9 @@ pub struct Index {
     pub types: HashMap<Span, Type>,
     pub completion: Option<Completion>,
     pub engine_import: Option<Span>,
+    pub scene_ranges: Vec<Span>,
+    pub scene_bases: HashMap<DefId, DefId>,
+    pub generated: std::ops::Range<usize>,
 }
 
 impl Index {
@@ -421,15 +430,16 @@ impl Index {
     pub fn def_at(&self, offset: u32) -> Option<DefId> {
         self.defs
             .iter()
-            .position(|d| !d.library && d.parent.is_none() && d.full.start <= offset && offset < d.full.end.max(d.full.start + 1))
-            .map(|i| i as DefId)
+            .enumerate()
+            .find(|(i, d)| !self.generated.contains(i) && !d.library && d.parent.is_none() && d.full.start <= offset && offset < d.full.end.max(d.full.start + 1))
+            .map(|(i, _)| i as DefId)
     }
 
     pub fn top_level(&self) -> impl Iterator<Item = (DefId, &Def)> {
         self.defs
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.parent.is_none())
+            .filter(|(i, d)| d.parent.is_none() && !self.generated.contains(i))
             .map(|(i, d)| (i as DefId, d))
     }
 

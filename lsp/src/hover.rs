@@ -4,7 +4,7 @@ use recs::ir::Type;
 use recs::source::{FileId, Source};
 use recs::syntax::TokenKind as K;
 
-use crate::docs;
+use crate::{colors, docs};
 use crate::model::*;
 
 pub struct Hover {
@@ -13,6 +13,10 @@ pub struct Hover {
 }
 
 pub fn hover(ix: &Index, text: &str, offset: u32) -> Option<Hover> {
+    if let Some(span) = ix.engine_import.filter(|span| span.contains(offset)) {
+        let (signature, doc) = docs::builtin(Builtin::Engine);
+        return Some(Hover { markdown: format!("{}\n\n{doc}", code(signature)), span });
+    }
     if let Some(index) = ix.ref_at(offset) {
         let reference = &ix.refs[index];
         let markdown = match reference.target {
@@ -32,6 +36,13 @@ pub fn hover(ix: &Index, text: &str, offset: u32) -> Option<Hover> {
         return Some(Hover {
             markdown,
             span: reference.span,
+        });
+    }
+    if let Some(&span) = ix.scene_ranges.iter().find(|span| span.contains(offset)) {
+        let header = code(slice(text, span));
+        return Some(Hover {
+            markdown: format!("{header}\n\nCompile-time range with constant `u32` bounds. The lower bound is included and the upper bound is excluded. Equal or reversed bounds give an empty range."),
+            span,
         });
     }
     token_hover(text, offset)
@@ -151,7 +162,7 @@ fn def_markdown(ix: &Index, text: &str, def: DefId) -> String {
         }
         _ => {}
     }
-    if let Some(doc) = &d.doc {
+    if let Some(doc) = d.doc.as_deref().or_else(|| d.library.then(|| docs::engine(&d.name)).flatten()) {
         out.push_str("\n\n");
         out.push_str(doc);
     }
@@ -206,6 +217,7 @@ fn local_markdown(ix: &Index, text: &str, local: LocalId) -> String {
         LocalKind::ParamMut => "Parameter borrowed exclusively for writing.",
         LocalKind::Alias => "Borrowed alias, without copy. The block runs only when it is present.",
         LocalKind::Binding => "Query binding: an alias to the row's data, without copy.",
+        LocalKind::SceneIteration => "Iteration variable in a compile-time scene loop.",
         LocalKind::Event => "The event being handled.",
     };
     out.push_str("\n\n");
@@ -235,7 +247,7 @@ fn unresolved_markdown(reference: &Ref, name: &str) -> String {
 fn token_hover(text: &str, offset: u32) -> Option<Hover> {
     let source = Source::new(FileId(0), "", text).ok()?;
     let tokens = recs::syntax::tokens(&source);
-    let index = tokens.partition_point(|t| t.end < offset);
+    let index = tokens.partition_point(|t| t.end <= offset);
     let token = *tokens.get(index)?;
     if token.start > offset {
         return None;
@@ -243,6 +255,10 @@ fn token_hover(text: &str, offset: u32) -> Option<Hover> {
     let span = Span::new(token.start, token.end);
     let word = slice(text, span);
     let markdown = match token.kind {
+        K::Hex => {
+            let [r, g, b] = colors::rgb(word)?;
+            format!("{}\n\n`Color` · RGB `({r}, {g}, {b})`", code(word))
+        }
         K::Number(number) => number_markdown(word, number),
         K::Name | K::Text | K::Quote | K::Eof | K::Invalid => return None,
         _ => format!("{}\n\n{}", code(word), docs::keyword(word)?),

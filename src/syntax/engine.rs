@@ -45,3 +45,18 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     .into_iter()
     .find(|&function| function == name)
 }
+
+/// Components whose fields are available directly on engine scene instances.
+pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static str] {
+    if is("Window") {
+        &["title", "size", "width", "height", "clear", "close_on_request"]
+    } else if is("Camera3d") {
+        &["fov_y_degrees", "near", "far"]
+    } else if is("DirectionalLight") {
+        &["color", "intensity", "priority"]
+    } else {
+        &[]
+    }
+}
+
+pub const TRANSFORM_PROPERTIES: &[&str] = &["position", "rotation", "scale", "look_at"];

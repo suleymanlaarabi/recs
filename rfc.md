@@ -263,12 +263,20 @@ system Inspect in Startup {
 - `with Tag, Component: { ... } { ... }` supplies defaults to the entities
   directly in its scope. Inner defaults and explicit entries take priority
   in that order. Defaults do not cross an entity boundary.
-- Scene loops expand at compilation. `for i in 0..size` accepts constant
-  `u32` bounds and excludes the upper bound. Equal or reversed bounds give
-  an empty range. A range can iterate at most 65,536 times. `for x in [-1, 1]` iterates
-  a list in source order. Each iteration has its own value binding. Names
-  must remain unique after expansion. These loops are distinct from query
-  loops inside executable bodies.
+- Scene loops declare entities at compile time. `for i in 0..size` accepts
+  constant `u32` bounds and excludes the upper bound. Equal or reversed
+  bounds give an empty range. `for x in [-1, 1]` iterates a list in source
+  order. Each iteration has its own value binding. Names must remain unique
+  after instantiation. These loops are distinct from query loops inside
+  executable bodies.
+- A repetition has the same initial world, identities, relation targets,
+  and initializer effects as instantiating each iteration in source order.
+  The compiler may describe a regular group with one template, its ranges,
+  and typed expressions. It may defer an expression only when it proves
+  validity across its full range and preserves the language's numeric rules.
+  Check logical cardinality against the target's entity capacity. Bound
+  compile-time work that requires expansion or exhaustive evaluation and
+  diagnose a budget failure at its source.
 
 
 ## Requêtes
@@ -1194,6 +1202,20 @@ Entity compositions can change during execution. A table describes a composition
 `Movable` binds its `Position` and `Velocity` columns before the row loop. Optional column presence and other table-invariant filters are resolved at the same boundary. The loop walks contiguous slices with no per-row column lookup or allocation for traversal. Where composition is proven, the executable can address the column directly. A dynamic handle can require its table's column map. That map answers where the component is stored in the current table.
 
 Bound the number of generated variants. Share typed kernels that accept bound columns when cloning a loop would cost more in code size or compilation time. RECS can split fields when access patterns benefit and preserve full-value and migration semantics. Use proved alignment, alias and range facts during native code generation. Apply fusion, SIMD and parallel execution when they preserve effects, errors and numerical rules. Small batches use a local path when worker dispatch would cost more.
+
+For a compact mutable group, derive initial handles and internal relation
+targets from the group's slot range and template offsets. An intact slot
+requires no location entry. When an entity moves or is destroyed, record
+its exceptional location or generation at publication. Resolve commands
+against the state produced by preceding commands. Reuse prepared transition
+plans and preserve ownership, hooks, and notifications.
+
+Bind query columns and block representations before passing slices to typed
+kernels. A read can use a constant, evaluate a proved expression, or read
+a materialized column. Allocate sparse pages only for the columns touched
+by mutation. Bind dense writable scans to contiguous columns. Keep location
+and generation exceptions separate from component data and use them to
+split scans into runs. Compute handles only when the query needs them.
 
 ## Garanties
 

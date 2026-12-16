@@ -28,6 +28,8 @@ typedef struct {
 
 // Frozen scene loops. A set repeats its template leaves at each root pose.
 typedef struct { eng_pose pose; eng_color color; } eng_leaf;
+typedef struct { uint32_t lo, hi; } eng_index_range;
+typedef struct { float lo, hi; } eng_interval;
 typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; } eng_group;
 typedef struct {
     uint32_t count, first_group, last_group;
@@ -36,6 +38,11 @@ typedef struct {
     eng_pose root;
     // Raw f32 columns for the pose fields that change between roots.
     const char *columns[10];
+    uint8_t dimensions;
+    const eng_index_range *domain;
+    eng_pose (*pose)(const uint32_t *index);
+    void (*bounds)(const uint32_t *lo, const uint32_t *hi, eng_interval *out);
+    float max_scale;
 } eng_set;
 typedef struct { uint32_t first, count; } eng_range;
 
@@ -47,7 +54,7 @@ typedef struct {
     const eng_leaf *leaves;
     const eng_group *groups;
     const eng_set *sets;
-    uint32_t leaf_count, set_count, cell_count;
+    uint32_t leaf_count, set_count;
     // The whole tree, when no work can change its links.
     uint32_t node_count;
     eng_node *nodes;

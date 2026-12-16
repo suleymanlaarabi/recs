@@ -306,3 +306,24 @@ fn semantic_tokens_classify_names_by_resolution() {
     // `limit` (declaration, readonly, static), `A`, `n` (declaration, readonly), `limit`.
     assert_eq!(kinds, [("variable", 0b111), ("method", 0b1), ("variable", 0b11), ("variable", 0b110)]);
 }
+
+#[test]
+fn prefab_arguments_and_exposed_properties_link_to_source_declarations() {
+    use recs_lsp::nav::{self, Destination};
+
+    let text = "
+struct Width(value: u32)
+prefab Panel(span: u32 = 3) {
+    Width: {span}
+    expose Width.value as width
+}
+panel : Panel(span: 4) { width: 5 }
+";
+    let index = index::build(text, None);
+    for (usage, declaration) in [("span: 4", "span: u32"), ("width: 5", "width\n"), ("span}", "span: u32")] {
+        let start = text.find(usage).unwrap() as u32;
+        let expected = text.find(declaration).unwrap() as u32;
+        assert!(matches!(nav::definition(&index, start), Some(Destination::Source(span)) if span.start == expected), "{usage}");
+        assert_eq!(nav::occurrences(&index, start).len(), if usage.starts_with("span") { 3 } else { 2 });
+    }
+}

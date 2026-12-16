@@ -7,37 +7,38 @@ mod expand;
 mod values;
 
 #[derive(Default)]
-pub(super) struct Scenes {
-    pub(super) roots: Vec<(usize, Rc<Scene>)>,
-    spawns: Vec<(ExprId, Rc<Scene>)>,
+pub struct Scenes {
+    pub roots: Vec<(usize, Rc<Scene>)>,
+    pub spawns: Vec<(ExprId, Rc<Scene>)>,
     paths: Vec<(Name, Vec<Name>)>,
-    pub(super) groups: Vec<Item>,
+    pub groups: Vec<Item>,
 }
 
-pub(super) struct Scene {
-    name: Name,
-    base: Option<Name>,
-    params: List<Field>,
-    args: Vec<ValueField>,
-    entries: List<Entry>,
-    children: Vec<Item>,
-    aliases: Vec<Alias>,
+pub struct Scene {
+    pub span: Span,
+    pub name: Name,
+    pub base: Option<Name>,
+    pub params: List<Field>,
+    pub args: Vec<ValueField>,
+    pub entries: List<Entry>,
+    pub children: Vec<Item>,
+    pub aliases: Vec<Alias>,
 }
 
 #[derive(Clone, Copy)]
-struct Alias {
-    name: Name,
-    component: Name,
-    field: Option<Name>,
+pub struct Alias {
+    pub name: Name,
+    pub component: Name,
+    pub field: Option<Name>,
 }
 
-pub(super) enum Item {
+pub enum Item {
     Entity(Rc<Scene>),
     With(Vec<Entry>, Vec<Item>),
     Repeat(Name, Iteration, Vec<Item>),
 }
 
-pub(super) enum Iteration {
+pub enum Iteration {
     List(Vec<ExprId>),
     Range(ExprId, ExprId),
 }
@@ -221,6 +222,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let entries = self.ast.entries.finish(mark);
         parsed?;
         Ok(Rc::new(Scene {
+            span: self.span_from(name.span.start),
             name,
             base,
             args,

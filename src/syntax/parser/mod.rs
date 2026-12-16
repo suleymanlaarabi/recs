@@ -1,6 +1,8 @@
 mod decl;
 mod expr;
 mod scene;
+
+pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
 
 use std::collections::HashMap;
@@ -15,14 +17,26 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     parse_tokens(source, Lexer::new(source), false)
 }
 
-/// Parse a source and keep each root scene loop as one representative
-/// instance. The caller must parse again when `needs_expansion` is set.
+/// Parse a source and keep each representable root scene loop as one instance.
 pub fn parse_compact<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    let ast = parse_tokens(source, Lexer::new(source), true)?;
-    if ast.needs_expansion {
-        parse(source)
-    } else {
-        Ok(ast)
+    parse_selected(source, &[])
+}
+
+pub(crate) fn parse_selected<'a>(
+    source: &Source<'a>,
+    expanded: &[Span],
+) -> Result<Ast<'a>, Vec<Diagnostic>> {
+    let mut expanded = expanded.to_vec();
+    loop {
+        let mut parser = run(source, Lexer::new(source), false);
+        parser.compact = true;
+        parser.expanded_ranges.clone_from(&expanded);
+        parser.append_engine();
+        parser.expand_scenes();
+        if parser.ast.expanded_ranges.is_empty() {
+            return finish(parser);
+        }
+        expanded.append(&mut parser.ast.expanded_ranges);
     }
 }
 
@@ -34,12 +48,14 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let partial = |compact| {
         let mut parser = run(source, Lexer::new(source), true);
         parser.compact = compact;
+        let source_count = parser.ast.declarations.len();
         parser.append_engine();
-        parser.expand_scenes();
+        let original_scenes = parser.expand_scenes();
+        parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
         parser
     };
     let mut parser = partial(true);
-    if parser.ast.needs_expansion {
+    if !parser.ast.expanded_ranges.is_empty() {
         parser = partial(false);
     }
     (parser.ast, parser.diagnostics.finish())
@@ -54,9 +70,10 @@ pub(super) fn parse_tokens<'a>(
     parser.compact = compact;
     parser.append_engine();
     parser.expand_scenes();
-    if parser.ast.needs_expansion {
-        return Ok(parser.ast);
-    }
+    finish(parser)
+}
+
+fn finish<'a>(parser: Parser<'a, impl TokenStream>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {
         Ok(parser.ast)
@@ -105,6 +122,7 @@ struct Parser<'a, T> {
     depth: u16,
     partial: bool,
     compact: bool,
+    expanded_ranges: Vec<Span>,
     synthetic: Option<Span>,
     scenes: scene::Scenes,
 }
@@ -131,6 +149,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             depth: 0,
             partial: false,
             compact: false,
+            expanded_ranges: Vec::new(),
             synthetic: None,
             scenes: scene::Scenes::default(),
         }

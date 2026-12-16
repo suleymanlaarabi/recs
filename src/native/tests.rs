@@ -1050,9 +1050,45 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     let [cells] = &cells[..] else {
         panic!("one root per instance")
     };
+    fn value(expr: &crate::ir::SceneFloat, indices: &[u32]) -> f32 {
+        use crate::ir::SceneExpr;
+        use crate::syntax::ast::Binary;
+        match &expr.expression {
+            SceneExpr::Constant(value) => *value,
+            SceneExpr::Index(axis, sign) => {
+                let index = i64::from(indices[*axis]);
+                (if *sign { -index } else { index }) as f32
+            }
+            SceneExpr::Negate(input) => -value(input, indices),
+            SceneExpr::Binary(op, left, right) => {
+                let left = value(left, indices);
+                let right = value(right, indices);
+                match op {
+                    Binary::Add => left + right,
+                    Binary::Subtract => left - right,
+                    Binary::Multiply => left * right,
+                    Binary::Divide => left / right,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
     let mut frozen = Vec::new();
     for row in 0..cells.count as usize {
-        let field = |axis: usize, base: f32| cells.columns[axis].as_ref().map_or(base, |c| c[row]);
+        let mut remaining = row as u32;
+        let mut indices = vec![0; cells.ranges.len()];
+        for (index, &(start, end)) in indices.iter_mut().zip(&cells.ranges).rev() {
+            *index = start + remaining % (end - start);
+            remaining /= end - start;
+        }
+        let field = |axis: usize, base: f32| {
+            if let Some(expr) = &cells.expressions[axis] {
+                value(expr, &indices)
+            } else {
+                cells.columns[axis].as_ref().map_or(base, |c| c[row])
+            }
+        };
         let root = super::pose::Pose {
             position: std::array::from_fn(|i| field(i, cells.root.position[i])),
             rotation: std::array::from_fn(|i| field(i + 3, cells.root.rotation[i])),
@@ -1146,4 +1182,107 @@ fn scene_loops_expand_when_instances_need_their_own_entities() {
     let expected = codes(crate::lower(&source));
     assert!(!expected.is_empty());
     assert_eq!(codes(crate::lower_compact(&source)), expected);
+}
+
+#[test]
+fn billion_root_scenes_cull_only_local_poses() {
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let scratch = Scratch::new();
+    for dimensions in 1..=3 {
+        let bounds = [(1_000_000, 1_000_000_000), (1_000, 31_623), (100, 1_000)];
+        let (small, large) = bounds[dimensions - 1];
+        let loops = |size| {
+            let mut scene = String::from(
+                r#"
+                use engine;
+                screen : Window { camera : Camera3d {} }
+                prefab Tower : Spatial {
+                    Cube { scale: {0.5, 2, 0.5} }
+                    Cone { position: {0, 2, 0} }
+                }
+                tag Mark()
+                for i in 0..4 { _ { Mark } }
+                system Immediate in Startup { for e: entity, Mark { println(1); } }
+            "#,
+            );
+            let mut axes = ["0".to_string(), "0".to_string(), "0".to_string()];
+            for axis in 0..dimensions {
+                let name = ["z", "x", "y"][axis];
+                scene.push_str(&format!("for {name} in 0..{size} {{"));
+                axes[axis] = format!("{}({name} * 4)", if axis == 0 { "-" } else { "" });
+            }
+            let [z, x, y] = axes;
+            let base = if dimensions == 1 { "Cube" } else { "Tower" };
+            scene.push_str(&format!("{base} {{ position: {{{x}, {y}, {z}}} }}"));
+            scene.push_str(&"}".repeat(dimensions));
+            scene
+        };
+        let build = |size| {
+            let scene = loops(size);
+            crate::native::compile(&source(&scene)).unwrap()
+        };
+        let small_c = build(small);
+        let large_c = build(large);
+        assert!(small_c.len().abs_diff(large_c.len()) < 128);
+        let run = |code: &str| {
+            let code = code
+                .replace(
+                    "typedef struct { eng_pose pose; uint8_t slice; }",
+                    "static uint32_t examined;
+typedef struct { eng_pose pose; uint8_t slice; }",
+                )
+                .replace(
+                    "    if (!width) {",
+                    "    if (!width) {
+        ++examined;",
+                )
+                .replace(
+                    "eng_present();",
+                    r#"
+                    const eng_frustum frustum = {.matrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
+                        .near = 0.1f, .far = 24,
+                        .side_x = 0.707107f, .side_y = 0.707107f,
+                        .limit_x = 0.707107f, .limit_y = 0.707107f};
+                    eng_cell_cull cull = {.frustum = &frustum, .set = eng_scene.sets,
+                        .focal = 400, .radius = 3};
+                    eng_cull_cells(&cull);
+                    uint64_t digest = 0;
+                    for (size_t row = 0; row < eng_retained_count; ++row) {
+                        uint32_t bits[3];
+                        memcpy(bits, &eng_retained_cells[row].pose.position, sizeof(bits));
+                        digest += ((uint64_t)bits[0] * 37 + bits[1]) * 31 + bits[2];
+                    }
+                    printf("%llu\n", (unsigned long long)digest);
+                    printf("%u %zu\n", examined, eng_retained_count);
+                    eng_present();
+                "#,
+                );
+            let program = scratch.build(&code, Optimization::O3);
+            success(
+                Command::new(program)
+                    .args(["--ticks", "1"])
+                    .output()
+                    .unwrap(),
+            )
+        };
+        let small = run(&small_c);
+        let large = run(&large_c);
+        assert_eq!(small, large);
+        let output = String::from_utf8(large).unwrap();
+        let coverage = output
+            .lines()
+            .last()
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|part| part.parse::<u32>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(output.lines().filter(|line| *line == "1").count(), 4);
+        assert!(coverage[1] > 0 && coverage[0] < 10_000, "{coverage:?}");
+    }
 }

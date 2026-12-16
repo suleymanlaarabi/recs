@@ -67,11 +67,13 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
         Target::Local(local) => match ix.local(local).kind {
             LocalKind::Param | LocalKind::ParamRef => (7, READONLY),
             LocalKind::ParamMut => (7, 0),
-            LocalKind::Let => (8, READONLY),
+            LocalKind::Let | LocalKind::SceneIteration => (8, READONLY),
             _ => (8, 0),
         },
         Target::Builtin(builtin) => match builtin {
             Builtin::Startup | Builtin::Update | Builtin::Shutdown => (0, LIBRARY),
+            Builtin::Engine => (0, LIBRARY),
+            Builtin::WindowSize | Builtin::LookAtProperty => (9, LIBRARY),
             Builtin::Type => (1, LIBRARY),
             Builtin::Time => (8, LIBRARY | READONLY),
             Builtin::Delta | Builtin::Elapsed => (9, LIBRARY | READONLY),

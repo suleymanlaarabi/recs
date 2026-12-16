@@ -50,6 +50,9 @@ pub fn keyword(word: &str) -> Option<&'static str> {
 
 pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
     match builtin {
+        Builtin::Engine => ("use engine;", "Imports the built-in engine declarations into this file, including windows, cameras, scene prefabs, and input functions. Import it once per file."),
+        Builtin::WindowSize => ("size: {width, height}", "Sets the initial width and height in logical pixels. Both dimensions are `u32`."),
+        Builtin::LookAtProperty => ("look_at: Vec3", "Orients the entity toward a point in the parent's coordinate space."),
         Builtin::Min => ("fn min(a: T, b: T) -> T", "The smaller of two numbers of the same type."),
         Builtin::Max => ("fn max(a: T, b: T) -> T", "The larger of two numbers of the same type."),
         Builtin::Sqrt => ("fn sqrt(value: F) -> F", "Square root. Keeps the float type of its argument."),
@@ -67,6 +70,16 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
         Builtin::Shutdown => ("phase Shutdown", "Runs once at normal shutdown, after `stop` or an interrupt."),
         Builtin::Type => ("type", "A built-in type."),
     }
+}
+
+pub fn engine(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Window" => "Configures a native window. In `name : Window { ... }`, use `size: {width, height}` for its initial size in logical pixels and `clear` for its background. Attach a camera with `(View, camera)`.",
+        "Camera3d" => "Configures a perspective camera. Its view comes from the entity's `Transform3d`. A `View` relation attaches it to a window.",
+        "DirectionalLight" => "Lights the scene from a fixed direction. The entity's rotation sets the direction.",
+        "Color" => "An RGB color with three 8-bit channels. A literal such as `#afdbea` initializes all three channels.",
+        _ => return None,
+    })
 }
 
 pub fn primitive(name: &str) -> Option<&'static str> {

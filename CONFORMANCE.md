@@ -436,22 +436,91 @@ python3 examples/measure-native.py --phase4-baseline /path/to/353bdc3/recs \
 
 ## Repeated scenes and engine rendering
 
-- A root scene loop has one representative instance in the HIR. The compiler
-  evaluates only the values that depend on loop variables for each iteration.
-  Programs whose instances differ in shape, or whose evaluation fails, use the
-  full expansion and keep its diagnostics.
+- A regular root scene loop keeps one representative instance, its checked
+  index ranges and a value plan per varying field. A proved finite `f32`
+  expression preserves the original operation order and rounding. The
+  fallback can evaluate values into bounded columns or expand a group
+  when it needs individual entities. Unrelated groups keep their plans.
 - A loop is frozen when no query can match its entities and no host service
-  reads them. Frozen entities have no ECS rows. The engine combines template
-  leaves with root poses in the vertex shader.
-- Frozen loops also require root scales that compose exactly. A nonuniform
-  root scale above a rotated child uses the full expansion.
+  reads them. Frozen entities have no ECS rows. The engine culls index
+  ranges by enclosing their root positions and scaled templates. It
+  uploads visible poses and reuses the draw lists and buffers until the view
+  or scene changes.
+- A template can share child poses when composition permits it. A nonuniform
+  root scale above a rotated child still uses expansion.
 
-[Differential tests](src/native/tests.rs) compare the mesh, layers, position and
-radius of each frozen instance with the expanded program, and check each condition
-that requires expansion. The [CLI tests](tests/native_cli.rs) check that
-`recs run` reuses an executable only for the same program and options.
+The native tests compare mesh, layers, position and radius against expansion.
+The scale test compiles a line, surface and volume with roughly one million
+and one billion roots. It also checks the count and position digest after
+culling and runs an observing query over a neighboring expanded group.
+The frontend tests check the source span for a logical capacity failure.
+[Native tests](src/native/tests.rs) · [Frontend tests](tests/frontend.rs)
 
-### Release measurements
+### Compact range measurements
+
+The camera uses a 320 × 240 view, a far plane of 24 and a fixed pose at the
+origin. Roots are spaced four units apart along each active axis, starting
+at the origin and extending along negative Z, then positive X and Y. Each
+root shares a two-mesh template. GCC 16.2.1 compiled the emitted C with
+`-O3` on x86-64. Startup uses `--ticks 0`.
+
+| Shape | Roots | C bytes | Executable bytes | GCC ms | Startup ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Line | 1,000,000 | 213,326 | 77,784 | 559 | 0.61 |
+| Line | 1,000,000,000 | 213,344 | 77,784 | 552 | 0.49 |
+| Surface | 1,000,000 | 213,410 | 77,776 | 528 | 0.56 |
+| Surface | 1,000,014,129 | 213,421 | 77,776 | 551 | 0.55 |
+| Volume | 1,000,000 | 213,502 | 77,776 | 536 | 0.67 |
+| Volume | 1,000,000,000 | 213,512 | 77,776 | 552 | 0.61 |
+
+With in-process timing, the median frontend and scene planning stage took
+341–350 µs across these inputs. Native lowering and verification took
+111–113 µs, and C emission took 331–361 µs. Each value is the median of
+seven runs on CPU 2.
+
+Peak RSS was 13.5–14.0 MiB for the build frontend and virtual startup,
+and 78.6–79.1 MiB for GCC. These are process peaks. No initial buffers are
+allocated from the logical root count. In the SDL GPU run, both volumes
+examined and retained 89 roots and uploaded 4,272 bytes of poses. The
+cell buffer requested 6,408 bytes of capacity in both runs. The larger
+volume tested 309 index boxes, compared with 269. The stable view culled
+once during 60 ticks. Peak DRM resident system memory on the integrated
+GPU was 42,336 KiB and 42,348 KiB respectively, including driver and other
+rendering resources.
+
+GCC emits direct float arithmetic in the pose and range helpers. The
+shared range walker dispatches to the selected set's bounds evaluator per
+visited box and to its pose evaluator per accepted singleton. The retained
+array can grow when the view reaches a new visibility high-water mark.
+
+### Mutable storage prototype
+
+Run the following command on a fixed CPU. The prototype checks implicit
+handles, first page allocation, point reads and writes, movement and
+retirement, and scans over runs split by location exceptions.
+
+```sh
+gcc -O3 -Wall -Wextra -Werror examples/native-performance/regular-storage.c -o target/regular-storage
+taskset -c 2 target/regular-storage 1000000
+objdump -d --disassemble=dense_kernel target/regular-storage
+```
+
+Over five runs on CPU 2, the median first scattered write took 4.93 µs.
+A batch of 100,000 already-bound stores took 11.7 µs, and 100,000 point
+writes binding an existing page took 83.6 µs. The first movement took
+3.58 µs, including allocation of the location page. Dense materialization
+took 0.66 ms.
+
+Both dense runs updated a million rows 100 times and produced the same
+digest and final column. The prototype took 13.56 ms against 13.56 ms for
+direct C using the same typed kernel. Median hardware counters were
+63.7 million versus 63.4 million cycles, 112 versus 106 branch misses,
+and 2,167 versus 1,009 cache misses. Cache counts varied across runs.
+GCC vectorized the loads, additions and stores. The dense loop has no
+per-row storage lookup, allocation or indirect call. Native integration
+is tracked in the roadmap. [Prototype](examples/native-performance/regular-storage.c)
+
+### Earlier release measurements
 
 `main.ecs` repeats a 126-entity island on a 60 × 60 grid, 453,603 entities in
 total. The host is an Intel Core Ultra 9 185H with its integrated Arc GPU, GCC

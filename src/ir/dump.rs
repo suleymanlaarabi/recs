@@ -30,6 +30,7 @@ impl Hir {
         }
         tables!(
             self,
+            instances,
             fields,
             variants,
             locals,

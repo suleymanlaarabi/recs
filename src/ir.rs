@@ -392,16 +392,43 @@ pub enum Trigger {
 /// instance. Columns hold the initial values that change between instances.
 #[derive(Clone, Debug)]
 pub(crate) struct InstanceSet {
+    pub span: Span,
     pub declarations: std::ops::Range<u32>,
     pub count: u32,
+    pub ranges: Vec<(u32, u32)>,
     pub varying: Vec<Varying>,
 }
 
-/// An initial component value, as one column of raw bits per scalar field.
+/// An initial component value with one plan per scalar field.
 #[derive(Clone, Debug)]
 pub(crate) struct Varying {
     pub entry: u32,
     pub columns: Vec<Vec<u64>>,
+    pub expressions: Vec<SceneFloat>,
+}
+
+/// A finite f32 expression with bounds proved for the entire loop domain.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SceneFloat {
+    pub bounds: [f32; 2],
+    pub expression: SceneExpr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SceneExpr {
+    Constant(f32),
+    Index(usize, bool),
+    Negate(Box<SceneFloat>),
+    Binary(crate::syntax::ast::Binary, Box<SceneFloat>, Box<SceneFloat>),
+}
+
+impl SceneFloat {
+    pub fn constant(value: f32) -> Self {
+        Self {
+            bounds: [value; 2],
+            expression: SceneExpr::Constant(value),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -409,6 +436,7 @@ pub struct Hir {
     pub(crate) instances: Vec<InstanceSet>,
     /// A set cannot be evaluated from one template. Expand the source instead.
     pub needs_expansion: bool,
+    pub(crate) expansion_ranges: Vec<Span>,
     pub(crate) engine: Option<Engine>,
     pub analysis: Analysis,
     pub declarations: Vec<Declaration>,

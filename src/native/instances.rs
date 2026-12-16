@@ -1,7 +1,9 @@
 //! Entities of a scene loop that no program work can observe. They need no
-//! ECS storage. Rendering reads one template and the pose of each root.
+//! ECS storage. Rendering shares the template and computes the retained root poses.
 use super::pose::Pose;
-use crate::ir::{Constant, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, StaticKey};
+use crate::ir::{
+    Constant, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, SceneFloat, StaticKey,
+};
 use crate::syntax::ast::Filter;
 
 pub(super) struct Leaf {
@@ -18,18 +20,29 @@ pub(super) struct Cells {
     pub root: Pose,
     /// Columns for position, rotation and scale. Absent ones use the root.
     pub columns: [Option<Vec<f32>>; 10],
+    pub expressions: [Option<SceneFloat>; 10],
+    pub ranges: Vec<(u32, u32)>,
 }
 
 /// Remove every instance set from the initial world, or return `None` when
 /// one of them needs individual entities.
+#[cfg(test)]
 pub(super) fn freeze(hir: &mut Hir) -> Option<Vec<Cells>> {
+    freeze_selected(hir).ok()
+}
+
+pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Vec<Cells>, Vec<crate::source::Span>> {
     let mut cells = Vec::new();
+    let mut rejected = Vec::new();
     for set in &hir.instances {
         let members = set.declarations.start as usize..set.declarations.end as usize;
-        if members.clone().any(|index| observed(hir, index)) {
-            return None;
+        if members.clone().any(|index| observed(hir, index)) || plan(hir, set, &mut cells).is_none()
+        {
+            rejected.push(set.span);
         }
-        plan(hir, set, &mut cells)?;
+    }
+    if !rejected.is_empty() {
+        return Err(rejected);
     }
     for set in std::mem::take(&mut hir.instances) {
         for index in set.declarations {
@@ -37,7 +50,7 @@ pub(super) fn freeze(hir: &mut Hir) -> Option<Vec<Cells>> {
             hir.declaration_info[index as usize].kind = DeclarationKind::Prefab;
         }
     }
-    Some(cells)
+    Ok(cells)
 }
 
 fn entries(hir: &Hir, index: usize) -> impl Iterator<Item = (u32, crate::ir::InitialEntry)> + '_ {
@@ -112,7 +125,6 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
     };
     let start = output.len();
     let mut nodes: Vec<Node> = Vec::with_capacity(set.declarations.len());
-    let mut roots = Vec::new();
     for index in set.declarations.clone() {
         let index = index as usize;
         let mut local = None;
@@ -170,6 +182,8 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                     count: set.count,
                     root: pose,
                     columns: Default::default(),
+                    expressions: Default::default(),
+                    ranges: set.ranges.clone(),
                 };
                 for (target, bits) in cells
                     .columns
@@ -184,8 +198,16 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                         );
                     }
                 }
+                for (target, expr) in cells
+                    .expressions
+                    .iter_mut()
+                    .zip(columns.iter().flat_map(|value| &value.expressions))
+                {
+                    if !matches!(expr.expression, crate::ir::SceneExpr::Constant(_)) {
+                        *target = Some(expr.clone());
+                    }
+                }
                 output.push(cells);
-                roots.push(local.is_some());
                 Node {
                     root: output.len() - 1,
                     pose: Pose::default(),
@@ -242,31 +264,58 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
 }
 
 impl Cells {
-    fn values(&self, axis: usize) -> impl Iterator<Item = f32> + '_ {
-        let base = match axis {
-            0..3 => self.root.position[axis],
-            3..7 => self.root.rotation[axis - 3],
-            _ => self.root.scale[axis - 7],
-        };
-        let column = self.columns[axis].as_deref().unwrap_or_default();
-        let fixed = column.is_empty().then_some(base);
-        column.iter().copied().chain(fixed)
+    pub fn fields(&self) -> [f32; 10] {
+        let [x, y, z] = self.root.position;
+        let [a, b, c, d] = self.root.rotation;
+        let [sx, sy, sz] = self.root.scale;
+        [x, y, z, a, b, c, d, sx, sy, sz]
     }
 
-    /// An odd number of negative axes reverses triangle winding.
-    pub fn mirrored(&self, row: usize) -> bool {
-        (0..3)
-            .map(|axis| {
-                self.columns[axis + 7]
-                    .as_ref()
-                    .map_or(self.root.scale[axis], |column| column[row])
-            })
-            .product::<f32>()
-            < 0.
+    fn values(&self, axis: usize) -> impl Iterator<Item = f32> + '_ {
+        let fixed = self.fields()[axis];
+        self.columns[axis]
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.expressions[axis].iter().flat_map(|expr| expr.bounds))
+            .chain(
+                (self.columns[axis].is_none() && self.expressions[axis].is_none()).then_some(fixed),
+            )
+    }
+
+    pub fn irregular(&self) -> bool {
+        self.columns.iter().any(Option::is_some)
+    }
+
+    /// Either winding can occur when the range proof cannot determine the sign.
+    pub fn mirrored(&self) -> bool {
+        if self.irregular() {
+            return (0..self.count as usize).any(|row| {
+                (0..3)
+                    .filter(|&axis| {
+                        self.columns[axis + 7]
+                            .as_ref()
+                            .map_or(self.root.scale[axis], |c| c[row])
+                            < 0.
+                    })
+                    .count()
+                    % 2
+                    == 1
+            });
+        }
+        (7..10)
+            .filter(|&axis| self.values(axis).any(|v| v < 0.))
+            .count()
+            % 2
+            == 1
     }
 
     fn uniform_scale(&self) -> bool {
         let axes = &self.columns[7..];
+        let exprs = &self.expressions[7..];
+        if exprs.iter().any(Option::is_some) {
+            return exprs[0].is_some() && exprs[0] == exprs[1] && exprs[1] == exprs[2];
+        }
         if axes.iter().all(Option::is_none) {
             let [x, y, z] = self.root.scale;
             return x == y && y == z;
@@ -279,8 +328,31 @@ impl Cells {
         let finite = [0, 1, 2, 7, 8, 9]
             .into_iter()
             .all(|axis| self.values(axis).all(f32::is_finite));
-        let nonzero = (7..10).all(|axis| self.values(axis).all(|value| value != 0.));
-        let rotations = if self.columns[3..7].iter().all(Option::is_none) {
+        let nonzero = (7..10).all(|axis| {
+            self.values(axis).all(|value| value != 0.)
+                && self.expressions[axis].as_ref().is_none_or(|expr| {
+                    let [lo, hi] = expr.bounds;
+                    lo > 0. || hi < 0.
+                })
+        });
+        let rotations = if self.expressions[3..7].iter().any(Option::is_some) {
+            // Prove the quaternion norm remains normal before normalizing it.
+            let (mut min, mut max) = (0., 0.);
+            for axis in 3..7 {
+                let [lo, hi] = self.expressions[axis]
+                    .as_ref()
+                    .map_or([self.fields()[axis]; 2], |expr| expr.bounds);
+                let closest = if lo <= 0. && hi >= 0. {
+                    0.
+                } else {
+                    lo.abs().min(hi.abs())
+                };
+                let farthest = lo.abs().max(hi.abs());
+                min += closest * closest;
+                max += farthest * farthest;
+            }
+            min.sqrt().is_normal() && max.is_finite()
+        } else if self.columns[3..7].iter().all(Option::is_none) {
             self.root.normalized().is_some()
         } else {
             (0..self.count as usize).all(|row| {
@@ -297,6 +369,32 @@ impl Cells {
                 .is_some()
             })
         };
-        (finite && nonzero && rotations).then_some(())
+        // Template composition must also keep the expanded world poses finite.
+        let max_scale = (7..10)
+            .map(|axis| self.values(axis).map(f32::abs).fold(0., f32::max))
+            .fold(0., f32::max);
+        let max_position = (0..3)
+            .map(|axis| self.values(axis).map(f32::abs).fold(0., f32::max))
+            .fold(0., f32::max);
+        let finite_world = self.leaves.iter().all(|leaf| {
+            let max = f64::from(f32::MAX);
+            let scale = f64::from(max_scale);
+            let offset = leaf
+                .pose
+                .position
+                .iter()
+                .map(|&x| f64::from(x).abs())
+                .sum::<f64>();
+            let largest = leaf
+                .pose
+                .scale
+                .iter()
+                .map(|&x| f64::from(x).abs())
+                .fold(0., f64::max);
+            // Bound the offset rotated by a normalized quaternion, with room
+            // for rounding during each product and addition.
+            f64::from(max_position) + offset * scale * 2. <= max && largest * scale <= max
+        });
+        (finite && nonzero && rotations && finite_world).then_some(())
     }
 }

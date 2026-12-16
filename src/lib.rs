@@ -20,12 +20,20 @@ pub fn lower(source: &source::Source<'_>) -> Result<ir::Hir, Vec<source::Diagnos
 /// Lower a source without unrolling its root scene loops. Programs whose
 /// instances cannot share one template are expanded as by `lower`.
 pub fn lower_compact(source: &source::Source<'_>) -> Result<ir::Hir, Vec<source::Diagnostic>> {
-    let ast = parse_compact(source)?;
-    let hir = analyze(source, &ast)?;
-    if hir.needs_expansion {
-        lower(source)
-    } else {
-        Ok(hir)
+    lower_selected(source, &mut Vec::new())
+}
+
+fn lower_selected(
+    source: &source::Source<'_>,
+    expanded: &mut Vec<source::Span>,
+) -> Result<ir::Hir, Vec<source::Diagnostic>> {
+    loop {
+        let ast = syntax::parse_selected(source, expanded)?;
+        let mut hir = analyze(source, &ast)?;
+        if !hir.needs_expansion {
+            return Ok(hir);
+        }
+        expanded.append(&mut hir.expansion_ranges);
     }
 }
 

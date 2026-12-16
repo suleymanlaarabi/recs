@@ -56,7 +56,7 @@ prefab TriangularPrism : Mesh3d {
 }
 
 struct PhysicalKeys(A: u16 = 4, D: u16 = 7, S: u16 = 22, W: u16 = 26,
-                    Escape: u16 = 41, Space: u16 = 44,
+                    Escape: u16 = 41, LeftShift: u16 = 225, RightShift: u16 = 229, Space: u16 = 44,
                     Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82)
 struct MouseButtons(Left: u16 = 1, Middle: u16 = 2, Right: u16 = 3)
 const Key = PhysicalKeys {};

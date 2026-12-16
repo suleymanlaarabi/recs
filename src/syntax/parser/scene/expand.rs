@@ -1,5 +1,6 @@
 use super::values::Bindings;
 use super::*;
+use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
 const MAX_ENTITIES: usize = 1_000_000;
 const MAX_ITERATIONS: usize = 1_000_000;
@@ -12,6 +13,7 @@ struct Expansion {
     active: Vec<Symbol>,
     count: usize,
     iterations: usize,
+    compact_entities: u64,
     exhausted: bool,
     records: HashMap<Symbol, List<Field>>,
     bounds: HashMap<ExprId, Option<u32>>,
@@ -20,6 +22,8 @@ struct Expansion {
     /// Constants whose value changes between instances of the current set.
     varying: std::collections::HashSet<Symbol>,
     in_set: bool,
+    expand_loop_depth: usize,
+    varying_shape: bool,
     slots: usize,
     sets: Vec<InstanceSet>,
 }
@@ -73,10 +77,10 @@ fn component(entry: &Entry) -> Option<Symbol> {
 }
 
 impl<T: TokenStream> Parser<'_, T> {
-    pub(in crate::syntax::parser) fn expand_scenes(&mut self) {
+    pub(in crate::syntax::parser) fn expand_scenes(&mut self) -> Scenes {
         let scenes = std::mem::take(&mut self.scenes);
         if !self.diagnostics.is_empty() {
-            return;
+            return scenes;
         }
         if self.ast.engine.is_none()
             && scenes.paths.is_empty()
@@ -97,7 +101,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 .iter()
                 .any(|(i, _)| matches!(self.ast.declarations[*i].kind, Decl::Prefab { .. }))
         {
-            return;
+            return scenes;
         }
         let mut expansion = Expansion::default();
         for (_, node) in self.ast.declarations() {
@@ -111,12 +115,12 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         let original = self.ast.declarations.len();
-        for (index, scene) in scenes.roots {
+        for &(index, ref scene) in &scenes.roots {
             if matches!(self.ast.declarations[index].kind, Decl::Prefab { .. }) {
-                self.prepare_prefab(&expansion, index, &scene);
+                self.prepare_prefab(&expansion, index, scene);
             } else {
                 let mut entities = Vec::new();
-                self.instantiate(&mut expansion, &mut entities, &scene, &Scope::default());
+                self.instantiate(&mut expansion, &mut entities, scene, &Scope::default());
                 self.install(entities, Some(index));
             }
         }
@@ -134,14 +138,14 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ast.instances.push(set);
         }
         self.install(grouped, None);
-        for (id, scene) in scenes.spawns {
+        for &(id, ref scene) in &scenes.spawns {
             let mut entities = Vec::new();
             expansion.constructor = Some(Constructor::default());
             let caller = Scope {
                 caller: true,
                 ..Scope::default()
             };
-            self.instantiate(&mut expansion, &mut entities, &scene, &caller);
+            self.instantiate(&mut expansion, &mut entities, scene, &caller);
             self.spawn_tree(id, entities, expansion.constructor.take().unwrap());
         }
         if self.ast.engine.is_some() && self.symbols.contains_key("__engine_parent") {
@@ -175,7 +179,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
-        self.resolve_paths(&expansion, scenes.paths);
+        self.resolve_paths(&expansion, &scenes.paths);
         if self.ast.engine.is_some() {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
@@ -186,6 +190,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             self.ast.engine_start += extra;
         }
+        scenes
     }
 
     fn install(&mut self, entities: Vec<Entity>, index: Option<usize>) {
@@ -262,7 +267,7 @@ impl<T: TokenStream> Parser<'_, T> {
         };
     }
 
-    fn resolve_paths(&mut self, expansion: &Expansion, paths: Vec<(Name, Vec<Name>)>) {
+    fn resolve_paths(&mut self, expansion: &Expansion, paths: &[(Name, Vec<Name>)]) {
         if expansion.paths.is_empty() && paths.is_empty() {
             return;
         }
@@ -305,22 +310,10 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.ast.engine.is_none() {
             return;
         }
-        let properties: &[&'static str] = if self.is(base, "Window") {
-            &[
-                "title",
-                "size",
-                "width",
-                "height",
-                "clear",
-                "close_on_request",
-            ]
-        } else if self.is(base, "Camera3d") {
-            &["fov_y_degrees", "near", "far"]
-        } else if self.is(base, "DirectionalLight") {
-            &["color", "intensity", "priority"]
-        } else {
+        let properties = scene_properties(|key| self.is(base, key));
+        if properties.is_empty() {
             return;
-        };
+        }
         for key in properties {
             let name = self.known_name(key, base.span);
             instance.aliases.push(Alias {
@@ -332,7 +325,7 @@ impl<T: TokenStream> Parser<'_, T> {
         instance.base = None;
         if !self.is(base, "Window") {
             let component = self.known_name("Transform3d", base.span);
-            for key in ["position", "rotation", "scale", "look_at"] {
+            for key in TRANSFORM_PROPERTIES {
                 let name = self.known_name(key, base.span);
                 instance.aliases.push(Alias {
                     name,
@@ -653,12 +646,12 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         }
         expansion.count += 1;
-        let engine_kind = self.ast.engine.is_some()
-            && ["Window", "Camera3d", "DirectionalLight"]
-                .iter()
-                .any(|key| self.is(scene.name, key));
-        let anonymous = scene.base.is_none()
-            && (expansion.prefabs.contains_key(&scene.name.symbol) || engine_kind);
+        if expansion.compact_entities + expansion.count as u64 > u64::from(u32::MAX) {
+            self.issue(span, "scene exceeds entity handle capacity");
+            expansion.exhausted = true;
+            return;
+        }
+        let anonymous = self.anonymous_base(expansion, scene);
         let base = if anonymous {
             Some(scene.name)
         } else {
@@ -773,8 +766,10 @@ impl<T: TokenStream> Parser<'_, T> {
                         },
                     );
                 }
-                Item::Repeat(..)
+                Item::Repeat(var, ..)
                     if self.compact
+                        && !self.expanded_ranges.contains(&var.span)
+                        && expansion.expand_loop_depth == 0
                         && !expansion.in_set
                         && scope.parent.is_none()
                         && expansion.constructor.is_none()
@@ -792,12 +787,15 @@ impl<T: TokenStream> Parser<'_, T> {
                             else {
                                 continue;
                             };
-                            if end.saturating_sub(start) > 65_536 {
+                            if end.saturating_sub(start) as usize
+                                > MAX_ITERATIONS - expansion.iterations
+                            {
                                 self.issue(
                                     var.span,
-                                    "a static range can contain at most 65536 iterations",
+                                    "scene expands to more than one million loop iterations",
                                 );
-                                continue;
+                                expansion.exhausted = true;
+                                return;
                             }
                             range_values = expansion
                                 .ranges
@@ -841,7 +839,9 @@ impl<T: TokenStream> Parser<'_, T> {
                         inner
                             .bindings
                             .insert(var.symbol, self.substitute(value, &scope.bindings));
+                        expansion.expand_loop_depth += 1;
                         self.items(expansion, entities, children, &inner);
+                        expansion.expand_loop_depth -= 1;
                     }
                 }
             }
@@ -857,6 +857,10 @@ impl<T: TokenStream> Parser<'_, T> {
         item: &Item,
         scope: &Scope,
     ) -> bool {
+        let Item::Repeat(var, ..) = item else {
+            unreachable!()
+        };
+        let span = var.span;
         let mut vars: Vec<Symbol> = Vec::new();
         let mut ranges = Vec::new();
         let mut nest = std::slice::from_ref(item);
@@ -872,25 +876,46 @@ impl<T: TokenStream> Parser<'_, T> {
             let (Some(start), Some(end)) = (start, end) else {
                 return true;
             };
-            if end.saturating_sub(start) > 65_536 {
-                self.ast.needs_expansion = true;
+            if end <= start {
                 return true;
             }
             vars.push(var.symbol);
-            ranges.push((start, end.max(start)));
+            ranges.push((start, end));
             nest = children;
         }
-        let count = ranges
-            .iter()
-            .map(|&(a, b)| u64::from(b - a))
-            .product::<u64>();
-        if vars.is_empty() || count < 2 || !self.anonymous(expansion, nest) {
+        if vars.is_empty() || !self.anonymous(expansion, nest) {
             return false;
         }
+        if nest.is_empty() {
+            return true;
+        }
+        let Some(count) = ranges
+            .iter()
+            .try_fold(1u32, |count, &(start, end)| count.checked_mul(end - start))
+        else {
+            self.issue(span, "scene range exceeds entity handle capacity");
+            return true;
+        };
+        if count == 1 {
+            return false;
+        }
+        let mut axis = 0;
+        vars.retain(|var| {
+            let (start, end) = ranges[axis];
+            axis += 1;
+            if end - start != 1 {
+                return true;
+            }
+            let span = self.ast.symbols[var.index()];
+            let number = self.node(span, Expr::Number(Number::Generated(start)));
+            loop_bindings.insert(*var, number);
+            false
+        });
+        ranges.retain(|&(start, end)| end - start != 1);
         let first_slot = expansion.slots;
         expansion.slots += vars.len();
         if expansion.slots > usize::from(u16::MAX) {
-            self.ast.needs_expansion = true;
+            self.ast.expanded_ranges.push(span);
             return true;
         }
         for (offset, (&var, &(value, _))) in vars.iter().zip(&ranges).enumerate() {
@@ -906,24 +931,26 @@ impl<T: TokenStream> Parser<'_, T> {
             bindings: loop_bindings,
         };
         let start = entities.len();
-        let iterations = expansion.iterations;
         expansion.in_set = true;
+        expansion.varying_shape = false;
         self.items(expansion, entities, nest, &inner);
         expansion.in_set = false;
         expansion.varying.clear();
-        let nodes = entities.len() - start;
-        let steps = (expansion.iterations - iterations) as u64 + vars.len() as u64;
-        let total = (expansion.count - nodes) as u64 + count * nodes as u64;
-        if total > MAX_ENTITIES as u64 || iterations as u64 + count * steps > MAX_ITERATIONS as u64
-        {
-            // The exact expansion reports the limit at the entity that exceeds it.
-            self.ast.needs_expansion = true;
+        if expansion.varying_shape {
+            self.ast.expanded_ranges.push(span);
             return true;
         }
-        expansion.count = total as usize;
-        expansion.iterations = iterations + (count * steps) as usize;
+        let nodes = entities.len() - start;
+        // The template consumes the expansion budget once. Logical slots
+        // are checked independently, including every member of each copy.
+        expansion.compact_entities += u64::from(count - 1) * nodes as u64;
+        if expansion.compact_entities + expansion.count as u64 > u64::from(u32::MAX) {
+            self.issue(span, "scene exceeds entity handle capacity");
+            return true;
+        }
         if nodes != 0 {
             expansion.sets.push(InstanceSet {
+                span,
                 ranges,
                 first_slot: first_slot as u16,
                 declarations: start..entities.len(),
@@ -932,12 +959,18 @@ impl<T: TokenStream> Parser<'_, T> {
         true
     }
 
+    fn anonymous_base(&self, expansion: &Expansion, scene: &Scene) -> bool {
+        scene.base.is_none()
+            && (expansion.prefabs.contains_key(&scene.name.symbol)
+                || self.ast.engine.is_some()
+                    && !scene_properties(|key| self.is(scene.name, key)).is_empty())
+    }
+
     // A named entity repeated by a loop is a duplicate declaration.
     fn anonymous(&self, expansion: &Expansion, items: &[Item]) -> bool {
         items.iter().all(|item| match item {
             Item::Entity(scene) => {
-                self.is(scene.name, "_")
-                    || scene.base.is_none() && expansion.prefabs.contains_key(&scene.name.symbol)
+                self.is(scene.name, "_") || self.anonymous_base(expansion, scene)
             }
             Item::With(_, children) | Item::Repeat(_, _, children) => {
                 self.anonymous(expansion, children)
@@ -981,7 +1014,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let expr = self.substitute(expr, bindings);
         if expansion.in_set && self.varies(expr, &expansion.varying) {
             // Instances have different shapes.
-            self.ast.needs_expansion = true;
+            expansion.varying_shape = true;
             return None;
         }
         let node = self.ast.expression(expr);

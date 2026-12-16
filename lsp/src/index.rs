@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use recs::ir::{Hir, Type};
 use recs::source::{Diagnostic, FileId, Source};
 use recs::syntax::ast::*;
+use recs::syntax::{Scene, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
 
 use crate::model::{self, *};
 
@@ -88,6 +89,9 @@ struct Walk<'a, 's> {
     cursor: Option<u32>,
     focus: Option<model::Span>,
     expr_depth: u16,
+    scenes: HashMap<usize, &'a Scene>,
+    spawns: HashMap<ExprId, &'a Scene>,
+    prefabs: HashMap<DefId, &'a Scene>,
 }
 
 fn sp(span: recs::source::Span) -> model::Span {
@@ -97,9 +101,10 @@ fn sp(span: recs::source::Span) -> model::Span {
 impl<'a, 's> Walk<'a, 's> {
     fn new(source: &'a Source<'s>, ast: &'a Ast<'s>, hir: Option<&'a Hir>, cursor: Option<u32>) -> Self {
         let engine_import = ast.engine_import();
+        let generated = ast.editor_scenes().map_or(0..0, |(generated, _)| generated);
         let focus = cursor.and_then(|offset| {
             ast.declarations()
-                .find_map(|(_, node)| (Some(node.span) != engine_import && node.span.start <= offset && offset <= node.span.end).then(|| sp(node.span)))
+                .find_map(|(id, node)| (!generated.contains(&id.index()) && Some(node.span) != engine_import && node.span.start <= offset && offset <= node.span.end).then(|| sp(node.span)))
         });
         let needed = |span: recs::source::Span| {
             Some(span) != engine_import
@@ -129,6 +134,7 @@ impl<'a, 's> Walk<'a, 's> {
             hir,
             ix: Index {
                 types,
+                generated,
                 engine_import: engine_import.map(sp),
                 ..Index::default()
             },
@@ -140,6 +146,9 @@ impl<'a, 's> Walk<'a, 's> {
             cursor,
             focus,
             expr_depth: 0,
+            scenes: HashMap::new(),
+            spawns: HashMap::new(),
+            prefabs: HashMap::new(),
         }
     }
 
@@ -247,7 +256,18 @@ impl<'a, 's> Walk<'a, 's> {
     // ----- declarations ------------------------------------------------------------
 
     fn run(&mut self) {
+        if let Some((generated, scenes)) = self.ast.editor_scenes() {
+            self.scenes.extend(scenes.roots.iter().filter(|(index, _)| *index < generated.start)
+                .map(|(index, scene)| (*index, scene.as_ref())));
+            self.spawns.extend(scenes.spawns.iter().map(|(id, scene)| (*id, scene.as_ref())));
+        }
         // Declarations first: the namespace is global to the file.
+        let prefab_names: std::collections::HashSet<_> = self.ast.declarations()
+            .filter_map(|(_, node)| match node.kind {
+                Decl::Prefab { name, .. } => Some(name.symbol),
+                _ => None,
+            })
+            .collect();
         let count = self.ast.declarations().len();
         for (id, node) in self.ast.declarations() {
             let (kind, name) = match node.kind {
@@ -256,7 +276,16 @@ impl<'a, 's> Walk<'a, 's> {
                 Decl::Relation { name, .. } => (DefKind::Relation, Some(name)),
                 Decl::Event { name, .. } => (DefKind::Event, Some(name)),
                 Decl::Global { mutable, name, .. } => (if mutable { DefKind::Mut } else { DefKind::Const }, Some(name)),
-                Decl::Entity { name, .. } => (DefKind::Entity, Some(name)),
+                Decl::Entity { name, .. } => {
+                    let name = self.scenes.get(&id.index()).map_or(Some(name), |scene| {
+                        let text = self.name_text(scene.name);
+                        let anonymous = scene.base.is_none()
+                            && (prefab_names.contains(&scene.name.symbol)
+                                || self.ix.engine_import.is_some() && !scene_properties(|key| key == text).is_empty());
+                        (!anonymous && text != "_").then_some(scene.name)
+                    });
+                    (DefKind::Entity, name)
+                }
                 Decl::Prefab { name, .. } => (DefKind::Prefab, Some(name)),
                 Decl::Function { name, .. } => (DefKind::Function, Some(name)),
                 Decl::Query { name, .. } => (DefKind::Query, Some(name)),
@@ -296,7 +325,10 @@ impl<'a, 's> Walk<'a, 's> {
                 listed: Vec::new(),
             };
             self.declare_def(def);
-            if !name_text.is_empty() && !(library && name_text.starts_with("__engine_")) {
+            let generated = self.ix.generated.contains(&id.index());
+            if !name_text.is_empty() && !(library && name_text.starts_with("__engine_"))
+                && (!generated || name_text == "ChildOf")
+            {
                 self.ix.globals.entry(name_text).or_insert(id.index() as DefId);
             }
         }
@@ -304,12 +336,39 @@ impl<'a, 's> Walk<'a, 's> {
         for index in 0..count {
             self.members(index);
         }
+        if let Some((_, scenes)) = self.ast.editor_scenes() {
+            for (_, scene) in &scenes.roots {
+                if let Some(id) = self.ix.lookup(self.name_text(scene.name))
+                    && self.ix.def(id).kind == DefKind::Prefab
+                    && (self.ix.def(id).library || self.scenes.get(&(id as usize)).is_some_and(|root| std::ptr::eq(*root, scene.as_ref())))
+                {
+                    self.prefabs.insert(id, scene);
+                }
+            }
+        }
         for index in 0..count {
+            let id = index as DefId;
+            if self.ix.def(id).library {
+                continue;
+            }
+            if let Some(scene) = self.prefabs.get(&id).copied() {
+                self.scene_members(id, scene);
+            }
+        }
+        for index in 0..count {
+            if self.ix.generated.contains(&index) {
+                continue;
+            }
             let node = self.ast.declaration(DeclId::from_index(index));
             if !self.in_focus(node.span) && matches!(node.kind, Decl::System { .. } | Decl::Handler { .. }) {
                 continue;
             }
             self.declaration(index);
+        }
+        self.def = None;
+        self.scope.clear();
+        if let Some((_, scenes)) = self.ast.editor_scenes() {
+            self.scene_items(&scenes.groups, self.text.len() as u32);
         }
         self.query_bindings();
         if self.cursor.is_none() {
@@ -474,20 +533,26 @@ impl<'a, 's> Walk<'a, 's> {
                 let expect = ty.map_or(Type::Error, |t| self.type_ref(t, false));
                 self.expr_record(value, Ctx::value(expect), ty.and_then(|t| self.record_def(t.name)));
             }
-            Decl::Entity { name, base, entries } | Decl::Prefab { name, base, entries } => {
-                if matches!(node.kind, Decl::Prefab { .. }) {
+            Decl::Entity { .. } | Decl::Prefab { .. } => {
+                let Some(scene) = self.scenes.get(&index).copied() else { return };
+                let prefab = matches!(node.kind, Decl::Prefab { .. });
+                let name = scene.name;
+                if prefab {
                     decl_name(self, name, Role::NewName);
+                    for (position, param) in self.ast.fields(scene.params).iter().enumerate() {
+                        self.note(param.name, |_| Role::NewName);
+                        let expect = self.type_ref(param.ty, false);
+                        if let Some(value) = param.default {
+                            self.expr_record(value, Ctx::value(expect), self.ix.record(expect));
+                        }
+                        self.scope.push(self.ix.def(id).params[position]);
+                    }
                 } else if self.at_line_start(name.span.start) {
-                    // A new line at top level starts a declaration. Elsewhere the
-                    // parser only recovered at the placeholder: let the token
-                    // fallback decide.
                     decl_name(self, name, Role::DeclStart);
                 }
+                let base = self.scene_base(scene, prefab);
                 self.decl_ref(id);
-                if let Some(base) = base {
-                    self.global(base, Want::Prefab, |_| Role::Prefab);
-                }
-                let listed = self.entries(entries);
+                let listed = self.scene(scene, base);
                 self.ix.defs[id as usize].listed = listed;
             }
             Decl::Function { name, params, result, body, .. } => {
@@ -741,15 +806,180 @@ impl<'a, 's> Walk<'a, 's> {
         }
     }
 
+    fn scene_members(&mut self, owner: DefId, scene: &Scene) {
+        self.def = Some(owner);
+        for param in self.ast.fields(scene.params) {
+            let ty = self.ix.type_name(self.name_text(param.ty.name));
+            let local = self.declare_local(param.name, LocalKind::Param, sp(scene.span), ty);
+            self.ix.defs[owner as usize].params.push(local);
+        }
+        self.scope.clear();
+        for alias in &scene.aliases {
+            if alias.name.span == alias.field.unwrap_or(alias.component).span {
+                continue;
+            }
+            let ty = self.record_def(alias.component).map_or(Type::Error, |component| {
+                match alias.field {
+                    Some(field) => self.ix.member(component, self.name_text(field))
+                        .map_or(Type::Error, |id| self.ix.def(id).ty),
+                    None => self.record_type(component),
+                }
+            });
+            let id = self.member_def(owner, DefKind::Field, alias.name, sp(alias.name.span), ty, false);
+            self.ix.defs[owner as usize].members.push(id);
+            self.decl_ref(id);
+        }
+    }
+
+    fn is_scene_base(&self, name: Name) -> bool {
+        self.ix.lookup(self.name_text(name)).is_some_and(|id| {
+            let def = self.ix.def(id);
+            def.kind == DefKind::Prefab || def.library && !scene_properties(|key| key == def.name).is_empty()
+        })
+    }
+
+    fn scene_base(&self, scene: &Scene, prefab: bool) -> Option<Name> {
+        scene.base.or_else(|| (!prefab && self.is_scene_base(scene.name)).then_some(scene.name))
+    }
+
+    fn scene(&mut self, scene: &Scene, base: Option<Name>) -> Vec<String> {
+        let base = base.and_then(|name| {
+            match self.global(name, Want::Prefab, |_| Role::Prefab) {
+                Target::Def(id) => Some(id),
+                _ => None,
+            }
+        });
+        if let (Some(owner), Some(base)) = (self.def, base)
+            && self.scenes.get(&(owner as usize)).is_some_and(|root| std::ptr::eq(*root, scene))
+        {
+            self.ix.scene_bases.insert(owner, base);
+        }
+        for arg in &scene.args {
+            let param = arg.name.and_then(|name| {
+                let key = self.name_text(name);
+                let param = base.and_then(|id| self.ix.def(id).params.iter().copied()
+                    .find(|&param| self.ix.local(param).name == key));
+                self.push(sp(name.span), param.map_or(Target::Unresolved, Target::Local), Access::Read, Want::Member);
+                param
+            });
+            let ty = param.map_or(Type::Error, |param| self.ix.local(param).ty);
+            self.expr_record(arg.value, Ctx::value(ty), self.ix.record(ty));
+        }
+        for alias in &scene.aliases {
+            self.global(alias.component, Want::Component, |_| Role::AccessKey);
+            if let Some(field) = alias.field {
+                let member = self.record_def(alias.component)
+                    .and_then(|id| self.ix.member(id, self.name_text(field)));
+                self.push(sp(field.span), member.map_or(Target::Unresolved, Target::Def), Access::Read, Want::Member);
+            }
+        }
+        let listed = self.scene_entries(self.ast.entries(scene.entries), base);
+        self.scene_items(&scene.children, scene.span.end);
+        listed
+    }
+
+    fn scene_items(&mut self, items: &[SceneItem], end: u32) {
+        for item in items {
+            match item {
+                SceneItem::Entity(scene) => {
+                    self.scene(scene, self.scene_base(scene, false));
+                }
+                SceneItem::With(entries, children) => {
+                    self.scene_entries(entries, None);
+                    self.scene_items(children, end);
+                }
+                SceneItem::Repeat(var, iteration, children) => {
+                    let ty = match iteration {
+                        SceneIteration::Range(from, to) => {
+                            let ty = Type::Int { signed: false, bits: 32 };
+                            let span = model::Span::new(self.ast.expression(*from).span.start, self.ast.expression(*to).span.end);
+                            self.ix.scene_ranges.push(span);
+                            for &bound in [from, to] {
+                                self.expr(bound, Ctx::value(ty));
+                            }
+                            ty
+                        }
+                        SceneIteration::List(values) => {
+                            let mut types = values.iter().map(|&value| self.type_of(value));
+                            let first = types.next().unwrap_or(Type::Error);
+                            let ty = if types.all(|ty| ty == first) { first } else { Type::Error };
+                            for &value in values {
+                                self.expr(value, Ctx::value(Type::Error));
+                            }
+                            ty
+                        }
+                    };
+                    let mark = self.scope.len();
+                    self.declare_local(*var, LocalKind::SceneIteration, model::Span::new(var.span.end, end), ty);
+                    self.scene_items(children, end);
+                    self.scope.truncate(mark);
+                }
+            }
+        }
+    }
+
+    fn property(&self, mut base: DefId, key: &str) -> Option<Target> {
+        for _ in 0..48 {
+            let def = self.ix.def(base);
+            if def.library && def.kind == DefKind::Struct {
+                if scene_properties(|name| name == def.name).contains(&key) {
+                    return if def.name == "Window" && key == "size" {
+                        Some(Target::Builtin(Builtin::WindowSize))
+                    } else {
+                        self.ix.member(base, key).map(Target::Def)
+                    };
+                }
+                if def.name != "Window" && !scene_properties(|name| name == def.name).is_empty()
+                    && TRANSFORM_PROPERTIES.contains(&key)
+                {
+                    return if key == "look_at" {
+                        Some(Target::Builtin(Builtin::LookAtProperty))
+                    } else {
+                        self.ix.lookup("Transform3d").and_then(|id| self.ix.member(id, key)).map(Target::Def)
+                    };
+                }
+            }
+            let scene = self.prefabs.get(&base)?;
+            if let Some(alias) = self.ix.member(base, key) {
+                return Some(Target::Def(alias));
+            }
+            if let Some(alias) = scene.aliases.iter().find(|alias| self.name_text(alias.name) == key) {
+                let component = self.ix.lookup(self.name_text(alias.component))?;
+                return match alias.field {
+                    Some(field) => self.ix.member(component, self.name_text(field)).map(Target::Def),
+                    None => Some(Target::Def(component)),
+                };
+            }
+            base = self.ix.lookup(self.name_text(scene.base?))?;
+        }
+        None
+    }
+
     /// World entries of an entity, prefab or spawn. Returns the listed keys.
     fn entries(&mut self, entries: List<Entry>) -> Vec<String> {
+        self.scene_entries(self.ast.entries(entries), None)
+    }
+
+    fn scene_entries(&mut self, entries: &[Entry], base: Option<DefId>) -> Vec<String> {
         let library = self.def.is_some_and(|id| self.ix.def(id).library);
         let mut listed = Vec::new();
-        for entry in self.ast.entries(entries).to_vec() {
+        for entry in entries {
             let record = match entry.key {
                 WorldKey::Component(name) => {
                     if library {
                         listed.push(self.name_text(name).to_owned());
+                        continue;
+                    }
+                    if let Some(target) = base.and_then(|id| self.property(id, self.name_text(name))) {
+                        self.push(sp(name.span), target, Access::Write, Want::Member);
+                        if let Some(value) = entry.value {
+                            let record = match target {
+                                Target::Def(id) if self.ix.def(id).kind == DefKind::Field => self.ix.record(self.ix.def(id).ty),
+                                Target::Def(id) => Some(id),
+                                _ => None,
+                            };
+                            self.expr_record(value, Ctx::value(Type::Error), record);
+                        }
                         continue;
                     }
                     let snapshot = listed.clone();
@@ -1031,6 +1261,10 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn expr_inner(&mut self, id: ExprId, ctx: Ctx) {
+        if let Some(scene) = self.spawns.get(&id).copied() {
+            self.scene(scene, scene.base);
+            return;
+        }
         let node = *self.ast.expression(id);
         match node.kind {
             Expr::Name(name) => self.value_name(name, &ctx),
@@ -1093,6 +1327,9 @@ impl<'a, 's> Walk<'a, 's> {
                 self.expr(target, Ctx::value(Type::Entity));
             }
             Expr::Record { ty, fields } => {
+                if self.slice(sp(node.span)).starts_with('#') {
+                    return;
+                }
                 let record = ty.and_then(|t| {
                     let expect = ctx.expect;
                     self.global(t, Want::Type, |_| Role::Expr {

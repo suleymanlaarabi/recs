@@ -37,7 +37,7 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
         valid(&[context, &[fragment]].concat().join("\n"));
     }
 
-    valid(include_str!("../main.ecs"));
+    recs::parse_compact(&source(include_str!("../main.ecs"))).unwrap();
     let text = include_str!("support/hit.ecs");
     let input = source(text);
     let ast = valid(text);

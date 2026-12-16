@@ -118,6 +118,8 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 - [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
 - [x] Bake fixed scene links and world poses. Test native parent movement, rotated and scaled offsets, leaf updates, reparenting and idle propagation counts.
 - [x] Build graphical executables through GCC with SDL3 and embedded Vulkan shaders. Keep the display out of virtual runs.
+- [x] Keep fixed scene templates and proved finite `f32` pose expressions compact. Cull rectangular index ranges before producing root poses, upload visible cells per view, and reuse visibility until invalidated. Test lines, surfaces, volumes, and prefab children at up to one billion roots.
+- [ ] Extend the proof and template coverage to additional typed expressions and hierarchies. Compare every supported form with the expanded reference and retain a bounded fallback when proof fails.
 - [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
 - [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
@@ -140,6 +142,9 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 - [x] Garantir qu'aucun emprunt actif ne traverse une publication qui déplace ses données.
 - [x] Implémenter relations simples et relations avec données, index des sources et des cibles, et requêtes sur les paires. Garder l’identité des cibles hors des signatures de table. Abaisser les accès et commandes de paire, puis vérifier valeurs par défaut, emprunts, notifications et cibles créées ou supprimées dans le même lot.
 - [x] Bind the deletion, multiplicity, `exclusive` and `acyclic` paths to the relation declaration. Validate dynamic targets and required graph constraints against the preceding commands, including cycles introduced within a batch.
+
+- [x] Prototype a regular value column with implicit slots, sparse page writes, dense materialization, and separate location exceptions. Match the dense scan with direct C and inspect the optimized kernel. Run `gcc -O3 examples/native-performance/regular-storage.c -o target/regular-storage && target/regular-storage 1000000`.
+- [ ] Integrate regular blocks into native mutable queries and publication. Validate mixed regular and materialized runs, internal relations, handle recycling, and ownership and notification order against the expanded world.
 
 The native path binds component transitions and relation indexes before their repeated use.
 Pair-change windows and row subscriptions are covered in sections 3.3 and 3.5.

@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::thread;
 
@@ -15,7 +17,7 @@ use serde_json::Value;
 
 use crate::model::{Access, Index, Span};
 use crate::text::{Encoding, Lines};
-use crate::{actions, complete, diagnostics, hints, hover, index, nav, tokens};
+use crate::{actions, colors, complete, diagnostics, hints, hover, index, nav, tokens};
 
 struct Document {
     text: String,
@@ -83,6 +85,8 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
             retrigger_characters: Some([":", " "].map(String::from).to_vec()),
             ..SignatureHelpOptions::default()
         }),
+        color_provider: Some(true.into()),
+        declaration_provider: Some(DeclarationCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
         references_provider: Some(OneOf::Left(true)),
@@ -406,23 +410,35 @@ impl Server {
                     active_parameter: Some(s.active),
                 }))
             }
-            req::GotoDefinition::METHOD => {
-                let params: GotoDefinitionParams = parse(request.params)?;
-                let uri = params.text_document_position_params.text_document.uri.clone();
-                let (document, offset) = self.at(&params.text_document_position_params)?;
-                let ix = document.index();
-                ok(nav::definition(&ix, offset).map(|span| {
-                    GotoDefinitionResponse::Scalar(Location::new(uri, document.lines.range(&document.text, span)))
-                }))
+            req::DocumentColor::METHOD => {
+                let params: DocumentColorParams = parse(request.params)?;
+                let document = self.document(&params.text_document.uri)?;
+                ok(colors::document(&document.text, &document.lines))
             }
-            req::GotoTypeDefinition::METHOD => {
+            req::ColorPresentationRequest::METHOD => {
+                let params: ColorPresentationParams = parse(request.params)?;
+                ok(colors::presentation(params.color, params.range).into_iter().collect::<Vec<_>>())
+            }
+            req::GotoDeclaration::METHOD | req::GotoDefinition::METHOD | req::GotoTypeDefinition::METHOD => {
+                let type_definition = request.method == req::GotoTypeDefinition::METHOD;
                 let params: GotoDefinitionParams = parse(request.params)?;
                 let uri = params.text_document_position_params.text_document.uri.clone();
+                let encoding = self.encoding;
                 let (document, offset) = self.at(&params.text_document_position_params)?;
                 let ix = document.index();
-                ok(nav::type_definition(&ix, offset).map(|span| {
-                    GotoDefinitionResponse::Scalar(Location::new(uri, document.lines.range(&document.text, span)))
-                }))
+                let destination = if type_definition {
+                    nav::type_definition(&ix, offset)
+                } else {
+                    nav::definition(&ix, offset)
+                };
+                let location = match destination {
+                    Some(nav::Destination::Source(span)) => {
+                        Some(Location::new(uri, document.lines.range(&document.text, span)))
+                    }
+                    Some(nav::Destination::Engine(def)) => engine_location(&ix, def, encoding),
+                    None => None,
+                };
+                ok(location.map(GotoDefinitionResponse::Scalar))
             }
             req::References::METHOD => {
                 let params: ReferenceParams = parse(request.params)?;
@@ -638,6 +654,37 @@ impl Server {
         let offset = document.lines.offset(&document.text, position.position);
         Ok((document, offset))
     }
+}
+
+fn engine_location(ix: &Index, def: Option<crate::model::DefId>, encoding: Encoding) -> Option<Location> {
+    use fluent_uri::enc::{EString, encoder::PathEncoder};
+    use recs::syntax::ENGINE_SOURCE;
+
+    static ENGINE: OnceLock<Option<(Uri, Index)>> = OnceLock::new();
+    let (uri, engine) = ENGINE.get_or_init(|| {
+        let local = std::env::current_exe().ok()?.with_file_name("engine.ecs");
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/syntax/engine.ecs");
+        let path = [local, checkout].into_iter().find(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| text == ENGINE_SOURCE)
+        })?.canonicalize().ok()?;
+        let mut encoded = EString::<PathEncoder>::new();
+        encoded.push(path.as_os_str().as_encoded_bytes());
+        let uri = format!("file://{}", encoded.into_string()).parse().ok()?;
+        Some((uri, index::build(ENGINE_SOURCE, None)))
+    }).as_ref()?;
+    let span = match def {
+        Some(id) => {
+            let def = ix.def(id);
+            let id = match def.parent {
+                Some(parent) => engine.member(engine.lookup(&ix.def(parent).name)?, &def.name)?,
+                None => engine.lookup(&def.name)?,
+            };
+            engine.def(id).name_span
+        }
+        None => Span::default(),
+    };
+    let lines = Lines::new(ENGINE_SOURCE, encoding);
+    Some(Location::new(uri.clone(), lines.range(ENGINE_SOURCE, span)))
 }
 
 fn document_symbol(symbol: &nav::Symbol, text: &str, lines: &Lines) -> DocumentSymbol {

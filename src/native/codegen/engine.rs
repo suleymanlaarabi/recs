@@ -55,7 +55,6 @@ impl C<'_, '_> {
             .flatten();
         let cells = &self.module.engine_cells;
         let leaves: usize = cells.iter().map(|cells| cells.leaves.len()).sum();
-        let count: usize = cells.iter().map(|cells| cells.count as usize).sum();
         self.out.push_str(tree.as_deref().unwrap_or_default());
         self.line(format_args!("ENG_API const eng_program eng_scene = {{"));
         self.indent += 1;
@@ -70,7 +69,7 @@ impl C<'_, '_> {
                 ".leaves = eng_leaves, .groups = eng_groups, .sets = eng_sets,"
             ));
             self.line(format_args!(
-                ".leaf_count = {leaves}, .set_count = {}, .cell_count = {count},",
+                ".leaf_count = {leaves}, .set_count = {},",
                 cells.len()
             ));
         }
