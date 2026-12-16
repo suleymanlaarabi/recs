@@ -43,7 +43,8 @@ fn lowers_the_rfc_examples_and_example_program() {
             valid(&input);
         }
     }
-    let hir = valid(include_str!("../main.ecs"));
+    valid(include_str!("../main.ecs"));
+    let hir = valid(include_str!("support/hit.ecs"));
     assert!(
         hir.flows
             .iter()

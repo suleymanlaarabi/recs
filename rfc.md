@@ -202,6 +202,71 @@ enemy : Monster {
 - Chaque déclaration liste chaque composant ou paire `(relation, cible)` au plus une fois. Après application des surcharges, les relations respectent `exclusive` et `acyclic`.
 - The compiler prepares the prefab template once. Each instance receives independent values. `spawn` evaluates its overrides when it issues the command.
 
+### Entity trees
+
+```ecs
+struct Dimensions(width: f32, height: f32)
+tag Visible()
+
+prefab Panel {
+    Dimensions: {1, 2}
+    expose Dimensions.width
+}
+
+prefab House(span: f32 = 3) {
+    door : Panel { width: span }
+    with Visible {
+        for i in 0..3 {
+            Panel { width: span + i }
+        }
+    }
+}
+
+village {
+    cottage : House(span: 4) {}
+}
+
+query Parts(d: Dimensions, (ChildOf, village.cottage))
+
+system Inspect in Startup {
+    if let d = village.cottage.door[Dimensions] { println(d.width); }
+    let second = spawn House(span: 6) {};
+}
+```
+
+- A nested entity declares a direct child. Each child has its own handle.
+  Nesting supplies `relation ChildOf() exclusive acyclic` when needed.
+  Within an engine scene an explicit declaration must have both modifiers.
+  Reparenting replaces the pair. Despawning a parent detaches its children.
+- `name : Prefab { ... }` names an instance. A bare prefab name followed by
+  a body creates an anonymous instance. Use `_ : Prefab { ... }` for an
+  explicit anonymous name. Other bare identifiers name ordinary entities.
+- Names are unique among siblings. A dotted path identifies a named static
+  entity at compile time. It keeps referring to the original handle after
+  reparenting. Dynamic children can be selected by relation queries.
+- Prefabs inherit children and exposed properties. A child template expands
+  once per instance. Recursive construction and duplicate child names are
+  errors. A composite `spawn` reserves the root and its descendants in
+  parent-first order and returns the root handle. Normal publication rules
+  apply to all the commands.
+- Parameters are typed values. Supply named arguments in parentheses after
+  the prefab name. Missing arguments use their declared defaults or produce
+  an error. Arguments for static entities must be constant. Arguments of a
+  dynamic instance are bound once in parameter order.
+- `expose Component.field` makes the field an initializer property.
+  `expose Component as alias` exposes the whole component. Both allow an
+  explicit alias with `as`. A property patches the corresponding field of
+  the inherited record. A full component entry replaces that record.
+- `with Tag, Component: { ... } { ... }` supplies defaults to the entities
+  directly in its scope. Inner defaults and explicit entries take priority
+  in that order. Defaults do not cross an entity boundary.
+- Scene loops expand at compilation. `for i in 0..4` uses unsigned integer
+  literal bounds and excludes the upper bound. `for x in [-1, 1]` iterates
+  a list in source order. Each iteration has its own value binding. Names
+  must remain unique after expansion. These loops are distinct from query
+  loops inside executable bodies.
+
+
 ## Requêtes
 
 ```ecs
@@ -930,6 +995,38 @@ light { Transform3d: {} DirectionalLight: {} }
 
 ### Scene data
 
+```ecs
+use engine;
+
+screen : Window {
+    size: {960, 540}
+    camera : Camera3d { position: {0, 1, 6} look_at: {0, 0, 0} }
+}
+model : Spatial {
+    rotation: {0, 30deg, 0}
+    Cube { position: {1, 0, 0} scale: 0.5 color: #ff8040 }
+}
+```
+
+- `Spatial` exposes the three fields of `Transform3d`. `Mesh3d` extends
+  it with `Color` exposed as `color`. All primitive prefabs extend `Mesh3d`.
+  A scalar scale supplies all three axes. A positional rotation triple
+  calls `rotation_euler`. The `deg` suffix converts a literal to radians
+  as an `f32`. A six-digit RGB literal such as `#ff8040` builds a `Color`.
+- `Window`, `Camera3d` and `DirectionalLight` in the base position construct
+  entities with the corresponding component and expose its fields.
+  Window `size` sets width and height. Direct camera children create a
+  full-window `View` each. Cameras and lights also have spatial properties.
+  The `look_at` property sets the initial local rotation using the local
+  position, the supplied target and +Y as up.
+- A transform is local to its parent. Rendering combines each parent world
+  pose with its child local pose. Scale multiplies component by component.
+  Rotation is the parent quaternion times the local quaternion. The child
+  offset is scaled, rotated and then translated by the parent. This model
+  uses translation, rotation and scale with no shear. A grouping node
+  without a transform passes its parent pose through. Detaching a child
+  keeps its local values. Queries read and write those local values.
+
 - `Vec3` holds three `f32` coordinates with zero defaults. `Quat` holds
   `x, y, z, w` with the identity as its default. In `Transform3d`, the
   fields are `position`, `rotation` and `scale`. Scale defaults to one
@@ -940,16 +1037,29 @@ light { Transform3d: {} DirectionalLight: {} }
   facing the target. It returns the identity when the direction or up
   vector cannot define the orientation. Both functions support constant
   evaluation.
-- `Cube` is a prefab with `BoxMesh`, `Transform3d` and `Color`. In a query,
-  `Cube` selects `BoxMesh`. That tag draws a centered unit cube with the
-  entity's transform. The cube is white when `Color` is absent.
+- Each primitive prefab adds its mesh tag, `Transform3d` and `Color`.
+  In a query, the prefab name selects its mesh tag.
+
+  | Prefab | Mesh tag | Local geometry |
+  | --- | --- | --- |
+  | `Cube` | `BoxMesh` | Side length 1 |
+  | `Cylinder` | `CylinderMesh` | Radius 0.5 and height 1 along Y, with flat caps |
+  | `Sphere` | `SphereMesh` | Radius 0.5 |
+  | `Torus` | `TorusMesh` | Ring radius 0.375 and tube radius 0.125, with its axis along Y |
+  | `Cone` | `ConeMesh` | Base radius 0.5 at Y = -0.5 and tip at Y = 0.5 |
+  | `TriangularPrism` | `TriangularPrismMesh` | XZ triangle with vertices (-0.5, -0.5), (0.5, -0.5) and (0, 0.5), extruded from Y = -0.5 to Y = 0.5 |
+
+  Each mesh tag on an entity with `Transform3d` draws its own shape.
+  `Transform3d.scale` sets its dimensions from the local geometry.
+  Curved surfaces use fixed tessellation and smooth shading.
+  Shapes are white when `Color` is absent.
   `Color(r, g, b)` holds opaque sRGB bytes, all 255 by default.
 - `DirectionalLight(color, intensity, priority)` defaults to white, one
   and zero. It shines down local -Z and uses the light entity's rotation.
   Each view chooses the matching light with the highest priority and breaks
   ties by ascending entity handle. With a light, the shader adds diffuse
   light to 25% ambient in linear RGB. With an empty light selection,
-  the cube uses its base color.
+  the mesh uses its base color.
 - `RenderLayers(mask: u64 = 1)` controls the layers of an object or light.
   An entity without this component uses mask one. A view includes entities
   with a nonzero intersection between the two masks.
@@ -977,8 +1087,8 @@ light { Transform3d: {} DirectionalLight: {} }
   view dormant until the component returns. Removing an endpoint entity
   removes its relation pairs through the ordinary ECS despawn rule.
 - The engine validates active render parameters and reports invalid data
-  as a native engine error. Box positions and scales must be finite.
-  A box with a zero scale axis draws nothing. Rendered rotations must be
+  as a native engine error. Mesh positions and scales must be finite.
+  A mesh with a zero scale axis draws nothing. Rendered rotations must be
   finite nonzero quaternions. Light intensity must be finite and
   nonnegative.
 

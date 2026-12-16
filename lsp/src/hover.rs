@@ -253,7 +253,7 @@ fn token_hover(text: &str, offset: u32) -> Option<Hover> {
 fn number_markdown(word: &str, number: recs::syntax::ast::Number) -> String {
     use recs::syntax::ast::Number as N;
     let ty = match number {
-        N::Integer => "i32 (or the type the context requires)",
+        N::Integer | N::Generated(_) => "i32 (or the type the context requires)",
         N::Decimal => "f64 (or the float type the context requires)",
         N::I8 => "i8",
         N::I16 => "i16",
@@ -263,7 +263,7 @@ fn number_markdown(word: &str, number: recs::syntax::ast::Number) -> String {
         N::U16 => "u16",
         N::U32 => "u32",
         N::U64 => "u64",
-        N::F32 => "f32",
+        N::Degrees | N::F32 => "f32",
         N::F64 => "f64",
         N::Nanoseconds | N::Microseconds | N::Milliseconds | N::Seconds => "duration",
     };

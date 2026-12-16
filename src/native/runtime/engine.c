@@ -34,8 +34,8 @@ typedef struct {
     float color[4];
 } eng_gpu_instance;
 
-typedef struct { eng_gpu_instance gpu; uint64_t layers; } eng_instance;
-typedef struct { uint32_t start, count; uint64_t layers; } eng_batch;
+typedef struct { eng_gpu_instance gpu; uint64_t layers; uint8_t mesh; } eng_instance;
+typedef struct { uint32_t start, count; uint64_t layers; uint8_t mesh; } eng_batch;
 typedef struct {
     uint64_t id, layers;
     int32_t priority;
@@ -59,7 +59,7 @@ typedef struct {
 typedef struct { SDL_GPUTextureFormat format; SDL_GPUGraphicsPipeline *handle; } eng_pipeline;
 
 static bool eng_virtual, eng_video, eng_had_window, eng_keep_alive, eng_any_close;
-static unsigned eng_dirty = 15;
+static unsigned eng_dirty = ENG_HIERARCHY && !ENG_FIXED_NODES ? 63 : 15;
 static eng_window *eng_windows;
 static size_t eng_window_count, eng_window_capacity;
 static eng_instance *eng_instances;
@@ -73,7 +73,7 @@ static size_t eng_view_count, eng_view_capacity;
 static eng_pipeline *eng_pipelines;
 static size_t eng_pipeline_count, eng_pipeline_capacity;
 static SDL_GPUDevice *eng_device;
-static SDL_GPUBuffer *eng_instances_gpu;
+static SDL_GPUBuffer *eng_instances_gpu, *eng_vertices_gpu, *eng_indices_gpu;
 static SDL_GPUTransferBuffer *eng_upload_buffer;
 static uint32_t eng_gpu_capacity;
 static bool eng_upload;
@@ -440,7 +440,7 @@ static bool eng_finite_vec(eng_vec v)
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
 
-static void eng_rotation_matrix(eng_quat q, float *matrix)
+static eng_quat eng_unit_quat(eng_quat q)
 {
     const float squared = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
     if (squared != 1) {
@@ -455,6 +455,12 @@ static void eng_rotation_matrix(eng_quat q, float *matrix)
             q = (eng_quat){(float)(x / length), (float)(y / length), (float)(z / length), (float)(w / length)};
         }
     }
+    return q;
+}
+
+static void eng_rotation_matrix(eng_quat rotation, float *matrix)
+{
+    const eng_quat q = eng_unit_quat(rotation);
     const float x = q.x, y = q.y, z = q.z, w = q.w;
     const float values[16] = {
         1 - 2 * (y*y + z*z), 2 * (x*y + z*w), 2 * (x*z - y*w), 0,
@@ -465,28 +471,164 @@ static void eng_rotation_matrix(eng_quat q, float *matrix)
     memcpy(matrix, values, sizeof(values));
 }
 
-static void eng_begin_boxes(void)
+#if ENG_HIERARCHY
+// Entity slots are stable between structural publications. Rebuild links
+// only after a structural change, then reuse them for local pose updates.
+typedef struct {
+    eng_pose local, world;
+    uint32_t parent, child, sibling;
+    uint8_t consumers;
+    bool queued, initialized;
+} eng_node;
+
+#if ENG_FIXED_NODES
+static eng_node eng_fixed_nodes[ENG_FIXED_NODES];
+static eng_node *eng_nodes = eng_fixed_nodes;
+static uint32_t eng_updates[ENG_FIXED_NODES];
+#else
+static eng_node *eng_nodes;
+static uint32_t *eng_updates;
+static size_t eng_update_capacity;
+#endif
+static size_t eng_node_capacity = ENG_FIXED_NODES, eng_update_count;
+
+static void eng_reset_tree(void)
+{
+    if (eng_node_capacity)
+        memset(eng_nodes, 0, eng_node_capacity * sizeof(*eng_nodes));
+}
+
+static eng_node *eng_node_at(uint32_t slot)
+{
+#if !ENG_FIXED_NODES
+    if (slot >= eng_node_capacity) {
+        size_t old = eng_node_capacity;
+        eng_nodes = eng_reserve(eng_nodes, &eng_node_capacity, (size_t)slot + 1, sizeof(*eng_nodes));
+        memset(eng_nodes + old, 0, (eng_node_capacity - old) * sizeof(*eng_nodes));
+    }
+#endif
+    eng_node *node = &eng_nodes[slot];
+    if (!node->initialized) {
+        node->initialized = true;
+        node->local = (eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}};
+        node->world = node->local;
+    }
+    return node;
+}
+
+static void eng_parent(uint64_t id, uint64_t parent)
+{
+    uint32_t slot = (uint32_t)id, target = (uint32_t)parent;
+    eng_node_at(slot);
+    eng_node_at(target);
+    eng_node *node = &eng_nodes[slot];
+    if (node->parent)
+        eng_error("a scene entity cannot have multiple parents");
+    node->parent = target + 1;
+    node->sibling = eng_nodes[target].child;
+    eng_nodes[target].child = slot + 1;
+}
+
+static void eng_local(uint64_t id, eng_pose pose)
+{
+    const uint32_t slot = (uint32_t)id;
+    eng_node *node = eng_node_at(slot);
+    if (!memcmp(&node->local, &pose, sizeof(pose)))
+        return;
+    node->local = pose;
+    node->queued = true;
+#if !ENG_FIXED_NODES
+    eng_updates = eng_reserve(eng_updates, &eng_update_capacity, eng_update_count + 1, sizeof(*eng_updates));
+#endif
+    eng_updates[eng_update_count++] = slot;
+}
+
+static eng_pose eng_compose(eng_pose parent, eng_pose local)
+{
+    float m[16];
+    const eng_quat p = eng_unit_quat(parent.rotation), q = local.rotation;
+    eng_rotation_matrix(p, m);
+    const float x = parent.scale.x * local.position.x;
+    const float y = parent.scale.y * local.position.y;
+    const float z = parent.scale.z * local.position.z;
+    return (eng_pose){
+        {parent.position.x + m[0]*x + m[4]*y + m[8]*z,
+         parent.position.y + m[1]*x + m[5]*y + m[9]*z,
+         parent.position.z + m[2]*x + m[6]*y + m[10]*z},
+        {p.w*q.x + p.x*q.w + p.y*q.z - p.z*q.y,
+         p.w*q.y - p.x*q.z + p.y*q.w + p.z*q.x,
+         p.w*q.z + p.x*q.y - p.y*q.x + p.z*q.w,
+         p.w*q.w - p.x*q.x - p.y*q.y - p.z*q.z},
+        {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z}
+    };
+}
+
+static void eng_propagate(void)
+{
+    for (size_t i = 0; i < eng_update_count; ++i) {
+        const uint32_t root = eng_updates[i];
+        if (!eng_nodes[root].queued)
+            continue;
+        // A queued ancestor will visit the entire branch, even when its
+        // transform lives in a later archetype.
+        uint32_t ancestor = eng_nodes[root].parent;
+        while (ancestor && !eng_nodes[ancestor - 1].queued)
+            ancestor = eng_nodes[ancestor - 1].parent;
+        if (ancestor)
+            continue;
+        uint32_t slot = root;
+        for (;;) {
+            eng_node *node = &eng_nodes[slot];
+            node->world = node->parent ? eng_compose(eng_nodes[node->parent - 1].world, node->local) : node->local;
+            node->queued = false;
+            eng_dirty |= node->consumers;
+            if (node->child) {
+                slot = node->child - 1;
+                continue;
+            }
+            while (slot != root && !eng_nodes[slot].sibling)
+                slot = eng_nodes[slot].parent - 1;
+            if (slot == root)
+                break;
+            slot = eng_nodes[slot].sibling - 1;
+        }
+    }
+    eng_update_count = 0;
+}
+
+static eng_pose eng_world_pose(uint64_t id, uint8_t consumer)
+{
+    eng_node *node = &eng_nodes[(uint32_t)id];
+    node->consumers |= consumer;
+    return node->world;
+}
+#endif
+
+static void eng_begin_meshes(void)
 {
     eng_instance_count = 0;
     eng_unsorted = false;
 }
 
-static void eng_add_box(eng_pose pose, eng_color color, uint64_t layers)
+static void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh)
 {
     if (!layers)
         return;
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
-        eng_error("BoxMesh position and scale must be finite");
+        eng_error("Mesh position and scale must be finite");
     if (pose.scale.x == 0 || pose.scale.y == 0 || pose.scale.z == 0)
         return;
     if (eng_instance_count >= UINT32_MAX / sizeof(eng_gpu_instance) - 1)
-        eng_error("too many BoxMesh instances");
+        eng_error("too many mesh instances");
     eng_instances = eng_reserve(eng_instances, &eng_instance_capacity, eng_instance_count + 1,
                                 sizeof(*eng_instances));
-    if (eng_instance_count && eng_instances[eng_instance_count - 1].layers > layers)
-        eng_unsorted = true;
+    if (!eng_unsorted && eng_instance_count) {
+        const eng_instance *last = &eng_instances[eng_instance_count - 1];
+        eng_unsorted = last->mesh > mesh || (last->mesh == mesh && last->layers > layers);
+    }
     eng_instance *instance = &eng_instances[eng_instance_count++];
     instance->layers = layers;
+    instance->mesh = mesh;
     eng_rotation_matrix(pose.rotation, instance->gpu.model);
     float *matrix = instance->gpu.model;
     for (int i = 0; i < 3; ++i) {
@@ -532,8 +674,10 @@ static void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_le
 
 static int eng_instance_order(const void *left, const void *right)
 {
-    uint64_t a = ((const eng_instance *)left)->layers, b = ((const eng_instance *)right)->layers;
-    return (a > b) - (a < b);
+    const eng_instance *a = left, *b = right;
+    if (a->mesh != b->mesh)
+        return (a->mesh > b->mesh) - (a->mesh < b->mesh);
+    return (a->layers > b->layers) - (a->layers < b->layers);
 }
 
 static int eng_view_order(const void *left, const void *right)
@@ -546,18 +690,19 @@ static int eng_view_order(const void *left, const void *right)
     return (a->camera > b->camera) - (a->camera < b->camera);
 }
 
-static void eng_finish_boxes(void)
+static void eng_finish_meshes(void)
 {
     if (eng_unsorted)
         qsort(eng_instances, eng_instance_count, sizeof(*eng_instances), eng_instance_order);
     eng_batch_count = 0;
     for (size_t i = 0; i < eng_instance_count;) {
         const uint64_t mask = eng_instances[i].layers;
+        const uint8_t mesh = eng_instances[i].mesh;
         const size_t start = i++;
-        while (i < eng_instance_count && eng_instances[i].layers == mask)
+        while (i < eng_instance_count && eng_instances[i].mesh == mesh && eng_instances[i].layers == mask)
             ++i;
         eng_batches = eng_reserve(eng_batches, &eng_batch_capacity, eng_batch_count + 1, sizeof(*eng_batches));
-        eng_batches[eng_batch_count++] = (eng_batch){(uint32_t)start, (uint32_t)(i - start), mask};
+        eng_batches[eng_batch_count++] = (eng_batch){(uint32_t)start, (uint32_t)(i - start), mask, mesh};
     }
     eng_upload = true;
 }
@@ -625,7 +770,7 @@ static SDL_GPUShader *eng_shader(SDL_GPUShaderStage stage, const unsigned char *
     };
     SDL_GPUShader *shader = SDL_CreateGPUShader(eng_device, &info);
     if (!shader)
-        eng_sdl_error("cannot create cube shader");
+        eng_sdl_error("cannot create engine shader");
     return shader;
 }
 
@@ -636,16 +781,19 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format)
             return eng_pipelines[i].handle;
     SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, eng_vertex_shader, sizeof(eng_vertex_shader));
     SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, eng_fragment_shader, sizeof(eng_fragment_shader));
-    const SDL_GPUVertexBufferDescription instance = {
-        .slot = 0, .pitch = sizeof(eng_gpu_instance), .input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE
+    const SDL_GPUVertexBufferDescription buffers[] = {
+        {.slot = 0, .pitch = sizeof(eng_gpu_instance), .input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE},
+        {.slot = 1, .pitch = sizeof(eng_vertices[0]), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX}
     };
-    SDL_GPUVertexAttribute attributes[5];
+    SDL_GPUVertexAttribute attributes[7];
     for (uint32_t i = 0; i < 5; ++i)
         attributes[i] = (SDL_GPUVertexAttribute){i, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, i * 16};
+    attributes[5] = (SDL_GPUVertexAttribute){5, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0};
+    attributes[6] = (SDL_GPUVertexAttribute){6, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 3 * sizeof(float)};
     const SDL_GPUColorTargetDescription color = {.format = format};
     const SDL_GPUGraphicsPipelineCreateInfo info = {
         .vertex_shader = vertex, .fragment_shader = fragment,
-        .vertex_input_state = {&instance, 1, attributes, 5},
+        .vertex_input_state = {buffers, 2, attributes, 7},
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .depth_stencil_state = {.enable_depth_test = true, .enable_depth_write = true,
             .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL},
@@ -656,11 +804,42 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format)
     SDL_ReleaseGPUShader(eng_device, vertex);
     SDL_ReleaseGPUShader(eng_device, fragment);
     if (!pipeline)
-        eng_sdl_error("cannot create cube graphics pipeline");
+        eng_sdl_error("cannot create engine graphics pipeline");
     eng_pipelines = eng_reserve(eng_pipelines, &eng_pipeline_capacity, eng_pipeline_count + 1,
                                 sizeof(*eng_pipelines));
     eng_pipelines[eng_pipeline_count++] = (eng_pipeline){format, pipeline};
     return pipeline;
+}
+
+static void eng_upload_meshes(SDL_GPUCommandBuffer *commands)
+{
+    const uint32_t vertex_size = sizeof(eng_vertices);
+    const uint32_t index_size = sizeof(eng_indices);
+    eng_vertices_gpu = SDL_CreateGPUBuffer(eng_device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = vertex_size
+    });
+    eng_indices_gpu = SDL_CreateGPUBuffer(eng_device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = index_size
+    });
+    SDL_GPUTransferBuffer *transfer = SDL_CreateGPUTransferBuffer(eng_device, &(SDL_GPUTransferBufferCreateInfo){
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = vertex_size + index_size
+    });
+    if (!eng_vertices_gpu || !eng_indices_gpu || !transfer)
+        eng_sdl_error("cannot allocate mesh buffers");
+    unsigned char *data = SDL_MapGPUTransferBuffer(eng_device, transfer, false);
+    if (!data)
+        eng_sdl_error("cannot map mesh upload buffer");
+    memcpy(data, eng_vertices, vertex_size);
+    memcpy(data + vertex_size, eng_indices, index_size);
+    SDL_UnmapGPUTransferBuffer(eng_device, transfer);
+
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){transfer, 0},
+        &(SDL_GPUBufferRegion){eng_vertices_gpu, 0, vertex_size}, false);
+    SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){transfer, vertex_size},
+        &(SDL_GPUBufferRegion){eng_indices_gpu, 0, index_size}, false);
+    SDL_EndGPUCopyPass(pass);
+    SDL_ReleaseGPUTransferBuffer(eng_device, transfer);
 }
 
 static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
@@ -679,11 +858,11 @@ static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
             .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = eng_gpu_capacity
         });
         if (!eng_instances_gpu || !eng_upload_buffer)
-            eng_sdl_error("cannot allocate cube buffers");
+            eng_sdl_error("cannot allocate instance buffers");
     }
     eng_gpu_instance *upload = SDL_MapGPUTransferBuffer(eng_device, eng_upload_buffer, true);
     if (!upload)
-        eng_sdl_error("cannot map cube upload buffer");
+        eng_sdl_error("cannot map instance upload buffer");
     upload[0] = (eng_gpu_instance){0};
     for (size_t i = 0; i < eng_instance_count; ++i)
         upload[i + 1] = eng_instances[i].gpu;
@@ -764,6 +943,8 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         };
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
         SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format));
+        SDL_BindGPUVertexBuffers(pass, 1, &(SDL_GPUBufferBinding){eng_vertices_gpu, 0}, 1);
+        SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){eng_indices_gpu, 0}, SDL_GPU_INDEXELEMENTSIZE_16BIT);
         SDL_SetGPUViewport(pass, &(SDL_GPUViewport){(float)x, (float)y, (float)w, (float)h, 0, 1});
         SDL_SetGPUScissor(pass, &(SDL_Rect){(int)x, (int)y, (int)w, (int)h});
         SDL_PushGPUFragmentUniformData(commands, 0, (float[4]){encode, 0, 0, 0}, 16);
@@ -780,7 +961,8 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
                 SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){
                     eng_instances_gpu, (batch.start + 1) * sizeof(eng_gpu_instance)
                 }, 1);
-                SDL_DrawGPUPrimitives(pass, 36, batch.count, 0, 0);
+                SDL_DrawGPUIndexedPrimitives(pass, eng_mesh_ranges[batch.mesh].count, batch.count,
+                    eng_mesh_ranges[batch.mesh].first, 0, 0);
             }
         }
         SDL_EndGPURenderPass(pass);
@@ -803,6 +985,10 @@ static void eng_present(void)
     if (!commands)
         eng_sdl_error("cannot acquire GPU command buffer");
     bool submit = eng_upload;
+    if (!eng_vertices_gpu) {
+        eng_upload_meshes(commands);
+        submit = true;
+    }
     if (eng_upload)
         eng_upload_instances(commands);
     for (size_t i = first; i < eng_window_count; ++i)
@@ -824,11 +1010,19 @@ static void eng_shutdown(void)
             SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
         if (eng_upload_buffer)
             SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
+        if (eng_vertices_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_vertices_gpu);
+        if (eng_indices_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_indices_gpu);
         SDL_DestroyGPUDevice(eng_device);
     }
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(eng_windows);
+#if ENG_HIERARCHY && !ENG_FIXED_NODES
+    free(eng_nodes);
+    free(eng_updates);
+#endif
     free(eng_instances);
     free(eng_batches);
     free(eng_lights);

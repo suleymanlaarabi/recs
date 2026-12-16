@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {
     let numeric = expected.filter(|ty| ty.is_numeric());
     match number {
-        Number::Integer => numeric.unwrap_or(I32),
+        Number::Integer | Number::Generated(_) => numeric.unwrap_or(I32),
         Number::Decimal => numeric.unwrap_or(F64),
         Number::I8 => int(true, 8),
         Number::I16 => int(true, 16),
@@ -13,7 +13,7 @@ pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {
         Number::U16 => int(false, 16),
         Number::U32 => int(false, 32),
         Number::U64 => int(false, 64),
-        Number::F32 => Type::Float { bits: 32 },
+        Number::F32 | Number::Degrees => Type::Float { bits: 32 },
         Number::F64 => F64,
         _ => Type::Duration,
     }
@@ -34,6 +34,18 @@ pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
 }
 
 pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
+    if let Number::Generated(value) = number {
+        let signed = if negative {
+            -i128::from(value)
+        } else {
+            i128::from(value)
+        };
+        return match ty {
+            Type::Float { bits: 32 } => Some(Constant::F32(signed as f32)),
+            Type::Float { .. } => Some(Constant::F64(signed as f64)),
+            _ => integer(signed, ty),
+        };
+    }
     let suffix = match number {
         Number::Integer | Number::Decimal => 0,
         Number::I8 | Number::U8 => 2,
@@ -53,6 +65,11 @@ pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> O
         }
         Type::Float { bits: 32 } => {
             let value: f32 = text.parse().ok()?;
+            let value = if number == Number::Degrees {
+                value.to_radians()
+            } else {
+                value
+            };
             Some(Constant::F32(if negative { -value } else { value }))
         }
         Type::Float { .. } => {

@@ -406,7 +406,7 @@ fn optional_rows_end_loans_on_control_flow_exits() {
 #[test]
 fn mutated_programs_keep_all_diagnostic_spans_inside_the_source() {
     let seeds = [
-        include_str!("../main.ecs"),
+        include_str!("support/hit.ecs"),
         "event Hit(n: i32)\nsystem Send { emit Hit(1); }\non Hit(h) { println(h.n); }",
         "struct Life(n: i32)\nplayer { Life: {7} }\nsystem Show for (l: Life) { println(l.n); }",
     ];

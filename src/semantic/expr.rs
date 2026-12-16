@@ -547,10 +547,41 @@ impl Checker<'_, '_> {
                     op: Unary::Negate,
                     arg: inner,
                 } => id = inner,
+                Expr::Number(Number::Generated(_)) => return Some(Number::Integer),
                 Expr::Number(number @ (Number::Integer | Number::Decimal)) => return Some(number),
                 _ => return None,
             }
         }
+    }
+
+    // A scale property accepts a vector or a scalar. Bind a runtime scalar
+    // once, even when it comes from a function with observable effects.
+    fn scale_argument(&mut self, span: Span, function: DeclId, arg: ExprId) -> ValueId {
+        let scalar = Type::Float { bits: 32 };
+        let vector = self.result(function);
+        let value = self.expression(arg, Some(scalar));
+        if self.get(value).ty == vector {
+            return value;
+        }
+        self.readable(value);
+        self.require(span, self.get(value).ty, scalar);
+        let op = if self.initial == Initial::Runtime {
+            if let Some(caller) = self.function {
+                self.calls.push((caller, function, span));
+            }
+            Operation::Call(function, self.operands([value]))
+        } else {
+            let Type::Record(owner) = vector else {
+                return self.bad(span);
+            };
+            let fields = self.hir.declarations[owner.index()].fields.clone();
+            let start = self.hir.record_fields.len() as u32;
+            self.hir
+                .record_fields
+                .extend(fields.map(|id| (FieldId(id), value)));
+            Operation::Record(start..self.hir.record_fields.len() as u32)
+        };
+        self.value(span, vector, Place::Owned, op)
     }
 
     fn call(
@@ -579,6 +610,11 @@ impl Checker<'_, '_> {
                 if let Some(id) = self.expect_decl(name, "a function", |kind| {
                     matches!(kind, Decl::Function { .. })
                 }) {
+                    if self.spelling(name) == "__engine_uniform" && self.ast.engine == Some(name.span)
+                        && let [arg] = args
+                    {
+                        return self.scale_argument(span, id, *arg);
+                    }
                     let id =
                         match self.hir.primary_key_overload(self.spelling(name)) {
                             Some(primary) if args.len() == 1 => primary,

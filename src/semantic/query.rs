@@ -38,12 +38,13 @@ impl Checker<'_, '_> {
                     (Match::Source, Type::Entity, false, None)
                 }
                 Selector::Name(name) => {
-                    let cube = self.hir.engine.as_ref().and_then(|engine| {
-                        (self.spelling(name) == "Cube")
-                            .then_some(engine.box_mesh)
-                            .flatten()
+                    let mesh = self.hir.engine.as_ref().and_then(|engine| {
+                        crate::ir::Engine::PRIMITIVES
+                            .iter()
+                            .position(|&(prefab, _)| prefab == self.spelling(name))
+                            .and_then(|index| engine.meshes[index])
                     });
-                    let Some(id) = cube.or_else(|| {
+                    let Some(id) = mesh.or_else(|| {
                         self.expect_decl(name, "a component, tag, or projection", |decl| {
                             matches!(
                                 decl,

@@ -21,10 +21,33 @@ impl C<'_, '_> {
                 "#define ENG_INPUT {}",
                 self.module.engine_input
             ));
+            self.line(format_args!(
+                "#define ENG_HIERARCHY {}",
+                u8::from(engine.hierarchy())
+            ));
             self.out.push_str("#include <SDL3/SDL.h>\n");
             self.out
                 .push_str(include_str!("../runtime/engine_shaders.inc"));
+            super::engine_meshes::emit(&mut self.out, self.module.engine_meshes);
+            let mutable = self
+                .module
+                .commands
+                .commands
+                .iter()
+                .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
+            let tree = if mutable {
+                None
+            } else {
+                super::engine_tree::initial_tree(self.module)
+            };
+            let fixed = tree
+                .as_ref()
+                .map_or(0, |_| self.module.world.entities.len());
+            self.line(format_args!("#define ENG_FIXED_NODES {fixed}"));
             self.out.push_str(include_str!("../runtime/engine.c"));
+            if let Some(tree) = tree {
+                self.out.push_str(&tree);
+            }
         }
     }
 
@@ -49,6 +72,42 @@ impl C<'_, '_> {
         }
     }
 
+    // Structural effects are conditional. Emit the mask at publication so a
+    // system with an untaken spawn/reparent branch leaves the cache intact.
+    pub(super) fn engine_command_mask(&self, command: &crate::native::commands::Command) -> u8 {
+        use crate::native::commands::{Action, Payload, SpawnPair};
+        let Some(engine) = self.module.engine.filter(|_| self.module.engine_graphics) else {
+            return 0;
+        };
+        let mask = |id: &DeclId| engine.resources.get(id).copied().unwrap_or(0);
+        match &command.action {
+            Action::Spawn { table, pairs, .. } => {
+                let components = self.module.world.tables[*table].signature.iter().map(mask);
+                let relations = pairs.iter().map(|pair| match pair {
+                    SpawnPair::Prepared(id, ..) | SpawnPair::Override(id, ..) => mask(id),
+                });
+                components.chain(relations).fold(0, |a, b| a | b)
+            }
+            Action::Mutate { component, .. } => mask(component),
+            Action::Pair { relation, .. } => mask(relation),
+            Action::Replace { .. } => command.fields.iter().fold(0, |bits, field| {
+                if let Payload::Component(id) = field.key {
+                    bits | mask(&DeclId::from_index(id))
+                } else {
+                    bits
+                }
+            }),
+            Action::Despawn { .. } => {
+                if engine.hierarchy() {
+                    Engine::TREE | 1
+                } else {
+                    15
+                }
+            }
+            Action::MutationNoop => 0,
+        }
+    }
+
     pub(super) fn engine_mark_changes(&mut self, work: usize) {
         if self.module.schedule.facts.bodies[work].boundary.is_some()
             && let Some(&flags) = self.module.engine_changes.get(work)
@@ -58,11 +117,77 @@ impl C<'_, '_> {
         }
     }
 
+    fn refresh_local_poses(&mut self) {
+        let engine = self.module.engine.unwrap();
+        let transform = engine.transform.unwrap();
+        let id = transform.index();
+        let Some(sources) = self
+            .module
+            .engine_pose_sources
+            .as_ref()
+            .filter(|_| matches!(self.module.world_use.routes.get(id), Some(Some((_, true)))))
+        else {
+            self.engine_invoke(Engine::TRANSFORMS);
+            return;
+        };
+        let local = engine
+            .functions
+            .iter()
+            .find(|(_, name)| **name == "__engine_local")
+            .unwrap()
+            .0
+            .index();
+        let ty = c_type(Type::Record(transform));
+        let outputs = if self.module.commands.migrates()
+            && self.module.host.point_version_components.contains(&id)
+        {
+            ", NULL, NULL"
+        } else {
+            ""
+        };
+        self.line(format_args!("if (!ENG_FIXED_NODES && (eng_dirty & 32u)) {{"));
+        self.indent += 1;
+        self.engine_invoke(Engine::TRANSFORMS);
+        self.indent -= 1;
+        self.line(format_args!("}} else {{"));
+        self.indent += 1;
+        for &source in sources {
+            let handle = self.module.world.location(source).handle();
+            self.line(format_args!(
+                "const {ty} *local_{handle} = recs_find_{id}(UINT64_C({handle}){outputs});"
+            ));
+            self.line(format_args!(
+                "if (local_{handle}) f{local}(UINT64_C({handle}), local_{handle});"
+            ));
+        }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
     pub(super) fn engine_draw(&mut self) {
         self.line(format_args!("if (eng_window_count) {{"));
         self.indent += 1;
+        if self.module.engine.unwrap().hierarchy() {
+            self.line(format_args!("if (!ENG_FIXED_NODES && (eng_dirty & 32u)) {{"));
+            self.indent += 1;
+            self.line(format_args!("eng_reset_tree();"));
+            self.engine_invoke(Engine::TOPOLOGY);
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.line(format_args!("if (eng_dirty & 16u) {{"));
+            self.indent += 1;
+            self.refresh_local_poses();
+            self.line(format_args!("eng_propagate();"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         for (flag, work, reset, finish) in [
-            (2, Engine::BOXES, "eng_begin_boxes()", "eng_finish_boxes()"),
+            (
+                2,
+                Engine::MESHES,
+                "eng_begin_meshes()",
+                "eng_finish_meshes()",
+            ),
             (4, Engine::LIGHTS, "eng_light_count = 0", ""),
             (8, Engine::VIEWS, "eng_view_count = 0", "eng_finish_views()"),
         ] {
@@ -77,7 +202,7 @@ impl C<'_, '_> {
             self.line(format_args!("}}"));
         }
         self.line(format_args!("if (eng_dirty & 12u) eng_update_lighting();"));
-        self.line(format_args!("eng_dirty &= ~14u;"));
+        self.line(format_args!("eng_dirty &= ~62u;"));
         self.line(format_args!("eng_present();"));
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -130,7 +255,16 @@ impl C<'_, '_> {
             let (expr, ty) = member(arg, field);
             self.engine_record(ty, &expr, name, count)
         };
+        let world_pose = |id: usize, transform: usize, mask: u8| {
+            if self.module.engine.unwrap().hierarchy() {
+                format!("eng_world_pose({}, {mask})", args[id].0)
+            } else {
+                pose(transform)
+            }
+        };
         let call = match name {
+            "__engine_local" => format!("eng_local({}, {});", args[0].0, pose(1)),
+            "__engine_parent" => format!("eng_parent({}, {});", args[0].0, args[1].0),
             "__engine_window" => {
                 let (title, _) = member(1, 0);
                 let (width, _) = member(1, 1);
@@ -141,11 +275,12 @@ impl C<'_, '_> {
                     args[0].0
                 )
             }
-            "__engine_box" => format!(
-                "eng_add_box({}, {}, {});",
-                pose(0),
-                record(1, "eng_color", 3),
-                args[2].0
+            "__engine_mesh" => format!(
+                "eng_add_mesh({}, {}, {}, {});",
+                world_pose(0, 1, 2),
+                record(2, "eng_color", 3),
+                args[3].0,
+                args[4].0
             ),
             "__engine_light" => {
                 let color = component(2, 0, "eng_color", 3);
@@ -154,7 +289,7 @@ impl C<'_, '_> {
                 format!(
                     "eng_add_light({}, {}, {color}, {intensity}, {priority}, {});",
                     args[0].0,
-                    pose(1),
+                    world_pose(0, 1, 4),
                     args[3].0
                 )
             }
@@ -162,7 +297,7 @@ impl C<'_, '_> {
                 "eng_add_view({}, {}, {}, {}, {});",
                 args[0].0,
                 args[1].0,
-                pose(2),
+                world_pose(1, 2, 8),
                 record(3, "eng_lens", 3),
                 record(4, "eng_viewport", 6)
             ),

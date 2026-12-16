@@ -444,7 +444,9 @@ impl Checker<'_, '_> {
                     let function = crate::syntax::engine::native_function(builtin);
                     let work = match builtin {
                         "__engine_sync" => Some(Engine::SYNC),
-                        "__engine_boxes" => Some(Engine::BOXES),
+                        "__engine_topology" => Some(Engine::TOPOLOGY),
+                        "__engine_transforms" => Some(Engine::TRANSFORMS),
+                        "__engine_meshes" => Some(Engine::MESHES),
                         "__engine_lights" => Some(Engine::LIGHTS),
                         "__engine_views" => Some(Engine::VIEWS),
                         "__engine_events" => Some(Engine::EVENTS),
@@ -467,8 +469,15 @@ impl Checker<'_, '_> {
                     if let Some(index) = work {
                         engine.host_work[index] = Some(id);
                     }
+                    if let Some(index) = Engine::PRIMITIVES
+                        .iter()
+                        .position(|&(_, tag)| tag == builtin)
+                    {
+                        engine.meshes[index] = Some(id);
+                        engine.resources.insert(id, 2);
+                    }
                     match builtin {
-                        "BoxMesh" => engine.box_mesh = Some(id),
+                        "Transform3d" => engine.transform = Some(id),
                         "Camera3d" => engine.camera = Some(id),
                         "View" => engine.view = Some(id),
                         "DirectionalLight" => engine.light = Some(id),
@@ -478,7 +487,7 @@ impl Checker<'_, '_> {
                     }
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
-                        "BoxMesh" | "Color" => 2,
+                        "Color" => 2,
                         "DirectionalLight" => 4,
                         "View" | "Camera3d" => 8,
                         "RenderLayers" => 2 | 4,
@@ -512,6 +521,21 @@ impl Checker<'_, '_> {
                     );
                 } else {
                     self.symbols[name.symbol.index()] = Some(id);
+                }
+            }
+        }
+        if let Some(engine) = self.hir.engine.as_mut().filter(|e| e.hierarchy()) {
+            for (id, node) in ast.declarations() {
+                if let Some(name) = decl_name(node.kind)
+                    && matches!(
+                        ast.spelling(self.source, name.symbol),
+                        Some("ChildOf" | "Transform3d")
+                    )
+                {
+                    if matches!(node.kind, Decl::Relation { .. }) {
+                        engine.parent = Some(id);
+                    }
+                    engine.resources.insert(id, Engine::TREE);
                 }
             }
         }

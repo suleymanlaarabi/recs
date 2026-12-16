@@ -98,6 +98,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     Expr::Name(name)
                 }
             }
+            Kind::Hex => return self.hex_color(),
             Kind::Number(number) => {
                 self.bump();
                 Expr::Number(number)
@@ -135,8 +136,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 } else {
                     Some(self.name()?)
                 };
-                let entries = self.world_entries()?;
-                Expr::Spawn { prefab, entries }
+                return self.scene_spawn(start, prefab);
             }
             Kind::Changed if context.changed => {
                 self.bump();
@@ -150,12 +150,15 @@ impl<T: TokenStream> Parser<'_, T> {
     fn postfix(&mut self, start: u32, mut base: ExprId) -> Parsed<ExprId> {
         loop {
             let kind = match self.current.kind {
-                Kind::Dot => {
+                Kind::Dot if self.next.kind != Kind::Dot => {
                     self.bump();
                     Expr::Member {
                         base,
                         field: self.name()?,
                     }
+                }
+                Kind::LParen if matches!(self.ast.expression(base).kind, Expr::Record { .. }) => {
+                    return Ok(base);
                 }
                 Kind::LParen => {
                     self.bump();

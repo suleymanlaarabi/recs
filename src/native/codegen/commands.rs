@@ -100,6 +100,10 @@ impl C<'_, '_> {
     }
 
     fn apply_command(&mut self, id: usize, command: &Command) {
+        let flags = self.engine_command_mask(command);
+        if flags != 0 {
+            self.line(format_args!("eng_dirty |= {flags}u;"));
+        }
         match &command.action {
             Action::Spawn { table, pairs, .. } => {
                 self.prepare_spawn_pairs(id, pairs);

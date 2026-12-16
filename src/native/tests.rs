@@ -865,3 +865,110 @@ system Second in Startup after First { println("last"); }
         assert_eq!(success(output), expected.as_bytes());
     }
 }
+
+#[test]
+fn scene_constructors_bind_parameters_and_children_per_instance() {
+    let source = source(
+        r#"
+        struct Size(x: i32, y: i32)
+        tag Selected()
+        prefab Part {
+            Size: {1, 7}
+            expose Size.x as width
+        }
+        prefab Rack(width: i32 = 3) {
+            shelf : Part { width: width }
+            with Selected {
+                for i in 0..3 { Part { width: width + i } }
+            }
+        }
+        room { rack : Rack {} }
+        query Items(size: Size, Selected, (ChildOf, room.rack))
+        query All(size: Size, (ChildOf, parent))
+        system Begin in Startup {
+            let n = 20;
+            let rack = spawn Rack(width: n) {};
+        }
+        system Check {
+            if let s = room.rack.shelf[Size] { println(s.y); }
+            mut sum = 0;
+            for size in Items { sum += size.x; }
+            println(sum);
+            for size, parent in All { sum += size.x; }
+            println(sum);
+            stop;
+        }
+    "#,
+    );
+    let hir = crate::lower(&source).unwrap();
+    let scratch = Scratch::new();
+    let program = scratch.build(&emit_c(&source, &hir).unwrap(), Optimization::O3);
+    let output = Command::new(program)
+        .args(["--ticks", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), b"7\n12\n110\n");
+}
+
+#[test]
+fn local_transforms_propagate_once_per_changed_branch() {
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let scene = r#"
+        use engine;
+        screen : Window { camera : Camera3d { position: {0, 0, 8} } }
+        root : Spatial {
+            position: {2, 0, 0}
+            rotation: {0, 0, 90deg}
+            scale: 2
+            branch { leaf : Cube { position: {1, 0, 0} } }
+        }
+        other : Sphere { position: {-3, 0, 0} }
+        mut tick = 0;
+        system Move {
+            tick += 1;
+            if tick == 2 {
+                if let t = root[Transform3d] { t.position.x += 3; }
+            }
+            if tick == 3 {
+                if let t = root.branch.leaf[Transform3d] { t.position.x += 1; }
+            }
+        }
+    "#;
+    let reparent = "system Edit after Move { if tick == 4 { root.branch.add((ChildOf, other)); } }";
+    for (extra, expected) in [
+        ("", "0 2 2\n3 5 2\n1 5 4\n0 5 4\n0 5 4\n"),
+        (reparent, "5 2 2\n3 5 2\n1 5 4\n5 -1 0\n0 -1 0\n"),
+    ] {
+        let input = format!("{scene}{extra}");
+        let source = source(&input);
+        let hir = crate::lower(&source).unwrap();
+        let code = emit_c(&source, &hir)
+            .unwrap()
+            .replace(
+                "static void eng_propagate(void)",
+                "static int visits;\nstatic void eng_propagate(void)",
+            )
+            .replace("node->queued = false;", "node->queued = false; visits++;")
+            .replace(
+                "eng_present();",
+                r#"
+                const float *model = eng_instances[0].gpu.model;
+                printf("%d %.0f %.0f\n", visits, model[12], model[13]);
+                visits = 0;
+                eng_present();"#,
+            );
+        let scratch = Scratch::new();
+        let program = scratch.build(&code, Optimization::O3);
+        let output = Command::new(program)
+            .args(["--ticks", "5"])
+            .output()
+            .unwrap();
+        assert_eq!(success(output), expected.as_bytes());
+    }
+}

@@ -1,5 +1,6 @@
 mod decl;
 mod expr;
+mod scene;
 mod stmt;
 
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let mut parser = run(source, Lexer::new(source), true);
     parser.append_engine();
+    parser.expand_scenes();
     (parser.ast, parser.diagnostics.finish())
 }
 
@@ -30,6 +32,7 @@ pub(super) fn parse_tokens<'a>(
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run(source, tokens, false);
     parser.append_engine();
+    parser.expand_scenes();
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {
         Ok(parser.ast)
@@ -73,10 +76,12 @@ struct Parser<'a, T> {
     diagnostics: Diagnostics,
     current: Token,
     next: Token,
+    lookahead: std::collections::VecDeque<Token>,
     previous_end: u32,
     depth: u16,
     partial: bool,
     synthetic: Option<Span>,
+    scenes: scene::Scenes,
 }
 
 impl<'a, Stream: TokenStream> Parser<'a, Stream> {
@@ -96,10 +101,12 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             diagnostics,
             current,
             next,
+            lookahead: Default::default(),
             previous_end: 0,
             depth: 0,
             partial: false,
             synthetic: None,
+            scenes: scene::Scenes::default(),
         }
     }
 
@@ -113,6 +120,11 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 self.bump();
                 if self.engine_directive(start).is_err() {
                     self.recover_declaration();
+                }
+            } else if self.scene_group_start() {
+                match self.scene_group() {
+                    Ok(group) => self.scenes.groups.push(group),
+                    Err(_) => self.recover_declaration(),
                 }
             } else if let Ok(kind) = self.declaration() {
                 let span = self.span_from(start);
@@ -148,12 +160,13 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         let Some(anchor) = self.ast.engine else {
             return;
         };
-        let engine = Source::new(
-            super::engine::file(self.file),
-            "<engine>",
-            super::engine::SOURCE,
-        )
-        .expect("engine source fits in a file");
+        let source = if self.needs_hierarchy() {
+            super::engine::SOURCE
+        } else {
+            super::engine::BASE
+        };
+        let engine = Source::new(super::engine::file(self.file), "<engine>", source)
+            .expect("engine source fits in a file");
         let mut parser = Parser::new(&engine, Lexer::new(&engine));
         std::mem::swap(&mut self.ast, &mut parser.ast);
         std::mem::swap(&mut self.symbols, &mut parser.symbols);
@@ -165,17 +178,30 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             "invalid engine declarations"
         );
         self.ast = parser.ast;
+        self.symbols = parser.symbols;
+        self.scenes.roots.extend(parser.scenes.roots);
     }
 
     fn at(&self, kind: Kind) -> bool {
         self.current.kind == kind
     }
 
+    fn ahead(&mut self, distance: usize) -> Kind {
+        while self.lookahead.len() < distance - 1 {
+            self.lookahead
+                .push_back(self.tokens.next(&mut self.diagnostics));
+        }
+        self.lookahead[distance - 2].kind
+    }
+
     fn bump(&mut self) -> Token {
         let token = self.current;
         self.previous_end = token.end;
         self.current = self.next;
-        self.next = self.tokens.next(&mut self.diagnostics);
+        self.next = self
+            .lookahead
+            .pop_front()
+            .unwrap_or_else(|| self.tokens.next(&mut self.diagnostics));
         token
     }
 

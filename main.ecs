@@ -1,26 +1,178 @@
-struct Health(value: u32)
+use engine;
 
-player { Health: {100} }
+const focus = Vec3 {0, 1.34, 0};
 
-event Hit(target: entity, damage: u32)
+screen : Window {
+    title: "Pine Hollow"
+    size: {1280, 720}
+    clear: #afdbea
 
-system Attack every 1000ms {
-    emit Hit(player, 10);
-}
-
-on Hit(hit) as ApplyHit after Attack {
-    if let hp = hit.target[Health] {
-        hp.value -= min(hp.value, hit.damage);
-        let e = spawn { Health: {hp.value} };
+    camera : Camera3d {
+        position: {10, 8.5, 19}
+        look_at: focus
+        fov_y_degrees: 28
     }
 }
 
-mut fps = 0;
-
-system LogFps {
-    let dt = time.delta.seconds() as f32;
-    println("dt: {1 / dt}");
+sun : DirectionalLight {
+    rotation: {-49deg, 32deg, 0}
+    intensity: 1.12
 }
 
+prefab Timber : Cube { color: #66372c }
+prefab Plaster : Cube { color: #ffdea4 }
+prefab Glass : Cube { color: #59beca }
+prefab Stone : Cube { color: #cbb290 }
 
-query Entities(e: entity, health: Health)
+prefab FlowerWindow : Spatial {
+    Timber { scale: {1.26, 1.45, 0.13} }
+    Glass { position: {0, 0, 0.08} scale: {1.05, 1.23, 0.06} }
+    Plaster { position: {0, 0, 0.12} scale: {0.07, 1.28, 0.06} }
+    Plaster { position: {0, 0, 0.12} scale: {1.09, 0.07, 0.06} }
+
+    planter : Spatial {
+        position: {0, -0.75, 0.16}
+        Cube { scale: {1.4, 0.25, 0.42} color: #d4432d }
+        Cube { position: {0, 0.15, 0.02} scale: {1.29, 0.13, 0.37} color: #418e41 }
+        Sphere { position: {-0.42, 0.27, 0.1} scale: 0.23 color: #ffc33b }
+        Sphere { position: {0, 0.28, 0.1} scale: 0.26 color: #ff656f }
+        Sphere { position: {0.42, 0.27, 0.1} scale: 0.23 color: #fff2c5 }
+    }
+}
+
+prefab Door : Spatial {
+    Timber { scale: {1.31, 2.47, 0.22} }
+    Cube { position: {0, 0, 0.13} scale: {1.05, 2.21, 0.1} color: #1b807d }
+    Plaster { position: {0, 0.57, 0.19} scale: {0.75, 0.69, 0.06} }
+    Glass { position: {0, 0.57, 0.23} scale: {0.63, 0.57, 0.04} }
+    Plaster { position: {0, 0.57, 0.26} scale: {0.05, 0.58, 0.04} }
+    handle : Sphere { position: {0.35, -0.12, 0.22} scale: 0.17 color: #ffb51e }
+}
+
+prefab Roof : Spatial {
+    gable : TriangularPrism {
+        position: {0, 1, 0}
+        rotation: {-90deg, 0, 0}
+        scale: {5, 4, 2}
+        color: #ffdea4
+    }
+    for side in [-1, 1] {
+        Cube {
+            position: {side * 1.45, 0.92, 0}
+            rotation: {0, 0, -38.66deg * side}
+            scale: {3.8, 0.21, 4.85}
+            color: #d4432d
+        }
+        Cube {
+            position: {side * 1.45, 0.84, 2.44}
+            rotation: {0, 0, -38.66deg * side}
+            scale: {3.84, 0.24, 0.16}
+            color: #873125
+        }
+        Timber { position: {side * 2.9, -0.27, 0} scale: {0.18, 0.24, 5} }
+        for i in 1..5 {
+            Cube {
+                position: {side * i * 0.58, 2.22 - i * 0.464, 0}
+                scale: {0.09, 0.08, 4.81}
+                color: #b53626
+            }
+        }
+    }
+    ridge : Cube { position: {0, 2.08, 0} scale: {0.22, 0.19, 5.02} color: #d4432d }
+
+    chimney : Spatial {
+        position: {1.54, 1.28, -0.85}
+        Cube { scale: {0.67, 2.1, 0.72} color: #9d4934 }
+        Stone { position: {0, 1.06, 0} scale: {0.87, 0.2, 0.92} }
+        Timber { position: {0, 1.17, 0} scale: {0.54, 0.04, 0.59} }
+    }
+    skylight : Spatial {
+        position: {0, 0.77, 2.04}
+        rotation: {90deg, 0, 0}
+        Cylinder { scale: {0.88, 0.09, 0.88} color: #59beca }
+        Torus { position: {0, 0.06, 0} scale: {1.1, 0.65, 1.1} color: #793e27 }
+    }
+}
+
+prefab Cottage : Spatial {
+    walls : Plaster { position: {0, 1.5, 0} scale: {5, 3, 4} }
+    Stone { position: {0, 0.19, 0} scale: {5.14, 0.38, 4.14} }
+    Timber { position: {0, 2.9, 0} scale: {5.16, 0.22, 4.2} }
+    roof : Roof { position: {0, 3, 0} }
+    door : Door { position: {0, 1.26, 2.09} }
+    Stone { position: {0, 0.13, 2.45} scale: {1.58, 0.26, 0.72} }
+    for side in [-1, 1] {
+        Timber { position: {side * 2.43, 1.5, 2} scale: {0.19, 3, 0.18} }
+        FlowerWindow { position: {side * 1.55, 1.63, 2.04} }
+        FlowerWindow { position: {side * 2.54, 1.63, 0} rotation: {0, side * 90deg, 0} }
+    }
+}
+
+prefab Pine(height: f32 = 4) : Spatial {
+    Cylinder { scale: {2, 0.025, 1.7} color: #6fa84c }
+    Cylinder { position: {0, height * 0.15, 0} scale: {0.38, height * 0.3, 0.38} color: #6c4129 }
+    Cone { position: {0, height * 0.45, 0} scale: {2.4, height * 0.55, 2.4} color: #1e745e }
+    Cone { position: {0, height * 0.725, 0} scale: {1.8, height * 0.625, 1.8} color: #349d6f }
+}
+
+prefab Mushroom : Spatial {
+    Cylinder { position: {0, 0.2, 0} scale: {0.21, 0.4, 0.21} color: #fff2c8 }
+    Sphere { position: {0, 0.4, 0} scale: {0.6, 0.39, 0.6} color: #ee462e }
+    Sphere { position: {0, 0.53, 0.17} scale: 0.12 color: #ffdea4 }
+}
+
+island : Spatial {
+    Cylinder { position: {0, -0.5, 0} scale: {13, 0.8, 10.6} color: #9b6645 }
+    Cylinder { position: {0, -0.15, 0} scale: {13.2, 0.3, 10.8} color: #98c762 }
+    house : Cottage {}
+
+    garden {
+        Pine { position: {-4.3, 0, -1.5} scale: 1.28 }
+        Pine(height: 3.8) { position: {-4.65, 0, 0.78} scale: 0.84 }
+        Pine { position: {3.88, 0, -2.05} scale: 1.12 }
+        Pine { position: {5.15, 0, -0.37} scale: 0.68 }
+        Mushroom { position: {3.12, 0, 2.85} scale: 0.96 }
+        Mushroom { position: {3.59, 0, 2.59} scale: 0.64 }
+        Mushroom { position: {-2.7, 0, 3.18} scale: 0.72 }
+        with Color: #3e9249 {
+            Sphere { position: {-2.8, 0.37, 2.11} scale: 1.33 }
+            Sphere { position: {2.87, 0.32, 1.92} scale: 1.21 }
+            Sphere { position: {-2.23, 0.21, 2.58} scale: 0.8 color: #64b145 }
+            Sphere { position: {3.38, 0.18, 1.43} scale: 0.82 color: #64b145 }
+        }
+        with Color: #e7d2aa {
+            for i in 0..4 {
+                Cylinder { position: {i * i * 0.1, 0.04, 3.16 + i * 0.59} scale: {1.05, 0.1, 0.5} }
+            }
+        }
+    }
+}
+
+fn moveCamera(step: f32) {
+    let left = key_down(Key.Left);
+    let right = key_down(Key.Right);
+    let forward = key_down(Key.Up);
+    let back = key_down(Key.Down);
+    let drag = mouse_down(screen, MouseButton.Left);
+    if !left && !right && !forward && !back && !drag { return; }
+    if let pose = screen.camera[Transform3d] {
+        if left { pose.position.x -= step; }
+        if right { pose.position.x += step; }
+        if forward { pose.position.z -= step; }
+        if back { pose.position.z += step; }
+        if drag {
+            let input = window_input(screen);
+            pose.position.x -= input.dx * 0.04;
+            pose.position.y += input.dy * 0.04;
+        }
+        pose.position.x = max(-20, min(20, pose.position.x));
+        pose.position.y = max(1, min(18, pose.position.y));
+        pose.position.z = max(7, min(32, pose.position.z));
+        pose.rotation = look_at(copy(pose.position), focus, Vec3 {0, 1, 0});
+    }
+}
+
+system Explore {
+    if key_pressed(Key.Escape) { stop; }
+    moveCamera(time.delta.seconds() as f32 * 8);
+}

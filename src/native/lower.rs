@@ -62,6 +62,38 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     Ok(module)
 }
 
+// A scene with only point writes can refresh those poses directly. Unknown
+// query sources fall back to a single typed scan before propagation.
+fn pose_sources(ecs: &ecs::Module<'_>) -> Option<Vec<DeclId>> {
+    use crate::ir::{AccessMode, AccessRoot, EffectKind, EntityIdentity};
+    let engine = ecs
+        .hir
+        .engine
+        .as_ref()
+        .filter(|e| ecs.engine_graphics && e.hierarchy())?;
+    let mut sources = Vec::new();
+    for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
+        if body.boundary.is_none() {
+            continue;
+        }
+        for effect in ecs.effects(DeclId::from_index(index)) {
+            if let EffectKind::Access(path, AccessMode::Write) = effect
+                && let AccessRoot::Data { data, source, .. } =
+                    ecs.hir.analysis.accesses[path.index()].root
+                && Some(data) == engine.transform
+            {
+                let EntityIdentity::Static(entity) = source else {
+                    return None;
+                };
+                sources.push(entity);
+            }
+        }
+    }
+    sources.sort_unstable_by_key(|id| id.index());
+    sources.dedup();
+    (!sources.is_empty()).then_some(sources)
+}
+
 fn lower_bodies<'a, 'p>(
     ecs: &ecs::Module<'a>,
     command_sites: &[Site],
@@ -128,7 +160,17 @@ fn lower_bodies<'a, 'p>(
         module: Module {
             engine: hir.engine.as_ref(),
             engine_graphics,
+            engine_meshes: hir.engine.as_ref().map_or(
+                [false; crate::ir::Engine::PRIMITIVES.len()],
+                |engine| {
+                    engine.meshes.map(|id| {
+                        engine_graphics
+                            && id.is_some_and(|id| crate::ir::Engine::can_have_component(hir, id))
+                    })
+                },
+            ),
             engine_changes,
+            engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
             schedule: ecs.schedule.clone(),

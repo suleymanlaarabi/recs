@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-enum FieldContext {
+pub(super) enum FieldContext {
     Fields,
     Parameters,
     Event,
@@ -21,13 +21,7 @@ impl<T: TokenStream> Parser<'_, T> {
         match token.kind {
             Kind::Name => {
                 let name = self.intern(token);
-                let base = self.prefab_base()?;
-                let entries = self.world_entries()?;
-                Ok(Decl::Entity {
-                    name,
-                    base,
-                    entries,
-                })
+                self.scene_declaration(name, false)
             }
             Kind::Struct => {
                 let name = self.name()?;
@@ -84,13 +78,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::Prefab => {
                 let name = self.name()?;
-                let base = self.prefab_base()?;
-                let entries = self.world_entries()?;
-                Ok(Decl::Prefab {
-                    name,
-                    base,
-                    entries,
-                })
+                self.scene_declaration(name, true)
             }
             Kind::Fn => {
                 let name = self.name()?;
@@ -154,7 +142,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    fn prefab_base(&mut self) -> Parsed<Option<Name>> {
+    pub(super) fn prefab_base(&mut self) -> Parsed<Option<Name>> {
         if self.eat(Kind::Colon) {
             self.name().map(Some)
         } else {
@@ -175,7 +163,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok((name, ty, value))
     }
 
-    fn fields(&mut self, context: FieldContext) -> Parsed<List<Field>> {
+    pub(super) fn fields(&mut self, context: FieldContext) -> Parsed<List<Field>> {
         self.require(
             Kind::LParen,
             "expected ( before the field or parameter list",
@@ -217,56 +205,6 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    pub(super) fn world_entries(&mut self) -> Parsed<List<Entry>> {
-        self.require(Kind::LBrace, "expected { before world entries")?;
-        let mark = self.ast.entries.mark();
-        let result = self.world_entries_inner();
-        let entries = self.ast.entries.finish(mark);
-        result.map(|()| entries)
-    }
-
-    fn world_entries_inner(&mut self) -> Parsed<()> {
-        while !self.eat(Kind::RBrace) {
-            if self.at(Kind::Eof) || declaration_keyword(self.current.kind) {
-                return self.expected("expected } to close the world entries");
-            }
-            let start = self.current.start;
-            let entry = self.world_entry(start);
-            match entry {
-                Ok(entry) => self.ast.entries.push(entry),
-                Err(Failed) => {
-                    if self.current.start == start {
-                        self.bump();
-                    }
-                    while !matches!(
-                        self.current.kind,
-                        Kind::Eof | Kind::RBrace | Kind::Name | Kind::LParen
-                    ) && !declaration_keyword(self.current.kind)
-                    {
-                        self.bump();
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn world_entry(&mut self, start: u32) -> Parsed<Entry> {
-        let key = self.world_key()?;
-        let value = if self.eat(Kind::Colon) {
-            let start = self.current.start;
-            let fields = self.record()?;
-            Some(self.expression_node(start, Expr::Record { ty: None, fields }))
-        } else {
-            None
-        };
-        Ok(Entry {
-            span: self.span_from(start),
-            key,
-            value,
-        })
-    }
-
     fn query_terms(&mut self) -> Parsed<List<QueryTerm>> {
         self.require(Kind::LParen, "expected ( before the query terms")?;
         self.separated(
@@ -301,7 +239,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Kind::Comma,
                 "expected , between the relation and its target",
             )?;
-            let target = self.name()?;
+            let target = self.scene_target()?;
             self.require(Kind::RParen, "expected ) after the relation target")?;
             Selector::Pair { relation, target }
         } else {

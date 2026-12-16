@@ -1,6 +1,8 @@
 use crate::source::{FileId, Source, Span};
 
-pub(super) const SOURCE: &str = include_str!("engine.ecs");
+pub(super) const BASE: &str = include_str!("engine.ecs");
+pub(super) const SOURCE: &str =
+    concat!(include_str!("engine.ecs"), include_str!("engine_tree.ecs"));
 
 pub(super) fn file(source: FileId) -> FileId {
     FileId(source.0 ^ (1 << 31))
@@ -19,7 +21,9 @@ pub(crate) fn literal_text<'a>(source: &Source<'a>, span: Span) -> Option<&'a st
 pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     [
         "__engine_window",
-        "__engine_box",
+        "__engine_mesh",
+        "__engine_parent",
+        "__engine_local",
         "__engine_light",
         "__engine_view",
         "__engine_keep_alive",

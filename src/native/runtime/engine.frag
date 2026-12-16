@@ -1,5 +1,5 @@
 #version 450
-layout(location = 0) flat in vec3 lit_color;
+layout(location = 0) in vec3 lit_color;
 layout(location = 0) out vec4 pixel;
 layout(set = 3, binding = 0, std140) uniform Output {
     vec4 output_options;

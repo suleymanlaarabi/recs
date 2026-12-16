@@ -10,6 +10,7 @@ pub enum Kind {
     Invalid,
     Name,
     Number(Number),
+    Hex,
     Quote,
     Text,
     Interpolate,
@@ -162,6 +163,22 @@ impl<'a> Lexer<'a> {
                     keyword(&bytes[start..self.pos])
                 }
                 b'0'..=b'9' => self.number(start, diagnostics),
+                b'#' => {
+                    self.take_while(is_name_byte);
+                    let digits = &bytes[start + 1..self.pos];
+                    if digits.len() == 6 && digits.iter().all(u8::is_ascii_hexdigit) {
+                        Kind::Hex
+                    } else {
+                        self.error(
+                            diagnostics,
+                            start,
+                            "E104",
+                            "invalid RGB color",
+                            "write six hex digits after #",
+                        );
+                        Kind::Invalid
+                    }
+                }
                 b'/' => match self.peek() {
                     b'/' => {
                         self.pos += 1;
@@ -284,6 +301,7 @@ impl<'a> Lexer<'a> {
             b"u64" if !decimal => Number::U64,
             b"f32" => Number::F32,
             b"f64" => Number::F64,
+            b"deg" => Number::Degrees,
             b"ns" => Number::Nanoseconds,
             b"us" => Number::Microseconds,
             b"ms" => Number::Milliseconds,
@@ -294,7 +312,7 @@ impl<'a> Lexer<'a> {
                     suffix,
                     "E104",
                     "invalid numeric suffix",
-                    "use an integer or float type suffix, or one of ns, us, ms and s",
+                    "use a numeric suffix, deg, ns, us, ms or s",
                 );
                 return Kind::Invalid;
             }

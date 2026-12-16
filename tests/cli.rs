@@ -10,7 +10,7 @@ fn run(args: &[&str]) -> Output {
 
 #[test]
 fn check_keeps_results_and_diagnostics_on_their_own_streams() {
-    let valid = concat!(env!("CARGO_MANIFEST_DIR"), "/main.ecs");
+    let valid = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/hit.ecs");
     let quiet = run(&["check", valid]);
     assert!(quiet.status.success() && quiet.stdout.is_empty() && quiet.stderr.is_empty());
     for (flag, sections) in [

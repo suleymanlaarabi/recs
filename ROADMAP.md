@@ -58,6 +58,8 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 - [x] Construire un gestionnaire de sources et des positions conservées jusqu'à la génération de code.
 - [x] Implémenter le lexer, les erreurs lexicales et les littéraux.
 - [x] Check `use engine;`, built-in scene types, constant orientation helpers and read-only window snapshots.
+- [x] Check entity scopes, prefab parameters, exposed fields, static loops, scoped defaults, dotted paths and per-instance child handles.
+- [x] Check primitive query aliases, native mesh winding and dynamic mesh tag addition.
 - [x] Implémenter toutes les constructions de la RFC dans un AST, avec récupération après erreur pour afficher plusieurs diagnostics utiles.
 - [x] Afficher fichier, ligne, colonne, portion de source, message et aide ciblée.
 - [x] Ajouter `recs check <fichier>` et une sortie AST de diagnostic.
@@ -112,6 +114,7 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 ### 2.3. Tools, oracle and acceptance
 
 - [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
+- [x] Bake fixed scene links and world poses. Test native parent movement, rotated and scaled offsets, leaf updates, reparenting and idle propagation counts.
 - [x] Build graphical executables through GCC with SDL3 and embedded Vulkan shaders. Keep the display out of virtual runs.
 - [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
 - [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.

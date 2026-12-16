@@ -37,7 +37,8 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
         valid(&[context, &[fragment]].concat().join("\n"));
     }
 
-    let text = include_str!("../main.ecs");
+    valid(include_str!("../main.ecs"));
+    let text = include_str!("support/hit.ecs");
     let input = source(text);
     let ast = valid(text);
     let (_, node) = ast
@@ -293,4 +294,19 @@ fn parses_numeric_units_and_the_full_scheduling_clause_sequence() {
         panic!("expected change sources")
     };
     assert_eq!(ast.args(paths).len(), 2);
+}
+
+#[test]
+fn rejects_ambiguous_children_and_recursive_templates_at_the_use_site() {
+    for (text, token) in [
+        ("tree { leaf {} leaf {} }", "leaf"),
+        ("prefab Loop { again : Loop {} } root : Loop {}", "again"),
+        ("prefab Tree(size: i32) {} tree : Tree {}", "tree"),
+        ("struct A(x: i32) prefab B { expose A.missing }", "missing"),
+    ] {
+        let errors = invalid(text);
+        let error = &errors[0];
+        assert_eq!(error.code, "E209");
+        assert_eq!(error.primary.range().start, text.rfind(token).unwrap());
+    }
 }

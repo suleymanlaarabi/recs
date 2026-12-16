@@ -85,6 +85,7 @@ fn engine_virtual_windows_follow_ecs_publications() {
         another { Camera3d: {} Transform3d: {position: Vec3 {0, 0, 8}} }
         screen { Window: {width: 320} (View, camera) }
         cube : Cube {}
+        query Rings(transform: Transform3d, Torus)
         mut extra = screen;
         mut tick = 0;
         system Windows {
@@ -98,8 +99,10 @@ fn engine_virtual_windows_follow_ecs_publications() {
                 screen.remove((View, camera));
                 screen.add((View, another));
                 screen.remove(Window);
+                cube.add(TorusMesh);
             }
             if tick == 2 {
+                for transform in Rings { println(transform.scale.x == 1); }
                 println(window_size(screen).width);
                 println(key_pressed(Key.Up));
                 println(key_released(Key.Up));
@@ -122,7 +125,7 @@ fn engine_virtual_windows_follow_ecs_publications() {
         .unwrap();
     assert_eq!(
         output.stdout,
-        b"true\n320\nfalse\nfalse\n0\nfalse\nfalse\ntrue\n640\n2\n",
+        b"true\n320\nfalse\nfalse\ntrue\n0\nfalse\nfalse\ntrue\n640\n2\n",
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

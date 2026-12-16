@@ -1,0 +1,251 @@
+use super::*;
+
+pub(super) type Bindings = HashMap<Symbol, ExprId>;
+
+impl<T: TokenStream> Parser<'_, T> {
+    pub(in crate::syntax::parser) fn hex_color(&mut self) -> Parsed<ExprId> {
+        let span = self.bump().span(self.file);
+        let rgb = u32::from_str_radix(&self.source[span.range()][1..], 16).unwrap();
+        let fields = [16, 8, 0].map(|shift| ValueField {
+            name: None,
+            value: self.node(span, Expr::Number(Number::Generated((rgb >> shift) & 255))),
+        });
+        let ty = Some(self.known_name("Color", span));
+        let fields = self.ast.values.store(fields);
+        Ok(self.node(span, Expr::Record { ty, fields }))
+    }
+
+    pub(super) fn node(&mut self, span: Span, kind: Expr) -> ExprId {
+        let id = ExprId::from_index(self.ast.expressions.len());
+        self.ast.expressions.push(Node { span, kind });
+        id
+    }
+
+    pub(super) fn issue(&mut self, span: Span, message: &'static str) {
+        self.diagnostics
+            .push(Diagnostic::new("E209", span, message));
+    }
+
+    pub(super) fn is(&self, name: Name, text: &str) -> bool {
+        self.symbols.get(text) == Some(&name.symbol)
+    }
+
+    pub(super) fn substitute(&mut self, id: ExprId, bindings: &Bindings) -> ExprId {
+        if bindings.is_empty() {
+            return id;
+        }
+        let Node { span, kind } = *self.ast.expression(id);
+        if self.depth >= MAX_DEPTH {
+            self.issue(span, "scene expression nesting limit reached");
+            return id;
+        }
+        self.depth += 1;
+        let result = match kind {
+            Expr::Name(name) => bindings.get(&name.symbol).copied().unwrap_or(id),
+            Expr::Number(_) | Expr::Bool(_) => id,
+            _ => {
+                let mut sub = |v| self.substitute(v, bindings);
+                let kind = match kind {
+                    Expr::Group(v) => Expr::Group(sub(v)),
+                    Expr::Unary { op, arg } => Expr::Unary { op, arg: sub(arg) },
+                    Expr::Binary { op, left, right } => Expr::Binary {
+                        op,
+                        left: sub(left),
+                        right: sub(right),
+                    },
+                    Expr::Cast { value, ty } => Expr::Cast {
+                        value: sub(value),
+                        ty,
+                    },
+                    Expr::Member { base, field } => Expr::Member {
+                        base: sub(base),
+                        field,
+                    },
+                    Expr::Call { callee, args } => {
+                        let mut args = self.ast.args(args).to_vec();
+                        for arg in &mut args {
+                            *arg = self.substitute(*arg, bindings);
+                        }
+                        Expr::Call {
+                            callee,
+                            args: self.ast.args.store(args),
+                        }
+                    }
+                    Expr::Record { ty, fields } => {
+                        let mut fields = self.ast.values(fields).to_vec();
+                        for field in &mut fields {
+                            field.value = self.substitute(field.value, bindings);
+                        }
+                        Expr::Record {
+                            ty,
+                            fields: self.ast.values.store(fields),
+                        }
+                    }
+                    Expr::String(parts) => {
+                        let mut parts = self.ast.parts(parts).to_vec();
+                        for part in &mut parts {
+                            if let StringPart::Interpolation(v) = part {
+                                *v = self.substitute(*v, bindings);
+                            }
+                        }
+                        Expr::String(self.ast.parts.store(parts))
+                    }
+                    _ => kind,
+                };
+                self.node(span, kind)
+            }
+        };
+        self.depth -= 1;
+        result
+    }
+
+    fn call_scene(&mut self, span: Span, function: &'static str, args: Vec<ExprId>) -> ExprId {
+        let anchor = if function == "__engine_uniform" {
+            self.ast.engine.unwrap()
+        } else {
+            span
+        };
+        let name = self.known_name(function, anchor);
+        let callee = self.node(span, Expr::Name(name));
+        let args = self.ast.args.store(args);
+        self.node(span, Expr::Call { callee, args })
+    }
+
+    pub(super) fn properties(&mut self, entries: Vec<Entry>, aliases: &[Alias]) -> Vec<Entry> {
+        if aliases.is_empty() {
+            return entries;
+        }
+        let mut result = Vec::new();
+        let mut records: Vec<(Name, Vec<ValueField>)> = Vec::new();
+        let mut target = None;
+        for mut entry in entries {
+            let WorldKey::Component(key) = entry.key else {
+                result.push(entry);
+                continue;
+            };
+            let Some(alias) = aliases.iter().find(|alias| alias.name.symbol == key.symbol) else {
+                result.push(entry);
+                continue;
+            };
+            let Some(mut value) = entry.value else {
+                self.issue(key.span, "expected a value for this exposed property");
+                continue;
+            };
+            let component = Name {
+                span: key.span,
+                ..alias.component
+            };
+            let Some(field) = alias.field else {
+                entry.key = WorldKey::Component(component);
+                result.push(entry);
+                continue;
+            };
+            let index = records
+                .iter()
+                .position(|(name, _)| name.symbol == component.symbol)
+                .unwrap_or_else(|| {
+                    records.push((component, Vec::new()));
+                    records.len() - 1
+                });
+            let fields = &mut records[index].1;
+            let record = match self.ast.expression(value).kind {
+                Expr::Record { ty: None, fields } => Some(self.ast.values(fields).to_vec()),
+                _ => None,
+            };
+            if self.ast.engine.is_some() && self.is(component, "Transform3d") {
+                if self.is(field, "rotation") {
+                    if let Some(angles) = record
+                        && angles.len() == 3
+                        && angles[0].name.is_none()
+                    {
+                        value = self.call_scene(
+                            entry.span,
+                            "rotation_euler",
+                            angles.iter().map(|v| v.value).collect(),
+                        );
+                    }
+                } else if self.is(field, "scale")
+                    && record.is_none()
+                    && !matches!(self.ast.expression(value).kind, Expr::Record { .. })
+                {
+                    value = self.call_scene(entry.span, "__engine_uniform", vec![value]);
+                } else if self.is(field, "look_at") {
+                    target = Some((index, value, key.span));
+                    continue;
+                }
+            } else if self.is(component, "Window") && self.is(field, "size") {
+                if let Some(size) = record
+                    && size.len() == 2
+                    && size[0].name.is_none()
+                {
+                    for (dimension, v) in ["width", "height"].into_iter().zip(size) {
+                        fields.push(ValueField {
+                            name: Some(self.known_name(dimension, key.span)),
+                            value: v.value,
+                        });
+                    }
+                } else {
+                    self.issue(entry.span, "window size needs {width, height}");
+                }
+                continue;
+            }
+            fields.push(ValueField {
+                name: Some(Name {
+                    span: key.span,
+                    ..field
+                }),
+                value,
+            });
+        }
+        if let Some((index, target, span)) = target {
+            let fields = &mut records[index].1;
+            let eye = fields
+                .iter()
+                .find(|v| v.name.is_some_and(|n| self.is(n, "position")))
+                .map(|v| v.value)
+                .unwrap_or_else(|| {
+                    self.node(
+                        span,
+                        Expr::Record {
+                            ty: None,
+                            fields: List::default(),
+                        },
+                    )
+                });
+            let one = self.node(span, Expr::Number(Number::Generated(1)));
+            let up_fields = [ValueField {
+                name: Some(self.known_name("y", span)),
+                value: one,
+            }];
+            let up_fields = self.ast.values.store(up_fields);
+            let up = self.node(
+                span,
+                Expr::Record {
+                    ty: None,
+                    fields: up_fields,
+                },
+            );
+            let rotation = self.call_scene(span, "look_at", vec![eye, target, up]);
+            fields.push(ValueField {
+                name: Some(self.known_name("rotation", span)),
+                value: rotation,
+            });
+        }
+        for (component, fields) in records {
+            let fields = self.ast.values.store(fields);
+            let value = self.node(
+                component.span,
+                Expr::Record {
+                    ty: Some(component),
+                    fields,
+                },
+            );
+            result.push(Entry {
+                span: component.span,
+                key: WorldKey::Component(component),
+                value: Some(value),
+            });
+        }
+        result
+    }
+}

@@ -1,3 +1,4 @@
+// ChildOf is supplied by the scene expander when a hierarchy is used.
 struct Vec3(x: f32 = 0, y: f32 = 0, z: f32 = 0)
 struct Quat(x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1)
 struct Color(r: u8 = 255, g: u8 = 255, b: u8 = 255)
@@ -8,15 +9,50 @@ struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
 struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0)
 struct RenderLayers(mask: u64 = 1)
 tag BoxMesh()
+tag CylinderMesh()
+tag SphereMesh()
+tag TorusMesh()
+tag ConeMesh()
+tag TriangularPrismMesh()
 tag KeepAlive()
 
 relation View(x: f32 = 0, y: f32 = 0, width: f32 = 1, height: f32 = 1,
               order: i32 = 0, layers: u64 = 1, enabled: bool = true)
 
-prefab Cube {
-    BoxMesh
+prefab Spatial {
     Transform3d: {}
+    expose Transform3d.position
+    expose Transform3d.rotation
+    expose Transform3d.scale
+}
+
+prefab Mesh3d : Spatial {
     Color: {}
+    expose Color as color
+}
+
+prefab Cube : Mesh3d {
+    BoxMesh
+}
+
+prefab Cylinder : Mesh3d {
+    CylinderMesh
+}
+
+prefab Sphere : Mesh3d {
+    SphereMesh
+}
+
+prefab Torus : Mesh3d {
+    TorusMesh
+}
+
+prefab Cone : Mesh3d {
+    ConeMesh
+}
+
+prefab TriangularPrism : Mesh3d {
+    TriangularPrismMesh
 }
 
 struct PhysicalKeys(A: u16 = 4, D: u16 = 7, S: u16 = 22, W: u16 = 26,
@@ -41,11 +77,13 @@ fn mouse_pressed(window: entity, button: u16) -> bool { return false; }
 fn mouse_released(window: entity, button: u16) -> bool { return false; }
 fn window_input(window: entity) -> WindowInput { return WindowInput {}; }
 fn window_size(window: entity) -> WindowSize { return WindowSize {}; }
+fn __engine_uniform(value: f32) -> Vec3 { return Vec3 {value, value, value}; }
 fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
 fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
 fn __engine_window(id: entity, window: &Window) {}
-fn __engine_box(transform: &Transform3d, color: &Color, layers: u64) {}
+fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8) {}
+
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
 fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: &Camera3d, view: &View) {}
 fn __engine_keep_alive() {}
@@ -54,7 +92,12 @@ fn __engine_close_requested(window: entity) -> bool { return false; }
 phase __engine_frame after Update
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
-query __engine_mesh_rows(transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_cylindermesh_rows(id: entity, transform: Transform3d, CylinderMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_spheremesh_rows(id: entity, transform: Transform3d, SphereMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_torusmesh_rows(id: entity, transform: Transform3d, TorusMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers)
+query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
 query __engine_view_rows(window: entity, view: (View, __engine_target_camera))
 query __engine_stale_input(id: entity, WindowInput, !Window)
@@ -70,13 +113,48 @@ system __engine_sync in __engine_frame {
     }
 }
 
-system __engine_boxes in __engine_frame {
-    for transform, color, layers in __engine_mesh_rows {
+system __engine_meshes in __engine_frame {
+    for id, transform, color, layers in __engine_boxmesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        __engine_box(&transform, &tint, mask);
+        __engine_mesh(id, &transform, &tint, mask, 0);
+    }
+    for id, transform, color, layers in __engine_cylindermesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_mesh(id, &transform, &tint, mask, 1);
+    }
+    for id, transform, color, layers in __engine_spheremesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_mesh(id, &transform, &tint, mask, 2);
+    }
+    for id, transform, color, layers in __engine_torusmesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_mesh(id, &transform, &tint, mask, 3);
+    }
+    for id, transform, color, layers in __engine_conemesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_mesh(id, &transform, &tint, mask, 4);
+    }
+    for id, transform, color, layers in __engine_triangularprismmesh_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        __engine_mesh(id, &transform, &tint, mask, 5);
     }
 }
 

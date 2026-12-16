@@ -6,6 +6,8 @@ mod changes;
 mod commands;
 mod dynamic_world;
 mod engine;
+mod engine_meshes;
+mod engine_tree;
 mod events;
 mod feedback;
 mod fusion;

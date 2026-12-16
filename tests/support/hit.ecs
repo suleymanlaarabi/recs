@@ -1,0 +1,16 @@
+struct Health(value: u32)
+
+player { Health: {100} }
+
+event Hit(target: entity, damage: u32)
+
+system Attack every 1000ms {
+    emit Hit(player, 10);
+}
+
+on Hit(hit) as ApplyHit after Attack {
+    if let hp = hit.target[Health] {
+        hp.value -= min(hp.value, hit.damage);
+        let e = spawn { Health: {hp.value} };
+    }
+}

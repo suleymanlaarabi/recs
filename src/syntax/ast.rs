@@ -77,6 +77,20 @@ impl<T> Default for Lists<T> {
 }
 
 impl<T> Lists<T> {
+    pub(crate) fn store(&mut self, values: impl IntoIterator<Item = T>) -> List<T> {
+        let start = self.items.len() as u32;
+        self.items.extend(values);
+        List {
+            start,
+            end: self.items.len() as u32,
+            item: PhantomData,
+        }
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.items.iter_mut()
+    }
+
     pub fn mark(&self) -> usize {
         self.pending.len()
     }
@@ -361,6 +375,8 @@ pub enum Stmt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Number {
     Integer,
+    Generated(u32),
+    Degrees,
     Decimal,
     I8,
     I16,
