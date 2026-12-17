@@ -95,6 +95,9 @@ pub enum Builtin {
     Min,
     Max,
     Sqrt,
+    Sin,
+    Cos,
+    Atan2,
     Copy,
     Seconds,
 }
@@ -470,6 +473,8 @@ pub(crate) struct Engine {
     pub view: Option<DeclId>,
     pub light: Option<DeclId>,
     pub point_light: Option<DeclId>,
+    pub water: Option<DeclId>,
+    pub trail: Option<DeclId>,
     pub spot_light: Option<DeclId>,
     pub bloom: Option<DeclId>,
     pub no_shadow_cast: Option<DeclId>,
@@ -487,6 +492,8 @@ pub(crate) struct Engine {
 impl Engine {
     pub const LOCAL_LIGHTS: u8 = 1;
     pub const SHADOWS: u8 = 2;
+    pub const WATER: u8 = 8;
+    pub const TRAIL: u8 = 16;
     pub const BLOOM: u8 = 4;
     pub const PRIMITIVES: [(&str, &str); 6] = [
         ("Cube", "BoxMesh"),
@@ -606,6 +613,14 @@ impl Engine {
         });
         (u8::from(local) * Self::LOCAL_LIGHTS)
             | (u8::from(shadows) * Self::SHADOWS)
+            | (u8::from(
+                self.water
+                    .is_some_and(|id| Self::can_have_component(hir, id)),
+            ) * Self::WATER)
+            | (u8::from(
+                self.trail
+                    .is_some_and(|id| Self::can_have_component(hir, id)),
+            ) * Self::TRAIL)
             | (u8::from(bloom) * Self::BLOOM)
     }
 

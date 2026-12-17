@@ -49,7 +49,7 @@ typedef struct {
     float color[3], range, angle, outer_cos, blend_scale, energy;
     uint64_t id, layers;
     int32_t priority;
-    bool shadows, compact;
+    bool shadows, compact; float volume;
 } eng_local_light;
 #endif
 typedef struct { uint32_t lo, hi; } eng_index_range;
@@ -112,6 +112,15 @@ ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
+#if ENG_EFFECTS & 24
+ENG_API void eng_sample_surfaces(uint64_t simulation);
+#endif
+#if ENG_EFFECTS & 8
+ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
+#endif
+#if ENG_EFFECTS & 16
+ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
+#endif
 ENG_API void eng_begin_meshes(void);
 ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
 ENG_API void eng_finish_meshes(void);
@@ -123,7 +132,7 @@ ENG_API void eng_finish_lights(void);
 #if ENG_EFFECTS & 1
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
-                                 bool shadows, bool spot);
+                                 bool shadows, bool spot, float volume);
 #endif
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
 ENG_API void eng_finish_views(void);

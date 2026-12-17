@@ -1,0 +1,54 @@
+use animation;
+
+tag WindmillRotor()
+query WindmillRotors(pose: Transform3d, WindmillRotor)
+
+prefab Windmill(tile: Color) : Block {
+    Cube { position: {0, 0.06, 0} scale: {22, 0.12, 22} color: #8eb349 }
+    Cylinder { position: {-5, 4, -4} scale: {6, 8, 6} color: #fff0c6 }
+    Cone { position: {-5, 9.5, -4} scale: {7.3, 3, 7.3} color: tile }
+    Entrance { position: {-5, 0.12, -1} }
+    Cylinder { position: {-5, 7.4, -0.5} rotation: {90deg, 0, 0} scale: {1.32, 1.75, 1.32} color: #87472d }
+    Spatial {
+        position: {-5, 7.4, 0}
+        WindmillRotor
+        for i in 0..4 {
+            Spatial {
+                rotation: {0, 0, 24deg + i * 90deg}
+                Cube { position: {0, 3.25, 0} scale: {0.23, 6.5, 0.26} color: #793f2c }
+                Trim { position: {0.77, 4.2, 0} scale: {1.34, 4.55, 0.14} }
+                for y in [2, 3.5, 5, 6.45] {
+                    Cube { position: {0.77, y, 0} scale: {1.53, 0.1, 0.18} color: #a25a28 }
+                }
+            }
+        }
+    }
+    Villa(roof: tile) { position: {5.5, 0.12, -5} }
+    Cylinder { position: {-5, 0.47, -4} scale: {6.18, 0.7, 6.18} color: #a18465 }
+    Cylinder { position: {-5, 7.96, -4} scale: {6.39, 0.32, 6.39} color: #84432f }
+    for turn in [0deg, 90deg, 180deg, 270deg] {
+        Spatial {
+            position: {-5, 4.12, -4}
+            rotation: {0, turn, 0}
+            Casement { position: {0, 0, 2.96} scale: 0.78 }
+        }
+    }
+    Cube { position: {-1, 0.13, 5.57} scale: {2.18, 0.04, 10.83} color: #dfb26c }
+    Cube { position: {-3, 0.14, 0.53} scale: {6.21, 0.04, 1.5} color: #dfb26c }
+    for x in [-7, 5] {
+        for i in 0..5 {
+            Cube { position: {x - 3.88 + i * 1.94, 0.65, 10.59} scale: {0.17, 1.12, 0.17} color: #7e4c2c }
+        }
+        for y in [0.54, 0.98] {
+            Cube { position: {x, y, 10.68} scale: {7.96, 0.15, 0.12} color: #b47843 }
+        }
+    }
+    HayBale { position: {10, 0.12, 3} }
+    HayBale { position: {10, 0.12, 5.1} }
+    HayBale { position: {10, 1.66, 4.05} rotation: {0, 10deg, 0} scale: 0.94 }
+}
+
+system SpinWindmills after AdvanceAnimation {
+    let spin = rotation_euler(0, 0, cycle_fraction(16) * 360deg);
+    for &mut pose in WindmillRotors { pose.rotation = spin; }
+}

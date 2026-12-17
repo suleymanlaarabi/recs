@@ -607,6 +607,9 @@ impl Checker<'_, '_> {
                     "min" => Some(Builtin::Min),
                     "max" => Some(Builtin::Max),
                     "sqrt" => Some(Builtin::Sqrt),
+                    "sin" => Some(Builtin::Sin),
+                    "cos" => Some(Builtin::Cos),
+                    "atan2" => Some(Builtin::Atan2),
                     "copy" => Some(Builtin::Copy),
                     _ => None,
                 };
@@ -753,7 +756,7 @@ impl Checker<'_, '_> {
         args: &[ExprId],
         expected: Option<Type>,
     ) -> ValueId {
-        let count = if matches!(op, Builtin::Min | Builtin::Max) {
+        let count = if matches!(op, Builtin::Min | Builtin::Max | Builtin::Atan2) {
             2
         } else {
             1
@@ -765,7 +768,7 @@ impl Checker<'_, '_> {
         let mut lowered_right = None;
         let context = match op {
             Builtin::Seconds => Some(Type::Duration),
-            Builtin::Sqrt => expected
+            Builtin::Sqrt | Builtin::Sin | Builtin::Cos | Builtin::Atan2 => expected
                 .filter(|ty| matches!(ty, Type::Float { .. }))
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
             Builtin::Min | Builtin::Max => expected.filter(|ty| ty.is_numeric()).or_else(|| {
@@ -782,7 +785,9 @@ impl Checker<'_, '_> {
         let ty = self.get(left).ty;
         if ty != Type::Error
             && match op {
-                Builtin::Sqrt => !matches!(ty, Type::Float { .. }),
+                Builtin::Sqrt | Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
+                    !matches!(ty, Type::Float { .. })
+                }
                 Builtin::Min | Builtin::Max => !ty.is_numeric(),
                 _ => false,
             }

@@ -10,7 +10,12 @@ struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i
                         shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64)
 struct PointLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0)
 struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0,
-                 outer_angle_degrees: f32 = 60, shadows: bool = false)
+                 outer_angle_degrees: f32 = 60, shadows: bool = false, volumetric: f32 = 0)
+struct Water(shallow_color: Color = Color {72, 218, 210}, deep_color: Color = Color {21, 136, 179},
+             foam_color: Color = Color {216, 255, 250}, wave_height: f32 = 0.04, wave_length: f32 = 2,
+             wave_speed: f32 = 1, foam_width: f32 = 0.08)
+struct Trail(color: Color = Color {}, lifetime: f32 = 2, spacing: f32 = 0.12,
+             width: f32 = 0.1, end_width: f32 = 0.7, foam: bool = false)
 struct Bloom(color: Color = Color {}, intensity: f32 = 1)
 struct RenderLayers(mask: u64 = 1)
 tag BoxMesh()
@@ -89,6 +94,8 @@ inline fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat 
 fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
 fn __engine_window(id: entity, window: &Window) {}
+fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u64) {}
+fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8, bloom: &Bloom, casts: bool) {}
 
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
@@ -99,6 +106,8 @@ fn __engine_keep_alive() {}
 fn __engine_close_requested(window: entity) -> bool { return false; }
 
 phase __engine_frame after Update
+query __engine_water_rows(id: entity, transform: Transform3d, water: Water, layers: ?RenderLayers)
+query __engine_trail_rows(id: entity, transform: Transform3d, trail: Trail, layers: ?RenderLayers)
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
 query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
@@ -131,6 +140,16 @@ system __engine_sync in __engine_frame {
 }
 
 system __engine_meshes in __engine_frame {
+    for id, transform, water, layers in __engine_water_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_water(id, &transform, &water, mask);
+    }
+    for id, transform, trail, layers in __engine_trail_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_trail(id, &transform, &trail, mask);
+    }
     for id, transform, color, layers, bloom in __engine_boxmesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
@@ -309,4 +328,28 @@ system __engine_snapshot_size in __engine_frame {
         }
     }
     for id in __engine_stale_size { id.remove(WindowSize); }
+}
+
+struct SinCos(s: f32, c: f32)
+inline const fn sin_cos(angle: f32) -> SinCos {
+    return SinCos {sin(angle), cos(angle)};
+}
+inline const fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    return a + (b - a) * t;
+}
+inline const fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = min(1, max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+}
+
+struct SinCos64(s: f64, c: f64)
+inline const fn sin_cos64(angle: f64) -> SinCos64 {
+    return SinCos64 {sin(angle), cos(angle)};
+}
+inline const fn lerp64(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t;
+}
+inline const fn smoothstep64(a: f64, b: f64, x: f64) -> f64 {
+    let t = min(1, max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
 }

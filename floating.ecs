@@ -1,0 +1,30 @@
+use animation;
+
+// Store the phase as a unit vector so each hull only needs dot products.
+struct FloatMotion(wave: SinCos, height: f32, tilt: f32)
+query Bobbing(p: Transform3d, m: FloatMotion)
+system Swell after AdvanceAnimation {
+    let a = sin_cos(cycle_fraction(4.8) * 360deg);
+    let b = sin_cos(cycle_fraction(7.2) * 360deg);
+    for &mut p, m in Bobbing {
+        let heave = a.s * m.wave.c + a.c * m.wave.s;
+        let roll = b.c * m.wave.c - b.s * m.wave.s;
+        p.position.y = m.height * (0.72 * heave + 0.28 * roll);
+        p.rotation = rotation_euler(heave * m.tilt * 0.42, 0, roll * m.tilt);
+    }
+    for &mut p, rope in Lines {
+        let heave = a.s * rope.wave.c + a.c * rope.wave.s;
+        let roll = b.c * rope.wave.c - b.s * rope.wave.s;
+        let dy = rope.drop - rope.height * (0.72 * heave + 0.28 * roll);
+        p.rotation = rotation_euler(atan2(dy, rope.reach), 0, 0);
+        p.scale.z = sqrt(dy * dy + rope.reach * rope.reach);
+    }
+}
+
+// Keep the post end fixed while the far end follows the waterline.
+struct LineMotion(wave: SinCos, height: f32, reach: f32, drop: f32)
+prefab MooringLine(const shift: f32, height: f32, reach: f32, drop: f32) : Spatial {
+    LineMotion: {sin_cos(shift), height, reach, drop}
+    Pane { position: {0, 0, 0.5} scale: {0.07, 0.07, 1} }
+}
+query Lines(p: Transform3d, rope: LineMotion)

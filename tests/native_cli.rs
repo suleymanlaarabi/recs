@@ -1165,3 +1165,179 @@ system Inspect after SpinFerrisWheel {
         }
     }
 }
+
+#[test]
+fn city_motion_keeps_beams_offshore_and_crossings_open() {
+    let dir = Scratch::new("coastal-motion");
+    for name in [
+        "animation",
+        "floating",
+        "canal",
+        "drawbridge",
+        "lighthouse",
+        "clock",
+    ] {
+        let file = format!("{name}.ecs");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(&file),
+            dir.0.join(file),
+        )
+        .unwrap();
+    }
+    let scene = r#"
+use canal;
+use lighthouse;
+use clock;
+screen : Window {}
+mut night = false;
+system DayNight {}
+prefab Pane : Cube {}
+prefab Trim : Cube {}
+prefab Glow : Cube { Bloom: {} }
+prefab RoadPaint : Cube {}
+prefab Entrance : Spatial {}
+town : Spatial {
+    for i in 0..12 { Bridge(index: i as f32) {} }
+    for i in 0..4 { Spatial { Shuttle: {i * 78} } }
+    for i in 0..3 { Lighthouse(offset: i * 120deg) {} }
+    ClockHall {}
+    ClockHall {}
+}
+
+const bearing_test: f64 = atan2(sin(0.75), cos(0.75));
+system InspectMotion after NavigateCanal after SweepLight after TurnHands {
+    if animation_time == 1 { println(bearing_test); }
+    for p, lantern in Lanterns {
+        if 1 - 2 * p.rotation.y * p.rotation.y > -0.91 { println("inland beam"); }
+    }
+    for p, service in Shuttles {
+        for deck, span in Decks {
+            let d = p.position.x - (span.index * 32 - 176);
+            if d > -7 && d < 7 && deck.position.y < 2.63 { println("closed crossing"); }
+        }
+        if animation_time == 312 { println(p.position.x); }
+    }
+    if animation_time == 720 {
+        for p in Hours { println(p.rotation.z); }
+        for p in Minutes { println(p.rotation.w); }
+    }
+}
+"#;
+    fs::write(dir.0.join("motion.ecs"), scene).unwrap();
+    let out = dir
+        .recs()
+        .args([
+            "run",
+            "motion.ecs",
+            "-O3",
+            "--ticks",
+            "720",
+            "--tick-period",
+            "1s",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let numbers: Vec<f32> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 9);
+    assert_eq!(numbers[0], 0.75);
+    let mut positions = numbers[1..5].to_vec();
+    positions.sort_by(f32::total_cmp);
+    for (actual, expected) in positions
+        .into_iter()
+        .zip([-192., -26. / 3., 26. / 3., 192.])
+    {
+        assert!((actual - expected).abs() < 0.0001);
+    }
+    for z in &numbers[5..7] {
+        assert!((*z + std::f32::consts::FRAC_1_SQRT_2).abs() < 0.00001);
+    }
+    assert_eq!(&numbers[7..], &[1., 1.]);
+}
+
+#[test]
+fn water_and_trail_check_parameters_and_sample_world_motion() {
+    let dir = Scratch::new("surfaces");
+    let file = dir.0.join("scene.ecs");
+    for (scene, field) in [
+        ("lake : Water { wave_length: 0 }", "wave_length"),
+        ("line : Trail { spacing: -1 }", "spacing"),
+    ] {
+        fs::write(&file, format!("use engine;\n{scene}")).unwrap();
+        let err = error(
+            dir.recs().args(["check", "scene.ecs"]).output().unwrap(),
+            "E339",
+        );
+        assert!(err.contains(field) && err.contains("scene.ecs:2:"), "{err}");
+    }
+    fs::write(
+        &file,
+        r#"
+use engine;
+screen : Window {}
+lake : Water { scale: {50, 1, 50} }
+boat : Spatial { Trail { spacing: 0.25 lifetime: 1 foam: true } }
+mut step: u32 = 0;
+system Move {
+    step += 1;
+    if let p = boat[Transform3d] {
+        if step <= 12 { p.position.x += 1; }
+        if step == 13 { p.position.x += 20; }
+        if step == 14 { p.position.z += 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    success(
+        dir.recs()
+            .args(["build", "scene.ecs", "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    // Probe the renderer at tick boundaries without requiring a GPU.
+    fs::write(
+        dir.0.join("probe.c"),
+        r#"
+#define RECS_TEST_BOUNDARY(kind, sim, real) do { \
+    if ((kind) == 1) printf("%u ", eng_trails[0].count); \
+} while (0)
+#include "scene.c"
+"#,
+    )
+    .unwrap();
+    success(
+        Command::new("gcc")
+            .current_dir(&dir.0)
+            .args(["probe.c", "-o", "probe", "-lSDL3", "-lm"])
+            .output()
+            .unwrap(),
+    );
+    let result = Command::new(dir.0.join("probe"))
+        .args(["--ticks", "36", "--tick-period", "50ms"])
+        .output()
+        .unwrap();
+    let counts = String::from_utf8_lossy(&result.stdout)
+        .split_whitespace()
+        .map(|n| n.parse::<u32>().unwrap())
+        .collect::<Vec<_>>();
+    success(result);
+    assert_eq!(&counts[..3], &[1, 5, 9]);
+    assert_eq!(&counts[11..14], &[32, 1, 5]);
+    assert_eq!(counts[35], 1);
+}

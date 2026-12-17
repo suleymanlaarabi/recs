@@ -146,6 +146,19 @@ impl C<'_, '_> {
         self.line(format_args!(
             "const recs_table *q{id}_storage = q{id}_match->table;"
         ));
+        if let Some((scan, tables)) = &self.module.pose_tables
+            && *scan == id
+        {
+            let mask = tables
+                .iter()
+                .map(|&v| if v { "1" } else { "0" })
+                .collect::<Vec<_>>()
+                .join(",");
+            self.line(format_args!(
+                "static const uint8_t pose_tables[] = {{{mask}}};"
+            ));
+            self.line(format_args!("if (eng_scene.node_count && !(eng_dirty & 64u) && q{id}_storage->id < sizeof(pose_tables) && !pose_tables[q{id}_storage->id]) goto q{id}_advance;"));
+        }
         self.line(format_args!("q{id}_count = q{id}_storage->count;"));
         self.line(format_args!("if (!q{id}_count) goto q{id}_advance;"));
         self.line(format_args!("q{id}_row = 0;"));

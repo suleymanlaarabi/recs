@@ -284,14 +284,16 @@ pub(super) fn emit(output: &mut String, sets: &[Cells], effects: u8) {
             floats(&mut lights, &color);
             writeln!(
                 lights,
-                ", {:?}f, {:?}f, {outer:?}f, {blend:?}f, {energy:?}f, 0, UINT64_C({}), {}, {}}},",
-                light.range, light.angle, light.layers, light.priority, light.shadows
+                ", {:?}f, {:?}f, {outer:?}f, {blend:?}f, {energy:?}f, 0, UINT64_C({}), {}, {}, false, {:?}f}},",
+                light.range, light.angle, light.layers, light.priority, light.shadows, light.volume
             )
             .unwrap();
             light_count += 1;
         }
         let light_fields = if effects & Engine::LOCAL_LIGHTS != 0 {
-            format!(", {first_light}, {light_count}, {light_radius:?}f, {light_range:?}f, UINT64_C({light_layers})")
+            format!(
+                ", {first_light}, {light_count}, {light_radius:?}f, {light_range:?}f, UINT64_C({light_layers})"
+            )
         } else {
             String::new()
         };

@@ -1,10 +1,17 @@
 #version 450
+#if WATER
+#extension GL_GOOGLE_include_directive : require
+#include "engine_waves.glsl"
+#endif
+#ifndef WATER
+#define WATER 0
+#endif
 #if DEPTH
 void main() {}
 #else
 layout(location = 0) in vec3 lit_color;
 layout(location = 0) out vec4 pixel;
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || WATER
 layout(location = 1) in vec3 world_position;
 layout(location = 2) in vec3 world_normal;
 #endif
@@ -38,8 +45,8 @@ struct Light {
     float blend_scale;
     uint unused;
 };
-layout(set = 2, binding = 4 * SHADOW, std430) readonly buffer Tiles { uint tiles[]; };
-layout(set = 2, binding = 4 * SHADOW + 1, std430) readonly buffer Lights { Light lights[]; };
+layout(set = 2, binding = 4 * SHADOW + WATER, std430) readonly buffer Tiles { uint tiles[]; };
+layout(set = 2, binding = 4 * SHADOW + WATER + 1, std430) readonly buffer Lights { Light lights[]; };
 #endif
 
 layout(set = 3, binding = 0, std140) uniform Output {
@@ -52,6 +59,9 @@ layout(set = 3, binding = 0, std140) uniform Output {
 
 #if SHADOW
 float filtered_shadow(sampler2DShadow map, vec3 coordinate, float step_size) {
+#if WATER
+    return texture(map,coordinate);
+#else
     vec2 texel = coordinate.xy / step_size - 0.5;
     vec2 f = fract(texel);
     vec2 lower = texel - f;
@@ -64,6 +74,7 @@ float filtered_shadow(sampler2DShadow map, vec3 coordinate, float step_size) {
     vec2 bottom = vec2(texture(map, vec3(low.x, high.y, coordinate.z)), texture(map, vec3(high, coordinate.z)));
     vec2 weights_x = vec2(low_weight.x, high_weight.x);
     return (dot(top, weights_x) * low_weight.y + dot(bottom, weights_x) * high_weight.y) * (1.0 / 16);
+#endif
 }
 
 float shadow_at(int slot, vec3 normal, float diffuse) {
@@ -105,8 +116,60 @@ float sun_visibility(vec3 normal, float diffuse) {
 }
 #endif
 
+#if WATER
+layout(set=2,binding=4 * SHADOW) uniform sampler2D scene_depth;
+layout(location=4) flat in vec4 shallow_color;
+layout(location=5) flat in vec4 foam_color;
+layout(location=6) flat in vec4 camera;
+layout(location=8) flat in vec4 sun;
+layout(location=9) flat in vec3 sunlight;
+layout(location=10) flat in vec3 sea;
+layout(location=7) flat in vec4 wave_phase;
+
+#endif
+
 void main() {
     vec3 color = lit_color;
+#if WATER
+    float footprint = length(fwidth(world_position.xz))/sea.y;
+    float depth = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
+    float behind = camera.w * shallow_color.w / mix(shallow_color.w, camera.w, depth);
+    vec3 v = normalize(camera.xyz-world_position);
+    // Reject steep underwater faces (hulls, quay walls) from the beach gradient.
+    vec3 bottom = camera.xyz+(world_position-camera.xyz)*(behind*gl_FragCoord.w);
+    vec3 bed = cross(dFdx(bottom),dFdy(bottom));
+    float flatness = smoothstep(0.42,0.81,abs(bed.y)*inversesqrt(max(dot(bed,bed),1e-28)));
+    // A derivative quad across the silhouette can invent a horizontal
+    // seabed between the bottom of a hull and the far plane.
+    float pixel_span = max(footprint*sea.y,0.0001);
+    float discontinuity = fwidth(behind)/pixel_span;
+    flatness *= 1-smoothstep(2.0,5.0,discontinuity);
+    if (gl_FragCoord.z > depth) discard;
+    float gap = max(0,world_position.y-bottom.y);
+    vec3 wave = waveField(world_position.xz,sea,wave_phase,footprint);
+    vec2 gradient = wave.yz * (sea.x/sea.y);
+    vec3 facet = normalize(vec3(-gradient.x,1,-gradient.y));
+    wave *= min(1,sea.x*45/sea.y);
+    float shoal = flatness*(1-smoothstep(0,0.55,gap));
+    color = mix(color,shallow_color.rgb,shoal);
+    float glint = max(0,dot(reflect(-v,facet),sun.xyz));
+    float fresnel = 1-clamp(dot(v,facet),0,1);
+    float rim = fresnel*fresnel*fresnel;
+    float slope = dot(facet.xz,vec2(0.83,0.56))+wave.y*0.013;
+    float crest = smoothstep(0.39,0.74,wave.x+0.58*slope);
+    color *= clamp(1+0.24*wave.x+1.22*slope,0.48,1.7);
+    color += vec3(0.018,0.12,0.11)*crest;
+    color = mix(color,vec3(0.46,0.77,0.89),0.49*rim);
+    if (foam_color.w > 0) {
+        float edge = gap/foam_color.w + wave.x*0.42 + wave.z*0.064;
+        float foam = 1-smoothstep(0.23,0.92,edge);
+        foam += (1-smoothstep(0.05,0.24,abs(edge-1.42)))*max(0,wave.z*0.29);
+        color = mix(color,foam_color.rgb,flatness*clamp(foam,0,1));
+    }
+#if !LOCAL && !SHADOW
+    color *= vec3(sun.w)+sunlight*max(0,sun.y);
+#endif
+#endif
 #if LOCAL || SHADOW
     // The full-screen clear triangle carries a zero normal.
     if (dot(world_normal, world_normal) > 0) {
@@ -148,6 +211,11 @@ void main() {
         color = max(color, lit_color * min(emission.w, 1));
 #endif
     }
+#endif
+#if WATER
+    float sparkle = smoothstep(0.954,1.05,wave.x+0.26*slope+0.025*wave.y);
+    color += sunlight * (0.2*sparkle + (1-smoothstep(0.025,0.23,footprint))*
+        (0.075*smoothstep(0.93,0.994,glint)+0.27*smoothstep(0.996,0.9999,glint)));
 #endif
 #if GLOW
     glow_pixel = emission.rgb;

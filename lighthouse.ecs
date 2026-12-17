@@ -1,0 +1,56 @@
+use animation;
+
+prefab Lighthouse(const offset: f32) : Spatial {
+    Cylinder { position: {0, 0.6, 0} scale: {7, 1.2, 7} color: #455369 }
+    Cylinder { position: {0, 7.2, 0} scale: {5.2, 12, 5.2} color: #fff3d4 }
+    for y in [4.8, 9.6] {
+        Cylinder { position: {0, y, 0} scale: {5.26, 2.4, 5.26} color: #e73a29 }
+        Pane { position: {0, y, 2.63} scale: {0.76, 1.34, 0.09} }
+    }
+    Entrance { position: {0, 0, 3.43} }
+    Cylinder { position: {0, 13.36, 0} scale: {7, 0.46, 7} color: #253951 }
+    Cylinder { position: {0, 16.23, 0} scale: {4.85, 0.18, 4.85} color: #24364e }
+    Spatial {
+        position: {0, 14.92, 0}
+        Lantern: {sin_cos(offset)}
+        rotation: {0, 180deg, 0}
+        Cylinder { scale: {0.32, 2.7, 0.32} color: #455369 }
+        Cylinder { position: {0, 0, 0.62} rotation: {90deg, 0, 0} scale: {1.92, 0.5, 1.92} color: #dc8422 }
+        Sphere { position: {0, 0, -0.22} scale: {1.64, 1.64, 1.68} color: #fff1ad Bloom: {intensity: 0.25} Lens NoShadowCast }
+        SpotLight { position: {0, 0, -1.12} rotation: {-7.5deg, 0, 0} color: #ffda92 intensity: 0 range: 43.2 outer_angle_degrees: 12 priority: 8 volumetric: 0.48 Beam }
+    }
+    for i in 0..8 {
+        Spatial {
+            rotation: {0, i * 45deg, 0}
+            Pane { position: {0, 14.94, 2.11} scale: {0.12, 2.52, 0.12} }
+            Pane { position: {0, 14, 3.28} scale: {0.11, 0.92, 0.11} }
+            Pane { position: {1.16, 14.44, 2.8} rotation: {0, 22.5deg, 0} scale: {2.54, 0.1, 0.1} }
+        }
+    }
+    Cone { position: {0, 17.5, 0} scale: {5.8, 2.5, 5.8} color: #d33526 }
+    Sphere { position: {0, 18.8, 0} scale: 0.48 color: #ffba22 }
+}
+struct Lantern(shift: SinCos)
+tag Lens()
+tag Beam()
+query Lanterns(p: Transform3d, lantern: Lantern)
+query Beams(l: SpotLight, Beam)
+query Lenses(b: Bloom, Lens)
+mut lit_beacons = false;
+system SweepLight after AdvanceAnimation after DayNight {
+    // Every lookout faces the sea along local +Z. Spots emit toward -Z.
+    let sweep = sin_cos(cycle_fraction(42) * 360deg);
+    for &mut p, lantern in Lanterns {
+        let arc = sweep.s * lantern.shift.c + sweep.c * lantern.shift.s;
+        p.rotation = rotation_euler(0, 180deg + 24deg * arc, 0);
+    }
+    if night != lit_beacons {
+        lit_beacons = night;
+        for &mut l in Beams {
+            if night { l.intensity = 5; } else { l.intensity = 0; }
+        }
+        for &mut b in Lenses {
+            if night { b.intensity = 2; } else { b.intensity = 0.25; }
+        }
+    }
+}

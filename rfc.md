@@ -44,6 +44,10 @@ The first tick of this program leaves the player with 90 health. [main.ecs](main
 - Priorités décroissantes : accès/appel, unaires `!`/`-`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, comparaisons, égalité, `&&`, `||`. Les opérateurs binaires d'un niveau s'associent à gauche ; `&&` et `||` court-circuitent.
 - Arguments et opérandes évalués de gauche à droite. Les chaînes sont comparées par contenu ; l'interpolation utilise le format décimal canonique indépendant de la langue de l'hôte.
 - Déclarations globales visibles dans tout le fichier ; noms uniques par portée. `let` est immuable, `mut` autorise l'affectation ; un emprunt de composant déduit sa mutabilité des accès.
+- `sin(x)`, `cos(x)` and `atan2(y, x)` accept matching `f32` or `f64` operands
+  and retain their type. Angles use radians. The two-argument arctangent
+  returns the signed angle from +X in [−π, π]. Constant evaluation and
+  native math libraries may differ in the last bits.
 - `min` et `max` acceptent deux nombres du même type ; `sqrt` conserve le type flottant de son argument.
 - Fonctions récursives : retour annoté par `-> Type`. Les autres retours sont inférés ; sans valeur retournée, le résultat est `unit`.
 - Paramètre `T` : valeur indépendante ; `&T` : emprunt en lecture ; `&mut T` : emprunt exclusif en écriture. Aucun emprunt ne peut être retourné ou stocké au-delà de l’appel.
@@ -1061,10 +1065,10 @@ model : Spatial {
   A scalar scale supplies all three axes. A positional rotation triple
   calls `rotation_euler`. The `deg` suffix converts a literal to radians
   as an `f32`. A six-digit RGB literal such as `#ff8040` builds a `Color`.
-- `Window`, `Camera3d`, `DirectionalLight`, `PointLight` and `SpotLight` in the base position construct
+- `Window`, `Camera3d`, `DirectionalLight`, `PointLight`, `SpotLight`, `Water` and `Trail` in the base position construct
   entities with the corresponding component and expose its fields.
   Window `size` sets width and height. Direct camera children create a
-  full-window `View` each. Cameras and lights also have spatial properties.
+  full-window `View` each. Cameras, lights, water and trails also have spatial properties.
   The `look_at` property sets the initial local rotation using the local
   position, the supplied target and +Y as up.
 - A transform is local to its parent. Rendering combines each parent world
@@ -1085,6 +1089,11 @@ model : Spatial {
   facing the target. It returns the identity when the direction or up
   vector cannot define the orientation. Both functions support constant
   evaluation.
+- The engine provides `sin_cos(angle)` returning `SinCos(s, c)`,
+  `lerp(a, b, t)` returning `a + (b - a) * t`, and `smoothstep(a, b, x)`
+  returning `t * t * (3 - 2 * t)` with `t = min(1, max(0, (x - a) / (b - a)))`.
+  These constant functions use `f32`. The `f64` versions are `sin_cos64`
+  (returning `SinCos64`), `lerp64` and `smoothstep64`.
 - Each primitive prefab adds its mesh tag, `Transform3d` and `Color`.
   In a query, the prefab name selects its mesh tag.
 
@@ -1115,13 +1124,45 @@ model : Spatial {
   level is independent of intensity and must be between zero and one.
   With an empty selection, ambient light equals the base color.
 - `PointLight(color, intensity, range, priority)` defaults to white, one,
-  six world units and zero. `SpotLight` adds `outer_angle_degrees` and
-  `shadows`, which default to 60 and false. Point lights emit in all
+  six world units and zero. `SpotLight` adds `outer_angle_degrees`,
+  `shadows` and `volumetric`, which default to 60, false and zero. Point lights emit in all
   directions and spots emit toward local -Z. Both use the world position
   and ignore transform scale. Diffuse contribution falls to zero at
   `range` using `(1 - distance² / range²)²` inside the range. Spot
   falloff interpolates between the cosines of the inner and outer
   half-angles. The inner angle is 80% of the outer angle.
+- `SpotLight.volumetric` is a finite scattering strength from zero to one.
+  Zero disables the beam. A view draws the first four enabled beams in
+  local light selection order. Each beam adds light along the camera ray
+  inside the finite cone up to the nearest opaque surface. The scattering
+  approximation uses the segment midpoint and does not sample shadow maps.
+  Surface lighting and shadow selection remain independent.
+- `Water` draws a rectangular sheet in local XZ. Its extents are the
+  absolute world X and Z scales. Displacement follows world Y.
+  `shallow_color`, `deep_color` and `foam_color` default to `#48dad2`,
+  `#1588b3` and `#d8fffa`. The finite fields `wave_height`, `wave_length`,
+  `wave_speed` and `foam_width` default to 0.04, 2, 1 and 0.08.
+  Length is positive. Height and foam width are nonnegative. Distances
+  use world units. Speed advances the base phase in radians per simulation
+  second. Zero foam width disables contact foam. The renderer estimates
+  shallows from visible opaque depth. The same world-space wave field
+  drives all views. Projected pixel size filters fine detail. Geometric
+  displacement fades smoothly between four and eight wavelengths from
+  the eye in the horizontal plane.
+- `Trail` follows the world position of its entity. It defaults to white
+  `color`, 2 seconds of `lifetime`, 0.12 world units of `spacing`, and
+  widths from `width` 0.1 to `end_width` 0.7. These values must be finite.
+  Lifetime and spacing are positive and widths are nonnegative.
+  Sampling retains up to 32 distance-spaced points per entity. A jump
+  of 32 spacings or more resets the history. Points fade with age and
+  expire in simulation time. A plain ribbon faces the camera. Setting
+  `foam` to true spreads the ribbon horizontally and adds speed-dependent
+  froth. A nearby matching sheet supplies wave displacement.
+- Surfaces use `RenderLayers` and the opaque depth of each view. They
+  do not write opaque depth or cast shadows. Sheets draw in ascending
+  order of world center height, followed by trails. Intersecting sheets
+  do not perform per-pixel sorting.
+
 - `RenderLayers(mask: u64 = 1)` controls matching between a view and an
   object or light. A local light and a mesh must share a layer in the view.
   The renderer retains up to 256 local lights per view and up to eight

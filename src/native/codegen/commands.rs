@@ -100,7 +100,11 @@ impl C<'_, '_> {
     }
 
     fn apply_command(&mut self, id: usize, command: &Command) {
-        let flags = self.engine_command_mask(command);
+        let mut flags = self.engine_command_mask(command);
+        if self.module.pose_tables.is_some() && flags & crate::ir::Engine::LOCAL != 0 {
+            // Sticky bit. The precomputed pose table filter is no longer safe.
+            flags |= 64;
+        }
         if flags != 0 {
             self.line(format_args!("eng_dirty |= {flags}u;"));
         }
@@ -153,6 +157,23 @@ impl C<'_, '_> {
                     "true",
                     &format!(".source = cmd.entity, .table = slot->table, .component = {}, .relation = UINT32_MAX, .add_component = {add}", component.index()),
                 );
+                if self.module.pose_tables.is_some() && flags & 64 == 0 {
+                    // Input snapshots on windows without transforms do not
+                    // invalidate the fixed pose table plan.
+                    let transform = self.module.engine.unwrap().transform.unwrap();
+                    let mask = self
+                        .module
+                        .world
+                        .tables
+                        .iter()
+                        .map(|t| if t.contains(transform) { "1" } else { "0" })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.line(format_args!(
+                        "static const uint8_t has_pose[] = {{{mask}}};"
+                    ));
+                    self.line(format_args!("if (slot->table < sizeof(has_pose) ? has_pose[slot->table] : recs_key_index(recs_tables[slot->table], {}) != UINT32_MAX) eng_dirty |= 64u;", transform.index()));
+                }
                 self.line(format_args!("recs_apply_mutation_{id}(cmd, slot);"));
                 if self
                     .module

@@ -21,6 +21,8 @@ pub(crate) fn literal_text<'a>(source: &Source<'a>, span: Span) -> Option<&'a st
 pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     [
         "__engine_window",
+        "__engine_water",
+        "__engine_trail",
         "__engine_mesh",
         "__engine_parent",
         "__engine_local",
@@ -51,7 +53,26 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
 /// Components whose fields are available directly on engine scene instances.
 pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static str] {
     if is("Window") {
-        &["title", "size", "width", "height", "clear", "close_on_request"]
+        &[
+            "title",
+            "size",
+            "width",
+            "height",
+            "clear",
+            "close_on_request",
+        ]
+    } else if is("Water") {
+        &[
+            "shallow_color",
+            "deep_color",
+            "foam_color",
+            "wave_height",
+            "wave_length",
+            "wave_speed",
+            "foam_width",
+        ]
+    } else if is("Trail") {
+        &["color", "lifetime", "spacing", "width", "end_width", "foam"]
     } else if is("Camera3d") {
         &["fov_y_degrees", "near", "far"]
     } else if is("DirectionalLight") {
@@ -73,6 +94,7 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "priority",
             "outer_angle_degrees",
             "shadows",
+            "volumetric",
         ]
     } else {
         &[]

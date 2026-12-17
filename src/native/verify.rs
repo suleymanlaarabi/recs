@@ -1204,8 +1204,11 @@ impl<'a> Verifier<'a, '_> {
                 let a = self.take(arg)?;
                 let b = extra.map(|temp| self.take(temp)).transpose()?;
                 match op {
+                    Builtin::Atan2 => a == out && matches!(a, Type::Float { .. }) && b == Some(a),
                     Builtin::Min | Builtin::Max => a == out && a.is_numeric() && b == Some(a),
-                    Builtin::Sqrt => a == out && matches!(a, Type::Float { .. }) && b.is_none(),
+                    Builtin::Sqrt | Builtin::Sin | Builtin::Cos => {
+                        a == out && matches!(a, Type::Float { .. }) && b.is_none()
+                    }
                     Builtin::Seconds => {
                         a == Type::Duration && out == (Type::Float { bits: 64 }) && b.is_none()
                     }

@@ -96,6 +96,54 @@ fn pose_sources(ecs: &ecs::Module<'_>) -> Option<Vec<DeclId>> {
     (!sources.is_empty()).then_some(sources)
 }
 
+// Skip unrelated columns during renderer synchronization. The initial
+// table set is valid until the first structural publication.
+fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec<bool>)> {
+    use crate::ir::{AccessMode, AccessRoot, EffectKind, Engine, EntityIdentity};
+    let engine = module
+        .engine
+        .filter(|e| module.engine_graphics && e.hierarchy())?;
+    let work = engine.host_work[Engine::TRANSFORMS]?;
+    let scan = module.functions[work.index()]
+        .as_ref()?
+        .scans
+        .clone()
+        .next()?;
+    let mut tables = vec![false; module.world.tables.len()];
+    let mut queries = HashSet::new();
+    for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
+        if body.boundary.is_none() {
+            continue;
+        }
+        for effect in ecs.effects(DeclId::from_index(index)) {
+            if let EffectKind::Access(path, AccessMode::Write) = effect
+                && let AccessRoot::Data {
+                    data,
+                    source,
+                    query,
+                    ..
+                } = ecs.hir.analysis.accesses[path.index()].root
+                && Some(data) == engine.transform
+            {
+                match (source, query) {
+                    (EntityIdentity::Static(entity), _) => {
+                        tables[module.world.location(entity).table] = true
+                    }
+                    (EntityIdentity::Row(_) | EntityIdentity::AnyRow, Some(q)) => {
+                        if queries.insert(q) {
+                            for table in module.world.matches(ecs.hir, q) {
+                                tables[table] = true;
+                            }
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    (!queries.is_empty()).then_some((scan, tables))
+}
+
 fn lower_bodies<'a, 'p>(
     ecs: &ecs::Module<'a>,
     command_sites: &[Site],
@@ -178,6 +226,7 @@ fn lower_bodies<'a, 'p>(
                 },
             ),
             engine_changes,
+            pose_tables: None,
             engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
@@ -236,6 +285,7 @@ fn lower_bodies<'a, 'p>(
             lower.function(id, &mut flows, &mut code);
         }
     }
+    lower.module.pose_tables = pose_tables(ecs, &lower.module);
     Ok(lower.module)
 }
 

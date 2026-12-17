@@ -59,9 +59,16 @@ impl C<'_, '_> {
             .split_once("/* Engine lighting and bloom implementation. */")
             .unwrap();
         self.out.push_str(before);
-        if self.module.engine_effects != 0 {
-            self.out
-                .push_str(include_str!("../runtime/engine_effects.c"));
+        if effects != 0 {
+            let (lighting, bloom) = include_str!("../runtime/engine_effects.c")
+                .split_once("/* Surface rendering. */")
+                .unwrap();
+            self.out.push_str(lighting);
+            if effects & (Engine::WATER | Engine::TRAIL) != 0 {
+                self.out
+                    .push_str(include_str!("../runtime/engine_surfaces.c"));
+            }
+            self.out.push_str(bloom);
         }
         self.out.push_str(after);
         let end = self.out.len();
@@ -279,6 +286,9 @@ impl C<'_, '_> {
         }
         self.line(format_args!("if (eng_dirty & 12u) eng_update_lighting();"));
         self.line(format_args!("eng_dirty &= ~62u;"));
+        if self.module.engine_effects & (Engine::WATER | Engine::TRAIL) != 0 {
+            self.line(format_args!("eng_sample_surfaces(simulation);"));
+        }
         self.line(format_args!("eng_present();"));
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -351,6 +361,32 @@ impl C<'_, '_> {
                     args[0].0
                 )
             }
+            "__engine_water" | "__engine_trail" => {
+                let (flag, function, colors, fields) = if name == "__engine_water" {
+                    (Engine::WATER, "eng_add_water", 3, 7)
+                } else {
+                    (Engine::TRAIL, "eng_add_trail", 1, 6)
+                };
+                if self.module.engine_effects & flag == 0 {
+                    return true;
+                }
+                let values = (0..fields)
+                    .map(|i| {
+                        if i < colors {
+                            component(2, i, "eng_color", 3)
+                        } else {
+                            member(2, i).0
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "{function}({}, {}, {}, {values});",
+                    args[0].0,
+                    world_pose(0, 1, 2),
+                    args[3].0
+                )
+            }
             "__engine_mesh" => {
                 let bloom = if self.module.engine_effects & Engine::BLOOM != 0 {
                     let color = component(5, 0, "eng_color", 3);
@@ -390,13 +426,13 @@ impl C<'_, '_> {
                 let (intensity, _) = member(2, 1);
                 let (range, _) = member(2, 2);
                 let (priority, _) = member(2, 3);
-                let (angle, shadows) = if name == "__engine_spot" {
-                    (member(2, 4).0, member(2, 5).0)
+                let (angle, shadows, volume) = if name == "__engine_spot" {
+                    (member(2, 4).0, member(2, 5).0, member(2, 6).0)
                 } else {
-                    ("0".into(), "false".into())
+                    ("0".into(), "false".into(), "0".into())
                 };
                 format!(
-                    "eng_add_local_light({}, {}, {color}, {intensity}, {range}, {priority}, {}, {angle}, {shadows}, {});",
+                    "eng_add_local_light({}, {}, {color}, {intensity}, {range}, {priority}, {}, {angle}, {shadows}, {}, {volume});",
                     args[0].0,
                     world_pose(0, 1, 4),
                     args[3].0,

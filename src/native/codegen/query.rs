@@ -179,6 +179,15 @@ impl C<'_, '_> {
         let world = &self.module.world;
         let scan = &self.module.scans[id];
         let storage = &world.tables[table];
+        if let Some((scan, tables)) = &self.module.pose_tables
+            && *scan == id
+            && self.module.scans[id].tables.len() > 1
+            && !tables[table]
+        {
+            self.line(format_args!(
+                "if (eng_scene.node_count && !(eng_dirty & 64u)) goto q{id}_advance;"
+            ));
+        }
         self.line(format_args!("q{id}_row = 0;"));
         if scan.tables.len() > 1 {
             if world.dynamic {

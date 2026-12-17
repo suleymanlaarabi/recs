@@ -41,6 +41,17 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
                 && x + width <= 1.0
                 && y + height <= 1.0))
                 .then_some("View rectangle must be nonempty and inside the normalized Window")
+        } else if resource == engine.water {
+            (!(float(3) >= 0.0 && float(4) > 0.0 && float(6) >= 0.0
+                && (3..=6).all(|i| float(i).is_finite())))
+                .then_some("Water needs finite parameters, positive wave_length and nonnegative wave_height and foam_width")
+        } else if resource == engine.trail {
+            (!(float(1) > 0.0 && float(2) > 0.0 && float(3) >= 0.0 && float(4) >= 0.0
+                && (1..=4).all(|i| float(i).is_finite())))
+                .then_some("Trail needs finite parameters, positive lifetime and spacing and nonnegative widths")
+        } else if resource == engine.spot_light {
+            (!(0.0..=1.0).contains(&float(6)))
+                .then_some("SpotLight volumetric must be between zero and one")
         } else if resource == engine.light {
             let (intensity, shadow_distance) = (float(1), float(5));
             if !intensity.is_finite() || intensity < 0.0 {

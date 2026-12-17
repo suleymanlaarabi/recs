@@ -255,6 +255,12 @@ pub(crate) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) ->
     use Constant::*;
     match (op, left, right) {
         (Builtin::Seconds, Duration(value), _) => Some(F64(seconds(*value))),
+        (Builtin::Sin, F32(x), _) => Some(F32(x.sin())),
+        (Builtin::Sin, F64(x), _) => Some(F64(x.sin())),
+        (Builtin::Cos, F32(x), _) => Some(F32(x.cos())),
+        (Builtin::Cos, F64(x), _) => Some(F64(x.cos())),
+        (Builtin::Atan2, F32(x), Some(F32(y))) => Some(F32(x.atan2(*y))),
+        (Builtin::Atan2, F64(x), Some(F64(y))) => Some(F64(x.atan2(*y))),
         (Builtin::Sqrt, F32(value), _) => Some(F32(value.sqrt())),
         (Builtin::Sqrt, F64(value), _) => Some(F64(value.sqrt())),
         (op @ (Builtin::Min | Builtin::Max), l, Some(r)) => {

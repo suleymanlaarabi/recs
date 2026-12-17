@@ -115,6 +115,14 @@ static SDL_GPUDevice *eng_device;
 static SDL_GPUBuffer *eng_instances_gpu, *eng_vertices_gpu, *eng_indices_gpu, *eng_leaves_gpu;
 static SDL_GPUTransferBuffer *eng_upload_buffer;
 static eng_item *eng_items;
+// Retain a comparison image only for large scenes with repeated uploads.
+// Coalesce nearby edits and cap command count for scattered changes.
+typedef struct { uint32_t first, end; } eng_edit;
+static eng_edit eng_edits[128];
+static unsigned eng_edit_count;
+static eng_item *eng_previous;
+static size_t eng_previous_count, eng_previous_capacity;
+static bool eng_partial;
 static uint32_t eng_gpu_capacity, eng_upload_capacity;
 static unsigned eng_clean_frames;
 static bool eng_upload, eng_mirrored;
@@ -753,8 +761,20 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 }
 #endif
 
+#if ENG_EFFECTS & 24
+static void eng_reset_surfaces(void);
+#endif
 ENG_API void eng_begin_meshes(void)
 {
+#if ENG_EFFECTS & 24
+    eng_reset_surfaces();
+#endif
+    eng_edit_count = 0;
+    eng_partial = eng_previous_count && eng_previous_count == eng_instance_count;
+    if (eng_device && eng_gpu_capacity && eng_instance_count >= 4096) {
+        eng_previous = eng_reserve(eng_previous, &eng_previous_capacity,
+            eng_instance_count, sizeof(*eng_previous));
+    }
     eng_instance_count = 0;
     eng_batch_count = 0;
     eng_mirrored = false;
@@ -834,7 +854,22 @@ ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8
     if (eng_device) {
         if (eng_instance_count == eng_upload_capacity)
             eng_grow_items();
-        eng_items[eng_instance_count] = item;
+        const uint32_t row = (uint32_t)eng_instance_count;
+        eng_items[row] = item;
+        if (row < eng_previous_capacity) {
+            if (eng_partial && row < eng_previous_count &&
+                !memcmp(&eng_previous[row], &item, sizeof(item)))
+                { ++eng_instance_count; return; }
+            eng_previous[row] = item;
+            if (eng_partial) {
+                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 12)
+                    eng_edits[eng_edit_count-1].end = row + 1;
+                else if (eng_edit_count < 128)
+                    eng_edits[eng_edit_count++] = (eng_edit){row, row+1};
+                else
+                    eng_partial = false;
+            }
+        }
     }
     ++eng_instance_count;
 }
@@ -909,21 +944,23 @@ static eng_local_light eng_make_local_light(uint64_t id, eng_pose pose, eng_colo
 
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
-                                 bool shadows, bool spot)
+                                 bool shadows, bool spot, float volume)
 {
     if (!isfinite(intensity) || intensity < 0 || !isfinite(range) || range <= 0
         || !eng_finite_vec(pose.position))
         eng_error("Local light needs a finite position, nonnegative intensity and positive range");
     if (spot && !(angle > 0 && angle < 180))
         eng_error("SpotLight outer_angle_degrees must be between zero and 180");
+    if (!(volume >= 0 && volume <= 1)) eng_error("SpotLight volumetric must be between zero and one");
     if (!layers || !intensity)
         return;
     eng_local_light light = eng_make_local_light(id, pose, color, intensity, range, priority,
                                                  layers, angle, shadows);
+    light.volume = volume;
     if (!eng_local_changed && eng_local_count < eng_previous_local_count) {
         const eng_local_light *before = &eng_local_lights[eng_local_count];
         eng_local_changed = before->id != id || before->layers != layers || before->priority != priority
-            || before->range != range || before->angle != angle || before->shadows != shadows
+            || before->range != range || before->volume != volume || before->angle != angle || before->shadows != shadows
             || memcmp(&before->position, &light.position, sizeof(light.position))
             || memcmp(&before->direction, &light.direction, sizeof(light.direction))
             || memcmp(before->color, light.color, sizeof(light.color));
@@ -969,7 +1006,9 @@ ENG_API void eng_finish_meshes(void)
         SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
         eng_items = NULL;
     }
-    eng_upload = eng_device && eng_instance_count;
+    eng_partial &= eng_previous_count == eng_instance_count;
+    eng_previous_count = eng_instance_count <= eng_previous_capacity ? eng_instance_count : 0;
+    eng_upload = eng_device && eng_instance_count && (!eng_partial || eng_edit_count);
 #if ENG_EFFECTS & 2
     for (size_t i = eng_next_caster_count; i < eng_caster_count; ++i)
         eng_record_caster(&eng_casters[i]);
@@ -1054,7 +1093,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
     case mask: vertex_code = ENG_CODE(ENG_VERTEX(mask)); \
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
-enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE };
+enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_WATER = 16 };
 #if ENG_EFFECTS & 4
 static SDL_GPUTextureFormat eng_glow_format;
 #endif
@@ -1083,8 +1122,33 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     eng_shader_code vertex_code, fragment_code = {0};
     switch (features) {
         ENG_FORWARD_CASE(0);
+#if ENG_EFFECTS & 16
+        case ENG_RIBBON:
+            vertex_code = ENG_CODE(eng_trail_vert);
+            fragment_code = ENG_CODE(eng_trail_frag);
+            break;
+#endif
+#if ENG_EFFECTS & 8
+#define WATER_CASE(mask) case ENG_WATER + mask: vertex_code = ENG_CODE(eng_water_vert); \
+    fragment_code = ENG_CODE(eng_water_frag_##mask); break
+        WATER_CASE(0);
+#if ENG_EFFECTS & 1
+        WATER_CASE(1);
+#endif
+#if ENG_EFFECTS & 2
+        WATER_CASE(2);
+#endif
+#if (ENG_EFFECTS & 3) == 3
+        WATER_CASE(3);
+#endif
+#undef WATER_CASE
+#endif
 #if ENG_EFFECTS & 1
         ENG_FORWARD_CASE(1);
+        case ENG_BEAM:
+            vertex_code = ENG_CODE(eng_beam_vert);
+            fragment_code = ENG_CODE(eng_beam_frag);
+            break;
 #endif
 #if ENG_EFFECTS & 2
         ENG_FORWARD_CASE(2);
@@ -1124,13 +1188,15 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     }
     const bool depth_only = features == ENG_DEPTH_PASS;
     const bool post = features > ENG_DEPTH_PASS;
-    const bool shadow = features < ENG_DEPTH_PASS && (features & ENG_SHADOWS);
-    const bool local = features < ENG_DEPTH_PASS && (features & ENG_LOCAL_LIGHTS);
+    const bool water = features >= ENG_WATER;
+    const bool ribbon = features == ENG_RIBBON;
+    const bool shadow = (!post || water) && (features & ENG_SHADOWS);
+    const bool local = (!post || water) && (features & ENG_LOCAL_LIGHTS);
     const bool glow = features < ENG_DEPTH_PASS && (features & ENG_BLOOM);
     SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, vertex_code, 0,
-                                         post ? 0 : 2, post ? 0 : 3);
+                                         post && !water && !ribbon ? 0 : 2, post ? 0 : 3);
     SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT,
-        fragment_code, post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0),
+        fragment_code, water ? (shadow ? 5 : 1) : post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0),
         depth_only ? 0 : shadow ? 2 : 1, local ? 2 : 0);
     const SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = 16, .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
@@ -1140,7 +1206,12 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
         {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM, 8}
     };
     const SDL_GPUColorTargetDescription colors[] = {
-        {.format = format},
+        {.format = format, .blend_state = {
+            .enable_blend = features == ENG_BEAM || ribbon,
+            .src_color_blendfactor = ribbon ? SDL_GPU_BLENDFACTOR_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE,
+            .dst_color_blendfactor = ribbon ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE,
+            .color_blend_op = SDL_GPU_BLENDOP_ADD, .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO,
+            .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE, .alpha_blend_op = SDL_GPU_BLENDOP_ADD}},
 #if ENG_EFFECTS & 4
         {.format = eng_glow_format}
 #endif
@@ -1148,7 +1219,7 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     const SDL_GPUGraphicsPipelineCreateInfo info = {
         .vertex_shader = vertex, .fragment_shader = fragment,
         .vertex_input_state = {&buffer, post ? 0 : 1, attributes, post ? 0 : depth_only ? 1 : 2},
-        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .primitive_type = water ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {.cull_mode = mirrored || post ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK,
             .enable_depth_bias = depth_only, .depth_bias_constant_factor = 2.25f,
             .depth_bias_slope_factor = 2.5f},
@@ -1222,7 +1293,17 @@ static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
         eng_instances_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, eng_gpu_capacity);
     }
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    eng_copy(pass, eng_upload_buffer, 0, eng_instances_gpu, size, true);
+    if (eng_partial) {
+        for (unsigned i = 0; i < eng_edit_count; ++i) {
+            const eng_edit edit = eng_edits[i];
+            const uint32_t offset = edit.first * sizeof(eng_item);
+            const uint32_t bytes = (edit.end - edit.first) * sizeof(eng_item);
+            SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){eng_upload_buffer, offset},
+                &(SDL_GPUBufferRegion){eng_instances_gpu, offset, bytes}, false);
+        }
+    } else {
+        eng_copy(pass, eng_upload_buffer, 0, eng_instances_gpu, size, true);
+    }
     SDL_EndGPUCopyPass(pass);
     eng_upload = false;
     eng_clean_frames = 0;
@@ -1693,7 +1774,7 @@ static SDL_GPUTexture *eng_depth(eng_window *window, uint32_t width, uint32_t he
         SDL_ReleaseGPUTexture(eng_device, window->depth);
     window->depth = SDL_CreateGPUTexture(eng_device, &(SDL_GPUTextureCreateInfo){
         .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = width, .height = height,
+        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = width, .height = height,
         .layer_count_or_depth = 1, .num_levels = 1
     });
     if (!window->depth)
@@ -1792,6 +1873,12 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
             .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
             .cycle = !past_view
         };
+#if ENG_EFFECTS & 1
+        if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
+#endif
+#if ENG_EFFECTS & 24
+        if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
+#endif
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
         SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, mirrored, features));
         eng_bind_geometry(pass);
@@ -1810,6 +1897,12 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
         eng_draw_view(commands, pass, visibility, features);
         SDL_EndGPURenderPass(pass);
+#if ENG_EFFECTS & 24
+        eng_surfaces(commands, target, depth.texture, view, effects, features, x, y, encode, format);
+#endif
+#if ENG_EFFECTS & 1
+        eng_beams(commands, target, depth.texture, view, &effects->local, x, y, encode, format);
+#endif
         past_view = true;
     }
     return true;
@@ -1843,6 +1936,9 @@ ENG_API void eng_present(void)
         SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
         eng_upload_buffer = NULL;
         eng_upload_capacity = 0;
+        free(eng_previous);
+        eng_previous = NULL;
+        eng_previous_capacity = eng_previous_count = 0;
     }
     eng_visibilities = eng_reserve(eng_visibilities, &eng_visibility_capacity, eng_view_count,
                                    sizeof(*eng_visibilities));
@@ -1885,6 +1981,9 @@ ENG_API void eng_present(void)
 
 ENG_API void eng_shutdown(void)
 {
+#if ENG_EFFECTS & 24
+    eng_free_surfaces();
+#endif
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);
     if (eng_device) {
@@ -1913,6 +2012,7 @@ ENG_API void eng_shutdown(void)
     }
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    free(eng_previous);
     free(eng_windows);
 #if ENG_HIERARCHY
     if (!eng_scene.node_count)

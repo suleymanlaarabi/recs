@@ -132,20 +132,29 @@ impl Verify<'_, '_> {
             Operation::Builtin(op, args) => {
                 let args = at.slice(&hir.operands, args)?;
                 match (op, args) {
-                    (Builtin::Min | Builtin::Max, [left, right]) => {
+                    (Builtin::Min | Builtin::Max | Builtin::Atan2, [left, right]) => {
                         let left = input(*left)?;
                         let right = input(*right)?;
                         value.ty.is_numeric()
+                            && (!matches!(op, Builtin::Atan2)
+                                || matches!(value.ty, Type::Float { .. }))
                             && left.ty == value.ty
                             && right.ty == value.ty
                             && readable(left)
                             && readable(right)
                     }
-                    (Builtin::Sqrt | Builtin::Copy | Builtin::Seconds, [arg]) => {
+                    (
+                        Builtin::Sqrt
+                        | Builtin::Sin
+                        | Builtin::Cos
+                        | Builtin::Copy
+                        | Builtin::Seconds,
+                        [arg],
+                    ) => {
                         let arg = input(*arg)?;
                         readable(arg)
                             && match op {
-                                Builtin::Sqrt => {
+                                Builtin::Sqrt | Builtin::Sin | Builtin::Cos => {
                                     matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
                                 }
                                 Builtin::Copy => value.ty == arg.ty,

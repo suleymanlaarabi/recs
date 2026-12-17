@@ -20,6 +20,7 @@ pub(super) struct LocalLight {
     pub range: f32,
     pub priority: i32,
     pub angle: f32,
+    pub volume: f32,
     pub shadows: bool,
     pub layers: u64,
 }
@@ -167,6 +168,9 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                     continue;
                 }
             };
+            if Some(id) == engine.water || Some(id) == engine.trail {
+                return None;
+            }
             let role = engine.resources.contains_key(&id);
             if varying && role && id != transform {
                 return None;
@@ -235,6 +239,7 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                         intensity: number(1),
                         range: number(2),
                         priority: *priority as i32,
+                        volume: if spot { number(6) } else { 0. },
                         angle: if spot { number(4) } else { 0. },
                         shadows: spot && matches!(get(value, 5), Constant::Bool(true)),
                         layers: 0,
@@ -243,6 +248,7 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                         || light.intensity < 0.
                         || !light.range.is_finite()
                         || light.range <= 0.
+                        || !(0.0..=1.0).contains(&light.volume)
                         || spot && !(light.angle > 0. && light.angle < 180.)
                     {
                         return None;

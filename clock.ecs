@@ -1,0 +1,51 @@
+use animation;
+
+prefab ClockHall : Spatial {
+    Entrance { position: {0, 0, 4.78} }
+    Cube { position: {0, 3, 0} scale: {18, 6, 8} color: #b94529 }
+    TriangularPrism { position: {0, 7.4, 0} rotation: {-90deg, 90deg, 0} scale: {9, 19, 3} color: #32857e }
+    for x in [-8, -6, -4, 4, 6, 8] {
+        Trim { position: {x, 3, 4.1} scale: {1.56, 4.8, 0.3} }
+        Pane { position: {x, 3, 4.3} scale: {1.14, 4.4, 0.2} }
+    }
+    Trim { position: {0, 6, 2} scale: {5, 12, 5} }
+    Pane { position: {0, 2, 4.6} scale: {3, 4, 0.32} }
+    Cylinder { position: {0, 9.5, 4.6} rotation: {90deg, 0, 0} scale: {3.8, 0.3, 3.8} color: #233856 }
+    Spatial {
+        position: {0, 9.5, 4.8}
+        for i in 0..60 {
+            Spatial {
+                rotation: {0, 0, i * 6deg}
+                Trim { position: {0, 1.68, 0} scale: {0.035, 0.11, 0.055} }
+            }
+        }
+        for i in 0..12 {
+            Spatial {
+                rotation: {0, 0, i * 30deg}
+                Glow { position: {0, 1.48, 0} scale: {0.1, 0.27, 0.08} }
+            }
+        }
+        Spatial {
+            HourHand
+            rotation: {0, 0, -90deg}
+            Glow { position: {0, 0.42, 0.11} scale: {0.16, 1.16, 0.07} }
+        }
+        Spatial {
+            MinuteHand
+            Trim { position: {0, 0.57, 0.2} scale: {0.1, 1.56, 0.07} }
+        }
+        Cylinder { position: {0, 0, 0.25} rotation: {90deg, 0, 0} scale: {0.3, 0.14, 0.3} color: #ed633b }
+    }
+    Cone { position: {0, 15, 2} scale: {7, 6, 7} color: #1d827a }
+    Sphere { position: {0, 18, 2} scale: 0.86 color: #ffbf24 }
+}
+tag HourHand()
+tag MinuteHand()
+query Hours(p: Transform3d, HourHand)
+query Minutes(p: Transform3d, MinuteHand)
+system TurnHands after AdvanceAnimation {
+    let minute = rotation_euler(0, 0, -360deg * cycle_fraction(60));
+    let hour = rotation_euler(0, 0, -90deg - 360deg * cycle_fraction(720));
+    for &mut p in Hours { p.rotation = hour; }
+    for &mut p in Minutes { p.rotation = minute; }
+}

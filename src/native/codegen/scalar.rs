@@ -45,6 +45,21 @@ impl C<'_, '_> {
             Scalar::Builtin(op, arg, extra) => {
                 let arg = t(arg);
                 match op {
+                    Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
+                        self.services.math = true;
+                        let name = match op {
+                            Builtin::Sin => "sin",
+                            Builtin::Cos => "cos",
+                            _ => "atan2",
+                        };
+                        let suffix = if ty == (Type::Float { bits: 32 }) {
+                            "f"
+                        } else {
+                            ""
+                        };
+                        let second = extra.map(|v| format!(", {}", t(v))).unwrap_or_default();
+                        self.line(format_args!("{out} = {name}{suffix}({arg}{second});"));
+                    }
                     Builtin::Sqrt => {
                         self.services.math = true;
                         let sqrt = if ty == (Type::Float { bits: 32 }) {

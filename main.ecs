@@ -1,3 +1,9 @@
+use canal;
+use navigation;
+use lighthouse;
+use clock;
+use ventilation;
+use windmill;
 use engine;
 use traffic_light;
 use ferris_wheel;
@@ -46,22 +52,6 @@ prefab Entrance : Spatial {
     }
     Trim { position: {0, 1.66, 0.18} scale: {1.96, 0.1, 0.5} }
     Cube { position: {0, 0.035, 0.39} scale: {1.96, 0.07, 0.81} color: #897b70 }
-}
-
-prefab Condenser : Spatial {
-    Cube { position: {0, 0.1, 0} scale: {1.46, 0.2, 1.64} color: #435062 }
-    Trim { position: {0, 0.53, 0} scale: {1.7, 0.72, 1.88} }
-    Cylinder { position: {0, 0.91, 0} scale: {1.42, 0.08, 1.42} color: #86969b }
-    Cylinder { position: {0, 0.96, 0} scale: {1.28, 0.04, 1.28} color: #213444 }
-    for angle in [0deg, 60deg, 120deg] {
-        Cube { position: {0, 0.99, 0} rotation: {0, angle, 0} scale: {1.2, 0.04, 0.16} color: #52697a }
-    }
-    Cylinder { position: {0, 1.02, 0} scale: {0.36, 0.06, 0.36} color: #acb7bd }
-    for side in [-1, 1] {
-        for y in [0.34, 0.49, 0.64, 0.79] {
-            Cube { position: {0, y, side * 0.94} scale: {1.36, 0.055, 0.05} color: #586976 }
-        }
-    }
 }
 
 prefab Solar : Spatial {
@@ -128,7 +118,7 @@ prefab Flats(const floors: u32, paint: Color, awning: Color = #ec4940) : Spatial
             Solar { position: {x, 0, 2} }
         }
         for x in [-2, 0] {
-            Condenser { position: {x, 0, -2} }
+            Condenser(speed: (x + 2) as u32) { position: {x, 0, -2} }
         }
         Cube { position: {1, 0.13, -2} scale: {4, 0.22, 0.26} color: #75818b }
     }
@@ -245,7 +235,19 @@ prefab Block : Spatial {
         Spatial {
             rotation: {0, turn, 0}
             Lamp { position: {11.7, 0, 11.7} }
-            Trim { position: {0, -0.046, 13.53} scale: {27, 0.12, 0.18} }
+        }
+    }
+    // Butt the curb ends together so their top faces do not overlap.
+    for turn in [0deg, 180deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Trim { position: {0, -0.046, 13.53} scale: {27.24, 0.12, 0.18} }
+        }
+    }
+    for turn in [90deg, 270deg] {
+        Spatial {
+            rotation: {0, turn, 0}
+            Trim { position: {0, -0.046, 13.53} scale: {26.88, 0.12, 0.18} }
         }
     }
 }
@@ -277,137 +279,17 @@ prefab EastWestLane : Lane {
     EastWestLight { position: {-2.86, 0, 10.64} rotation: {0, 180deg, 0} }
 }
 
-tag LiftDeck()
-tag RoadGate()
-tag LiftCable()
-query Cables(pose: Transform3d, LiftCable)
-query Decks(pose: Transform3d, LiftDeck)
-query Gates(pose: Transform3d, RoadGate)
-
-tag Counterweight()
-tag ReturnCable()
-query Weights(pose: Transform3d, Counterweight)
-query Returns(pose: Transform3d, ReturnCable)
-
-prefab Steel : Cube { color: #23465d }
-prefab Girder : Cube { color: #df482c }
-
-// Each portal faces the canal. The two ropes meet opposite sides of the sheave.
-prefab LiftTower : Spatial {
-    Steel { position: {0, 2.5, 2.67} scale: {0.38, 5.2, 0.34} }
-    Trim { position: {0, 0.32, 2.71} scale: {0.62, 0.76, 0.56} }
-    Girder { position: {0, 4.86, 2.67} scale: {0.54, 0.22, 0.84} }
-    Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.92, 0.29, 0.92} color: #ffad25 }
-    Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.53, 0.32, 0.53} color: #344356 }
-    Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.2, 0.58, 0.2} color: #ffe1a0 }
-    Steel { LiftCable position: {0, 3.24, 2.21} scale: {0.055, 4.08, 0.055} }
-    Steel { ReturnCable position: {0, 4.84, 3.13} scale: {0.055, 0.88, 0.055} }
-    Spatial {
-        Counterweight
-        position: {0, 3.91, 3.13}
-        Steel { scale: {0.54, 1, 0.42} }
-        for y in [-0.32, 0.32] {
-            Cube { position: {0, y, 0} scale: {0.57, 0.14, 0.45} color: #ffb526 }
-        }
-    }
-}
-
-prefab Bridge : Spatial {
-    MovingSpan {}
-    for turn in [0deg, 180deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            for side in [-1, 1] {
-                LiftTower { position: {side * 3.62, 0, 0} }
-                Steel { position: {side * 3.07, 3.93, 2.67} rotation: {0, 0, side * 45deg} scale: {0.18, 1.56, 0.2} }
-                Glow { position: {side * 3.06, 5.14, 2.67} scale: {0.18, 0.22, 0.18} }
-            }
-            for y in [4.43, 4.96] {
-                Girder { position: {0, y, 2.67} scale: {7.18, 0.16, 0.29} }
-            }
-            for i in 0..6 {
-                for side in [-1, 1] {
-                    Girder { position: {-2.9 + i * 1.16 + side * 0.29, 4.695, 2.67} rotation: {0, 0, side * 47.6deg} scale: {0.1, 0.79, 0.15} }
-                }
-            }
-            Cube { position: {-2.6, 0.46, 2.66} scale: {0.3, 0.92, 0.32} color: #344356 }
-            Spatial {
-                RoadGate
-                position: {-2.6, 0.88, 2.66}
-                rotation: {0, 0, 90deg}
-                Trim { position: {2.53, 0, 0} scale: {5.06, 0.13, 0.12} }
-                for i in 0..6 {
-                    Cube { position: {0.39 + i * 0.84, 0, 0} scale: {0.42, 0.15, 0.14} color: #ed4126 }
-                }
-            }
-        }
-    }
-}
-
-prefab MovingSpan : Spatial {
-    LiftDeck
-    Cube { position: {0, -0.27, 0} scale: {7.52, 0.34, 4.78} color: #495463 }
-    RoadPaint { position: {0, -0.097, 0} scale: {0.09, 0.016, 1.6} }
-    for side in [-1, 1] {
-        Trim { position: {side * 3.05, -0.135, 0} scale: {1.3, 0.27, 4.76} }
-        Spatial {
-            position: {side * 3.62, 0, 0}
-            Steel { position: {0, -0.24, 0} scale: {0.39, 0.45, 4.74} }
-            for y in [0.11, 1.15] {
-                Girder { position: {0, y, 0} scale: {0.19, 0.14, 4.72} }
-            }
-            for z in [-2.21, 2.21] {
-                Steel { position: {0, 0.6, z} scale: {0.23, 1.33, 0.24} }
-                Cube { position: {0, 1.24, z} scale: {0.26, 0.14, 0.27} color: #ffad25 }
-            }
-            for i in [-1, 1] {
-                Girder { position: {0, 0.63, i * 1.65} rotation: {i * 46.6deg, 0, 0} scale: {0.13, 1.51, 0.13} }
-                Girder { position: {0, 0.63, i * 0.55} rotation: {i * -46.6deg, 0, 0} scale: {0.13, 1.51, 0.13} }
-            }
-        }
-    }
-}
-
-prefab WaterTaxi(hull: Color) : Spatial {
-    Cube { position: {0, 0.1, 0} scale: {6, 0.54, 2} color: hull }
-    TriangularPrism { position: {3.8, 0.1, 0} rotation: {0, 90deg, 0} scale: {2, 0.54, 1.6} color: hull }
-    Trim { position: {0, 0.4, 0} scale: {6.1, 0.1, 2.08} }
-    TriangularPrism { position: {3.85, 0.4, 0} rotation: {0, 90deg, 0} scale: {2.08, 0.1, 1.6} color: #fff0cb }
-    Cube { position: {-2.29, 0.48, 0} scale: {1.43, 0.08, 1.81} color: #b87944 }
-    Pane { position: {0.4, 0.99, 0} scale: {4, 1.1, 1.76} color: #174868 }
-    Trim { position: {0.4, 1.56, 0} scale: {4.36, 0.16, 2.06} }
-    Cube { position: {0.4, 1.66, 0} scale: {4.11, 0.08, 1.84} color: hull }
-    for x in [-1.56, -0.58, 0.4, 1.38, 2.36] {
-        for z in [-0.87, 0.87] {
-            Trim { position: {x, 0.98, z} scale: {0.14, 1.1, 0.1} }
-        }
-    }
-    for side in [-1, 1] {
-        Trim { position: {0.4, 1.29, side * 0.9} scale: {4, 0.05, 0.06} }
-        Pane { position: {0, 0.21, side * 1.01} scale: {6.04, 0.11, 0.09} color: #263545 }
-        for x in [-2.9, -1.74] {
-            Trim { position: {x, 0.74, side * 0.92} scale: {0.06, 0.6, 0.06} }
-        }
-        Trim { position: {-2.32, 1.02, side * 0.92} scale: {1.23, 0.06, 0.06} }
-        Torus { position: {-2.32, 0.81, side * 0.99} rotation: {90deg, 0, 0} scale: 0.61 color: #ff671d }
-        for x in [-1.05, 1.84] {
-            Cylinder { position: {x, 0.35, side * 1.09} scale: {0.21, 0.51, 0.21} color: #fff3d8 }
-        }
-        Trim { position: {side * 2 + 0.4, 0.99, 0} scale: {0.08, 1.1, 0.07} }
-    }
-    for x in [-0.85, 0.41] {
-        Trim { position: {x, 1.73, 0} scale: {1.07, 0.09, 1.26} }
-        Pane { position: {x, 1.79, 0} scale: {0.95, 0.05, 1.14} }
-    }
-    Cylinder { position: {1.79, 1.81, 0} scale: {0.46, 0.24, 0.46} color: #263545 }
-    Glow { position: {1.79, 1.98, 0} scale: {0.29, 0.14, 0.29} }
-    Cylinder { position: {3.42, 0.58, 0} scale: {0.19, 0.28, 0.19} color: #354354 }
-    Pane { position: {3.42, 0.72, 0} scale: {0.16, 0.08, 0.49} }
-    Glow { position: {2.61, 1.51, 0} scale: {0.16, 0.22, 0.74} }
-}
-
 prefab Streets : Spatial {
-    Cube { position: {0, -1.52, 0} scale: {6200, 0.5, 6200} color: #309dbb }
+    Water {
+        position: {0, -1.27, 0}
+        scale: {6200, 1, 6200}
+        deep_color: #107fa9
+        shallow_color: #52dfc9
+        wave_height: 0.105
+        wave_length: 2.45
+        wave_speed: 1.54
+        foam_width: 0.087
+    }
     // Leave the two canal mouths open between the ends of the seawall.
     for side in [-1, 1] {
         Cube { position: {0, -0.75, side * 180.7} scale: {366, 1.5, 4.6} color: #d3c4a8 }
@@ -416,17 +298,18 @@ prefab Streets : Spatial {
         Cube { position: {side * 180.7, -0.75, 98.6} scale: {4.6, 1.5, 159.6} color: #d3c4a8 }
         Trim { position: {side * 182.8, 0.16, -82.6} scale: {0.4, 0.32, 191.6} }
         Trim { position: {side * 182.8, 0.16, 98.6} scale: {0.4, 0.32, 159.6} }
-        Cube { position: {side * 181, -1.11, 16} rotation: {0, 0, side * -10deg} scale: {4.2, 0.4, 6} color: #29c7db }
+        CanalWater { position: {side * 183, -0.91, 16} rotation: {0, 0, side * -5.14deg} scale: {8.04, 1, 4.66} }
     }
-    Cube { position: {0, -0.6, -82.7} scale: {358, 1, 192.6} color: #495463 }
-    Cube { position: {0, -0.6, 98.7} scale: {358, 1, 160.6} color: #495463 }
-    Cube { position: {0, -0.75, 16} scale: {358, 0.4, 6} color: #29c7db }
-    WaterTaxi(hull: #ffc327) { position: {-97, -0.55, 16.4} }
-    WaterTaxi(hull: #e64934) { position: {-3, -0.55, 15.6} rotation: {0, 180deg, 0} }
-    WaterTaxi(hull: #ffc327) { position: {62, -0.55, 16.4} }
-    WaterTaxi(hull: #13a383) { position: {133, -0.55, 15.6} rotation: {0, 180deg, 0} }
+    // Recess the road faces behind the sidewalk faces at z = 13.6 and 18.4.
+    Cube { position: {0, -0.6, -82.72} scale: {358, 1, 192.56} color: #495463 }
+    Cube { position: {0, -0.6, 98.72} scale: {358, 1, 160.56} color: #495463 }
+    CanalWater { position: {0, -0.55, 16} scale: {358, 1, 6} }
+    WaterTaxi(hull: #ffc327, shift: 0deg) { Shuttle: {0} scale: 0.82 }
+    WaterTaxi(hull: #e64934, shift: 78deg) { Shuttle: {78} scale: 0.82 }
+    WaterTaxi(hull: #ffc327, shift: 156deg) { Shuttle: {156} scale: 0.82 }
+    WaterTaxi(hull: #13a383, shift: 234deg) { Shuttle: {234} scale: 0.82 }
     for i in 0..12 {
-        Bridge { position: {-176 + i * 32, 0, 16} }
+        Bridge(index: i as f32) { position: {-176 + i * 32, 0, 16} }
         for j in 0..11 {
             NorthSouthLane { position: {-176 + i * 32, 0, -160 + j * 32} }
         }
@@ -763,23 +646,6 @@ prefab Promenade : Spatial {
             }
         }
     }
-}
-
-prefab ClockHall : Spatial {
-    Entrance { position: {0, 0, 4.78} }
-    Cube { position: {0, 3, 0} scale: {18, 6, 8} color: #b94529 }
-    TriangularPrism { position: {0, 7.4, 0} rotation: {-90deg, 90deg, 0} scale: {9, 19, 3} color: #32857e }
-    for x in [-8, -6, -4, 4, 6, 8] {
-        Trim { position: {x, 3, 4.1} scale: {1.56, 4.8, 0.3} }
-        Pane { position: {x, 3, 4.3} scale: {1.14, 4.4, 0.2} }
-    }
-    Trim { position: {0, 6, 2} scale: {5, 12, 5} }
-    Pane { position: {0, 2, 4.6} scale: {3, 4, 0.32} }
-    Cylinder { position: {0, 9.5, 4.6} rotation: {90deg, 0, 0} scale: {3.8, 0.3, 3.8} color: #233856 }
-    Glow { position: {0, 10.1, 4.8} scale: {0.17, 1.4, 0.16} }
-    Glow { position: {0.48, 9.5, 4.8} scale: {1.12, 0.17, 0.16} }
-    Cone { position: {0, 15, 2} scale: {7, 6, 7} color: #1d827a }
-    Sphere { position: {0, 18, 2} scale: 0.86 color: #ffbf24 }
 }
 
 prefab Bench : Spatial {
@@ -1403,48 +1269,6 @@ prefab HayBale : Spatial {
     Cylinder { position: {0, 0.77, 0} rotation: {90deg, 0, 0} scale: {0.53, 2.02, 0.53} color: #c5892e }
 }
 
-prefab Windmill(tile: Color) : Block {
-    Cube { position: {0, 0.06, 0} scale: {22, 0.12, 22} color: #8eb349 }
-    Cylinder { position: {-5, 4, -4} scale: {6, 8, 6} color: #fff0c6 }
-    Cone { position: {-5, 9.5, -4} scale: {7.3, 3, 7.3} color: tile }
-    Entrance { position: {-5, 0.12, -1} }
-    Cylinder { position: {-5, 7.4, -0.5} rotation: {90deg, 0, 0} scale: {1.32, 1.75, 1.32} color: #87472d }
-    for i in 0..4 {
-        Spatial {
-            position: {-5, 7.4, 0}
-            rotation: {0, 0, 24deg + i * 90deg}
-            Cube { position: {0, 3.25, 0} scale: {0.23, 6.5, 0.26} color: #793f2c }
-            Trim { position: {0.77, 4.2, 0} scale: {1.34, 4.55, 0.14} }
-            for y in [2, 3.5, 5, 6.45] {
-                Cube { position: {0.77, y, 0} scale: {1.53, 0.1, 0.18} color: #a25a28 }
-            }
-        }
-    }
-    Villa(roof: tile) { position: {5.5, 0.12, -5} }
-    Cylinder { position: {-5, 0.47, -4} scale: {6.18, 0.7, 6.18} color: #a18465 }
-    Cylinder { position: {-5, 7.96, -4} scale: {6.39, 0.32, 6.39} color: #84432f }
-    for turn in [0deg, 90deg, 180deg, 270deg] {
-        Spatial {
-            position: {-5, 4.12, -4}
-            rotation: {0, turn, 0}
-            Casement { position: {0, 0, 2.96} scale: 0.78 }
-        }
-    }
-    Cube { position: {-1, 0.13, 5.57} scale: {2.18, 0.04, 10.83} color: #dfb26c }
-    Cube { position: {-3, 0.14, 0.53} scale: {6.21, 0.04, 1.5} color: #dfb26c }
-    for x in [-7, 5] {
-        for i in 0..5 {
-            Cube { position: {x - 3.88 + i * 1.94, 0.65, 10.59} scale: {0.17, 1.12, 0.17} color: #7e4c2c }
-        }
-        for y in [0.54, 0.98] {
-            Cube { position: {x, y, 10.68} scale: {7.96, 0.15, 0.12} color: #b47843 }
-        }
-    }
-    HayBale { position: {10, 0.12, 3} }
-    HayBale { position: {10, 0.12, 5.1} }
-    HayBale { position: {10, 1.66, 4.05} rotation: {0, 10deg, 0} scale: 0.94 }
-}
-
 prefab Palm : Spatial {
     Cylinder { position: {0, 2.25, 0} scale: {0.39, 4.5, 0.39} color: #aa6634 }
     for i in 0..6 {
@@ -1478,7 +1302,16 @@ prefab Resort(canvas: Color, const floors: u32) : Block {
 
 prefab ResortPool : Spatial {
     Cube { position: {0, 0.09, 0} scale: {13.6, 0.18, 8.8} color: #c79267 }
-    Pane { position: {0, 0.21, 0} scale: {12.6, 0.08, 7.8} color: #14c6dd }
+    Water {
+        position: {0, 0.25, 0}
+        scale: {12.6, 1, 7.8}
+        shallow_color: #48e1e4
+        deep_color: #0ca6d4
+        wave_height: 0.005
+        wave_length: 0.62
+        wave_speed: 0.79
+        foam_width: 0
+    }
     for side in [-1, 1] {
         for i in 0..16 {
             Trim { position: {-6.375 + i * 0.85, 0.25, side * 4.15} scale: {0.83, 0.15, 0.5} }
@@ -1508,28 +1341,6 @@ prefab ResortPool : Spatial {
     Torus { position: {2.65, 0.32, 0.62} scale: {1.45, 1, 1.45} color: #ffb820 }
     Sphere { position: {1, 0.48, 2.48} scale: 0.69 color: #f85832 }
     Cylinder { position: {1, 0.48, 2.48} rotation: {0, 0, 34deg} scale: {0.7, 0.15, 0.7} color: #fff2cc }
-}
-
-prefab Lighthouse : Spatial {
-    Cylinder { position: {0, 0.6, 0} scale: {7, 1.2, 7} color: #455369 }
-    Cylinder { position: {0, 7.2, 0} scale: {5.2, 12, 5.2} color: #fff3d4 }
-    for y in [4.8, 9.6] {
-        Cylinder { position: {0, y, 0} scale: {5.26, 2.4, 5.26} color: #e73a29 }
-        Pane { position: {0, y, 2.63} scale: {0.76, 1.34, 0.09} }
-    }
-    Entrance { position: {0, 0, 3.43} }
-    Cylinder { position: {0, 13.36, 0} scale: {7, 0.46, 7} color: #253951 }
-    Cylinder { position: {0, 14.94, 0} scale: {4.25, 2.72, 4.25} color: #fbb533 }
-    for i in 0..8 {
-        Spatial {
-            rotation: {0, i * 45deg, 0}
-            Glow { position: {0, 14.94, 2.11} scale: {1.49, 2.52, 0.22} }
-            Pane { position: {0, 14, 3.28} scale: {0.11, 0.92, 0.11} }
-            Pane { position: {1.16, 14.44, 2.8} rotation: {0, 22.5deg, 0} scale: {2.54, 0.1, 0.1} }
-        }
-    }
-    Cone { position: {0, 17.5, 0} scale: {5.8, 2.5, 5.8} color: #d33526 }
-    Sphere { position: {0, 18.8, 0} scale: 0.48 color: #ffba22 }
 }
 
 // One continuous slope meets the sea at -1.27, about 18 units from the center.
@@ -1691,7 +1502,7 @@ prefab VolleyBeach : Spatial {
 prefab Hull(paint: Color) : Spatial {
     Cube { position: {0, 0.06, 0} scale: {3, 0.82, 6.4} color: #17364b }
     TriangularPrism { position: {0, 0.06, -4.4} rotation: {0, 180deg, 0} scale: {3, 0.82, 2.4} color: #17364b }
-    Cube { position: {0, 0.47, 0} scale: {3.08, 0.36, 6.4} color: paint }
+    Cube { position: {0, 0.47, 0.015} scale: {3.08, 0.36, 6.43} color: paint }
     TriangularPrism { position: {0, 0.47, -4.44} rotation: {0, 180deg, 0} scale: {3.08, 0.36, 2.48} color: paint }
     Trim { position: {0, 0.68, 0} scale: {3.24, 0.17, 6.4} }
     TriangularPrism { position: {0, 0.68, -4.5} rotation: {0, 180deg, 0} scale: {3.24, 0.17, 2.6} color: #fff0cb }
@@ -1713,52 +1524,58 @@ prefab Hull(paint: Color) : Spatial {
     Torus { position: {0, 1.04, 3.22} rotation: {90deg, 0, 0} scale: 0.71 color: #ff5226 }
 }
 
-prefab Sailboat(sail: Color) : Spatial {
-    Hull(paint: sail) {}
-    Trim { position: {0, 1.02, 0.84} scale: {2.18, 0.45, 2.52} }
-    Pane { position: {0, 1.36, 0.84} scale: {2.13, 0.3, 2.45} }
-    Trim { position: {0, 1.56, 0.84} scale: {2.31, 0.14, 2.61} }
-    Trim { position: {0, 1.33, 0.78} scale: {2.16, 0.38, 0.15} }
-    Pane { position: {0, 1.66, 0.36} scale: {0.98, 0.09, 0.74} }
-    Cylinder { position: {0, 5, -0.6} scale: {0.14, 8.44, 0.14} color: #314b63 }
-    Trim { position: {0, 5.86, -0.6} scale: {2.04, 0.09, 0.1} }
-    for side in [-1, 1] {
-        Pane { position: {side * 0.74, 4.82, -0.6} rotation: {0, 0, side * 10.5deg} scale: {0.037, 8.12, 0.037} }
-    }
+prefab Sailboat(sail: Color, const shift: f32 = 0, height: f32 = 0.08, tilt: f32 = 2deg) : Spatial {
     Spatial {
-        position: {0, 5.37, 0.16}
-        rotation: {-12.6deg, 0, 0}
-        TriangularPrism { rotation: {-90deg, 90deg, 0} scale: {3, 0.1, 6.7} color: sail }
-        TriangularPrism { position: {0, 1.06, 0} rotation: {-90deg, 90deg, 0} scale: {2.04, 0.12, 4.56} color: #fff2cc }
-        TriangularPrism { position: {0, 1.41, 0} rotation: {-90deg, 90deg, 0} scale: {1.72, 0.14, 3.86} color: sail }
-        Trim { position: {0, -3.36, 0} scale: {0.15, 0.13, 3.17} }
+        FloatMotion: {sin_cos(shift), height, tilt}
+        Hull(paint: sail) {}
+        Trim { position: {0, 1.02, 0.84} scale: {2.18, 0.45, 2.52} }
+        Pane { position: {0, 1.36, 0.84} scale: {2.13, 0.3, 2.45} }
+        Trim { position: {0, 1.56, 0.84} scale: {2.31, 0.14, 2.61} }
+        Trim { position: {0, 1.33, 0.78} scale: {2.16, 0.38, 0.15} }
+        Pane { position: {0, 1.66, 0.36} scale: {0.98, 0.09, 0.74} }
+        Cylinder { position: {0, 5, -0.6} scale: {0.14, 8.44, 0.14} color: #314b63 }
+        Trim { position: {0, 5.86, -0.6} scale: {2.04, 0.09, 0.1} }
+        for side in [-1, 1] {
+            Pane { position: {side * 0.74, 4.82, -0.6} rotation: {0, 0, side * 10.5deg} scale: {0.037, 8.12, 0.037} }
+        }
+        Spatial {
+            position: {0, 5.37, 0.16}
+            rotation: {-12.6deg, 0, 0}
+            TriangularPrism { rotation: {-90deg, 90deg, 0} scale: {3, 0.1, 6.7} color: sail }
+            TriangularPrism { position: {0, 1.06, 0} rotation: {-90deg, 90deg, 0} scale: {2.04, 0.12, 4.56} color: #fff2cc }
+            TriangularPrism { position: {0, 1.41, 0} rotation: {-90deg, 90deg, 0} scale: {1.72, 0.14, 3.86} color: sail }
+            Trim { position: {0, -3.36, 0} scale: {0.15, 0.13, 3.17} }
+        }
+        TriangularPrism { position: {0, 4.15, -2.63} rotation: {-90deg, 90deg, 0} scale: {3.3, 0.1, 5.55} color: #fff4d8 }
+        Pane { position: {0, 4.94, -3.07} rotation: {34.4deg, 0, 0} scale: {0.051, 8.79, 0.051} }
+        Trim { position: {0, 1.36, -2.8} scale: {0.1, 0.12, 4.4} }
+        Cube { position: {0, 8.98, 0.08} scale: {0.09, 0.44, 1.4} color: sail }
     }
-    TriangularPrism { position: {0, 4.15, -2.63} rotation: {-90deg, 90deg, 0} scale: {3.3, 0.1, 5.55} color: #fff4d8 }
-    Pane { position: {0, 4.94, -3.07} rotation: {34.4deg, 0, 0} scale: {0.051, 8.79, 0.051} }
-    Trim { position: {0, 1.36, -2.8} scale: {0.1, 0.12, 4.4} }
-    Cube { position: {0, 8.98, 0.08} scale: {0.09, 0.44, 1.4} color: sail }
 }
 
-prefab Launch(paint: Color) : Spatial {
-    Hull(paint: paint) {}
-    Trim { position: {0, 1.24, -0.53} scale: {2.58, 0.91, 4.22} }
-    Pane { position: {0, 2.12, -0.46} scale: {2.4, 0.98, 3.84} }
-    for z in [-0.94, 0.48] {
-        Trim { position: {0, 2.12, z} scale: {2.47, 1.04, 0.12} }
-    }
-    for z in [-2.34, 1.42] {
-        for x in [-1.17, 0, 1.17] {
-            Trim { position: {x, 2.12, z} scale: {0.13, 1.04, 0.16} }
+prefab Launch(paint: Color, const shift: f32 = 0, height: f32 = 0.06, tilt: f32 = 1.5deg) : Spatial {
+    Spatial {
+        FloatMotion: {sin_cos(shift), height, tilt}
+        Hull(paint: paint) {}
+        Trim { position: {0, 1.24, -0.53} scale: {2.58, 0.91, 4.22} }
+        Pane { position: {0, 2.12, -0.46} scale: {2.4, 0.98, 3.84} }
+        for z in [-0.94, 0.48] {
+            Trim { position: {0, 2.12, z} scale: {2.47, 1.04, 0.12} }
         }
-    }
-    Trim { position: {0, 2.65, -0.34} scale: {2.93, 0.18, 4.7} }
-    Cube { position: {0, 2.78, -0.31} scale: {2.72, 0.14, 4.34} color: paint }
-    Cylinder { position: {0, 3.02, 0.7} scale: {0.7, 0.42, 0.7} color: #fff8df }
-    Pane { position: {0, 3.52, 0.7} scale: {0.09, 1, 0.09} }
-    Glow { position: {0, 3.98, 0.7} scale: 0.21 }
-    for x in [-0.73, 0.73] {
-        Pane { position: {x, 0.61, 3.46} scale: {0.7, 1.12, 0.66} color: #213545 }
-        Cube { position: {x, 1.01, 3.47} scale: {0.72, 0.17, 0.69} color: paint }
+        for z in [-2.34, 1.42] {
+            for x in [-1.17, 0, 1.17] {
+                Trim { position: {x, 2.12, z} scale: {0.13, 1.04, 0.16} }
+            }
+        }
+        Trim { position: {0, 2.65, -0.34} scale: {2.93, 0.18, 4.7} }
+        Cube { position: {0, 2.78, -0.31} scale: {2.72, 0.14, 4.34} color: paint }
+        Cylinder { position: {0, 3.02, 0.7} scale: {0.7, 0.42, 0.7} color: #fff8df }
+        Pane { position: {0, 3.52, 0.7} scale: {0.09, 1, 0.09} }
+        Glow { position: {0, 3.98, 0.7} scale: 0.21 }
+        for x in [-0.73, 0.73] {
+            Pane { position: {x, 0.61, 3.46} scale: {0.7, 1.12, 0.66} color: #213545 }
+            Cube { position: {x, 1.01, 3.47} scale: {0.72, 0.17, 0.69} color: paint }
+        }
     }
 }
 
@@ -1790,15 +1607,15 @@ prefab Jetty(sail: Color, paint: Color) : Spatial {
     for z in [3, 14] {
         MooringArm { position: {0, 0, z} }
     }
-    Sailboat(sail: sail) { position: {5, -1.27, 9.79} }
-    Launch(paint: paint) { position: {-5, -1.27, 8.42} rotation: {0, 180deg, 0} scale: 0.78 }
-    Launch(paint: #e9472e) { position: {5, -1.27, 21.7} scale: 1.12 }
-    Sailboat(sail: #1dc9c6) { position: {-5, -1.27, 19.2} rotation: {0, 180deg, 0} scale: 0.86 }
+    Sailboat(sail: sail, shift: 41deg) { position: {5, -1.27, 9.79} }
+    Launch(paint: paint, shift: 118deg) { position: {-5, -1.27, 8.42} rotation: {0, 180deg, 0} scale: 0.78 }
+    Launch(paint: #e9472e, shift: 195deg) { position: {5, -1.27, 21.7} scale: 1.12 }
+    Sailboat(sail: #1dc9c6, shift: 272deg) { position: {-5, -1.27, 19.2} rotation: {0, 180deg, 0} scale: 0.86 }
     // Lines run from the outer posts to the bow or transom.
-    Pane { position: {5, -0.18, 3.63} rotation: {28deg, 0, 0} scale: {0.07, 0.07, 1.48} }
-    Pane { position: {-5, -0.26, 4.36} rotation: {16deg, 0, 0} scale: {0.07, 0.07, 2.91} }
-    Pane { position: {5, -0.14, 14.72} rotation: {21deg, 0, 0} scale: {0.07, 0.07, 1.65} }
-    Pane { position: {-5, -0.23, 15.29} rotation: {16deg, 0, 0} scale: {0.07, 0.07, 2.81} }
+    MooringLine(shift: 41deg, height: 0.08, reach: 1.31, drop: 0.69) { position: {5, 0.165, 2.975} }
+    MooringLine(shift: 118deg, height: 0.047, reach: 2.8, drop: 0.8) { position: {-5, 0.14, 2.96} }
+    MooringLine(shift: 195deg, height: 0.067, reach: 1.54, drop: 0.59) { position: {5, 0.155, 13.95} }
+    MooringLine(shift: 272deg, height: 0.069, reach: 2.7, drop: 0.77) { position: {-5, 0.155, 13.94} }
     Torus { position: {1.97, 0.06, 21} rotation: {0, 0, 90deg} scale: 0.97 color: #f74c20 }
     Cube { position: {-1.06, 0.48, 22.8} scale: {0.98, 0.96, 1.1} color: #297e91 }
     Trim { position: {-1.06, 1, 22.8} scale: {1.06, 0.12, 1.23} }
@@ -1835,7 +1652,7 @@ prefab FishingPier : Spatial {
         Torus { position: {x, -0.63, 28.1} rotation: {90deg, 0, 0} scale: 1.16 color: #28374a }
         Pane { position: {x, -0.14, 28.49} rotation: {40deg, 0, 0} scale: {0.08, 0.08, 2.45} }
     }
-    Launch(paint: #186c85) { position: {0, -1.27, 31.6} rotation: {0, 90deg, 0} scale: 1.62 }
+    Launch(paint: #186c85, shift: 349deg) { position: {0, -1.27, 31.6} rotation: {0, 90deg, 0} scale: 1.62 }
 }
 
 prefab Gantry : Block {
@@ -1862,42 +1679,45 @@ prefab Gantry : Block {
     Freight(tint: #f4901f) { position: {0, 0, -6} }
 }
 
-prefab Freighter : Spatial {
-    Cube { scale: {37, 3, 10} color: #263d5b }
-    TriangularPrism { position: {22, 0, 0} rotation: {0, 90deg, 0} scale: {10, 3, 7} color: #263d5b }
-    TriangularPrism { position: {22, 1.54, 0} rotation: {0, 90deg, 0} scale: {10.3, 0.22, 7.3} color: #fff0cb }
-    Cylinder { position: {21, 1.84, 0} scale: {2.3, 0.42, 2.3} color: #4a6374 }
-    for side in [-1, 1] {
-        Trim { position: {13, 2.36, side * 4.83} scale: {10.6, 0.1, 0.1} }
-        for x in [8, 10, 12, 14, 16, 18] {
-            Trim { position: {x, 2, side * 4.83} scale: {0.1, 0.76, 0.1} }
+prefab Freighter(const shift: f32 = 0, height: f32 = 0.035, tilt: f32 = 0.35deg) : Spatial {
+    Spatial {
+        FloatMotion: {sin_cos(shift), height, tilt}
+        Cube { scale: {37, 3, 10} color: #263d5b }
+        TriangularPrism { position: {22, 0, 0} rotation: {0, 90deg, 0} scale: {10, 3, 7} color: #263d5b }
+        TriangularPrism { position: {22, 1.54, 0} rotation: {0, 90deg, 0} scale: {10.3, 0.22, 7.3} color: #fff0cb }
+        Cylinder { position: {21, 1.84, 0} scale: {2.3, 0.42, 2.3} color: #4a6374 }
+        for side in [-1, 1] {
+            Trim { position: {13, 2.36, side * 4.83} scale: {10.6, 0.1, 0.1} }
+            for x in [8, 10, 12, 14, 16, 18] {
+                Trim { position: {x, 2, side * 4.83} scale: {0.1, 0.76, 0.1} }
+            }
+            for x in [-16, -14, -12, -10] {
+                Pane { position: {x, 4.51, side * 4.32} scale: {1.38, 0.86, 0.16} }
+            }
+            Torus { position: {-13, 3, side * 4.47} rotation: {90deg, 0, 0} scale: 1.28 color: #ff5626 }
         }
-        for x in [-16, -14, -12, -10] {
-            Pane { position: {x, 4.51, side * 4.32} scale: {1.38, 0.86, 0.16} }
+        Cube { position: {0, 0.19, 0} scale: {37.1, 0.65, 10.1} color: #e94927 }
+        Trim { position: {0, 1.54, 0} scale: {37.3, 0.22, 10.3} }
+        Trim { position: {-13, 4.48, 0} scale: {7.4, 5.7, 8.6} }
+        Pane { position: {-13, 6.38, 0} scale: {7.6, 1.25, 8.82} }
+        Cube { position: {-14, 8.56, 0} scale: {2.5, 2.52, 3.5} color: #df4730 }
+        Pane { position: {-14, 9.8, 0} scale: {2.56, 0.7, 3.55} }
+        for x in [-5, 2, 9] {
+            for z in [-3, -1, 1, 3] {
+                Freight(tint: #eaaa27) { position: {x, 1.65, z} }
+            }
+            Freight(tint: #da4b24) { position: {x, 3.45, -3} }
+            Freight(tint: #128293) { position: {x, 3.45, -1} }
+            Freight(tint: #376bab) { position: {x, 3.45, 1} }
         }
-        Torus { position: {-13, 3, side * 4.47} rotation: {90deg, 0, 0} scale: 1.28 color: #ff5626 }
-    }
-    Cube { position: {0, 0.19, 0} scale: {37.1, 0.65, 10.1} color: #e94927 }
-    Trim { position: {0, 1.54, 0} scale: {37.3, 0.22, 10.3} }
-    Trim { position: {-13, 4.48, 0} scale: {7.4, 5.7, 8.6} }
-    Pane { position: {-13, 6.38, 0} scale: {7.6, 1.25, 8.82} }
-    Cube { position: {-14, 8.56, 0} scale: {2.5, 2.52, 3.5} color: #df4730 }
-    Pane { position: {-14, 9.8, 0} scale: {2.56, 0.7, 3.55} }
-    for x in [-5, 2, 9] {
-        for z in [-3, -1, 1, 3] {
-            Freight(tint: #eaaa27) { position: {x, 1.65, z} }
+        for x in [-16, 16] {
+            Glow { position: {x, 1.88, 4.76} scale: 0.47 }
         }
-        Freight(tint: #da4b24) { position: {x, 3.45, -3} }
-        Freight(tint: #128293) { position: {x, 3.45, -1} }
-        Freight(tint: #376bab) { position: {x, 3.45, 1} }
-    }
-    for x in [-16, 16] {
-        Glow { position: {x, 1.88, 4.76} scale: 0.47 }
     }
 }
 
-prefab Lookout : Block {
-    Lighthouse { position: {-5, 0, 0} }
+prefab Lookout(const offset: f32) : Block {
+    Lighthouse(offset: offset) { position: {-5, 0, 0} }
     Villa(roof: #287687) { position: {5.6, 0, -5.7} }
     Kiosk(canvas: #ee5e35) { position: {5, 0, 3} }
     for x in [-8, -2, 4, 9] {
@@ -2074,12 +1894,12 @@ prefab City : Spatial {
     _ : Orchard { position: {160, 0, -160} rotation: {0, -90deg, 0} }
 
     // West docks and the canal entrance.
-    _ : Freighter { position: {-193, -1.27, -98} rotation: {0, 90deg, 0} }
+    _ : Freighter(shift: 133deg) { position: {-193, -1.27, -98} rotation: {0, 90deg, 0} }
     _ : Gantry { position: {-160, 0, -128} rotation: {0, 90deg, 0} }
     _ : Docks(paint: #4386aa) { position: {-160, 0, -96} rotation: {0, -90deg, 0} }
     _ : BistroRow(canvas: #285d91) { position: {-160, 0, -64} rotation: {0, 90deg, 0} }
     _ : Grove { position: {-160, 0, -32} }
-    _ : Lookout { position: {-160, 0, 0} rotation: {0, -90deg, 0} }
+    _ : Lookout(offset: 0deg) { position: {-160, 0, 0} rotation: {0, -90deg, 0} }
     _ : Resort(canvas: #d84a46, floors: 5) { position: {-160, 0, 32} rotation: {0, -90deg, 0} }
     _ : Conservatory { position: {-160, 0, 64} rotation: {0, 90deg, 0} }
     _ : Windmill(tile: #167577) {
@@ -2100,7 +1920,7 @@ prefab City : Spatial {
     _ : Resort(canvas: #fa7855, floors: 6) { position: {160, 0, -64} rotation: {0, 90deg, 0} }
     _ : Resort(canvas: #1995bb, floors: 9) { position: {160, 0, -32} rotation: {0, 90deg, 0} }
     _ : Plaza { position: {160, 0, 0} }
-    _ : Lookout { position: {160, 0, 32} rotation: {0, 90deg, 0} }
+    _ : Lookout(offset: 120deg) { position: {160, 0, 32} rotation: {0, 90deg, 0} }
     _ : Resort(canvas: #f9b425, floors: 4) { position: {160, 0, 64} rotation: {0, 90deg, 0} }
     _ : PavilionGarden { position: {160, 0, 96} rotation: {0, -90deg, 0} }
     _ : BistroRow(canvas: #e05834) { position: {160, 0, 128} rotation: {0, 90deg, 0} }
@@ -2113,7 +1933,22 @@ prefab City : Spatial {
     _ : BeachPath { position: {183, 0, 64} rotation: {0, 90deg, 0} }
     _ : Sunbeds(canvas: #ed5164) { position: {191, -0.56, 61} rotation: {0, 108deg, 0} }
     _ : SurfCove { position: {183, 0, 144} rotation: {0, 90deg, 0} }
-    _ : Sailboat(sail: #ff641c) { position: {211, -1.27, -43} rotation: {0, 27deg, 0} scale: 1.4 }
+    _ : Spatial {
+        position: {226, -1.27, -58}
+        Sailboat(sail: #ff641c, shift: 94deg, height: 0.15, tilt: 3deg) { Cruise: {18, 94, 0} scale: 1.4
+            Trail { position: {0, 0, 3} foam: true color: #acece6 lifetime: 5.2 spacing: 0.15 width: 1.78 end_width: 3.28 }
+        }
+    }
+
+    _ : Spatial {
+        position: {69, -1.27, 232}
+        rotation: {0, 90deg, 0}
+        Spatial {
+            Cruise: {22, 38, 1}
+            Launch(paint: #f85836, shift: 80deg, height: 0.11, tilt: 2deg) {}
+            Trail { position: {0, 0, 2.95} foam: true color: #d3fff9 lifetime: 3.3 spacing: 0.245 width: 1.29 end_width: 4.65 }
+        }
+    }
 
     // South waterfront and sailing club.
     _ : PavilionGarden { position: {-160, 0, 160} }
@@ -2139,12 +1974,17 @@ prefab City : Spatial {
     _ : Lido(tile: #bd4d7f) { position: {64, 0, 160} }
     _ : BistroRow(canvas: #2884a8) { position: {96, 0, 160} }
     _ : Resort(canvas: #e47047, floors: 5) { position: {128, 0, 160} }
-    _ : Lookout { position: {160, 0, 160} }
+    _ : Lookout(offset: 240deg) { position: {160, 0, 160} }
     _ : Jetty(sail: #ffb31e, paint: #218393) { position: {-32, 0, 183} }
     _ : FishingPier { position: {0, 0, 183} }
     _ : Jetty(sail: #2775db, paint: #be384d) { position: {32, 0, 183} }
     _ : VolleyBeach { position: {112, 0, 183} }
-    _ : Sailboat(sail: #db4738) { position: {-51, -1.27, 214} rotation: {0, -34deg, 0} scale: 1.3 }
+    _ : Spatial {
+        position: {-60, -1.27, 235}
+        Sailboat(sail: #db4738, shift: 79deg, height: 0.15, tilt: 3deg) { Cruise: {16, 79, 0} scale: 1.3
+            Trail { position: {0, 0, 3} foam: true color: #acece6 lifetime: 5.2 spacing: 0.15 width: 1.78 end_width: 3.28 }
+        }
+    }
 
     // Inner districts.
     _ : Foundry(brick: #db7743, steel: #43526d) { position: {-128, 0, -128} rotation: {0, 90deg, 0} }
@@ -2286,35 +2126,6 @@ mut yaw: f32 = 30deg;
 mut pitch: f32 = -36deg;
 
 mut night = false;
-
-// Close the road before lifting the span. Reverse the sequence on descent.
-mut bridges_open = false;
-mut lift_phase: f32 = 0;
-
-system LiftBridges {
-    if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { bridges_open = !bridges_open; }
-    if (bridges_open && lift_phase < 4) || (!bridges_open && lift_phase > 0) {
-        let step = time.delta.seconds() as f32;
-        if bridges_open { lift_phase = min(4, lift_phase + step); }
-        else { lift_phase = max(0, lift_phase - step); }
-        let gate = max(0, 1 - lift_phase);
-        for &mut pose in Gates {
-            pose.rotation = rotation_euler(0, 0, gate * gate * (3 - 2 * gate) * 90deg);
-        }
-        let t = max(0, lift_phase - 1) / 3;
-        let rise = t * t * (3 - 2 * t) * 2.64;
-        for &mut pose in Decks { pose.position.y = rise; }
-        for &mut pose in Weights { pose.position.y = 3.91 - rise; }
-        for &mut pose in Cables {
-            pose.position.y = 3.24 + rise * 0.5;
-            pose.scale.y = 4.08 - rise;
-        }
-        for &mut pose in Returns {
-            pose.position.y = 4.84 - rise * 0.5;
-            pose.scale.y = 0.88 + rise;
-        }
-    }
-}
 
 system DayNight {
     if key_pressed(screen, Key.N) && !key_down(Key.LeftShift) && !key_down(Key.RightShift) {
