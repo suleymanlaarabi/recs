@@ -143,6 +143,8 @@ static bool eng_local_changed;
 #endif
 #if ENG_HIERARCHY
 static eng_node *eng_nodes;
+static eng_motion *eng_motions;
+static size_t eng_motion_capacity;
 static uint32_t *eng_updates;
 static size_t eng_node_capacity, eng_update_capacity, eng_update_count;
 #endif
@@ -206,6 +208,7 @@ ENG_API void eng_start(bool finite)
 #if ENG_HIERARCHY
     if (eng_scene.node_count) {
         eng_nodes = eng_scene.nodes;
+        eng_motions = eng_scene.motion;
         eng_node_capacity = eng_scene.node_count;
     }
 #endif
@@ -587,20 +590,27 @@ ENG_API void eng_reset_tree(void)
         memset(eng_nodes, 0, eng_node_capacity * sizeof(*eng_nodes));
 }
 
-static eng_node *eng_node_at(uint32_t slot)
+static eng_motion *eng_motion_at(uint32_t slot)
+{
+    const uint32_t index = eng_nodes[slot].motion;
+    return index ? &eng_motions[index - 1] : NULL;
+}
+
+static eng_motion *eng_node_at(uint32_t slot)
 {
     if (!eng_scene.node_count && slot >= eng_node_capacity) {
         size_t old = eng_node_capacity;
         eng_nodes = eng_reserve(eng_nodes, &eng_node_capacity, (size_t)slot + 1, sizeof(*eng_nodes));
+        eng_motions = eng_reserve(eng_motions, &eng_motion_capacity, eng_node_capacity, sizeof(*eng_motions));
         memset(eng_nodes + old, 0, (eng_node_capacity - old) * sizeof(*eng_nodes));
     }
     eng_node *node = &eng_nodes[slot];
-    if (!node->initialized) {
-        node->initialized = true;
-        node->local = (eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}};
-        node->world = node->local;
+    if (!node->motion && !eng_scene.node_count) {
+        node->motion = slot + 1;
+        node->world = (eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}};
+        eng_motions[slot] = (eng_motion){.local = node->world};
     }
-    return node;
+    return eng_motion_at(slot);
 }
 
 ENG_API void eng_parent(uint64_t id, uint64_t parent)
@@ -612,17 +622,19 @@ ENG_API void eng_parent(uint64_t id, uint64_t parent)
     if (node->parent)
         eng_error("a scene entity cannot have multiple parents");
     node->parent = target + 1;
-    node->sibling = eng_nodes[target].child;
-    eng_nodes[target].child = slot + 1;
+    eng_motion *parent_node = eng_motion_at(target);
+    eng_motion_at(slot)->sibling = parent_node->child;
+    parent_node->child = slot + 1;
 }
 
 ENG_API void eng_local(uint64_t id, eng_pose pose)
 {
     const uint32_t slot = (uint32_t)id;
-    eng_node *node = eng_node_at(slot);
-    if (!memcmp(&node->local, &pose, sizeof(pose)))
+    eng_motion *node = eng_node_at(slot);
+    if (!node || !memcmp(&node->local, &pose, sizeof(pose)))
         return;
     node->local = pose;
+    if (node->queued) return;
     node->queued = true;
     eng_updates = eng_reserve(eng_updates, &eng_update_capacity, eng_update_count + 1, sizeof(*eng_updates));
     eng_updates[eng_update_count++] = slot;
@@ -632,30 +644,35 @@ ENG_API void eng_propagate(void)
 {
     for (size_t i = 0; i < eng_update_count; ++i) {
         const uint32_t root = eng_updates[i];
-        if (!eng_nodes[root].queued)
+        if (!eng_motion_at(root)->queued)
             continue;
         // A queued ancestor will visit the entire branch, even when its
         // transform lives in a later archetype.
         uint32_t ancestor = eng_nodes[root].parent;
-        while (ancestor && !eng_nodes[ancestor - 1].queued)
+        while (ancestor) {
+            eng_motion *parent = eng_motion_at(ancestor - 1);
+            if (!parent) { ancestor = 0; break; }
+            if (parent->queued) break;
             ancestor = eng_nodes[ancestor - 1].parent;
+        }
         if (ancestor)
             continue;
         uint32_t slot = root;
         for (;;) {
-            eng_node *node = &eng_nodes[slot];
-            node->world = node->parent ? eng_compose(eng_nodes[node->parent - 1].world, node->local) : node->local;
+            eng_motion *node = eng_motion_at(slot);
+            eng_node *pose = &eng_nodes[slot];
+            pose->world = pose->parent ? eng_compose(eng_nodes[pose->parent - 1].world, node->local) : node->local;
             node->queued = false;
             eng_dirty |= node->consumers;
             if (node->child) {
                 slot = node->child - 1;
                 continue;
             }
-            while (slot != root && !eng_nodes[slot].sibling)
+            while (slot != root && !eng_motion_at(slot)->sibling)
                 slot = eng_nodes[slot].parent - 1;
             if (slot == root)
                 break;
-            slot = eng_nodes[slot].sibling - 1;
+            slot = eng_motion_at(slot)->sibling - 1;
         }
     }
     eng_update_count = 0;
@@ -663,9 +680,9 @@ ENG_API void eng_propagate(void)
 
 ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer)
 {
-    eng_node *node = &eng_nodes[(uint32_t)id];
-    node->consumers |= consumer;
-    return node->world;
+    eng_motion *node = eng_motion_at((uint32_t)id);
+    if (node) node->consumers |= consumer;
+    return eng_nodes[(uint32_t)id].world;
 }
 #endif
 
@@ -2015,8 +2032,10 @@ ENG_API void eng_shutdown(void)
     free(eng_previous);
     free(eng_windows);
 #if ENG_HIERARCHY
-    if (!eng_scene.node_count)
+    if (!eng_scene.node_count) {
         free(eng_nodes);
+        free(eng_motions);
+    }
     free(eng_updates);
 #endif
     free(eng_retained_cells);

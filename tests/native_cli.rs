@@ -1018,6 +1018,100 @@ fn local_imports_share_one_program_and_keep_source_locations() {
 }
 
 #[test]
+fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
+    let dir = Scratch::new("city-traffic");
+    for name in [
+        "animation",
+        "drawbridge",
+        "traffic_light",
+        "road_network",
+        "traffic",
+        "bus",
+        "vehicle_motion",
+        "vehicle_models",
+    ] {
+        let file = format!("{name}.ecs");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(&file),
+            dir.0.join(file),
+        )
+        .unwrap();
+    }
+    let scene = r#"
+use vehicle_models;
+camera : Spatial {}
+screen {}
+prefab Pane : Cube {}
+prefab Trim : Cube {}
+prefab Glow : Cube { Bloom: {} }
+prefab RoadPaint : Trim {}
+stops : BusStops {}
+pool : MotorPool {}
+mut trips = 0;
+mut boarded = 0;
+mut rolling = false;
+system InspectRoads every 40ms after Drive {
+    for id,t,v,rear,lamps,service,start in Drivers {
+        if t.road == road_end || t.next == road_end { println("missing route"); }
+        if let prev = t.leader[Rear] {
+            if prev.road == t.road && prev.s < t.s + v.half { println("overlap"); }
+        }
+        if let b = service {
+            if b.doors > 0 && t.speed > 0 { println("moving with open doors"); }
+            if b.wait > 0 && b.wait < 0.05 { boarded += 1; }
+        }
+        if t.s < 5.36 + t.speed*0.04 { trips += 1; }
+        if let lane = t.road[RoadLane] {
+            if lane.length == 64 && t.s + v.half > 29.3 && t.s - v.half < 34.7 {
+                if let seg = t.road[Segment] {
+                    let clock = (traffic_clock % 312) as f32;
+                    let shift = 12*(seg.x as f32);
+                    if !t.crossing || reservation(clock-shift) > 0 || reservation(clock-132+shift) > 0 {
+                        println("closed bridge");
+                    }
+                }
+            }
+        }
+    }
+}
+system InspectAxles after PlaceVehicles {
+    for wheel,p,rig in Wheels {
+        if let r = rig[Rig] {
+            if !wheel.front && r.len > 0 && r.spin > 1 {
+                rolling = true;
+                let q = copy(p.rotation);
+                if 2*(q.y*q.z + q.w*q.x) < 0.9999 { println("wobbling axle"); }
+            }
+        }
+    }
+}
+system CountTrips every 120s {
+    if rolling && trips > 2000 && boarded >= 14 { println("traffic moving"); }
+}
+"#;
+    fs::write(dir.0.join("traffic_test.ecs"), scene).unwrap();
+    let out = dir
+        .recs()
+        .args([
+            "run",
+            "traffic_test.ecs",
+            "-O3",
+            "--ticks",
+            "3000",
+            "--tick-period",
+            "40ms",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "traffic moving\n");
+}
+
+#[test]
 fn traffic_lights_keep_opposite_directions_safe_during_catch_up() {
     let dir = Scratch::new("traffic");
     fs::write(

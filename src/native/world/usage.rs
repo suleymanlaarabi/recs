@@ -87,6 +87,7 @@ pub(in crate::native) struct WorldUse {
     pub query_matches: Vec<QueryMatch>,
     pub field_columns: HashMap<DeclId, Vec<crate::ir::FieldId>>,
     pub field_scans: Vec<Option<usize>>,
+    pub lookups: HashMap<usize, super::lookup::Lookup>,
 }
 
 impl World {
@@ -409,7 +410,15 @@ impl WorldUse {
                     });
                     plan.cardinality = cardinality::plan(module, incoming, BlockId(index), row);
                 }
-                if !world.dynamic {
+                let fixed = module.commands.migrates()
+                    && !plan.virtual_sources
+                    && !module.host.scan_version_columns.contains_key(&scan)
+                    && module.scans[scan].tables.iter().all(|&id| !world.tables[id].entities.is_empty())
+                    && hir.queries[module.scans[scan].query.index()].terms.clone().any(|i| {
+                        let term = hir.terms[i as usize];
+                        matches!(term.selector, Match::Component(id) if term.filter == Filter::Required && !is_projection(id) && module.commands.fixed_membership(id))
+                    });
+                if !world.dynamic || fixed {
                     plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
                 }
             }
@@ -532,6 +541,11 @@ impl WorldUse {
                         *used = (*used).max(ColumnUse::Point);
                     }
                 }
+            }
+        }
+        for (id, function) in module.functions.iter().enumerate() {
+            if let Some(f) = function && let Some(plan) = super::lookup::plan(hir, module, &result, f) {
+                result.lookups.insert(id, plan);
             }
         }
         super::fields::plan(hir, module, &mut result);

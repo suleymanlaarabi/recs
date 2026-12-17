@@ -341,7 +341,14 @@ module.exports = grammar({
         optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
       ),
 
-    let_condition: ($) => seq('let', optional($.borrow), field('name', $.identifier), '=', field('value', $._header_expression)),
+    let_condition: ($) => {
+      const binding = seq(optional($.borrow), field('name', $.identifier));
+      return seq('let', binding, choice(
+        seq('=', field('value', $._header_expression)),
+        seq(repeat1(seq(',', binding)), '=', field('value', $._header_expression),
+          '[', field('key', $._type_name), repeat1(seq(',', field('key', $._type_name))), ']'),
+      ));
+    },
 
     while_statement: ($) => seq('while', field('condition', $._header_expression), field('body', $.block)),
 

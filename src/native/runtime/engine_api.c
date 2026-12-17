@@ -22,11 +22,16 @@ typedef struct eng_window eng_window;
 // Entity slots are stable between structural publications. Rebuild links
 // only after a structural change, then reuse them for local pose updates.
 typedef struct {
-    eng_pose local, world;
-    uint32_t parent, child, sibling;
-    uint8_t consumers;
-    bool queued, initialized;
+    eng_pose world;
+    uint32_t parent, motion;
 } eng_node;
+typedef struct {
+    eng_pose local;
+    uint32_t child, sibling;
+    uint8_t consumers;
+    bool queued;
+} eng_motion;
+_Static_assert(sizeof(eng_node) == 48 && sizeof(eng_motion) == 52, "node layout");
 
 // Frozen scene loops. A set repeats its template leaves at each root pose.
 // Templates and instances share a packed GPU layout. A leaf with zero
@@ -90,6 +95,7 @@ typedef struct {
     // The whole tree, when no work can change its links.
     uint32_t node_count;
     eng_node *nodes;
+    eng_motion *motion;
     volatile sig_atomic_t *stop;
 } eng_program;
 

@@ -1044,6 +1044,16 @@ impl<'a, 's> Walk<'a, 's> {
                 let mark = self.scope.len();
                 match condition {
                     Condition::Value(value) => self.header_expr(value, Type::Bool, true),
+                    Condition::Group { source, bindings } => {
+                        self.expr(source, Ctx::value(Type::Entity));
+                        let scope = sp(self.ast.block(body).span);
+                        for item in self.ast.groups(bindings) {
+                            self.key(WorldKey::Component(item.component));
+                            self.note(item.name, |_| Role::NewName);
+                            let ty = self.record_def(item.component).map_or(Type::Error, |id| Type::Record(DeclId::from_index(id as usize)));
+                            self.declare_local(item.name, LocalKind::Alias, scope, ty);
+                        }
+                    }
                     Condition::Let { binding, value, .. } => {
                         self.expr(value, Ctx::value(Type::Error));
                         self.note(binding, |_| Role::NewName);

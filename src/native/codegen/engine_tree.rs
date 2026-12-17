@@ -3,26 +3,17 @@ use super::super::low::Module;
 use crate::ir::StaticKey;
 use crate::native::pose::Pose;
 
-/// Append the node in the layout of `eng_node`.
-fn write_node(node: &Node, output: &mut Vec<u8>) -> Option<()> {
-    for pose in [node.local, node.world] {
-        for value in [&pose.position[..], &pose.rotation, &pose.scale].concat() {
-            if !value.is_finite() {
-                return None;
-            }
-            output.extend(value.to_le_bytes());
-        }
+fn write_pose(pose: Pose, output: &mut Vec<u8>) -> Option<()> {
+    for value in pose.position.into_iter().chain(pose.rotation).chain(pose.scale) {
+        if !value.is_finite() { return None; }
+        output.extend(value.to_le_bytes());
     }
-    for link in [node.parent, node.child, node.sibling] {
-        output.extend((link as u32).to_le_bytes());
-    }
-    let (consumers, queued, initialized) = (0, 0, 1);
-    output.extend([consumers, queued, initialized, 0]);
     Some(())
 }
 
 #[derive(Default, Clone)]
 struct Node {
+    moving: bool,
     local: Pose,
     world: Pose,
     parent: usize,
@@ -38,9 +29,13 @@ pub(super) fn initial_tree(module: &Module<'_>) -> Option<String> {
     if world.entities.is_empty() {
         return None;
     }
+    // A transform writer can move every descendant, including meshes whose
+    // own local transform is never written. Only omit storage with stable membership.
+    let tables = module.pose_tables.as_ref().filter(|_| module.commands.fixed_membership(transform));
     let mut nodes = vec![Node::default(); world.entities.len()];
     for (index, &id) in world.entities.iter().enumerate() {
         let location = world.location(id);
+        nodes[index].moving = tables.is_none_or(|(_, mask)| mask[location.table]);
         if let Some(column) = world.tables[location.table].column(transform) {
             nodes[index].local = Pose::read(
                 module.constants,
@@ -70,6 +65,7 @@ pub(super) fn initial_tree(module: &Module<'_>) -> Option<String> {
         nodes[i].world = if parent == 0 {
             nodes[i].local
         } else {
+            nodes[i].moving |= nodes[parent - 1].moving;
             nodes[parent - 1].world.compose(nodes[i].local)?
         };
         let mut child = nodes[i].child;
@@ -78,18 +74,26 @@ pub(super) fn initial_tree(module: &Module<'_>) -> Option<String> {
             child = nodes[child - 1].sibling;
         }
     }
-    let mut data = Vec::with_capacity(nodes.len() * 96);
+    let mut data = Vec::with_capacity(nodes.len() * 48);
+    let mut motion = Vec::new();
     for node in &nodes {
-        write_node(node, &mut data)?;
+        write_pose(node.world, &mut data)?;
+        data.extend((node.parent as u32).to_le_bytes());
+        let index = if node.moving {
+            write_pose(node.local, &mut motion)?;
+            motion.extend((node.child as u32).to_le_bytes());
+            motion.extend((node.sibling as u32).to_le_bytes());
+            motion.extend([0, 0, 0, 0]);
+            (motion.len() / 52) as u32
+        } else { 0 };
+        data.extend(index.to_le_bytes());
     }
-    let mut out = String::from("_Static_assert(sizeof(eng_node) == 96, \"node layout\");\n");
-    super::data::table(
-        &mut out,
-        "",
-        "eng_node",
-        "eng_fixed_nodes",
-        nodes.len(),
-        &data,
-    );
+    let mut out = String::new();
+    super::data::table(&mut out, "", "eng_node", "eng_fixed_nodes", nodes.len(), &data);
+    if motion.is_empty() {
+        out.push_str("#define eng_fixed_motion NULL\n");
+    } else {
+        super::data::table(&mut out, "", "eng_motion", "eng_fixed_motion", motion.len() / 52, &motion);
+    }
     Some(out)
 }

@@ -31,6 +31,7 @@ pub(super) fn emit(
         out: String::new(),
         indent: 0,
         services: Services::default(),
+        fixed_parent: None,
         records: vec![RecordUse::default(); module.records.len()],
     };
     let engine = c.program();
@@ -138,6 +139,7 @@ pub(super) struct C<'a, 's> {
     pub(super) out: String,
     pub(super) indent: usize,
     pub(super) services: Services,
+    pub(super) fixed_parent: Option<usize>,
     records: Vec<RecordUse>,
 }
 
@@ -291,7 +293,7 @@ impl C<'_, '_> {
     fn program(&mut self) -> Option<super::engine::EngineUnit> {
         let engine = self.engine_runtime();
         if self.module.world.dynamic
-            || !self.module.relations.is_empty()
+            || self.module.relations.values().any(|r| !r.direct)
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
             || !self.module.host.row_reactions.is_empty()
@@ -492,6 +494,25 @@ impl C<'_, '_> {
         self.line(format_args!("{signature} {{"));
         self.indent += 1;
         if self.engine_function(index, function) {
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            return;
+        }
+        if let Some(lookup) = self.module.world_use.lookups.get(&index) {
+            let bytes: Vec<_> = lookup.slots.iter().flat_map(|slot| slot.to_le_bytes()).collect();
+            super::data::table(&mut self.out, "const ", "uint32_t", "slots", lookup.slots.len(), &bytes);
+            self.line(format_args!("size_t key = 0;"));
+            for &(arg, min, width) in &lookup.axes {
+                self.line(format_args!("key *= {width};"));
+                self.line(format_args!("{{"));
+                self.line(format_args!("const uint64_t axis = (uint64_t)((int64_t)l{} - ({min}LL));", arg.index()));
+                self.line(format_args!("if (axis >= {width}) return UINT64_C({});", lookup.missing));
+                self.line(format_args!("key += axis;"));
+                self.line(format_args!("}}"));
+            }
+            let base = crate::native::world::STATIC_HANDLE_BASE;
+            self.line(format_args!("return UINT64_C({base}) | slots[key];"));
+            self.line(format_args!("#undef slots"));
             self.indent -= 1;
             self.line(format_args!("}}"));
             return;

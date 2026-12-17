@@ -2,6 +2,7 @@
 mod cardinality;
 mod fields;
 mod initial;
+mod lookup;
 mod small_scan;
 mod usage;
 pub(super) use initial::Initial;

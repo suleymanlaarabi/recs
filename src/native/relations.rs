@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq)]
 pub(super) struct Relation {
     pub exclusive: bool,
+    pub direct: bool,
     pub route: usize,
     pub indexes: u8,
     pub declaration: crate::source::Span,
@@ -121,7 +122,17 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
             }
         }
     }
-    for (route, plan) in used.values_mut().enumerate() {
+    // A dense source column replaces both the hash index and the pair rows
+    // when the only operation is following an immutable, exclusive edge.
+    for (route, (&id, plan)) in used.iter_mut().enumerate() {
+        plan.direct = plan.exclusive && plan.indexes & !SOURCE == 0
+            && !plan.data && !plan.add && !plan.remove && !plan.spawn
+            && !module.commands.has_spawn() && !module.commands.has_despawn()
+            && !module.host.versioned_pairs.contains(&id)
+            && module.projections.is_empty() && module.host.row_reactions.is_empty()
+            && !module.host.uses_subscriptions()
+            && plan.initial.len() >= module.world.entities.len().div_ceil(4).max(1)
+;
         plan.route = route;
         if plan.exclusive && plan.indexes & IDENTITY != 0 {
             plan.indexes = (plan.indexes & !IDENTITY) | SOURCE;
@@ -141,6 +152,7 @@ fn use_relation<'a>(used: &'a mut Plan, hir: &Hir, id: DeclId) -> &'a mut Relati
         };
         Relation {
             exclusive,
+            direct: false,
             acyclic,
             declaration: info.span,
             data: false,

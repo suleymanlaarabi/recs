@@ -76,7 +76,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let base = self.primary(context)?;
-                return self.postfix(start, base);
+                return self.postfix(start, base, false);
             }
         };
         self.bump();
@@ -147,7 +147,13 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.expression_node(start, kind))
     }
 
-    fn postfix(&mut self, start: u32, mut base: ExprId) -> Parsed<ExprId> {
+    pub(super) fn group_source(&mut self) -> Parsed<ExprId> {
+        let start = self.current.start;
+        let base = self.primary(ExprContext { record: false, changed: false })?;
+        self.postfix(start, base, true)
+    }
+
+    fn postfix(&mut self, start: u32, mut base: ExprId, group: bool) -> Parsed<ExprId> {
         loop {
             let kind = match self.current.kind {
                 Kind::Dot if self.next.kind != Kind::Dot => {
@@ -167,7 +173,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         args: self.arguments()?,
                     }
                 }
-                Kind::LBracket => {
+                Kind::LBracket if !group => {
                     self.bump();
                     let key = self.world_key()?;
                     self.require(Kind::RBracket, "expected ] after the component or pair")?;

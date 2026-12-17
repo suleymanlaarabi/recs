@@ -1,3 +1,4 @@
+use vehicle_models;
 use canal;
 use navigation;
 use lighthouse;
@@ -230,24 +231,19 @@ prefab Block : Spatial {
     StreetBed { position: {-2, 0, -12.48} }
     Tree { position: {-2, 0.06, -12.48} scale: 0.83 }
     Hydrant { position: {-8.8, 0, 12.86} scale: 0.59 }
-    Cube { position: {0, -0.35, 0} scale: {27.2, 0.7, 27.2} color: #cdc5ad }
+    // The curb and the inside lane share a center, 5.36 from the junction.
+    // The 2.96 radius leaves 1.20 to the vehicle center even at the apex.
+    Cube { position: {0,-0.35,0} scale: {21.28,0.7,26.84} color: #cdc5ad }
+    for side in [-1,1] {
+        Cube { position: {side*12.03,-0.35,0} scale: {2.78,0.7,21.28} color: #cdc5ad }
+    }
     for turn in [0deg, 90deg, 180deg, 270deg] {
         Spatial {
             rotation: {0, turn, 0}
             Lamp { position: {11.7, 0, 11.7} }
-        }
-    }
-    // Butt the curb ends together so their top faces do not overlap.
-    for turn in [0deg, 180deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            Trim { position: {0, -0.046, 13.53} scale: {27.24, 0.12, 0.18} }
-        }
-    }
-    for turn in [90deg, 270deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            Trim { position: {0, -0.046, 13.53} scale: {26.88, 0.12, 0.18} }
+            Trim { position: {0,-0.353,13.51} scale: {21.28,0.694,0.18} }
+            Cylinder { position: {10.64,-0.354,10.64} scale: {5.92,0.692,5.92} color: #fff0cb }
+            Cylinder { position: {10.64,-0.352,10.64} scale: {5.56,0.7,5.56} color: #cdc5ad }
         }
     }
 }
@@ -1874,6 +1870,8 @@ prefab PavilionGarden : Block {
 prefab City : Spatial {
     scale: 0.36
     _ : Streets {}
+    BusStops {}
+    MotorPool {}
 
     // Shipping basin and farms along the north shore.
     _ : Freighter { position: {-116, -1.27, -192} }

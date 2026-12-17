@@ -145,6 +145,7 @@ pub(super) struct Plan {
     owned: bool,
     migrates: bool,
     creates_tables: bool,
+    unstable_components: HashSet<DeclId>,
     transitions: Vec<Vec<Transition>>,
 }
 
@@ -301,6 +302,13 @@ impl Plan {
                     let tables = plan
                         .receiver_tables(hir, world, bindings, &mut queries, entity)
                         .unwrap_or_else(|| (0..world.tables.len()).collect());
+                    // Before an entity's first migration it must match a command
+                    // in its original table. Later moves can only introduce keys
+                    // named by a mutation, even across publication boundaries.
+                    plan.unstable_components.insert(component);
+                    for &table in &tables {
+                        plan.unstable_components.extend(&world.tables[table].signature);
+                    }
                     let fixed = tables
                         .iter()
                         .all(|&table| world.tables[table].contains(component) == add)
@@ -344,6 +352,7 @@ impl Plan {
                     table, ref pairs, ..
                 } => {
                     plan.spawn = true;
+                    plan.unstable_components.extend(&world.tables[table].signature);
                     plan.receiver |= pairs
                         .iter()
                         .any(|pair| can_despawn || matches!(pair, SpawnPair::Override(..)));
@@ -485,6 +494,10 @@ pub(super) fn site_order(site: &Site) -> (u8, usize) {
 }
 
 impl Plan {
+    pub fn fixed_membership(&self, component: DeclId) -> bool {
+        !self.despawn && !self.unstable_components.contains(&component)
+    }
+
     pub fn migrates(&self) -> bool {
         self.migrates
     }

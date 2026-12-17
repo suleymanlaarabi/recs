@@ -1,0 +1,96 @@
+use engine;
+
+// Directions run clockwise from east. The canal replaces row 6.
+road_end {}
+struct Crossing(x: i32, z: i32)
+struct Exits(east: entity, south: entity, west: entity, north: entity)
+struct Junction(first: i32 = -1, second: i32 = -1)
+struct Approach(east: f64 = -1, south: f64 = -1, west: f64 = -1, north: f64 = -1)
+struct Segment(x: i32, z: i32, dir: i32, x_step: f32, z_step: f32, yaw: f32)
+struct RoadLane(end: entity, tail: entity, station: entity, length: f32 = 32, line: i32 = 0)
+query Nodes(id: entity, point: Crossing, exits: Exits)
+query Roads(id: entity, road: Segment, lane: RoadLane)
+
+prefab Road(x: i32, z: i32, d: i32) {
+    Segment: {x, z, d, dx(d) as f32, dz(d) as f32, (d as f32)*90deg}
+    RoadLane: {road_end, road_end, road_end, road_length(z, d)}
+}
+prefab RoadNetwork {
+    for z in [0,1,2,3,4,5,7,8,9,10,11] {
+        for i in 0..12 {
+            _ {
+                Crossing: {i as i32, z}
+                Exits: {road_end, road_end, road_end, road_end}
+                Junction: {}
+                Approach: {}
+            }
+        }
+        for i in 0..11 {
+            Road(x: i as i32, z: z, d: 0) {}
+            Road(x: (i as i32) + 1, z: z, d: 2) {}
+        }
+    }
+    for i in 0..12 {
+        for z in [0,1,2,3,4,5,7,8,9,10] { Road(x: i as i32, z: z, d: 1) {} }
+        for z in [1,2,3,4,5,7,8,9,10,11] { Road(x: i as i32, z: z, d: 3) {} }
+    }
+}
+network : RoadNetwork {}
+
+inline const fn dx(d: i32) -> i32 {
+    if d == 0 { return 1; }
+    if d == 2 { return -1; }
+    return 0;
+}
+inline const fn dz(d: i32) -> i32 { return dx((d + 3) % 4); }
+fn outgoing(node: entity, d: i32) -> entity {
+    if let e = node[Exits] {
+        if d == 0 { return e.east; }
+        if d == 1 { return e.south; }
+        if d == 2 { return e.west; }
+        return e.north;
+    }
+    return road_end;
+}
+
+const fn road_length(z: i32, d: i32) -> f32 {
+    if z + dz(d) == 6 { return 64; }
+    return 32;
+}
+
+fn node_at(x: i32, z: i32) -> entity {
+    for id: entity, p: Crossing {
+        if p.x == x && p.z == z { return id; }
+    }
+    return road_end;
+}
+
+fn road_at(x: i32, z: i32, d: i32) -> entity {
+    for id: entity, s: Segment {
+        if s.x == x && s.z == z && s.dir == d { return id; }
+    }
+    return road_end;
+}
+
+fn road_number(n: u32) -> entity {
+    mut index: u32 = 0;
+    for id: entity, s: Segment {
+        if index == n { return id; }
+        index += 1;
+    }
+    return road_end;
+}
+
+system ConnectRoads in Startup {
+    for id, road, &mut lane in Roads {
+        if let e = node_at(road.x, road.z)[Exits] {
+            if road.dir == 0 { e.east = id; }
+            if road.dir == 1 { e.south = id; }
+            if road.dir == 2 { e.west = id; }
+            if road.dir == 3 { e.north = id; }
+        }
+        mut z = road.z + dz(road.dir);
+        if z == 6 { z += dz(road.dir); }
+        lane.end = node_at(road.x + dx(road.dir), z);
+    }
+}

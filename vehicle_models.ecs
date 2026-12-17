@@ -1,0 +1,155 @@
+use vehicle_motion;
+
+// Local +X is forward, +Z is the curb side.
+prefab Tire(side: f32, leading: bool) : Cylinder {
+    Wheel: {leading,side}
+    position: {0,0.235,0}
+    rotation: {90deg,0,0}
+    scale: {0.47,0.18,0.47}
+    color: #242637
+    NoShadowCast
+    Cylinder { position: {0,0,0} scale: {0.58,1.08,0.58} color: #b6c8cd NoShadowCast }
+    Cube { scale: {0.48,1.12,0.12} color: #485773 NoShadowCast }
+}
+prefab Chassis(len: f32, width: f32, height: f32, paint: Color, cruise: f32 = 6.1, power: f32 = 1.65) : Vehicle(size: len, cruise: cruise, power: power) {
+    Cube { position: {0,0.23 + height*0.5,0} scale: {len,height,width} color: paint }
+    BodySize: {len, width, road_end}
+    for side in [-1,1] {
+        // Small, recessed axle silhouettes remain visible in distant views.
+        Cube { position: {side*len*0.32,0.15,0} scale: {0.32,0.28,width*0.82} color: #242637 NoShadowCast }
+        Cube { Brake position: {-len*0.5,0.51,side*width*0.3} scale: {0.05,0.14,0.24}
+               color: #8c1818 Bloom: {color: #ff1805, intensity: 0} NoShadowCast }
+    }
+}
+
+// Reuse the same detailed wheels and trim for all body types.
+prefab DetailRig : Spatial {
+    Rig: {}
+    for side in [-1,1] {
+        Tire(side: side, leading: true) {}
+        Tire(side: side, leading: false) {}
+    }
+    Spatial {
+        Fittings: {}
+        for side in [-1,1] {
+            Cube { position: {1.5,0.51,side*0.372} scale: {0.05,0.13,0.28} color: #fff6cf NoShadowCast }
+            for end in [-1,1] {
+                Cube { Indicator: {side} position: {end*1.5,0.51,side*0.54}
+                       scale: {0.06,0.13,0.105} color: #ad511b Bloom: {color: #ff9800, intensity: 0} NoShadowCast }
+            }
+            Cube { position: {side*1.5,0.315,0} scale: {0.08,0.11,1.068} color: #384254 NoShadowCast }
+        }
+        Cube { position: {1.5,0.49,0} scale: {0.035,0.12,0.42} color: #273449 NoShadowCast }
+    }
+}
+
+prefab Cabin(len: f32, h: f32, w: f32, roof: Color) : Spatial {
+    Pane { position: {0,h*0.5,0} scale: {len,h,w} color: #23415d }
+    Pane { position: {len*0.5,h*0.45,0} rotation: {0,0,29deg} scale: {0.29,h*0.96,w*0.98} color: #427798 }
+    Cube { position: {0,h,0} scale: {len+0.12,0.095,w+0.045} color: roof }
+    Cube { position: {-len*0.12,h*0.5,0} scale: {0.095,h,w+0.025} color: roof NoShadowCast }
+    for side in [-1,1] {
+        Cube { position: {len*0.48,0.1,side*(w*0.5+0.1)} scale: {0.15,0.1,0.16} color: #334455 NoShadowCast }
+    }
+}
+prefab CityCar(p: Color) : Chassis(len: 2.32,width: 1.13,height: 0.41,paint: p) {
+    Cabin(len: 1.32,h: 0.43,w: 1.02,roof: #fff5d7) { position: {-0.21,0.64,0} }
+}
+prefab Hatchback(p: Color) : Chassis(len: 2.69,width: 1.18,height: 0.42,paint: p) {
+    Cabin(len: 1.63,h: 0.36,w: 1.09,roof: p) { position: {-0.32,0.65,0} }
+    Cube { position: {-1.17,0.82,0} rotation: {0,0,-18deg} scale: {0.14,0.46,1.11} color: p }
+}
+prefab Sedan(p: Color) : Chassis(len: 3.14,width: 1.21,height: 0.39,paint: p) {
+    Cabin(len: 1.52,h: 0.34,w: 1.08,roof: p) { position: {-0.16,0.62,0} }
+    Pane { position: {-0.97,0.77,0} rotation: {0,0,-35deg} scale: {0.28,0.4,1.06} }
+}
+prefab Estate(p: Color) : Chassis(len: 3.28,width: 1.23,height: 0.43,paint: p) {
+    Cabin(len: 2.12,h: 0.37,w: 1.12,roof: p) { position: {-0.44,0.66,0} }
+    for side in [-1,1] { Trim { position: {-0.44,1.12,side*0.44} scale: {1.86,0.065,0.055} } }
+}
+prefab OffRoad(p: Color) : Chassis(len: 3.1,width: 1.34,height: 0.57,paint: p,power: 1.35) {
+    Cabin(len: 1.96,h: 0.43,w: 1.22,roof: #343c4b) { position: {-0.36,0.8,0} }
+    Cylinder { position: {-1.58,0.79,0} rotation: {0,0,90deg} scale: {0.52,0.18,0.52} color: #303440 }
+}
+prefab Coupe(p: Color) : Chassis(len: 2.98,width: 1.27,height: 0.34,paint: p,cruise: 6.7,power: 2) {
+    Cabin(len: 1.24,h: 0.26,w: 1.09,roof: #25364a) { position: {-0.18,0.57,0} }
+    Cube { position: {-1.32,0.68,0} scale: {0.1,0.22,0.55} color: p }
+    Cube { position: {-1.34,0.8,0} scale: {0.28,0.065,1.28} color: #293448 }
+}
+prefab Roadster(p: Color) : Chassis(len: 2.68,width: 1.16,height: 0.35,paint: p,power: 1.9) {
+    Pane { position: {0.39,0.74,0} rotation: {0,0,24deg} scale: {0.08,0.4,1.06} }
+    Cube { position: {-0.18,0.6,0} scale: {1.06,0.08,1.04} color: #402f32 }
+    for side in [-1,1] { Cube { position: {-0.53,0.73,side*0.26} scale: {0.19,0.35,0.37} color: #c78859 } }
+}
+prefab Pickup(p: Color) : Chassis(len: 3.46,width: 1.33,height: 0.52,paint: p,power: 1.34) {
+    Cabin(len: 1.15,h: 0.43,w: 1.22,roof: p) { position: {0.22,0.75,0} }
+    Cube { position: {-1.02,0.76,0} scale: {1.21,0.03,1.14} color: #36445a }
+    for side in [-1,1] { Cube { position: {-1.04,0.84,side*0.61} scale: {1.38,0.19,0.1} color: p } }
+}
+prefab DeliveryVan(p: Color) : Chassis(len: 3.55,width: 1.36,height: 0.52,paint: p,power: 1.15,cruise: 5.6) {
+    Cabin(len: 0.79,h: 0.57,w: 1.23,roof: p) { position: {0.91,0.75,0} }
+    Cube { position: {-0.62,1.11,0} scale: {2.31,0.8,1.36} color: p }
+    for side in [-1,1] { Pane { position: {-1.78,1.15,side*0.32} scale: {0.035,0.4,0.54} } }
+}
+prefab TaxiCar : Sedan(p: #ffc327) {
+    Trim { position: {-0.14,1.1,0} scale: {0.44,0.19,0.42} }
+    Cube { position: {0,0.52,0} scale: {2.54,0.1,1.23} color: #243444 }
+}
+
+prefab Transit(len: f32, paint: Color) : Chassis(len: len,width: 1.58,height: 0.54,paint: paint,cruise: 5.8,power: 1.18) {
+    Pane { position: {0,1.31,0} scale: {len-0.03,1.08,1.55} color: #1c364b }
+    Cube { position: {0,1.91,0} scale: {len,0.18,1.58} color: paint }
+    Trim { position: {-0.44,2.08,0} scale: {1.92,0.17,1.14} }
+    Cube { position: {len*0.5,1.68,0} scale: {0.04,0.14,0.73} color: #ffbf36 }
+    for i in 0..5 {
+        Cube { position: {len*(i*0.17-0.39),1.31,0} scale: {0.085,1.08,1.57} color: paint }
+    }
+}
+prefab PanelDoor(at: f32, side: f32) : Cube {
+    Door: {side,at}
+    position: {at+side*0.19,1,0.81}
+    scale: {0.37,1.59,0.045}
+    color: #e8eeee
+    Pane { position: {0,0.13,0.57} scale: {0.8,0.62,0.15} }
+}
+prefab CityBus(paint: Color) : Transit(len: 6.4, paint: paint) {
+    for side in [-1,1] {
+        PanelDoor(at: 2.66,side: side) {}
+        PanelDoor(at: -0.56,side: side) {}
+    }
+}
+prefab MiniBus(paint: Color) : Transit(len: 4.65, paint: paint) {
+    for side in [-1,1] { PanelDoor(at: 1.84,side: side) {} }
+}
+
+prefab MotorPool : Spatial {
+    for i in 0..96 { DetailRig {} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, 0} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, 0} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {8, 5, 2} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {4, 5, 2} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {0, 0, 0} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {7, 0, 0} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {11, 3, 1} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {11, 11, 2} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {4, 11, 2} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {0, 8, 3} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 4, 0} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 4, 1} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 8, 2} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 8, 3} }
+    for i in 0..12 {
+        for paint in [#ef5541,#f3ebd7,#4275ae,#2f9e89,#454e62] {
+            CityCar(p: paint) {}
+            Hatchback(p: paint) {}
+            Sedan(p: paint) {}
+            Estate(p: paint) {}
+            OffRoad(p: paint) {}
+            Coupe(p: paint) {}
+            Roadster(p: paint) {}
+            Pickup(p: paint) {}
+            DeliveryVan(p: paint) {}
+            TaxiCar {}
+        }
+    }
+}

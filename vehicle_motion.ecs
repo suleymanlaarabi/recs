@@ -1,0 +1,137 @@
+use traffic;
+
+struct BodySize(len: f32, width: f32, link: entity)
+struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
+struct Fittings(blink: i32 = 0)
+struct Wheel(front: bool, side: f32)
+struct Indicator(side: i32)
+struct Door(panel: f32, base: f32)
+tag Brake()
+query Poses(id: entity, t: Travel, p: Transform3d, body: BodySize)
+query Details(r: Rig, p: Transform3d)
+query Equipment(f: Fittings, p: Transform3d, (ChildOf, as rig))
+query Wheels(w: Wheel, p: Transform3d, (ChildOf, as car))
+query Doors(panel: Door, p: Transform3d, (ChildOf, as car))
+query Indicators(side: Indicator, glow: Bloom, tint: Color, (ChildOf, as car))
+query Brakes(glow: Bloom, tint: Color, Brake, (ChildOf, as car))
+
+// Both straights and circular arcs use distance as their parameter.
+// The tangent at each endpoint is exactly the adjoining lane direction.
+system PlaceVehicles after Drive {
+    let fraction = min(0.04, max(0, (animation_time - traffic_clock) as f32));
+    let lag = 0.04 - fraction;
+    mut eye = Vec3 {};
+    if let view = camera[Transform3d] { eye = copy(view.position); }
+    mut near_head = road_end;
+    for id, t, &mut p, &mut body in Poses {
+        if let lane, seg = t.road[RoadLane, Segment] {
+            let x = seg.x_step;
+            let z = seg.z_step;
+            let s = t.s - lag * t.speed;
+            mut along = s;
+            mut across: f32 = 1.2;
+            mut yaw_angle = seg.yaw;
+            mut tangent = lane.length - 5.36;
+            mut turn = t.turn;
+            // During the transfer frame the interpolated distance can
+            // still belong to the last few degrees of the previous arc.
+            if s < 5.36 {
+                tangent = 5.36;
+                turn = (seg.dir + 5 - (t.entry as i32)) % 4 - 1;
+            }
+            let arc = s - tangent;
+            if (arc > 0 || s < 5.36) && turn != 0 {
+                let sign = turn as f32;
+                let radius = 5.36 - 1.2*sign;
+                let angle = arc / radius;
+                let sc = sin_cos(angle);
+                along = tangent + radius*sc.s;
+                across += sign*radius*(1-sc.c);
+                yaw_angle += sign*angle;
+            }
+            p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
+                              -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
+            p.rotation = rotation_euler(0, -yaw_angle, 0);
+            let ex = eye.x - p.position.x*0.36;
+            let ez = eye.z - p.position.z*0.36;
+            if ex*ex + ez*ez + eye.y*eye.y < 324 {
+                body.link = near_head;
+                near_head = id;
+            }
+        }
+    }
+    // Only the nearby subset needs moving spokes and individual indicators.
+    for &mut r, &mut p in Details {
+        if near_head == road_end {
+            p.scale = Vec3 {};
+            r.len = 0;
+        } else {
+            let id = near_head;
+            if let body = id[BodySize] {
+                near_head = body.link;
+                r.len = body.len;
+                r.width = body.width;
+            }
+            if let pose = id[Transform3d] { p = copy(pose); }
+            if let lamps = id[Lamps] { r.blink = lamps.blink; }
+            if let t = id[Travel] {
+                r.turn = t.turn;
+                r.spin = t.spin - lag*t.speed/0.235;
+                if let lane = t.road[RoadLane] {
+                    r.arc = t.s - lag*t.speed - lane.length + 5.36;
+                }
+            }
+        }
+    }
+    for &mut f, &mut p, rig in Equipment {
+        if let r = rig[Rig] {
+            f.blink = r.blink;
+            p.scale = Vec3 {r.len/3,1,r.width/1.2};
+        }
+    }
+    for panel, &mut p, car in Doors {
+        if let b = car[Service] {
+            p.position.x = panel.base + panel.panel*(0.19 + 0.39*b.doors);
+            p.position.z = 0.81 + 0.05*smoothstep(0,0.2,b.doors);
+        }
+    }
+    for wheel, &mut p, car in Wheels {
+        if let t = car[Rig] {
+            if t.len == 0 { continue; }
+            p.position.x = -t.len*0.32;
+            p.position.z = wheel.side*t.width*0.47;
+            mut steer: f32 = 0;
+            if wheel.front {
+                p.position.x = t.len*0.32;
+                if t.turn != 0 {
+                    let sign = t.turn as f32;
+                    let radius = 5.36 - sign*(1.2 + p.position.z);
+                    let end = path_length(t.turn);
+                    steer = sign*atan2(2*p.position.x, radius)*smoothstep(-1.1,1.1,t.arc)*(1-smoothstep(end-1.6,end,t.arc));
+                }
+            }
+            // Y steering, then Z rolling, then align the cylinder's Y axis to Z.
+            // Applying roll before alignment makes the axle wobble.
+            let roll = sin_cos(-0.5*t.spin);
+            let yaw_sc = sin_cos(-0.5*steer);
+            let c = yaw_sc.c*0.70710678;
+            let u = yaw_sc.s*0.70710678;
+            p.rotation = Quat {c*roll.c + u*roll.s, c*roll.s + u*roll.c,
+                               c*roll.s - u*roll.c, c*roll.c - u*roll.s};
+        }
+    }
+    for &mut glow, &mut tint, car in Brakes {
+        if let lamps = car[Lamps] {
+            if lamps.brake { glow.intensity = 0.85; tint = #ff2415; }
+            else { glow.intensity = 0; tint = #8c1818; }
+        }
+    }
+    let flash = (traffic_clock % 0.76) < 0.38;
+    for side, &mut glow, &mut tint, car in Indicators {
+        if let lamps = car[Fittings] {
+            if flash && lamps.blink == side.side {
+                glow.intensity = 1.1; tint = #ffb408;
+            } else { glow.intensity = 0; tint = #ad511b; }
+        }
+    }
+}

@@ -19,10 +19,6 @@ pub(super) fn plan(
 ) -> Option<SmallScan> {
     let scan = &module.scans[id];
     if scan.tables.len() != 2
-        || scan
-            .tables
-            .iter()
-            .any(|&table| module.world.tables[table].entities.len() > 16)
         || !plan
             .columns
             .iter()
@@ -31,6 +27,11 @@ pub(super) fn plan(
         return None;
     }
 
+    // Bound replication by the number of rows which benefit. Two large,
+    // similar populations can share the body and let GCC unswitch it.
+    let sizes = [scan.tables[0], scan.tables[1]].map(|t| module.world.tables[t].entities.len());
+    let skewed = sizes[0].max(sizes[1]) >= 8 * sizes[0].min(sizes[1]);
+    let budget = if skewed { (sizes[0] + sizes[1]).clamp(64, 768) } else { 64 };
     let mut pending = vec![row];
     let mut blocks = Vec::new();
     let mut instructions = Vec::new();
@@ -40,14 +41,14 @@ pub(super) fn plan(
             continue;
         }
         blocks.push(block);
-        if blocks.len() > 24 {
+        if blocks.len() > budget / 2 {
             return None;
         }
         let block = &module.blocks[block.0];
         instructions.push(block.code.clone());
         while let Some(range) = instructions.pop() {
             steps += range.len();
-            if steps > 64 {
+            if steps > budget {
                 return None;
             }
             for index in range {

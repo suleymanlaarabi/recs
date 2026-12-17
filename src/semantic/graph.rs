@@ -295,7 +295,7 @@ impl Item {
                     alternative,
                 } => {
                     let expr = match condition {
-                        Condition::Value(expr) | Condition::Let { value: expr, .. } => expr,
+                        Condition::Group { source: expr, .. } | Condition::Value(expr) | Condition::Let { value: expr, .. } => expr,
                     };
                     pending.extend([Self::Expr(expr), Self::Block(body)]);
                     match alternative {

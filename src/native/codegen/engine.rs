@@ -111,8 +111,9 @@ impl C<'_, '_> {
             ));
         }
         if tree.is_some() {
+            self.fixed_parent = engine.parent.map(DeclId::index);
             self.line(format_args!(
-                ".nodes = eng_fixed_nodes, .node_count = {},",
+                ".nodes = eng_fixed_nodes, .motion = eng_fixed_motion, .node_count = {},",
                 self.module.world.entities.len()
             ));
         }

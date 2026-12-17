@@ -318,7 +318,15 @@ pub enum Decl {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct GroupBinding {
+    pub name: Name,
+    pub borrow: Option<PassMode>,
+    pub component: Name,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Condition {
+    Group { source: ExprId, bindings: List<GroupBinding> },
     Value(ExprId),
     Let {
         binding: Name,
@@ -557,6 +565,7 @@ pub struct Ast<'source> {
     pub(crate) statements: Vec<Node<Stmt>>,
     pub(crate) expressions: Vec<Node<Expr>>,
     pub(crate) fields: Lists<Field>,
+    pub(crate) groups: Lists<GroupBinding>,
     pub(crate) terms: Lists<QueryTerm>,
     pub(crate) variants: Lists<Name>,
     pub(crate) entries: Lists<Entry>,
@@ -630,7 +639,7 @@ impl Ast<'_> {
     }
 
     list_accessors! {
-        fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
+        groups: GroupBinding, fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
         args: ExprId, instructions: StmtId, parts: StringPart, orders: Order,
     }
 
@@ -650,6 +659,7 @@ impl Ast<'_> {
         write_table(out, "statements", &self.statements)?;
         write_table(out, "expressions", &self.expressions)?;
         write_table(out, "fields", &self.fields.items)?;
+        write_table(out, "groups", &self.groups.items)?;
         write_table(out, "terms", &self.terms.items)?;
         write_table(out, "variants", &self.variants.items)?;
         write_table(out, "entries", &self.entries.items)?;

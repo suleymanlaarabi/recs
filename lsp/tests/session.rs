@@ -206,7 +206,17 @@ fn scene_hover_navigation_and_colors_use_source_locations() {
     server.notify("initialized", json!({}));
 
     let uri = "file:///pine-hollow/main.ecs";
-    let text = include_str!("../../main.ecs");
+    let text = r#"use engine;
+const size: u32 = 3;
+screen : Window { clear: #afdbea }
+prefab Island : Spatial {
+    for x in 0..size {
+        Cube { position: {x * 14, 0, 0} }
+    }
+}
+home : Island {}
+system Input { if key_down(Key.A) { stop; } }
+"#;
     let lines = Lines::new(text, Encoding::Utf16);
     let size_declaration = text
         .lines()
