@@ -2,7 +2,8 @@ typedef struct { float x, y, z; } eng_vec;
 typedef struct { float x, y, z, w; } eng_quat;
 typedef struct { eng_vec position; eng_quat rotation; eng_vec scale; } eng_pose;
 
-static eng_quat eng_rotation_euler(float pitch, float yaw, float roll)
+// Expose constant half-angles to GCC across the inline engine binding.
+static inline __attribute__((always_inline)) eng_quat eng_rotation_euler(float pitch, float yaw, float roll)
 {
     const float sx = sinf(pitch * 0.5f), cx = cosf(pitch * 0.5f);
     const float sy = sinf(yaw * 0.5f), cy = cosf(yaw * 0.5f);

@@ -21,7 +21,7 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{Artifact, BuildError, Optimization, Runner, Unit, publish};
+pub use codegen::{Artifact, BuildError, Optimization, Runner, Unit, publish, publish_program};
 
 use crate::{
     ir::Hir,

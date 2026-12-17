@@ -978,3 +978,190 @@ system Also in Startup { println("also"); }
     let c = fs::read_to_string(scratch.0.join("print.c")).unwrap();
     assert!(!c.contains("recs_print") && !c.contains("SIGPIPE"));
 }
+
+#[test]
+fn local_imports_share_one_program_and_keep_source_locations() {
+    let dir = Scratch::new("imports");
+    let run = |args: &[&str]| dir.recs().args(args).output().unwrap();
+    let write = |path: &str, text: &str| fs::write(dir.0.join(path), text).unwrap();
+    write(
+        "entry.ecs",
+        "use engine; use lamps; use shared;\nlight : Lamp {}",
+    );
+    write(
+        "lamps.ecs",
+        "// use unused;\nuse shared; use engine;\nprefab Lamp : Spatial { Lit }",
+    );
+    write(
+        "shared.ecs",
+        "use entry; tag Lit()\nsystem Start in Startup { println(42); }",
+    );
+    success(run(&["check", "entry.ecs"]));
+    let out = run(&["run", "entry.ecs", "--ticks", "0"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "42",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    success(out);
+    error(
+        run(&["build", "entry.ecs", "--emit=c", "-o", "lamps.ecs"]),
+        "N020",
+    );
+    write("shared.ecs", "// missing dependency\nuse absent;");
+    let message = error(run(&["check", "entry.ecs"]), "E208");
+    assert!(message.contains("shared.ecs:2:5"), "{message}");
+    write("shared.ecs", "tag Lit()\nsystem Broken { let n = ; }");
+    let message = error(run(&["check", "entry.ecs"]), "E201");
+    assert!(message.contains("shared.ecs:2:25"), "{message}");
+}
+
+#[test]
+fn traffic_lights_keep_opposite_directions_safe_during_catch_up() {
+    let dir = Scratch::new("traffic");
+    fs::write(
+        dir.0.join("traffic_light.ecs"),
+        include_str!("../traffic_light.ecs"),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("grid.ecs"),
+        r#"
+use traffic_light;
+grid : Spatial {
+    for i in 0..1000 {
+        NorthSouthLight { position: {i, 0, 0} }
+        EastWestLight { position: {i, 0, 2} }
+    }
+}
+
+system Inspect every 1s after TrafficLights {
+    mut east: u32 = 0;
+    mut north: u32 = 0;
+    for l, c in EastGreen { if l.intensity > 0 { east += 1; } }
+    for l, c in EastAmber { if l.intensity > 0 { east += 10; } }
+    for l, c in EastRed { if l.intensity > 0 { east += 100; } }
+    for l, c in NorthGreen { if l.intensity > 0 { north += 1; } }
+    for l, c in NorthAmber { if l.intensity > 0 { north += 10; } }
+    for l, c in NorthRed { if l.intensity > 0 { north += 100; } }
+    println(east);
+    println(north);
+}
+"#,
+    )
+    .unwrap();
+    let out = dir
+        .recs()
+        .args([
+            "run",
+            "grid.ecs",
+            "-O3",
+            "--ticks",
+            "8",
+            "--tick-period",
+            "6s",
+        ])
+        .output()
+        .unwrap();
+    let counts = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|n| n.parse::<u32>().unwrap())
+        .collect::<Vec<_>>();
+    success(out);
+    let expected = |second| match second {
+        0..=8 => 1000,
+        9..=10 => 10000,
+        _ => 100000,
+    };
+    assert_eq!(counts.len(), 96);
+    for (i, pair) in counts.chunks_exact(2).enumerate() {
+        let t = i + 1;
+        assert_eq!(
+            pair,
+            [expected(t % 24), expected((t + 12) % 24)],
+            "second {t}"
+        );
+    }
+}
+
+#[test]
+fn wheel_rotation_keeps_cabins_level_and_exposes_fixed_axes_to_gcc() {
+    let dir = Scratch::new("wheel");
+    fs::write(
+        dir.0.join("ferris_wheel.ecs"),
+        include_str!("../ferris_wheel.ecs"),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("ride.ecs"),
+        r#"
+use ferris_wheel;
+ride : FerrisWheel {}
+system Inspect after SpinFerrisWheel {
+    for rotor in WheelRotors {
+        println(rotor.rotation.z);
+        println(rotor.rotation.w);
+    }
+    for cabin in WheelCabins {
+        println(cabin.rotation.z);
+        println(cabin.rotation.w);
+    }
+}
+"#,
+    )
+    .unwrap();
+    success(
+        dir.recs()
+            .args(["build", "ride.ecs", "--emit=c"])
+            .output()
+            .unwrap(),
+    );
+    let c = fs::read_to_string(dir.0.join("ride.c")).unwrap();
+    // Both layers must expose the constant arguments at the call site.
+    let (prefix, _) = c
+        .split_once("const eng_quat rotation = eng_rotation_euler(")
+        .unwrap();
+    assert!(prefix.lines().any(
+        |line| line.contains("always_inline") && line.contains("eng_quat eng_rotation_euler(")
+    ));
+    assert!(
+        prefix
+            .rsplit_once("static ")
+            .unwrap()
+            .1
+            .contains("always_inline")
+    );
+    let out = dir
+        .recs()
+        .args([
+            "run",
+            "ride.ecs",
+            "-O3",
+            "--ticks",
+            "4",
+            "--tick-period",
+            "15s",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let values: Vec<f32> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(values.len(), 4 * 26);
+    for (i, frame) in values.chunks_exact(26).enumerate() {
+        let angle = ((i + 1) % 4) as f32 * std::f32::consts::FRAC_PI_4;
+        assert!((frame[0] - angle.sin()).abs() < 1e-6);
+        assert!((frame[1] - angle.cos()).abs() < 1e-6);
+        for cabin in frame[2..].chunks_exact(2) {
+            assert_eq!(cabin, [-frame[0], frame[1]]);
+        }
+    }
+}

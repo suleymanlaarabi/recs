@@ -1,6 +1,5 @@
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::num::NonZeroU32;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -8,7 +7,7 @@ use std::process::ExitCode;
 
 use recs::native::{self, Artifact, CompileError, Optimization};
 
-use recs::source::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, Span, render_diagnostics};
+use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
 const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
@@ -140,36 +139,8 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         .then(native::Runner::start)
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
-    let name = path.to_string_lossy();
-    let bytes = read_source(&path).map_err(|error| {
-        if error.kind() == io::ErrorKind::FileTooLarge {
-            report_size(&name);
-        } else {
-            eprintln!("error[E003] — cannot read {name}: {error}");
-        }
-    })?;
-    if bytes.len() > MAX_SOURCE_BYTES {
-        report_size(&name);
-        return Err(());
-    }
-    let text = String::from_utf8(bytes).map_err(|error| {
-        let offset = error.utf8_error().valid_up_to();
-        let prefix = std::str::from_utf8(&error.as_bytes()[..offset]).unwrap();
-        let diagnostic = Diagnostic::new(
-            "E004",
-            Span {
-                file: FILE,
-                start: offset as u32,
-                end: offset as u32,
-            },
-            "source contains invalid UTF-8",
-        )
-        .help("save the file as UTF-8");
-        if let Ok(source) = Source::new(FILE, &name, prefix) {
-            report(&source, &[diagnostic]);
-        }
-    })?;
-    let source = Source::new(FILE, &name, &text).map_err(|_| report_size(&name))?;
+    let program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
+    let source = program.source(FILE);
     match action {
         Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
@@ -199,8 +170,14 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             } else {
                 let destination =
                     destination.map_or_else(|| artifact.destination(input), Into::into);
-                native::publish(input, &destination, artifact, optimization, &unit.source)
-                    .map_err(|error| eprintln!("{error}"))?;
+                native::publish_program(
+                    program.paths(),
+                    &destination,
+                    artifact,
+                    optimization,
+                    &unit.source,
+                )
+                .map_err(|error| eprintln!("{error}"))?;
                 Ok(0)
             }
         }
@@ -229,32 +206,8 @@ fn dump(
         .map_err(|error| eprintln!("error[E005] — cannot write the {name}: {error}"))
 }
 
-fn read_source(path: &OsString) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    if length > MAX_SOURCE_BYTES as u64 {
-        // Use the same error for large regular files and sources that grow as they are read.
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "source file exceeds 4 GiB minus one byte",
-        ));
-    }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(length as usize)
-        .map_err(io::Error::other)?;
-    Read::by_ref(&mut file)
-        .take(MAX_SOURCE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 fn report(source: &Source<'_>, diagnostics: &[Diagnostic]) {
     let mut output = String::new();
     let _ = render_diagnostics(&mut output, source, diagnostics);
     eprint!("{output}");
-}
-
-fn report_size(name: &str) {
-    eprintln!("error[E001] — {name}: source file exceeds 4 GiB minus one byte");
 }

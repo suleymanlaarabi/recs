@@ -1336,7 +1336,8 @@ pub(super) fn location_text(source: &Source<'_>, lines: &[usize], span: Span) ->
     let offset = span.start as usize;
     let line = lines.partition_point(|&start| start <= offset) - 1;
     let column = source.text()[lines[line]..offset].chars().count() + 1;
-    format!("{}:{}:{}", source.name(), line + 1, column)
+    let (name, number) = source.location(offset, line);
+    format!("{name}:{number}:{column}")
 }
 
 pub(super) fn bytes(text: &str) -> String {

@@ -85,7 +85,7 @@ fn mouse_released(window: entity, button: u16) -> bool { return false; }
 fn window_input(window: entity) -> WindowInput { return WindowInput {}; }
 fn window_size(window: entity) -> WindowSize { return WindowSize {}; }
 fn __engine_uniform(value: f32) -> Vec3 { return Vec3 {value, value, value}; }
-fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
+inline fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
 fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
 fn __engine_window(id: entity, window: &Window) {}

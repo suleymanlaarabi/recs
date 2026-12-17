@@ -1003,10 +1003,25 @@ system Integrate after Accelerate {
 
 Le compilateur peut fusionner les parcours sur les tables communes si la dépendance reste locale à chaque ligne et si la publication intermédiaire est sans observation. Il traite aussi les tables qui ne correspondent qu’à l’une des requêtes. Une erreur ou un effet dont l’ordre changerait empêche la fusion.
 
+## Local imports
+
+Write `use traffic_light;` before the first declaration to load
+`traffic_light.ecs` beside the importing file. A local module name is a
+single identifier. The name `engine` selects the built-in engine. The
+compiler resolves imports while loading the entry file.
+
+The entry file comes first. The compiler visits files in discovery order,
+reading each file's leading directives from left to right. A canonical path
+contributes declarations once, including when a cycle or several imports
+reach the same file. Each file must contain complete declarations. All
+files share one scope and the usual duplicate declaration rules apply.
+An unresolved local import reports `E208` at its name. Source locations
+refer to the file containing the declaration.
+
 ## Native game engine
 
 `use engine;` brings the built-in engine declarations into file scope. Write it
-at most once. The engine is part of the native executable and uses the same
+at most once per file. All imports share the same engine declarations. The engine is part of the native executable and uses the same
 entities, queries, commands and publication boundaries as the game.
 
 ```ecs

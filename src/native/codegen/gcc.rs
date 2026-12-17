@@ -115,14 +115,28 @@ pub fn publish(
     optimization: Optimization,
     c: &str,
 ) -> Result<(), BuildError> {
+    publish_program(&[source], destination, artifact, optimization, c)
+}
+
+pub fn publish_program(
+    inputs: &[impl AsRef<Path>],
+    destination: &Path,
+    artifact: Artifact,
+    optimization: Optimization,
+    c: &str,
+) -> Result<(), BuildError> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    reject_alias(source, destination)?;
+    for input in inputs {
+        reject_alias(input.as_ref(), destination)?;
+    }
     let stage = Stage::new(&parent.canonicalize()?)?;
     let staged = compile_artifact(&stage, artifact, optimization, c, false)?;
-    reject_alias(source, destination)?;
+    for input in inputs {
+        reject_alias(input.as_ref(), destination)?;
+    }
     fs::rename(staged, destination)?;
     Ok(())
 }

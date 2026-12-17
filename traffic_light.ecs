@@ -1,0 +1,96 @@
+use engine;
+
+const signal_red_on: Color = #ff2010;
+const signal_red_off: Color = #401922;
+const signal_amber_on: Color = #ff9800;
+const signal_amber_off: Color = #503119;
+const signal_green_on: Color = #00ff80;
+const signal_green_off: Color = #10312a;
+const signal_glow: f32 = 0.85;
+
+prefab SignalHousing : Spatial {
+    Cylinder { position: {0, 0.1, 0} scale: {0.18, 0.2, 0.18} color: #243444 }
+    Cylinder { position: {0, 0.87, 0} scale: {0.085, 1.74, 0.085} color: #465563 }
+    Cube { position: {0, 1.91, 0} scale: {0.28, 0.75, 0.18} color: #172539 }
+    for y in [1.68, 1.91, 2.14] {
+        Cube { position: {0, y + 0.095, 0.14} scale: {0.22, 0.025, 0.14} color: #253444 }
+    }
+}
+
+// Tags separate the six lens groups without storing a timer or axis per row.
+tag NorthSouth()
+tag EastWest()
+tag StopLens()
+tag AmberLens()
+tag GoLens()
+
+prefab RedLamp : Sphere {
+    StopLens
+    position: {0, 2.14, 0.09}
+    scale: {0.17, 0.17, 0.08}
+    Bloom: {color: signal_red_on, intensity: 0}
+    color: signal_red_off
+}
+
+prefab AmberLamp : Sphere {
+    AmberLens
+    position: {0, 1.91, 0.09}
+    scale: {0.17, 0.17, 0.08}
+    Bloom: {color: signal_amber_on, intensity: 0}
+    color: signal_amber_off
+}
+
+prefab GreenLamp : Sphere {
+    GoLens
+    position: {0, 1.68, 0.09}
+    scale: {0.17, 0.17, 0.08}
+    Bloom: {color: signal_green_on, intensity: 0}
+    color: signal_green_off
+}
+
+prefab NorthSouthLight : SignalHousing {
+    RedLamp { NorthSouth color: signal_red_on Bloom: {color: signal_red_on, intensity: signal_glow} }
+    AmberLamp { NorthSouth }
+    GreenLamp { NorthSouth }
+}
+
+prefab EastWestLight : SignalHousing {
+    RedLamp { EastWest }
+    AmberLamp { EastWest }
+    GreenLamp { EastWest color: signal_green_on Bloom: {color: signal_green_on, intensity: signal_glow} }
+}
+
+query EastGreen(light: Bloom, tint: Color, EastWest, GoLens)
+query EastAmber(light: Bloom, tint: Color, EastWest, AmberLens)
+query EastRed(light: Bloom, tint: Color, EastWest, StopLens)
+query NorthGreen(light: Bloom, tint: Color, NorthSouth, GoLens)
+query NorthAmber(light: Bloom, tint: Color, NorthSouth, AmberLens)
+query NorthRed(light: Bloom, tint: Color, NorthSouth, StopLens)
+
+// Each direction gets nine seconds of green and two of amber.
+// Both directions stay red for one second before the handover.
+mut signal_second: u8 = 0;
+
+system TrafficLights every 1s {
+    signal_second += 1;
+    if signal_second == 9 {
+        for &mut light, &mut tint in EastGreen { light.intensity = 0; tint = signal_green_off; }
+        for &mut light, &mut tint in EastAmber { light.intensity = signal_glow; tint = signal_amber_on; }
+    } else if signal_second == 11 {
+        for &mut light, &mut tint in EastAmber { light.intensity = 0; tint = signal_amber_off; }
+        for &mut light, &mut tint in EastRed { light.intensity = signal_glow; tint = signal_red_on; }
+    } else if signal_second == 12 {
+        for &mut light, &mut tint in NorthRed { light.intensity = 0; tint = signal_red_off; }
+        for &mut light, &mut tint in NorthGreen { light.intensity = signal_glow; tint = signal_green_on; }
+    } else if signal_second == 21 {
+        for &mut light, &mut tint in NorthGreen { light.intensity = 0; tint = signal_green_off; }
+        for &mut light, &mut tint in NorthAmber { light.intensity = signal_glow; tint = signal_amber_on; }
+    } else if signal_second == 23 {
+        for &mut light, &mut tint in NorthAmber { light.intensity = 0; tint = signal_amber_off; }
+        for &mut light, &mut tint in NorthRed { light.intensity = signal_glow; tint = signal_red_on; }
+    } else if signal_second == 24 {
+        signal_second = 0;
+        for &mut light, &mut tint in EastRed { light.intensity = 0; tint = signal_red_off; }
+        for &mut light, &mut tint in EastGreen { light.intensity = signal_glow; tint = signal_green_on; }
+    }
+}

@@ -3,6 +3,7 @@ pub(crate) mod engine;
 mod lexer;
 mod parser;
 
+pub(crate) use lexer::imports;
 pub use lexer::{Kind as TokenKind, Token, tokens};
 pub(crate) use parser::parse_selected;
 pub use parser::{Scene, SceneItem, SceneIteration, Scenes, parse, parse_compact, parse_partial};

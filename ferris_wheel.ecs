@@ -1,0 +1,83 @@
+use engine;
+
+// Only the rotor and the suspended cabins need dynamic local transforms.
+tag WheelRotor()
+tag WheelCabin()
+query WheelRotors(pose: Transform3d, WheelRotor)
+query WheelCabins(pose: Transform3d, WheelCabin)
+
+prefab WheelBulb : Cube {
+    color: #ffce75
+    Bloom: {color: #ffb74c, intensity: 0.62}
+    NoShadowCast
+}
+
+// A Z quaternion stores sine and cosine of its half-angle. Bake each
+// attachment directly into the rotor's frame so every cabin starts level.
+prefab SuspendedCabin(const bearing: Quat) : Spatial {
+    WheelCabin
+    position: {-8.5 * bearing.z, 8.5 * bearing.w, 0}
+    // The axle spans both rims. Each yoke hangs from a sleeve inside the rim.
+    Cylinder { rotation: {90deg, 0, 0} scale: {0.14, 2.35, 0.14} color: #233750 }
+    for side in [-1, 1] {
+        Cylinder { position: {0, 0, side * 0.96} rotation: {90deg, 0, 0} scale: {0.52, 0.28, 0.52} color: #ab2945 }
+        Cylinder { position: {0, 0, side * 1.12} rotation: {90deg, 0, 0} scale: {0.35, 0.09, 0.35} color: #ffc14a }
+        Cylinder { position: {0, 0, side * 1.18} rotation: {90deg, 0, 0} scale: {0.17, 0.07, 0.17} color: #334860 }
+        Cylinder { position: {0, 0, side * 0.59} rotation: {90deg, 0, 0} scale: {0.27, 0.24, 0.27} color: #31516a }
+        for end in [-1, 1] {
+            Cube { position: {end * 0.24, -0.24, side * 0.59} rotation: {0, 0, end * 45deg} scale: {0.1, 0.69, 0.12} color: #28415b }
+            Cube { position: {end * 0.48, -0.48, side * 0.59} scale: {0.24, 0.1, 0.19} color: #df7823 }
+            Cube { position: {end * 0.73, -1.02, side * 0.64} scale: {0.08, 0.87, 0.08} color: #fff0cb }
+        }
+        Cube { position: {0, -1.02, side * 0.66} scale: {0.055, 0.87, 0.05} color: #fff0cb }
+    }
+    Cube { position: {0, -0.56, 0} scale: {1.8, 0.14, 1.52} color: #ffb620 }
+    Cube { position: {0, -1.03, 0} scale: {1.5, 0.84, 1.3} color: #236087 NoShadowCast }
+    Cube { position: {0, -1.45, 0} scale: {1.7, 0.09, 1.47} color: #fff0cb }
+    Cube { position: {0, -1.69, 0} scale: {1.67, 0.4, 1.44} color: #00bcb8 }
+    Cube { position: {0, -1.94, 0} scale: {1.51, 0.1, 1.3} color: #24536a }
+}
+
+prefab FerrisWheel : Spatial {
+    Cube { position: {0, 0.15, 0} scale: {19, 0.3, 8} color: #aa5266 }
+    for side in [-1, 1] {
+        for leg in [-1, 1] {
+            Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66} color: #fff0cb }
+        }
+        Cylinder { position: {0, 11, side * 2.4} rotation: {90deg, 0, 0} scale: {2.3, 0.5, 2.3} color: #ff9a19 }
+        WheelBulb { position: {0, 11, side * 2.7} rotation: {0, 0, 45deg} scale: {1.15, 1.15, 0.15} }
+    }
+    Cylinder { position: {0, 11, 0} rotation: {90deg, 0, 0} scale: {1.4, 5, 1.4} color: #25415e }
+    Spatial {
+        WheelRotor
+        position: {0, 11, 0}
+        for i in 0..24 {
+            Spatial {
+                rotation: {0, 0, i * 15deg + 7.5deg}
+                for side in [-1, 1] {
+                    Cube { position: {0, 8.43, side * 0.96} scale: {2.28, 0.26, 0.24} color: #f94259 }
+                }
+            }
+        }
+        for i in 0..12 {
+            Spatial {
+                rotation: {0, 0, i * 30deg + 15deg}
+                for side in [-1, 1] {
+                    Cube { position: {0, 4.2, side * 0.96} scale: {0.18, 8.4, 0.18} color: #fff0cb }
+                    WheelBulb { position: {0, 8.5, side * 1.11} scale: {0.24, 0.24, 0.12} }
+                }
+            }
+            SuspendedCabin(bearing: rotation_euler(0, 0, i * 60deg)) {}
+        }
+    }
+}
+
+mut wheel_seconds: f64 = 0;
+system SpinFerrisWheel {
+    wheel_seconds += time.delta.seconds();
+    if wheel_seconds >= 60 { wheel_seconds -= 60; }
+    let spin = rotation_euler(0, 0, (wheel_seconds as f32) * 6deg);
+    let level = Quat {0, 0, -spin.z, spin.w};
+    for &mut pose in WheelRotors { pose.rotation = spin; }
+    for &mut pose in WheelCabins { pose.rotation = level; }
+}

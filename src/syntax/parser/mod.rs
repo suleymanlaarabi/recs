@@ -14,7 +14,10 @@ use super::lexer::{Kind, Lexer, Token};
 
 /// Parse one source file, returning an AST only when syntax analysis succeeds.
 pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    parse_tokens(source, Lexer::new(source), false)
+    let mut parser = run_files(source, false);
+    parser.append_engine();
+    parser.expand_scenes();
+    finish(parser)
 }
 
 /// Parse a source and keep each representable root scene loop as one instance.
@@ -28,7 +31,7 @@ pub(crate) fn parse_selected<'a>(
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut expanded = expanded.to_vec();
     loop {
-        let mut parser = run(source, Lexer::new(source), false);
+        let mut parser = run_files(source, false);
         parser.compact = true;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
@@ -46,7 +49,7 @@ pub(crate) fn parse_selected<'a>(
 /// may still be kept for editor features.
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let partial = |compact| {
-        let mut parser = run(source, Lexer::new(source), true);
+        let mut parser = run_files(source, true);
         parser.compact = compact;
         let source_count = parser.ast.declarations.len();
         parser.append_engine();
@@ -61,12 +64,14 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     (parser.ast, parser.diagnostics.finish())
 }
 
+#[cfg(feature = "frontend-profile")]
 pub(super) fn parse_tokens<'a>(
     source: &Source<'a>,
     tokens: impl TokenStream,
     compact: bool,
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    let mut parser = run(source, tokens, false);
+    let mut parser = Parser::new(source, tokens);
+    parser.declarations();
     parser.compact = compact;
     parser.append_engine();
     parser.expand_scenes();
@@ -82,10 +87,27 @@ fn finish<'a>(parser: Parser<'a, impl TokenStream>) -> Result<Ast<'a>, Vec<Diagn
     }
 }
 
-fn run<'a, T: TokenStream>(source: &Source<'a>, tokens: T, partial: bool) -> Parser<'a, T> {
-    let mut parser = Parser::new(source, tokens);
+// Keep one symbol table and AST, but end each file at its own EOF.
+fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
+    let end = |index: usize| {
+        source
+            .files
+            .get(index)
+            .map_or(source.text().len(), |file| file.start - 1)
+    };
+    let mut parser = Parser::new(source, Lexer::range(source, 0, end(1)));
     parser.partial = partial;
+    parser.imports_end = source.files.first().map_or(0, |file| file.imports_end);
     parser.declarations();
+    for (index, file) in source.files.iter().enumerate().skip(1) {
+        parser.tokens = Lexer::range(source, file.start, end(index + 1));
+        parser.current = parser.tokens.next(&mut parser.diagnostics);
+        parser.next = parser.tokens.next(&mut parser.diagnostics);
+        parser.previous_end = file.start as u32;
+        parser.lookahead.clear();
+        parser.imports_end = file.imports_end;
+        parser.declarations();
+    }
     parser
 }
 
@@ -119,6 +141,7 @@ struct Parser<'a, T> {
     next: Token,
     lookahead: std::collections::VecDeque<Token>,
     previous_end: u32,
+    imports_end: usize,
     depth: u16,
     partial: bool,
     compact: bool,
@@ -146,6 +169,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             next,
             lookahead: Default::default(),
             previous_end: 0,
+            imports_end: 0,
             depth: 0,
             partial: false,
             compact: false,
@@ -156,6 +180,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     }
 
     fn declarations(&mut self) {
+        let mut local_engine = None;
         while !self.at(Kind::Eof) {
             let start = self.current.start;
             if self.at(Kind::Name)
@@ -163,7 +188,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 && &self.source[self.current.span(self.file).range()] == "use"
             {
                 self.bump();
-                if self.engine_directive(start).is_err() {
+                if self.use_directive(start, &mut local_engine).is_err() {
                     self.recover_declaration();
                 }
             } else if self.scene_group_start() {
@@ -180,23 +205,26 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         }
     }
 
-    fn engine_directive(&mut self, start: u32) -> Parsed<()> {
+    fn use_directive(&mut self, start: u32, local_engine: &mut Option<Span>) -> Parsed<()> {
         let name = self.bump();
-        self.require(Kind::Semicolon, "write ; after use engine")?;
+        self.require(Kind::Semicolon, "write ; after the module name")?;
         let span = self.span_from(start);
         if &self.source[name.span(self.file).range()] != "engine" {
-            self.diagnostics.push(Diagnostic::new(
-                "E208",
-                name.span(self.file),
-                "unknown built-in module",
-            ));
-        } else if let Some(first) = self.ast.engine {
+            if name.end as usize > self.imports_end {
+                self.diagnostics.push(
+                    Diagnostic::new("E208", name.span(self.file), "unresolved local module").help(
+                        "place local imports at the start of the file and compile the entry file",
+                    ),
+                );
+            }
+        } else if let Some(first) = *local_engine {
             self.diagnostics.push(
                 Diagnostic::new("E208", span, "engine is already in scope")
                     .note(first, "first imported here"),
             );
         } else {
-            self.ast.engine = Some(span);
+            *local_engine = Some(span);
+            self.ast.engine.get_or_insert(span);
         }
         Ok(())
     }

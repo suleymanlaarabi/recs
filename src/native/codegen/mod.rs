@@ -40,6 +40,6 @@ pub(super) fn emit(source: &Source<'_>, module: Verified<'_>, max_catch_up: u32)
     c::emit(source, module, &target::LINUX_X86_64, max_catch_up)
 }
 pub use c::Unit;
-pub use gcc::{Artifact, BuildError, Optimization, publish};
+pub use gcc::{Artifact, BuildError, Optimization, publish, publish_program};
 
 pub use runner::Runner;

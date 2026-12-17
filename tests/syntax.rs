@@ -37,7 +37,9 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
         valid(&[context, &[fragment]].concat().join("\n"));
     }
 
-    recs::parse_compact(&source(include_str!("../main.ecs"))).unwrap();
+    let program =
+        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/main.ecs")).unwrap();
+    recs::parse_compact(&program.source(FILE)).unwrap();
     let text = include_str!("support/hit.ecs");
     let input = source(text);
     let ast = valid(text);

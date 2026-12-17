@@ -43,7 +43,9 @@ fn lowers_the_rfc_examples_and_example_program() {
             valid(&input);
         }
     }
-    recs::lower_compact(&source(include_str!("../main.ecs"))).unwrap();
+    let program =
+        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/main.ecs")).unwrap();
+    recs::lower_compact(&program.source(FileId(7))).unwrap();
     let hir = valid(include_str!("support/hit.ecs"));
     assert!(
         hir.flows

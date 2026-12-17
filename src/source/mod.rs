@@ -1,5 +1,8 @@
 //! UTF-8 source positions and frontend diagnostics.
 
+mod program;
+pub use program::Program;
+
 use std::fmt::{self, Write};
 use std::ops::Range;
 
@@ -22,11 +25,20 @@ impl Span {
     }
 }
 
+/// A file in a linked source. Offsets and line indices are zero-based.
+pub(crate) struct SourceFile {
+    pub name: String,
+    pub start: usize,
+    pub first_line: usize,
+    pub imports_end: usize,
+}
+
 /// Borrows the original text. Line offsets are built only for rendering.
 pub struct Source<'a> {
     id: FileId,
     name: &'a str,
     text: &'a str,
+    pub(crate) files: &'a [SourceFile],
 }
 
 impl<'a> Source<'a> {
@@ -43,7 +55,21 @@ impl<'a> Source<'a> {
             )
             .help("the maximum source size is 4 GiB minus one byte"));
         }
-        Ok(Self { id, name, text })
+        Ok(Self {
+            id,
+            name,
+            text,
+            files: &[],
+        })
+    }
+
+    pub(crate) fn location(&self, offset: usize, line: usize) -> (&str, usize) {
+        let index = self.files.partition_point(|file| file.start <= offset);
+        if index == 0 {
+            return (self.name, line + 1);
+        }
+        let file = &self.files[index - 1];
+        (&file.name, line - file.first_line + 1)
     }
 
     pub fn id(&self) -> FileId {
@@ -200,7 +226,8 @@ fn render_label(
         .saturating_sub(line_start)
         .clamp(start, content.len());
     let column = content[..start].chars().count() + 1;
-    writeln!(out, "  --> {}:{}:{}", source.name, line + 1, column)?;
+    let (name, number) = source.location(line_start, line);
+    writeln!(out, "  --> {name}:{number}:{column}")?;
 
     // Bound the excerpt size while keeping the reported position exact.
     const CONTEXT: usize = 80;

@@ -146,6 +146,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    pub(super) fn range(source: &Source<'a>, start: usize, end: usize) -> Self {
+        Self {
+            source: &source.text()[..end],
+            pos: start,
+            ..Self::new(source)
+        }
+    }
+
     pub fn next(&mut self, diagnostics: &mut Diagnostics) -> Token {
         if matches!(self.modes.last(), Some(Mode::String { .. })) {
             return self.string(diagnostics);
@@ -544,4 +552,27 @@ fn keyword(bytes: &[u8]) -> Kind {
         b"false" => Kind::False,
         _ => Kind::Name,
     }
+}
+
+/// Read the leading directives only. The parser diagnoses malformed syntax.
+pub fn imports(source: &Source<'_>) -> Vec<Span> {
+    let mut lexer = Lexer::new(source);
+    let mut diagnostics = Diagnostics::default();
+    let mut names = Vec::new();
+    loop {
+        let keyword = lexer.next(&mut diagnostics);
+        if keyword.kind != Kind::Name || &source.text()[keyword.span(source.id()).range()] != "use"
+        {
+            break;
+        }
+        let name = lexer.next(&mut diagnostics);
+        if name.kind != Kind::Name || lexer.next(&mut diagnostics).kind != Kind::Semicolon {
+            break;
+        }
+        let span = name.span(source.id());
+        if &source.text()[span.range()] != "engine" {
+            names.push(span);
+        }
+    }
+    names
 }

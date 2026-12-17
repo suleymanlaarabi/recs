@@ -57,6 +57,7 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 - [x] Construire un gestionnaire de sources et des positions conservées jusqu'à la génération de code.
 - [x] Implémenter le lexer, les erreurs lexicales et les littéraux.
+- [x] Resolve local `use name;` imports for check, build and run. Validate shared dependencies, cycles, per-file diagnostics and output alias protection.
 - [x] Check `use engine;`, built-in scene types, constant orientation helpers and read-only window snapshots.
 - [x] Check entity scopes, prefab parameters, exposed fields, static loops, scoped defaults, dotted paths and per-instance child handles.
 - [x] Resolve typed constant scene bounds and constant prefab parameters before materializing the world. Check the same function body for compile-time and native calls.
