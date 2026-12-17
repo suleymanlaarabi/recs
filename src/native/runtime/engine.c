@@ -836,6 +836,39 @@ static uint16_t eng_batch_of(uint8_t mesh, uint64_t layers, bool casts, bool blo
     return (uint16_t)eng_batch_count++;
 }
 
+// A change in the packed prefix (e.g. hiding a vehicle) invalidates the
+// offsets. Rebuild that run once before reusing its bounds and shadow casters.
+ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
+{
+    const size_t start = eng_instance_count;
+    const size_t end = start + run->count;
+    bool reuse = run->ready && run->instance == start;
+    run->ready = true;
+    run->instance = start;
+#if ENG_EFFECTS & 2
+    if (run->casts) {
+        reuse &= run->caster == eng_next_caster_count;
+        run->caster = eng_next_caster_count;
+    }
+#endif
+    if (!reuse || (eng_device && (end > eng_previous_count || end > eng_upload_capacity)))
+        return false;
+    const uint16_t batch = eng_batch_of(run->mesh, 1, run->casts, false);
+    if (eng_instance_batches[start] != batch)
+        for (size_t i = start; i < end; ++i)
+            eng_instance_batches[i] = batch;
+    eng_batches[batch].count += run->count;
+#if ENG_EFFECTS & 2
+    if (run->casts)
+        eng_next_caster_count += run->count;
+#endif
+    // Keep the staging image complete even when edits coalesce or overflow.
+    if (eng_device)
+        memcpy(eng_items + start, eng_previous + start, run->count * sizeof(*eng_items));
+    eng_instance_count = end;
+    return true;
+}
+
 ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh,
                           eng_bloom bloom, bool casts)
 {

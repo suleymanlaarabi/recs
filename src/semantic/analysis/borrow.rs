@@ -450,10 +450,19 @@ impl Pass<'_> {
             }
             parent = self.parent_alias(id);
         }
-        match overlap(
-            &self.out.accesses[first.access.index()],
-            &self.out.accesses[second.access.index()],
-        ) {
+        let left = &self.out.accesses[first.access.index()];
+        let right = &self.out.accesses[second.access.index()];
+        // A record parameter can alias a component only as the whole value
+        // or a nested record. A flat component cannot contain another record.
+        if let (AccessRoot::Parameter(local), AccessRoot::Data { data, .. })
+            | (AccessRoot::Data { data, .. }, AccessRoot::Parameter(local)) = (left.root, right.root)
+            && let Type::Record(ty) = self.hir.locals[local.index()].ty
+            && ty != data
+            && self.hir.declarations[data.index()].fields.clone().all(|i| !matches!(self.hir.fields[i as usize].ty, Type::Record(_)))
+        {
+            return;
+        }
+        match overlap(left, right) {
             Overlap::Disjoint => {}
             Overlap::Same
                 if !through_call

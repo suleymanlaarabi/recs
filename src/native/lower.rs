@@ -99,7 +99,7 @@ fn pose_sources(ecs: &ecs::Module<'_>) -> Option<Vec<DeclId>> {
 // Skip unrelated columns during renderer synchronization. The initial
 // table set is valid until the first structural publication.
 fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec<bool>)> {
-    use crate::ir::{AccessMode, AccessRoot, EffectKind, Engine, EntityIdentity};
+    use crate::ir::Engine;
     let engine = module
         .engine
         .filter(|e| module.engine_graphics && e.hierarchy())?;
@@ -109,6 +109,11 @@ fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec
         .scans
         .clone()
         .next()?;
+    Some((scan, written_tables(ecs, module, engine.transform?)?))
+}
+
+fn written_tables(ecs: &ecs::Module<'_>, module: &Module<'_>, component: DeclId) -> Option<Vec<bool>> {
+    use crate::ir::{AccessMode, AccessRoot, EffectKind, EntityIdentity};
     let mut tables = vec![false; module.world.tables.len()];
     let mut queries = HashSet::new();
     for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
@@ -123,7 +128,7 @@ fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec
                     query,
                     ..
                 } = ecs.hir.analysis.accesses[path.index()].root
-                && Some(data) == engine.transform
+                && data == component
             {
                 match (source, query) {
                     (EntityIdentity::Static(entity), _) => {
@@ -141,7 +146,7 @@ fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec
             }
         }
     }
-    (!queries.is_empty()).then_some((scan, tables))
+    Some(tables)
 }
 
 fn lower_bodies<'a, 'p>(
@@ -227,6 +232,7 @@ fn lower_bodies<'a, 'p>(
             ),
             engine_changes,
             pose_tables: None,
+            tint_tables: None,
             engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
@@ -286,6 +292,9 @@ fn lower_bodies<'a, 'p>(
         }
     }
     lower.module.pose_tables = pose_tables(ecs, &lower.module);
+    if lower.module.pose_tables.is_some() && let Some(color) = lower.module.engine.and_then(|e| e.color) {
+        lower.module.tint_tables = written_tables(ecs, &lower.module, color);
+    }
     Ok(lower.module)
 }
 

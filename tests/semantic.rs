@@ -175,6 +175,8 @@ fn return_paths_use_prepared_immutable_conditions() {
 #[test]
 fn rejects_semantic_errors_at_the_relevant_source() {
     let cases = [
+        ("tag A() e {} system S { if let a,b = e[A,A] {} }", "E301", "A]"),
+        ("struct A(x: i32) tag B() e {} system S { if let &a,b = e[A,B] { a.x = 2; } }", "E306", "a.x"),
         ("const C = missing;", "E302", "missing"),
         ("system Run { let x = 1; let x = 2; }", "E301", "x = 2"),
         (

@@ -293,3 +293,69 @@ system Read after UpdatePrice {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
+
+#[test]
+fn grouped_probes_capture_once_and_recheck_after_publication() {
+    let source = source(r#"
+struct Count(n: i32)
+struct Delta(n: i32)
+struct Limit(n: i32)
+subject { Count: {2} Delta: {3} }
+mut calls = 0;
+fn pick() -> entity { calls += 1; return subject; }
+system Step {
+    if let &mut a, &b, limit = pick()[Count, Delta, Limit] {
+        a.n += b.n;
+        println("{calls} {a.n} {limit.n}");
+        subject.remove(Limit);
+    } else {
+        println("missing {calls}");
+        subject.add(Limit, {8});
+    }
+}
+"#);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine.run(&module, Time::Finite(3), 1, 8, |_, _| {}).unwrap();
+    assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
+    let code = emit_c(&source, &hir).unwrap();
+    assert_eq!(code.matches(" = recs_live_slot(t").count(), 1);
+    let scratch = Scratch::new();
+    for opt in OPTIMIZATIONS {
+        let output = Command::new(scratch.build(&code, opt)).args(["--ticks", "3"]).output().unwrap();
+        assert_eq!(success(output), machine.stdout.as_bytes());
+    }
+}
+
+#[test]
+fn immutable_search_preserves_first_match_and_split_point_writes() {
+    let source = source(r#"
+struct Cell(x: i32, z: i32)
+struct Weight(n: i32, pad: string = "unused payload")
+none {}
+grid { for i in 0..40 { _ { Cell: {(i as i32) % 20 - 1, 3} Weight: {i as i32} } } }
+fn find(x: i32, z: i32) -> entity {
+    for id: entity, p: Cell { if p.x == x && p.z == z { return id; } }
+    return none;
+}
+system Count {
+    if let p = find(5,3)[Weight] { println(p.n); p.n += 1; }
+    if let p = find(-2,3)[Weight] { println("unexpected"); }
+    mut sum = 0;
+    for w: Weight { sum += w.n; }
+    println(sum);
+}
+"#);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine.run(&module, Time::Finite(1), 1, 8, |_, _| {}).unwrap();
+    assert_eq!(machine.stdout, "6\n781\n");
+    let code = emit_c(&source, &hir).unwrap();
+    assert!(code.contains("slots[key]"));
+    assert!(!code.contains("unused payload"));
+    let scratch = Scratch::new();
+    let output = Command::new(scratch.build(&code, Optimization::O3)).args(["--ticks", "1"]).output().unwrap();
+    assert_eq!(success(output), machine.stdout.as_bytes());
+}

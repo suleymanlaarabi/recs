@@ -197,6 +197,8 @@ fn rejects_invalid_shapes_at_their_tokens() {
         ("system S { for p: Pos in Q {} }", "E207", "p: Pos"),
         ("system S { if x { stop; }; }", "E201", "; }"),
         ("system S { if let p = e[Pos { stop; } }", "E201", "{ stop;"),
+        ("system S { if let p, q = e[P] {} }", "E201", "]"),
+        ("system S { if let p, q = e[P,Q,R] {} }", "E201", ",R"),
         ("system S { emit E; }", "E201", ";"),
         ("derive Title for (p: Pos) { value = p.x }", "E201", "}"),
     ];

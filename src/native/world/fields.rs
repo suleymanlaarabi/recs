@@ -26,9 +26,9 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
             if usage == super::ColumnUse::Scan
                 && module.records[id.index()].len() > 1
                 && !module.host.versioned.contains(&id.index())
-                && !used.routes[id.index()]
-                    .as_ref()
-                    .is_some_and(|(_, address)| *address)
+                && !used.routes[id.index()].as_ref().is_some_and(|(route, address)| {
+                    *address && !matches!(route, super::Route::Regular { .. })
+                })
             {
                 fields.entry(id).or_default();
             }
@@ -51,6 +51,19 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
             }
         }
     }
+    // A regular point access needs only a checked row number. Keep the
+    // column layout for mixed scans and points without manufacturing a record.
+    let mut points = HashMap::new();
+    for block in &module.blocks {
+        use crate::native::low::{Exit, Presence};
+        if let Exit::Present { input: Presence::Dynamic(_), alias, .. } = block.exit
+            && used.locals[alias.index()]
+            && let Type::Record(id) = module.local_types[alias.index()]
+            && let Some((super::Route::Regular { table, .. }, true)) = used.routes[id.index()]
+        {
+            points.insert(alias, table);
+        }
+    }
     for (index, &ty) in module.local_types.iter().enumerate() {
         if let Type::Record(component) = ty
             && used.locals[index]
@@ -59,6 +72,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                 Origin::Query(..) | Origin::Presence(_)
             )
             && scans[index].is_none()
+            && !points.contains_key(&crate::ir::LocalId(index as u32))
         {
             fields.remove(&component);
         }
@@ -81,7 +95,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                 }
             }
         };
-        let Some(local) = local.filter(|local| scans[local.index()].is_some()) else {
+        let Some(local) = local.filter(|local| scans[local.index()].is_some() || points.contains_key(local)) else {
             continue;
         };
         let Type::Record(component) = module.local_types[local.index()] else {
@@ -137,6 +151,8 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
             plan.small = None;
         }
     }
+    points.retain(|local, _| matches!(module.local_types[local.index()], Type::Record(id) if fields.contains_key(&id)));
+    used.point_fields = points;
     used.field_columns = fields;
     used.field_scans = scans;
 }

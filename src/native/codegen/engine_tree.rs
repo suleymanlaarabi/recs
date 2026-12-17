@@ -21,7 +21,53 @@ struct Node {
     sibling: usize,
 }
 
-pub(super) fn initial_tree(module: &Module<'_>) -> Option<String> {
+pub(super) type MeshRuns = std::collections::BTreeMap<usize, Vec<Run>>;
+
+pub(super) struct Run {
+    pub table: usize,
+    pub first: usize,
+    pub count: usize,
+    pub mesh: usize,
+    pub casts: bool,
+}
+
+// Skip only contiguous runs with a fixed packed length and one batch.
+// Emissive meshes, layers, dynamic colors and mirrored geometry use the regular path.
+fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
+    use crate::ir::Engine;
+    let engine = module.engine.unwrap();
+    let Some(work) = engine.host_work[Engine::MESHES] else { return };
+    let Some(function) = &module.functions[work.index()] else { return };
+    if !module.commands.migrates() { return; }
+    for scan in function.scans.clone() {
+        for &table in module.scans[scan].tables.iter() {
+            let storage = &module.world.tables[table];
+            let has = |id: Option<crate::syntax::ast::DeclId>| id.is_some_and(|id| storage.contains(id));
+            if storage.entities.len() < 64 || has(engine.layers) || has(engine.bloom)
+                || has(engine.water) || has(engine.trail)
+                || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table])) {
+                continue;
+            }
+            let mut meshes = engine.meshes.iter().enumerate().filter(|(_, id)| has(**id));
+            let Some((mesh, Some(key))) = meshes.next() else { continue };
+            if meshes.next().is_some() || !module.commands.fixed_membership(*key) { continue; }
+            let casts = !has(engine.no_shadow_cast) && module.engine_effects & Engine::SHADOWS != 0;
+            let mut first = 0;
+            for row in 0..=storage.entities.len() {
+                if let Some(&id) = storage.entities.get(row) {
+                    let node = &nodes[module.world.location(id).index as usize];
+                    if !node.moving && node.world.scale.iter().all(|&scale| scale > 0.) { continue; }
+                }
+                if row - first >= 64 {
+                    runs.entry(scan).or_default().push(Run { table, first, count: row-first, mesh, casts });
+                }
+                first = row + 1;
+            }
+        }
+    }
+}
+
+pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<String> {
     let engine = module.engine?;
     let parent = engine.parent?;
     let transform = engine.transform?;
@@ -95,5 +141,6 @@ pub(super) fn initial_tree(module: &Module<'_>) -> Option<String> {
     } else {
         super::data::table(&mut out, "", "eng_motion", "eng_fixed_motion", motion.len() / 52, &motion);
     }
+    mesh_runs(module, &nodes, runs);
     Some(out)
 }

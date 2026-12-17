@@ -319,14 +319,14 @@ impl C<'_, '_> {
         };
         let fixed = self.module.commands.fixed_membership(component);
         let inline = if fixed { "__attribute__((always_inline)) " } else { "" };
-        self.line(format_args!(
-            "static inline {inline}{result} recs_find_{id}(uint64_t entity{outputs}) {{"
-        ));
+        let args = if bind { ", versions, row" } else { "" };
+        self.line(format_args!("static inline {result} recs_at_{id}(const recs_slot *slot{outputs});"));
+        self.line(format_args!("static inline {inline}{result} recs_find_{id}(uint64_t entity{outputs}) {{"));
+        self.line(format_args!("    const recs_slot *slot = recs_live_slot(entity);"));
+        self.line(format_args!("    return slot ? recs_at_{id}(slot{args}) : {missing};"));
+        self.line(format_args!("}}"));
+        self.line(format_args!("static inline {inline}{result} recs_at_{id}(const recs_slot *slot{outputs}) {{"));
         self.indent += 1;
-        self.line(format_args!(
-            "const recs_slot *slot = recs_live_slot(entity);"
-        ));
-        self.line(format_args!("if (!slot) return {missing};"));
         if self.fixed_archetype_route(component, address, bind) {
             self.indent -= 1;
             self.line(format_args!("}}"));

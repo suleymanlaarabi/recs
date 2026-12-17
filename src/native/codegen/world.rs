@@ -26,8 +26,13 @@ impl C<'_, '_> {
         if self.module.commands.migrates() {
             self.archetype_storage();
             for (index, route) in used.routes.iter().enumerate() {
-                if let Some((_, address)) = route {
-                    self.archetype_route(DeclId::from_index(index), *address);
+                if let Some((route, address)) = route {
+                    let component = DeclId::from_index(index);
+                    if matches!(route, Route::Regular { .. }) {
+                        self.route(component, route, *address);
+                    } else {
+                        self.archetype_route(component, *address);
+                    }
                 }
             }
             return;
@@ -316,7 +321,10 @@ impl C<'_, '_> {
 
     fn route(&mut self, component: DeclId, route: &Route, address: bool) {
         let id = component.index();
-        let ty = if address {
+        let split = address && !self.module.world_use.fields(component).is_empty();
+        let ty = if split {
+            "uint32_t".into()
+        } else if address {
             let ty = Type::Record(component);
             self.use_type(ty);
             format!("{}{} *", self.column_qualifier(component), c_type(ty))
@@ -348,7 +356,9 @@ impl C<'_, '_> {
                     self.line(format_args!("uint64_t row = slot >> {shift};"));
                     format!("(slot & UINT64_C({mask})) == 0 && row < {len}")
                 };
-                if address {
+                if split {
+                    self.line(format_args!("return {present} ? (uint32_t)row + 1 : 0;"));
+                } else if address {
                     let name = column(*table, component);
                     self.line(format_args!("return {present} ? &{name}[row] : NULL;"));
                 } else {
@@ -472,7 +482,15 @@ impl C<'_, '_> {
                 } else {
                     String::new()
                 };
-                let find = format!("recs_find_{index}({input}{outputs})");
+                let find = if let Some(&root) = self.module.world_use.shared_slots.get(&alias) {
+                    if alias == root {
+                        self.line(format_args!("slot_{local} = recs_live_slot({input});"));
+                        self.line(format_args!("if (!slot_{local}) goto {no};"));
+                    }
+                    format!("recs_at_{index}(slot_{}{outputs})", root.index())
+                } else {
+                    format!("recs_find_{index}({input}{outputs})")
+                };
                 if address {
                     self.line(format_args!("l{local} = {find};"));
                     self.line(format_args!("if (!l{local}) goto {no};"));

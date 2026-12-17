@@ -85,7 +85,7 @@ impl C<'_, '_> {
             .iter()
             .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
         let tree = (!mutable)
-            .then(|| super::engine_tree::initial_tree(self.module))
+            .then(|| super::engine_tree::initial_tree(self.module, &mut self.mesh_runs))
             .flatten();
         let cells = &self.module.engine_cells;
         let leaves: usize = cells.iter().map(|cells| cells.leaves.len()).sum();

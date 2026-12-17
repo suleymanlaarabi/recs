@@ -32,6 +32,7 @@ pub(super) fn emit(
         indent: 0,
         services: Services::default(),
         fixed_parent: None,
+        mesh_runs: Default::default(),
         records: vec![RecordUse::default(); module.records.len()],
     };
     let engine = c.program();
@@ -139,6 +140,7 @@ pub(super) struct C<'a, 's> {
     pub(super) out: String,
     pub(super) indent: usize,
     pub(super) services: Services,
+    pub(super) mesh_runs: super::engine_tree::MeshRuns,
     pub(super) fixed_parent: Option<usize>,
     records: Vec<RecordUse>,
 }
@@ -465,6 +467,13 @@ impl C<'_, '_> {
             function.parameters.len() + usize::from(self.module.host.handlers.contains_key(&index));
         for local in function.locals.iter().skip(inputs) {
             let index = local.index();
+            if self.module.world_use.shared_slots.get(local) == Some(local) {
+                self.line(format_args!("const recs_slot *slot_{index};"));
+            }
+            if self.module.world_use.point_fields.contains_key(local) {
+                self.line(format_args!("uint32_t l{index};"));
+                continue;
+            }
             if self.module.world_use.field_scan(*local).is_some() {
                 continue;
             }
@@ -1099,6 +1108,11 @@ impl C<'_, '_> {
         let mut result = loop {
             match self.module.places[id.0].address {
                 Address::Local(local) => {
+                    if let Some(&table) = self.module.world_use.point_fields.get(&local) {
+                        let [field] = path[..] else { unreachable!("proved field access") };
+                        let name = super::world::field_column(table, field);
+                        return format!("{name}[l{} - 1]", local.index());
+                    }
                     if let Some(scan) = self.module.world_use.field_scan(local) {
                         let [field] = path[..] else {
                             unreachable!("proved single-field storage access");

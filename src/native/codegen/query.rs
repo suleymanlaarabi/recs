@@ -51,6 +51,17 @@ impl C<'_, '_> {
             return;
         }
         self.line(format_args!("uint32_t q{id}_row;"));
+        if let Some(runs) = self.mesh_runs.get(&id) {
+            writeln!(self.out, "    static eng_mesh_run q{id}_runs[] = {{").unwrap();
+            for (i, run) in runs.iter().enumerate() {
+                if i > 0 && runs[i-1].table != run.table {
+                    writeln!(self.out, "        {{.first=UINT32_MAX}},").unwrap();
+                }
+                writeln!(self.out, "        {{.first={}, .count={}, .mesh={}, .casts={}}},", run.first, run.count, run.mesh, run.casts).unwrap();
+            }
+            self.line(format_args!("{{.first=UINT32_MAX}} }};"));
+            self.line(format_args!("eng_mesh_run *q{id}_run;"));
+        }
         if self
             .module
             .host
@@ -262,6 +273,12 @@ impl C<'_, '_> {
                 "if (++q{id}_row == q{id}_count) goto q{id}_advance;"
             ));
             writeln!(self.out, "q{id}_body:;").unwrap();
+            if self.mesh_runs.contains_key(&id) {
+                self.line(format_args!("if (q{id}_run->first == q{id}_row && eng_reuse_meshes(q{id}_run++)) {{"));
+                self.line(format_args!("q{id}_row += q{id}_run[-1].count;"));
+                self.line(format_args!("if (q{id}_row == q{id}_count) goto q{id}_advance;"));
+                self.line(format_args!("}}"));
+            }
             self.pair_scan_body(id);
             self.bind_scan_row(id, None);
             self.row_guard(id, &format!("b{}", repeat.0));

@@ -127,6 +127,13 @@ ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, e
 #if ENG_EFFECTS & 16
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
 #endif
+typedef struct {
+    uint32_t first, count;
+    uint8_t mesh;
+    bool casts, ready;
+    size_t instance, caster;
+} eng_mesh_run;
+ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
 ENG_API void eng_begin_meshes(void);
 ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
 ENG_API void eng_finish_meshes(void);

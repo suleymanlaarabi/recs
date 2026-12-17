@@ -159,6 +159,19 @@ impl C<'_, '_> {
             ));
             self.line(format_args!("if (eng_scene.node_count && !(eng_dirty & 64u) && q{id}_storage->id < sizeof(pose_tables) && !pose_tables[q{id}_storage->id]) goto q{id}_advance;"));
         }
+        if let Some(runs) = self.mesh_runs.get(&id) {
+            writeln!(self.out,"    switch (q{id}_storage->id) {{").unwrap();
+            let mut offset = 0;
+            for (i, run) in runs.iter().enumerate() {
+                if i == 0 || run.table != runs[i-1].table {
+                    offset += usize::from(i != 0);
+                    writeln!(self.out,"    case {}: q{id}_run = &q{id}_runs[{offset}]; break;", run.table).unwrap();
+                }
+                offset += 1;
+            }
+            self.line(format_args!("default: q{id}_run = &q{id}_runs[{offset}]; break;"));
+            self.line(format_args!("}}"));
+        }
         self.line(format_args!("q{id}_count = q{id}_storage->count;"));
         self.line(format_args!("if (!q{id}_count) goto q{id}_advance;"));
         self.line(format_args!("q{id}_row = 0;"));
