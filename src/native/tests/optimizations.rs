@@ -296,7 +296,8 @@ system Read after UpdatePrice {
 
 #[test]
 fn grouped_probes_capture_once_and_recheck_after_publication() {
-    let source = source(r#"
+    let source = source(
+        r#"
 struct Count(n: i32)
 struct Delta(n: i32)
 struct Limit(n: i32)
@@ -313,24 +314,31 @@ system Step {
         subject.add(Limit, {8});
     }
 }
-"#);
+"#,
+    );
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine.run(&module, Time::Finite(3), 1, 8, |_, _| {}).unwrap();
+    machine
+        .run(&module, Time::Finite(3), 1, 8, |_, _| {})
+        .unwrap();
     assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
     let code = emit_c(&source, &hir).unwrap();
     assert_eq!(code.matches(" = recs_live_slot(t").count(), 1);
     let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt)).args(["--ticks", "3"]).output().unwrap();
+        let output = Command::new(scratch.build(&code, opt))
+            .args(["--ticks", "3"])
+            .output()
+            .unwrap();
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
 
 #[test]
 fn immutable_search_preserves_first_match_and_split_point_writes() {
-    let source = source(r#"
+    let source = source(
+        r#"
 struct Cell(x: i32, z: i32)
 struct Weight(n: i32, pad: string = "unused payload")
 none {}
@@ -346,16 +354,67 @@ system Count {
     for w: Weight { sum += w.n; }
     println(sum);
 }
-"#);
+"#,
+    );
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine.run(&module, Time::Finite(1), 1, 8, |_, _| {}).unwrap();
+    machine
+        .run(&module, Time::Finite(1), 1, 8, |_, _| {})
+        .unwrap();
     assert_eq!(machine.stdout, "6\n781\n");
     let code = emit_c(&source, &hir).unwrap();
     assert!(code.contains("slots[key]"));
     assert!(!code.contains("unused payload"));
     let scratch = Scratch::new();
-    let output = Command::new(scratch.build(&code, Optimization::O3)).args(["--ticks", "1"]).output().unwrap();
+    let output = Command::new(scratch.build(&code, Optimization::O3))
+        .args(["--ticks", "1"])
+        .output()
+        .unwrap();
     assert_eq!(success(output), machine.stdout.as_bytes());
+}
+
+#[test]
+fn retained_mesh_runs_follow_a_changing_prefix_and_moving_parents() {
+    if !Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let input = source(
+        r#"
+use engine;
+screen : Window { camera : Camera3d {} }
+tag Moving()
+root : Spatial {
+    cart : Spatial { Moving Cube { position: {2,0,0} } }
+    for i in 0..80 { Cube { position: {i as f32,0,0} } }
+}
+mut step = 0;
+system Motion {
+    step += 1;
+    for &mut p: Transform3d, Moving {
+        p.position.x += 1;
+        if step == 3 { p.scale.x = 0; }
+    }
+}
+"#,
+    );
+    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap();
+    assert!(code.contains(".count=80, .mesh=0"));
+    let code = code.replace(
+        "eng_present();",
+        r#"
+        printf("%zu %.0f %.0f\n", eng_instance_count, eng_instance_bounds[0].x,
+            eng_instance_bounds[eng_instance_count - 1].x);
+        eng_present();"#,
+    );
+    let scratch = Scratch::new();
+    let output = Command::new(scratch.build(&code, Optimization::O1))
+        .args(["--ticks", "4"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), b"81 3 79\n81 4 79\n80 0 79\n80 0 79\n");
 }

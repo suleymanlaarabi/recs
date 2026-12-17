@@ -540,6 +540,7 @@ impl Checker<'_, '_> {
                         "DirectionalLight" => engine.light = Some(id),
                         "PointLight" => engine.point_light = Some(id),
                         "Water" => engine.water = Some(id),
+                        "ParticleEmitter" => engine.particles = Some(id),
                         "Trail" => engine.trail = Some(id),
                         "SpotLight" => engine.spot_light = Some(id),
                         "Bloom" => engine.bloom = Some(id),
@@ -552,7 +553,8 @@ impl Checker<'_, '_> {
                     }
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
-                        "Color" | "Bloom" | "NoShadowCast" | "Water" | "Trail" => 2,
+                        "Color" | "Bloom" | "NoShadowCast" | "Water" | "Trail"
+                        | "ParticleEmitter" => 2,
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
                         "View" | "Camera3d" => 8,
                         "RenderLayers" => 2 | 4,

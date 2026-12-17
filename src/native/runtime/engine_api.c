@@ -118,11 +118,14 @@ ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
 ENG_API void eng_sample_surfaces(uint64_t simulation);
 #endif
 #if ENG_EFFECTS & 8
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
+#endif
+#if ENG_EFFECTS & 32
+ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
 #endif
 #if ENG_EFFECTS & 16
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);

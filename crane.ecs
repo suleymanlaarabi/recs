@@ -1,0 +1,132 @@
+use animation;
+
+// Two loads share one berth. The boom moves empty between the two quay
+// pads. Signed stops -1, 0, 1 are port pad, barge and starboard pad.
+struct Hoist(offset: f32, reach: f32 = 0, lift: f32 = 0, hook: f32 = 0, sway: f32 = 0,
+             pad: f32 = 0, inbound: f32 = 0, outbound: f32 = 1)
+tag Carriage()
+tag Ropes()
+tag Latch()
+struct Payload(inbound: bool)
+query Arms(p: Transform3d, h: Hoist)
+query Trucks(p: Transform3d, Carriage, (ChildOf, as arm))
+query HoistCables(p: Transform3d, Ropes, (ChildOf, as arm))
+query Spreaders(p: Transform3d, Latch, (ChildOf, as arm))
+query Loads(p: Transform3d, load: Payload, (ChildOf, as arm))
+
+system TransferCargo after AdvanceAnimation {
+    let clock = (animation_time%100) as f32;
+    for &mut p, &mut h in Arms {
+        let local = (clock+h.offset)%100;
+        let t = local%50;
+        let unload = ease_span(t,5,7);
+        let empty = ease_span(t,19,10);
+        let reload = ease_span(t,36,7);
+        h.pad = -unload+2*empty-reload;
+        h.inbound = -unload;
+        h.outbound = 1-reload;
+        if local >= 50 {
+            h.pad = -h.pad;
+            h.inbound = -1+reload;
+            h.outbound = unload;
+        }
+        let travel = (unload+reload)%1;
+        p.rotation = rotation_euler(0,h.pad*90deg,0);
+        h.reach = 9-2*max(h.pad,-h.pad);
+        h.lift = 5.2*(ease_span(t,1,3.8)-ease_span(t,12.4,3.8)
+                      +ease_span(t,32.6,3.2)-ease_span(t,43.2,3.8));
+        h.hook = h.lift+4*(ease_span(t,16.7,2.2)-ease_span(t,29.3,2.8));
+        let swing = sin_cos(travel*720deg);
+        h.sway = 0.19*swing.s*4*travel*(1-travel);
+    }
+    for &mut p, arm in Trucks {
+        if let h = arm[Hoist] { p.position.z = h.reach; }
+    }
+    for &mut p, arm in HoistCables {
+        if let h = arm[Hoist] {
+            p.position.z = h.reach;
+            let drop = 9.5-h.hook;
+            p.rotation = rotation_euler(0,0,atan2(h.sway,drop));
+            p.scale.y = sqrt(drop*drop+h.sway*h.sway);
+        }
+    }
+    for &mut p, arm in Spreaders {
+        if let h = arm[Hoist] { p.position = Vec3 {h.sway,2+h.hook,h.reach}; }
+    }
+    for &mut p, load, arm in Loads {
+        if let h = arm[Hoist] {
+            mut pad = h.outbound;
+            if load.inbound { pad = h.inbound; }
+            let angle = (pad-h.pad)*90deg;
+            if max(angle,-angle) < 0.00001 {
+                p.position = Vec3 {h.sway,h.lift,h.reach};
+            } else {
+                let sc = sin_cos(angle);
+                let reach = 9-2*max(pad,-pad);
+                p.position = Vec3 {sc.s*reach,0,sc.c*reach};
+            }
+            p.rotation = rotation_euler(0,angle,0);
+        }
+    }
+}
+
+prefab CargoPier(paint: Color, offset: f32) : Spatial {
+    // The deck meets the seawall. Both cargo floors are at local Y zero.
+    Cube { position: {0,-1.1,-1.5} scale: {29,2.2,11} color: #a7aaa0 }
+    for x in [-13,-9,-5,5,9,13] {
+        Cylinder { position: {x,-1.2,4.1} scale: {0.83,3,0.83} color: #344453 }
+        Cylinder { position: {x,0.27,4.1} scale: {0.87,0.18,0.87} color: #ffba22 }
+    }
+    for side in [-1,1] {
+        for x in [5.82,8.18] {
+            Trim { position: {side*x,0.02,0} scale: {0.12,0.04,6.6} }
+        }
+        for y in [0,1.8] {
+            Freight(tint: paint) { position: {side*11,y,0} rotation: {0,90deg,0} }
+        }
+    }
+    Cube { position: {0,-1.26,9} scale: {25,2.28,7.2} color: #263d52 }
+    Cube { position: {0,-0.23,9} scale: {25.2,0.28,7.4} color: #c45036 }
+    Cube { position: {0,-0.06,9} scale: {24.9,0.12,7.1} color: #727d80 }
+    for z in [6.65,11.35] {
+        Freight(tint: #e6a32c) { position: {0,0,z} }
+        Freight(tint: paint) { position: {-7,0,z} }
+    }
+    Freight(tint: #436e89) { position: {-7,0,9} }
+    Trim { position: {9,1,9} scale: {4,2,5.4} }
+    Pane { position: {9,2.52,9} scale: {3.8,1.1,5.2} }
+    Trim { position: {9,3.17,9} scale: {4.4,0.24,5.7} }
+    Cylinder { position: {10,4.2,9} scale: {0.15,2,0.15} color: #283c49 }
+    Glow { position: {10,5.2,9} scale: 0.3 }
+    Cylinder { position: {0,0.4,0} scale: {4,0.8,4} color: #35566a }
+    Cylinder { position: {0,6,0} scale: {1.86,11,1.86} color: #ffb631 }
+    for y in [1,4,7,10] {
+        Cylinder { position: {0,y,0} scale: {2.02,0.31,2.02} color: #df6522 }
+    }
+    Spatial {
+        Hoist: {offset}
+        Cylinder { position: {0,11.46,0} scale: {3,0.62,3} color: #364957 }
+        Cube { position: {0,12.25,2.35} scale: {1.52,0.86,14.7} color: #ffac1d }
+        Cube { position: {0,12,-4} scale: {2.5,2.3,2.35} color: #3a5261 }
+        Pane { position: {1.48,11,1} scale: {1.54,1.88,2.16} }
+        Trim { position: {1.48,12,1} scale: {1.68,0.2,2.34} }
+        for side in [-1,1] {
+            Cube { position: {side*0.68,13.55,2.35} scale: {0.16,0.16,14.7} color: #ffcf39 }
+            for i in 0..14 {
+                Cube { position: {side*0.68,13.1,-4.24+i} rotation: {45deg,0,0} scale: {0.14,1.3,0.14} color: #f18221 }
+            }
+        }
+        Glow { position: {0,13.8,9.52} scale: 0.38 }
+        Cube { Carriage position: {0,11.63,0} scale: {2.6,0.48,1.4} color: #354757 }
+        Spatial {
+            Ropes
+            position: {0,11.5,0}
+            for x in [-1,1] {
+                Cube { position: {x,-0.5,0} scale: {0.065,1,0.065} color: #263c4a NoShadowCast }
+            }
+        }
+        Cube { Latch scale: {5.9,0.4,1.58} color: #ffba22 }
+        Freight(tint: #e55031) { Payload: {true} }
+        Freight(tint: #188fac) { Payload: {false} }
+    }
+}

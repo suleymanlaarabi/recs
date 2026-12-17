@@ -46,7 +46,10 @@ impl C<'_, '_> {
             for &(local, binding) in &scan.bindings {
                 if self.module.world_use.locals[local.index()] {
                     if binding == Binding::Source {
-                        self.line(format_args!("l{} = UINT64_C({base}) | q{id}_slot;", local.index()));
+                        self.line(format_args!(
+                            "l{} = UINT64_C({base}) | q{id}_slot;",
+                            local.index()
+                        ));
                     } else {
                         self.bind_pair_row(id, local, binding);
                     }
@@ -264,14 +267,16 @@ impl C<'_, '_> {
             let relation = term.relation.index();
             let find = if self.module.relations[&relation].direct {
                 self.fixed_target(relation, id)
-            } else { match term.target {
-                Some(target) => format!(
-                    "recs_pair_find(&r{relation}, q{id}_source, UINT64_C({}), {})",
-                    self.module.world.location(target).handle(),
-                    self.module.relations[&relation].exclusive
-                ),
-                None => format!("recs_pair_first(&r{relation}, 0, q{id}_source)"),
-            }};
+            } else {
+                match term.target {
+                    Some(target) => format!(
+                        "recs_pair_find(&r{relation}, q{id}_source, UINT64_C({}), {})",
+                        self.module.world.location(target).handle(),
+                        self.module.relations[&relation].exclusive
+                    ),
+                    None => format!("recs_pair_first(&r{relation}, 0, q{id}_source)"),
+                }
+            };
             match term.filter {
                 Filter::Excluded => self.line(format_args!("if ({find}) goto q{id}_source_next;")),
                 Filter::Required | Filter::Optional | Filter::Changed => {

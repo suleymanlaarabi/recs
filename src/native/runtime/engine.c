@@ -778,12 +778,12 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 }
 #endif
 
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
 static void eng_reset_surfaces(void);
 #endif
 ENG_API void eng_begin_meshes(void)
 {
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
     eng_reset_surfaces();
 #endif
     eng_edit_count = 0;
@@ -1143,7 +1143,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
     case mask: vertex_code = ENG_CODE(ENG_VERTEX(mask)); \
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
-enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_WATER = 16 };
+enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16 };
 #if ENG_EFFECTS & 4
 static SDL_GPUTextureFormat eng_glow_format;
 #endif
@@ -1172,6 +1172,12 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     eng_shader_code vertex_code, fragment_code = {0};
     switch (features) {
         ENG_FORWARD_CASE(0);
+#if ENG_EFFECTS & 32
+        case ENG_PARTICLES:
+            vertex_code = ENG_CODE(eng_particle_vert);
+            fragment_code = ENG_CODE(eng_particle_frag);
+            break;
+#endif
 #if ENG_EFFECTS & 16
         case ENG_RIBBON:
             vertex_code = ENG_CODE(eng_trail_vert);
@@ -1239,7 +1245,7 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     const bool depth_only = features == ENG_DEPTH_PASS;
     const bool post = features > ENG_DEPTH_PASS;
     const bool water = features >= ENG_WATER;
-    const bool ribbon = features == ENG_RIBBON;
+    const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
     const bool shadow = (!post || water) && (features & ENG_SHADOWS);
     const bool local = (!post || water) && (features & ENG_LOCAL_LIGHTS);
     const bool glow = features < ENG_DEPTH_PASS && (features & ENG_BLOOM);
@@ -1926,7 +1932,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
 #if ENG_EFFECTS & 1
         if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
         if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
@@ -1947,7 +1953,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
         eng_draw_view(commands, pass, visibility, features);
         SDL_EndGPURenderPass(pass);
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
         eng_surfaces(commands, target, depth.texture, view, effects, features, x, y, encode, format);
 #endif
 #if ENG_EFFECTS & 1
@@ -2031,7 +2037,7 @@ ENG_API void eng_present(void)
 
 ENG_API void eng_shutdown(void)
 {
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
     eng_free_surfaces();
 #endif
     for (size_t i = 0; i < eng_window_count; ++i)

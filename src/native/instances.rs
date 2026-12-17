@@ -168,7 +168,8 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                     continue;
                 }
             };
-            if Some(id) == engine.water || Some(id) == engine.trail {
+            if Some(id) == engine.water || Some(id) == engine.trail || Some(id) == engine.particles
+            {
                 return None;
             }
             let role = engine.resources.contains_key(&id);

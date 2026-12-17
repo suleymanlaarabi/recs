@@ -77,8 +77,15 @@ impl Checker<'_, '_> {
 
     // A group is a chain of ordinary presence edges with one captured receiver.
     // Failed edges leave all earlier loans before entering the shared else block.
-    fn group_presence(&mut self, source: ExprId, bindings: List<GroupBinding>, body: BlockId,
-                      yes: FlowId, no: FlowId, after: FlowId) -> Flow {
+    fn group_presence(
+        &mut self,
+        source: ExprId,
+        bindings: List<GroupBinding>,
+        body: BlockId,
+        yes: FlowId,
+        no: FlowId,
+        after: FlowId,
+    ) -> Flow {
         let span = self.ast.expression(source).span;
         if self.initial != Initial::Runtime {
             self.world_read(span);
@@ -87,31 +94,72 @@ impl Checker<'_, '_> {
         let bindings = self.ast.groups(bindings);
         self.scope.enter();
         let outer = self.scope.marks.len() - 1;
-        let place = Place::Addressable { mutable: false, alias: false };
+        let place = Place::Addressable {
+            mutable: false,
+            alias: false,
+        };
         // The first user binding shadows this private local in the inner scope.
-        let local = self.bind(Name { span, symbol: bindings[0].name.symbol }, Type::Entity, place, Origin::Owned);
+        let local = self.bind(
+            Name {
+                span,
+                symbol: bindings[0].name.symbol,
+            },
+            Type::Entity,
+            place,
+            Origin::Owned,
+        );
         let done = self.leaving(span, after, outer);
         self.scope.enter();
         let first = self.flow(span, Flow::End);
         let mut cursor = first;
         for (index, item) in bindings.iter().enumerate() {
             let at = item.component.span;
-            if let Some(prior) = bindings[..index].iter().find(|b| b.component.symbol == item.component.symbol) {
+            if let Some(prior) = bindings[..index]
+                .iter()
+                .find(|b| b.component.symbol == item.component.symbol)
+            {
                 self.duplicate(at, prior.component.span);
             }
             let base = self.value(span, Type::Entity, place, Operation::Local(local));
-            let value = if let Some(Key::Component(id)) = self.world_key(WorldKey::Component(item.component), true) {
+            let value = if let Some(Key::Component(id)) =
+                self.world_key(WorldKey::Component(item.component), true)
+            {
                 let mutable = !matches!(self.ast.declaration(id).kind, Decl::Projection { .. });
-                self.value(at, Type::Record(id), Place::Optional { mutable }, Operation::Access(base, Key::Component(id)))
+                self.value(
+                    at,
+                    Type::Record(id),
+                    Place::Optional { mutable },
+                    Operation::Access(base, Key::Component(id)),
+                )
             } else {
                 self.bad(at)
             };
             let fail = self.leaving(at, no, outer);
             let mutable = matches!(self.get(value).place, Place::Optional { mutable: true });
             let mutable = self.binding_mutability(item.borrow, mutable, true, item.name.span);
-            let alias = self.bind(item.name, self.get(value).ty, Place::Addressable { mutable, alias: true }, Origin::Presence(value));
-            let next = if index + 1 == bindings.len() { yes } else { self.flow(at, Flow::End) };
-            self.patch(cursor, Flow::Present { value, alias, yes: next, no: fail });
+            let alias = self.bind(
+                item.name,
+                self.get(value).ty,
+                Place::Addressable {
+                    mutable,
+                    alias: true,
+                },
+                Origin::Presence(value),
+            );
+            let next = if index + 1 == bindings.len() {
+                yes
+            } else {
+                self.flow(at, Flow::End)
+            };
+            self.patch(
+                cursor,
+                Flow::Present {
+                    value,
+                    alias,
+                    yes: next,
+                    no: fail,
+                },
+            );
             cursor = next;
         }
         self.block_in_scope(body, yes, done);

@@ -439,7 +439,9 @@ impl WorldUse {
                 if let Some(address) = dynamic[col.component.index()] {
                     // A seeded transition can describe a table which no
                     // entity carrying this component can ever enter.
-                    if !storage.entities.is_empty() || !module.commands.fixed_membership(col.component) {
+                    if !storage.entities.is_empty()
+                        || !module.commands.fixed_membership(col.component)
+                    {
                         candidates[col.component.index()].push(table);
                     }
                     if address {
@@ -454,10 +456,13 @@ impl WorldUse {
             if let Some(address) = dynamic[index] {
                 let route = match tables.as_slice() {
                     [] => Route::Missing,
-                    &[table] if (!module.commands.grows(table) && !module.commands.erases(table))
-                        || (migrates && !world.tables[table].entities.is_empty()
-                            && module.commands.fixed_membership(DeclId::from_index(index))
-                            && !module.host.point_version_components.contains(&index)) => {
+                    &[table]
+                        if (!module.commands.grows(table) && !module.commands.erases(table))
+                            || (migrates
+                                && !world.tables[table].entities.is_empty()
+                                && module.commands.fixed_membership(DeclId::from_index(index))
+                                && !module.host.point_version_components.contains(&index)) =>
+                    {
                         let shifts =
                             route_shifts.get_or_insert_with(|| vec![None; world.tables.len()]);
                         match *shifts[table].get_or_insert_with(|| world.route_shift(table)) {
@@ -556,7 +561,9 @@ impl WorldUse {
             result.shared_slots = shared_slots(module, &result);
         }
         for (id, function) in module.functions.iter().enumerate() {
-            if let Some(f) = function && let Some(plan) = super::lookup::plan(hir, module, &result, f) {
+            if let Some(f) = function
+                && let Some(plan) = super::lookup::plan(hir, module, &result, f)
+            {
                 result.lookups.insert(id, plan);
             }
         }
@@ -592,7 +599,10 @@ impl WorldUse {
 
 // Consecutive successful component probes may reuse one live slot. Only
 // follow single-entry edges containing exactly the same receiver read.
-fn shared_slots(module: &crate::native::low::Module<'_>, used: &WorldUse) -> HashMap<LocalId, LocalId> {
+fn shared_slots(
+    module: &crate::native::low::Module<'_>,
+    used: &WorldUse,
+) -> HashMap<LocalId, LocalId> {
     use crate::native::low::{Address, Exit, Op, Presence};
     let mut incoming = vec![0u32; module.blocks.len()];
     for block in &module.blocks {
@@ -601,21 +611,46 @@ fn shared_slots(module: &crate::native::low::Module<'_>, used: &WorldUse) -> Has
         }
     }
     let probe = |block: &crate::native::low::Block| {
-        let Exit::Present { input: Presence::Dynamic(temp), alias, yes, .. } = block.exit else { return None };
+        let Exit::Present {
+            input: Presence::Dynamic(temp),
+            alias,
+            yes,
+            ..
+        } = block.exit
+        else {
+            return None;
+        };
         let key = record(module.local_types[alias.index()]).index();
-        if module.projections.contains_key(&key) || matches!(used.routes[key], Some((Route::Regular { .. }, _))) { return None; }
-        let [step] = &module.steps[block.code.clone()] else { return None };
-        let Op::Read { out, place, .. } = step.op else { return None };
+        if module.projections.contains_key(&key)
+            || matches!(used.routes[key], Some((Route::Regular { .. }, _)))
+        {
+            return None;
+        }
+        let [step] = &module.steps[block.code.clone()] else {
+            return None;
+        };
+        let Op::Read { out, place, .. } = step.op else {
+            return None;
+        };
         (out == temp).then_some((alias, place, yes))
     };
     let mut slots = HashMap::new();
     for (i, block) in module.blocks.iter().enumerate() {
-        let Some((alias, mut a, yes)) = probe(block) else { continue };
-        if incoming[yes.0] != 1 { continue; }
-        let Some((second, mut b, _)) = probe(&module.blocks[yes.0]) else { continue };
+        let Some((alias, mut a, yes)) = probe(block) else {
+            continue;
+        };
+        if incoming[yes.0] != 1 {
+            continue;
+        }
+        let Some((second, mut b, _)) = probe(&module.blocks[yes.0]) else {
+            continue;
+        };
         let same = loop {
             match (module.places[a.0].address, module.places[b.0].address) {
-                (Address::Field(x, f), Address::Field(y, g)) if f == g => { a = x; b = y; }
+                (Address::Field(x, f), Address::Field(y, g)) if f == g => {
+                    a = x;
+                    b = y;
+                }
                 (Address::Local(x), Address::Local(y)) => break x == y,
                 (Address::Global(x), Address::Global(y)) => break x == y,
                 _ => break false,

@@ -7,8 +7,7 @@ pub(in crate::native) struct SmallScan {
     pub blocks: Box<[BlockId]>,
 }
 
-/// Small mixed scans benefit from giving GCC a complete fixed-size loop for
-/// each table. Large scans share their body and let GCC unswitch it.
+/// Clone bounded mixed scans when table-specific facts remove optional work.
 pub(super) fn plan(
     module: &Module<'_>,
     id: usize,
@@ -31,7 +30,11 @@ pub(super) fn plan(
     // similar populations can share the body and let GCC unswitch it.
     let sizes = [scan.tables[0], scan.tables[1]].map(|t| module.world.tables[t].entities.len());
     let skewed = sizes[0].max(sizes[1]) >= 8 * sizes[0].min(sizes[1]);
-    let budget = if skewed { (sizes[0] + sizes[1]).clamp(64, 768) } else { 64 };
+    let budget = if skewed {
+        (sizes[0] + sizes[1]).clamp(64, 768)
+    } else {
+        64
+    };
     let mut pending = vec![row];
     let mut blocks = Vec::new();
     let mut instructions = Vec::new();

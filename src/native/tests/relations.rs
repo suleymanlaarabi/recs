@@ -3,6 +3,33 @@ use super::*;
 const RUN: &str = r#"recs_delivery_main(3, (char *[]){"program", "--ticks", "0"})"#;
 
 #[test]
+fn immutable_exclusive_targets_follow_source_order_without_a_pair_index() {
+    let input = source(
+        r#"
+relation Parent() exclusive
+root {}
+first { (Parent, root) }
+second { (Parent, first) }
+system Visit {
+    for id: entity, (Parent, as parent) {
+        println(id == first);
+        println(parent == root);
+    }
+}
+"#,
+    );
+    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap();
+    assert!(code.contains("_targets"));
+    assert!(!code.contains("recs_pair_first"));
+    let scratch = Scratch::new();
+    let output = Command::new(scratch.build(&code, Optimization::O3))
+        .args(["--ticks", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), b"true\ntrue\nfalse\nfalse\n");
+}
+
+#[test]
 fn pair_indexes_match_the_oracle_after_growth_and_generation_reuse() {
     let mut program = String::from(
         r#"

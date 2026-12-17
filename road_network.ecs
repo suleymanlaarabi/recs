@@ -8,7 +8,6 @@ struct Junction(first: i32 = -1, second: i32 = -1)
 struct Approach(east: f64 = -1, south: f64 = -1, west: f64 = -1, north: f64 = -1)
 struct Segment(x: i32, z: i32, dir: i32, x_step: f32, z_step: f32, yaw: f32)
 struct RoadLane(end: entity, tail: entity, station: entity, length: f32 = 32, line: i32 = 0)
-query Nodes(id: entity, point: Crossing, exits: Exits)
 query Roads(id: entity, road: Segment, lane: RoadLane)
 
 prefab Road(x: i32, z: i32, d: i32) {

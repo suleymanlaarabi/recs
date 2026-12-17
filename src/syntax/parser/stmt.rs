@@ -158,17 +158,24 @@ impl<T: TokenStream> Parser<'_, T> {
                     if i != 0 {
                         self.require(Kind::Comma, "expected one component per binding")?;
                     }
-                    bindings.push(GroupBinding { name, borrow, component: self.name()? });
+                    bindings.push(GroupBinding {
+                        name,
+                        borrow,
+                        component: self.name()?,
+                    });
                 }
                 self.require(Kind::RBracket, "expected ] after one component per binding")?;
-                Condition::Group { source, bindings: self.ast.groups.store(bindings) }
+                Condition::Group {
+                    source,
+                    bindings: self.ast.groups.store(bindings),
+                }
             } else {
-            self.require(Kind::Equal, "expected = after the if let binding")?;
-            Condition::Let {
-                binding,
-                borrow,
-                value: self.header_expr(false)?,
-            }
+                self.require(Kind::Equal, "expected = after the if let binding")?;
+                Condition::Let {
+                    binding,
+                    borrow,
+                    value: self.header_expr(false)?,
+                }
             }
         } else {
             Condition::Value(self.header_expr(false)?)

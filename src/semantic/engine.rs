@@ -45,6 +45,11 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
             (!(float(3) >= 0.0 && float(4) > 0.0 && float(6) >= 0.0
                 && (3..=6).all(|i| float(i).is_finite())))
                 .then_some("Water needs finite parameters, positive wave_length and nonnegative wave_height and foam_width")
+        } else if resource == engine.particles {
+            (!(float(1) > 0.0 && (1..=8).all(|i| float(i).is_finite())
+                && (5..=7).all(|i| float(i) >= 0.0) && (0.0..=1.0).contains(&float(8))
+                && (0.0..=1.0).contains(&float(9))))
+                .then_some("ParticleEmitter needs finite fields, positive lifetime, nonnegative spread and sizes and opacity and duty between zero and one")
         } else if resource == engine.trail {
             (!(float(1) > 0.0 && float(2) > 0.0 && float(3) >= 0.0 && float(4) >= 0.0
                 && (1..=4).all(|i| float(i).is_finite())))

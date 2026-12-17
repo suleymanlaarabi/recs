@@ -326,7 +326,10 @@ pub struct GroupBinding {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Condition {
-    Group { source: ExprId, bindings: List<GroupBinding> },
+    Group {
+        source: ExprId,
+        bindings: List<GroupBinding>,
+    },
     Value(ExprId),
     Let {
         binding: Name,

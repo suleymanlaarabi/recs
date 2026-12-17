@@ -59,7 +59,11 @@ statement    = block | if
              | "transition" variant ";"
              | "despawn" expr ";"
 loop-binding = ["&" ["mut"]] id
-if           = "if" ["let" loop-binding "="] header-expr block ["else" (if | block)]
+if           = "if" condition block ["else" (if | block)]
+condition    = header-expr | "let" loop-binding "=" header-expr
+             | "let" loop-binding "," loop-binding { "," loop-binding } "="
+               receiver "[" id "," id { "," id } "]"
+receiver     = atom { "." id | "(" list(expr) ")" }
 
 atom         = id | number | string | "true" | "false" | "(" expr ")" | pair
              | [id] record | "spawn" [id] world
@@ -75,6 +79,8 @@ path         = id { "." id }
 Expression precedence, highest first, is postfix, unary, cast, `* / %`, `+ -`, `< <= > >=`, `== !=`, `&&`, and `||`. Binary operators associate left. Prefix operators nest right. The AST preserves short-circuit operators and the order of arguments.
 
 A header expression uses the same operators. A bare `{` ends the header. Parenthesize a record used directly there. A system condition adds `change` as an atom. A `changed` query term is a filter with a separate AST representation.
+
+The grouped receiver follows the header rule for records. The first unparenthesized access bracket starts the group. The parser requires one component name per binding and no trailing comma in either list.
 
 Each scheduling clause appears at most once, except for `before` and `after`. A relation modifier appears at most once. A record uses a single field style. The parser retains `add` and `remove` as member calls so that resolution can check the receiver, component or pair, and arguments.
 

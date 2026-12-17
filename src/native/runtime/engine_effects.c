@@ -774,7 +774,7 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
 #if ENG_EFFECTS & 1
     if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
     if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, targets, 2, &depth);
@@ -784,7 +784,7 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
     eng_draw_view(commands, pass, visibility, features);
     SDL_EndGPURenderPass(pass);
-#if ENG_EFFECTS & 24
+#if ENG_EFFECTS & 56
     eng_surfaces(commands, targets[0], glow->depth, view, effects, features, 0, 0, false,
                  SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
 #endif

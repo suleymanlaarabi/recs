@@ -508,14 +508,31 @@ impl C<'_, '_> {
             return;
         }
         if let Some(lookup) = self.module.world_use.lookups.get(&index) {
-            let bytes: Vec<_> = lookup.slots.iter().flat_map(|slot| slot.to_le_bytes()).collect();
-            super::data::table(&mut self.out, "const ", "uint32_t", "slots", lookup.slots.len(), &bytes);
+            let bytes: Vec<_> = lookup
+                .slots
+                .iter()
+                .flat_map(|slot| slot.to_le_bytes())
+                .collect();
+            super::data::table(
+                &mut self.out,
+                "const ",
+                "uint32_t",
+                "slots",
+                lookup.slots.len(),
+                &bytes,
+            );
             self.line(format_args!("size_t key = 0;"));
             for &(arg, min, width) in &lookup.axes {
                 self.line(format_args!("key *= {width};"));
                 self.line(format_args!("{{"));
-                self.line(format_args!("const uint64_t axis = (uint64_t)((int64_t)l{} - ({min}LL));", arg.index()));
-                self.line(format_args!("if (axis >= {width}) return UINT64_C({});", lookup.missing));
+                self.line(format_args!(
+                    "const uint64_t axis = (uint64_t)((int64_t)l{} - ({min}LL));",
+                    arg.index()
+                ));
+                self.line(format_args!(
+                    "if (axis >= {width}) return UINT64_C({});",
+                    lookup.missing
+                ));
                 self.line(format_args!("key += axis;"));
                 self.line(format_args!("}}"));
             }
@@ -1109,7 +1126,9 @@ impl C<'_, '_> {
             match self.module.places[id.0].address {
                 Address::Local(local) => {
                     if let Some(&table) = self.module.world_use.point_fields.get(&local) {
-                        let [field] = path[..] else { unreachable!("proved field access") };
+                        let [field] = path[..] else {
+                            unreachable!("proved field access")
+                        };
                         let name = super::world::field_column(table, field);
                         return format!("{name}[l{} - 1]", local.index());
                     }

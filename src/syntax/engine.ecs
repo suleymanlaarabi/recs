@@ -14,6 +14,9 @@ struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, pr
 struct Water(shallow_color: Color = Color {72, 218, 210}, deep_color: Color = Color {21, 136, 179},
              foam_color: Color = Color {216, 255, 250}, wave_height: f32 = 0.04, wave_length: f32 = 2,
              wave_speed: f32 = 1, foam_width: f32 = 0.08)
+struct ParticleEmitter(color: Color = Color {}, lifetime: f32 = 4, rise: f32 = 0.6,
+                       drift_x: f32 = 0, drift_z: f32 = 0, spread: f32 = 0.25,
+                       size: f32 = 0.16, end_size: f32 = 1, opacity: f32 = 0.45, duty: f32 = 1)
 struct Trail(color: Color = Color {}, lifetime: f32 = 2, spacing: f32 = 0.12,
              width: f32 = 0.1, end_width: f32 = 0.7, foam: bool = false)
 struct Bloom(color: Color = Color {}, intensity: f32 = 1)
@@ -95,6 +98,7 @@ fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
 fn __engine_window(id: entity, window: &Window) {}
 fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u64) {}
+fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleEmitter, layers: u64) {}
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8, bloom: &Bloom, casts: bool) {}
 
@@ -107,6 +111,7 @@ fn __engine_close_requested(window: entity) -> bool { return false; }
 
 phase __engine_frame after Update
 query __engine_water_rows(id: entity, transform: Transform3d, water: Water, layers: ?RenderLayers)
+query __engine_particles_rows(id: entity, transform: Transform3d, particles: ParticleEmitter, layers: ?RenderLayers)
 query __engine_trail_rows(id: entity, transform: Transform3d, trail: Trail, layers: ?RenderLayers)
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
@@ -149,6 +154,11 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
         __engine_trail(id, &transform, &trail, mask);
+    }
+    for id, transform, particles, layers in __engine_particles_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_particles(id, &transform, &particles, mask);
     }
     for id, transform, color, layers, bloom in __engine_boxmesh_rows {
         mut tint = Color {};

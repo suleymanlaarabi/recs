@@ -14,11 +14,21 @@ impl C<'_, '_> {
             }
             let mut data = vec![0u8; world.entities.len() * 4];
             for &(source, entry) in &plan.initial {
-                let StaticKey::Pair(_, target) = entry.key else { unreachable!() };
+                let StaticKey::Pair(_, target) = entry.key else {
+                    unreachable!()
+                };
                 let offset = world.location(source).index as usize * 4;
-                data[offset..offset+4].copy_from_slice(&(world.location(target).index + 1).to_le_bytes());
+                data[offset..offset + 4]
+                    .copy_from_slice(&(world.location(target).index + 1).to_le_bytes());
             }
-            super::data::table(&mut self.out, "const ", "uint32_t", &format!("r{id}_targets"), world.entities.len(), &data);
+            super::data::table(
+                &mut self.out,
+                "const ",
+                "uint32_t",
+                &format!("r{id}_targets"),
+                world.entities.len(),
+                &data,
+            );
         }
         if plans.values().all(|plan| plan.direct) {
             return;
@@ -35,7 +45,9 @@ impl C<'_, '_> {
             self.out.push_str(include_str!("../runtime/reachability.c"));
         }
         for (&id, plan) in plans {
-            if plan.direct { continue; }
+            if plan.direct {
+                continue;
+            }
             self.line(format_args!("static recs_relation r{id};"));
             if self.module.host.versioned_pairs.contains(&id) {
                 self.line(format_args!("static recs_changed_column r{id}_versions;"));
@@ -53,7 +65,9 @@ impl C<'_, '_> {
             self.line(format_args!("static inline recs_relation *recs_pair_graph(uint32_t id) {{ return recs_pair_graphs[id]; }}"));
         }
         for (&id, plan) in plans {
-            if plan.direct { continue; }
+            if plan.direct {
+                continue;
+            }
             let ty = Type::Record(DeclId::from_index(id));
             if plan.data {
                 self.use_type(ty);
@@ -328,7 +342,9 @@ impl C<'_, '_> {
 
     pub(super) fn initialize_pairs(&mut self) {
         for (&id, plan) in &self.module.relations {
-            if plan.direct { continue; }
+            if plan.direct {
+                continue;
+            }
             let Some((_, first)) = plan.initial.first() else {
                 continue;
             };
@@ -351,7 +367,9 @@ impl C<'_, '_> {
 
     pub(super) fn drop_pairs(&mut self) {
         for (&id, plan) in &self.module.relations {
-            if plan.direct { continue; }
+            if plan.direct {
+                continue;
+            }
             let ty = Type::Record(DeclId::from_index(id));
             if plan.data {
                 if self.module.layouts.get(ty).owned {

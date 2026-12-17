@@ -4,8 +4,15 @@ use crate::ir::StaticKey;
 use crate::native::pose::Pose;
 
 fn write_pose(pose: Pose, output: &mut Vec<u8>) -> Option<()> {
-    for value in pose.position.into_iter().chain(pose.rotation).chain(pose.scale) {
-        if !value.is_finite() { return None; }
+    for value in pose
+        .position
+        .into_iter()
+        .chain(pose.rotation)
+        .chain(pose.scale)
+    {
+        if !value.is_finite() {
+            return None;
+        }
         output.extend(value.to_le_bytes());
     }
     Some(())
@@ -36,30 +43,60 @@ pub(super) struct Run {
 fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
     use crate::ir::Engine;
     let engine = module.engine.unwrap();
-    let Some(work) = engine.host_work[Engine::MESHES] else { return };
-    let Some(function) = &module.functions[work.index()] else { return };
-    if !module.commands.migrates() { return; }
+    let Some(work) = engine.host_work[Engine::MESHES] else {
+        return;
+    };
+    let Some(function) = &module.functions[work.index()] else {
+        return;
+    };
+    if !module.commands.migrates() {
+        return;
+    }
     for scan in function.scans.clone() {
+        // Only primitive scans bind Color. An entity may also appear in
+        // an effects scan, which must still execute for every row.
+        if !module.scans[scan].bindings.iter().any(|&(_, binding)| {
+            matches!(binding, crate::native::world::Binding::Column(id) if Some(id) == engine.color)
+        }) {
+            continue;
+        }
         for &table in module.scans[scan].tables.iter() {
             let storage = &module.world.tables[table];
-            let has = |id: Option<crate::syntax::ast::DeclId>| id.is_some_and(|id| storage.contains(id));
-            if storage.entities.len() < 64 || has(engine.layers) || has(engine.bloom)
-                || has(engine.water) || has(engine.trail)
-                || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table])) {
+            let has =
+                |id: Option<crate::syntax::ast::DeclId>| id.is_some_and(|id| storage.contains(id));
+            if storage.entities.len() < 64
+                || has(engine.layers)
+                || has(engine.bloom)
+                || has(engine.water)
+                || has(engine.trail)
+                || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table]))
+            {
                 continue;
             }
             let mut meshes = engine.meshes.iter().enumerate().filter(|(_, id)| has(**id));
-            let Some((mesh, Some(key))) = meshes.next() else { continue };
-            if meshes.next().is_some() || !module.commands.fixed_membership(*key) { continue; }
+            let Some((mesh, Some(key))) = meshes.next() else {
+                continue;
+            };
+            if meshes.next().is_some() || !module.commands.fixed_membership(*key) {
+                continue;
+            }
             let casts = !has(engine.no_shadow_cast) && module.engine_effects & Engine::SHADOWS != 0;
             let mut first = 0;
             for row in 0..=storage.entities.len() {
                 if let Some(&id) = storage.entities.get(row) {
                     let node = &nodes[module.world.location(id).index as usize];
-                    if !node.moving && node.world.scale.iter().all(|&scale| scale > 0.) { continue; }
+                    if !node.moving && node.world.scale.iter().all(|&scale| scale > 0.) {
+                        continue;
+                    }
                 }
                 if row - first >= 64 {
-                    runs.entry(scan).or_default().push(Run { table, first, count: row-first, mesh, casts });
+                    runs.entry(scan).or_default().push(Run {
+                        table,
+                        first,
+                        count: row - first,
+                        mesh,
+                        casts,
+                    });
                 }
                 first = row + 1;
             }
@@ -77,7 +114,10 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<S
     }
     // A transform writer can move every descendant, including meshes whose
     // own local transform is never written. Only omit storage with stable membership.
-    let tables = module.pose_tables.as_ref().filter(|_| module.commands.fixed_membership(transform));
+    let tables = module
+        .pose_tables
+        .as_ref()
+        .filter(|_| module.commands.fixed_membership(transform));
     let mut nodes = vec![Node::default(); world.entities.len()];
     for (index, &id) in world.entities.iter().enumerate() {
         let location = world.location(id);
@@ -131,15 +171,31 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<S
             motion.extend((node.sibling as u32).to_le_bytes());
             motion.extend([0, 0, 0, 0]);
             (motion.len() / 52) as u32
-        } else { 0 };
+        } else {
+            0
+        };
         data.extend(index.to_le_bytes());
     }
     let mut out = String::new();
-    super::data::table(&mut out, "", "eng_node", "eng_fixed_nodes", nodes.len(), &data);
+    super::data::table(
+        &mut out,
+        "",
+        "eng_node",
+        "eng_fixed_nodes",
+        nodes.len(),
+        &data,
+    );
     if motion.is_empty() {
         out.push_str("#define eng_fixed_motion NULL\n");
     } else {
-        super::data::table(&mut out, "", "eng_motion", "eng_fixed_motion", motion.len() / 52, &motion);
+        super::data::table(
+            &mut out,
+            "",
+            "eng_motion",
+            "eng_fixed_motion",
+            motion.len() / 52,
+            &motion,
+        );
     }
     mesh_runs(module, &nodes, runs);
     Some(out)

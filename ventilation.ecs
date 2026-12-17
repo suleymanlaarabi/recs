@@ -5,6 +5,15 @@ prefab Condenser(const speed: u32 = 1) : Spatial {
     Trim { position: {0, 0.53, 0} scale: {1.7, 0.72, 1.88} }
     Cylinder { position: {0, 0.91, 0} scale: {1.42, 0.08, 1.42} color: #86969b }
     Cylinder { position: {0, 0.96, 0} scale: {1.28, 0.04, 1.28} color: #213444 }
+    Impeller(speed: speed) {}
+    for side in [-1, 1] {
+        for y in [0.34, 0.49, 0.64, 0.79] {
+            Cube { position: {0, y, side * 0.94} scale: {1.36, 0.055, 0.05} color: #586976 }
+        }
+    }
+}
+
+prefab Impeller(const speed: u32) : Spatial {
     Spatial {
         position: {0, 1.025, 0}
         FanDrive: {speed}
@@ -20,21 +29,41 @@ prefab Condenser(const speed: u32 = 1) : Spatial {
     for i in 0..4 {
         Cube { position: {0, 1.105, 0} rotation: {0, i * 45deg, 0} scale: {1.38, 0.025, 0.025} color: #506074 NoShadowCast }
     }
-    for side in [-1, 1] {
-        for y in [0.34, 0.49, 0.64, 0.79] {
-            Cube { position: {0, y, side * 0.94} scale: {1.36, 0.055, 0.05} color: #586976 }
-        }
+}
+prefab Extractor : Spatial {
+    Cylinder { scale: {1.55,0.18,1.55} color: #3c5163 }
+    Cylinder { position: {0,0.1,0} scale: {1.34,0.04,1.34} color: #152938 }
+    Impeller(speed: 2) { position: {0,-0.87,0} }
+}
+struct FanDrive(speed: u32, shift: f32 = 0)
+query FanMotors(drive: FanDrive)
+query Fans(p: Transform3d, drive: FanDrive)
+
+system StaggerFans in Startup {
+    mut delay: f32 = 0;
+    for &mut drive in FanMotors {
+        drive.shift = delay;
+        delay = (delay+7.13)%29;
     }
 }
-struct FanDrive(speed: u32)
-query Fans(p: Transform3d, drive: FanDrive)
+
+// Integral of a trapezoidal speed profile. The full cycle ends on a
+// whole revolution, so a stopped motor can skip transform writes.
+inline fn motor_turns(t: f32) -> f32 {
+    if t < 2 { return t*t*0.25; }
+    if t < 20 { return t-1; }
+    if t < 22 { return 20-(22-t)*(22-t)*0.25; }
+    return 20;
+}
+
 system SpinFans after AdvanceAnimation {
-    let a = rotation_euler(0, cycle_fraction(5) * 1080deg, 0);
-    let b = rotation_euler(0, cycle_fraction(5) * 1440deg + 17deg, 0);
-    let c = rotation_euler(0, cycle_fraction(5) * 1800deg + 31deg, 0);
+    let clock = (animation_time%29) as f32;
+    let dt = time.delta.seconds() as f32;
     for &mut p, drive in Fans {
-        if drive.speed == 0 { p.rotation = a; }
-        else if drive.speed == 1 { p.rotation = b; }
-        else { p.rotation = c; }
+        let t = (clock+drive.shift)%29;
+        if t <= 22+dt {
+            let speed = 0.6+0.2*(drive.speed as f32);
+            p.rotation = rotation_euler(0,motor_turns(t)*speed*360deg,0);
+        }
     }
 }

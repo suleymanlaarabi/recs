@@ -635,3 +635,40 @@ The shadow tent groups each pair of taps through the
 [Vulkan comparison sampler](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-depth-compare-operation).
 The bloom composite reads two textures per pixel. The light grid
 projects tighter light bounds only for the retained candidates.
+
+### Traffic and static scene extraction
+
+Build with `cargo build --release` and run `python3 examples/measure-traffic.py`
+on Linux. For a paired run, pass `--baseline-compiler old/target/release/recs
+--baseline-city old/main.ecs` with the matching imports. Pin the script to
+one CPU. It alternates run order, discards one warmup and reports the median
+of seven wall times including process startup. The city uses a virtual 40 ms
+clock. This measures simulation and CPU frame preparation without GPU presentation.
+
+The city comparison used 600 cars and 14 buses on the same road network,
+before the additional particle effects. The isolated test uses the same
+nested single-component syntax with both compilers. It advances vehicles
+across 482 lanes, with no rendering, junctions or queues. Each run checks
+the sum of final distances against a direct C loop. Tick counts vary by
+fleet size, so compare implementations within each row.
+
+| Workload | Ticks | Before (ms) | After (ms) | Direct C (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| City startup and shutdown | 0 | 2.62 | 0.65 | — |
+| City | 300 | 2,020.74 | 534.41 | — |
+| 614 vehicles | 48,859 | 41.50 | 16.17 | 16.30 |
+| 6,140 vehicles | 4,885 | 39.38 | 15.27 | 15.44 |
+| 61,400 vehicles | 1,000 | 85.46 | 32.48 | 33.34 |
+
+On an Intel Core Ultra 9 185H with GCC 16.2.1 and `-O3`, a single city build
+took 5.21 s before and 4.92 s after. Executables shrank from 18,582,080 to
+12,814,584 bytes. Peak RSS from `wait4` was 28 and 18 MiB respectively.
+The Python launcher sets a floor near 18 MiB on this host. Hardware counters
+were unavailable.
+
+The emitted city has three indexed searches and 101 reusable runs covering
+69,483 meshes. Of 102,830 hierarchy nodes, 15,405 need motion storage. GCC
+inlines the lane and segment probes in the driving loop. Calls to route
+selection and junction logic remain. In a separate instrumented comparison,
+per-tick hashes of vehicle travel, rear positions, lamps, bus service,
+instance bounds, batch IDs and shadow caster poses matched for all 300 ticks.

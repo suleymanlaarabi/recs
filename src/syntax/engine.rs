@@ -22,6 +22,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     [
         "__engine_window",
         "__engine_water",
+        "__engine_particles",
         "__engine_trail",
         "__engine_mesh",
         "__engine_parent",
@@ -70,6 +71,11 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "wave_length",
             "wave_speed",
             "foam_width",
+        ]
+    } else if is("ParticleEmitter") {
+        &[
+            "color", "lifetime", "rise", "drift_x", "drift_z", "spread", "size", "end_size",
+            "opacity", "duty",
         ]
     } else if is("Trail") {
         &["color", "lifetime", "spacing", "width", "end_width", "foam"]

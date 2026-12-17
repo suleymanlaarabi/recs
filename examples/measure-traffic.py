@@ -93,10 +93,20 @@ def sample(command):
     return output, (time.perf_counter_ns() - start) / 1e6, usage.ru_maxrss / 1024
 
 
-def benchmark(root, compiler, source, count, ticks, samples):
-    exe = root / "traffic"
-    _, build, _ = sample([compiler, "build", source, "-O3", "-o", exe])
-    commands = {"RECS": [exe, "--ticks", str(ticks), "--tick-period", "40ms"]}
+def benchmark(root, args, source, count, ticks):
+    flags = ["--ticks", str(ticks), "--tick-period", "40ms"]
+    commands = {}
+    for key, compiler, input_path in [
+        ("baseline", args.baseline_compiler, source if count else args.baseline_city),
+        ("RECS", args.compiler, source),
+    ]:
+        if not compiler:
+            continue
+        exe = root / key
+        if not exe.exists() or count:
+            _, build, _ = sample([compiler, "build", input_path, "-O3", "-o", exe])
+            print(f"{count or 'city'} {key} build {build:.1f} ms  {exe.stat().st_size} B", flush=True)
+        commands[key] = [exe, *flags]
     if count:
         native = root / "native"
         subprocess.run(["gcc", "-O3", "-std=c11", "-march=x86-64", "-mtune=generic",
@@ -105,37 +115,40 @@ def benchmark(root, compiler, source, count, ticks, samples):
                         "-x", "c", "-", "-o", native], input=NATIVE.encode(), check=True)
         commands["C"] = [native, str(ticks)]
     times = {key: [] for key in commands}
-    peak = 0
-    for i in range(samples + 1):
+    peak = dict.fromkeys(commands, 0)
+    for i in range(args.samples + 1):
         results = set()
         for key in (commands if i % 2 else reversed(commands)):
             output, ms, memory = sample(commands[key])
             results.add(output)
             if i:
                 times[key].append(ms)
-                if key == "RECS":
-                    peak = max(peak, memory)
+                peak[key] = max(peak[key], memory)
         if len(results) != 1:
             raise SystemExit(f"Different checksums for {count} vehicles: {results}")
-    print(f"{count or 'city'}  {ticks} ticks  build {build:.1f} ms  {exe.stat().st_size} B  "
-          f"peak {peak:.1f} MiB  " + "  ".join(
-              f"{key} {statistics.median(values):.2f} ms" for key, values in times.items()), flush=True)
+    print(f"{count or 'city'}  {ticks} ticks  " + "  ".join(
+        f"{key} {statistics.median(values):.2f} ms ({peak[key]:.1f} MiB peak)"
+        for key, values in times.items()), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="target/release/recs")
     parser.add_argument("--city", default="main.ecs")
+    parser.add_argument("--baseline-compiler")
+    parser.add_argument("--baseline-city", default="main.ecs")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("--samples must be positive")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for ticks in [0, 300]:
-            benchmark(root, args.compiler, args.city, 0, ticks, args.samples)
+            benchmark(root, args, args.city, 0, ticks)
         for count in [614, 6140, 61400]:
             source = root / "fleet.ecs"
             source.write_text(scene(count))
-            benchmark(root, args.compiler, source, count, max(1000, 30_000_000 // count), args.samples)
+            benchmark(root, args, source, count, max(1000, 30_000_000 // count))
 
 
 if __name__ == "__main__":

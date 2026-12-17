@@ -112,7 +112,11 @@ fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec
     Some((scan, written_tables(ecs, module, engine.transform?)?))
 }
 
-fn written_tables(ecs: &ecs::Module<'_>, module: &Module<'_>, component: DeclId) -> Option<Vec<bool>> {
+fn written_tables(
+    ecs: &ecs::Module<'_>,
+    module: &Module<'_>,
+    component: DeclId,
+) -> Option<Vec<bool>> {
     use crate::ir::{AccessMode, AccessRoot, EffectKind, EntityIdentity};
     let mut tables = vec![false; module.world.tables.len()];
     let mut queries = HashSet::new();
@@ -292,7 +296,9 @@ fn lower_bodies<'a, 'p>(
         }
     }
     lower.module.pose_tables = pose_tables(ecs, &lower.module);
-    if lower.module.pose_tables.is_some() && let Some(color) = lower.module.engine.and_then(|e| e.color) {
+    if lower.module.pose_tables.is_some()
+        && let Some(color) = lower.module.engine.and_then(|e| e.color)
+    {
         lower.module.tint_tables = written_tables(ecs, &lower.module, color);
     }
     Ok(lower.module)

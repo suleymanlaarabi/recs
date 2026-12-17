@@ -132,8 +132,88 @@ static void eng_sample_trail(eng_trail *t)
 }
 #endif
 
+#if ENG_EFFECTS & 32
+typedef struct {
+    eng_surface_color origin, travel, tint;
+    float size, end_size, lifetime, seed;
+} eng_particle_uniform;
+_Static_assert(sizeof(eng_particle_uniform) == 64, "Particle uniform layout");
+typedef struct {
+    eng_particle_uniform data;
+    uint64_t layers;
+    float radius, duty;
+} eng_emitter;
+static eng_emitter *eng_emitters;
+static size_t eng_emitter_count, eng_emitter_capacity;
+
+ENG_API void eng_add_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_color color,
+    float lifetime, float rise, float dx, float dz, float spread, float size, float end_size, float opacity, float duty)
+{
+    if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale) ||
+        !(lifetime > 0 && spread >= 0 && size >= 0 && end_size >= 0 && opacity >= 0 && opacity <= 1 && duty >= 0 && duty <= 1))
+        eng_error("invalid ParticleEmitter parameters");
+    float scale = fabsf(pose.scale.y);
+    eng_vec travel = {dx*lifetime*scale,rise*lifetime*scale,dz*lifetime*scale};
+    float radius = fabsf(travel.x)+fabsf(travel.y)+fabsf(travel.z)
+                 + scale*(2*spread+fmaxf(size,end_size));
+    if (!isfinite(radius) || !isfinite(lifetime))
+        eng_error("invalid ParticleEmitter extent");
+    if (!layers || !scale || !duty || !opacity || (!size && !end_size)) return;
+    eng_emitters = eng_reserve(eng_emitters,&eng_emitter_capacity,eng_emitter_count+1,sizeof(*eng_emitters));
+    float seed = (uint32_t)(id*2654435761u)*0x1p-32f;
+    eng_emitters[eng_emitter_count++] = (eng_emitter){
+        {{pose.position,0},{travel,spread*scale},{eng_tint(color),opacity},size*scale,end_size*scale,lifetime,seed},
+        layers,radius,duty
+    };
+}
+
+static void eng_draw_particles(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass,
+    const eng_view *view, const eng_frustum *frustum, SDL_GPUTextureSamplerBinding binding,
+    bool encode, SDL_GPUTextureFormat format)
+{
+    if (!eng_emitter_count) return;
+    SDL_BindGPUGraphicsPipeline(pass,eng_get_pipeline(format,false,ENG_PARTICLES));
+    SDL_BindGPUFragmentSamplers(pass,0,&binding,1);
+    SDL_PushGPUFragmentUniformData(commands,0,(float[4]){encode},16);
+    eng_particle_uniform batch[3][32];
+    unsigned counts[3] = {0};
+    float focal = view->focal_y * view->height * 0.5f;
+    for (size_t i = 0; i < eng_emitter_count; ++i) {
+        const eng_emitter *e = &eng_emitters[i];
+        if (!(e->layers & view->rect.layers)) continue;
+        eng_vec p = e->data.origin.rgb;
+        float depth = eng_visible_depth(frustum,p.x,p.y,p.z,e->radius);
+        if (depth < 0) continue;
+        float pixels = focal*fmaxf(e->data.size,e->data.end_size)/fmaxf(depth,view->lens.near);
+        if (pixels < 1) continue;
+        unsigned level = pixels < 5 ? 2 : pixels < 14 ? 1 : 0;
+        eng_particle_uniform *u = &batch[level][counts[level]++];
+        *u = e->data;
+        double cycles = eng_surface_time/u->lifetime + u->seed;
+        // Split the cycle index from the phase to preserve sub-frame precision.
+        u->origin.w = (float)(cycles-floor(cycles));
+        // Even integers encode the epoch. The low interval holds duty in [0,1].
+        u->lifetime = 2*(float)fmod(floor(cycles),4096.0)+e->duty;
+        u->seed *= 6.2831853f;
+        if (counts[level] == 32) {
+            SDL_PushGPUVertexUniformData(commands,1,batch[level],sizeof(batch[level]));
+            SDL_DrawGPUPrimitives(pass,96u>>level,32,0,0);
+            counts[level] = 0;
+        }
+    }
+    for (unsigned level = 0; level < 3; ++level) {
+        if (!counts[level]) continue;
+        SDL_PushGPUVertexUniformData(commands,1,batch[level],counts[level]*sizeof(eng_particle_uniform));
+        SDL_DrawGPUPrimitives(pass,96u>>level,counts[level],0,0);
+    }
+}
+#endif
+
 static void eng_reset_surfaces(void)
 {
+#if ENG_EFFECTS & 32
+    eng_emitter_count = 0;
+#endif
 #if ENG_EFFECTS & 8
     eng_water_count = 0;
 #endif
@@ -145,6 +225,9 @@ static void eng_reset_surfaces(void)
 
 static bool eng_has_surfaces(void)
 {
+#if ENG_EFFECTS & 32
+    if (eng_emitter_count) return true;
+#endif
 #if ENG_EFFECTS & 8
     if (eng_water_count) return true;
 #endif
@@ -166,6 +249,9 @@ ENG_API void eng_sample_surfaces(uint64_t simulation)
 
 static void eng_free_surfaces(void)
 {
+#if ENG_EFFECTS & 32
+    free(eng_emitters);
+#endif
     if (eng_surface_sampler) SDL_ReleaseGPUSampler(eng_device, eng_surface_sampler);
 #if ENG_EFFECTS & 8
     free(eng_waters);
@@ -275,6 +361,9 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
         SDL_PushGPUVertexUniformData(commands,1,&u,80+n*16);
         SDL_DrawGPUPrimitives(pass,(n-1)*(t->foam ? 60 : 6),1,0,0);
     }
+#endif
+#if ENG_EFFECTS & 32
+    eng_draw_particles(commands,pass,view,&frustum,binding,encode,format);
 #endif
     SDL_EndGPURenderPass(pass);
 }

@@ -64,7 +64,7 @@ impl C<'_, '_> {
                 .split_once("/* Surface rendering. */")
                 .unwrap();
             self.out.push_str(lighting);
-            if effects & (Engine::WATER | Engine::TRAIL) != 0 {
+            if effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0 {
                 self.out
                     .push_str(include_str!("../runtime/engine_surfaces.c"));
             }
@@ -287,7 +287,7 @@ impl C<'_, '_> {
         }
         self.line(format_args!("if (eng_dirty & 12u) eng_update_lighting();"));
         self.line(format_args!("eng_dirty &= ~62u;"));
-        if self.module.engine_effects & (Engine::WATER | Engine::TRAIL) != 0 {
+        if self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0 {
             self.line(format_args!("eng_sample_surfaces(simulation);"));
         }
         self.line(format_args!("eng_present();"));
@@ -362,9 +362,11 @@ impl C<'_, '_> {
                     args[0].0
                 )
             }
-            "__engine_water" | "__engine_trail" => {
+            "__engine_water" | "__engine_trail" | "__engine_particles" => {
                 let (flag, function, colors, fields) = if name == "__engine_water" {
                     (Engine::WATER, "eng_add_water", 3, 7)
+                } else if name == "__engine_particles" {
+                    (Engine::PARTICLES, "eng_add_particles", 1, 10)
                 } else {
                     (Engine::TRAIL, "eng_add_trail", 1, 6)
                 };

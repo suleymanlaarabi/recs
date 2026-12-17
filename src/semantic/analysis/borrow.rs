@@ -455,10 +455,13 @@ impl Pass<'_> {
         // A record parameter can alias a component only as the whole value
         // or a nested record. A flat component cannot contain another record.
         if let (AccessRoot::Parameter(local), AccessRoot::Data { data, .. })
-            | (AccessRoot::Data { data, .. }, AccessRoot::Parameter(local)) = (left.root, right.root)
+        | (AccessRoot::Data { data, .. }, AccessRoot::Parameter(local)) = (left.root, right.root)
             && let Type::Record(ty) = self.hir.locals[local.index()].ty
             && ty != data
-            && self.hir.declarations[data.index()].fields.clone().all(|i| !matches!(self.hir.fields[i as usize].ty, Type::Record(_)))
+            && self.hir.declarations[data.index()]
+                .fields
+                .clone()
+                .all(|i| !matches!(self.hir.fields[i as usize].ty, Type::Record(_)))
         {
             return;
         }

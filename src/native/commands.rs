@@ -307,7 +307,8 @@ impl Plan {
                     // named by a mutation, even across publication boundaries.
                     plan.unstable_components.insert(component);
                     for &table in &tables {
-                        plan.unstable_components.extend(&world.tables[table].signature);
+                        plan.unstable_components
+                            .extend(&world.tables[table].signature);
                     }
                     let fixed = tables
                         .iter()
@@ -352,7 +353,8 @@ impl Plan {
                     table, ref pairs, ..
                 } => {
                     plan.spawn = true;
-                    plan.unstable_components.extend(&world.tables[table].signature);
+                    plan.unstable_components
+                        .extend(&world.tables[table].signature);
                     plan.receiver |= pairs
                         .iter()
                         .any(|pair| can_despawn || matches!(pair, SpawnPair::Override(..)));

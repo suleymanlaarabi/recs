@@ -318,14 +318,28 @@ impl C<'_, '_> {
             ""
         };
         let fixed = self.module.commands.fixed_membership(component);
-        let inline = if fixed { "__attribute__((always_inline)) " } else { "" };
+        let inline = if fixed {
+            "__attribute__((always_inline)) "
+        } else {
+            ""
+        };
         let args = if bind { ", versions, row" } else { "" };
-        self.line(format_args!("static inline {result} recs_at_{id}(const recs_slot *slot{outputs});"));
-        self.line(format_args!("static inline {inline}{result} recs_find_{id}(uint64_t entity{outputs}) {{"));
-        self.line(format_args!("    const recs_slot *slot = recs_live_slot(entity);"));
-        self.line(format_args!("    return slot ? recs_at_{id}(slot{args}) : {missing};"));
+        self.line(format_args!(
+            "static inline {result} recs_at_{id}(const recs_slot *slot{outputs});"
+        ));
+        self.line(format_args!(
+            "static inline {inline}{result} recs_find_{id}(uint64_t entity{outputs}) {{"
+        ));
+        self.line(format_args!(
+            "    const recs_slot *slot = recs_live_slot(entity);"
+        ));
+        self.line(format_args!(
+            "    return slot ? recs_at_{id}(slot{args}) : {missing};"
+        ));
         self.line(format_args!("}}"));
-        self.line(format_args!("static inline {inline}{result} recs_at_{id}(const recs_slot *slot{outputs}) {{"));
+        self.line(format_args!(
+            "static inline {inline}{result} recs_at_{id}(const recs_slot *slot{outputs}) {{"
+        ));
         self.indent += 1;
         if self.fixed_archetype_route(component, address, bind) {
             self.indent -= 1;
@@ -360,7 +374,8 @@ impl C<'_, '_> {
 
     fn fixed_archetype_route(&mut self, component: DeclId, address: bool, bind: bool) -> bool {
         let world = &self.module.world;
-        let fallback = self.module.commands.creates_tables() && !self.module.commands.fixed_membership(component);
+        let fallback = self.module.commands.creates_tables()
+            && !self.module.commands.fixed_membership(component);
         let count = world.tables.len();
         let matches = world.tables.iter().enumerate().filter_map(|(id, table)| {
             table
@@ -370,7 +385,9 @@ impl C<'_, '_> {
         });
         if !address && world.tables.len() <= 64 {
             let mask = matches.fold(0u64, |mask, (id, _)| mask | (1 << id));
-            self.line(format_args!("if (slot->table < {count}) return (UINT64_C({mask}) >> slot->table) & 1;"));
+            self.line(format_args!(
+                "if (slot->table < {count}) return (UINT64_C({mask}) >> slot->table) & 1;"
+            ));
             if !fallback {
                 self.line(format_args!("return false;"));
             }
@@ -381,8 +398,19 @@ impl C<'_, '_> {
             // Column offsets stay valid when the backing arrays grow.
             self.line(format_args!("if (slot->table < {count}) {{"));
             self.indent += 1;
-            let width = world.tables.iter().map(|t| t.signature.len()).max().unwrap_or(0);
-            let word = if width <= 255 { "uint8_t" } else if width <= 65535 { "uint16_t" } else { "uint32_t" };
+            let width = world
+                .tables
+                .iter()
+                .map(|t| t.signature.len())
+                .max()
+                .unwrap_or(0);
+            let word = if width <= 255 {
+                "uint8_t"
+            } else if width <= 65535 {
+                "uint16_t"
+            } else {
+                "uint32_t"
+            };
             self.line(format_args!("static const {word} columns[{count}] = {{"));
             for (table, column) in matches {
                 self.line(format_args!("[{table}] = {},", column + 1));
@@ -390,11 +418,17 @@ impl C<'_, '_> {
             self.line(format_args!("}};"));
             if address {
                 let ty = c_type(Type::Record(component));
-                self.line(format_args!("const uint32_t offset = columns[slot->table];"));
+                self.line(format_args!(
+                    "const uint32_t offset = columns[slot->table];"
+                ));
                 self.line(format_args!("if (!offset) return NULL;"));
-                self.line(format_args!("const recs_entry *entry = &recs_tables[slot->table]->entries[offset - 1];"));
+                self.line(format_args!(
+                    "const recs_entry *entry = &recs_tables[slot->table]->entries[offset - 1];"
+                ));
                 if bind {
-                    self.line(format_args!("if (versions) {{ *versions = entry->versions; *row = slot->row; }}"));
+                    self.line(format_args!(
+                        "if (versions) {{ *versions = entry->versions; *row = slot->row; }}"
+                    ));
                 }
                 self.line(format_args!("return ({ty} *)entry->base + slot->row;"));
             } else {
@@ -424,7 +458,9 @@ impl C<'_, '_> {
             self.indent -= 1;
         }
         if fallback {
-            self.line(format_args!("default: if (slot->table < {count}) return NULL;"));
+            self.line(format_args!(
+                "default: if (slot->table < {count}) return NULL;"
+            ));
         } else {
             self.line(format_args!("default: return NULL;"));
         }

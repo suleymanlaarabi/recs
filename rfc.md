@@ -84,6 +84,7 @@ system Inspect {
 | `expression;` | Appel ou expression dont le résultat est ignoré. |
 | `if condition { ... } else if condition { ... } else { ... }` | Une seule branche ; parties `else` facultatives. |
 | `if let name = access { ... }` | Optional component, pair, or query binding. The alias is scoped to the success block. An `else` branch is optional. |
+| `if let a, b = e[A, B] { ... }` | Bind several components of one entity when all are present. |
 | `while condition { ... }` | Condition booléenne réévaluée avant chaque tour. |
 | `for liaisons in Requête { ... }` | Parcours ECS ; forme locale `for liaisons typées { ... }`. |
 | `break;` / `continue;` | Quitter la boucle la plus proche / passer à son prochain tour ; erreur hors boucle. |
@@ -301,6 +302,18 @@ marker before the binding, as in `for &mut position: Position`. Named queries
 declare their selection once and each loop chooses its access. An unmarked
 binding infers access from its use. `if let &position = e[Position]` and
 `if let &mut position = e[Position]` use the same markers.
+
+In `if let &mut p, &v = e[Position, Velocity] { p.x += v.x; }`, each
+binding chooses its own access. A group has at least two distinct names and
+the same number of distinct component, tag or projection names, paired by
+position. Projections are read-only. Pair accesses use the single-binding form.
+
+Evaluate the entity expression once, before introducing any aliases. Check
+the accesses from left to right with the rules of nested single bindings.
+A dead entity or the first missing entry ends the checks and selects the
+optional `else` branch. Only attempted accesses contribute dependencies.
+Borrow conflicts remain errors. All aliases are scoped to the success block
+and refer to the original data. No partial binding survives a failed check.
 
 ## Systèmes
 
@@ -1065,7 +1078,7 @@ model : Spatial {
   A scalar scale supplies all three axes. A positional rotation triple
   calls `rotation_euler`. The `deg` suffix converts a literal to radians
   as an `f32`. A six-digit RGB literal such as `#ff8040` builds a `Color`.
-- `Window`, `Camera3d`, `DirectionalLight`, `PointLight`, `SpotLight`, `Water` and `Trail` in the base position construct
+- `Window`, `Camera3d`, `DirectionalLight`, `PointLight`, `SpotLight`, `Water`, `ParticleEmitter` and `Trail` in the base position construct
   entities with the corresponding component and expose its fields.
   Window `size` sets width and height. Direct camera children create a
   full-window `View` each. Cameras, lights, water and trails also have spatial properties.
@@ -1149,6 +1162,21 @@ model : Spatial {
   drives all views. Projected pixel size filters fine detail. Geometric
   displacement fades smoothly between four and eight wavelengths from
   the eye in the horizontal plane.
+- `ParticleEmitter` draws a plume of camera-facing soft particles.
+  The source follows the current world position. Absolute world Y scale
+  multiplies all distances. Rotation does not change the world axes.
+  `color` defaults to white. `lifetime` defaults to 4 seconds and must be
+  positive. World velocities `drift_x`, `rise`, `drift_z` default to 0, 0.6,
+  0 units per second. Horizontal `spread` defaults to 0.25. Initial and
+  final diameters `size` and `end_size` default to 0.16 and 1. Spread and
+  diameters are nonnegative. Peak `opacity` defaults to 0.45 in [0, 1].
+  `duty` in [0, 1] controls emission at birth. Zero disables emission,
+  one (default) is continuous and intermediate values give intermittent
+  bursts. Lower values shorten bursts. Existing puffs fade during pauses.
+  All numeric fields must be finite. Age depends on simulation time and
+  entity identity. Current parameters apply to the entire plume. Particles
+  fade in and out, respect opaque depth and render layers, and cast no
+  shadows. Views may reduce density or omit subpixel particles.
 - `Trail` follows the world position of its entity. It defaults to white
   `color`, 2 seconds of `lifetime`, 0.12 world units of `spacing`, and
   widths from `width` 0.1 to `end_width` 0.7. These values must be finite.

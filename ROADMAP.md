@@ -55,6 +55,8 @@ The [frontend conformance matrix](CONFORMANCE.md) maps syntax and semantic rules
 
 ### 1.2. Lexer, parser et diagnostics
 
+- [x] Parse grouped `if let` accesses. Check arity, duplicate names, independent borrow markers and editor completion for each alias.
+
 - [x] Construire un gestionnaire de sources et des positions conservées jusqu'à la génération de code.
 - [x] Implémenter le lexer, les erreurs lexicales et les littéraux.
 - [x] Resolve local `use name;` imports for check, build and run. Validate shared dependencies, cycles, per-file diagnostics and output alias protection.
@@ -112,6 +114,8 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 
 ### 2.2. Minimal ECS runtime
 
+- [x] Validate grouped access against the oracle with a side-effecting receiver, failed probes and writes through successful bindings.
+
 - [x] Store components in contiguous typed archetype columns. Encode tags as table presence. Precompute known table layouts and matches for named and local queries, including exclusions. Resolve optional column presence before the row loop. Create runtime tables and bind new matches in phase 3 when structural commands require them.
 - [x] Use index and generation handles with a defined retirement rule. Reserve every static handle before materializing prepared defaults, prefabs and initial values. Preserve independent ownership and validate the world before hooks.
 - [x] Lower `entity[Component]`, assignment, `&`, `&mut`, value and reference parameters, and `copy` to typed access and value operations. Preserve immediate writes, borrow lifetime and dynamic liveness, presence and alias checks.
@@ -140,6 +144,8 @@ Compile and run a simple sequential ECS world end to end. See the [clean build a
 **Résultat attendu :** exécuter entièrement le langage, avec un comportement correct avant les optimisations ECS avancées.
 
 ### 3.1. Mutations structurelles et relations
+
+- [x] Preserve presence checks across migrations. Validate source order for immutable exclusive links and retain dynamic indexes for mutable relations.
 
 - [x] Lower `spawn`, `add`, `remove` and `despawn` to deferred operations with their compiled payload layouts and value operations. Preserve command order across different command types. Bind the required copy, move, drop and notification work and omit unused paths. Resolve presence at publication where earlier commands can change it, including the in-place replacement and absent removal cases.
 - [x] Reserve spawn handles and apply the RFC visibility and generation rules. Verify creation from inline entries, including empty entities and runtime payloads, and creation from prefab templates.
@@ -289,6 +295,8 @@ native sanitizer tests. See [native subscription and feedback checks](CONFORMANC
 
 ### 4.1. Optimisations ECS et représentation mémoire
 
+- [x] Share adjacent entity probes, specialize mixed scans, index dense immutable searches and reuse static mesh runs. Check moving ancestors and changed output offsets. Compare the [city and isolated traffic kernel](CONFORMANCE.md#traffic-and-static-scene-extraction) with release builds.
+
 - [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
 - [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code. [Validation](CONFORMANCE.md#native-archetype-migration-acceptance)
 - [x] Supprimer code, composants, champs, événements et suivi `changed` inutilisés lorsque leur absence ne change aucun effet observable.
@@ -342,6 +350,7 @@ sparse invalidation after multiple writes or structural changes.
 - [x] Bound local lights per view and tile. Reuse cascaded sun and spot shadow maps until their projections or casters change. Composite depth-tested bloom independently per view.
 - [x] Validate the lighting budgets on the 1080p example and the 100 × 100 Pine Hollow scene. Compare p95 CPU and GPU times with matched baselines. [Validation](CONFORMANCE.md#lighting-and-bloom-measurements)
 - [ ] Store observed scene loops as regular columns with computed handles and parents instead of expanding every entity in the compiler.
+- [x] Validate particle emitter parameters and check world-space extraction with opaque scene geometry.
 - [ ] Compare engine publication, extraction and upload costs against matched direct C/SDL scenes with one and two windows. Record compiler time, binary size, CPU and GPU costs, and confirm omission of unused SDL and input services.
 
 - [ ] Measure parsing, analysis, ECS transformations, C emission, GCC compilation and linking separately.

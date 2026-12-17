@@ -149,7 +149,10 @@ impl<T: TokenStream> Parser<'_, T> {
 
     pub(super) fn group_source(&mut self) -> Parsed<ExprId> {
         let start = self.current.start;
-        let base = self.primary(ExprContext { record: false, changed: false })?;
+        let base = self.primary(ExprContext {
+            record: false,
+            changed: false,
+        })?;
         self.postfix(start, base, true)
     }
 

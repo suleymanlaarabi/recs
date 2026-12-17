@@ -47,6 +47,7 @@ fn top(case: &str, count: usize) -> Vec<String> {
 fn completion_follows_the_syntactic_role() {
     // Members of a query binding come from the component's fields.
     assert_eq!(top("system A {\n    for pos, vel in Movable {\n        pos.§\n    }\n}\n", 2), ["x", "y"]);
+    assert_eq!(top("system A { if let hp, &pos = player[Health, Position] { pos.§ } }", 2), ["x", "y"]);
     // Record fields, even in a statement that lacks its `;`.
     assert_eq!(top("system A {\n    let p = Position { § }\n}\n", 2), ["x:", "y:"]);
     // Event fields through the handler binding.

@@ -26,9 +26,11 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
             if usage == super::ColumnUse::Scan
                 && module.records[id.index()].len() > 1
                 && !module.host.versioned.contains(&id.index())
-                && !used.routes[id.index()].as_ref().is_some_and(|(route, address)| {
-                    *address && !matches!(route, super::Route::Regular { .. })
-                })
+                && !used.routes[id.index()]
+                    .as_ref()
+                    .is_some_and(|(route, address)| {
+                        *address && !matches!(route, super::Route::Regular { .. })
+                    })
             {
                 fields.entry(id).or_default();
             }
@@ -56,7 +58,11 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
     let mut points = HashMap::new();
     for block in &module.blocks {
         use crate::native::low::{Exit, Presence};
-        if let Exit::Present { input: Presence::Dynamic(_), alias, .. } = block.exit
+        if let Exit::Present {
+            input: Presence::Dynamic(_),
+            alias,
+            ..
+        } = block.exit
             && used.locals[alias.index()]
             && let Type::Record(id) = module.local_types[alias.index()]
             && let Some((super::Route::Regular { table, .. }, true)) = used.routes[id.index()]
@@ -95,7 +101,9 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                 }
             }
         };
-        let Some(local) = local.filter(|local| scans[local.index()].is_some() || points.contains_key(local)) else {
+        let Some(local) =
+            local.filter(|local| scans[local.index()].is_some() || points.contains_key(local))
+        else {
             continue;
         };
         let Type::Record(component) = module.local_types[local.index()] else {

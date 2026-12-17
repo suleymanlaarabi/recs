@@ -125,14 +125,19 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
     // A dense source column replaces both the hash index and the pair rows
     // when the only operation is following an immutable, exclusive edge.
     for (route, (&id, plan)) in used.iter_mut().enumerate() {
-        plan.direct = plan.exclusive && plan.indexes & !SOURCE == 0
-            && !plan.data && !plan.add && !plan.remove && !plan.spawn
-            && !module.commands.has_spawn() && !module.commands.has_despawn()
+        plan.direct = plan.exclusive
+            && plan.indexes & !SOURCE == 0
+            && !plan.data
+            && !plan.add
+            && !plan.remove
+            && !plan.spawn
+            && !module.commands.has_spawn()
+            && !module.commands.has_despawn()
             && !module.host.versioned_pairs.contains(&id)
-            && module.projections.is_empty() && module.host.row_reactions.is_empty()
+            && module.projections.is_empty()
+            && module.host.row_reactions.is_empty()
             && !module.host.uses_subscriptions()
-            && plan.initial.len() >= module.world.entities.len().div_ceil(4).max(1)
-;
+            && plan.initial.len() >= module.world.entities.len().div_ceil(4).max(1);
         plan.route = route;
         if plan.exclusive && plan.indexes & IDENTITY != 0 {
             plan.indexes = (plan.indexes & !IDENTITY) | SOURCE;

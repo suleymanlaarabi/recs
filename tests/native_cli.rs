@@ -1018,6 +1018,73 @@ fn local_imports_share_one_program_and_keep_source_locations() {
 }
 
 #[test]
+fn harbor_loads_remain_on_their_pads_during_empty_slews() {
+    let dir = Scratch::new("harbor");
+    for name in ["animation.ecs", "crane.ecs"] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(name),
+            dir.0.join(name),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.0.join("transfer.ecs"),
+        r#"
+use crane;
+prefab Trim : Cube {}
+prefab Glow : Cube {}
+prefab Pane : Cube {}
+prefab Freight(tint: Color) : Spatial {}
+pier : CargoPier(paint: #eeeeee, offset: 0) {}
+mut elapsed_steps = 0;
+mut moves = 0;
+system InspectTransfer after TransferCargo {
+    elapsed_steps += 1;
+    mut lifted = 0;
+    for p, load, arm in Loads {
+        if let h = arm[Hoist] {
+            if p.position.y > 0.001 {
+                lifted += 1;
+                if p.position.y != h.hook || p.position.z != h.reach { println("detached"); }
+            } else {
+                let yaw = sin_cos(h.pad*90deg);
+                let x = yaw.c*p.position.x+yaw.s*p.position.z;
+                let z = yaw.c*p.position.z-yaw.s*p.position.x;
+                if min((x-7)*(x-7)+z*z,min((x+7)*(x+7)+z*z,x*x+(z-9)*(z-9))) > 0.0001 {
+                    println("off pad");
+                }
+            }
+        }
+    }
+    if lifted > 1 { println("double load"); }
+    if lifted == 1 { moves += 1; }
+    if elapsed_steps == 2501 && moves > 1200 { println("cycle complete"); }
+}
+"#,
+    )
+    .unwrap();
+    let out = dir
+        .recs()
+        .args([
+            "run",
+            "transfer.ecs",
+            "-O3",
+            "--ticks",
+            "2501",
+            "--tick-period",
+            "40ms",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "cycle complete\n");
+}
+
+#[test]
 fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
     let dir = Scratch::new("city-traffic");
     for name in [
@@ -1358,12 +1425,14 @@ system InspectMotion after NavigateCanal after SweepLight after TurnHands {
 }
 
 #[test]
-fn water_and_trail_check_parameters_and_sample_world_motion() {
+fn surfaces_check_parameters_and_sample_world_motion() {
     let dir = Scratch::new("surfaces");
     let file = dir.0.join("scene.ecs");
     for (scene, field) in [
         ("lake : Water { wave_length: 0 }", "wave_length"),
         ("line : Trail { spacing: -1 }", "spacing"),
+        ("mist : ParticleEmitter { opacity: 1.1 }", "opacity"),
+        ("mist : ParticleEmitter { duty: -0.5 }", "duty"),
     ] {
         fs::write(&file, format!("use engine;\n{scene}")).unwrap();
         let err = error(
@@ -1378,7 +1447,10 @@ fn water_and_trail_check_parameters_and_sample_world_motion() {
 use engine;
 screen : Window {}
 lake : Water { scale: {50, 1, 50} }
-boat : Spatial { Trail { spacing: 0.25 lifetime: 1 foam: true } }
+boat : Spatial {
+    Trail { spacing: 0.25 lifetime: 1 foam: true }
+    ParticleEmitter { position: {1, 0, 0} scale: 2 rise: 3 lifetime: 2 }
+}
 mut step: u32 = 0;
 system Move {
     step += 1;
@@ -1409,6 +1481,8 @@ system Move {
         dir.0.join("probe.c"),
         r#"
 #define RECS_TEST_BOUNDARY(kind, sim, real) do { \
+    if ((kind) == 1 && (eng_emitter_count != 1 || eng_emitters[0].data.travel.rgb.y != 12 || \
+        eng_emitters[0].data.origin.rgb.x != eng_trails[0].center.x + 1)) abort(); \
     if ((kind) == 1) printf("%u ", eng_trails[0].count); \
 } while (0)
 #include "scene.c"
