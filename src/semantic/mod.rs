@@ -25,14 +25,12 @@ const F64: Type = Type::Float { bits: 64 };
 
 /// Lower an AST parsed from the supplied source.
 pub fn analyze(source: &Source<'_>, ast: &Ast<'_>) -> Result<Hir, Vec<Diagnostic>> {
-    analyze_inner(
-        source,
-        ast,
-        #[cfg(feature = "frontend-profile")]
-        &mut |_| {},
-        #[cfg(feature = "frontend-profile")]
-        &mut crate::profile::Work::new(),
-    )
+    let (hir, diagnostics) = analyze_recovering(source, ast);
+    if diagnostics.is_empty() {
+        Ok(hir)
+    } else {
+        Err(diagnostics)
+    }
 }
 
 /// Resolve names and types without the scheduling and effect analyses.
@@ -50,55 +48,13 @@ pub fn check(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagnostic>) {
             )],
         );
     }
-    let (hir, diagnostics) = build_hir(
-        source,
-        ast,
-        #[cfg(feature = "frontend-profile")]
-        &mut |_| {},
-    );
+    let (hir, diagnostics) = build_hir(source, ast);
     (hir, diagnostics.finish())
-}
-
-pub(crate) fn analyze_inner(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
-    #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
-) -> Result<Hir, Vec<Diagnostic>> {
-    let (hir, diagnostics) = analyze_recovering_inner(
-        source,
-        ast,
-        #[cfg(feature = "frontend-profile")]
-        stage,
-        #[cfg(feature = "frontend-profile")]
-        work,
-    );
-    if diagnostics.is_empty() {
-        Ok(hir)
-    } else {
-        Err(diagnostics)
-    }
 }
 
 /// Run the full analysis and retain the HIR for editor features.
 /// Use `check` for a partially parsed AST.
 pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagnostic>) {
-    analyze_recovering_inner(
-        source,
-        ast,
-        #[cfg(feature = "frontend-profile")]
-        &mut |_| {},
-        #[cfg(feature = "frontend-profile")]
-        &mut crate::profile::Work::new(),
-    )
-}
-
-fn analyze_recovering_inner(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
-    #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
-) -> (Hir, Vec<Diagnostic>) {
     if !ast.matches_source(source) {
         return (
             Hir::default(),
@@ -110,21 +66,9 @@ fn analyze_recovering_inner(
         );
     }
 
-    let (mut hir, mut diagnostics) = build_hir(
-        source,
-        ast,
-        #[cfg(feature = "frontend-profile")]
-        stage,
-    );
-    #[cfg(feature = "frontend-profile")]
-    stage(crate::profile::Stage::Constants);
+    let (mut hir, mut diagnostics) = build_hir(source, ast);
     if diagnostics.is_empty() {
-        hir.analysis = analysis::run(
-            &hir,
-            &mut diagnostics,
-            #[cfg(feature = "frontend-profile")]
-            work,
-        );
+        hir.analysis = analysis::run(&hir, &mut diagnostics);
         if let Some(engine) = &hir.engine {
             let mut reported = std::collections::HashSet::new();
             for effect in &hir.analysis.effects {
@@ -145,8 +89,6 @@ fn analyze_recovering_inner(
                 }
             }
         }
-        #[cfg(feature = "frontend-profile")]
-        stage(crate::profile::Stage::Analysis);
     }
     if diagnostics.is_empty()
         && let Err(error) = hir.verify(source)
@@ -162,10 +104,6 @@ fn analyze_recovering_inner(
             format!("internal compiler error: invalid HIR ({error})"),
         ));
     }
-    #[cfg(feature = "frontend-profile")]
-    if diagnostics.is_empty() {
-        stage(crate::profile::Stage::Verify);
-    }
     (hir, diagnostics.finish())
 }
 
@@ -177,11 +115,7 @@ fn start_of(source: &Source<'_>) -> Span {
     }
 }
 
-fn build_hir(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    #[cfg(feature = "frontend-profile")] stage: &mut impl FnMut(crate::profile::Stage),
-) -> (Hir, Diagnostics) {
+fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     let mut checker = checker(source, ast);
     checker.collect();
     checker.collect_projections();
@@ -196,8 +130,6 @@ fn build_hir(
     }
     checker.check_calls();
     checker.check_record_types();
-    #[cfg(feature = "frontend-profile")]
-    stage(crate::profile::Stage::Types);
     checker.prepare();
     eval::fold_calls(&mut checker);
     engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);

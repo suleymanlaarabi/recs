@@ -1022,7 +1022,7 @@ fn harbor_loads_remain_on_their_pads_during_empty_slews() {
     let dir = Scratch::new("harbor");
     for name in ["animation.ecs", "crane.ecs"] {
         fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(name),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(name),
             dir.0.join(name),
         )
         .unwrap();
@@ -1099,7 +1099,7 @@ fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
     ] {
         let file = format!("{name}.ecs");
         fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(&file),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(&file),
             dir.0.join(file),
         )
         .unwrap();
@@ -1183,7 +1183,7 @@ fn traffic_lights_keep_opposite_directions_safe_during_catch_up() {
     let dir = Scratch::new("traffic");
     fs::write(
         dir.0.join("traffic_light.ecs"),
-        include_str!("../traffic_light.ecs"),
+        include_str!("../scenes/port-soleil/traffic_light.ecs"),
     )
     .unwrap();
     fs::write(
@@ -1251,7 +1251,7 @@ fn wheel_rotation_keeps_cabins_level_and_exposes_fixed_axes_to_gcc() {
     let dir = Scratch::new("wheel");
     fs::write(
         dir.0.join("ferris_wheel.ecs"),
-        include_str!("../ferris_wheel.ecs"),
+        include_str!("../scenes/port-soleil/ferris_wheel.ecs"),
     )
     .unwrap();
     fs::write(
@@ -1340,7 +1340,7 @@ fn city_motion_keeps_beams_offshore_and_crossings_open() {
     ] {
         let file = format!("{name}.ecs");
         fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(&file),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(&file),
             dir.0.join(file),
         )
         .unwrap();

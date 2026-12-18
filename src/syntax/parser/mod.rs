@@ -64,20 +64,6 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     (parser.ast, parser.diagnostics.finish())
 }
 
-#[cfg(feature = "frontend-profile")]
-pub(super) fn parse_tokens<'a>(
-    source: &Source<'a>,
-    tokens: impl TokenStream,
-    compact: bool,
-) -> Result<Ast<'a>, Vec<Diagnostic>> {
-    let mut parser = Parser::new(source, tokens);
-    parser.declarations();
-    parser.compact = compact;
-    parser.append_engine();
-    parser.expand_scenes();
-    finish(parser)
-}
-
 fn finish<'a>(parser: Parser<'a, impl TokenStream>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let diagnostics = parser.diagnostics.finish();
     if diagnostics.is_empty() {

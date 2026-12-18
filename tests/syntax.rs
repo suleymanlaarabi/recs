@@ -28,7 +28,7 @@ fn invalid(text: &str) -> Vec<Diagnostic> {
 
 #[test]
 fn parses_each_rfc_fragment_and_preserves_the_main_program() {
-    let rfc = include_str!("../rfc.md");
+    let rfc = include_str!("../docs/rfc.md");
     let mut fragments = rfc.split("\n```ecs\n").skip(1).peekable();
     assert!(fragments.peek().is_some());
     for fragment in fragments {
@@ -38,7 +38,7 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
     }
 
     let program =
-        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/main.ecs")).unwrap();
+        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil/main.ecs")).unwrap();
     recs::parse_compact(&program.source(FILE)).unwrap();
     let text = include_str!("support/hit.ecs");
     let input = source(text);

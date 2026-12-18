@@ -17,8 +17,6 @@ use super::graph::Edges;
 
 struct Pass<'a> {
     hir: &'a Hir,
-    #[cfg(feature = "frontend-profile")]
-    work: &'a mut crate::profile::Work,
     out: Analysis,
     diagnostics: &'a mut Diagnostics,
     paths: HashMap<AccessPath, AccessId>,
@@ -55,15 +53,9 @@ enum Event {
     Call(ValueId, DeclId),
 }
 
-pub(super) fn run(
-    hir: &Hir,
-    diagnostics: &mut Diagnostics,
-    #[cfg(feature = "frontend-profile")] work: &mut crate::profile::Work,
-) -> Analysis {
+pub(super) fn run(hir: &Hir, diagnostics: &mut Diagnostics) -> Analysis {
     let mut pass = Pass {
         hir,
-        #[cfg(feature = "frontend-profile")]
-        work,
         out: Analysis::default(),
         diagnostics,
         paths: HashMap::new(),
@@ -113,14 +105,6 @@ pub(super) fn run(
         pass.check_borrows(predecessors.as_ref().unwrap(), definitions);
     }
     pass.schedule();
-    #[cfg(feature = "frontend-profile")]
-    {
-        pass.work.order_nodes = pass.out.slots.len()
-            + pass.out.phases.len()
-            + pass.out.enter_hooks.len()
-            + pass.out.exit_hooks.len();
-        pass.work.order_edges = pass.out.orders.len();
-    }
     pass.reactive();
     pass.transitions();
     pass.finish();

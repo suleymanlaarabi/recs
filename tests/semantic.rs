@@ -14,7 +14,7 @@ fn valid(text: &str) -> Hir {
 
 #[test]
 fn lowers_the_rfc_examples_and_example_program() {
-    for section in include_str!("../rfc.md").split("\n```ecs\n").skip(1) {
+    for section in include_str!("../docs/rfc.md").split("\n```ecs\n").skip(1) {
         let fragment = section.split_once("\n```").unwrap().0;
         let context = support::fragment_context(fragment.lines().next().unwrap());
         let input = [context, &[fragment]].concat().join("\n");
@@ -44,7 +44,7 @@ fn lowers_the_rfc_examples_and_example_program() {
         }
     }
     let program =
-        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/main.ecs")).unwrap();
+        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil/main.ecs")).unwrap();
     recs::lower_compact(&program.source(FileId(7))).unwrap();
     let hir = valid(include_str!("support/hit.ecs"));
     assert!(

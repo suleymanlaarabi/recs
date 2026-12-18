@@ -109,14 +109,6 @@ impl Pass<'_> {
                             .filter(|&next| next != first)
                             .map(|next| (next, true)),
                     );
-                    #[cfg(feature = "frontend-profile")]
-                    {
-                        self.work.flow_edges += 1 + usize::from(second.is_some());
-                    }
-                }
-                #[cfg(feature = "frontend-profile")]
-                {
-                    self.work.flow_nodes += 1;
                 }
             }
             self.conditional = false;

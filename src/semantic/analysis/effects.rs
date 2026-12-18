@@ -12,10 +12,6 @@ impl Pass<'_> {
                 callers.push((callee.index(), (caller, call, conditional)));
             }
         }
-        #[cfg(feature = "frontend-profile")]
-        {
-            self.work.call_edges = callers.len();
-        }
         if callers.is_empty() {
             for summary in &mut self.summaries {
                 summary.effects.extend_from_slice(&summary.direct);
@@ -86,10 +82,6 @@ impl Pass<'_> {
                         let id =
                             self.effect(kind, effect.site, Some((call, id)), effect.conditional);
                         self.summaries[caller].effects.push(id);
-                        #[cfg(feature = "frontend-profile")]
-                        {
-                            self.work.summary_updates += 1;
-                        }
                         if group(caller) == component && !graph.at(caller).is_empty() {
                             pending.push((caller, id));
                         }

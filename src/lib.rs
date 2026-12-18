@@ -1,6 +1,3 @@
-#[cfg(feature = "frontend-profile")]
-pub mod profile;
-
 pub mod source;
 pub mod syntax;
 
