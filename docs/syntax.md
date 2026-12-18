@@ -94,36 +94,17 @@ Each scheduling clause appears at most once, except for `before` and `after`. A 
 
 ## Syntax conformity
 
-[RFC fixtures](tests/syntax.rs) are parsed independently with their original bodies and the declarations they need. The ordering-cycle example is valid syntax and supplies a semantic rejection case. The same test checks the unchanged [main program](main.ecs).
+[RFC fixtures](../tests/syntax.rs) are parsed independently with their original bodies and the declarations they need. The ordering-cycle example is valid syntax and supplies a semantic rejection case. The same test checks the unchanged [Port Soleil scene](../scenes/port-soleil/main.ecs).
 
 | Case | RFC rules | Test and expected result |
 | --- | --- | --- |
-| S01 | [Types and expressions](rfc.md#types-et-expressions) | `preserves_precedence_associativity_and_contiguous_nested_lists` expects the operator hierarchy and independent nested argument ranges. `rejects_invalid_shapes_at_their_tokens` rejects invalid exponents and suffixes. |
-| S02 | [Bodies and control flow](rfc.md#corps-et-contrôle-du-flot) | RFC fixtures and the main program cover both forms of `if let`, loops, borrowing, and statement delimiters. Syntactic errors are anchored at the first unexpected token. |
-| S03 | [Components](rfc.md#composants-et-tags), [globals](rfc.md#constantes-et-état-global), [functions](rfc.md#fonctions) | RFC fixtures accept fields, defaults, globals, parameters, and typed returns. Invalid field, tag, parameter, and initializer shapes are rejected. |
-| S04 | [Entities](rfc.md#entités), [prefabs](rfc.md#prefabs), [dynamic creation](rfc.md#création-dynamique) | RFC fixtures accept world entries, inheritance, spawn with or without a prefab, and separately named or positional data. Missing delimiters and mixed records are rejected. |
-| S05 | [Queries](rfc.md#requêtes), [local queries](rfc.md#requêtes-locales), [change tracking](rfc.md#détection-des-changements) | RFC fixtures accept named or local loops and filter terms. Invalid filter markers and typed terms in named loops are rejected. |
-| S06 | [Relations](rfc.md#relations), [relation data](rfc.md#relations-avec-données), [commands](rfc.md#modifications-structurelles) | RFC fixtures accept pairs, access and member calls. Invalid pair separators and duplicate flags are rejected. |
-| S07 | [Systems](rfc.md#systèmes), [states](rfc.md#états-et-transitions), [events](rfc.md#événements), [phases](rfc.md#phases) | `parses_numeric_units_and_the_full_scheduling_clause_sequence` expects all clauses and both ordering edges in the AST. Extra, moved, and forbidden clauses are rejected. |
-| S08 | [Time](rfc.md#gestion-du-temps), [reactivity](rfc.md#réactivité-automatique) | The grammar defines durations, `every` clauses, projections and change paths. Cadences use the simulation timeline. |
-| S09 | [Strings and interpolation](rfc.md#corps-et-contrôle-du-flot) | `interpolations_share_the_original_source_and_decode_only_on_request` expects preserved UTF-8 spans and nested ASTs. Invalid escapes and unclosed interpolations are rejected. |
-| S10 | Frontend diagnostics and CLI | `recovers_across_lists_blocks_and_declarations_and_bounds_nesting` expects ordered spans and bounded recovery. The [CLI test](tests/cli.rs) checks exit codes, UTF-8 input, streams, and deterministic output. |
-
-## First release measurements
-
-The comparison uses `cargo build --release` and `recs check` without a dump. Nine alternating runs were pinned to the same CPU on an Intel Core Ultra 9 185H after a warm-up. The inputs are generated from these repeated lines.
-
-```text
-Entities, after declaring Position(x: i32, y: i32):
-entity_N { Position: {1, 2} }
-
-Statements, inside system Work after mut sum = 0;:
-sum += max(1, min(2, 3));
-```
-
-| 100,000 items | Median time before → after | Peak RSS before → after | Hardware cache misses before → after |
-| --- | ---: | ---: | ---: |
-| Entities with unique names | 29.92 → 27.99 ms | 48.07 → 43.09 MiB | 69,855 → 61,308 |
-| Statements with repeated names | 26.98 → 24.72 ms | 49.39 → 46.92 MiB | 32,637 → 30,669 |
-
-The baseline is the first functioning parser from this implementation. The comparison covers the combined changes to compact optional IDs, empty list handling, parser dispatch, and input buffer sizing. Branch misses changed from 72,713 to 73,059 for entities and from 8,600 to 8,646 for statements. The statement workload executed 2.8% more branches and used 7.5% fewer user-space cycles. The time includes process startup, reading the source, lexing, and parsing. The profiles used 1,000, 10,000, and 100,000 items. The same run checked diagnostics on files with repeated malformed fields.
+| S01 | [Types and expressions](rfc.md#types-and-expressions) | `preserves_precedence_associativity_and_contiguous_nested_lists` expects the operator hierarchy and independent nested argument ranges. `rejects_invalid_shapes_at_their_tokens` rejects invalid exponents and suffixes. |
+| S02 | [Bodies and control flow](rfc.md#bodies-and-control-flow) | RFC fixtures and the main program cover both forms of `if let`, loops, borrowing, and statement delimiters. Syntactic errors are anchored at the first unexpected token. |
+| S03 | [Components](rfc.md#components-and-tags), [globals](rfc.md#constants-and-global-state), [functions](rfc.md#functions) | RFC fixtures accept fields, defaults, globals, parameters, and typed returns. Invalid field, tag, parameter, and initializer shapes are rejected. |
+| S04 | [Entities](rfc.md#entities), [prefabs](rfc.md#prefabs), [dynamic creation](rfc.md#dynamic-creation) | RFC fixtures accept world entries, inheritance, spawn with or without a prefab, and separately named or positional data. Missing delimiters and mixed records are rejected. |
+| S05 | [Queries](rfc.md#queries), [local queries](rfc.md#local-queries), [change tracking](rfc.md#change-detection) | RFC fixtures accept named or local loops and filter terms. Invalid filter markers and typed terms in named loops are rejected. |
+| S06 | [Relations](rfc.md#relations), [relation data](rfc.md#relations-with-data), [commands](rfc.md#structural-changes) | RFC fixtures accept pairs, access and member calls. Invalid pair separators and duplicate flags are rejected. |
+| S07 | [Systems](rfc.md#systems), [states](rfc.md#states-and-transitions), [events](rfc.md#events), [phases](rfc.md#phases) | `parses_numeric_units_and_the_full_scheduling_clause_sequence` expects all clauses and both ordering edges in the AST. Extra, moved, and forbidden clauses are rejected. |
+| S08 | [Time](rfc.md#time-management), [reactivity](rfc.md#automatic-reactivity) | The grammar defines durations, `every` clauses, projections and change paths. Cadences use the simulation timeline. |
+| S09 | [Strings and interpolation](rfc.md#bodies-and-control-flow) | `interpolations_share_the_original_source_and_decode_only_on_request` expects preserved UTF-8 spans and nested ASTs. Invalid escapes and unclosed interpolations are rejected. |
+| S10 | Frontend diagnostics and CLI | `recovers_across_lists_blocks_and_declarations_and_bounds_nesting` expects ordered spans and bounded recovery. The [CLI test](../tests/cli.rs) checks exit codes, UTF-8 input, streams, and deterministic output. |

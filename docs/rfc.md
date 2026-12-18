@@ -1,10 +1,10 @@
-# RFC 0001 — Langage ECS
+# RFC 0001 — ECS Language
 
-RECS is an ECS language compiled ahead of time to native code. This RFC defines its language and execution guarantees. The [roadmap](ROADMAP.md) describes its implementation.
+RECS is an ECS language compiled ahead of time to native code. This RFC defines its language and execution guarantees. The [roadmap](roadmap.md) describes its implementation.
 
-Le compilateur prépare les accès mémoire, les dépendances et l’ordre des systèmes. Le programmeur décrit le comportement du monde avec des requêtes et des accès ordinaires.
+The compiler prepares memory accesses, dependencies and system order. The programmer describes the behavior of the world with queries and ordinary accesses.
 
-## Premier programme
+## First program
 
 ```ecs
 struct Health(value: u32)
@@ -26,34 +26,34 @@ on Hit(hit) as ApplyHit after Attack {
 }
 ```
 
-The first tick of this program leaves the player with 90 health. [main.ecs](main.ecs) demonstrates the same handler with periodic event producers. Each example below is an independent fragment.
+The first tick of this program leaves the player with 90 health. [hit.ecs](../tests/support/hit.ecs) demonstrates the same handler with periodic event producers. Each example below is an independent fragment.
 
-## Types et expressions
+## Types and expressions
 
-| Type | Règle |
+| Type | Rule |
 | --- | --- |
-| `bool` | `true`, `false` ; conditions strictement booléennes. |
-| `i8`…`i64`, `u8`…`u64` | Entiers signés ou non, avec vérification du débordement et de la division. |
-| `f32`, `f64` | IEEE 754, arrondi au plus proche pair ; NaN et infinis conservés, sans réassociation implicite. |
-| `string` | Texte UTF-8 possédé ; interpolation `"Score: {score}"`. |
-| `duration` | Nanosecondes non signées sur 64 bits ; calculs vérifiés. |
-| `entity` | Handle opaque, composé d'un index et d'une génération. |
+| `bool` | `true`, `false`; conditions are strictly boolean. |
+| `i8`…`i64`, `u8`…`u64` | Signed or unsigned integers, with overflow and division checks. |
+| `f32`, `f64` | IEEE 754, round to nearest even; NaN and infinities preserved, no implicit reassociation. |
+| `string` | Owned UTF-8 text; interpolation `"Score: {score}"`. |
+| `duration` | Unsigned 64-bit nanoseconds; checked arithmetic. |
+| `entity` | Opaque handle made of an index and a generation. |
 
-- Littéraux sans contexte : entier `i32`, décimal `f64`. Un contexte typé fixe leur type ; les suffixes comme `0u32` le rendent explicite.
-- Aucun changement implicite entre types numériques différents ; `value as Type` convertit avec contrôle de plage. Flottant vers entier : troncature vers zéro, NaN et infinis refusés.
-- Priorités décroissantes : accès/appel, unaires `!`/`-`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, comparaisons, égalité, `&&`, `||`. Les opérateurs binaires d'un niveau s'associent à gauche ; `&&` et `||` court-circuitent.
-- Arguments et opérandes évalués de gauche à droite. Les chaînes sont comparées par contenu ; l'interpolation utilise le format décimal canonique indépendant de la langue de l'hôte.
-- Déclarations globales visibles dans tout le fichier ; noms uniques par portée. `let` est immuable, `mut` autorise l'affectation ; un emprunt de composant déduit sa mutabilité des accès.
+- Literals without context: integer `i32`, decimal `f64`. A typed context fixes their type; suffixes such as `0u32` make it explicit.
+- No implicit change between different numeric types; `value as Type` converts with a range check. Float to integer: truncation toward zero, NaN and infinities rejected.
+- Decreasing precedence: access/call, unary `!`/`-`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, comparisons, equality, `&&`, `||`. Binary operators of one level associate to the left; `&&` and `||` short-circuit.
+- Arguments and operands are evaluated from left to right. Strings are compared by content; interpolation uses the canonical decimal format, independent of the host language.
+- Global declarations are visible in the whole file; names are unique per scope. `let` is immutable, `mut` allows assignment; a component borrow infers its mutability from its accesses.
 - `sin(x)`, `cos(x)` and `atan2(y, x)` accept matching `f32` or `f64` operands
   and retain their type. Angles use radians. The two-argument arctangent
   returns the signed angle from +X in [−π, π]. Constant evaluation and
   native math libraries may differ in the last bits.
-- `min` et `max` acceptent deux nombres du même type ; `sqrt` conserve le type flottant de son argument.
-- Fonctions récursives : retour annoté par `-> Type`. Les autres retours sont inférés ; sans valeur retournée, le résultat est `unit`.
-- Paramètre `T` : valeur indépendante ; `&T` : emprunt en lecture ; `&mut T` : emprunt exclusif en écriture. Aucun emprunt ne peut être retourné ou stocké au-delà de l’appel.
-- Les requêtes et `entity[Component]` donnent des alias sans copie. `copy(alias)` produit une valeur indépendante. Passer un alias à un paramètre `T` exige cette copie explicite.
+- `min` and `max` accept two numbers of the same type; `sqrt` retains the float type of its argument.
+- Recursive functions: return annotated with `-> Type`. Other returns are inferred; without a returned value, the result is `unit`.
+- Parameter `T`: independent value; `&T`: read borrow; `&mut T`: exclusive write borrow. No borrow can be returned or stored beyond the call.
+- Queries and `entity[Component]` give aliases without copying. `copy(alias)` produces an independent value. Passing an alias to a `T` parameter requires this explicit copy.
 
-## Corps et contrôle du flot
+## Bodies and control flow
 
 ```ecs
 fn capped_damage(hp: u32, damage: u32) -> u32 {
@@ -76,26 +76,26 @@ system Inspect {
 }
 ```
 
-| Construction | Contrat |
+| Construct | Contract |
 | --- | --- |
-| `{ instructions }` | Bloc avec portée locale ; accolades obligatoires. |
-| `let nom[: Type] = expression;` | Valeur immuable ; `mut` remplace `let` pour une valeur modifiable. |
-| `cible = expression;` | Affectation ; `+=`, `-=`, `*=`, `/=`, `%=` évaluent la cible et lisent son ancienne valeur une seule fois, avant le membre droit. |
-| `expression;` | Appel ou expression dont le résultat est ignoré. |
-| `if condition { ... } else if condition { ... } else { ... }` | Une seule branche ; parties `else` facultatives. |
+| `{ statements }` | Block with a local scope; braces are required. |
+| `let name[: Type] = expression;` | Immutable value; `mut` replaces `let` for a modifiable value. |
+| `target = expression;` | Assignment; `+=`, `-=`, `*=`, `/=`, `%=` evaluate the target and read its old value only once, before the right-hand side. |
+| `expression;` | Call or expression whose result is ignored. |
+| `if condition { ... } else if condition { ... } else { ... }` | A single branch; `else` parts are optional. |
 | `if let name = access { ... }` | Optional component, pair, or query binding. The alias is scoped to the success block. An `else` branch is optional. |
 | `if let a, b = e[A, B] { ... }` | Bind several components of one entity when all are present. |
-| `while condition { ... }` | Condition booléenne réévaluée avant chaque tour. |
-| `for liaisons in Requête { ... }` | Parcours ECS ; forme locale `for liaisons typées { ... }`. |
-| `break;` / `continue;` | Quitter la boucle la plus proche / passer à son prochain tour ; erreur hors boucle. |
-| `return expression;` / `return;` | Quitter une fonction avec une valeur / `unit` ; erreur hors fonction. |
+| `while condition { ... }` | Boolean condition reevaluated before each iteration. |
+| `for bindings in Query { ... }` | ECS traversal; local form `for typed bindings { ... }`. |
+| `break;` / `continue;` | Leave the nearest loop / go to its next iteration; error outside a loop. |
+| `return expression;` / `return;` | Leave a function with a value / `unit`; error outside a function. |
 
-- Les conditions `if` et `while` exigent un `bool`. Les blocs ne produisent pas de valeur ; toutes les sorties d'une fonction retournent le même type et aucun chemin ne peut omettre son retour de valeur.
-- Les liaisons locales sont visibles après leur déclaration, dans leur bloc et ses sous-blocs. Redéclarer dans la même portée est interdit ; une portée imbriquée peut masquer un nom extérieur.
-- `break`, `continue` et `return` libèrent les emprunts quittés ; ils ne publient pas les commandes. La publication reste à la fin du système ou du lot.
-- Les instructions simples finissent par `;` ; aucun `;` après un bloc de contrôle. `emit`, `transition`, `despawn` et `stop` sont aussi des instructions, décrites plus bas.
-- Identifiants : lettres ASCII ou `_`, puis lettres, chiffres ou `_` ; mots-clés réservés. Commentaires `//` jusqu'à la fin de ligne et `/* ... */` sans imbrication.
-- Chaînes entre guillemets doubles ; échappements `\\`, `\"`, `\n`, `\r`, `\t`, `\{`, `\}`. Une interpolation `{expression}` utilise les mêmes expressions typées que le reste du langage ; booléens, nombres, durées et chaînes sont formatables, les autres types sont refusés.
+- `if` and `while` conditions require a `bool`. Blocks produce no value; all exits of a function return the same type and no path can omit its value return.
+- Local bindings are visible after their declaration, in their block and its sub-blocks. Redeclaring in the same scope is forbidden; a nested scope can shadow an outer name.
+- `break`, `continue` and `return` release the borrows they leave; they do not publish commands. Publication remains at the end of the system or batch.
+- Simple statements end with `;`; no `;` follows a control block. `emit`, `transition`, `despawn` and `stop` are also statements, described below.
+- Identifiers: ASCII letters or `_`, then letters, digits or `_`; keywords are reserved. Comments: `//` to the end of the line and `/* ... */` without nesting.
+- Strings use double quotes; escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\{`, `\}`. An interpolation `{expression}` uses the same typed expressions as the rest of the language; booleans, numbers, durations and strings can be formatted, other types are rejected.
 
 ### Lexical and syntactic details
 
@@ -121,7 +121,7 @@ system ShowScore in Startup {
 - Output happens at the call, including inside functions, systems, event handlers and hooks. Each executed call writes, including calls repeated by a loop. Initializers and pure calculations cannot perform this effect, including through a function call.
 - A write or flush failure is fatal and diagnosed at the call. Bytes already written remain visible.
 
-## Composants et tags
+## Components and tags
 
 ```ecs
 struct Position(x: f32, y: f32)
@@ -135,7 +135,7 @@ tag Enemy()
 tag Player()
 ```
 
-## Constantes et état global
+## Constants and global state
 
 ```ecs
 const DELTA_TIME: f32 = 0.016;
@@ -145,12 +145,12 @@ mut selected = player;
 player {}
 ```
 
-- Une `const` est évaluée à la compilation. Elle peut référencer d’autres constantes déclarées n’importe où dans le fichier. Un cycle entre constantes ou champs par défaut, ou un calcul de constante invalide, est une erreur de compilation.
-- Les initialiseurs de déclaration utilisent les littéraux, les constantes, les opérations intégrées et les constructions de valeurs. Ceux des globales `mut`, des entités, des prefabs et des champs par défaut peuvent aussi utiliser les handles des entités statiques.
+- A `const` is evaluated at compile time. It can reference other constants declared anywhere in the file. A cycle between constants or default fields, or an invalid constant calculation, is a compile error.
+- Declaration initializers use literals, constants, built-in operations and value constructions. Initializers of `mut` globals, entities, prefabs and default fields can also use static entity handles.
 - Initializers and field defaults can call `const fn` and the constant built-ins. World access, mutable globals, time, state, and ordinary function calls are forbidden. Use a `Startup` system to compute a value from the world.
-- Les accès aux globales pendant l’exécution participent à l’analyse des dépendances.
+- Global accesses during execution take part in dependency analysis.
 
-## Entités
+## Entities
 
 ```ecs
 player {
@@ -167,7 +167,7 @@ wall {
 
 The compiler prepares defaults, prefab templates, global initializers and initial entity data. At startup, the executable reserves all static entity handles before materializing those values and installing components and relations. A relation can therefore target an entity declared later. It validates the complete world before derivations and entry hooks. An invalid initial calculation prevents startup and is diagnosed at its expression.
 
-## Accès aux composants d'une entité
+## Entity component access
 
 ```ecs
 system HealPlayer {
@@ -177,9 +177,9 @@ system HealPlayer {
 }
 ```
 
-- `entity[Component]` emprunte le composant, sans copie.
-- Entité supprimée ou composant absent : le bloc est ignoré.
-- Lectures, écritures et conflits d'emprunt sont vérifiés automatiquement.
+- `entity[Component]` borrows the component, without copying.
+- Despawned entity or absent component: the block is skipped.
+- Reads, writes and borrow conflicts are checked automatically.
 
 ## Prefabs
 
@@ -202,9 +202,9 @@ enemy : Monster {
 }
 ```
 
-- Héritage simple, sans cycle ; l'instance surcharge les valeurs héritées.
-- Champ omis : valeur déclarée par défaut, sinon erreur. Les initialisations sont positionnelles ou nommées, sans mélange.
-- Chaque déclaration liste chaque composant ou paire `(relation, cible)` au plus une fois. Après application des surcharges, les relations respectent `exclusive` et `acyclic`.
+- Single inheritance, without cycles; the instance overrides inherited values.
+- Omitted field: declared default value, otherwise an error. Initializations are positional or named, not mixed.
+- Each declaration lists each component or `(relation, target)` pair at most once. After overrides are applied, relations respect `exclusive` and `acyclic`.
 - The compiler prepares the prefab template once. Each instance receives independent values. `spawn` evaluates its overrides when it issues the command.
 
 ### Entity trees
@@ -284,7 +284,7 @@ system Inspect in Startup {
   diagnose a budget failure at its source.
 
 
-## Requêtes
+## Queries
 
 ```ecs
 query Movable(pos: Position, vel: Velocity, !NoIntegrate)
@@ -294,7 +294,7 @@ query AllPositions(pos: Position)
 query OptionalHealth(pos: Position, hp: ?Health)
 ```
 
-`!` exclut un composant. `?` rend sa présence facultative. Les accès en lecture et écriture sont déduits de chaque utilisation.
+`!` excludes a component. `?` makes its presence optional. Read and write accesses are inferred from each use.
 
 A loop can request a read borrow with `for &position in Positions` or allow
 writes with `for &mut position in Positions`. A local query places the same
@@ -315,7 +315,7 @@ optional `else` branch. Only attempted accesses contribute dependencies.
 Borrow conflicts remain errors. All aliases are scoped to the success block
 and refer to the original data. No partial binding survives a failed check.
 
-## Systèmes
+## Systems
 
 ```ecs
 system Move {
@@ -332,12 +332,12 @@ system Gravity before Move {
 }
 ```
 
-- Par défaut : une exécution par passage de la phase, donc une fois par tick dans `Update`.
-- `before` / `after` : ordre d'exécution.
-- `when` : condition d'activation.
-- `when changed` / `every` : déclenchement réactif ou périodique.
+- By default: one execution per pass of the phase, so once per tick in `Update`.
+- `before` / `after`: execution order.
+- `when`: activation condition.
+- `when changed` / `every`: reactive or periodic trigger.
 
-## États et transitions
+## States and transitions
 
 ```ecs
 state Game {
@@ -365,16 +365,16 @@ on StartGame(start) when Game.Menu {
 }
 ```
 
-- Une variante active par machine ; la première est l'état initial.
-- `transition` s'applique à la fin du système ou du lot courant.
-- Ordre : sortie → changement d'état → entrée → notifications.
-- Les hooks d'entrée de l'état initial s'exécutent au démarrage.
-- Revenir vers l'état actif ne rejoue pas les hooks.
-- Demandes identiques regroupées ; destinations contradictoires pour une même machine dans une même vague refusées avant ses hooks de sortie.
-- Changer d'état ne détruit aucune entité automatiquement.
+- One active variant per machine; the first one is the initial state.
+- `transition` applies at the end of the current system or batch.
+- Order: exit → state change → entry → notifications.
+- Entry hooks of the initial state run at startup.
+- Returning to the active state does not replay hooks.
+- Identical requests are merged; conflicting destinations for the same machine in the same wave are rejected before its exit hooks.
+- Changing state never destroys an entity automatically.
 
-Les conditions se combinent : `when Game.Playing && Connection.Online`.
-Pour ordonner des hooks, on peut les nommer :
+Conditions combine: `when Game.Playing && Connection.Online`.
+To order hooks, name them:
 
 ```ecs
 on enter Game.Menu as BuildMenu {
@@ -386,7 +386,7 @@ on enter Game.Menu as FocusMenu after BuildMenu {
 }
 ```
 
-### Une transition depuis un hook
+### A transition from a hook
 
 ```ecs
 on enter Game.Menu as SkipMenu {
@@ -398,15 +398,15 @@ on enter Game.Playing as Begin {
 }
 ```
 
-- Une vague regroupe les demandes du système ou lot initial ; la suivante regroupe celles de tous les hooks de la vague précédente. Aucun appel récursif de hook.
-- Pour chaque vague : tous les hooks de sortie → changement de toutes les machines concernées → tous les hooks d'entrée. Une sortie lit les anciens états ; une entrée lit les nouveaux.
-- Chaque hook termine son corps puis applique ses commandes structurelles : un hook ordonné après lui voit ses écritures et ses entités créées. Ses demandes de transition attendent la vague suivante.
+- A wave groups the requests of the initial system or batch; the next wave groups those of all hooks of the previous wave. No recursive hook call.
+- For each wave: all exit hooks → change of all affected machines → all entry hooks. An exit reads the old states; an entry reads the new ones.
+- Each hook finishes its body and then applies its structural commands: a hook ordered after it sees its writes and its created entities. Its transition requests wait for the next wave.
 - Within the exit stage or the entry stage of a wave, `before` and `after` constrain hook execution. The relative order of hooks left unordered is unspecified, including when they write the same data.
-- Deux hooks demandant des destinations différentes pour la même machine provoquent une erreur, même s'ils sont ordonnés ; aucun « dernier gagnant ». Une demande vers l'état déjà actif est ignorée.
-- Les vagues se terminent avant la mise à jour des cadences, les notifications et les événements. L’activation des cadences et l’éligibilité des événements utilisent les états finaux. Les dérivations restent lisibles à jour dans les hooks, sans réveiller les réactions entre deux vagues.
-- Ces règles s'appliquent aussi aux hooks initiaux. Chaque publication autorise au plus 1 024 vagues de transitions par défaut ; dépasser cette limite arrête le programme avec la chaîne de machines et de hooks. La limite se configure avec `--max-transition-waves N` à la compilation, pour un entier strictement positif.
+- Two hooks requesting different destinations for the same machine cause an error, even if they are ordered; there is no "last one wins". A request for the already active state is ignored.
+- Waves finish before the cadence update, notifications and events. Cadence activation and event eligibility use the final states. Derivations remain readable and up to date in hooks, without waking reactions between two waves.
+- These rules also apply to initial hooks. Each publication allows at most 1,024 transition waves by default; exceeding this limit stops the program with the chain of machines and hooks. The limit is configured with `--max-transition-waves N` at compilation, for a strictly positive integer.
 
-## Gestion du temps
+## Time management
 
 ```ecs
 system Physics every 16ms when Game.Playing {
@@ -449,7 +449,7 @@ system Refresh every 100ms when Game.Playing && changed score {
 
 A deadline with no pending change passes without invoking the body. A pending change remains until the reaction handles it. Cadence clauses apply to systems and phases. Hooks run during their triggering publications. Event handlers run at their phase slots. Cadences run at frame boundaries with work due.
 
-## Requêtes locales
+## Local queries
 
 ```ecs
 system Stop {
@@ -460,9 +460,9 @@ system Stop {
 }
 ```
 
-Une requête utilisée une seule fois peut être déclarée directement dans une boucle.
+A query used only once can be declared directly in a loop.
 
-## Fonctions
+## Functions
 
 ```ecs
 fn length(v: &Velocity) {
@@ -487,11 +487,11 @@ system Acceleration {
 }
 ```
 
-- La signature fixe le passage d'argument, pour une valeur locale comme pour un composant.
-- `&value` prête en lecture ; `&mut value` prête en écriture. Les champs restent accessibles avec `.`.
-- Une valeur locale passée à `T` est copiée sémantiquement ; les références ne sont jamais insérées implicitement.
-- `copy` copie les champs et le contenu des chaînes, sans partager de données mutables.
-- Types de retour et effets des fonctions inférés, y compris à travers les emprunts.
+- The signature fixes how an argument is passed, for a local value as for a component.
+- `&value` lends for reading; `&mut value` lends for writing. Fields remain accessible with `.`.
+- A local value passed to `T` is copied semantically; references are never inserted implicitly.
+- `copy` copies fields and string contents, without sharing mutable data.
+- Function return types and effects are inferred, including through borrows.
 
 A `const fn` takes parameters by value. It may read constants, build values,
 update local variables, branch, loop, and call other constant functions. A call
@@ -505,7 +505,7 @@ An `inline fn` requires native inlining at direct call sites, including in
 unoptimized builds. It can also be declared `inline const fn`. A function
 in a recursive call group cannot require inlining.
 
-### Durée des emprunts
+### Borrow duration
 
 ```ecs
 system HealTwice {
@@ -518,10 +518,10 @@ system HealTwice {
 }
 ```
 
-- Sur une même donnée, plusieurs emprunts en lecture ou un seul en écriture. Un emprunt du composant ou de la paire entière couvre ses champs. Les emprunts explicites de champs distincts sont disjoints.
-- L’emprunt commence à la liaison d’un alias de boucle ou de `if let`, ou à l’évaluation de `&` ou `&mut`. Hors passage d’argument, il se termine dès qu’aucun chemin encore possible ne réutilise l’alias, au plus tard à la sortie de son bloc ou tour de boucle.
-- `&` et `&mut` peuvent réemprunter par un alias existant. Pendant le réemprunt, les accès incompatibles par l’alias d’origine sont suspendus. Un argument emprunté reste réservé jusqu’au retour de l’appel, y compris pendant l’évaluation des autres arguments.
-- Un conflit prouvé est signalé à la compilation avec les deux accès. Si le conflit dépend de l’identité à l’exécution, le contrôle précède le second emprunt. Une absence reste un `if let` non satisfait. Les accès prouvés compatibles se passent de contrôle dynamique.
+- On the same data, several read borrows or a single write borrow. A borrow of the whole component or pair covers its fields. Explicit borrows of distinct fields are disjoint.
+- The borrow starts when a loop or `if let` alias is bound, or when `&` or `&mut` is evaluated. Outside argument passing, it ends as soon as no remaining possible path reuses the alias, at the latest when its block or loop iteration exits.
+- `&` and `&mut` can reborrow through an existing alias. During the reborrow, incompatible accesses through the original alias are suspended. A borrowed argument stays reserved until the call returns, including during the evaluation of the other arguments.
+- A proven conflict is reported at compile time with both accesses. If the conflict depends on runtime identity, the check precedes the second borrow. An absence remains an unsatisfied `if let`. Accesses proven compatible need no dynamic check.
 - A conditional acquisition reached through a function is checked when that acquisition executes, including when the caller provides a known entity.
 
 ## Relations
@@ -548,19 +548,19 @@ system Follow {
 }
 ```
 
-- Une paire `(relation, cible)` est unique par source ; plusieurs cibles sont autorisées.
+- A `(relation, target)` pair is unique per source; several targets are allowed.
 - In a query, `(Link, = entity)` filters by a static entity. `(Link, as target)` binds each matched target. `(Link, _)` matches any target without binding it. Excluded terms use `=` or `_`.
-- Supprimer une entité retire ses relations entrantes et sortantes, sans supprimer les autres entités.
-- Ajouter une paire existante remplace ses données ; retirer une paire absente ne fait rien.
+- Despawning an entity removes its incoming and outgoing relations, without despawning the other entities.
+- Adding an existing pair replaces its data; removing an absent pair does nothing.
 
 ```ecs
 relation Parent() exclusive acyclic
 ```
 
-`exclusive` limite à une cible par source : un ajout remplace l'ancienne paire.
-`acyclic` refuse tout ajout créant un cycle, y compris une boucle vers soi, avant son application.
+`exclusive` limits each source to one target: an addition replaces the old pair.
+`acyclic` rejects any addition that creates a cycle, including a self-loop, before it is applied.
 
-## Relations avec données
+## Relations with data
 
 ```ecs
 relation Damages(amount: u32)
@@ -580,10 +580,10 @@ system ApplyDamage {
 }
 ```
 
-- `source: entity` lie toujours l'entité parcourue ; `victim` lie la cible de `Damages`.
-- `d` emprunte les données de cette paire. Une ligne est produite par paire correspondante.
-- La boucle reprend les liaisons dans l'ordre de la requête : source, données, cible.
-- Une liaison cible ne peut pas être redéclarée comme source ; une collision de noms est une erreur.
+- `source: entity` always binds the traversed entity; `victim` binds the target of `Damages`.
+- `d` borrows the data of this pair. One row is produced per matching pair.
+- The loop takes the bindings in query order: source, data, target.
+- A target binding cannot be redeclared as a source; a name collision is an error.
 
 Each source contributes one choice per matching pair for each pair term.
 A fixed target contributes at most one choice. A required term with no choice
@@ -592,7 +592,7 @@ and target binding. An excluded term skips the source if any pair matches.
 When several pair terms contribute choices, the query emits one row for each
 combination. Component terms apply to the source for every combination.
 
-### Lire et modifier une paire
+### Reading and modifying a pair
 
 ```ecs
 system ConfigureTrap {
@@ -608,13 +608,13 @@ system WeakenTrap after ConfigureTrap {
 }
 ```
 
-- `source[(Relation, cible)]` emprunte une paire précise, comme `source[Component]` ; cible ou source supprimée, paire absente : échec de `if let`. Les accès participent aux emprunts, conflits et dépendances réactives.
-- `source.add((Relation, cible), {champs})` ajoute ou remplace les données complètes. Champs positionnels ou nommés, sans mélange ; champs omis selon leurs valeurs par défaut. Sans données explicites, tous les champs doivent avoir un défaut ; une relation sans données utilise simplement `add((Relation, cible))`.
-- `source.remove((Relation, cible))` retire uniquement cette paire ; paire absente, source ou cible déjà supprimée : sans effet.
-- `add` et `remove` sont différés à la publication. Modifier un champ emprunté est immédiat et notifie à la publication, comme un composant ; aucune création implicite lors d'une lecture.
-- À l'application d'un ajout, source et cible doivent exister, y compris si elles proviennent d'un `spawn` antérieur du même lot. Les contraintes `exclusive` et `acyclic` sont vérifiées contre le résultat des commandes précédentes ; un remplacement exclusif est validé avant de retirer l'ancienne cible.
+- `source[(Relation, target)]` borrows a specific pair, like `source[Component]`; despawned target or source, or absent pair: `if let` fails. The accesses take part in borrows, conflicts and reactive dependencies.
+- `source.add((Relation, target), {fields})` adds or replaces the complete data. Positional or named fields, not mixed; omitted fields use their default values. Without explicit data, all fields must have a default; a relation without data simply uses `add((Relation, target))`.
+- `source.remove((Relation, target))` removes only this pair; absent pair, or source or target already despawned: no effect.
+- `add` and `remove` are deferred to publication. Modifying a borrowed field is immediate and notifies at publication, like a component; a read never creates anything implicitly.
+- When an addition is applied, source and target must exist, including when they come from an earlier `spawn` in the same batch. The `exclusive` and `acyclic` constraints are checked against the result of the preceding commands; an exclusive replacement is validated before the old target is removed.
 
-## Création dynamique
+## Dynamic creation
 
 ```ecs
 system Spawn {
@@ -630,7 +630,7 @@ system Spawn {
 - `spawn Prefab { ... }` starts with the named prefab and applies the entries as overrides. Both forms return an `entity`. Entry values and relation targets are evaluated when the command is issued.
 - A spawn site fixes its component, tag and relation types at compilation. A loop or branch can determine how many times a site runs. Later structural commands can change the entity's composition.
 
-## Modifications structurelles
+## Structural changes
 
 ```ecs
 system Freeze {
@@ -651,13 +651,13 @@ system Cleanup after Freeze {
 }
 ```
 
-- Commandes structurelles appliquées dans leur ordre d'émission à la fin du système ou du lot ; la composition des requêtes reste celle précédant cette publication.
-- `spawn` réserve un handle immédiatement ; ses composants deviennent visibles à la publication. Les commandes suivantes peuvent utiliser ce handle.
-- `add` remplace un composant déjà présent ; `remove` absent et `despawn` répété sont sans effet. Les autres mutations sur une entité supprimée sont des erreurs.
-- Un handle périmé ne désigne jamais une nouvelle entité ; une génération épuisée retire définitivement son emplacement.
-- Un délai n'est supprimé que si toutes les observations restent identiques.
+- Structural commands are applied in their emission order at the end of the system or batch; query composition stays as it was before this publication.
+- `spawn` reserves a handle immediately; its components become visible at publication. Later commands can use this handle.
+- `add` replaces a component that is already present; removing an absent component and repeating `despawn` have no effect. Other mutations on a despawned entity are errors.
+- A stale handle never designates a new entity; an exhausted generation permanently retires its slot.
+- A delay is removed only if all observations remain identical.
 
-### Écrire, puis publier
+### Write, then publish
 
 ```ecs
 mut health: u32 = 100;
@@ -671,14 +671,14 @@ system Defeat {
 }
 ```
 
-- Une affectation modifie immédiatement la valeur : les lectures suivantes du système ou du lot voient cette écriture, y compris via une fonction ou un alias valide.
-- Une dérivation invalidée est recalculée si elle est lue dans ce même corps. Ses lectures pures peuvent réemprunter temporairement en lecture les sources déjà empruntées en écriture dans la chaîne d’appels courante. Ces lectures se terminent avec le calcul, avant la reprise du corps.
-- À la publication : commandes structurelles → transitions et hooks → mise à jour des cadences → stabilisation des dérivations → mise à disposition des notifications et événements.
-- Plusieurs écritures dans un même corps produisent une notification regroupée. Les sources notifient même si elles retrouvent leur valeur initiale ; les dérivations comparent leur résultat final au dernier résultat publié, sans exposer les résultats intermédiaires aux abonnés.
-- Les autres systèmes observent le résultat après publication, selon leur ordre. La publication ne constitue pas une transaction : une erreur n'annule aucune écriture déjà effectuée.
-- Une publication sans effet en attente franchit son point d’ordre par un test local. Le compilateur supprime ce test quand les effets du corps prouvent que le point est vide. Une publication avec travail ne consulte que les commandes, transitions, cadences, dérivations et lots concernés.
+- An assignment modifies the value immediately: later reads in the system or batch see this write, including through a function or a valid alias.
+- An invalidated derivation is recomputed if it is read in the same body. Its pure reads can temporarily reborrow for reading the sources already borrowed for writing in the current call chain. These reads end with the calculation, before the body resumes.
+- At publication: structural commands → transitions and hooks → cadence update → derivation stabilization → notifications and events become available.
+- Several writes in the same body produce one merged notification. Sources notify even if they return to their initial value; derivations compare their final result with the last published result, without exposing intermediate results to subscribers.
+- Other systems observe the result after publication, according to their order. Publication is not a transaction: an error does not undo any write already performed.
+- A publication with no pending effect passes its order point with a local test. The compiler removes this test when the body's effects prove that the point is empty. A publication with work consults only the affected commands, transitions, cadences, derivations and batches.
 
-## Détection des changements
+## Change detection
 
 ```ecs
 query ChangedPositions(pos: changed Position)
@@ -690,14 +690,14 @@ system Sync {
 }
 ```
 
-- Chaque système, handler ou hook garde un curseur par requête nommée ou déclaration de requête locale. Les parcours via une fonction partagent le curseur du consommateur. Un `derive` refuse ce filtre, car il dépend de l’historique d’exécution d’un consommateur.
-- Une invocation fige la fenêtre de changements jusqu’à sa publication. Dans un handler ou un système par entité, cette fenêtre reste la même pour tout le lot. Deux parcours de `ChangedPositions` dans cette fenêtre sélectionnent les mêmes lignes. Leurs valeurs restent lisibles à jour après une écriture.
-- Au succès de l’invocation, chaque requête parcourue acquitte les publications visibles à l’entrée, y compris si le parcours est vide ou interrompu par `break`. Une requête ignorée garde son curseur. Les écritures publiées par l’invocation restent éligibles au prochain passage.
-- Au premier parcours, toutes les lignes correspondant aux filtres sont éligibles. Un composant ajouté compte comme modifié, un composant retiré sort de la requête. Toute écriture publiée au composant observé compte, même si sa valeur reste identique.
-- L’index garde la dernière version publiée par entité vivante et composant suivi. Réécrire le composant remplace cette entrée, quel que soit le retard des consommateurs. Un retrait supprime l’entrée, une migration qui conserve le composant garde sa version et un ajout reçoit une nouvelle version.
-- Après le premier parcours, un curseur à jour donne un résultat vide directement. Pour une fenêtre clairsemée, la requête part des entrées plus récentes que le curseur et applique ses filtres sur ces candidats. Le premier parcours et les fenêtres denses disposent d’un parcours contigu.
+- Each system, handler or hook keeps one cursor per named query or local query declaration. Traversals through a function share the consumer's cursor. A `derive` rejects this filter, because it depends on a consumer's execution history.
+- An invocation freezes the change window until its publication. In a handler or a per-entity system, this window stays the same for the whole batch. Two traversals of `ChangedPositions` in this window select the same rows. Their values remain readable and up to date after a write.
+- When the invocation succeeds, each traversed query acknowledges the publications visible at entry, including when the traversal is empty or interrupted by `break`. A skipped query keeps its cursor. Writes published by the invocation remain eligible for the next pass.
+- On the first traversal, all rows that match the filters are eligible. An added component counts as changed; a removed component leaves the query. Any published write to the observed component counts, even if its value stays identical.
+- The index keeps the last published version per live entity and tracked component. Rewriting the component replaces this entry, however far behind the consumers are. A removal deletes the entry, a migration that keeps the component keeps its version, and an addition receives a new version.
+- After the first traversal, an up-to-date cursor gives an empty result directly. For a sparse window, the query starts from the entries newer than the cursor and applies its filters to these candidates. The first traversal and dense windows use a contiguous traversal.
 
-## Réactivité automatique
+## Automatic reactivity
 
 ```ecs
 mut health: u32 = 100;
@@ -713,30 +713,30 @@ system UpdateTitle when changed score {
 }
 ```
 
-**`derive` calcule une valeur.**
+**`derive` computes a value.**
 
-- Lecture seule, type inféré, dépendances suivies automatiquement.
-- Calcul pur : aucun effet sur le monde ; les calculs locaux restent autorisés.
-- Recalcul avant observation si une dépendance est invalidée.
-- Résultat identique : les abonnés ne sont pas réveillés. `health` passe de 100 à 99 ? `alive` reste vrai.
-- Résultat possédé et comparable ; chaînes comparées par contenu, structures par champs, flottants par bits.
-- Dérivations globales ou par entité ; cycles de calcul refusés. Types sans comparaison définie et résultats empruntés refusés.
+- Read-only, inferred type, dependencies tracked automatically.
+- Pure calculation: no effect on the world; local calculations remain allowed.
+- Recomputed before observation if a dependency is invalidated.
+- Identical result: subscribers are not woken. `health` goes from 100 to 99? `alive` stays true.
+- Owned and comparable result; strings compared by content, structures by fields, floats by bits.
+- Global or per-entity derivations; calculation cycles are rejected. Types without defined comparison and borrowed results are rejected.
 
-**`when changed` déclenche une action.**
+**`when changed` triggers an action.**
 
-- Une première exécution initialise la sortie.
-- Seules les sources après `changed` déclenchent le système.
-- Plusieurs sources : `when changed (score, alive)`.
-- Les notifications en attente sont regroupées ; une réaction s’exécute au plus une fois par passage de sa phase, ou par échéance si elle est périodique. Une modification après son exécution attend le passage suivant.
-- Une condition d'état inactive conserve le besoin d'actualisation pour la reprise.
-- Une réaction ne peut pas modifier directement ou indirectement ses propres sources.
+- A first execution initializes the output.
+- Only the sources after `changed` trigger the system.
+- Several sources: `when changed (score, alive)`.
+- Pending notifications are merged; a reaction runs at most once per pass of its phase, or per deadline if it is periodic. A change after its execution waits for the next pass.
+- An inactive state condition keeps the need for refresh until resumption.
+- A reaction cannot modify its own sources, directly or indirectly.
 
-Une lecture dérivée reflète les écritures déjà effectuées ; elle ne fait jamais avancer un système producteur.
-Une réaction attend un créneau compatible avec sa phase, sa cadence et ses contraintes d'ordre. Si ce créneau est passé, son invalidation attend le prochain passage.
-Une notification est acquittée après exécution réussie.
-Pour conserver chaque occurrence plutôt que la dernière valeur, utiliser un événement.
+A derived read reflects the writes already performed; it never moves a producer system forward.
+A reaction waits for a slot compatible with its phase, its cadence and its ordering constraints. If this slot has passed, its invalidation waits for the next pass.
+A notification is acknowledged after successful execution.
+To keep each occurrence rather than the last value, use an event.
 
-### L'ordre explicite prime
+### Explicit order takes precedence
 
 ```ecs
 mut score: u32 = 0;
@@ -749,11 +749,11 @@ system Increase { score += 1; }
 system ReadAfter after Increase { seenAfter = doubled; }
 ```
 
-Premier tick : `seenBefore = 0`, puis `score = 1`, puis `seenAfter = 2`.
-Le calcul de `doubled` ne déplace pas `Increase` avant `ReadBefore`. Au deuxième tick, les lectures donnent respectivement 2 et 4.
+First tick: `seenBefore = 0`, then `score = 1`, then `seenAfter = 2`.
+Computing `doubled` does not move `Increase` before `ReadBefore`. On the second tick, the reads give 2 and 4 respectively.
 The read of `doubled` follows the schedule. Without a constraint placing a reader relative to `Increase`, it may observe either the previous value or the value published by `Increase`.
 
-### Une UI qui suit la sélection
+### A UI that follows the selection
 
 ```ecs
 mut selected = player;
@@ -773,17 +773,17 @@ system UpdateInspector when changed (selected, selectedHealth) {
 }
 ```
 
-- Le calcul suit la sélection, la présence de `Health` et son champ `value`.
-- Changer de cible remplace les anciens abonnements ; supprimer la cible invalide le calcul.
-- Observer aussi `selected` actualise l'UI même si deux cibles ont les mêmes points de vie.
-- Ici, un composant absent donne zéro ; on peut dériver sa présence pour distinguer les cas.
+- The calculation follows the selection, the presence of `Health` and its `value` field.
+- Changing the target replaces the old subscriptions; despawning the target invalidates the calculation.
+- Also observing `selected` refreshes the UI even if two targets have the same health.
+- Here, an absent component gives zero; its presence can be derived to distinguish the cases.
 
-Les dérivations suivent aussi les branches actives, les relations et les changements de composition des requêtes.
-Une agrégation peut encore reparcourir sa requête lors du recalcul.
+Derivations also follow active branches, relations and changes in query composition.
+An aggregation can still traverse its query again during recomputation.
 
-Les chaînes et l'interpolation font partie du langage. Le formatage s'exécute seulement lors de l'actualisation ; les widgets et le rendu restent à la charge de l'application.
+Strings and interpolation are part of the language. Formatting runs only during refresh; widgets and rendering remain the application's responsibility.
 
-### Une UI avec plusieurs éléments
+### A UI with several items
 
 ```ecs
 struct Item(name: string, count: u32)
@@ -799,15 +799,15 @@ system UpdateRow for (view: ItemView, text: Text) when changed view {
 }
 ```
 
-- `derive ... for (...)` crée un composant calculé en lecture seule sur chaque entité correspondante ; ses champs sont inférés.
-- Filtres, tags, exclusions et optionnels sont ceux des requêtes locales. Une projection n'accepte pas de parcours de relations produisant plusieurs lignes par entité ; elle peut lire une cible depuis une fonction pure.
-- Chaque entité possède son résultat et ses abonnements. Les champs inchangés ne notifient pas leurs lecteurs.
-- Une entrée ajoutée initialise la projection ; perdre un composant requis retire la projection ; détruire l'entité libère son suivi. Les changements se stabilisent avant les observateurs de la publication.
-- Les alias de requête et `entity[ItemView]` désignent la projection de cette entité. Chaque lecture récupère la valeur courante, même via un paramètre `&` déjà emprunté. `copy(view)` capture la valeur courante dans une copie indépendante. `&mut`, `add` et `remove` sont refusés sur une projection.
-- `system ... for (...)` exécute son corps pour chaque ligne éligible. `changed view` suit uniquement cette ligne ; `changed view.label` observe un champ précis.
-- Une nouvelle ligne s'exécute une première fois, y compris si `Text` est ajouté après `ItemView`. Quitter la requête supprime son suivi ; y revenir réinitialise la réaction.
-- Les modifications sont regroupées par ligne. Les lignes inactives gardent leur invalidation jusqu’à la reprise ; les écritures dans `Text` ne déclenchent pas cette réaction.
-- Les lignes traitées forment un lot : commandes et événements sont publiés à sa fin. Avec `every`, un même échéancier déclenche le système et seules ses lignes invalidées sont traitées.
+- `derive ... for (...)` creates a read-only computed component on each matching entity; its fields are inferred.
+- Filters, tags, exclusions and optional terms are those of local queries. A projection does not accept relation traversals that produce several rows per entity; it can read a target from a pure function.
+- Each entity owns its result and its subscriptions. Unchanged fields do not notify their readers.
+- An added input initializes the projection; losing a required component removes the projection; destroying the entity frees its tracking. Changes stabilize before the publication's observers.
+- Query aliases and `entity[ItemView]` designate this entity's projection. Each read fetches the current value, even through an already borrowed `&` parameter. `copy(view)` captures the current value in an independent copy. `&mut`, `add` and `remove` are rejected on a projection.
+- `system ... for (...)` runs its body for each eligible row. `changed view` tracks only this row; `changed view.label` observes a specific field.
+- A new row runs a first time, including when `Text` is added after `ItemView`. Leaving the query deletes its tracking; returning to it resets the reaction.
+- Changes are merged per row. Inactive rows keep their invalidation until resumption; writes to `Text` do not trigger this reaction.
+- The processed rows form a batch: commands and events are published at its end. With `every`, a single schedule triggers the system and only its invalidated rows are processed.
 
 ```ecs
 system Restock for (item: Item, view: ItemView) before UpdateRow {
@@ -818,28 +818,28 @@ system Restock for (item: Item, view: ItemView) before UpdateRow {
 }
 ```
 
-Une écriture sur une dépendance invalide la valeur de la ligne. La prochaine lecture la recalcule à la demande, puis les lectures suivantes réutilisent le cache jusqu’à une nouvelle invalidation. La composition de la projection et ses notifications évoluent à la publication. Le compilateur peut lire le cache directement tant qu’il prouve qu’aucune écriture ne l’a invalidé.
+A write to a dependency invalidates the row's value. The next read recomputes it on demand, then later reads reuse the cache until a new invalidation. The projection's composition and its notifications change at publication. The compiler can read the cache directly as long as it proves that no write has invalidated it.
 
-## Événements
+## Events
 
-Le [premier programme](#premier-programme) émet un `Hit` et le traite avec `on Hit(hit)`.
+The [first program](#first-program) emits a `Hit` and handles it with `on Hit(hit)`.
 
-- `emit` met en tampon ; chaque publication productrice forme un lot par type d’événement. `on` exécute son corps une fois par événement de ce lot.
+- `emit` buffers; each producing publication forms one batch per event type. `on` runs its body once per event of this batch.
 - Several producers may emit the same event without an ordering constraint between them. The relative order of their batches is unspecified whenever the schedule leaves those publications unordered, including when periodic systems share a deadline. Use `before` or `after` to order those producers when the order matters.
-- Publication après les commandes structurelles et les transitions du producteur.
-- Chaque consommateur éligible reçoit chaque événement une fois ; la lecture ne prive pas les autres.
-- `when` fixe l'éligibilité à la publication, pour tout le lot. Un consommateur inactif à cet instant ne reçoit pas ce lot ; un changement d'état ultérieur ne retire pas un lot déjà accepté.
+- Publication happens after the producer's structural commands and transitions.
+- Each eligible consumer receives each event once; reading does not deprive the others.
+- `when` fixes eligibility at publication, for the whole batch. A consumer inactive at that moment does not receive this batch; a later state change does not withdraw a batch already accepted.
 - A reached guard acknowledges its changed queries even when it returns false. Batches for the current publication are captured before guard evaluation. Guards run in event declaration order and then handler declaration order. Their ordinary writes are immediately visible. Their commands, transitions, notifications and emissions publish together after all captured batches have been routed.
-- Dans un lot, les événements sont traités dans leur ordre : les écritures du premier sont lisibles par le suivant. Commandes structurelles, transitions, notifications et nouvelles émissions attendent la fin du lot. Aucun autre système ne s’intercale.
-- Les émissions depuis un handler forment un nouveau lot, sans appel récursif immédiat. Le nombre d’événements ne déclenche aucune limite d’invocations ; les lots capturés sont traités entièrement.
-- Les files des consommateurs référencent un lot typé commun, libéré après sa dernière lecture. La liste des destinataires possibles est compilée par type d’événement. Un type sans consommateur n’a pas de tampon ; ses arguments gardent leurs effets et erreurs observables.
-- Des impacts sur une même entité ne sont pas parallélisés sans preuve de sûreté.
+- Within a batch, events are processed in their order: the writes of the first are readable by the next. Structural commands, transitions, notifications and new emissions wait for the end of the batch. No other system runs in between.
+- Emissions from a handler form a new batch, without an immediate recursive call. The number of events triggers no invocation limit; captured batches are processed entirely.
+- Consumer queues reference a shared typed batch, freed after its last read. The list of possible recipients is compiled per event type. A type without consumers has no buffer; its arguments keep their observable effects and errors.
+- Impacts on the same entity are not parallelized without a proof of safety.
 
-Comme les hooks, les handlers acceptent un nom avec `as` et des contraintes `before` / `after`. Ils acceptent aussi `in Phase` et `when Condition`.
+Like hooks, handlers accept a name with `as` and `before` / `after` constraints. They also accept `in Phase` and `when Condition`.
 
-Deux `Hit(player, 10)` dans un même lot retirent successivement 10 points de vie. Si le premier événement demande `despawn player`, le second peut encore lire `Health` : la suppression arrive à la fin du lot. Pour rendre les effets structurels d’un événement visibles au suivant, les émettre depuis deux systèmes ordonnés : ils créent deux publications distinctes.
+Two `Hit(player, 10)` in the same batch remove 10 health in turn. If the first event requests `despawn player`, the second can still read `Health`: the despawn happens at the end of the batch. To make the structural effects of one event visible to the next, emit them from two ordered systems: they create two separate publications.
 
-### Un événement entre deux phases
+### An event between two phases
 
 ```ecs
 phase Rendering after Update
@@ -851,21 +851,21 @@ on RefreshTitle(message) as ApplyTitle in Rendering {
 }
 ```
 
-- Le handler sans `in` appartient à `Update`. Un lot attend le prochain créneau du handler dans sa propre phase, en respectant `before`/`after`.
-- Phase ultérieure : traitement lors de son prochain passage. Phase déjà passée, créneau dépassé ou phase périodique sans pas disponible : attente jusqu'au prochain passage compatible, même au tick suivant.
-- Les lots en attente conservent leurs valeurs et leur éligibilité ; le handler lit le monde courant au moment du traitement, sans instantané du monde d'émission.
-- Chaque consommateur conserve les lots acceptés dans l'ordre de publication. Une attente entre phases ne fusionne ni ne perd les occurrences.
-- À la fin de `Shutdown`, les lots encore en attente sont libérés : aucune phase déjà terminée n'est rejouée.
+- The handler without `in` belongs to `Update`. A batch waits for the handler's next slot in its own phase, respecting `before`/`after`.
+- Later phase: processed during its next pass. Phase already passed, slot already passed, or periodic phase without an available step: wait until the next compatible pass, even on the next tick.
+- Pending batches keep their values and their eligibility; the handler reads the current world at processing time, without a snapshot of the emission world.
+- Each consumer keeps accepted batches in publication order. Waiting between phases neither merges nor loses occurrences.
+- At the end of `Shutdown`, batches still pending are freed: no phase that has already finished is replayed.
 
 
-## Exécution et arrêt
+## Execution and stop
 
 ```ecs
 event Quit()
 on Quit(message) { stop; }
 ```
 
-- L'exécutable crée un monde unique et exécute son initialisation puis `Startup`, sans tick préalable. Il lance ensuite les ticks ; chaque tick parcourt toutes les phases ordinaires et les pas périodiques dus dans leur ordre.
+- The executable creates a single world and runs its initialization and then `Startup`, without a prior tick. It then starts the ticks; each tick runs all ordinary phases and the due periodic steps in their order.
 - The host targets a tick every 16 ms. Executables that can open a
   native window use the engine's default period. `--tick-period D`
   sets a positive period. The host sleeps until the next deadline.
@@ -874,11 +874,11 @@ on Quit(message) { stop; }
   period after startup completes.
 - Simulation time starts at zero and advances once per frame by `time.delta`. Due periodic work catches up on that timeline.
 - Simulation time keeps advancing during a pause. A guard such as `when Game.Playing` controls the systems that declare it.
-- `stop;` demande un arrêt normal, sans interrompre le corps, le lot ni le tick courant. Leurs publications et phases restantes se terminent, puis `Shutdown` s'exécute une fois et le monde est libéré. Plusieurs demandes sont regroupées ; depuis `Startup`, aucun tick ne démarre ; depuis `Shutdown`, la demande est sans effet.
-- `stop` est un effet interdit dans `derive`. Un signal d'interruption ou de terminaison de l'exécutable demande le même arrêt normal ; une erreur fatale arrête sans exécuter `Shutdown`.
+- `stop;` requests a normal stop, without interrupting the current body, batch or tick. Their publications and remaining phases finish, then `Shutdown` runs once and the world is freed. Several requests are merged; from `Startup`, no tick starts; from `Shutdown`, the request has no effect.
+- `stop` is a forbidden effect in `derive`. An interrupt or termination signal sent to the executable requests the same normal stop; a fatal error stops without running `Shutdown`.
 - `recs run file.ecs --ticks N --tick-period D` runs up to `N` frames on a virtual clock without waiting. Each frame sets `time.delta` to `D` and advances simulation time by `D`. Initialization and body execution take no virtual time. Zero frames run initialization, `Startup` and `Shutdown`. The generated executable accepts the same options.
 - `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the generated program, GCC and options are the same.
-- À paramètres identiques, ce mode fixe les avances d’horloge. Les résultats et l’ordre des effets sont reproductibles si le programme est insensible aux ordres que la [section Garanties](#garanties) laisse libres.
+- With identical parameters, this mode fixes clock advances. Results and effect order are reproducible if the program is insensitive to the orders that the [Guarantees section](#guarantees) leaves free.
 
 ## Phases
 
@@ -910,26 +910,26 @@ system Render in Rendering {
 }
 ```
 
-- Phases standard : `Startup` → `Update` → `Shutdown`. `Startup` et `Shutdown` s'exécutent une seule fois, au démarrage et à l'arrêt normal ; `Update` à chaque tick.
-- Sans `in` ni contrainte visant une phase, les systèmes appartiennent à `Update`. `before`/`after` une phase place le système dans un créneau adjacent ; un placement contradictoire est refusé.
-- Une phase ordinaire s'exécute une fois par tick, dans l'ordre du graphe. Chaque groupe de cadence y traite ses échéances à sa place.
+- Standard phases: `Startup` → `Update` → `Shutdown`. `Startup` and `Shutdown` run only once, at startup and at normal stop; `Update` runs on every tick.
+- Without `in` or a constraint targeting a phase, systems belong to `Update`. `before`/`after` a phase places the system in an adjacent slot; a contradictory placement is rejected.
+- An ordinary phase runs once per tick, in graph order. Each cadence group processes its deadlines there at its slot.
 - A periodic phase repeats its entire graph at each due deadline. Acceleration and integration run together at 16 ms and again at 32 ms before rendering. Both steps read the current frame's delta. Each step exposes its own deadline through `time.elapsed`.
-- Dans une phase périodique, les systèmes héritent de sa cadence : une clause `every` supplémentaire est refusée. Les conditions d'état et réactions restent autorisées ; les handlers et réactions passent à leur place une fois par pas. Les lots reçus ou invalidations survenus après cette place attendent un prochain pas ; les travaux destinés à une autre phase restent en attente.
+- In a periodic phase, systems inherit its cadence: an additional `every` clause is rejected. State conditions and reactions remain allowed; handlers and reactions pass their slot once per step. Batches received or invalidations that occur after this slot wait for a later step; work destined for another phase remains pending.
 - A periodic phase starts one period after activation and applies the catch-up limit to complete steps.
-- `Startup` et `Shutdown` ne sont pas périodiques ; une cadence sur un de leurs systèmes est refusée. Les phases personnalisées sont exécutées entre ces deux phases de cycle de vie.
+- `Startup` and `Shutdown` are not periodic; a cadence on one of their systems is rejected. Custom phases run between these two lifecycle phases.
 - Optional clauses appear in this order. Handlers can use `as`, followed by `in`, the system row query `for (...)`, the system cadence `every D`, `when`, and repeatable `before` or `after` constraints.
 
-### Des places fixes dans chaque phase
+### Fixed slots in each phase
 
 - The schedule respects `before` and `after`, their transitive constraints, and the ordering rules for phases, deadlines and publications. Work left unordered by those rules may run in either order. Source position and shared access create no ordering constraint, even when both bodies write the same value.
 - Overlapping accesses must preserve the behavior of a valid serial order. Work may run in parallel when this preserves the required order, effects and memory safety.
-- Chaque système sans cadence, handler ou groupe de cadence possède une place dans cet ordre. Un système ordinaire y passe une fois ; une réaction s'y exécute si elle est invalidée et active. Une place sans travail est franchie sans exécuter de corps.
-- Un handler capture les lots en attente à son arrivée, puis les traite dans l'ordre, avec une publication après chaque lot. Un lot reçu pendant son traitement attend son prochain passage ; les lots capturés ne sont ni fusionnés ni abandonnés si l'état change.
-- Une publication peut activer une réaction ou alimenter un handler situé plus loin dans l’ordre, pendant ce même passage. Le passage reprend à la place suivante. Les systèmes sans cadence propre évaluent leur condition d’état à leur place. Une cadence propre suit les états aux publications et teste son éventuel `changed` à l’échéance. L’éligibilité des événements reste celle de leur publication.
-- Une phase périodique ouvre un nouveau passage à chaque pas ; un système périodique dans une phase ordinaire est invoqué dans son groupe à chaque échéance autorisée. La chronologie et les limites de rattrapage restent prioritaires.
-- Ainsi, `Produce → UpdateTitle → Render` actualise et affiche le titre dans le même passage. Une modification après `UpdateTitle` attend son prochain passage : aucune boucle de stabilisation ne rejoue l'UI.
+- Each system without a cadence, each handler and each cadence group has one slot in this order. An ordinary system passes through it once; a reaction runs there if it is invalidated and active. A slot without work is passed without running a body.
+- A handler captures the pending batches when it is reached, then processes them in order, with a publication after each batch. A batch received during its processing waits for its next pass; captured batches are neither merged nor dropped if the state changes.
+- A publication can activate a reaction or feed a handler located later in the order, during the same pass. The pass resumes at the next slot. Systems without their own cadence evaluate their state condition at their slot. An own cadence follows the states at publications and tests its possible `changed` at the deadline. Event eligibility remains the one from their publication.
+- A periodic phase opens a new pass at each step; a periodic system in an ordinary phase is invoked in its group at each allowed deadline. Chronology and catch-up limits take priority.
+- Thus, `Produce → UpdateTitle → Render` refreshes and displays the title in the same pass. A change after `UpdateTitle` waits for its next pass: no stabilization loop replays the UI.
 
-### Cadences avant une UI
+### Cadences before a UI
 
 ```ecs
 system Sample every 10ms before UpdateTitle { /* ... */ }
@@ -937,23 +937,23 @@ system Simulate every 16ms before UpdateTitle { /* ... */ }
 system UpdateTitle when changed score { /* ... */ }
 ```
 
-À 32ms, sans retard antérieur : `Sample@10 → Simulate@16 → Sample@20 → Sample@30 → Simulate@32 → UpdateTitle`. Si `score` est invalidé, le titre est actualisé une seule fois, avec le résultat final ; un handler placé après ce groupe capture tous ses lots disponibles.
+At 32ms, with no earlier delay: `Sample@10 → Simulate@16 → Sample@20 → Sample@30 → Simulate@32 → UpdateTitle`. If `score` is invalidated, the title is refreshed only once, with the final result; a handler placed after this group captures all its available batches.
 
 The compiler rejects `Sample → UpdateTitle → Simulate` because the order would split the cadence group. Place the UI after the group or put it in a periodic phase to run it at each step. External constraints apply to the entire group. Internal constraints break deadline ties.
 
-### Coût des déclenchements
+### Trigger cost
 
-- Les créneaux et leurs rangs sont précalculés. L’ordonnanceur avance parmi les créneaux prêts et indexe les échéances par date. Un changement d’état ne réévalue que les conditions qui en dépendent. Les lots déjà acceptés gardent leur créneau.
-- Une dépendance fixe partage sa description entre les lignes d’une projection, par exemple `Item.count → ItemView.empty` sur la même entité. Les choix dynamiques, comme `selected[Health]`, entretiennent des liens par cible. Les notifications sont dédupliquées et utilisent des IDs et des tampons réutilisés, sans allocation individuelle.
-- À la publication, seuls les calculs à la fois invalidés et observés sont stabilisés, y compris pour une réaction en pause. Une valeur sans abonné attend sa prochaine lecture ; la présence des projections reste à jour. Une notification déjà acquise reste en attente même si une publication suivante ramène la valeur à son état initial.
-- Une écriture dans `Item.count` invalide les calculs concernés de cet item. Une dépendance globale fixe utilise une version partagée : l’écriture avance cette version, puis la publication traite les lignes abonnées qui en dépendent. Une agrégation peut reparcourir sa requête si le compilateur ne peut pas maintenir son résultat à partir des seules modifications.
+- Slots and their ranks are precomputed. The scheduler advances among ready slots and indexes deadlines by time. A state change reevaluates only the conditions that depend on it. Batches already accepted keep their slot.
+- A fixed dependency shares its description between the rows of a projection, for example `Item.count → ItemView.empty` on the same entity. Dynamic choices, such as `selected[Health]`, maintain links per target. Notifications are deduplicated and use IDs and reused buffers, without individual allocation.
+- At publication, only calculations that are both invalidated and observed are stabilized, including for a paused reaction. A value without a subscriber waits for its next read; projection presence stays up to date. A notification already acquired remains pending even if a later publication returns the value to its initial state.
+- A write to `Item.count` invalidates the affected calculations of this item. A fixed global dependency uses a shared version: the write advances this version, then the publication processes the subscribed rows that depend on it. An aggregation can traverse its query again if the compiler cannot maintain its result from the changes alone.
 
 ### Order constraints
 
 - Add `UpdateTitle after Increase` to display the value published by `Increase` in the same pass, or `before Increase` to display the preceding value.
 - The compiler reports cyclic constraints and constraints that split a cadence group.
 
-## Parallélisme automatique
+## Automatic parallelism
 
 ```ecs
 system MoveX {
@@ -969,7 +969,7 @@ system MoveY {
 }
 ```
 
-Le compilateur analyse les accès jusqu’aux champs et tient compte des effets de publication. Ces systèmes peuvent être parallélisés si leurs accès machine sont disjoints et si les publications gardent leurs effets et leur ordre observables.
+The compiler analyzes accesses down to fields and takes publication effects into account. These systems can be parallelized if their machine accesses are disjoint and if publications keep their observable effects and order.
 
 ```ecs
 system MovePlayers {
@@ -985,9 +985,9 @@ system MoveOthers {
 }
 ```
 
-Les requêtes disjointes peuvent aussi permettre des écritures parallèles sur un même composant.
+Disjoint queries can also allow parallel writes to the same component.
 
-## Réductions
+## Reductions
 
 ```ecs
 mut total: u64 = 0;
@@ -1000,9 +1000,9 @@ system CountHealth {
 }
 ```
 
-Le compilateur peut répartir l’accumulation entre des tranches contiguës et combiner les résultats locaux. Il prouve que les valeurs intermédiaires, les contrôles de débordement et les effets observables autorisent ce regroupement. L’associativité mathématique seule ne suffit pas.
+The compiler can split the accumulation across contiguous slices and combine the local results. It proves that intermediate values, overflow checks and observable effects allow this grouping. Mathematical associativity alone is not enough.
 
-## Fusion automatique
+## Automatic fusion
 
 ```ecs
 system Accelerate {
@@ -1018,7 +1018,7 @@ system Integrate after Accelerate {
 }
 ```
 
-Le compilateur peut fusionner les parcours sur les tables communes si la dépendance reste locale à chaque ligne et si la publication intermédiaire est sans observation. Il traite aussi les tables qui ne correspondent qu’à l’une des requêtes. Une erreur ou un effet dont l’ordre changerait empêche la fusion.
+The compiler can fuse traversals over shared tables if the dependency stays local to each row and if the intermediate publication is unobserved. It also processes the tables that match only one of the queries. An error or an effect whose order would change prevents fusion.
 
 ## Local imports
 
@@ -1353,7 +1353,7 @@ by mutation. Bind dense writable scans to contiguous columns. Keep location
 and generation exceptions separate from component data and use them to
 split scans into runs. Compute handles only when the query needs them.
 
-## Garanties
+## Guarantees
 
 ```ecs
 system A after B {}
@@ -1365,18 +1365,18 @@ query Impossible(Position, !Position)
 ```
 
 - Programs may omit ordering constraints between work items that access the same data. The result can vary with the chosen schedule. Borrow validity and publication rules apply in every schedule.
-- Vérifications statiques quand possible, dynamiques sinon.
-- Emprunts de composants valides, sans copie implicite ni accès à une entité périmée.
-- Cycles de dérivations et rétroactions réactives refusés.
-- Les réactions et handlers ne reviennent pas en arrière dans un passage ; une chaîne d’événements qui se prolonge attend donc un passage suivant. Seules les vagues de transitions sont plafonnées par publication : aucun compteur par événement, ligne réactive, dérivation ou hook.
-- Le compteur de vagues repart à zéro pour chaque publication, y compris celle des hooks initiaux et celles de `Startup` / `Shutdown`. Les entrées initiales comptent pour une première vague. Une vague concerne toutes ses machines et tous ses hooks ; une demande sans changement ne crée pas de vague. La limite est vérifiée avant les sorties de la vague excédentaire. Elle borne les transitions, pas le temps total d’un tick ni les boucles écrites par le programmeur.
-- La stabilisation d’une publication termine les vagues de transitions et les dérivations ; elle ne rejoue aucun système ni handler. Ceux-ci suivent leurs places fixes, phases et cadences. Un travail reporté conserve son lot ou son invalidation pour le prochain passage compatible.
-- L’ordre de parcours des entités ou paires est libre, y compris en horloge virtuelle. Si le résultat dépend de cet ordre, il peut varier avec le stockage ou les optimisations. Une réduction parallèle exige le même résultat pour toutes les permutations.
-- Entre producteurs ordonnés, les événements suivent les publications. Dans chaque lot, ils suivent l’ordre d’émission du parcours choisi. Par exemple, changer l’ordre d’une requête qui émet un `Hit` par ligne peut changer l’ordre des impacts.
-- Toute erreur d'exécution arrête le programme avec diagnostic ; les écritures effectuées et les effets déjà publiés ne sont pas annulés.
+- Static checks when possible, dynamic checks otherwise.
+- Valid component borrows, with no implicit copy and no access to a stale entity.
+- Derivation cycles and reactive feedback are rejected.
+- Reactions and handlers do not go back within a pass; an event chain that continues therefore waits for a later pass. Only transition waves are capped per publication: there is no counter per event, reactive row, derivation or hook.
+- The wave counter restarts at zero for each publication, including the one for initial hooks and those of `Startup` / `Shutdown`. Initial entries count as a first wave. A wave covers all its machines and all its hooks; a request without a change does not create a wave. The limit is checked before the exits of the excess wave. It bounds transitions, not the total time of a tick or the loops written by the programmer.
+- Stabilizing a publication finishes transition waves and derivations; it replays no system or handler. Those follow their fixed slots, phases and cadences. Deferred work keeps its batch or its invalidation for the next compatible pass.
+- The traversal order of entities or pairs is free, including with a virtual clock. If the result depends on this order, it can vary with storage or optimizations. A parallel reduction requires the same result for all permutations.
+- Between ordered producers, events follow publications. Within each batch, they follow the emission order of the chosen traversal. For example, changing the order of a query that emits one `Hit` per row can change the order of impacts.
+- Any runtime error stops the program with a diagnostic; writes performed and effects already published are not undone.
 
-Au démarrage : monde initial → dérivations → hooks d’entrée → `Startup`. Les réactions initiales attendent leur premier créneau dans leur phase ; celles de `Startup` s’exécutent pendant `Startup`. Les ticks passent ensuite par `Update` et les phases personnalisées ; l’arrêt normal exécute `Shutdown`.
+At startup: initial world → derivations → entry hooks → `Startup`. Initial reactions wait for their first slot in their phase; those of `Startup` run during `Startup`. Ticks then go through `Update` and the custom phases; a normal stop runs `Shutdown`.
 
-## Objectif
+## Goal
 
-Décrire le comportement du monde ; le compilateur choisit le stockage et l'exécution sans modifier ces règles.
+Describe the behavior of the world; the compiler chooses storage and execution without changing these rules.
