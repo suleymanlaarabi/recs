@@ -53,12 +53,7 @@ system Finish in Shutdown {
         assert_eq!(code.contains("recs_fused_"), optimized);
         assert_eq!(code.contains("cold position field"), !optimized);
         assert!(code.contains("_field_"));
-        let scratch = Scratch::new();
-        for opt in OPTIMIZATIONS {
-            let output = Command::new(scratch.build(&code, opt))
-                .args(["--ticks", "2"])
-                .output()
-                .unwrap();
+        for output in run_native(&code, &["--ticks", "2"]) {
             assert_eq!(success(output), machine.stdout.as_bytes());
         }
     }
@@ -98,12 +93,7 @@ system Change after Show {
     assert_eq!(machine.stdout, "0\n2\n1\n");
     let code = emit_c(&source, &hir).unwrap();
     assert!(code.contains("rows, &l") && !code.contains("q0_row"));
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt))
-            .args(["--ticks", "4"])
-            .output()
-            .unwrap();
+    for output in run_native(&code, &["--ticks", "4"]) {
         assert_eq!(output.stdout, machine.stdout.as_bytes());
         assert_fault(&source, &fault, output);
     }
@@ -152,12 +142,7 @@ system Send in Startup {
     ] {
         assert!(!code.contains(dead), "{dead}");
     }
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt))
-            .args(["--ticks", "1"])
-            .output()
-            .unwrap();
+    for output in run_native(&code, &["--ticks", "1"]) {
         assert_eq!(success(output), b"first second\nargument\nreceived\n");
     }
 }
@@ -189,12 +174,7 @@ system Start in Startup {
         assert_eq!(result.is_ok(), live);
         let code = emit_c(&source, &hir).unwrap();
         assert_eq!(code.contains("recs_command_count"), !live);
-        let scratch = Scratch::new();
-        for opt in OPTIMIZATIONS {
-            let output = Command::new(scratch.build(&code, opt))
-                .args(["--ticks", "0"])
-                .output()
-                .unwrap();
+        for output in run_native(&code, &["--ticks", "0"]) {
             assert_eq!(output.stdout, b"live\n");
             if let Err(fault) = &result {
                 assert_fault(&source, fault, output);
@@ -229,12 +209,7 @@ system Finish when Mode.Third after Continue { println("done"); }
     assert!(
         code.contains("if (active < 2)") && code.matches("static bool recs_active_").count() == 3
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt))
-            .args(["--ticks", "2"])
-            .output()
-            .unwrap();
+    for output in run_native(&code, &["--ticks", "2"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -284,12 +259,7 @@ system Read after UpdatePrice {
         .find(|line| line.contains("static const uint32_t recs_projection_writers_"))
         .unwrap();
     assert!(writer_table.ends_with("{ 0, 1 };"));
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt))
-            .args(["--ticks", "3"])
-            .output()
-            .unwrap();
+    for output in run_native(&code, &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -325,12 +295,7 @@ system Step {
     assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
     let code = emit_c(&source, &hir).unwrap();
     assert_eq!(code.matches(" = recs_live_slot(t").count(), 1);
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&code, opt))
-            .args(["--ticks", "3"])
-            .output()
-            .unwrap();
+    for output in run_native(&code, &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -376,11 +341,7 @@ system Count {
 
 #[test]
 fn retained_mesh_runs_follow_a_changing_prefix_and_moving_parents() {
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    if !sdl_available() {
         return;
     }
     let input = source(

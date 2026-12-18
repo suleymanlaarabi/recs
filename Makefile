@@ -31,7 +31,7 @@ help:
 		'make install-zed    Build and install the RECS extension and language server for Zed'
 
 check:
-	cargo test --release --test syntax --test semantic --test frontend --test cli
+	cargo test --release --test syntax --test semantic --test analysis --test frontend --test cli
 	cargo test --release -p recs-lsp
 
 test:

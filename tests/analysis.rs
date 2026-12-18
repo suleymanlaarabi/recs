@@ -1,27 +1,12 @@
+mod support;
+
 use recs::ir::*;
-use recs::source::{Diagnostic, FileId, Source};
 use recs::syntax::ast::Assign;
+use support::{rejects, valid};
 
-fn lower(text: &str) -> Result<Hir, Vec<Diagnostic>> {
-    recs::lower(&Source::new(FileId(3), "analysis.ecs", text).unwrap())
-}
-
-fn valid(text: &str) -> Hir {
-    lower(text).unwrap_or_else(|errors| panic!("{text}\n{errors:?}"))
-}
-
-fn rejects(text: &str, code: &str, token: &str) -> Diagnostic {
-    let errors = lower(text).err().expect("program should be rejected");
-    let start = text.find(token).unwrap();
-    let index = errors
-        .iter()
-        .position(|error| {
-            error.code == code
-                && error.primary.start as usize == start
-                && error.primary.file == FileId(3)
-        })
-        .unwrap_or_else(|| panic!("expected {code} at {token}, got {errors:?}"));
-    errors.into_iter().nth(index).unwrap()
+fn checks_arithmetic(hir: &Hir, body: usize) -> bool {
+    hir.effects(hir.analysis.bodies[body].effects.clone())
+        .any(|effect| effect.kind == EffectKind::Check(RuntimeCheck::CheckedArithmetic))
 }
 
 #[test]
@@ -37,28 +22,6 @@ fn loans_follow_paths_and_argument_evaluation_order() {
             }}
         }}"
     ));
-    let error = rejects(
-        &format!(
-            "{declarations}
-        fn borrow(x: &mut i32, y: i32) {{ x = y; }}
-        system Run {{ if let a = player[Data] {{ borrow(&mut a.x, a.x); }} }}"
-        ),
-        "E320",
-        "a.x);",
-    );
-    assert_eq!(error.notes.len(), 1);
-    let error = rejects(
-        &format!(
-            "{declarations}
-        system Run {{ if let a = player[Data] {{
-            if let b = player[Data] {{ b.x = 2; }}
-            a.y = 3;
-        }} }}"
-        ),
-        "E320",
-        "if let b",
-    );
-    assert_eq!(error.notes.len(), 1);
     valid(&format!(
         "{declarations}
         state Mode {{ A, B }}
@@ -67,24 +30,55 @@ fn loans_follow_paths_and_argument_evaluation_order() {
             else {{ if let b = player[Data] {{ b.x = 2; }} }}
         }} }}"
     ));
-}
+    for (case, text, token) in [
+        (
+            "argument",
+            format!(
+                "{declarations}
+                fn borrow(x: &mut i32, y: i32) {{ x = y; }}
+                system Run {{ if let a = player[Data] {{ borrow(&mut a.x, a.x); }} }}"
+            ),
+            "a.x);",
+        ),
+        (
+            "whole value",
+            format!(
+                "{declarations}
+                system Run {{ if let a = player[Data] {{
+                    if let b = player[Data] {{ b.x = 2; }}
+                    a.y = 3;
+                }} }}"
+            ),
+            "if let b",
+        ),
+        (
+            "per-entity row",
+            "struct Data(x: i32)
+             system Run for (e: entity, d: Data) {
+                 if let other = e[Data] { other.x = 2; }
+                 d.x = 3;
+             }"
+            .into(),
+            "if let other",
+        ),
+    ] {
+        let error = rejects(&text, "E320", token);
+        assert_eq!(error.notes.len(), 1, "{case}");
+    }
 
-#[test]
-fn dynamic_loan_check_is_conditioned_on_the_second_binding() {
+    // The overlap with a relation target is only known at run time.
     let hir = valid(
-        "
-        struct Data(x: i32)
-        relation Link()
-        player { Data: {1} }
-        system Run {
-            if let a = player[Data] {
-                for (Link, as target) {
-                    if let b = target[Data] { b.x = 3; }
-                    a.x = 4;
-                }
-            }
-        }
-    ",
+        "struct Data(x: i32)
+         relation Link()
+         player { Data: {1} }
+         system Run {
+             if let a = player[Data] {
+                 for (Link, as target) {
+                     if let b = target[Data] { b.x = 3; }
+                     a.x = 4;
+                 }
+             }
+         }",
     );
     let [check] = hir.analysis.alias_checks.as_slice() else {
         panic!("{:?}", hir.analysis.alias_checks)
@@ -94,21 +88,59 @@ fn dynamic_loan_check_is_conditioned_on_the_second_binding() {
         panic!("expected the binding site")
     };
     assert!(matches!(hir.flows[site.index()].kind, Flow::Present { .. }));
+
+    // `continue` and `break` release optional row bindings.
+    let hir = valid(
+        "struct Health(value: u32)
+         query Maybe(e: entity, hp: ?Health)
+         system Bump {
+             for e, hp in Maybe {
+                 if let health = hp { health.value += 1; continue; }
+                 if let other = e[Health] { other.value = 1; break; }
+             }
+         }",
+    );
+    let scan = hir
+        .flows
+        .iter()
+        .find_map(|node| match node.kind {
+            Flow::QueryStart { next, .. } => Some(next),
+            _ => None,
+        })
+        .unwrap();
+    let Flow::QueryNext { end, .. } = hir.flows[scan.index()].kind else {
+        panic!("expected a row iterator");
+    };
+    let resumes = hir
+        .flows
+        .iter()
+        .filter(|node| matches!(node.kind, Flow::Leave { next, .. } if next == scan || next == end))
+        .count();
+    assert!(resumes >= 2, "loop exits must release their bindings");
+    let presence_loans = hir
+        .analysis
+        .loans
+        .iter()
+        .filter(|loan| {
+            loan.alias
+                .is_some_and(|id| matches!(hir.locals[id.index()].origin, Origin::Presence(_)))
+        })
+        .count();
+    assert_eq!(presence_loans, 2);
+    assert!(hir.analysis.alias_checks.is_empty());
 }
 
 #[test]
 fn arithmetic_check_uses_reaching_values_and_keeps_calls_observable() {
     let hir = valid(
-        "
-        mut score: u32 = 0;
-        fn damage() -> u32 { score = 20; return 1; }
-        system Run {
-            mut local: u32 = 10;
-            local += 2;
-            score -= min(score, damage());
-            score -= min(score, local);
-        }
-    ",
+        "mut score: u32 = 0;
+         fn damage() -> u32 { score = 20; return 1; }
+         system Run {
+             mut local: u32 = 10;
+             local += 2;
+             score -= min(score, damage());
+             score -= min(score, local);
+         }",
     );
     let assignments: Vec<_> = hir
         .analysis
@@ -129,17 +161,23 @@ fn arithmetic_check_uses_reaching_values_and_keeps_calls_observable() {
             }
         ]
     ));
-    assert!(
-        hir.effects(hir.analysis.bodies[2].effects.clone())
-            .any(|effect| matches!(
-                effect.kind,
-                EffectKind::Check(RuntimeCheck::CheckedArithmetic)
-            ))
+    assert!(checks_arithmetic(&hir, 2));
+
+    // A write between the guard and the update invalidates the proof.
+    let hir = valid(
+        "mut score: u32 = 0;
+         mut damage: u32 = 0;
+         system Run {
+             if score >= damage { score -= damage; }
+             if score >= damage { damage = 2; score -= damage; }
+         }",
     );
+    assert_eq!(hir.analysis.proven_arithmetic.len(), 1);
 }
 
 #[test]
 fn call_effects_preserve_consumer_requirements_and_witnesses() {
+    // Time requirements cross calls and keep every call as a witness.
     valid("fn sample() -> duration { return time.delta; } system Run { sample(); }");
     let time = "fn sample() -> duration { return time.elapsed; } fn sample_again() -> duration { return sample(); }";
     let error = rejects(
@@ -152,7 +190,13 @@ fn call_effects_preserve_consumer_requirements_and_witnesses() {
         "{time} phase Timed every 4ms after Update system Run in Timed {{ sample_again(); }}"
     ));
     assert!(timed.analysis.bodies[3].requires_time);
+    valid(
+        "const off = false;
+         fn clock() -> duration { return time.delta; }
+         system Run { if off { clock(); } }",
+    );
 
+    // Changed queries and derivation purity cross calls.
     let query = "struct Data(x: i32) query Q(d: changed Data) fn scan() -> i32 { for d in Q { d.x; } return 1; }";
     let hir = valid(&format!("{query} system Run {{ scan(); }}"));
     assert_eq!(
@@ -165,27 +209,53 @@ fn call_effects_preserve_consumer_requirements_and_witnesses() {
         "E327",
         "source = 1",
     );
+
+    // Derivation cycles: known membership is an error, a conditional read is checked at run time.
+    rejects(
+        "derive A for (b: B) { result = b.seed; seed = 0; }
+         derive B for (a: A) { result = a.seed; seed = 0; }",
+        "E326",
+        "derive B",
+    );
+    let hir = valid(
+        "mut enabled = false;
+         fn choose() -> i32 { if enabled { return Result; } return 0; }
+         derive Result = choose();",
+    );
+    assert!(
+        matches!(hir.analysis.dynamic_cycles.as_slice(), [Calculation::Global(id)] if id.index() == 2)
+    );
+
+    // An unread event keeps the checks of its arguments.
     let unused = valid("event Message(value: i32) system Send { emit Message(1 / 0); }");
     assert!(unused.analysis.bodies[1].publication_empty);
-    assert!(
-        unused
-            .effects(unused.analysis.bodies[1].effects.clone())
-            .any(|effect| matches!(
-                effect.kind,
-                EffectKind::Check(RuntimeCheck::CheckedArithmetic)
-            ))
+    assert!(checks_arithmetic(&unused, 1));
+
+    // Entity parameters are substituted through a relay call.
+    let hir = valid(
+        "struct Data(x: i32 = 0)
+         destination { Data }
+         fn write(e: entity) { if let d = e[Data] { d.x = 2; } }
+         fn relay(e: entity) { write(e); }
+         system Run { relay(destination); }",
     );
+    let body = hir.analysis.bodies.last().unwrap();
+    assert!(hir.effects(body.effects.clone()).any(|effect| {
+        let EffectKind::Access(access, AccessMode::Write) = effect.kind else {
+            return false;
+        };
+        matches!(hir.analysis.accesses[access.index()].root,
+            AccessRoot::Data { source: EntityIdentity::Static(entity), .. } if entity.index() == 1)
+    }));
 }
 
 #[test]
 fn schedule_contracts_groups_and_respects_transitive_orders() {
     let hir = valid(
-        "
-        mut count = 0;
-        system C { count = 2; }
-        system B every 16ms before C {}
-        system A every 10ms before B { count = 1; }
-    ",
+        "mut count = 0;
+         system C { count = 2; }
+         system B every 16ms before C {}
+         system A every 10ms before B { count = 1; }",
     );
     assert_eq!(hir.analysis.slots.len(), 2);
     assert_eq!(hir.analysis.slots[0].kind, SlotKind::CadenceGroup);
@@ -207,66 +277,12 @@ fn schedule_contracts_groups_and_respects_transitive_orders() {
     );
     let zero_period = rejects("system A every 0ms {}", "E322", "0ms");
     assert_eq!(zero_period.message, "a cadence needs a positive period");
-}
 
-#[test]
-fn transition_waves_coalesce_noops_and_check_initial_hooks() {
-    valid(
-        "state Mode { A, B, C } system Run when Mode.A { transition Mode.A; transition Mode.B; transition Mode.B; }",
-    );
-    let error = rejects(
-        "state Mode { A, B, C } system Run when Mode.A { transition Mode.B; transition Mode.C; }",
-        "E329",
-        "transition Mode.C",
-    );
-    assert_eq!(error.notes.len(), 1);
-    rejects(
-        "
-        state A { Initial } state B { Initial } state Mode { Initial, Left, Right }
-        on enter A.Initial as First { transition Mode.Left; }
-        on enter B.Initial as Second after First { transition Mode.Right; }",
-        "E329",
-        "transition Mode.Right",
-    );
-    let hir = valid("state Mode { A, B, C } system Run { transition Mode.B; transition Mode.C; }");
-    assert!(hir.analysis.bodies[1].transition_limit);
-}
-
-#[test]
-fn cycle_checks_distinguish_membership_from_conditional_reads() {
-    rejects(
-        "derive A for (b: B) { result = b.seed; seed = 0; }
-         derive B for (a: A) { result = a.seed; seed = 0; }",
-        "E326",
-        "derive B",
-    );
+    // A slot between two phases orders otherwise unrelated phases.
     let hir = valid(
-        "
-        mut enabled = false;
-        fn choose() -> i32 { if enabled { return Result; } return 0; }
-        derive Result = choose();
-    ",
-    );
-    assert!(
-        matches!(hir.analysis.dynamic_cycles.as_slice(), [Calculation::Global(id)] if id.index() == 2)
-    );
-    valid(
-        "
-        const off = false;
-        fn clock() -> duration { return time.delta; }
-        system Run { if off { clock(); } }
-    ",
-    );
-}
-
-#[test]
-fn adjacent_slots_constrain_unrelated_phases() {
-    let hir = valid(
-        "
-        phase Later after Update
-        phase Next after Update
-        system Place after Update before Next {}
-    ",
+        "phase Later after Update
+         phase Next after Update
+         system Place after Update before Next {}",
     );
     let phases: Vec<_> = hir
         .analysis
@@ -280,130 +296,114 @@ fn adjacent_slots_constrain_unrelated_phases() {
     assert!(
         matches!(hir.analysis.adjacent.as_slice(), [(Phase::Update, slots)] if slots == &(0..1))
     );
-}
 
-#[test]
-fn per_entity_system_binds_loans_before_its_guard_and_body() {
-    let error = rejects(
-        "struct Data(x: i32)
-         system Run for (e: entity, d: Data) {
-             if let other = e[Data] { other.x = 2; }
-             d.x = 3;
-         }",
-        "E320",
-        "if let other",
-    );
-    assert_eq!(error.notes.len(), 1);
-}
-
-#[test]
-fn arithmetic_guard_proof_stops_after_a_write() {
+    // Shared data adds no order edge.
     let hir = valid(
-        "
-        mut score: u32 = 0;
-        mut damage: u32 = 0;
-        system Run {
-            if score >= damage { score -= damage; }
-            if score >= damage { damage = 2; score -= damage; }
-        }
-    ",
-    );
-    assert_eq!(hir.analysis.proven_arithmetic.len(), 1);
-}
-
-#[test]
-fn transition_conflicts_follow_known_cascades_from_initial_hooks() {
-    rejects(
-        "
-        state Game { Initial, Loading, Ready }
-        state Other { Initial, Left, Right }
-        on enter Game.Initial { transition Game.Loading; }
-        on enter Game.Loading { transition Game.Ready; }
-        on enter Game.Ready as First { transition Other.Left; }
-        on enter Game.Ready as Second after First { transition Other.Right; }
-    ",
-        "E329",
-        "transition Other.Right",
-    );
-}
-
-#[test]
-fn shared_accesses_do_not_add_order_edges() {
-    let hir = valid(
-        "
-        mut count = 0;
-        derive sample = count;
-        system First every 1ms { count = 1; }
-        system Second every 1ms { count = 2; }
-        system Reader { sample; }
-        state Mode { Ready }
-        on enter Mode.Ready { count = 3; }
-        on enter Mode.Ready { count = 4; }
-        ",
+        "mut count = 0;
+         derive sample = count;
+         system First every 1ms { count = 1; }
+         system Second every 1ms { count = 2; }
+         system Reader { sample; }
+         state Mode { Ready }
+         on enter Mode.Ready { count = 3; }
+         on enter Mode.Ready { count = 4; }",
     );
     assert!(hir.analysis.orders.is_empty());
 }
 
 #[test]
-fn structural_effects_allow_unspecified_order_and_validate_initial_relations() {
+fn transition_waves_coalesce_noops_and_check_initial_hooks() {
     valid(
-        "
-        relation Edge(value: i32 = 1) exclusive
-        a {}
-        b {}
-        c {}
-        mut selected = a;
-        fn write(source: entity) { source.add((Edge, b)); }
-        fn read(source: entity) -> i32 {
-            if let edge = source[(Edge, c)] { return edge.value; }
-            return 0;
-        }
-        system Writer { write(selected); }
-        system Observer { read(selected); }
-        ",
+        "state Mode { A, B, C } system Run when Mode.A { transition Mode.A; transition Mode.B; transition Mode.B; }",
     );
-    let cycle = "relation Path() acyclic a { (Path, b) } b { (Path, a) }";
-    let diagnostic = rejects(cycle, "E316", "(Path, a)");
-    assert!(
-        diagnostic
-            .notes
-            .iter()
-            .any(|note| note.span.start as usize == cycle.find("(Path, b)").unwrap())
+    let error = rejects(
+        "state Mode { A, B, C } system Run when Mode.A { transition Mode.B; transition Mode.C; }",
+        "E329",
+        "transition Mode.C",
     );
-
-    valid(
-        "
-        relation Link() acyclic
-        a {}
-        b {}
-        system First { a.add((Link, b)); }
-        system Second { b.add((Link, a)); }
-    ",
-    );
+    assert_eq!(error.notes.len(), 1);
+    // Conflicting requests from initial hooks, directly or through a known cascade.
+    for (text, token) in [
+        (
+            "state A { Initial } state B { Initial } state Mode { Initial, Left, Right }
+             on enter A.Initial as First { transition Mode.Left; }
+             on enter B.Initial as Second after First { transition Mode.Right; }",
+            "transition Mode.Right",
+        ),
+        (
+            "state Game { Initial, Loading, Ready }
+             state Other { Initial, Left, Right }
+             on enter Game.Initial { transition Game.Loading; }
+             on enter Game.Loading { transition Game.Ready; }
+             on enter Game.Ready as First { transition Other.Left; }
+             on enter Game.Ready as Second after First { transition Other.Right; }",
+            "transition Other.Right",
+        ),
+    ] {
+        rejects(text, "E329", token);
+    }
+    let hir = valid("state Mode { A, B, C } system Run { transition Mode.B; transition Mode.C; }");
+    assert!(hir.analysis.bodies[1].transition_limit);
 }
 
 #[test]
-fn inherited_initial_relations_are_validated_in_the_completed_world() {
-    let program = "relation Parent() exclusive
-        prefab Seed { (Parent, first) }
-        child : Seed { (Parent, second) }
-        first {} second {}";
-    let diagnostic = rejects(program, "E316", "(Parent, second)");
-    assert!(
-        diagnostic
-            .notes
-            .iter()
-            .any(|note| &program[note.span.range()] == "(Parent, first)")
+fn initial_relations_are_validated_in_the_completed_world() {
+    // Structural commands from different systems have no required order.
+    valid(
+        "relation Edge(value: i32 = 1) exclusive
+         a {} b {} c {}
+         mut selected = a;
+         fn write(source: entity) { source.add((Edge, b)); }
+         fn read(source: entity) -> i32 {
+             if let edge = source[(Edge, c)] { return edge.value; }
+             return 0;
+         }
+         system Writer { write(selected); }
+         system Observer { read(selected); }",
     );
-
-    let program = "relation Path() acyclic
-        prefab Seed { (Path, second) }
-        first : Seed {} second { (Path, first) }";
-    let diagnostic = rejects(program, "E316", "(Path, first)");
-    assert!(
-        diagnostic
-            .notes
-            .iter()
-            .any(|note| &program[note.span.range()] == "(Path, second)")
+    valid(
+        "relation Link() acyclic
+         a {} b {}
+         system First { a.add((Link, b)); }
+         system Second { b.add((Link, a)); }",
     );
+    // Each case: program, rejected pair, conflicting pair reported as a note.
+    for (text, token, witness) in [
+        (
+            "relation Path() acyclic a { (Path, b) } b { (Path, a) }",
+            "(Path, a)",
+            Some("(Path, b)"),
+        ),
+        (
+            "relation Parent() exclusive a { (Parent, b) (Parent, c) } b {} c {}",
+            "(Parent, c)",
+            None,
+        ),
+        (
+            "relation Parent() exclusive
+             prefab Seed { (Parent, first) }
+             child : Seed { (Parent, second) }
+             first {} second {}",
+            "(Parent, second)",
+            Some("(Parent, first)"),
+        ),
+        (
+            "relation Path() acyclic
+             prefab Seed { (Path, second) }
+             first : Seed {} second { (Path, first) }",
+            "(Path, first)",
+            Some("(Path, second)"),
+        ),
+    ] {
+        let diagnostic = rejects(text, "E316", token);
+        if let Some(witness) = witness {
+            assert!(
+                diagnostic
+                    .notes
+                    .iter()
+                    .any(|note| &text[note.span.range()] == witness),
+                "{text}"
+            );
+        }
+    }
 }

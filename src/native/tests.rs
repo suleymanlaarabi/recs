@@ -3,6 +3,7 @@ use crate::{
     ir::Constant,
     source::{FileId, Source},
 };
+use oracle::host::Time;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -40,6 +41,12 @@ fn source(text: &str) -> Source<'_> {
     Source::new(FileId(0), "fixture.ecs", text).unwrap()
 }
 
+fn lowered(text: &str) -> (Source<'_>, crate::ir::Hir) {
+    let source = source(text);
+    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{text}\n{errors:?}"));
+    (source, hir)
+}
+
 fn observable(mut c: String, main: &str) -> String {
     c.insert_str(0, "#define main recs_delivery_main\n");
     c.push_str("\n#undef main\n#include <stdio.h>\n#include <stdlib.h>\n#include <inttypes.h>\n");
@@ -75,6 +82,105 @@ fn assert_fault(source: &Source<'_>, fault: &oracle::Fault, output: Output) -> S
 }
 
 const OPTIMIZATIONS: [Optimization; 2] = [Optimization::O0, Optimization::O3];
+
+/// Builds `code` at each level of `OPTIMIZATIONS` and runs it with `args`.
+fn run_native(code: &str, args: &[&str]) -> Vec<Output> {
+    let scratch = Scratch::new();
+    OPTIMIZATIONS
+        .iter()
+        .map(|&opt| {
+            Command::new(scratch.build(code, opt))
+                .args(args)
+                .output()
+                .unwrap()
+        })
+        .collect()
+}
+
+fn run_ticks(code: &str, ticks: u64, period: u64) -> Vec<Output> {
+    let (ticks, period) = (ticks.to_string(), format!("{period}ns"));
+    run_native(code, &["--ticks", &ticks, "--tick-period", &period])
+}
+
+/// Runs `text` for `ticks` in the oracle and in both native builds. Both must
+/// print `expected`. With `fault = Some((code, at))`, both must stop with
+/// `code` at the first occurrence of `at`. Returns the emitted C.
+fn check_run(
+    text: &str,
+    ticks: u64,
+    period: u64,
+    expected: &str,
+    fault: Option<(&str, &str)>,
+) -> String {
+    let (source, hir) = lowered(text);
+    let module = ecs::Module::new(&hir).unwrap();
+    let mut machine = oracle::Machine::new(&module);
+    let result = machine.run(&module, Time::Finite(ticks), period, 8, |_, _| {});
+    assert_eq!(machine.stdout, expected, "{text}");
+    let fault = match (result, fault) {
+        (Ok(()), None) => None,
+        (Err(found), Some((code, at))) => {
+            let at = text.find(at).unwrap_or_else(|| panic!("{at:?} not in {text}"));
+            assert_eq!((found.code, found.span.start as usize), (code, at), "{text}");
+            Some(found)
+        }
+        (result, _) => panic!("{text}\nunexpected oracle result {:?}", result.err()),
+    };
+    let code = emit_c(&source, &hir).unwrap();
+    for output in run_ticks(&code, ticks, period) {
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{text}");
+        match &fault {
+            Some(fault) => drop(assert_fault(&source, fault, output)),
+            None => drop(success(output)),
+        }
+    }
+    code
+}
+
+fn check(text: &str, ticks: u64, period: u64, expected: &str) -> String {
+    check_run(text, ticks, period, expected, None)
+}
+
+/// Runs independent cases concurrently. Each case builds its own programs.
+fn each_case<T: Sync>(cases: &[T], run: impl Fn(&T) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| run(case));
+        }
+    });
+}
+
+fn sdl_available() -> bool {
+    Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Inserts `++counter;` after each `marker` in `code` and declares the counter.
+fn count_after(code: &str, marker: &str, counter: &str) -> String {
+    assert!(code.contains(marker), "missing {marker}");
+    let declaration = format!("static unsigned {counter};\n");
+    let code = code.replace(marker, &format!("{marker}\n    ++{counter};"));
+    if code.starts_with(&declaration) {
+        code
+    } else {
+        format!("{declaration}{code}")
+    }
+}
+
+/// Runs startup only, then fails unless `condition` holds in C.
+fn startup_main(condition: &str) -> String {
+    format!(
+        r#"
+int main(void) {{
+    char *args[] = {{"fixture", "--ticks", "0"}};
+    const int result = recs_delivery_main(3, args);
+    return result ? result : !({condition});
+}}
+"#
+    )
+}
 
 #[test]
 fn scalar_startup_matches_oracle_at_both_optimization_levels() {
@@ -156,7 +262,6 @@ system Prepare in Startup {
     let c = emit_c(&source, &hir).unwrap();
     assert_eq!(c, emit_c(&source, &hir).unwrap());
     assert!(c.contains("recs_join") && c.contains("offsetof"));
-    let scratch = Scratch::new();
     let harness = observable(
         c,
         r#"
@@ -168,11 +273,8 @@ int main(void) {
 }
 "#,
     );
-    for opt in OPTIMIZATIONS {
-        assert_eq!(
-            success(Command::new(scratch.build(&harness, opt)).output().unwrap()),
-            expected.as_bytes()
-        );
+    for output in run_native(&harness, &[]) {
+        assert_eq!(success(output), expected.as_bytes());
     }
 }
 
@@ -584,14 +686,8 @@ system Start in Startup {
         after_startup,
         &format!("\n    fwrite(g{snapshot}.data, 1, g{snapshot}.length, stdout);"),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let native = success(
-            Command::new(scratch.build(&code, opt))
-                .args(["--ticks", "0"])
-                .output()
-                .unwrap(),
-        );
+    for output in run_native(&code, &["--ticks", "0"]) {
+        let native = success(output);
         assert_eq!(native, expected.as_bytes());
     }
 }
@@ -822,7 +918,7 @@ mod relations;
 
 #[test]
 fn print_preserves_interpolation_values_and_effect_order() {
-    let source = source(
+    let c = check(
         r#"
 struct Label(text: string)
 item { Label: {"été"} }
@@ -846,120 +942,94 @@ system First in Startup {
 }
 system Second in Startup after First { println("last"); }
 "#,
+        0,
+        1,
+        "éténested  before true 4000000ns\nafter\n-0\nNaN\ninf\n\nlast\n",
     );
-    let hir = crate::lower(&source).unwrap();
-    let ecs = ecs::Module::new(&hir).unwrap();
-    let mut oracle = oracle::Machine::new(&ecs);
-    oracle.startup(&ecs).unwrap();
-    let expected = "éténested  before true 4000000ns\nafter\n-0\nNaN\ninf\n\nlast\n";
-    assert_eq!(oracle.stdout, expected);
-    let c = emit_c(&source, &hir).unwrap();
     assert!(!c.contains("recs_join"));
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let executable = scratch.build(&c, opt);
-        let output = Command::new(executable)
-            .args(["--ticks", "0"])
-            .output()
-            .unwrap();
-        assert_eq!(success(output), expected.as_bytes());
-    }
-}
-
-#[test]
-fn constant_scene_bounds_build_independent_rows() {
-    let source = source(
-        r#"
-        use engine;
-        const size: u32 = grid_size(2);
-        inline const fn grid_size(seed: u32) -> u32 {
-            mut result = seed;
-            while result < 5 { result += 1; }
-            return result;
-        }
-        tag IslandMarker()
-        prefab Island { IslandMarker Transform3d: {} }
-        for x in 0..size {
-            for z in 0..size {
-                _ : Island { Transform3d: {position: {x: x * 14, z: z * 14}} }
-            }
-        }
-        system Inspect in Startup {
-            mut count = 0;
-            mut x_total: f32 = 0;
-            mut z_total: f32 = 0;
-            for &t: Transform3d, IslandMarker {
-                count += 1;
-                x_total += t.position.x;
-                z_total += t.position.z;
-            }
-            println("{count} {x_total} {z_total} {grid_size(count as u32)}");
-        }
-        "#,
-    );
-    let hir = crate::lower(&source).unwrap();
-    let c = emit_c(&source, &hir).unwrap();
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&c, opt))
-            .args(["--ticks", "0"])
-            .output()
-            .unwrap();
-        assert_eq!(success(output), b"25 700 700 25\n");
-    }
 }
 
 #[test]
 fn scene_constructors_bind_parameters_and_children_per_instance() {
-    let source = source(
-        r#"
-        struct Size(x: i32, y: i32)
-        tag Selected()
-        prefab Part {
-            Size: {1, 7}
-            expose Size.x as width
-        }
-        prefab Rack(const shelves: u32 = 3, width: i32 = 3) {
-            shelf : Part { width: width }
-            with Selected {
-                for i in 0..shelves { Part { width: width + i } }
+    for (name, text, ticks, expected) in [
+        (
+            "constant bounds build independent rows",
+            r#"
+            use engine;
+            const size: u32 = grid_size(2);
+            inline const fn grid_size(seed: u32) -> u32 {
+                mut result = seed;
+                while result < 5 { result += 1; }
+                return result;
             }
+            tag IslandMarker()
+            prefab Island { IslandMarker Transform3d: {} }
+            for x in 0..size {
+                for z in 0..size {
+                    _ : Island { Transform3d: {position: {x: x * 14, z: z * 14}} }
+                }
+            }
+            system Inspect in Startup {
+                mut count = 0;
+                mut x_total: f32 = 0;
+                mut z_total: f32 = 0;
+                for &t: Transform3d, IslandMarker {
+                    count += 1;
+                    x_total += t.position.x;
+                    z_total += t.position.z;
+                }
+                println("{count} {x_total} {z_total} {grid_size(count as u32)}");
+            }
+            "#,
+            "0",
+            "25 700 700 25\n",
+        ),
+        (
+            "parameters and children",
+            r#"
+            struct Size(x: i32, y: i32)
+            tag Selected()
+            prefab Part {
+                Size: {1, 7}
+                expose Size.x as width
+            }
+            prefab Rack(const shelves: u32 = 3, width: i32 = 3) {
+                shelf : Part { width: width }
+                with Selected {
+                    for i in 0..shelves { Part { width: width + i } }
+                }
+            }
+            room { rack : Rack {} }
+            query Items(size: Size, Selected, (ChildOf, = room.rack))
+            query All(size: Size, (ChildOf, as parent))
+            system Begin in Startup {
+                let n = 20;
+                let rack = spawn Rack(shelves: 3, width: n) {};
+            }
+            system Check {
+                if let s = room.rack.shelf[Size] { println(s.y); }
+                mut sum = 0;
+                for size in Items { sum += size.x; }
+                println(sum);
+                for size, parent in All { sum += size.x; }
+                println(sum);
+                stop;
+            }
+            "#,
+            "1",
+            "7\n12\n110\n",
+        ),
+    ] {
+        let (source, hir) = lowered(text);
+        for output in run_native(&emit_c(&source, &hir).unwrap(), &["--ticks", ticks]) {
+            assert_eq!(success(output), expected.as_bytes(), "{name}");
         }
-        room { rack : Rack {} }
-        query Items(size: Size, Selected, (ChildOf, = room.rack))
-        query All(size: Size, (ChildOf, as parent))
-        system Begin in Startup {
-            let n = 20;
-            let rack = spawn Rack(shelves: 3, width: n) {};
-        }
-        system Check {
-            if let s = room.rack.shelf[Size] { println(s.y); }
-            mut sum = 0;
-            for size in Items { sum += size.x; }
-            println(sum);
-            for size, parent in All { sum += size.x; }
-            println(sum);
-            stop;
-        }
-    "#,
-    );
-    let hir = crate::lower(&source).unwrap();
-    let scratch = Scratch::new();
-    let program = scratch.build(&emit_c(&source, &hir).unwrap(), Optimization::O3);
-    let output = Command::new(program)
-        .args(["--ticks", "1"])
-        .output()
-        .unwrap();
-    assert_eq!(success(output), b"7\n12\n110\n");
+    }
 }
 
 #[test]
 fn local_transforms_propagate_once_per_changed_branch() {
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    if !sdl_available() {
         return;
     }
     let scene = r#"
@@ -1107,11 +1177,7 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     }
     frozen.sort();
 
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    if !sdl_available() {
         return;
     }
     let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap().replace(
@@ -1186,11 +1252,7 @@ fn scene_loops_expand_when_instances_need_their_own_entities() {
 
 #[test]
 fn billion_root_scenes_cull_only_local_poses() {
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    if !sdl_available() {
         return;
     }
     let scratch = Scratch::new();

@@ -1,3 +1,38 @@
+// Shared by several test crates; each crate uses a different subset.
+#![allow(dead_code)]
+
+use recs::ir::Hir;
+use recs::source::{Diagnostic, FileId, Source};
+
+pub const FILE: FileId = FileId(7);
+
+pub fn source(text: &str) -> Source<'_> {
+    Source::new(FILE, "test.ecs", text).unwrap()
+}
+
+/// Lowers a program that must be accepted.
+pub fn valid(text: &str) -> Hir {
+    recs::lower(&source(text)).unwrap_or_else(|errors| panic!("{text}\n{errors:?}"))
+}
+
+/// Lowers a program that must be rejected and returns the `code` diagnostic
+/// whose primary span starts at the first occurrence of `token`.
+pub fn rejects(text: &str, code: &str, token: &str) -> Diagnostic {
+    let start = text
+        .find(token)
+        .unwrap_or_else(|| panic!("{token:?} is not in {text}")) as u32;
+    let mut errors = recs::lower(&source(text))
+        .err()
+        .unwrap_or_else(|| panic!("accepted {text}"));
+    let index = errors
+        .iter()
+        .position(|error| {
+            error.code == code && error.primary.file == FILE && error.primary.start == start
+        })
+        .unwrap_or_else(|| panic!("{text}\nexpected {code} at {token:?}, got {errors:?}"));
+    errors.swap_remove(index)
+}
+
 // Keep the RFC bodies intact. Each fragment gets its own declarations and ordering context.
 pub fn fragment_context(first_line: &str) -> &'static [&'static str] {
     const HEALTH: &str = "struct Health(value: u32)";

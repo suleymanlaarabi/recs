@@ -1,19 +1,13 @@
 mod support;
 
 use std::borrow::Cow;
-use support::fragment_context;
+use support::{FILE, fragment_context, source};
 
 use recs::parse;
-use recs::source::{Diagnostic, FileId, Source, render_diagnostics};
+use recs::source::{Diagnostic, render_diagnostics};
 use recs::syntax::ast::{
     Assign, Ast, Binary, Condition, Decl, Expr, Number, Stmt, StringPart, Unary,
 };
-
-const FILE: FileId = FileId(17);
-
-fn source(text: &str) -> Source<'_> {
-    Source::new(FILE, "test.ecs", text).unwrap()
-}
 
 fn valid(text: &str) -> Ast<'_> {
     parse(&source(text)).unwrap_or_else(|diagnostics| panic!("{text}\n{diagnostics:?}"))
@@ -37,8 +31,11 @@ fn parses_each_rfc_fragment_and_preserves_the_main_program() {
         valid(&[context, &[fragment]].concat().join("\n"));
     }
 
-    let program =
-        recs::source::Program::load(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil/main.ecs")).unwrap();
+    let program = recs::source::Program::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/scenes/port-soleil/main.ecs"
+    ))
+    .unwrap();
     recs::parse_compact(&program.source(FILE)).unwrap();
     let text = include_str!("support/hit.ecs");
     let input = source(text);
@@ -201,15 +198,29 @@ fn rejects_invalid_shapes_at_their_tokens() {
         ("system S { if let p, q = e[P,Q,R] {} }", "E201", ",R"),
         ("system S { emit E; }", "E201", ";"),
         ("derive Title for (p: Pos) { value = p.x }", "E201", "}"),
+        // Ambiguous children and recursive templates are reported at the use site.
+        ("tree { leaf {} leaf {} }", "E209", "leaf"),
+        (
+            "prefab Loop { again : Loop {} } root : Loop {}",
+            "E209",
+            "again",
+        ),
+        ("prefab Tree(size: i32) {} tree : Tree {}", "E209", "tree"),
+        (
+            "struct A(x: i32) prefab B { expose A.missing }",
+            "E209",
+            "missing",
+        ),
     ];
     for (text, code, token) in cases {
         let start = text.rfind(token).unwrap();
         let diagnostics = invalid(text);
+        let first = &diagnostics[0];
         assert!(
-            diagnostics.iter().any(|d| d.code == code
-                && d.primary.file == FILE
-                && d.primary.start as usize == start),
-            "{text}: expected {code} at {start}, got {diagnostics:?}",
+            first.code == code
+                && first.primary.file == FILE
+                && first.primary.start as usize == start,
+            "{text}: expected {code} at {start} first, got {diagnostics:?}",
         );
     }
     let text = r#"const S = "{score"#;
@@ -298,19 +309,4 @@ fn parses_numeric_units_and_the_full_scheduling_clause_sequence() {
         panic!("expected change sources")
     };
     assert_eq!(ast.args(paths).len(), 2);
-}
-
-#[test]
-fn rejects_ambiguous_children_and_recursive_templates_at_the_use_site() {
-    for (text, token) in [
-        ("tree { leaf {} leaf {} }", "leaf"),
-        ("prefab Loop { again : Loop {} } root : Loop {}", "again"),
-        ("prefab Tree(size: i32) {} tree : Tree {}", "tree"),
-        ("struct A(x: i32) prefab B { expose A.missing }", "missing"),
-    ] {
-        let errors = invalid(text);
-        let error = &errors[0];
-        assert_eq!(error.code, "E209");
-        assert_eq!(error.primary.range().start, text.rfind(token).unwrap());
-    }
 }

@@ -111,13 +111,8 @@ system Verify in Startup after Observe {
 "#
         ),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&c, opt)).output().unwrap();
-        assert_eq!(
-            success(output),
-            format!("{expected} 10 {}\n", reused.0).as_bytes()
-        );
+    for output in run_native(&c, &[]) {
+        assert_eq!(success(output), format!("{expected} 10 {}\n", reused.0).as_bytes());
     }
 }
 
@@ -211,9 +206,7 @@ system Read in Startup after Fault {
             injected.0
         ),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let output = Command::new(scratch.build(&c, opt)).output().unwrap();
+    for output in run_native(&c, &[]) {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             output.stdout,
@@ -299,12 +292,8 @@ int main(void) {{
 "#
         ),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        assert_eq!(
-            success(Command::new(scratch.build(&c, opt)).output().unwrap()),
-            b"15\n"
-        );
+    for output in run_native(&c, &[]) {
+        assert_eq!(success(output), b"15\n");
     }
 }
 
@@ -478,11 +467,7 @@ system Read in Startup after Recycle {
 "#
         ),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        assert_eq!(
-            success(Command::new(scratch.build(&c, opt)).output().unwrap()),
-            expected.as_bytes()
-        );
+    for output in run_native(&c, &[]) {
+        assert_eq!(success(output), expected.as_bytes());
     }
 }

@@ -18,7 +18,7 @@ Read only what the task needs. Start from this map instead of scanning the tree.
 | `src/main.rs` | CLI: `recs check`, `recs build`, `recs run` |
 | `lsp/` | Language server built on the compiler front-end |
 | `editors/` | Tree-sitter grammar and Zed extension |
-| `tests/` | Integration tests. `tests/support/` has helpers and the clean GCC acceptance script |
+| `tests/` | Integration tests: `syntax.rs` (parser), `semantic.rs` (names, types, constants), `analysis.rs` (loans, effects, schedule, transitions), `frontend.rs` (verifier, diagnostic spans), `cli.rs`, `native_cli.rs`. `tests/support/` has helpers and the clean GCC acceptance script |
 | `examples/` | Small `.ecs` programs used by tests and docs |
 | `scenes/port-soleil/` | The large demo scene (`main.ecs` and its modules) |
 | `tools/` | Maintenance scripts, such as the shader generator |

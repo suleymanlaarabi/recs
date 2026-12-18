@@ -190,9 +190,8 @@ system Verify in Startup after Recycle {
 }} while (0)
 "#
     ));
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
-        let bytes = success(Command::new(scratch.build(&code, opt)).output().unwrap());
+    for output in run_native(&code, &[]) {
+        let bytes = success(output);
         let output = String::from_utf8(bytes).unwrap();
         let (first, rest) = output.split_once('\n').unwrap();
         let mut actual: Vec<_> = rest.lines().collect();
@@ -253,11 +252,7 @@ system Run in Startup {{
                 a.0, b.0
             ),
         );
-        let scratch = Scratch::new();
-        for opt in OPTIMIZATIONS {
-            let output = Command::new(scratch.build(&generated, opt))
-                .output()
-                .unwrap();
+        for output in run_native(&generated, &[]) {
             let diagnostic = assert_fault(&source, &fault, output);
             assert!(diagnostic.contains("relation declared here at fixture.ecs:2:1"));
         }
@@ -391,13 +386,10 @@ system Read in Startup {
             "int main(void) {{ int status = {RUN}; return status || g{total} != 8 || (g{chosen} != 1 && g{chosen} != 4); }}"
         ),
     );
-    let scratch = Scratch::new();
-    for opt in OPTIMIZATIONS {
+    for output in run_native(&generated, &[]) {
         assert!(
             success(
-                Command::new(scratch.build(&generated, opt))
-                    .output()
-                    .unwrap()
+                output
             )
             .is_empty()
         );

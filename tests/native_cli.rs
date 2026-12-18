@@ -20,6 +20,28 @@ impl Scratch {
         command
     }
 
+    /// Runs a successful command and returns its stdout.
+    fn stdout(&self, args: &[&str]) -> String {
+        let output = self.recs().args(args).output().unwrap();
+        let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+        success(output);
+        stdout
+    }
+
+    /// Emits the C translation of `file` and returns it.
+    fn emit_c(&self, file: &str) -> String {
+        self.stdout(&["build", file, "--emit=c"]);
+        fs::read_to_string(self.0.join(file).with_extension("c")).unwrap()
+    }
+
+    fn copy_scenes(&self, names: &[&str]) {
+        let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil"));
+        for name in names {
+            let file = format!("{name}.ecs");
+            fs::copy(scenes.join(&file), self.0.join(file)).unwrap();
+        }
+    }
+
     fn staged(&self) -> bool {
         [self.0.clone(), self.0.join("cache/recs")]
             .iter()
@@ -57,6 +79,13 @@ fn error(output: Output, code: &str) -> String {
     stderr
 }
 
+fn has_sdl3() -> bool {
+    Command::new("pkg-config")
+        .args(["--exists", "sdl3 >= 3.2"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[test]
 fn engine_virtual_windows_follow_ecs_publications() {
     let scratch = Scratch::new("engine");
@@ -66,20 +95,9 @@ fn engine_virtual_windows_follow_ecs_publications() {
         "use engine; system Start in Startup { println(42); }",
     )
     .unwrap();
-    success(
-        scratch
-            .recs()
-            .args(["build", "engine.ecs", "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let c = fs::read_to_string(scratch.0.join("engine.c")).unwrap();
+    let c = scratch.emit_c("engine.ecs");
     assert!(!c.contains("#include <SDL3/SDL.h>"));
-    let available = Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|status| status.success());
-    if !available {
+    if !has_sdl3() {
         return;
     }
 
@@ -156,17 +174,7 @@ fn engine_lighting_specializes_compact_scenes_and_accepts_published_changes() {
         }
     ";
     fs::write(&input, base).unwrap();
-    let emit = || {
-        success(
-            scratch
-                .recs()
-                .args(["build", "lighting.ecs", "--emit=c"])
-                .output()
-                .unwrap(),
-        );
-        fs::read_to_string(scratch.0.join("lighting.c")).unwrap()
-    };
-    let c = emit();
+    let c = scratch.emit_c("lighting.ecs");
     assert!(c.contains("#define ENG_EFFECTS 0"));
     assert!(!c.contains("eng_shadow_vert[]") && !c.contains("eng_down_frag[]"));
 
@@ -185,16 +193,12 @@ fn engine_lighting_specializes_compact_scenes_and_accepts_published_changes() {
         ),
     )
     .unwrap();
-    let c = emit();
+    let c = scratch.emit_c("lighting.ecs");
     assert!(c.contains("#define ENG_EFFECTS 5"));
     assert!(c.contains(".set_count = 1") && c.contains(".light_leaves = eng_light_leaves"));
     assert!(!c.contains("eng_shadow_vert[]"));
 
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|status| status.success())
-    {
+    if !has_sdl3() {
         return;
     }
     fs::write(
@@ -353,23 +357,23 @@ fn builds_all_artifacts_and_publishes_only_after_gcc_succeeds() {
         .output()
         .unwrap();
     assert_eq!(usage.status.code(), Some(2));
+
+    // The frontend rejects a program before native lowering starts.
+    fs::write(scratch.0.join("unused.ecs"), "fn unused() { missing(); }\n").unwrap();
+    let message = error(
+        scratch
+            .recs()
+            .args(["build", "unused.ecs"])
+            .output()
+            .unwrap(),
+        "E302",
+    );
+    assert!(!message.contains("error[N"));
 }
 
 fn write_executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-#[test]
-fn native_build_verifies_frontend_before_lowering() {
-    let scratch = Scratch::new("support");
-    let file = "unused.ecs";
-    fs::write(scratch.0.join(file), "fn unused() { missing(); }\n").unwrap();
-    let message = error(
-        scratch.recs().args(["build", file]).output().unwrap(),
-        "E302",
-    );
-    assert!(!message.contains("error[N"));
 }
 
 #[test]
@@ -588,115 +592,88 @@ fn run_reuses_an_executable_until_the_program_changes() {
 }
 
 #[test]
-fn unordered_event_producers_both_apply_damage_at_the_shared_deadline() {
-    let scratch = Scratch::new("events");
-    let source = r#"
+fn runtime_order_follows_deadlines_constraints_and_changed_rows() {
+    const HEALTH: &str = r#"
 struct Health(value: u32)
 player { Health: {100} }
 event Hit(target: entity, damage: u32)
-
-system Attack every 1000ms { emit Hit(player, 10); }
-system Sweep every 1000ms { emit Hit(player, 12); }
-on Hit(hit) after Attack {
-    if let health = hit.target[Health] { health.value -= hit.damage; }
-}
-
 system ObserveHealth in Shutdown {
     if let health = player[Health] { println(health.value); }
 }
 "#;
-    fs::write(scratch.0.join("main.ecs"), source).unwrap();
-    for optimization in ["-O0", "-O3"] {
-        for (period, expected) in [("999ms", "100\n"), ("1000ms", "78\n")] {
-            let output = scratch
-                .recs()
-                .args([
-                    "run",
-                    "main.ecs",
-                    optimization,
-                    "--ticks",
-                    "1",
-                    "--tick-period",
-                    period,
-                ])
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            success(output);
-            assert_eq!(stdout, expected);
-        }
-    }
-}
-
-#[test]
-fn shared_component_writes_respect_optional_order_constraints() {
-    let scratch = Scratch::new("shared-component-writes");
-    let source = r#"
-struct Health(value: u32)
-player { Health: {100} }
-event Hit(target: entity, damage: u32)
-
-system Attack every 1ms { emit Hit(player, 10); }
-on Hit(hit) as ApplyHit after Attack {
-    if let health = hit.target[Health] { health.value -= hit.damage; }
-}
-system Reset {
-    if let health = player[Health] { health.value = 12; }
-}
-system ObserveHealth in Shutdown {
-    if let health = player[Health] { println(health.value); }
-}
-"#;
-    for (order, expected) in [
-        ("", &["2\n", "12\n"][..]),
-        (" before ApplyHit", &["2\n"][..]),
-        (" after ApplyHit", &["12\n"][..]),
-    ] {
-        let source = source.replace("system Reset {", &format!("system Reset{order} {{"));
-        fs::write(scratch.0.join("main.ecs"), source).unwrap();
-        for optimization in ["-O0", "-O3"] {
-            let output = scratch
-                .recs()
-                .args([
-                    "run",
-                    "main.ecs",
-                    optimization,
-                    "--ticks",
-                    "1",
-                    "--tick-period",
-                    "1ms",
-                ])
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            success(output);
-            assert!(expected.contains(&stdout.as_str()), "{order}: {stdout:?}");
-        }
-    }
-}
-
-#[test]
-fn runs_reactive_rows_with_a_changed_query_window() {
-    let scratch = Scratch::new("reactive-rows");
-    fs::write(
-        scratch.0.join("rows.ecs"),
-        r#"
-struct Data(x: i32)
+    // Unordered producers both emit at the shared deadline and both hits apply.
+    let producers = format!(
+        "{HEALTH}
+system Attack every 1000ms {{ emit Hit(player, 10); }}
+system Sweep every 1000ms {{ emit Hit(player, 12); }}
+on Hit(hit) after Attack {{
+    if let health = hit.target[Health] {{ health.value -= hit.damage; }}
+}}"
+    );
+    // A write without an order constraint may run on either side of the handler.
+    let writes = |order: &str| {
+        format!(
+            "{HEALTH}
+system Attack every 1ms {{ emit Hit(player, 10); }}
+on Hit(hit) as ApplyHit after Attack {{
+    if let health = hit.target[Health] {{ health.value -= hit.damage; }}
+}}
+system Reset{order} {{
+    if let health = player[Health] {{ health.value = 12; }}
+}}"
+        )
+    };
+    let rows = "struct Data(x: i32)
 derive View for (data: Data) { value = data.x * 2; }
 row { Data: {3} }
 system Each for (view: changed View) when changed view.value {
     println(view.value);
-}
-"#,
-    )
-    .unwrap();
-    let output = scratch
-        .recs()
-        .args(["run", "rows.ecs", "--ticks", "2"])
-        .output()
-        .unwrap();
-    assert_eq!(output.stdout, b"6\n");
-    success(output);
+}";
+    let scratch = Scratch::new("runtime-order");
+    for (case, source, ticks, period, expected) in [
+        (
+            "before the deadline",
+            producers.clone(),
+            "1",
+            "999ms",
+            &["100\n"][..],
+        ),
+        ("at the deadline", producers, "1", "1000ms", &["78\n"]),
+        ("unordered write", writes(""), "1", "1ms", &["2\n", "12\n"]),
+        (
+            "write before",
+            writes(" before ApplyHit"),
+            "1",
+            "1ms",
+            &["2\n"],
+        ),
+        (
+            "write after",
+            writes(" after ApplyHit"),
+            "1",
+            "1ms",
+            &["12\n"],
+        ),
+        ("changed rows", rows.into(), "2", "16ms", &["6\n"]),
+    ] {
+        fs::write(scratch.0.join("main.ecs"), source).unwrap();
+        for optimization in ["-O0", "-O3"] {
+            let args = [
+                "run",
+                "main.ecs",
+                optimization,
+                "--ticks",
+                ticks,
+                "--tick-period",
+                period,
+            ];
+            let stdout = scratch.stdout(&args);
+            assert!(
+                expected.contains(&stdout.as_str()),
+                "{case} {optimization}: {stdout:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -727,34 +704,14 @@ system Verify in Startup after Delete {
     )
     .unwrap();
     for optimization in ["-O0", "-O3"] {
-        success(
-            scratch
-                .recs()
-                .args(["run", file, optimization, "--ticks", "0"])
-                .output()
-                .unwrap(),
-        );
+        scratch.stdout(&["run", file, optimization, "--ticks", "0"]);
     }
-    success(
-        scratch
-            .recs()
-            .args(["build", file, "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let c = fs::read_to_string(scratch.0.join("commands.c")).unwrap();
+    let c = scratch.emit_c(file);
     assert!(c.contains("recs_publish_commands"));
     assert!(!c.contains("#define RECS_COMMAND_PAYLOADS"));
     let command_free = "static.ecs";
     fs::write(scratch.0.join(command_free), "system Ready in Startup {}").unwrap();
-    success(
-        scratch
-            .recs()
-            .args(["build", command_free, "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let c = fs::read_to_string(scratch.0.join("static.c")).unwrap();
+    let c = scratch.emit_c(command_free);
     for symbol in [
         "recs_commands",
         "recs_payloads",
@@ -774,29 +731,9 @@ system Verify in Startup after Delete {
         )
         .unwrap();
         for level in ["-O0", "-O3"] {
-            success(
-                scratch
-                    .recs()
-                    .args(["build", migration, level])
-                    .output()
-                    .unwrap(),
-            );
-            success(
-                scratch
-                    .recs()
-                    .args(["run", migration, level, "--ticks", "0"])
-                    .output()
-                    .unwrap(),
-            );
+            scratch.stdout(&["run", migration, level, "--ticks", "0"]);
         }
-        success(
-            scratch
-                .recs()
-                .args(["build", migration, "--emit=c"])
-                .output()
-                .unwrap(),
-        );
-        let c = fs::read_to_string(scratch.0.join(migration).with_extension("c")).unwrap();
+        let c = scratch.emit_c(migration);
         assert!(
             c.lines()
                 .any(|line| line.trim_start().starts_with("recs_typed_migrate_"))
@@ -837,14 +774,7 @@ fn transition_limit_and_unconsumed_event_arguments_keep_source_locations() {
         "event Unused(value: i32)\nsystem Send in Startup { emit Unused(1 / 0); }\n",
     )
     .unwrap();
-    success(
-        scratch
-            .recs()
-            .args(["build", "emit.ecs", "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let generated = fs::read_to_string(scratch.0.join("emit.c")).unwrap();
+    let generated = scratch.emit_c("emit.ecs");
     assert!(!generated.contains("recs_event_queue"));
     let diagnostic = error(
         scratch
@@ -968,14 +898,7 @@ system Also in Startup { println("also"); }
     );
 
     fs::write(&path, "fn unused() { println(1); } system Quiet {}").unwrap();
-    success(
-        scratch
-            .recs()
-            .args(["build", input, "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let c = fs::read_to_string(scratch.0.join("print.c")).unwrap();
+    let c = scratch.emit_c(input);
     assert!(!c.contains("recs_print") && !c.contains("SIGPIPE"));
 }
 
@@ -997,14 +920,7 @@ fn local_imports_share_one_program_and_keep_source_locations() {
         "use entry; tag Lit()\nsystem Start in Startup { println(42); }",
     );
     success(run(&["check", "entry.ecs"]));
-    let out = run(&["run", "entry.ecs", "--ticks", "0"]);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "42",
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    success(out);
+    assert_eq!(dir.stdout(&["run", "entry.ecs", "--ticks", "0"]), "42\n");
     error(
         run(&["build", "entry.ecs", "--emit=c", "-o", "lamps.ecs"]),
         "N020",
@@ -1020,13 +936,7 @@ fn local_imports_share_one_program_and_keep_source_locations() {
 #[test]
 fn harbor_loads_remain_on_their_pads_during_empty_slews() {
     let dir = Scratch::new("harbor");
-    for name in ["animation.ecs", "crane.ecs"] {
-        fs::copy(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(name),
-            dir.0.join(name),
-        )
-        .unwrap();
-    }
+    dir.copy_scenes(&["animation", "crane"]);
     fs::write(
         dir.0.join("transfer.ecs"),
         r#"
@@ -1063,31 +973,22 @@ system InspectTransfer after TransferCargo {
 "#,
     )
     .unwrap();
-    let out = dir
-        .recs()
-        .args([
-            "run",
-            "transfer.ecs",
-            "-O3",
-            "--ticks",
-            "2501",
-            "--tick-period",
-            "40ms",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "cycle complete\n");
+    let stdout = dir.stdout(&[
+        "run",
+        "transfer.ecs",
+        "-O3",
+        "--ticks",
+        "2501",
+        "--tick-period",
+        "40ms",
+    ]);
+    assert_eq!(stdout, "cycle complete\n");
 }
 
 #[test]
 fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
     let dir = Scratch::new("city-traffic");
-    for name in [
+    dir.copy_scenes(&[
         "animation",
         "drawbridge",
         "traffic_light",
@@ -1096,14 +997,7 @@ fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
         "bus",
         "vehicle_motion",
         "vehicle_models",
-    ] {
-        let file = format!("{name}.ecs");
-        fs::copy(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(&file),
-            dir.0.join(file),
-        )
-        .unwrap();
-    }
+    ]);
     let scene = r#"
 use vehicle_models;
 camera : Spatial {}
@@ -1157,35 +1051,22 @@ system CountTrips every 120s {
 }
 "#;
     fs::write(dir.0.join("traffic_test.ecs"), scene).unwrap();
-    let out = dir
-        .recs()
-        .args([
-            "run",
-            "traffic_test.ecs",
-            "-O3",
-            "--ticks",
-            "3000",
-            "--tick-period",
-            "40ms",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "traffic moving\n");
+    let stdout = dir.stdout(&[
+        "run",
+        "traffic_test.ecs",
+        "-O3",
+        "--ticks",
+        "3000",
+        "--tick-period",
+        "40ms",
+    ]);
+    assert_eq!(stdout, "traffic moving\n");
 }
 
 #[test]
 fn traffic_lights_keep_opposite_directions_safe_during_catch_up() {
     let dir = Scratch::new("traffic");
-    fs::write(
-        dir.0.join("traffic_light.ecs"),
-        include_str!("../scenes/port-soleil/traffic_light.ecs"),
-    )
-    .unwrap();
+    dir.copy_scenes(&["traffic_light"]);
     fs::write(
         dir.0.join("grid.ecs"),
         r#"
@@ -1212,9 +1093,8 @@ system Inspect every 1s after TrafficLights {
 "#,
     )
     .unwrap();
-    let out = dir
-        .recs()
-        .args([
+    let counts = dir
+        .stdout(&[
             "run",
             "grid.ecs",
             "-O3",
@@ -1223,13 +1103,9 @@ system Inspect every 1s after TrafficLights {
             "--tick-period",
             "6s",
         ])
-        .output()
-        .unwrap();
-    let counts = String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(|n| n.parse::<u32>().unwrap())
         .collect::<Vec<_>>();
-    success(out);
     let expected = |second| match second {
         0..=8 => 1000,
         9..=10 => 10000,
@@ -1249,11 +1125,7 @@ system Inspect every 1s after TrafficLights {
 #[test]
 fn wheel_rotation_keeps_cabins_level_and_exposes_fixed_axes_to_gcc() {
     let dir = Scratch::new("wheel");
-    fs::write(
-        dir.0.join("ferris_wheel.ecs"),
-        include_str!("../scenes/port-soleil/ferris_wheel.ecs"),
-    )
-    .unwrap();
+    dir.copy_scenes(&["ferris_wheel"]);
     fs::write(
         dir.0.join("ride.ecs"),
         r#"
@@ -1272,13 +1144,7 @@ system Inspect after SpinFerrisWheel {
 "#,
     )
     .unwrap();
-    success(
-        dir.recs()
-            .args(["build", "ride.ecs", "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    let c = fs::read_to_string(dir.0.join("ride.c")).unwrap();
+    let c = dir.emit_c("ride.ecs");
     // Both layers must expose the constant arguments at the call site.
     let (prefix, _) = c
         .split_once("const eng_quat rotation = eng_rotation_euler(")
@@ -1293,29 +1159,16 @@ system Inspect after SpinFerrisWheel {
             .1
             .contains("always_inline")
     );
-    let out = dir
-        .recs()
-        .args([
-            "run",
-            "ride.ecs",
-            "-O3",
-            "--ticks",
-            "4",
-            "--tick-period",
-            "15s",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let values: Vec<f32> = std::str::from_utf8(&out.stdout)
-        .unwrap()
-        .lines()
-        .map(|s| s.parse().unwrap())
-        .collect();
+    let stdout = dir.stdout(&[
+        "run",
+        "ride.ecs",
+        "-O3",
+        "--ticks",
+        "4",
+        "--tick-period",
+        "15s",
+    ]);
+    let values: Vec<f32> = stdout.lines().map(|s| s.parse().unwrap()).collect();
     assert_eq!(values.len(), 4 * 26);
     for (i, frame) in values.chunks_exact(26).enumerate() {
         let angle = ((i + 1) % 4) as f32 * std::f32::consts::FRAC_PI_4;
@@ -1330,21 +1183,14 @@ system Inspect after SpinFerrisWheel {
 #[test]
 fn city_motion_keeps_beams_offshore_and_crossings_open() {
     let dir = Scratch::new("coastal-motion");
-    for name in [
+    dir.copy_scenes(&[
         "animation",
         "floating",
         "canal",
         "drawbridge",
         "lighthouse",
         "clock",
-    ] {
-        let file = format!("{name}.ecs");
-        fs::copy(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/port-soleil")).join(&file),
-            dir.0.join(file),
-        )
-        .unwrap();
-    }
+    ]);
     let scene = r#"
 use canal;
 use lighthouse;
@@ -1385,29 +1231,16 @@ system InspectMotion after NavigateCanal after SweepLight after TurnHands {
 }
 "#;
     fs::write(dir.0.join("motion.ecs"), scene).unwrap();
-    let out = dir
-        .recs()
-        .args([
-            "run",
-            "motion.ecs",
-            "-O3",
-            "--ticks",
-            "720",
-            "--tick-period",
-            "1s",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let numbers: Vec<f32> = String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| line.parse().unwrap())
-        .collect();
+    let stdout = dir.stdout(&[
+        "run",
+        "motion.ecs",
+        "-O3",
+        "--ticks",
+        "720",
+        "--tick-period",
+        "1s",
+    ]);
+    let numbers: Vec<f32> = stdout.lines().map(|line| line.parse().unwrap()).collect();
     assert_eq!(numbers.len(), 9);
     assert_eq!(numbers[0], 0.75);
     let mut positions = numbers[1..5].to_vec();
@@ -1463,17 +1296,8 @@ system Move {
 "#,
     )
     .unwrap();
-    success(
-        dir.recs()
-            .args(["build", "scene.ecs", "--emit=c"])
-            .output()
-            .unwrap(),
-    );
-    if !Command::new("pkg-config")
-        .args(["--exists", "sdl3 >= 3.2"])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    dir.emit_c("scene.ecs");
+    if !has_sdl3() {
         return;
     }
     // Probe the renderer at tick boundaries without requiring a GPU.
