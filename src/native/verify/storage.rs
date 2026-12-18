@@ -3,6 +3,8 @@ use crate::ir::{DeclarationKind, Flow, Hir, Origin, StaticKey, Type};
 use crate::native::{low::Module, lower, world};
 
 pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Result {
+    verify_cells(module)?;
+    require(ecs.valid_batches(), "retained template ranks")?;
     let hir = ecs.hir;
     let world = &module.world;
     require(
@@ -220,4 +222,62 @@ pub(super) fn commands(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Res
         world == module.world && plan == module.commands,
         "world or typed command plan",
     )
+}
+
+fn verify_cells(module: &Module<'_>) -> Result {
+    use crate::ir::Engine;
+    let plan = &module.engine_cells;
+    let mut leaves = 1usize; // GPU identity item
+    for template in &plan.templates {
+        leaves = leaves.checked_add(template.len()).ok_or("template size")?;
+        for leaf in template {
+            require(
+                module.engine_meshes.get(leaf.mesh) == Some(&true)
+                    && (leaf.bloom.intensity == 0. || module.engine_effects & Engine::BLOOM != 0),
+                "template mesh or bloom feature",
+            )?;
+        }
+    }
+    let stride = if module.engine_effects & Engine::BLOOM != 0 {
+        64
+    } else {
+        48
+    };
+    require(
+        leaves <= u32::MAX as usize / stride && plan.sets.len() <= u32::MAX as usize,
+        "template buffer size",
+    )?;
+    let mut lights = 0usize;
+    for set in &plan.sets {
+        let template = get(&plan.templates, set.leaves)?;
+        require(
+            set.count > 0
+                && set
+                    .columns
+                    .iter()
+                    .flatten()
+                    .all(|c| c.len() == set.count as usize)
+                && if set.irregular() {
+                    set.expressions.iter().all(Option::is_none)
+                } else {
+                    set.ranges.len() <= 32
+                        && set
+                            .ranges
+                            .iter()
+                            .try_fold(1u32, |n, &(lo, hi)| n.checked_mul(hi.checked_sub(lo)?))
+                            == Some(set.count)
+                },
+            "render placement domain",
+        )?;
+        require(set.validate(template).is_some(), "invalid template bounds")?;
+        lights = lights.checked_add(set.lights.len()).ok_or("light range")?;
+        require(
+            lights <= u32::MAX as usize
+                && (lights == 0 || module.engine_effects & Engine::LOCAL_LIGHTS != 0)
+                && (!set.lights.iter().any(|light| light.shadows)
+                    || module.engine_effects & Engine::SHADOWS != 0),
+            "template light features",
+        )?;
+    }
+    Ok(())
 }

@@ -122,7 +122,9 @@ prefab MiniBus(paint: Color) : Transit(len: 4.65, paint: paint) {
     for side in [-1,1] { PanelDoor(at: 1.84,side: side) {} }
 }
 
-prefab MotorPool : Spatial {
+prefab MotorPool(origin: Vec3 = Vec3 {}) : Spatial {
+    PoolOrigin: {origin}
+    VehicleDetails: {}
     for i in 0..DETAIL_COUNT { DetailRig {} }
     CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, Dir.East} }
     CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, Dir.East} }

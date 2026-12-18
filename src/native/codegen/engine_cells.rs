@@ -1,27 +1,9 @@
 //! Emit shared render templates and specialized root pose evaluators.
 use crate::ir::{Engine, SceneExpr, SceneFloat};
-use crate::native::instances::{Cells, Leaf};
+use crate::native::instances::{Cells, group, radius};
 use crate::native::pose::Pose;
 use crate::syntax::ast::Binary;
 use std::fmt::Write;
-
-// Leaves of a group share one draw. Their radii stay within a factor of two
-// so one level of detail suits them all.
-fn group(leaf: &Leaf) -> (usize, u64, i32, bool, bool) {
-    (
-        leaf.mesh,
-        leaf.layers,
-        radius(leaf).log2().ceil() as i32,
-        leaf.casts,
-        leaf.bloom.intensity > 0.,
-    )
-}
-
-// Every primitive fits in its unit box.
-fn radius(leaf: &Leaf) -> f32 {
-    let [x, y, z] = leaf.pose.scale;
-    (x * x + y * y + z * z).sqrt() * 0.5
-}
 
 fn floats(output: &mut String, values: &[f32]) {
     output.push('{');
@@ -93,7 +75,7 @@ fn expression(output: &mut String, value: &SceneFloat, interval: bool) {
     }
 }
 
-fn program(output: &mut String, index: usize, cells: &Cells) {
+fn program(output: &mut String, index: usize, cells: &Cells<usize>) {
     writeln!(
         output,
         "static const eng_index_range eng_domain{index}[] = {{"
@@ -163,9 +145,10 @@ fn half_pair(first: f32, second: f32) -> u32 {
 pub(super) fn emit(
     output: &mut String,
     images: &mut super::data::Images,
-    sets: &[Cells],
+    plan: &crate::native::instances::RenderPlan,
     effects: u8,
 ) {
+    let sets = &plan.sets;
     if sets.is_empty() {
         return;
     }
@@ -175,6 +158,8 @@ pub(super) fn emit(
     {
         output.push_str(include_str!("../runtime/engine_intervals.c"));
     }
+    let packed = plan.templates.iter().map(Vec::len).sum::<usize>() >= 64;
+    let mut items = Vec::new();
     let mut leaves = String::new();
     let mut groups = String::new();
     let mut lights = String::new();
@@ -182,8 +167,9 @@ pub(super) fn emit(
     let mut table = String::new();
     // Leaf zero is the identity used by individual instances.
     let (mut leaf_count, mut group_count) = (1, 0);
-    for (index, cells) in sets.iter().enumerate() {
-        let mut sorted: Vec<_> = cells.leaves.iter().collect();
+    let mut ranges = Vec::new();
+    for template in &plan.templates {
+        let mut sorted: Vec<_> = template.iter().collect();
         sorted.sort_by_key(|leaf| group(leaf));
         let mut bounds = 0f32;
         let first_group = group_count;
@@ -202,8 +188,22 @@ pub(super) fn emit(
             for leaf in chunk {
                 let [x, y, z] = leaf.pose.position;
                 bounds = bounds.max((x * x + y * y + z * z).sqrt() + radius(leaf));
-                leaves.push_str("    {");
                 let [r, g, b] = leaf.color.map(linear);
+                if packed {
+                    items.extend(leaf.pose.position.into_iter().flat_map(f32::to_le_bytes));
+                    items.extend(half_pair(r, g).to_le_bytes());
+                    items.extend(leaf.pose.rotation.into_iter().flat_map(f32::to_le_bytes));
+                    items.extend(leaf.pose.scale.into_iter().flat_map(f32::to_le_bytes));
+                    items.extend(half_pair(b, 1.).to_le_bytes());
+                    if effects & Engine::BLOOM != 0 {
+                        let [r, g, b] = leaf.bloom.color.map(linear);
+                        items.extend(half_pair(r, g).to_le_bytes());
+                        items.extend(half_pair(b, leaf.bloom.intensity).to_le_bytes());
+                        items.extend([0; 8]);
+                    }
+                    continue;
+                }
+                leaves.push_str("    {");
                 floats(&mut leaves, &leaf.pose.position);
                 write!(leaves, ", 0x{:08x}, ", half_pair(r, g)).unwrap();
                 floats(&mut leaves, &leaf.pose.rotation);
@@ -225,20 +225,15 @@ pub(super) fn emit(
             leaf_count += chunk.len();
             group_count += 1;
         }
-        let mirrored = cells
-            .leaves
+        let mirrored = template
             .iter()
-            .any(|leaf| leaf.pose.scale.iter().product::<f32>() < 0.)
-            || cells.mirrored();
-        for (axis, column) in cells.columns.iter().enumerate() {
-            if let Some(column) = column {
-                let data: Vec<u8> = column
-                    .iter()
-                    .flat_map(|value| value.to_le_bytes())
-                    .collect();
-                images.bytes(output, &format!("eng_set{index}_{axis}"), data);
-            }
-        }
+            .any(|leaf| leaf.pose.scale.iter().product::<f32>() < 0.);
+        ranges.push((first_group, group_count, bounds, mirrored));
+    }
+    let mut axes = Vec::new();
+    for (index, cells) in sets.iter().enumerate() {
+        let (first_group, group_count, bounds, leaf_mirror) = ranges[cells.leaves];
+        let mirrored = leaf_mirror || cells.mirrored();
         write!(
             table,
             "    {{{}, {first_group}, {group_count}, {bounds:?}f, {mirrored}, ",
@@ -247,9 +242,10 @@ pub(super) fn emit(
         .unwrap();
         pose(&mut table, &cells.root);
         table.push_str(", {");
-        for (axis, column) in cells.columns.iter().enumerate() {
-            if column.is_some() {
-                write!(table, "eng_set{index}_{axis}, ").unwrap();
+        for column in &cells.columns {
+            if let Some(column) = column {
+                write!(table, "eng_axes + {}, ", axes.len()).unwrap();
+                axes.extend(column.iter().flat_map(|v| v.to_le_bytes()));
             } else {
                 table.push_str("NULL, ");
             }
@@ -333,6 +329,9 @@ pub(super) fn emit(
             .unwrap();
         }
     }
+    if !axes.is_empty() {
+        images.bytes(output, "eng_axes", axes);
+    }
     if leaves.is_empty() {
         leaves.push_str("    {0},\n");
     }
@@ -349,11 +348,23 @@ pub(super) fn emit(
         )
         .unwrap();
     }
-    writeln!(
-        output,
-        "static const eng_item eng_leaves[] = {{\n{leaves}}};"
-    )
-    .unwrap();
+    if packed {
+        output.push_str("_Static_assert(offsetof(eng_item, rotation) == 16 && offsetof(eng_item, scale) == 32 && offsetof(eng_item, color_ba) == 44, \"leaf layout\");\n");
+        images.table(
+            output,
+            "const ",
+            "eng_item",
+            "eng_leaves",
+            leaf_count - 1,
+            items,
+        );
+    } else {
+        writeln!(
+            output,
+            "static const eng_item eng_leaves[] = {{\n{leaves}}};"
+        )
+        .unwrap();
+    }
     writeln!(
         output,
         "static const eng_group eng_groups[] = {{\n{groups}}};"

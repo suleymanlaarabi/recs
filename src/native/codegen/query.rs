@@ -329,8 +329,15 @@ impl C<'_, '_> {
                     self.line(format_args!("goto q{id}_body;"));
                     writeln!(self.out, "q{id}_done:;").unwrap();
                     self.line(format_args!("goto b{};", end.0));
-                } else {
+                } else if self.whole_outputs(id).next().is_none() {
                     self.line(format_args!("if (++q{id}_row == {count}) goto b{};", end.0));
+                } else {
+                    self.line(format_args!("if (++q{id}_row == {count}) {{"));
+                    for key in self.whole_outputs(id).collect::<Vec<_>>() {
+                        self.line(format_args!("    recs_mark_whole(&recs_whole_{key});"));
+                    }
+                    self.line(format_args!("    goto b{};", end.0));
+                    self.line(format_args!("}}"));
                 }
             }
             _ => {
@@ -561,6 +568,7 @@ impl C<'_, '_> {
     /// runs or static poses: those skips save far more than the clone.
     pub(super) fn cloned_scan(&self, id: usize) -> bool {
         self.module.world_use.scans[id].small.is_some()
+            && self.whole_outputs(id).next().is_none()
             && !self.mesh_runs.contains_key(&id)
             && self
                 .module

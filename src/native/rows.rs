@@ -10,6 +10,8 @@ use std::ops::Range;
 
 pub(super) struct Batch {
     templates: Range<usize>,
+    retained: Vec<usize>,
+    ranks: Vec<Option<usize>>,
     first_copy: usize,
     count: usize,
     // Only entries with varying data or local handles need a value per copy.
@@ -19,7 +21,17 @@ pub(super) struct Batch {
 impl Batch {
     pub fn prepare(hir: &mut Hir, set: &InstanceSet, first_copy: usize) -> Option<Self> {
         let templates = set.declarations.start as usize..set.declarations.end as usize;
+        let retained: Vec<_> = templates
+            .clone()
+            .filter(|&i| matches!(hir.declaration_info[i].kind, DeclarationKind::Entity))
+            .collect();
+        let mut ranks = vec![None; templates.len()];
+        for (rank, &i) in retained.iter().enumerate() {
+            ranks[i - templates.start] = Some(rank);
+        }
         let mut batch = Self {
+            retained,
+            ranks,
             templates,
             first_copy,
             count: set.count as usize,
@@ -28,10 +40,11 @@ impl Batch {
         let mut varying: Vec<_> = set.varying.iter().collect();
         varying.sort_unstable_by_key(|value| value.entry);
         let mut varying = varying.into_iter().peekable();
-        for index in batch.templates.clone() {
+        for &index in &batch.retained {
             for entry in hir.declarations[index].initial_entries.clone() {
                 let initial = hir.initial_entries[entry as usize];
                 let Some(value) = initial.value else { continue };
+                while varying.next_if(|v| v.entry < entry).is_some() {}
                 let input = varying.next_if(|v| v.entry == entry);
                 if input.is_none() && !batch.local_handle(hir, value) {
                     continue;
@@ -61,7 +74,7 @@ impl Batch {
                 batch.patches.push((entry, values));
             }
         }
-        varying.next().is_none().then_some(batch)
+        Some(batch)
     }
 
     fn local_handle(&self, hir: &Hir, value: ConstantId) -> bool {
@@ -78,8 +91,8 @@ impl Batch {
         if self.templates.contains(&id.index()) {
             DeclId::from_index(
                 self.first_copy
-                    + (copy - 1) * self.templates.len()
-                    + (id.index() - self.templates.start),
+                    + (copy - 1) * self.retained.len()
+                    + self.ranks[id.index() - self.templates.start].expect("retained target"),
             )
         } else {
             id
@@ -143,6 +156,16 @@ struct Scalars<'a> {
     copy: usize,
     ranges: &'a [(u32, u32)],
     field: usize,
+}
+
+pub(super) fn evaluate(expr: &SceneFloat, ranges: &[(u32, u32)], copy: usize) -> f32 {
+    Scalars {
+        input: None,
+        copy,
+        ranges,
+        field: 0,
+    }
+    .float(expr)
 }
 
 impl Scalars<'_> {
@@ -229,11 +252,49 @@ impl Row<'_> {
 }
 
 impl ecs::Module<'_> {
+    pub fn valid_batches(&self) -> bool {
+        let mut end = 0;
+        let mut first = self.hir.declarations.len();
+        for b in &self.batches {
+            if b.templates.start < end
+                || b.first_copy != first
+                || b.retained.is_empty()
+                || b.count == 0
+                || b.ranks.len() != b.templates.len()
+                || !b
+                    .templates
+                    .clone()
+                    .filter(|&i| {
+                        matches!(self.hir.declaration_info[i].kind, DeclarationKind::Entity)
+                    })
+                    .eq(b.retained.iter().copied())
+                || b.retained
+                    .iter()
+                    .enumerate()
+                    .any(|(rank, &i)| b.ranks[i - b.templates.start] != Some(rank))
+                || b.patches
+                    .iter()
+                    .any(|(_, values)| values.len() != b.count - 1)
+            {
+                return false;
+            }
+            end = b.templates.end;
+            let Some(next) = (b.count - 1)
+                .checked_mul(b.retained.len())
+                .and_then(|n| first.checked_add(n))
+            else {
+                return false;
+            };
+            first = next;
+        }
+        first <= u32::MAX as usize
+    }
+
     pub fn world_slots(&self) -> usize {
         self.batches
             .last()
             .map_or(self.hir.declarations.len(), |b| {
-                b.first_copy + (b.count - 1) * b.templates.len()
+                b.first_copy + (b.count - 1) * b.retained.len()
             })
     }
 
@@ -242,8 +303,14 @@ impl ecs::Module<'_> {
         let mut batches = self.batches.iter().peekable();
         let mut index = 0;
         let mut copy = 0;
+        let mut rank = 0;
         std::iter::from_fn(move || {
             while index < hir.declarations.len() {
+                if let Some(b) = batches.peek()
+                    && index == b.templates.start
+                {
+                    index = b.retained[0];
+                }
                 let template = DeclId::from_index(index);
                 let batch = batches
                     .peek()
@@ -261,6 +328,15 @@ impl ecs::Module<'_> {
                     copy,
                 };
                 index += 1;
+                if let Some(batch) = batch {
+                    rank += 1;
+                    if rank < batch.retained.len() {
+                        index = batch.retained[rank];
+                    } else {
+                        rank = 0;
+                        index = batch.templates.end;
+                    }
+                }
                 if let Some(batch) = batch
                     && index == batch.templates.end
                 {
@@ -269,7 +345,7 @@ impl ecs::Module<'_> {
                         copy = 0;
                         batches.next();
                     } else {
-                        index = batch.templates.start;
+                        index = batch.retained[0];
                     }
                 }
                 if matches!(

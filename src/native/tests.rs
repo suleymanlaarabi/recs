@@ -1130,7 +1130,7 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
         use engine;
         screen : Window { camera : Camera3d {} }
         prefab Tree(const branches: u32 = 2) : Spatial {
-            Cylinder { RenderLayers: {mask: 3} color: #66372c scale: {0.1, 2, 0.1} }
+            Cylinder { RenderLayers: {mask: 3} color: #66372c scale: {0.1, 2, 0.1} NoShadowCast Bloom: {color: #ffb74c, intensity: 0.62} }
             Spatial {
                 rotation: {0, 30deg, 0}
                 for i in 0..branches {
@@ -1182,6 +1182,23 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
         }
     }
 
+    let repeated = r#"use engine;
+        screen : Window { camera : Camera3d {} }
+        prefab A : Spatial { Cube {} Cone { position: {1,0,0} } }
+        prefab B : Spatial { Cube {} Cone { position: {1,0,0} } }
+        _ : A { position: {4,0,0} }
+        _ : B { position: {8,0,0} }
+    "#;
+    let mut ordinary = crate::lower_compact(&source(repeated)).unwrap();
+    let shared = instances::RenderPlan::new(instances::freeze(&mut ordinary).unwrap());
+    assert_eq!(shared.templates.len(), 1);
+    assert_eq!(shared.templates[0].len(), 2);
+    assert_eq!(shared.sets.len(), 1);
+    assert_eq!(
+        shared.sets[0].columns[0].as_deref(),
+        Some([4., 8.].as_slice())
+    );
+
     let mut frozen = Vec::new();
     for row in 0..cells.count as usize {
         let mut remaining = row as u32;
@@ -1204,14 +1221,18 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
         };
         for leaf in &cells.leaves {
             let pose = root.compose(leaf.pose).unwrap();
-            let [x, y, z] = pose.position.map(|v| v + 0.);
+            let [x, y, z] = pose.position;
+            let [a, b, c, d] = pose.normalized().unwrap().rotation;
+            let [sx, sy, sz] = pose.scale;
             let radius = pose.scale.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5;
-            let layers = leaf.layers;
             frozen.push(format!(
-                "{} {layers} {x:.2} {y:.2} {z:.2} {radius:.2}",
-                leaf.mesh
+                "{} {} {x:.4} {y:.4} {z:.4} {radius:.4} {a:.4} {b:.4} {c:.4} {d:.4} {sx:.4} {sy:.4} {sz:.4} {:?} {} {:?} {:.4}",
+                leaf.mesh,leaf.layers,leaf.color,leaf.casts as u8,leaf.bloom.color,leaf.bloom.intensity
             ));
         }
+    }
+    for line in &mut frozen {
+        *line = line.replace("-0.0000", "0.0000");
     }
     frozen.sort();
 
@@ -1219,13 +1240,14 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
         return;
     }
     let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap().replace(
-        "eng_present();",
-        r#"for (size_t i = 0; i < eng_instance_count; ++i) {
-            const eng_bounds b = eng_instance_bounds[i];
-            const eng_batch *batch = &eng_batches[eng_instance_batches[i]];
-            printf("%d %d %.2f %.2f %.2f %.2f\n", batch->mesh, (int)batch->layers, b.x + 0.0f, b.y, b.z, b.radius);
-        }
-        eng_present();"#,
+        "eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);",
+        r#"eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);
+        printf("%d %llu %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f [%d, %d, %d] %d [%d, %d, %d] %.4f\n",
+            mesh, (unsigned long long)layers, pose.position.x, pose.position.y, pose.position.z,
+            eng_instance_bounds[eng_instance_count].radius,
+            item.rotation[0],item.rotation[1],item.rotation[2],item.rotation[3],
+            s.x,s.y,s.z,color.r,color.g,color.b,casts,
+            bloom.color.r,bloom.color.g,bloom.color.b,bloom.intensity);"#,
     );
     let scratch = Scratch::new();
     let program = scratch.build(&code, Optimization::O1);
@@ -1238,7 +1260,7 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     let mut expanded: Vec<_> = String::from_utf8(output)
         .unwrap()
         .lines()
-        .map(|line| line.replace("-0.00", "0.00"))
+        .map(|line| line.replace("-0.0000", "0.0000"))
         .collect();
     expanded.sort();
     assert_eq!(frozen, expanded);
@@ -1272,6 +1294,48 @@ fn scene_loops_expand_when_instances_need_their_own_entities() {
     ] {
         assert!(!frozen(expanded), "{expanded}");
     }
+
+    // A retained parent and its animated child keep distinct handles in
+    // every copy. The sibling still uses the original symbolic domain.
+    let mixed = r#"use engine;
+        screen : Window { camera : Camera3d {} }
+        tag Door()
+        for i in 0..6 {
+            _ : Spatial { position: {i * 10,0,0}
+                Cube { position: {2,0,0} }
+                Cube { Door Cone {} }
+            }
+        }
+        system Animate { for &mut t: Transform3d, Door { t.position.x += 1; } }
+    "#;
+    let mut hir = crate::lower_compact(&source(mixed)).unwrap();
+    let scene = instances::freeze_selected(&mut hir).unwrap();
+    assert_eq!(scene.cells.len(), 1);
+    assert_eq!(scene.cells[0].count, 6);
+    assert_eq!(scene.cells[0].leaves.len(), 1);
+    let mut ecs = super::ecs::Module::new(&hir).unwrap();
+    ecs.batches = scene.batches;
+    let rows = ecs.rows().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2 + 6 * 3);
+    for house in rows[2..].chunks_exact(3) {
+        for pair in house.windows(2) {
+            assert!(
+                pair[1]
+                    .entries
+                    .clone()
+                    .any(|e| matches!(pair[1].entry(&hir,e).key,
+                crate::ir::StaticKey::Pair(_, target) if target == pair[0].id))
+            );
+        }
+    }
+    let all = format!("{mixed} system Visit {{ for t: Transform3d {{ println(t.position.x); }} }}");
+    let mut hir = crate::lower_compact(&source(&all)).unwrap();
+    assert!(
+        instances::freeze_selected(&mut hir)
+            .unwrap()
+            .cells
+            .is_empty()
+    );
 
     // A failure in a later instance keeps its diagnostic.
     let text = "struct Cell(v: i32) for i in 0..4 { _ { Cell: {12 / (2 - i)} } }";

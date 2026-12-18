@@ -1,7 +1,10 @@
 use traffic;
 
+const CITY_SCALE: f32 = 0.36;
 const DETAIL_COUNT = 96u32;
-const DETAIL_CAPACITY = DETAIL_COUNT * CITY_GRID_SIDE * CITY_GRID_SIDE;
+struct PoolOrigin(position: Vec3)
+struct VehicleDetails(near: [NearVehicle; DETAIL_COUNT] = [NearVehicle {}; DETAIL_COUNT],
+                      seen: u32 = 0)
 struct BodySize(len: f32, width: f32)
 struct NearVehicle(pose: Transform3d = Transform3d {}, rig: Rig = Rig {})
 struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
@@ -10,8 +13,8 @@ struct Wheel(front: bool, side: f32)
 struct Indicator(side: i32)
 struct Door(panel: f32, base: f32)
 tag Brake()
-query Poses(t: Travel, p: Transform3d, body: BodySize, lamps: Lamps)
-query Details(r: Rig, p: Transform3d)
+query Poses(t: Travel, p: Transform3d, body: BodySize, lamps: Lamps, (ChildOf, as pool))
+query Details(r: Rig, p: Transform3d, (ChildOf, as pool))
 query Equipment(f: Fittings, p: Transform3d, (ChildOf, as rig))
 query Wheels(w: Wheel, p: Transform3d, (ChildOf, as car))
 query Doors(panel: Door, p: Transform3d, (ChildOf, as car))
@@ -26,9 +29,9 @@ system PlaceVehicles after Drive {
     let lag = step - fraction;
     mut eye = Vec3 {};
     if let view = camera[Transform3d] { eye = copy(view.position); }
-    mut near: [NearVehicle; DETAIL_CAPACITY] = [NearVehicle {}; DETAIL_CAPACITY];
-    mut seen = 0u32;
-    for t, &mut p, body, lamps in Poses {
+    // A detail rig and its chassis must share the same local coordinate system.
+    for &mut details: VehicleDetails { details.seen = 0; }
+    for t, &mut p, body, lamps, pool in Poses {
         if let lane, seg = t.road[RoadLane, Segment] {
             let x = seg.x_step;
             let z = seg.z_step;
@@ -57,29 +60,34 @@ system PlaceVehicles after Drive {
             p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
                               -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
             p.rotation = rotation_euler(0, -yaw_angle, 0);
-            let ex = eye.x - p.position.x*0.36;
-            let ez = eye.z - p.position.z*0.36;
-            if ex*ex + ez*ez + eye.y*eye.y < 324 {
-                near[seen % DETAIL_CAPACITY] = NearVehicle {
-                    copy(p),
-                    Rig {body.len, body.width, t.spin - lag*t.speed/0.235,
-                         s - lane.length + 5.36, t.turn, lamps.blink}
-                };
-                seen += 1;
+            if let origin, details = pool[PoolOrigin, VehicleDetails] {
+                let ex = eye.x - origin.position.x - p.position.x*CITY_SCALE;
+                let ey = eye.y - origin.position.y;
+                let ez = eye.z - origin.position.z - p.position.z*CITY_SCALE;
+                if ex*ex + ez*ez + ey*ey < 324 {
+                    let slot = details.seen % DETAIL_COUNT;
+                    details.near[slot] = NearVehicle {
+                        copy(p),
+                        Rig {body.len, body.width, t.spin - lag*t.speed/0.235,
+                             s - lane.length + 5.36, t.turn, lamps.blink}
+                    };
+                    details.seen += 1;
+                }
             }
         }
     }
     // Only the nearby subset needs moving spokes and individual indicators.
-    let earliest = max(seen, DETAIL_CAPACITY) - DETAIL_CAPACITY;
-    for &mut r, &mut p in Details {
-        if seen == earliest {
-            p.scale = Vec3 {};
-            r.len = 0;
-        } else {
-            seen -= 1;
-            let item = near[seen % DETAIL_CAPACITY];
-            p = item.pose;
-            r = item.rig;
+    for &mut r, &mut p, pool in Details {
+        if let details = pool[VehicleDetails] {
+            if details.seen == 0 {
+                p.scale = Vec3 {};
+                r.len = 0;
+            } else {
+                details.seen -= 1;
+                let item = details.near[details.seen % DETAIL_COUNT];
+                p = item.pose;
+                r = item.rig;
+            }
         }
     }
     for &mut f, &mut p, rig in Equipment {

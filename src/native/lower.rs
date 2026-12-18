@@ -48,6 +48,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     module.world_use = world::WorldUse::plan(hir, &module);
     module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
     module.relations = super::relations::plan(ecs, &module);
+    module.changes = change_modes(ecs, &module);
     module.execution = super::execution::Plan::bind(&module);
     for (&id, relation) in &module.relations {
         let count = relation.initial.len() as u64;
@@ -110,6 +111,200 @@ fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec
         .clone()
         .next()?;
     Some((scan, written_tables(ecs, module, engine.transform?)?))
+}
+
+// A dynamic table may inherit an already published version or lose a
+// pending write on deletion. Preserve both the history and cancellation.
+pub(super) fn change_modes(
+    ecs: &ecs::Module<'_>,
+    module: &Module<'_>,
+) -> std::collections::BTreeMap<(usize, usize), ChangeMode> {
+    let mut modes = std::collections::BTreeMap::new();
+    use super::commands::{Action, MutationEffect};
+    let mut mutable = vec![module.commands.creates_tables(); module.world.tables.len()];
+    for command in &module.commands.commands {
+        match &command.action {
+            Action::Spawn { table, .. } => mutable[*table] = true,
+            Action::Replace { tables } => {
+                for &table in tables {
+                    mutable[table] = true;
+                }
+            }
+            Action::Despawn { table: Some(table) } => mutable[*table] = true,
+            Action::Despawn { table: None } => mutable.fill(true),
+            _ => {}
+        }
+    }
+    for mutation in module.mutations.0.iter().flatten() {
+        for route in &mutation.routes {
+            match route.effect {
+                MutationEffect::Migrate { target, .. } => {
+                    mutable[route.source] = true;
+                    mutable[target] = true;
+                }
+                MutationEffect::Replace { .. } => mutable[route.source] = true,
+                MutationEffect::Unchanged { .. } => {}
+            }
+        }
+    }
+    // Engine window maintenance can create new signatures, but it can only
+    // change window keys on a window or an existing snapshot. Include every
+    // possible destination, even the table left after the last key is removed.
+    if module.commands.creates_tables()
+        && let Some(engine) = &ecs.hir.engine
+        && module.commands.sites.keys().all(|site| {
+            matches!(site,
+            Site::Value(value) if Some(ecs.hir.values[value.index()].span) == engine.anchor)
+        })
+    {
+        let keys = [engine.window, engine.window_input, engine.window_size];
+        let signature = |table: &world::Table| {
+            table
+                .signature
+                .iter()
+                .copied()
+                .filter(|&key| !keys.contains(&Some(key)))
+                .collect::<Vec<_>>()
+        };
+        let families: HashSet<_> = module
+            .world
+            .tables
+            .iter()
+            .filter(|table| keys.iter().flatten().any(|&key| table.contains(key)))
+            .map(signature)
+            .collect();
+        for (index, table) in module.world.tables.iter().enumerate() {
+            mutable[index] = families.contains(&signature(table));
+        }
+    }
+    for &resource in &module.host.versioned {
+        let component = DeclId::from_index(resource);
+        let readers: HashSet<_> = module
+            .host
+            .changed_scans
+            .iter()
+            .filter(|(_, types)| types.contains(&resource))
+            .flat_map(|(&scan, _)| module.scans[scan].tables.iter().copied())
+            .collect();
+        let writers = if mutable.iter().all(|&v| v) {
+            None
+        } else {
+            written_tables(ecs, module, component)
+        };
+        // An address passed through a parameter may belong to a different
+        // resource. A failed lookup there must not advance the global clock.
+        let direct = module.host.writes.iter().all(|(&place, writes)| {
+            if !writes
+                .iter()
+                .any(|w| w.signal == super::publication::Signal::Version(resource))
+            {
+                return true;
+            }
+            let mut base = place;
+            loop {
+                match module.places[base].address {
+                    Address::Field(parent, _) | Address::Index(parent, _) => base = parent.0,
+                    Address::Local(local) => break !module.parameter_locals[local.index()],
+                    Address::Global(_) => break false,
+                }
+            }
+        });
+        let whole = whole_writer(ecs.hir, module, resource);
+        for (table, storage) in module.world.tables.iter().enumerate() {
+            if !storage.contains(component) {
+                continue;
+            }
+            let mode = if mutable[table] {
+                ChangeMode::Rows
+            } else if !module.world.dynamic && direct && !readers.contains(&table) {
+                ChangeMode::Untracked
+            } else if writers.as_ref().is_some_and(|tables| !tables[table]) {
+                ChangeMode::Initial
+            } else if let Some((target, scan)) = whole
+                && target == table
+            {
+                ChangeMode::Whole(scan)
+            } else {
+                ChangeMode::Rows
+            };
+            modes.insert((table, resource), mode);
+        }
+    }
+    modes
+}
+
+// Accept just one direct store, in a straight-line loop over a single
+// nonempty table. No alias, filtered row, early exit or second writer.
+fn whole_writer(hir: &Hir, module: &Module<'_>, resource: usize) -> Option<(usize, usize)> {
+    use super::publication::Signal;
+    if module.world.dynamic
+        || module
+            .host
+            .changed_scans
+            .values()
+            .any(|types| types.contains(&resource) && types.len() != 1)
+    {
+        return None;
+    }
+    let mut writes = module
+        .host
+        .writes
+        .iter()
+        .filter(|(_, writes)| writes.iter().any(|w| w.signal == Signal::Version(resource)));
+    let (&place, _) = writes.next()?;
+    if writes.next().is_some() {
+        return None;
+    }
+    let mut base = place;
+    let local = loop {
+        match module.places[base].address {
+            Address::Field(parent, _) => base = parent.0,
+            Address::Local(local) => break local,
+            _ => return None,
+        }
+    };
+    for (next, block) in module.blocks.iter().enumerate() {
+        let Exit::ScanNext { scan, row, .. } = block.exit else {
+            continue;
+        };
+        let info = &module.scans[scan];
+        let &[table] = info.tables.as_ref() else {
+            continue;
+        };
+        if !info.bindings.iter().any(|&(id, binding)| {
+            id == local && matches!(binding, world::Binding::Column(c) if c.index() == resource)
+        }) {
+            continue;
+        }
+        if module.world.tables[table].entities.is_empty()
+            || module.host.row_reaction_scans.contains_key(&scan)
+            || !info.pairs.is_empty()
+            || !info.projections.is_empty()
+            || info.membership_filters.is_none()
+            || hir.queries[info.query.index()]
+                .terms
+                .clone()
+                .any(|i| hir.terms[i as usize].filter == crate::syntax::ast::Filter::Changed)
+        {
+            return None;
+        }
+        let mut current = row.0;
+        let mut stored = false;
+        for _ in 0..module.blocks.len() {
+            if current == next {
+                return stored.then_some((table, scan));
+            }
+            let body = &module.blocks[current];
+            stored |= module.steps[body.code.clone()]
+                .iter()
+                .any(|s| matches!(s.op, Op::Store(p, _) if p.0 == place));
+            let Exit::Jump(to) = body.exit else {
+                return None;
+            };
+            current = to.0;
+        }
+    }
+    None
 }
 
 fn written_tables(
@@ -219,7 +414,7 @@ fn lower_bodies<'a, 'p>(
         module: Module {
             engine: hir.engine.as_ref(),
             engine_graphics,
-            engine_cells: Vec::new(),
+            engine_cells: Default::default(),
             engine_effects: hir
                 .engine
                 .as_ref()
@@ -276,6 +471,7 @@ fn lower_bodies<'a, 'p>(
             globals: (0..count).map(|_| None).collect(),
             functions: (0..count).map(|_| None).collect(),
             projections: Default::default(),
+            changes: Default::default(),
             host: super::publication::Plan::default(),
             execution: super::execution::Plan::default(),
             blocks: Vec::new(),

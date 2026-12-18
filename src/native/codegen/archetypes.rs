@@ -107,7 +107,7 @@ impl C<'_, '_> {
                     let mut versions = String::new();
                     if self.migrating_changes() {
                         let resource = key.index();
-                        versions = if self.module.host.versioned.contains(&resource) {
+                        versions = if self.has_change_rows(id, resource) {
                             format!(", &recs_versions_{id}_{resource}")
                         } else {
                             ", NULL".into()
@@ -157,11 +157,7 @@ impl C<'_, '_> {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, key)| {
-                        self.module
-                            .host
-                            .versioned
-                            .contains(&key.index())
-                            .then_some(index)
+                        self.has_change_rows(id, key.index()).then_some(index)
                     })
                     .collect();
                 let count = tracked.len();
@@ -448,7 +444,7 @@ impl C<'_, '_> {
         for (table, column) in matches {
             self.line(format_args!("case {table}:"));
             self.indent += 1;
-            if bind {
+            if bind && self.has_change_rows(table, component.index()) {
                 let key = component.index();
                 self.line(format_args!("if (versions) {{ *versions = &recs_versions_{table}_{key}; *row = slot->row; }}"));
             }

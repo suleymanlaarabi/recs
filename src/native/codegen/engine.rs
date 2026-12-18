@@ -90,8 +90,14 @@ impl C<'_, '_> {
                 super::engine_tree::initial_tree(self.module, &mut self.mesh_runs, &mut self.images)
             })
             .flatten();
-        let cells = &self.module.engine_cells;
-        let leaves: usize = cells.iter().map(|cells| cells.leaves.len()).sum();
+        let cells = &self.module.engine_cells.sets;
+        let leaves: usize = self
+            .module
+            .engine_cells
+            .templates
+            .iter()
+            .map(Vec::len)
+            .sum();
         self.out.push_str(tree.as_deref().unwrap_or_default());
         self.line(format_args!("ENG_API const eng_program eng_scene = {{"));
         self.indent += 1;

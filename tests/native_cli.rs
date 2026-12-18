@@ -713,6 +713,18 @@ row { Data: {3} }
 system Each for (view: changed View) when changed view.value {
     println(view.value);
 }";
+    let columns = r#"
+struct Data(x:i32)
+struct Fixed(x:i32)
+for i in 0..4 { _ { Data:{i} Fixed:{i} } }
+system Write { for &mut d: Data { d.x = 1; } }
+system Read after Write {
+    mut n = 0;
+    for d: changed Data { n += d.x; }
+    for d: changed Data { n += d.x; }
+    for f: changed Fixed { n += f.x; }
+    println(n);
+}"#;
     let scratch = Scratch::new("runtime-order");
     for (case, source, ticks, period, expected) in [
         (
@@ -737,6 +749,13 @@ system Each for (view: changed View) when changed view.value {
             "1",
             "1ms",
             &["12\n"],
+        ),
+        (
+            "column versions",
+            columns.into(),
+            "3",
+            "16ms",
+            &["14\n8\n8\n"],
         ),
         ("changed rows", rows.into(), "2", "16ms", &["6\n"]),
     ] {
@@ -1085,15 +1104,19 @@ fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
     ]);
     let scene = r#"
 use vehicle_models;
-camera : Spatial {}
+camera : Spatial { position: {170, 0, 0} }
 screen {}
 prefab Pane : Cube {}
 prefab Trim : Cube {}
 prefab Glow : Cube { Bloom: {} }
 prefab RoadPaint : Trim {}
-const CITY_GRID_SIDE = 1u32;
 stops : BusStops {}
-pool : MotorPool {}
+pool : MotorPool(origin: Vec3 {170, 0, 0}) { position: {170, 0, 0} }
+other : Spatial {
+    PoolOrigin: {Vec3 {}}
+    VehicleDetails: {}
+    DetailRig {}
+}
 mut trips = 0;
 mut boarded = 0;
 mut rolling = false;
@@ -1122,6 +1145,9 @@ system InspectRoads every 40ms after Drive {
     }
 }
 system InspectAxles after PlaceVehicles {
+    for r,p,home in Details {
+        if home == other && r.len > 0 { println("detached wheels"); }
+    }
     for wheel,p,rig in Wheels {
         if let r = rig[Rig] {
             if !wheel.front && r.len > 0 && r.spin > 1 {

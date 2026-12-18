@@ -298,6 +298,7 @@ rejected effects.
 - [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
 - [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code.
 - [x] Remove unused code, components, fields, events and `changed` tracking when their absence changes no observable effect.
+- [x] Specialize version storage for fixed initial columns and unobserved static tables. Publish one version for a single unconditional store in a straight-line scan of one fixed table. Keep row history for uncertain transitions.
 - [x] Implement AoS, SoA and hybrid layouts with a consistent internal ABI. Choose the layout from accesses and a measurable cost model.
 - [x] Fuse compatible loops while preserving their full domains, dependencies, commands, events and `changed` observations.
 - [x] Remove some structural delays only when iteration validity and observations stay identical.
@@ -342,6 +343,8 @@ sparse invalidation after multiple writes or structural changes.
 
 - [x] Lower a root scene loop once and keep the values that change between instances in columns. Expand it when the shape varies or a value needs the general evaluator or per-instance resource checks.
 - [x] Draw unobserved scene loops from one template and one pose per root. Cull instances, select tessellation by projected size and upload static data once.
+- [x] Retain interactive branches and their ancestors in mixed scene loops. Share immutable mesh groups across placement sets and selected repeated initial subtrees. Pack large leaf arrays in the target image.
+- [ ] Validate placement selection across camera paths, shadow passes and multiple views with GPU timings and frame captures. Measure build time separately from storage savings.
 - [x] Reuse unchanged executables before semantic analysis in `recs run`. On edits, reuse matching compiled code, engine and large table objects.
 - [x] Compile shared light and bloom data for unobserved scene loops, and omit render passes and SPIR-V variants by program effects.
 - [x] Bound local lights per view and tile. Reuse cascaded sun and spot shadow maps until their projections or casters change. Composite depth-tested bloom independently per view.

@@ -276,7 +276,7 @@ pub(super) struct Projection {
 pub(super) struct Module<'a> {
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
-    pub engine_cells: Vec<super::instances::Cells>,
+    pub engine_cells: super::instances::RenderPlan,
     pub engine_effects: u8,
     pub engine_meshes: [bool; crate::ir::Engine::PRIMITIVES.len()],
     pub engine_changes: Vec<u16>,
@@ -308,6 +308,7 @@ pub(super) struct Module<'a> {
     pub globals: Vec<Option<Global>>,
     pub functions: Vec<Option<Function>>,
     pub projections: BTreeMap<usize, Projection>,
+    pub changes: BTreeMap<(usize, usize), ChangeMode>,
     pub host: super::publication::Plan,
     pub execution: super::execution::Plan,
     pub blocks: Vec<Block>,
@@ -398,4 +399,12 @@ impl Module<'_> {
         }
         seen
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ChangeMode {
+    Untracked,
+    Initial,
+    Whole(usize),
+    Rows,
 }

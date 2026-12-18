@@ -138,7 +138,7 @@ fn emit_program(
             low.engine_effects |= crate::ir::Engine::LOCAL_LIGHTS
                 | (u8::from(light.shadows) * crate::ir::Engine::SHADOWS);
         }
-        low.engine_cells = cells;
+        low.engine_cells = instances::RenderPlan::new(cells);
     }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     Ok(codegen::emit(source, verified, max_catch_up, artifact))

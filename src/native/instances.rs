@@ -5,11 +5,23 @@ use crate::ir::{
     StaticKey,
 };
 use crate::syntax::ast::Filter;
+use std::collections::HashMap;
+mod branches;
+use branches::Index;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Bloom {
     pub color: [u8; 3],
     pub intensity: f32,
+}
+
+impl Default for Bloom {
+    fn default() -> Self {
+        Self {
+            color: [255; 3],
+            intensity: 0.,
+        }
+    }
 }
 
 pub(super) struct LocalLight {
@@ -33,9 +45,27 @@ pub(super) struct Leaf {
     pub casts: bool,
 }
 
+// Leaves of a group share one draw. Their radii stay within a factor of two
+// so one level of detail suits them all.
+pub(super) fn group(leaf: &Leaf) -> (usize, u64, i32, bool, bool) {
+    (
+        leaf.mesh,
+        leaf.layers,
+        radius(leaf).log2().ceil() as i32,
+        leaf.casts,
+        leaf.bloom.intensity > 0.,
+    )
+}
+
+// Every primitive fits in its unit box.
+pub(super) fn radius(leaf: &Leaf) -> f32 {
+    let [x, y, z] = leaf.pose.scale;
+    (x * x + y * y + z * z).sqrt() * 0.5
+}
+
 /// The meshes below one template root, in its local space.
-pub(super) struct Cells {
-    pub leaves: Vec<Leaf>,
+pub(super) struct Cells<T = Vec<Leaf>> {
+    pub leaves: T,
     pub lights: Vec<LocalLight>,
     pub count: u32,
     pub root: Pose,
@@ -61,15 +91,29 @@ pub(super) struct Scene {
 
 pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source::Span>> {
     let mut scene = Scene::default();
+    if hir.instances.is_empty() && hir.engine.is_none() {
+        return Ok(scene);
+    }
     let mut rejected = Vec::new();
     let mut next = hir.declarations.len();
+    let mut logical = next as u64;
+    let mut index = Index::new(hir);
+    let mut ordinary = vec![true; next];
     for set in std::mem::take(&mut hir.instances) {
+        ordinary[set.declarations.start as usize..set.declarations.end as usize].fill(false);
         let start = scene.cells.len();
         if !set
             .declarations
             .clone()
-            .any(|id| observed(hir, id as usize))
-            && plan(hir, &set, &mut scene.cells).is_some()
+            .any(|id| index.observed(hir, id as usize))
+            && plan(
+                hir,
+                &set,
+                set.declarations.clone().map(|id| id as usize),
+                None,
+                &mut scene.cells,
+            )
+            .is_some()
         {
             for index in set.declarations {
                 hir.declaration_info[index as usize].kind = DeclarationKind::Prefab;
@@ -78,8 +122,28 @@ pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source:
         }
         // Planning may have emitted earlier roots before rejecting a later one.
         scene.cells.truncate(start);
-        let extra = (set.count as usize - 1) * set.declarations.len();
-        if next + extra <= u32::MAX as usize
+        logical = logical.saturating_add(u64::from(set.count - 1) * set.declarations.len() as u64);
+        if logical > u64::from(u32::MAX) {
+            rejected.push(set.span);
+            continue;
+        }
+        let ids = set
+            .declarations
+            .clone()
+            .map(|id| id as usize)
+            .collect::<Vec<_>>();
+        index.extract(hir, &set, &ids, &mut scene.cells);
+        let retained = ids
+            .iter()
+            .filter(|&&id| matches!(hir.declaration_info[id].kind, DeclarationKind::Entity))
+            .count();
+        if retained == 0 {
+            continue;
+        }
+        let extra = (set.count as usize - 1) * retained;
+        if next
+            .checked_add(extra)
+            .is_some_and(|n| n <= u32::MAX as usize)
             && let Some(batch) = super::rows::Batch::prepare(hir, &set, next)
         {
             scene.batches.push(batch);
@@ -89,6 +153,23 @@ pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source:
         }
     }
     if rejected.is_empty() {
+        let ids = (0..ordinary.len())
+            .filter(|&id| {
+                ordinary[id] && matches!(hir.declaration_info[id].kind, DeclarationKind::Entity)
+            })
+            .collect::<Vec<_>>();
+        if let Some(&first) = ids.first()
+            && hir.engine.is_some()
+        {
+            let set = InstanceSet {
+                span: hir.declaration_info[first].span,
+                declarations: 0..0,
+                count: 1,
+                ranges: Vec::new(),
+                varying: Vec::new(),
+            };
+            index.extract(hir, &set, &ids, &mut scene.cells);
+        }
         Ok(scene)
     } else {
         Err(rejected)
@@ -157,8 +238,13 @@ struct Node {
     aligned: bool,
 }
 
-fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
-    let first = set.declarations.start as usize;
+fn plan(
+    hir: &Hir,
+    set: &InstanceSet,
+    indices: impl Iterator<Item = usize>,
+    detached: Option<usize>,
+    output: &mut Vec<Cells>,
+) -> Option<()> {
     let Some(engine) = &hir.engine else {
         return Some(());
     };
@@ -166,9 +252,8 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
         return Some(());
     };
     let start = output.len();
-    let mut nodes: Vec<Node> = Vec::with_capacity(set.declarations.len());
-    for index in set.declarations.clone() {
-        let index = index as usize;
+    let mut nodes = HashMap::<usize, Node>::new();
+    for index in indices {
         let mut local = None;
         let mut parent = None;
         let mut color = [255; 3];
@@ -182,8 +267,8 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
             let id = match data.key {
                 StaticKey::Component(id) => id,
                 StaticKey::Pair(id, target) => {
-                    if Some(id) == engine.parent {
-                        parent = Some(target.index().checked_sub(first)?);
+                    if Some(id) == engine.parent && detached != Some(index) {
+                        parent = Some(target.index());
                     }
                     continue;
                 }
@@ -325,7 +410,7 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                 if columns.is_some() {
                     return None;
                 }
-                let parent = nodes.get(parent)?;
+                let parent = nodes.get(&parent)?;
                 let cells = &output[parent.root];
                 // Component-wise scale commutes with a rotation only when it
                 // is uniform. Otherwise the template depends on the root.
@@ -371,21 +456,137 @@ fn plan(hir: &Hir, set: &InstanceSet, output: &mut Vec<Cells>) -> Option<()> {
                 output[node.root].lights.push(light);
             }
         }
-        nodes.push(node);
+        nodes.insert(index, node);
     }
     for cells in &output[start..] {
-        cells.validate()?;
+        cells.validate(&cells.leaves)?;
     }
-    output.retain(|cells| !cells.leaves.is_empty() || !cells.lights.is_empty());
+    if output[start..]
+        .iter()
+        .any(|cells| cells.leaves.is_empty() && cells.lights.is_empty())
+    {
+        let mut tail = output.split_off(start);
+        tail.retain(|cells| !cells.leaves.is_empty() || !cells.lights.is_empty());
+        output.extend(tail);
+    }
     Some(())
 }
 
-impl Cells {
+#[derive(Default)]
+pub(super) struct RenderPlan {
+    pub templates: Vec<Vec<Leaf>>,
+    pub sets: Vec<Cells<usize>>,
+}
+
+// Hash and compare the same lossless representation. Placement, domain and
+// light selection are independent of the immutable geometry.
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct LeafKey {
+    pose: [u32; 10],
+    color: [u8; 3],
+    layers: u64,
+    mesh: usize,
+    bloom: ([u8; 3], u32),
+    casts: bool,
+}
+
+fn geometry(leaves: &[Leaf]) -> Vec<LeafKey> {
+    leaves
+        .iter()
+        .map(|leaf| LeafKey {
+            pose: fields(leaf.pose).map(f32::to_bits),
+            color: leaf.color,
+            mesh: leaf.mesh,
+            layers: leaf.layers,
+            bloom: (leaf.bloom.color, leaf.bloom.intensity.to_bits()),
+            casts: leaf.casts,
+        })
+        .collect()
+}
+
+fn fields(pose: Pose) -> [f32; 10] {
+    let [x, y, z] = pose.position;
+    let [a, b, c, d] = pose.rotation;
+    let [sx, sy, sz] = pose.scale;
+    [x, y, z, a, b, c, d, sx, sy, sz]
+}
+
+impl RenderPlan {
+    pub fn new(cells: Vec<Cells>) -> Self {
+        let mut plan = Self::default();
+        let mut templates = HashMap::new();
+        let mut explicit = HashMap::<usize, usize>::new();
+        for cells in cells {
+            let Cells {
+                leaves,
+                lights,
+                count,
+                root,
+                columns,
+                expressions,
+                ranges,
+            } = cells;
+            let template = *templates.entry(geometry(&leaves)).or_insert_with(|| {
+                plan.templates.push(leaves);
+                plan.templates.len() - 1
+            });
+            let set = Cells {
+                leaves: template,
+                lights,
+                count,
+                root,
+                columns,
+                expressions,
+                ranges,
+            };
+            if set.lights.is_empty()
+                && (set.irregular() || set.count == 1)
+                && set.expressions.iter().all(Option::is_none)
+            {
+                if let Some(&index) = explicit.get(&template)
+                    && plan.sets[index].append(&set)
+                {
+                    continue;
+                }
+                explicit.insert(template, plan.sets.len());
+            }
+            plan.sets.push(set);
+        }
+        plan
+    }
+}
+
+impl Cells<usize> {
+    fn append(&mut self, other: &Self) -> bool {
+        let Some(count) = self.count.checked_add(other.count) else {
+            return false;
+        };
+        let base = self.fields();
+        let next = other.fields();
+        for axis in 0..10 {
+            if self.columns[axis].is_none()
+                && other.columns[axis].is_none()
+                && base[axis].to_bits() == next[axis].to_bits()
+            {
+                continue;
+            }
+            let col =
+                self.columns[axis].get_or_insert_with(|| vec![base[axis]; self.count as usize]);
+            if let Some(values) = &other.columns[axis] {
+                col.extend_from_slice(values);
+            } else {
+                col.resize(count as usize, next[axis]);
+            }
+        }
+        self.count = count;
+        self.ranges.clear();
+        true
+    }
+}
+
+impl<T> Cells<T> {
     pub fn fields(&self) -> [f32; 10] {
-        let [x, y, z] = self.root.position;
-        let [a, b, c, d] = self.root.rotation;
-        let [sx, sy, sz] = self.root.scale;
-        [x, y, z, a, b, c, d, sx, sy, sz]
+        fields(self.root)
     }
 
     fn values(&self, axis: usize) -> impl Iterator<Item = f32> + '_ {
@@ -401,7 +602,7 @@ impl Cells {
     }
 
     pub fn irregular(&self) -> bool {
-        self.columns.iter().any(Option::is_some)
+        self.ranges.is_empty() || self.columns.iter().any(Option::is_some)
     }
 
     /// Either winding can occur when the range proof cannot determine the sign.
@@ -441,7 +642,7 @@ impl Cells {
     }
 
     // Leave invalid poses to the ordinary path and its runtime errors.
-    fn validate(&self) -> Option<()> {
+    pub fn validate(&self, leaves: &[Leaf]) -> Option<()> {
         let finite = [0, 1, 2, 7, 8, 9]
             .into_iter()
             .all(|axis| self.values(axis).all(f32::is_finite));
@@ -493,7 +694,7 @@ impl Cells {
         let max_position = (0..3)
             .map(|axis| self.values(axis).map(f32::abs).fold(0., f32::max))
             .fold(0., f32::max);
-        let finite_world = self.leaves.iter().all(|leaf| {
+        let finite_world = leaves.iter().all(|leaf| {
             let max = f64::from(f32::MAX);
             let scale = f64::from(max_scale);
             let offset = leaf

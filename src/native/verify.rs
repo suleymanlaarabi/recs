@@ -24,6 +24,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         "temporary metadata sizes",
     )?;
     storage::verify(ecs, module)?;
+    require(
+        super::lower::change_modes(ecs, module) == module.changes,
+        "change column routes",
+    )?;
     verify_schedule(ecs, module)?;
     storage::commands(ecs, module)?;
     require(

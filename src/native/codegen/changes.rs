@@ -1,6 +1,7 @@
 //! Bind published versions to component columns and consumer cursors.
 use super::c::{C, location};
 use super::world::column;
+use crate::native::low::ChangeMode;
 use crate::native::publication::Signal;
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -34,6 +35,14 @@ impl C<'_, '_> {
         self.out.push_str(include_str!("../runtime/changes.c"));
         if self.migrating_changes() {
             self.out.push_str(include_str!("../runtime/change_heap.c"));
+        }
+        if self
+            .module
+            .changes
+            .values()
+            .any(|mode| matches!(mode, ChangeMode::Whole(_)))
+        {
+            self.line(format_args!("#define RECS_WHOLE_CHANGES"));
         }
         self.out
             .push_str(include_str!("../runtime/change_publication.c"));
@@ -70,7 +79,7 @@ impl C<'_, '_> {
             }
             for (index, &component) in storage.signature.iter().enumerate() {
                 let resource = component.index();
-                if !self.change_address_for(resource) {
+                if !self.change_address_for(resource) || !self.has_change_rows(table, resource) {
                     continue;
                 }
                 let name = column(table, component);
@@ -102,10 +111,23 @@ impl C<'_, '_> {
         for &resource in &plan.versioned {
             let component = DeclId::from_index(resource);
             let mut ranges = Vec::new();
+            let mut untracked = false;
             for (table, storage) in self.module.world.tables.iter().enumerate() {
                 let count = storage.entities.len();
                 if (!dynamic && count == 0) || !storage.contains(component) {
                     continue;
+                }
+                match self.module.changes[&(table, resource)] {
+                    ChangeMode::Whole(_) => {
+                        self.line(format_args!("static recs_whole recs_whole_{resource};"));
+                        continue;
+                    }
+                    ChangeMode::Initial => continue,
+                    ChangeMode::Untracked => {
+                        untracked = true;
+                        continue;
+                    }
+                    ChangeMode::Rows => {}
                 }
                 if !self.migrating_changes() {
                     self.change_column_storage(table, resource);
@@ -129,7 +151,7 @@ impl C<'_, '_> {
                     .flatten()
                     .any(|write| write.signal == Signal::Version(resource))
             };
-            if !address_needed {
+            if !address_needed || self.whole_resource(resource) {
                 continue;
             }
             self.line(format_args!(
@@ -157,6 +179,9 @@ impl C<'_, '_> {
                     self.line(format_args!("return;"));
                     self.indent -= 1;
                     self.line(format_args!("}}"));
+                }
+                if untracked {
+                    self.line(format_args!("recs_untracked_write = true;"));
                 }
             }
             self.indent -= 1;
@@ -206,12 +231,16 @@ impl C<'_, '_> {
         }
     }
 
+    pub(super) fn has_change_rows(&self, table: usize, resource: usize) -> bool {
+        self.module.changes.get(&(table, resource)) == Some(&ChangeMode::Rows)
+    }
+
     pub(super) fn change_columns(&self, table: usize) -> impl Iterator<Item = usize> + use<'_> {
         self.module.world.tables[table]
             .signature
             .iter()
             .map(|component| component.index())
-            .filter(|component| self.module.host.versioned.contains(component))
+            .filter(move |component| self.has_change_rows(table, *component))
     }
 
     pub(super) fn drop_changes(&mut self) {
@@ -238,6 +267,20 @@ impl C<'_, '_> {
         }
     }
 
+    fn whole_resource(&self, resource: usize) -> bool {
+        self.module
+            .changes
+            .iter()
+            .any(|(&(_, key), mode)| key == resource && matches!(mode, ChangeMode::Whole(_)))
+    }
+
+    pub(super) fn whole_outputs(&self, scan: usize) -> impl Iterator<Item = usize> + '_ {
+        self.module
+            .changes
+            .iter()
+            .filter_map(move |(&(_, key), mode)| (*mode == ChangeMode::Whole(scan)).then_some(key))
+    }
+
     pub(super) fn touch_change(
         &mut self,
         place: usize,
@@ -245,6 +288,9 @@ impl C<'_, '_> {
         address: &str,
         span: Span,
     ) {
+        if self.whole_resource(resource) {
+            return;
+        }
         let site = location(self.source, &self.lines, span);
         use crate::native::publication::VersionWrite;
         match self
@@ -308,6 +354,9 @@ impl C<'_, '_> {
         }
         self.line(format_args!("uint64_t q{id}_last;"));
         self.line(format_args!("bool q{id}_seen;"));
+        if types.is_some() && self.contiguous_changes(id) {
+            return;
+        }
         if types.is_some() || pair_driver {
             self.line(format_args!("bool q{id}_sparse;"));
             if self.migrating_changes() {
@@ -376,6 +425,26 @@ impl C<'_, '_> {
         let Some(types) = self.module.host.changed_scans.get(&id) else {
             return;
         };
+        if let [ty] = types.as_slice()
+            && matches!(self.module.changes[&(table, *ty)], ChangeMode::Whole(_))
+        {
+            self.line(format_args!(
+                "if (q{id}_seen && recs_whole_{ty}.latest <= q{id}_last) goto q{id}_advance;"
+            ));
+            return;
+        }
+        // On first use the shared loop never reads the version pointers.
+        // On subsequent uses a single immutable conjunct excludes the table.
+        if types
+            .iter()
+            .any(|&ty| self.module.changes[&(table, ty)] == ChangeMode::Initial)
+        {
+            self.line(format_args!("if (q{id}_seen) goto q{id}_advance;"));
+            if !self.contiguous_changes(id) {
+                self.line(format_args!("q{id}_sparse = false;"));
+            }
+            return;
+        }
         for ty in types {
             self.line(format_args!(
                 "q{id}_version_{ty} = &recs_versions_{table}_{ty};"
@@ -387,6 +456,15 @@ impl C<'_, '_> {
             self.module.world.tables[table].entities.len().to_string()
         };
         self.bind_change_driver(id, &count);
+    }
+
+    fn contiguous_changes(&self, id: usize) -> bool {
+        !self.module.world.dynamic
+            && self.module.scans[id].tables.iter().all(|&table| {
+                self.module.host.changed_scans[&id]
+                    .iter()
+                    .any(|&ty| !self.has_change_rows(table, ty))
+            })
     }
 
     fn change_driver(&self, id: usize) -> String {
@@ -409,6 +487,14 @@ impl C<'_, '_> {
         self.indent += 1;
         for (index, ty) in types.iter().enumerate() {
             let column = format!("q{id}_version_{ty}");
+            if self.migrating_changes()
+                && self.module.scans[id]
+                    .tables
+                    .iter()
+                    .any(|&table| !self.has_change_rows(table, *ty))
+            {
+                self.line(format_args!("if (!{column}) goto q{id}_advance;"));
+            }
             self.line(format_args!(
                 "if (!recs_changed_since({column}, q{id}_last)) goto q{id}_advance;"
             ));
@@ -435,6 +521,12 @@ impl C<'_, '_> {
     }
 
     pub(super) fn advance_change_row(&mut self, id: usize, count: &str) {
+        if self.contiguous_changes(id) {
+            self.line(format_args!(
+                "if (++q{id}_row == {count}) goto q{id}_advance;"
+            ));
+            return;
+        }
         let driver = self.change_driver(id);
         self.line(format_args!("if (q{id}_sparse) {{"));
         self.indent += 1;
@@ -463,6 +555,9 @@ impl C<'_, '_> {
 
     pub(super) fn filter_change_row(&mut self, id: usize) {
         if let Some(types) = self.module.host.changed_scans.get(&id) {
+            if self.contiguous_changes(id) {
+                return;
+            }
             for (index, ty) in types.iter().enumerate() {
                 let dense = if types.len() == 1 && index == 0 {
                     format!(" && !q{id}_sparse")
