@@ -383,6 +383,7 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
     if let Some(r) = ix.refs.iter().find(|r| r.span == span) {
         let base = match r.target {
             Target::Local(l) => ix.local(l).ty,
+            Target::Def(d) if ix.def(d).kind == DefKind::Query => return Role::QueryMember,
             Target::Def(d) if ix.def(d).kind == DefKind::State => {
                 return Role::Member {
                     base: Type::Error,
@@ -401,7 +402,7 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
                     time: true,
                 };
             }
-            Target::Builtin(Builtin::Delta | Builtin::Elapsed) => Type::Duration,
+            Target::Builtin(Builtin::Delta | Builtin::Elapsed | Builtin::Step) => Type::Duration,
             _ => Type::Error,
         };
         return Role::Member {
@@ -417,6 +418,7 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
             time: true,
         },
         _ => match ix.lookup(name) {
+            Some(d) if ix.def(d).kind == DefKind::Query => Role::QueryMember,
             Some(d) if ix.def(d).kind == DefKind::State => Role::Member {
                 base: Type::Error,
                 state: Some(d),
@@ -670,6 +672,21 @@ impl Collector<'_> {
                 for def in self.defs(&[DefKind::Query]) {
                     self.def_item(def, 800);
                 }
+            }
+            Role::QueryMember => {
+                let (signature, doc) = docs::builtin(Builtin::QueryCount);
+                let count = self.add("count", CompletionItemKind::PROPERTY, 900);
+                count.detail = Some(signature.into());
+                count.doc = Some(doc.into());
+                let (signature, doc) = docs::builtin(Builtin::QueryNth);
+                let nth = self.snippet(
+                    "nth",
+                    CompletionItemKind::FUNCTION,
+                    "nth(${1:index})".into(),
+                    890,
+                );
+                nth.detail = Some(signature.into());
+                nth.doc = Some(doc.into());
             }
             Role::Term => self.terms(),
             Role::PairRelation => {
@@ -1316,13 +1333,30 @@ impl Collector<'_> {
         // Built-ins.
         let numeric =
             matches!(expect, Type::Int { .. } | Type::Float { .. }) || expect == Type::Error;
+        let float = matches!(expect, Type::Float { .. } | Type::Error);
         let builtins: &[(&str, Builtin, bool)] = &[
             ("min", Builtin::Min, numeric),
             ("max", Builtin::Max, numeric),
+            ("abs", Builtin::Abs, numeric),
+            ("clamp", Builtin::Clamp, numeric),
+            ("sqrt", Builtin::Sqrt, float),
+            ("floor", Builtin::Floor, float),
+            ("fract", Builtin::Fract, float),
             (
-                "sqrt",
-                Builtin::Sqrt,
-                matches!(expect, Type::Float { .. } | Type::Error),
+                "hash",
+                Builtin::Hash,
+                matches!(
+                    expect,
+                    Type::Int {
+                        signed: false,
+                        bits: 32
+                    } | Type::Error
+                ),
+            ),
+            (
+                "rand01",
+                Builtin::Rand01,
+                matches!(expect, Type::Float { bits: 32 } | Type::Error),
             ),
             ("copy", Builtin::Copy, true),
             ("println", Builtin::Println, statement),
@@ -1472,6 +1506,7 @@ impl Collector<'_> {
             for (name, builtin, score) in [
                 ("delta", Builtin::Delta, 900),
                 ("elapsed", Builtin::Elapsed, 890),
+                ("step", Builtin::Step, 880),
             ] {
                 let (signature, doc) = docs::builtin(builtin);
                 let item = self.add(name, CompletionItemKind::PROPERTY, score);

@@ -424,12 +424,33 @@ impl<'a> Machine<'a> {
                 left,
                 right,
                 evaluate_right_on,
+                otherwise,
             } => {
                 let left = self.value(*left)?;
                 if left.truth() == *evaluate_right_on {
                     self.value(*right)?
+                } else if let Some(otherwise) = otherwise {
+                    self.value(*otherwise)?
                 } else {
                     left
+                }
+            }
+            Operation::QueryRows { query, index } => {
+                let index = index.map(|id| self.value(id)).transpose()?;
+                self.host.traverse(self.hir, *query);
+                self.capture_composition_query(*query);
+                let rows = self.matching(*query);
+                if let Some(index) = index {
+                    let Constant::Int(index) = index.scalar() else {
+                        unreachable!()
+                    };
+                    Value::Entity(
+                        rows.get(*index as usize)
+                            .ok_or_else(|| fault("N105"))?
+                            .source,
+                    )
+                } else {
+                    Value::Scalar(Constant::Int(rows.len() as i128))
                 }
             }
             Operation::Call(callee, args) => {
@@ -460,8 +481,14 @@ impl<'a> Machine<'a> {
                     args.into_iter().next().unwrap()
                 } else {
                     Value::Scalar(
-                        numeric::builtin(*op, args[0].scalar(), args.get(1).map(Value::scalar))
-                            .unwrap(),
+                        numeric::builtin(
+                            *op,
+                            args[0].scalar(),
+                            args.get(1).map(Value::scalar),
+                            args.get(2).map(Value::scalar),
+                            ty,
+                        )
+                        .ok_or_else(|| fault("N101"))?,
                     )
                 }
             }

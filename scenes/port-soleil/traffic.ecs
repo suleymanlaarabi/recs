@@ -53,14 +53,13 @@ system Dispatch in Startup after ConnectRoads {
             lane.station = station;
         }
     }
-    mut road_count: u32 = 0;
-    for id, road, lane in Roads { road_count += 1; }
+    let road_count = Roads.count;
     mut count: u32 = 0;
     for id, &mut t, &mut v, &mut rear, lamps, service, start in Drivers {
         mut line = 0;
         if let b = service { line = b.line; }
         if let a = start { t.road = road_at(a.x, a.z, a.dir); }
-        else if road_count > 0 { t.road = road_number((count * 197) % road_count); }
+        else if road_count > 0 { t.road = Roads.nth((count * 197) % road_count); }
         if let lane = t.road[RoadLane] {
             t.leader = lane.tail;
             lane.tail = id;
@@ -142,7 +141,9 @@ fn exit_clear(road: entity, size: f32) -> bool {
 }
 
 mut traffic_clock: f64 = 0;
-system Drive every 40ms {
+const DRIVE_PERIOD = 40ms;
+system Drive every DRIVE_PERIOD {
+    let step = time.step.seconds() as f32;
     traffic_clock = time.elapsed.seconds();
     for id, &mut t, &mut v, rear, &mut lamps, &mut service, start in Drivers {
         if let lane, seg = t.road[RoadLane, Segment] {
@@ -164,7 +165,7 @@ system Drive every 40ms {
                 if lane.line == route && !b.served && t.s <= 16.01 {
                     gap = max(0, 16 - t.s);
                     if gap < 0.02 && t.speed < 0.15 {
-                        board(&mut b, lane.station, traffic_clock, v.seed);
+                        board(&mut b, lane.station, traffic_clock, v.seed, step);
                         departing = b.wait > b.dwell - 0.9 || b.served;
                     }
                 }
@@ -229,11 +230,11 @@ system Drive every 40ms {
             let follow = ahead + space / (1.05 + ((v.seed % 9) as f32)*0.065);
             if ahead > 0 { limit = min(limit, follow); }
             limit = min(limit, safe);
-            let desired = max(-3.8, min(v.power, (limit - t.speed)*4));
-            t.accel += max(-0.26, min(0.18, desired - t.accel));
-            t.speed = max(0, min(t.speed + t.accel * 0.04, min(space*25, safe + 0.24)));
-            t.s += t.speed * 0.04;
-            t.spin = (t.spin + t.speed*0.04/0.235) % 360deg;
+            let desired = clamp((limit - t.speed)*4, -3.8, v.power);
+            t.accel += clamp(desired - t.accel, -0.26, 0.18);
+            t.speed = max(0, min(t.speed + t.accel * step, min(space*25, safe + 0.24)));
+            t.s += t.speed * step;
+            t.spin = (t.spin + t.speed*step/0.235) % 360deg;
             lamps.brake = t.accel < -0.45 || t.speed < 0.2;
             lamps.blink = 0;
             if remaining < 13 { lamps.blink = t.turn; }

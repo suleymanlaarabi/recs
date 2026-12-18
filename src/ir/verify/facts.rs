@@ -176,6 +176,9 @@ impl Verify<'_, '_> {
                 let value = &hir.values[id.index()];
                 match effect.kind {
                     EffectKind::Check(check) => value.runtime_check() == Some(check),
+                    EffectKind::Scan(query) => {
+                        matches!(value.operation, Operation::QueryRows { query: actual, .. } if actual == query)
+                    }
                     EffectKind::Access(..) | EffectKind::Observe(_) => true,
                     EffectKind::Acquire(_, mode, None) => matches!(
                         (mode, &value.operation),

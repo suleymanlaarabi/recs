@@ -17,6 +17,7 @@ pub(super) enum Event {
     ReadOld(ValueId),
     Store(ValueId),
     HostValue(ValueId),
+    QueryRows(ValueId),
     Transition(DeclId, u32, Span),
     Command(Site),
     Emit(DeclId, Span),
@@ -160,6 +161,7 @@ impl Sequence {
                 value.operation,
                 Operation::Access(..)
                     | Operation::Index { .. }
+                    | Operation::QueryRows { .. }
                     | Operation::Spawn(..)
                     | Operation::Add(..)
                     | Operation::Remove(..)
@@ -200,14 +202,22 @@ impl Sequence {
                 left,
                 right,
                 evaluate_right_on,
+                otherwise,
             } => {
                 if let Some(flag) = hir.known_bool(*left) {
                     self.pending.push(Child(if flag == *evaluate_right_on {
                         *right
                     } else {
-                        *left
+                        otherwise.unwrap_or(*left)
                     }));
                 } else {
+                    if let Some(otherwise) = otherwise {
+                        self.pending.extend([
+                            Visit::Emit(Event::ShortLeave(id)),
+                            Child(*otherwise),
+                            Visit::Emit(Event::ShortEnter(id, !*evaluate_right_on)),
+                        ]);
+                    }
                     self.pending.extend([
                         Visit::Emit(Event::ShortLeave(id)),
                         Child(*right),
@@ -215,6 +225,10 @@ impl Sequence {
                         Child(*left),
                     ]);
                 }
+            }
+            Operation::QueryRows { index, .. } => {
+                self.pending.push(Visit::Emit(Event::QueryRows(id)));
+                self.pending.extend(index.map(Child));
             }
             Operation::Call(_, args) => self
                 .pending

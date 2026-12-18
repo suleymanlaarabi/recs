@@ -227,6 +227,7 @@ impl C<'_, '_> {
             Handles::Indirect(_) => self.line(format_args!("q{id}_entities = w{table}_entities;")),
         }
         self.bind_pair_sources(id, Some(table));
+        self.bind_pair_columns(id, Some(table));
         for col in &plan.columns {
             let name = scan_column(id, col.component);
             let exists = storage.column(col.component).is_some();
@@ -368,6 +369,96 @@ impl C<'_, '_> {
             self.line(format_args!("default: goto b{};", end.0));
             self.indent -= 1;
             self.line(format_args!("}}"));
+        }
+    }
+
+    pub(super) fn query_rows(
+        &mut self,
+        out: crate::native::low::Temp,
+        query: crate::ir::QueryId,
+        index: Option<crate::native::low::Temp>,
+        span: crate::source::Span,
+    ) {
+        let out = t(out);
+        let plan = &self.module.world_use.query_rows[&query.index()];
+        let world = &self.module.world;
+        if self.has_row_access_feedback() && !plan.fixed {
+            let id = self.module.scans.len() + 2 * query.index() + usize::from(index.is_some());
+            self.line(format_args!("if (recs_active_reads) recs_record_membership(recs_active_reads, 0, RECS_QUERY_MEMBERSHIP, {id});"));
+        }
+        if let Some(index) = index {
+            let index = t(index);
+            self.line(format_args!("do {{"));
+            self.indent += 1;
+            if let Some(query) = plan.query_match {
+                self.line(format_args!("{out} = 0;"));
+                self.line(format_args!(
+                    "for (size_t table = 0; table < recs_matches_{query}_count; ++table) {{"
+                ));
+                self.indent += 1;
+                self.line(format_args!(
+                    "const recs_table *storage = recs_matches_{query}[table].table;"
+                ));
+                self.line(format_args!(
+                    "if ({index} < storage->count) {{ {out} = storage->entities[{index}]; break; }}"
+                ));
+                self.line(format_args!("{index} -= storage->count;"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+                self.fail_if(
+                    &format!("!{out}"),
+                    "N105",
+                    "query index out of bounds",
+                    span,
+                );
+            } else {
+                for &table in &plan.tables {
+                    let (count, entity) = if !plan.fixed {
+                        (
+                            format!("w{table}_count"),
+                            format!("w{table}_entities[{index}]"),
+                        )
+                    } else {
+                        let count = world.tables[table].entities.len();
+                        if count == 0 {
+                            continue;
+                        }
+                        let entity = world.first_handle(table).map_or_else(
+                            || format!("w{table}_entities[{index}]"),
+                            |first| format!("UINT64_C({first}) + {index}"),
+                        );
+                        (count.to_string(), entity)
+                    };
+                    self.line(format_args!(
+                        "if ({index} < {count}) {{ {out} = {entity}; break; }}"
+                    ));
+                    self.line(format_args!("{index} -= {count};"));
+                }
+                self.fail_if("true", "N105", "query index out of bounds", span);
+            }
+            self.indent -= 1;
+            self.line(format_args!("}} while (0);"));
+        } else if plan.fixed {
+            let count: usize = plan
+                .tables
+                .iter()
+                .map(|&table| world.tables[table].entities.len())
+                .sum();
+            self.line(format_args!("{out} = UINT32_C({count});"));
+        } else {
+            self.line(format_args!("{out} = 0;"));
+            if let Some(query) = plan.query_match {
+                self.line(format_args!(
+                    "for (size_t table = 0; table < recs_matches_{query}_count; ++table)"
+                ));
+                self.line(format_args!(
+                    "    {out} += recs_matches_{query}[table].table->count;"
+                ));
+            } else {
+                for &table in &plan.tables {
+                    self.line(format_args!("{out} += w{table}_count;"));
+                }
+            }
         }
     }
 

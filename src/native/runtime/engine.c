@@ -142,6 +142,37 @@ static uint64_t eng_local_version;
 static bool eng_local_changed;
 #endif
 #if ENG_HIERARCHY
+// Where the last full mesh pass placed each entity's instance and shadow
+// caster. A reference from an older pass is stale.
+typedef struct { uint32_t instance, caster, pass; } eng_instance_ref;
+static eng_instance_ref *eng_refs;
+static size_t eng_ref_capacity;
+static uint32_t eng_mesh_pass;
+// Nodes with an instance whose world pose changed, and a bitmap of the
+// instance rows they touch, for coalesced uploads.
+static uint32_t *eng_moved;
+static size_t eng_moved_count, eng_moved_capacity;
+static uint64_t *eng_touched;
+static size_t eng_touched_capacity;
+static bool eng_restyled, eng_stale_style;
+static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t stride);
+// Rows marked for the next upload. The bitmap is clear between patches.
+static void eng_touch_words(size_t words)
+{
+    if (words > eng_touched_capacity) {
+        const size_t old = eng_touched_capacity;
+        eng_touched = eng_reserve(eng_touched, &eng_touched_capacity, words, sizeof(*eng_touched));
+        memset(eng_touched + old, 0, (eng_touched_capacity - old) * sizeof(*eng_touched));
+    }
+}
+
+static void eng_touch(uint32_t row)
+{
+    eng_touch_words(row / 64 + 1);
+    eng_touched[row / 64] |= UINT64_C(1) << (row % 64);
+}
+#endif
+#if ENG_HIERARCHY
 static eng_node *eng_nodes;
 static eng_motion *eng_motions;
 static size_t eng_motion_capacity;
@@ -204,7 +235,7 @@ static eng_window *eng_find_native(SDL_WindowID id)
 ENG_API void eng_start(bool finite)
 {
     eng_virtual = finite;
-    eng_dirty |= ENG_HIERARCHY && !eng_scene.node_count ? 63 : 15;
+    eng_dirty |= (ENG_HIERARCHY && !eng_scene.node_count ? 63u : 15u) | 256u;
 #if ENG_HIERARCHY
     if (eng_scene.node_count) {
         eng_nodes = eng_scene.nodes;
@@ -672,7 +703,13 @@ ENG_API void eng_propagate(void)
             eng_node *pose = &eng_nodes[slot];
             pose->world = pose->parent ? eng_compose(eng_nodes[pose->parent - 1].world, node->local) : node->local;
             node->queued = false;
-            eng_dirty |= node->consumers;
+            if (node->consumers & ENG_INSTANCE) {
+                if (eng_moved_count == eng_moved_capacity)
+                    eng_moved = eng_reserve(eng_moved, &eng_moved_capacity, eng_moved_count + 1, sizeof(*eng_moved));
+                eng_moved[eng_moved_count++] = slot;
+            }
+            // Consumer 1 is the surfaces pass.
+            eng_dirty |= (node->consumers & 14u) | (node->consumers & 1u ? 256u : 0u);
             if (node->child) {
                 slot = node->child - 1;
                 continue;
@@ -793,9 +830,6 @@ static void eng_reset_surfaces(void);
 #endif
 ENG_API void eng_begin_meshes(void)
 {
-#if ENG_EFFECTS & 56
-    eng_reset_surfaces();
-#endif
     eng_edit_count = 0;
     eng_partial = eng_previous_count && eng_previous_count == eng_instance_count;
     if (eng_device && eng_gpu_capacity && eng_instance_count >= 4096) {
@@ -808,6 +842,18 @@ ENG_API void eng_begin_meshes(void)
 #if ENG_EFFECTS & 2
     eng_next_caster_count = 0;
     eng_caster_change_count = 0;
+#endif
+#if ENG_HIERARCHY
+    // A full pass places every instance again, so pending patches are moot.
+    if (++eng_mesh_pass == 0) {
+        if (eng_ref_capacity)
+            memset(eng_refs, 0, eng_ref_capacity * sizeof(*eng_refs));
+        eng_mesh_pass = 1;
+    }
+    eng_moved_count = 0;
+    eng_restyled = eng_stale_style = false;
+    if (eng_touched_capacity)
+        memset(eng_touched, 0, eng_touched_capacity * sizeof(*eng_touched));
 #endif
     if (eng_upload_buffer)
         eng_items = eng_map(eng_upload_buffer);
@@ -879,7 +925,7 @@ ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
     return true;
 }
 
-ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh,
+ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh,
                           eng_bloom bloom, bool casts)
 {
     if (!layers)
@@ -896,9 +942,24 @@ ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8
         eng_error("Bloom intensity must be between zero and sixteen");
     eng_item_bloom(&item, bloom);
 #endif
+#if ENG_HIERARCHY
+    const uint32_t slot = (uint32_t)id;
+    if (slot >= eng_ref_capacity) {
+        const size_t old = eng_ref_capacity;
+        eng_refs = eng_reserve(eng_refs, &eng_ref_capacity, (size_t)slot + 1, sizeof(*eng_refs));
+        memset(eng_refs + old, 0, (eng_ref_capacity - old) * sizeof(*eng_refs));
+    }
+    eng_refs[slot] = (eng_instance_ref){(uint32_t)eng_instance_count + 1, 0, eng_mesh_pass};
+#else
+    (void)id;
+#endif
 #if ENG_EFFECTS & 2
-    if (casts)
+    if (casts) {
+#if ENG_HIERARCHY
+        eng_refs[slot].caster = (uint32_t)eng_next_caster_count + 1;
+#endif
         eng_update_caster(pose, layers, mesh);
+    }
 #endif
     if (eng_instance_count == eng_bounds_capacity || eng_instance_count == eng_batches_capacity) {
         eng_instance_bounds = eng_reserve(eng_instance_bounds, &eng_bounds_capacity,
@@ -1078,6 +1139,153 @@ ENG_API void eng_finish_meshes(void)
 #endif
     eng_stale_views();
 }
+
+#if ENG_HIERARCHY
+// Rewrite only the pose of moved instances. Colors, batches and instance
+// order stay as the last full pass left them. A stale reference (a hidden
+// or new instance) or a scale that would hide an instance needs a full pass.
+// The GPU copy can be patched only while the CPU copy of every item is kept.
+// A settled scene releases both, and a small one never keeps them.
+static bool eng_patchable(void)
+{
+    return !eng_device || (eng_upload_buffer && eng_previous && eng_previous_count == eng_instance_count);
+}
+
+static eng_item *eng_styled_item(uint64_t id)
+{
+    const uint32_t slot = (uint32_t)id;
+    if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass || !eng_patchable()) {
+        eng_stale_style = true;
+        return NULL;
+    }
+    if (!eng_device)
+        return NULL;
+    const uint32_t row = eng_refs[slot].instance - 1;
+    eng_touch(row);
+    eng_restyled = true;
+    return &eng_previous[row];
+}
+
+ENG_API void eng_restyle_color(uint64_t id, eng_color color)
+{
+    eng_item *item = eng_styled_item(id);
+    if (item)
+        eng_item_color(item, color);
+}
+
+ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom)
+{
+#if ENG_EFFECTS & 4
+    if (!(bloom.intensity >= 0 && bloom.intensity <= 16))
+        eng_error("Bloom intensity must be between zero and sixteen");
+    eng_item *item = eng_styled_item(id);
+    if (item)
+        eng_item_bloom(item, bloom);
+#else
+    (void)id; (void)bloom;
+#endif
+}
+
+ENG_API bool eng_patch_meshes(void)
+{
+    if (eng_stale_style) {
+        eng_stale_style = false;
+        return false;
+    }
+    if (!eng_moved_count && !eng_restyled)
+        return true;
+    if (!eng_patchable())
+        return false;
+    const bool device = eng_device != NULL;
+    for (size_t i = 0; i < eng_moved_count; ++i) {
+        const uint32_t slot = eng_moved[i];
+        if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
+            return false;
+        const eng_vec s = eng_nodes[slot].world.scale;
+        if (s.x == 0 || s.y == 0 || s.z == 0)
+            return false;
+    }
+#if ENG_EFFECTS & 2
+    // Each moved caster records its old and new bounds.
+    eng_caster_change_count = 0;
+    eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
+        2 * eng_moved_count, sizeof(*eng_caster_changes));
+#endif
+    const size_t words = (eng_instance_count + 63) / 64;
+    if (device)
+        eng_touch_words(words);
+    for (size_t i = 0; i < eng_moved_count; ++i) {
+        const uint32_t slot = eng_moved[i];
+        const eng_instance_ref ref = eng_refs[slot];
+        const eng_pose pose = eng_nodes[slot].world;
+        if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
+            eng_error("Mesh position and scale must be finite");
+        const uint32_t row = ref.instance - 1;
+        const eng_vec s = pose.scale;
+        eng_instance_bounds[row] = eng_pose_bounds(pose);
+        eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
+#if ENG_EFFECTS & 2
+        if (ref.caster) {
+            eng_caster *caster = &eng_casters[ref.caster - 1];
+            if (memcmp(&caster->pose, &pose, sizeof(pose))) {
+                eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
+                    eng_pose_bounds(caster->pose), caster->layers};
+                caster->pose = pose;
+                eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
+                    eng_instance_bounds[row], caster->layers};
+            }
+        }
+#endif
+        if (device) {
+            const eng_item moved = eng_pose_item(pose);
+            eng_item *item = &eng_previous[row];
+            memcpy(item->position, moved.position, sizeof(moved.position));
+            memcpy(item->rotation, moved.rotation, sizeof(moved.rotation));
+            memcpy(item->scale, moved.scale, sizeof(moved.scale));
+            eng_touch(row);
+        }
+    }
+    eng_moved_count = 0;
+    eng_restyled = false;
+    if (device) {
+        // Coalesce touched rows into ascending ranges. The staging buffer is
+        // cycled when mapped, so each uploaded range is copied in full.
+        eng_items = eng_map(eng_upload_buffer);
+        eng_partial = true;
+        eng_edit_count = 0;
+        for (size_t word = 0; word < words && eng_partial; ++word) {
+            for (uint64_t bits = eng_touched[word]; bits; bits &= bits - 1) {
+                const uint32_t row = (uint32_t)(word * 64 + (size_t)__builtin_ctzll(bits));
+                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 12)
+                    eng_edits[eng_edit_count-1].end = row + 1;
+                else if (eng_edit_count < 128)
+                    eng_edits[eng_edit_count++] = (eng_edit){row, row + 1};
+                else {
+                    eng_partial = false;
+                    break;
+                }
+            }
+        }
+        memset(eng_touched, 0, words * sizeof(*eng_touched));
+        if (eng_partial) {
+            for (unsigned i = 0; i < eng_edit_count; ++i)
+                memcpy(eng_items + eng_edits[i].first, eng_previous + eng_edits[i].first,
+                    (eng_edits[i].end - eng_edits[i].first) * sizeof(*eng_items));
+        } else {
+            memcpy(eng_items, eng_previous, eng_instance_count * sizeof(*eng_items));
+        }
+        SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
+        eng_items = NULL;
+        eng_upload = true;
+    }
+#if ENG_EFFECTS & 2
+    if (eng_caster_change_count)
+        ++eng_caster_version;
+#endif
+    eng_stale_views();
+    return true;
+}
+#endif
 
 ENG_API void eng_finish_views(void)
 {
@@ -2086,6 +2294,9 @@ ENG_API void eng_shutdown(void)
         free(eng_motions);
     }
     free(eng_updates);
+    free(eng_refs);
+    free(eng_moved);
+    free(eng_touched);
 #endif
     free(eng_retained_cells);
     free(eng_instance_bounds);

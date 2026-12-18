@@ -157,6 +157,7 @@ impl Pass<'_> {
                     left,
                     right,
                     evaluate_right_on: true,
+                    otherwise: None,
                 } => pending.extend([left, right]),
                 _ => {}
             }

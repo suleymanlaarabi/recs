@@ -2,6 +2,11 @@
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, Filter, Node, PassMode, Unary};
 
+pub(crate) const U32: Type = Type::Int {
+    signed: false,
+    bits: 32,
+};
+
 macro_rules! ids {
     ($($id:ident),+) => {$(
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -131,7 +136,7 @@ pub enum Constant {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Builtin {
     Min,
     Max,
@@ -141,6 +146,12 @@ pub enum Builtin {
     Atan2,
     Copy,
     Seconds,
+    Abs,
+    Clamp,
+    Floor,
+    Fract,
+    Hash,
+    Rand01,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -184,6 +195,11 @@ pub enum Operation {
         left: ValueId,
         right: ValueId,
         evaluate_right_on: bool,
+        otherwise: Option<ValueId>,
+    },
+    QueryRows {
+        query: QueryId,
+        index: Option<ValueId>,
     },
     Cast(ValueId),
     Call(DeclId, std::ops::Range<u32>),
@@ -537,10 +553,10 @@ pub(crate) struct Engine {
     pub color: Option<DeclId>,
     pub layers: Option<DeclId>,
     pub anchor: Option<Span>,
-    pub host_work: [Option<DeclId>; 10],
+    pub host_work: [Option<DeclId>; 12],
     pub window_input: Option<DeclId>,
     pub window_size: Option<DeclId>,
-    pub resources: std::collections::HashMap<DeclId, u8>,
+    pub resources: std::collections::HashMap<DeclId, u16>,
     pub functions: std::collections::HashMap<DeclId, &'static str>,
     pub primary_keys: std::collections::HashMap<&'static str, DeclId>,
 }
@@ -562,9 +578,11 @@ impl Engine {
     ];
 
     // Window, meshes, lights, views, local transforms and tree topology.
-    pub const SYNC_MASK: u8 = 1;
-    pub const LOCAL: u8 = 16;
-    pub const TREE: u8 = 32 | Self::LOCAL | 14;
+    pub const SYNC_MASK: u16 = 1;
+    pub const LOCAL: u16 = 16;
+    pub const TREE: u16 = 32 | Self::LOCAL | 14 | Self::SURFACES_DIRTY;
+    /// Water, trails and particles: rebuilt apart from mesh instances.
+    pub const SURFACES_DIRTY: u16 = 256;
     pub const SYNC: usize = 0;
     pub const MESHES: usize = 1;
     pub const LIGHTS: usize = 2;
@@ -575,6 +593,10 @@ impl Engine {
     pub const SIZE: usize = 7;
     pub const TOPOLOGY: usize = 8;
     pub const TRANSFORMS: usize = 9;
+    pub const RESTYLE: usize = 10;
+    pub const SURFACES: usize = 11;
+    /// A store into Color or Bloom: patch the instance's style in place.
+    pub const STYLE: u16 = 128;
 
     pub fn hierarchy(&self) -> bool {
         self.host_work[Self::TOPOLOGY].is_some()
@@ -600,7 +622,7 @@ impl Engine {
         })
     }
 
-    pub fn changes(&self, hir: &Hir, work: DeclId) -> u8 {
+    pub fn changes(&self, hir: &Hir, work: DeclId) -> u16 {
         hir.effects(hir.analysis.bodies[work.index()].effects.clone())
             .fold(0, |flags, effect| {
                 let EffectKind::Access(path, AccessMode::Write) = effect.kind else {
@@ -760,6 +782,11 @@ impl Value {
     pub fn runtime_check(&self) -> Option<RuntimeCheck> {
         match &self.operation {
             Operation::Access(..) => Some(RuntimeCheck::Presence),
+            Operation::Builtin(Builtin::Abs, _)
+                if matches!(self.ty, Type::Int { signed: true, .. }) =>
+            {
+                Some(RuntimeCheck::CheckedArithmetic)
+            }
             Operation::Unary(Unary::Negate, _)
             | Operation::Binary(
                 Binary::Add
@@ -776,7 +803,8 @@ impl Value {
             {
                 Some(RuntimeCheck::NumericConversion)
             }
-            Operation::Index { checked: true, .. } => Some(RuntimeCheck::IndexBounds),
+            Operation::Index { checked: true, .. }
+            | Operation::QueryRows { index: Some(_), .. } => Some(RuntimeCheck::IndexBounds),
             Operation::Add(..) => Some(RuntimeCheck::AddAtPublication),
             Operation::Spawn(..) => Some(RuntimeCheck::SpawnAtPublication),
             _ => None,

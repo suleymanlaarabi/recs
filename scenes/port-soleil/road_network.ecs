@@ -67,15 +67,6 @@ fn road_at(x: i32, z: i32, d: Dir) -> entity {
     return road_end;
 }
 
-fn road_number(n: u32) -> entity {
-    mut index: u32 = 0;
-    for id: entity, s: Segment {
-        if index == n { return id; }
-        index += 1;
-    }
-    return road_end;
-}
-
 system ConnectRoads in Startup {
     for id, road, &mut lane in Roads {
         if let e = node_at(road.x, road.z)[Exits] { e.to[road.dir] = id; }

@@ -535,8 +535,10 @@ impl Checker<'_, '_> {
                 }
             }
             Stmt::For { terms, query, body } => {
-                let scopes = self.scope.marks.len();
+                let mut scopes = self.scope.marks.len();
                 self.scope.enter();
+                let mut ordinal = None;
+                let mut end = after;
                 let (query, locals) = match query {
                     Some(name) => {
                         let id = self.expect_decl(name, "a named query", |kind| {
@@ -548,7 +550,7 @@ impl Checker<'_, '_> {
                             self.patch(at, Flow::Jump(after));
                             return;
                         };
-                        let names: Vec<_> = self
+                        let mut names: Vec<_> = self
                             .ast
                             .terms(terms)
                             .iter()
@@ -557,11 +559,31 @@ impl Checker<'_, '_> {
                                 _ => None,
                             })
                             .collect();
-                        self.arity(
-                            name.span,
-                            names.len(),
-                            self.hir.queries[query.index()].bindings.len(),
-                        );
+                        let bindings = self.hir.queries[query.index()].bindings.len();
+                        if names.len() == bindings + 1 {
+                            let (name, borrow) = names.remove(0);
+                            if borrow.is_some() {
+                                self.error("E306", name.span, "a row index cannot be a borrow");
+                            }
+                            let counter = LocalId(self.hir.locals.len() as u32);
+                            self.hir.locals.push(Local {
+                                previous: None,
+                                ty: U32,
+                                place: Place::Addressable {
+                                    mutable: true,
+                                    alias: false,
+                                },
+                                span: name.span,
+                                origin: Origin::Owned,
+                            });
+                            self.install_hidden(name.symbol, counter);
+                            end = self.leaving(span, after, scopes);
+                            scopes += 1;
+                            self.scope.enter();
+                            ordinal = Some((name, counter));
+                        } else {
+                            self.arity(name.span, names.len(), bindings);
+                        }
                         (query, self.bind_query_modes(query, names))
                     }
                     None => {
@@ -573,10 +595,48 @@ impl Checker<'_, '_> {
                 let row = self.flow(span, Flow::End);
                 self.loops.push(Loop {
                     next,
-                    exit: after,
+                    exit: end,
                     scopes,
                 });
-                self.block_in_scope(body, row, next);
+                let start = if let Some((name, counter)) = ordinal {
+                    let index = self.bind(
+                        name,
+                        U32,
+                        Place::Addressable {
+                            mutable: false,
+                            alias: false,
+                        },
+                        Origin::Owned,
+                    );
+                    let value = self.value(
+                        name.span,
+                        U32,
+                        self.hir.locals[counter.index()].place,
+                        Operation::Local(counter),
+                    );
+                    let increment = self.flow(name.span, Flow::End);
+                    let start = self.flow(span, Flow::End);
+                    let one = self.value(
+                        name.span,
+                        U32,
+                        Place::Owned,
+                        Operation::Literal(Constant::Int(1)),
+                    );
+                    self.patch(
+                        increment,
+                        Flow::Assign {
+                            target: value,
+                            op: Assign::Add,
+                            value: one,
+                            next: start,
+                        },
+                    );
+                    self.patch(row, Flow::Bind(index, value, increment));
+                    start
+                } else {
+                    row
+                };
+                self.block_in_scope(body, start, next);
                 self.scope.leave();
                 self.loops.pop();
                 self.patch(
@@ -585,10 +645,23 @@ impl Checker<'_, '_> {
                         query,
                         locals,
                         row,
-                        end: after,
+                        end,
                     },
                 );
-                Flow::QueryStart { query, next }
+                let start = Flow::QueryStart { query, next };
+                if let Some((name, counter)) = ordinal {
+                    self.scope.leave();
+                    let zero = self.value(
+                        name.span,
+                        U32,
+                        Place::Owned,
+                        Operation::Literal(Constant::Int(0)),
+                    );
+                    let start = self.flow(span, start);
+                    Flow::Bind(counter, zero, start)
+                } else {
+                    start
+                }
             }
             Stmt::Break | Stmt::Continue => {
                 if let Some(frame) = self.loops.last() {

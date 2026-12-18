@@ -279,6 +279,9 @@ impl Pass<'_> {
                 tasks.push(Task::Access(id, mode));
                 self.address_tasks(id, tasks);
             }
+            Operation::QueryRows { index, .. } => {
+                tasks.extend(index.map(|id| Task::Value(id, AccessMode::Read)));
+            }
             Operation::Repeat(item) => tasks.push(Task::Value(item, AccessMode::Read)),
             Operation::Array(ref range) => {
                 Self::push_values(tasks, slice(&self.hir.operands, range.clone()));
@@ -291,12 +294,20 @@ impl Pass<'_> {
                 left,
                 right,
                 evaluate_right_on,
+                otherwise,
             } => {
                 match self.hir.known_bool(left) {
-                    Some(flag) if flag != evaluate_right_on => {}
-                    Some(_) => tasks.push(Task::Value(right, AccessMode::Read)),
-                    _ => {
+                    Some(flag) => {
+                        let branch = if flag == evaluate_right_on {
+                            Some(right)
+                        } else {
+                            otherwise
+                        };
+                        tasks.extend(branch.map(|branch| Task::Value(branch, AccessMode::Read)));
+                    }
+                    None => {
                         tasks.push(Task::Conditional(self.conditional));
+                        tasks.extend(otherwise.map(|branch| Task::Value(branch, AccessMode::Read)));
                         tasks.push(Task::Value(right, AccessMode::Read));
                         tasks.push(Task::Conditional(true));
                     }
@@ -415,6 +426,13 @@ impl Pass<'_> {
             }
             Operation::Variant { state, .. } => EffectKind::State(state),
             Operation::Time { elapsed } => EffectKind::Time { elapsed },
+            Operation::QueryRows { query, .. } => {
+                self.scan(owner, query, site);
+                if let Some(check) = value.runtime_check() {
+                    self.direct(owner, EffectKind::Check(check), site);
+                }
+                return;
+            }
             Operation::Print { .. } => EffectKind::Print,
             Operation::Spawn(prefab, _) => EffectKind::Structure(Structural::Reserve(prefab)),
             Operation::Add(entity, entry) => {

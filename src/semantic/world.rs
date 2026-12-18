@@ -175,6 +175,12 @@ impl Checker<'_, '_> {
                 evaluator.evaluate(self, value);
             }
         }
+        for (value, owner) in self.step_reads.drain(..) {
+            if let Some(period) = self.hir.declarations[owner.index()].prepared_period {
+                self.hir.values[value.index()].operation =
+                    Operation::Literal(self.hir.constants[period.index()].clone());
+            }
+        }
 
         if has_world {
             self.prepare_initial_world(&input, &inheritance, &mut evaluator);

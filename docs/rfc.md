@@ -51,6 +51,19 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
   returns the signed angle from +X in [−π, π]. Constant evaluation and
   native math libraries may differ in the last bits.
 - `min` and `max` accept two numbers of the same type; `sqrt` retains the float type of its argument.
+- `abs(x)` accepts any number and keeps its type. `abs` of the most negative
+  signed integer is an overflow. `clamp(x, low, high)` takes three numbers
+  of one type. It returns `low` if `x < low`, `high` if the first test fails
+  and `x > high`, and `x` otherwise. A NaN input passes through.
+- `floor(x)` rounds toward negative infinity. `fract(x)` returns
+  `x - floor(x)`. Both retain the float type of their argument.
+- `hash(seed: u32) -> u32` applies xor shifts of 16, 15 and 16 bits, with
+  wrapping multiplications by `0x7feb352d` and `0x846ca68b` between them.
+  `rand01(seed: u32) -> f32` scales the high 23 bits of the hash by
+  2⁻²³ to give a deterministic value in [0, 1).
+- `if condition { value } else { other }` evaluates the condition once
+  and produces the value of the selected branch. The branches must have
+  one type. An `else if` can supply the alternative.
 - Recursive functions: return annotated with `-> Type`. Other returns are inferred; without a returned value, the result is `unit`.
 - Parameter `T`: independent value; `&T`: read borrow; `&mut T`: exclusive write borrow. No borrow can be returned or stored beyond the call.
 - Queries and `entity[Component]` give aliases without copying. `copy(alias)` produces an independent value. Passing or storing an alias by value copies plain data implicitly. A value that owns a string needs an explicit `copy`, because copying it allocates.
@@ -101,6 +114,9 @@ fn total(g: &Grid) -> u32 {
 ```
 
 - `[T; N]` stores `N` elements inline, with `N` from 1 to 65536. `N` is an integer literal, an integer constant or an enum name.
+- In a constant initializer, `[for i in START..END { value }]` constructs a
+  fixed array in ascending index order. The bounds are constant `u32` values
+  and the range excludes `END`. The item expression sees `i` as a `u32`.
 - `[a, b, c]` lists every element. `[value; N]` repeats one value. An expected type fixes the element type, and `[value; 4]` fills a `[T; Enum]` of four variants.
 - Elements are plain data: an array cannot own strings.
 - `a[i]` reads or writes one element. An integer index is checked at run time, unless its type or its constant value proves it in bounds. An out-of-bounds index stops the program with its location.
@@ -352,7 +368,8 @@ system Inspect in Startup {
 - Scene loops declare entities at compile time. `for i in 0..size` accepts
   constant `u32` bounds and excludes the upper bound. Equal or reversed
   bounds give an empty range. `for x in [-1, 1]` iterates a list in source
-  order. Each iteration has its own value binding. Names must remain unique
+  order. `for item in ITEMS` iterates a constant array in index order,
+  including arrays of records. Each iteration has its own value binding. Names must remain unique
   after instantiation. These loops are distinct from query loops inside
   executable bodies.
 - A repetition has the same initial world, identities, relation targets,
@@ -376,6 +393,16 @@ query OptionalHealth(pos: Position, hp: ?Health)
 ```
 
 `!` excludes a component. `?` makes its presence optional. Read and write accesses are inferred from each use.
+
+`Enemies.count` gives the number of rows as `u32`. `Enemies.nth(i)` returns
+the entity at zero-based index `i: u32` in traversal order. An index at or
+beyond the count is a runtime error. Both operations require a named query
+without `changed`, relation or projection terms. They use the sizes of
+matching tables and membership changes only at publication.
+
+A named query loop can take an additional first binding, as in
+`for i, hp in Enemies { ... }`. The binding is the zero-based `u32` index
+of each visited row, including when a previous iteration used `continue`.
 
 A loop can request a read borrow with `for &position in Positions` or allow
 writes with `for &mut position in Positions`. A local query places the same
@@ -491,7 +518,7 @@ on enter Game.Playing as Begin {
 
 ```ecs
 system Physics every 16ms when Game.Playing {
-    let step = (16ms).seconds() as f32;
+    let step = time.step.seconds() as f32;
     for pos, vel in Movable {
         pos.x += vel.x * step;
         pos.y += vel.y * step;
@@ -508,6 +535,8 @@ system Autosave every 30s {
 - Before the first frame, `time.delta` is `0ns`. `Shutdown` reads the last frame's delta, or `0ns` if no frame ran.
 - At frame start, publish any change in `time.delta` before the first scheduled work. Invalidate dependent derivations, stabilize the observed results and notify reactions as at other publications. Derivations compare their published results under the normal value equality rules.
 - `time.elapsed` gives the current position on the simulation timeline. Inside a periodic phase or a system with a cadence it is the current deadline. Elsewhere it is the simulation time at the start of the frame. It is available everywhere, so animations need no clock of their own.
+- `time.step` gives the constant cadence period inside a periodic system or
+  handler body, including a body scheduled in a periodic phase.
 - Durations use `ns`, `us`, `ms` or `s`. `duration.seconds()` returns an `f64`. Convert explicitly to `f32` when needed. A fixed-step calculation uses the cadence period as its integration step.
 
 An ordinary system can read the frame duration directly. For example, `system LogFrame { println(time.delta.seconds()); }` logs the duration in seconds on every frame.
@@ -1204,6 +1233,9 @@ model : Spatial {
   returning `t * t * (3 - 2 * t)` with `t = min(1, max(0, (x - a) / (b - a)))`.
   These constant functions use `f32`. The `f64` versions are `sin_cos64`
   (returning `SinCos64`), `lerp64` and `smoothstep64`.
+- `time_fraction(period: f64) -> f32` gives the elapsed fraction of a
+  positive period in seconds on the simulation timeline. `wrap_angle(angle:
+  f32) -> f32` wraps an angle to [−π, π).
 - Each primitive prefab adds its mesh tag, `Transform3d` and `Color`.
   In a query, the prefab name selects its mesh tag.
 

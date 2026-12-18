@@ -295,7 +295,16 @@ prefab City : Spatial {
     fair : Fairground { position: {32, 0, 32} }
 }
 
-city : City {}
+
+const CITY_GRID_SIDE = 2u32;
+for x in 0..CITY_GRID_SIDE {
+    for z in 0..CITY_GRID_SIDE {
+        _ {
+            Transform3d: {position: {x: x * 170, z: z * 170}}
+            aa : City {}
+        }
+    }
+}
 
 mut yaw: f32 = 30deg;
 mut pitch: f32 = -36deg;
@@ -331,7 +340,7 @@ system Fly {
         if mouse_down(screen, MouseButton.Left) {
             if let input = screen[WindowInput] {
                 yaw -= input.dx * 0.005;
-                pitch = max(-1.5, min(1.5, pitch - input.dy * 0.005));
+                pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);
                 pose.rotation = rotation_euler(pitch, yaw, 0);
             }
         }

@@ -20,7 +20,10 @@ pub(super) fn plan(hir: &Hir, m: &Module<'_>, used: &WorldUse, f: &Function) -> 
         || !m.projections.is_empty()
         || f.parameters.clone().any(|i| {
             m.storage[i as usize] != Storage::Value
-                || !matches!(m.local_types[i as usize], Type::Int { bits: 32, .. })
+                || !matches!(
+                    m.local_types[i as usize],
+                    Type::Int { bits: 32, .. } | Type::Enum(_)
+                )
         })
     {
         return None;
@@ -138,6 +141,7 @@ pub(super) fn plan(hir: &Hir, m: &Module<'_>, used: &WorldUse, f: &Function) -> 
             left,
             right,
             evaluate_right_on: true,
+            otherwise: None,
         } = *op(test)
         {
             if pending.len() >= 3 {

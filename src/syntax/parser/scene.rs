@@ -41,6 +41,7 @@ pub enum Item {
 pub enum Iteration {
     List(Vec<ExprId>),
     Range(ExprId, ExprId),
+    Array(ExprId),
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -283,9 +284,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     Iteration::List(values)
                 } else {
                     let start = p.header_expr(false)?;
-                    p.require(Kind::DotDot, "expected .. in the static range")?;
-                    let end = p.header_expr(false)?;
-                    Iteration::Range(start, end)
+                    if p.eat(Kind::DotDot) {
+                        Iteration::Range(start, p.header_expr(false)?)
+                    } else {
+                        Iteration::Array(start)
+                    }
                 };
                 Some((var, values))
             } else {

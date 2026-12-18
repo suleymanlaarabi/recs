@@ -27,6 +27,8 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_mesh",
         "__engine_parent",
         "__engine_local",
+        "__engine_tint",
+        "__engine_glow",
         "__engine_light",
         "__engine_point",
         "__engine_spot",

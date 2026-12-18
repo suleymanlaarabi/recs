@@ -33,7 +33,7 @@ system NavigateCanal {
             z = turn.c * (1.14 + 10 * turn.s * turn.s);
             heading = atan2(turn.s * (1.14 + 10 * turn.s * turn.s - 20 * turn.c * turn.c), 15.28 * turn.c);
         }
-        let edge = max(x, -x);
+        let edge = abs(x);
         p.position = Vec3 {sign * x, -0.55 - 0.72 * smoothstep(179, 187, edge), 16 + sign * z};
         if sign < 0 { heading += 180deg; }
         p.rotation = rotation_euler(0, heading, 0);

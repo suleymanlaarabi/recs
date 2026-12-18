@@ -237,7 +237,13 @@ fn seconds(nanos: u64) -> f64 {
     f64::from_bits(((exponent + 1022) as u64 * (1 << 52)) + significand)
 }
 
-pub(crate) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) -> Option<Constant> {
+pub(crate) fn builtin(
+    op: Builtin,
+    left: &Constant,
+    right: Option<&Constant>,
+    high: Option<&Constant>,
+    ty: Type,
+) -> Option<Constant> {
     macro_rules! extremum {
         ($left:expr, $right:expr, $min:expr) => {{
             let (left, right, min) = (*$left, *$right, $min);
@@ -264,7 +270,44 @@ pub(crate) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) ->
         }};
     }
     use Constant::*;
+    if op == Builtin::Clamp {
+        macro_rules! clamp {
+            ($value:expr, $low:expr, $high:expr) => {
+                if $value < $low {
+                    $low
+                } else if $value > $high {
+                    $high
+                } else {
+                    $value
+                }
+            };
+        }
+        return Some(match (left, right?, high?) {
+            (Int(x), Int(lo), Int(hi)) => Int(*clamp!(x, lo, hi)),
+            (Duration(x), Duration(lo), Duration(hi)) => Duration(*clamp!(x, lo, hi)),
+            (F32(x), F32(lo), F32(hi)) => F32(*clamp!(x, lo, hi)),
+            (F64(x), F64(lo), F64(hi)) => F64(*clamp!(x, lo, hi)),
+            _ => return None,
+        });
+    }
     match (op, left, right) {
+        (Builtin::Abs, Int(x), _) => integer(x.abs(), ty),
+        (Builtin::Abs, Duration(_), _) => Some(left.clone()),
+        (Builtin::Floor, F32(x), _) => Some(F32(x.floor())),
+        (Builtin::Floor, F64(x), _) => Some(F64(x.floor())),
+        (Builtin::Fract, F32(x), _) => Some(F32(x - x.floor())),
+        (Builtin::Fract, F64(x), _) => Some(F64(x - x.floor())),
+        (Builtin::Hash | Builtin::Rand01, Int(x), _) => {
+            let mut x = *x as u32;
+            x = (x ^ (x >> 16)).wrapping_mul(0x7feb352d);
+            x = (x ^ (x >> 15)).wrapping_mul(0x846ca68b);
+            x ^= x >> 16;
+            if op == Builtin::Hash {
+                Some(Int(i128::from(x)))
+            } else {
+                Some(F32((x >> 9) as f32 * (1.0 / 8_388_608.0)))
+            }
+        }
         (Builtin::Seconds, Duration(value), _) => Some(F64(seconds(*value))),
         (Builtin::Sin, F32(x), _) => Some(F32(x.sin())),
         (Builtin::Sin, F64(x), _) => Some(F64(x.sin())),
@@ -272,6 +315,8 @@ pub(crate) fn builtin(op: Builtin, left: &Constant, right: Option<&Constant>) ->
         (Builtin::Cos, F64(x), _) => Some(F64(x.cos())),
         (Builtin::Atan2, F32(x), Some(F32(y))) => Some(F32(x.atan2(*y))),
         (Builtin::Atan2, F64(x), Some(F64(y))) => Some(F64(x.atan2(*y))),
+        (Builtin::Abs, F32(value), _) => Some(F32(value.abs())),
+        (Builtin::Abs, F64(value), _) => Some(F64(value.abs())),
         (Builtin::Sqrt, F32(value), _) => Some(F32(value.sqrt())),
         (Builtin::Sqrt, F64(value), _) => Some(F64(value.sqrt())),
         (op @ (Builtin::Min | Builtin::Max), l, Some(r)) => {

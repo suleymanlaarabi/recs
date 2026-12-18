@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 pub(super) struct Relation {
     pub exclusive: bool,
     pub direct: bool,
+    /// Each source table keeps a constant target column, indexed by row.
+    pub column: bool,
+    /// A scan iterates the relation's pairs instead of a source table.
+    pub driven: bool,
     pub route: usize,
     pub indexes: u8,
     pub declaration: crate::source::Span,
@@ -58,6 +62,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
                 if feedback_scans.contains(&id) {
                     plan.indexes |= SOURCE;
                 }
+                plan.driven |= scan.pair_driver;
                 plan.indexes |= match (scan.pair_driver, term.target) {
                     (true, Some(_)) => TARGET,
                     (true, None) => 0,
@@ -124,20 +129,33 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
     }
     // A dense source column replaces both the hash index and the pair rows
     // when the only operation is following an immutable, exclusive edge.
+    // Sparse edges keep one constant target column per source table instead,
+    // when no row can enter or leave those tables.
     for (route, (&id, plan)) in used.iter_mut().enumerate() {
-        plan.direct = plan.exclusive
+        let fixed = plan.exclusive
             && plan.indexes & !SOURCE == 0
             && !plan.data
             && !plan.add
             && !plan.remove
             && !plan.spawn
-            && !module.commands.has_spawn()
             && !module.commands.has_despawn()
             && !module.host.versioned_pairs.contains(&id)
             && module.projections.is_empty()
             && module.host.row_reactions.is_empty()
-            && !module.host.uses_subscriptions()
+            && !module.host.uses_subscriptions();
+        plan.direct = fixed
+            && !module.commands.has_spawn()
             && plan.initial.len() >= module.world.entities.len().div_ceil(4).max(1);
+        plan.column = fixed
+            && !plan.direct
+            && !plan.driven
+            && plan.initial.iter().all(|&(source, _)| {
+                let table = &module.world.tables[module.world.location(source).table];
+                table
+                    .signature
+                    .iter()
+                    .any(|&component| module.commands.fixed_membership(component))
+            });
         plan.route = route;
         if plan.exclusive && plan.indexes & IDENTITY != 0 {
             plan.indexes = (plan.indexes & !IDENTITY) | SOURCE;
@@ -149,6 +167,13 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
     used
 }
 
+impl Relation {
+    /// Whether the relation keeps the shared pair rows and hash indexes.
+    pub fn graph(&self) -> bool {
+        !self.direct && !self.column
+    }
+}
+
 fn use_relation<'a>(used: &'a mut Plan, hir: &Hir, id: DeclId) -> &'a mut Relation {
     used.entry(id.index()).or_insert_with(|| {
         let info = &hir.declaration_info[id.index()];
@@ -158,6 +183,8 @@ fn use_relation<'a>(used: &'a mut Plan, hir: &Hir, id: DeclId) -> &'a mut Relati
         Relation {
             exclusive,
             direct: false,
+            column: false,
+            driven: false,
             acyclic,
             declaration: info.span,
             data: false,

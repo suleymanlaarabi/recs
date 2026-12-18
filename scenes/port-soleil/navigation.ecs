@@ -22,46 +22,30 @@ inline const fn arc_length(t: f32) -> f32 {
     }
     return sum * t / 32;
 }
-inline fn arc_parameter(s: f32) -> f32 {
-    if s <= arc_1 { return lerp(0.0, 0.0625, (s - arc_0) / (arc_1 - arc_0)); }
-    if s <= arc_2 { return lerp(0.0625, 0.125, (s - arc_1) / (arc_2 - arc_1)); }
-    if s <= arc_3 { return lerp(0.125, 0.1875, (s - arc_2) / (arc_3 - arc_2)); }
-    if s <= arc_4 { return lerp(0.1875, 0.25, (s - arc_3) / (arc_4 - arc_3)); }
-    if s <= arc_5 { return lerp(0.25, 0.3125, (s - arc_4) / (arc_5 - arc_4)); }
-    if s <= arc_6 { return lerp(0.3125, 0.375, (s - arc_5) / (arc_6 - arc_5)); }
-    if s <= arc_7 { return lerp(0.375, 0.4375, (s - arc_6) / (arc_7 - arc_6)); }
-    if s <= arc_8 { return lerp(0.4375, 0.5, (s - arc_7) / (arc_8 - arc_7)); }
-    if s <= arc_9 { return lerp(0.5, 0.5625, (s - arc_8) / (arc_9 - arc_8)); }
-    if s <= arc_10 { return lerp(0.5625, 0.625, (s - arc_9) / (arc_10 - arc_9)); }
-    if s <= arc_11 { return lerp(0.625, 0.6875, (s - arc_10) / (arc_11 - arc_10)); }
-    if s <= arc_12 { return lerp(0.6875, 0.75, (s - arc_11) / (arc_12 - arc_11)); }
-    if s <= arc_13 { return lerp(0.75, 0.8125, (s - arc_12) / (arc_13 - arc_12)); }
-    if s <= arc_14 { return lerp(0.8125, 0.875, (s - arc_13) / (arc_14 - arc_13)); }
-    if s <= arc_15 { return lerp(0.875, 0.9375, (s - arc_14) / (arc_15 - arc_14)); }
-    if s <= arc_16 { return lerp(0.9375, 1.0, (s - arc_15) / (arc_16 - arc_15)); }
-    return 1;
+const ARC_LENGTHS: [f32; 17] = [for i in 0..17 { arc_length(i as f32 * 0.0625) / arc_length(1) }];
+const ARC_STEPS = 64u32;
+
+const fn inverse_arc(s: f32) -> f32 {
+    mut i = 0u32;
+    while i < 15 && s > ARC_LENGTHS[i + 1] {
+        i += 1;
+    }
+    let low = ARC_LENGTHS[i];
+    let high = ARC_LENGTHS[i + 1];
+    let t = i as f32 * 0.0625;
+    return lerp(t, t + 0.0625, (s - low) / (high - low));
 }
-const arc_0: f32 = arc_length(0.0) / arc_length(1);
-const arc_1: f32 = arc_length(0.0625) / arc_length(1);
-const arc_2: f32 = arc_length(0.125) / arc_length(1);
-const arc_3: f32 = arc_length(0.1875) / arc_length(1);
-const arc_4: f32 = arc_length(0.25) / arc_length(1);
-const arc_5: f32 = arc_length(0.3125) / arc_length(1);
-const arc_6: f32 = arc_length(0.375) / arc_length(1);
-const arc_7: f32 = arc_length(0.4375) / arc_length(1);
-const arc_8: f32 = arc_length(0.5) / arc_length(1);
-const arc_9: f32 = arc_length(0.5625) / arc_length(1);
-const arc_10: f32 = arc_length(0.625) / arc_length(1);
-const arc_11: f32 = arc_length(0.6875) / arc_length(1);
-const arc_12: f32 = arc_length(0.75) / arc_length(1);
-const arc_13: f32 = arc_length(0.8125) / arc_length(1);
-const arc_14: f32 = arc_length(0.875) / arc_length(1);
-const arc_15: f32 = arc_length(0.9375) / arc_length(1);
-const arc_16: f32 = arc_length(1.0) / arc_length(1);
+const ARC_PARAMETER: [f32; 65] = [for i in 0..65 { inverse_arc(i as f32 / ARC_STEPS as f32) }];
+
+inline fn arc_parameter(s: f32) -> f32 {
+    let point = s * ARC_STEPS as f32;
+    let i = min(point as u32, ARC_STEPS - 1);
+    return lerp(ARC_PARAMETER[i], ARC_PARAMETER[i + 1], point - i as f32);
+}
 
 system SailCoast {
     for &mut p, route in Cruises {
-        let u = (cycle_fraction(route.period) * 4 + route.start) % 4;
+        let u = (time_fraction(route.period) * 4 + route.start) % 4;
         mut s = u % 1;
         mut x: f32 = 1;
         mut z: f32 = 1;

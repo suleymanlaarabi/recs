@@ -138,7 +138,15 @@ typedef struct {
 } eng_mesh_run;
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
 ENG_API void eng_begin_meshes(void);
-ENG_API void eng_add_mesh(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
+ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
+// Patch the instances whose world pose changed since the last mesh pass.
+// False when only a full pass can apply the changes.
+ENG_API bool eng_patch_meshes(void);
+// Restyle one instance in place. A stale instance needs a full pass.
+ENG_API void eng_restyle_color(uint64_t id, eng_color color);
+ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
+// A mesh instance follows its node: propagation records it for patching.
+enum { ENG_INSTANCE = 128 };
 ENG_API void eng_finish_meshes(void);
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                            int32_t priority, uint64_t layers, bool shadows, float ambient,

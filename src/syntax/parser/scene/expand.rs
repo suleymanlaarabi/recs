@@ -17,6 +17,7 @@ struct Expansion {
     exhausted: bool,
     records: HashMap<Symbol, List<Field>>,
     bounds: HashMap<ExprId, Option<u32>>,
+    arrays: HashMap<ExprId, Rc<[ExprId]>>,
     ranges: HashMap<(ExprId, ExprId, u32, u32), Rc<[ExprId]>>,
     constructor: Option<Constructor>,
     /// Constants whose value changes between instances of the current set.
@@ -808,6 +809,22 @@ impl<T: TokenStream> Parser<'_, T> {
                     index: right,
                 } => pending.extend([left, right]),
                 Expr::Repeat { value, count } => pending.extend([value, count]),
+                Expr::If {
+                    condition,
+                    then,
+                    otherwise,
+                } => pending.extend([condition, then, otherwise]),
+                Expr::ArrayFor {
+                    index,
+                    start,
+                    end,
+                    item,
+                } => {
+                    pending.extend([start, end]);
+                    if index.symbol != symbol {
+                        pending.push(item);
+                    }
+                }
                 Expr::Call { args: items, .. } | Expr::Array(items) => {
                     pending.extend(self.ast.args(items))
                 }
@@ -868,8 +885,17 @@ impl<T: TokenStream> Parser<'_, T> {
                         && self.instance_set(expansion, entities, item, scope) => {}
                 Item::Repeat(var, iteration, children) => {
                     let range_values;
+                    let array_values;
                     let values = match iteration {
                         Iteration::List(values) => values.as_slice(),
+                        Iteration::Array(base) => {
+                            let base = self.substitute(*base, &scope.bindings);
+                            let Some(values) = self.scene_array_items(expansion, base) else {
+                                continue;
+                            };
+                            array_values = values;
+                            &array_values
+                        }
                         Iteration::Range(from, to) => {
                             let Some(start) = self.range_bound(expansion, *from, &scope.bindings)
                             else {
@@ -1095,6 +1121,44 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => true,
         }
+    }
+
+    fn scene_array_items(
+        &mut self,
+        expansion: &mut Expansion,
+        base: ExprId,
+    ) -> Option<Rc<[ExprId]>> {
+        if let Some(items) = expansion.arrays.get(&base) {
+            return Some(Rc::clone(items));
+        }
+        let source =
+            Source::new(self.file, "", self.source).expect("source length already checked");
+        let (length, index) = match crate::semantic::scene_array(&source, &self.ast, base) {
+            Ok(shape) => shape,
+            Err(diagnostics) => {
+                for diagnostic in diagnostics {
+                    self.diagnostics.push(diagnostic);
+                }
+                return None;
+            }
+        };
+        let span = self.ast.expression(base).span;
+        let index_type = index.map(|index| {
+            let Decl::Enum { name, .. } = self.ast.declaration(index).kind else {
+                unreachable!("array index type is an enum");
+            };
+            name
+        });
+        let items: Rc<[ExprId]> = (0..length)
+            .map(|i| {
+                let value = self.node(span, Expr::Number(Number::Generated(i)));
+                let index =
+                    index_type.map_or(value, |ty| self.node(span, Expr::Cast { value, ty }));
+                self.node(span, Expr::Index { base, index })
+            })
+            .collect();
+        expansion.arrays.insert(base, Rc::clone(&items));
+        Some(items)
     }
 
     fn range_bound(

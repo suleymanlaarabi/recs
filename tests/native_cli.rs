@@ -1007,6 +1007,7 @@ prefab Pane : Cube {}
 prefab Trim : Cube {}
 prefab Glow : Cube { Bloom: {} }
 prefab RoadPaint : Trim {}
+const CITY_GRID_SIDE = 1u32;
 stops : BusStops {}
 pool : MotorPool {}
 mut trips = 0;

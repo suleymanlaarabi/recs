@@ -199,6 +199,54 @@ impl C<'_, '_> {
             if term.filter != Filter::Excluded {
                 self.line(format_args!("uint32_t q{id}_p{};", term.index));
             }
+            if self.module.relations[&term.relation.index()].column {
+                self.line(format_args!("const uint32_t *q{id}_k{};", term.index));
+            }
+        }
+    }
+
+    /// Bind the target column of each column relation for the current table.
+    /// A table without sources has no column. A required term then skips the
+    /// whole table when the scan advances tables at run time.
+    pub(super) fn bind_pair_columns(&mut self, id: usize, table: Option<usize>) {
+        let scan = &self.module.scans[id];
+        for term in &scan.pairs {
+            let relation = term.relation.index();
+            if !self.module.relations[&relation].column {
+                continue;
+            }
+            let index = term.index;
+            match table {
+                Some(table) => {
+                    let has = self.module.relations[&relation]
+                        .initial
+                        .iter()
+                        .any(|&(source, _)| self.module.world.location(source).table == table);
+                    let column = if has {
+                        format!("r{relation}_t{table}")
+                    } else {
+                        "NULL".into()
+                    };
+                    self.line(format_args!("q{id}_k{index} = {column};"));
+                }
+                None => {
+                    let count = self.module.world.tables.len();
+                    self.line(format_args!("q{id}_k{index} = q{id}_storage->id < {count} ? r{relation}_columns[q{id}_storage->id] : NULL;"));
+                    if term.filter == Filter::Required {
+                        self.line(format_args!("if (!q{id}_k{index}) goto q{id}_advance;"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pair row of a column relation: the target slot plus one, or zero.
+    fn column_pair(&self, id: usize, term: &crate::native::world::PairTerm) -> String {
+        let index = term.index;
+        if self.module.commands.migrates() && term.filter == Filter::Required {
+            format!("q{id}_k{index}[q{id}_row]")
+        } else {
+            format!("(q{id}_k{index} ? q{id}_k{index}[q{id}_row] : 0)")
         }
     }
 
@@ -267,6 +315,8 @@ impl C<'_, '_> {
             let relation = term.relation.index();
             let find = if self.module.relations[&relation].direct {
                 self.fixed_target(relation, id)
+            } else if self.module.relations[&relation].column {
+                self.column_pair(id, term)
             } else {
                 match term.target {
                     Some(target) => format!(
@@ -295,6 +345,8 @@ impl C<'_, '_> {
             let relation = term.relation.index();
             let find = if self.module.relations[&relation].direct {
                 self.fixed_target(relation, id)
+            } else if self.module.relations[&relation].column {
+                self.column_pair(id, term)
             } else {
                 format!("recs_pair_first(&r{relation}, 0, q{id}_source)")
             };
@@ -344,7 +396,7 @@ impl C<'_, '_> {
         let optional = term.filter == Filter::Optional;
         let (value, empty) = match binding {
             Binding::PairData { .. } => (format!("r{relation}_values + {name} - 1"), "NULL"),
-            Binding::PairTarget(_) if self.module.relations[&relation].direct => {
+            Binding::PairTarget(_) if !self.module.relations[&relation].graph() => {
                 let base = crate::native::world::STATIC_HANDLE_BASE;
                 (format!("UINT64_C({base}) | ({name} - 1u)"), "0")
             }

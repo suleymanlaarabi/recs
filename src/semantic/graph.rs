@@ -342,6 +342,21 @@ impl Item {
                 Expr::Binary { left, right, .. } => {
                     pending.extend([Self::Expr(left), Self::Expr(right)])
                 }
+                Expr::If {
+                    condition,
+                    then,
+                    otherwise,
+                } => pending.extend([
+                    Self::Expr(condition),
+                    Self::Expr(then),
+                    Self::Expr(otherwise),
+                ]),
+                Expr::ArrayFor {
+                    start, end, item, ..
+                } => pending.extend([Self::Expr(start), Self::Expr(end), Self::Expr(item)]),
+                Expr::Array(items) => {
+                    pending.extend(ast.args(items).iter().copied().map(Self::Expr))
+                }
                 Expr::Call { callee, args } => {
                     pending.push(Self::Expr(callee));
                     pending.extend(ast.args(args).iter().copied().map(Self::Expr));

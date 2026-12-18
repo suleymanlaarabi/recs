@@ -149,7 +149,7 @@ impl C<'_, '_> {
 
     // Structural effects are conditional. Emit the mask at publication so a
     // system with an untaken spawn/reparent branch leaves the cache intact.
-    pub(super) fn engine_command_mask(&self, command: &crate::native::commands::Command) -> u8 {
+    pub(super) fn engine_command_mask(&self, command: &crate::native::commands::Command) -> u16 {
         use crate::native::commands::{Action, Payload, SpawnPair};
         let Some(engine) = self.module.engine.filter(|_| self.module.engine_graphics) else {
             return 0;
@@ -176,19 +176,42 @@ impl C<'_, '_> {
                 if engine.hierarchy() {
                     Engine::TREE | 1
                 } else {
-                    15
+                    15 | Engine::SURFACES_DIRTY
                 }
             }
             Action::MutationNoop => 0,
         }
     }
 
-    pub(super) fn engine_mark_changes(&mut self, work: usize) {
-        if self.module.schedule.facts.bodies[work].boundary.is_some()
-            && let Some(&flags) = self.module.engine_changes.get(work)
-            && flags != 0
+    /// The renderer state a store into `place` invalidates.
+    pub(super) fn store_dirty(&self, place: crate::native::low::PlaceId) -> u16 {
+        use crate::native::low::{Address, Storage};
+        let Some(engine) = self.module.engine.filter(|_| self.module.engine_graphics) else {
+            return 0;
+        };
+        let mut id = place;
+        let local = loop {
+            match self.module.places[id.0].address {
+                Address::Field(parent, _) | Address::Index(parent, _) => id = parent,
+                Address::Local(local) => break local,
+                Address::Global(_) => return 0,
+            }
+        };
+        if self.module.storage[local.index()] == Storage::Value {
+            return 0;
+        }
+        let Type::Record(component) = self.module.local_types[local.index()] else {
+            return 0;
+        };
+        if engine.hierarchy()
+            && engine.host_work[Engine::RESTYLE].is_some()
+            && (Some(component) == engine.color || Some(component) == engine.bloom)
         {
-            self.line(format_args!("eng_dirty |= {flags}u;"));
+            return Engine::STYLE;
+        }
+        match engine.resources.get(&component).copied().unwrap_or(0) {
+            Engine::TREE => Engine::LOCAL,
+            mask => mask,
         }
     }
 
@@ -275,7 +298,33 @@ impl C<'_, '_> {
             ),
             (8, Engine::VIEWS, "eng_view_count = 0", "eng_finish_views()"),
         ] {
-            self.line(format_args!("if (eng_dirty & {flag}u) {{"));
+            if flag == 2
+                && self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES)
+                    != 0
+            {
+                // Surfaces follow both their own changes and a full mesh
+                // pass, which flat programs use for every transform write.
+                self.line(format_args!("if (eng_dirty & 258u) {{"));
+                self.indent += 1;
+                self.line(format_args!("eng_reset_surfaces();"));
+                self.engine_invoke(Engine::SURFACES);
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
+            if flag == 2 && self.module.engine.unwrap().hierarchy() {
+                if self.module.engine.unwrap().host_work[Engine::RESTYLE].is_some() {
+                    self.line(format_args!("if ((eng_dirty & 130u) == 128u) {{"));
+                    self.indent += 1;
+                    self.engine_invoke(Engine::RESTYLE);
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
+                self.line(format_args!(
+                    "if ((eng_dirty & 2u) || !eng_patch_meshes()) {{"
+                ));
+            } else {
+                self.line(format_args!("if (eng_dirty & {flag}u) {{"));
+            }
             self.indent += 1;
             self.line(format_args!("{reset};"));
             self.engine_invoke(work);
@@ -286,7 +335,7 @@ impl C<'_, '_> {
             self.line(format_args!("}}"));
         }
         self.line(format_args!("if (eng_dirty & 12u) eng_update_lighting();"));
-        self.line(format_args!("eng_dirty &= ~62u;"));
+        self.line(format_args!("eng_dirty &= ~446u;"));
         if self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0 {
             self.line(format_args!("eng_sample_surfaces(simulation);"));
         }
@@ -351,6 +400,22 @@ impl C<'_, '_> {
         };
         let call = match name {
             "__engine_local" => format!("eng_local({}, {});", args[0].0, pose(1)),
+            "__engine_tint" => format!(
+                "eng_restyle_color({}, {});",
+                args[0].0,
+                record(1, "eng_color", 3)
+            ),
+            "__engine_glow" => {
+                if self.module.engine_effects & Engine::BLOOM == 0 {
+                    return true;
+                }
+                let color = component(1, 0, "eng_color", 3);
+                let (intensity, _) = member(1, 1);
+                format!(
+                    "eng_restyle_bloom({}, (eng_bloom){{{color}, {intensity}}});",
+                    args[0].0
+                )
+            }
             "__engine_parent" => format!("eng_parent({}, {});", args[0].0, args[1].0),
             "__engine_window" => {
                 let (title, _) = member(1, 0);
@@ -386,7 +451,8 @@ impl C<'_, '_> {
                 format!(
                     "{function}({}, {}, {}, {values});",
                     args[0].0,
-                    world_pose(0, 1, 2),
+                    // Consumer 1 marks the surfaces pass.
+                    world_pose(0, 1, 1),
                     args[3].0
                 )
             }
@@ -398,9 +464,17 @@ impl C<'_, '_> {
                 } else {
                     "(eng_bloom){0}".into()
                 };
+                // With a hierarchy, propagation patches moved instances
+                // without a full mesh pass.
+                let consumer = if self.module.engine.unwrap().hierarchy() {
+                    128
+                } else {
+                    2
+                };
                 format!(
-                    "eng_add_mesh({}, {}, {}, {}, {bloom}, {});",
-                    world_pose(0, 1, 2),
+                    "eng_add_mesh({}, {}, {}, {}, {}, {bloom}, {});",
+                    args[0].0,
+                    world_pose(0, 1, consumer),
                     record(2, "eng_color", 3),
                     args[3].0,
                     args[4].0,

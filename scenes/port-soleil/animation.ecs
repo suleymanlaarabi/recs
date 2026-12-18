@@ -1,11 +1,7 @@
 use engine;
 
-inline fn cycle_fraction(period: f64) -> f32 {
-    return ((time.elapsed.seconds() % period) / period) as f32;
-}
-
 // Zero velocity at both endpoints, including the clamped holds.
 inline fn ease_span(t: f32, start: f32, duration: f32) -> f32 {
-    let u = min(1,max(0,(t-start)/duration));
+    let u = clamp((t-start)/duration, 0, 1);
     return u*u*(3-2*u);
 }

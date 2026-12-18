@@ -42,9 +42,41 @@ impl C<'_, '_> {
                 }
                 self.line(format_args!("{out} = ({}){arg};", c_type(ty)));
             }
-            Scalar::Builtin(op, arg, extra) => {
+            Scalar::Builtin(op, arg, extra, third) => {
                 let arg = t(arg);
                 match op {
+                    Builtin::Clamp => {
+                        let low = t(extra.expect("verified lower bound"));
+                        let high = t(third.expect("verified upper bound"));
+                        self.line(format_args!(
+                            "{out} = {arg} < {low} ? {low} : {arg} > {high} ? {high} : {arg};"
+                        ));
+                    }
+                    Builtin::Hash | Builtin::Rand01 => {
+                        self.line(format_args!("{{"));
+                        self.line(format_args!("uint32_t x = {arg};"));
+                        self.line(format_args!("x = (x ^ (x >> 16)) * UINT32_C(0x7feb352d);"));
+                        self.line(format_args!("x = (x ^ (x >> 15)) * UINT32_C(0x846ca68b);"));
+                        self.line(format_args!("x ^= x >> 16;"));
+                        if op == Builtin::Hash {
+                            self.line(format_args!("{out} = x;"));
+                        } else {
+                            self.line(format_args!("{out} = (float)(x >> 9) * 0x1p-23f;"));
+                        }
+                        self.line(format_args!("}}"));
+                    }
+                    Builtin::Abs if let Type::Int { signed: true, bits } = ty => {
+                        self.fail_if(
+                            &format!("{arg} == INT{bits}_MIN"),
+                            "N101",
+                            "integer overflow",
+                            span,
+                        );
+                        self.line(format_args!("{out} = {arg} < 0 ? -{arg} : {arg};"));
+                    }
+                    Builtin::Abs if !matches!(ty, Type::Float { .. }) => {
+                        self.line(format_args!("{out} = {arg};"));
+                    }
                     Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
                         self.services.math = true;
                         let name = match op {
@@ -60,14 +92,28 @@ impl C<'_, '_> {
                         let second = extra.map(|v| format!(", {}", t(v))).unwrap_or_default();
                         self.line(format_args!("{out} = {name}{suffix}({arg}{second});"));
                     }
-                    Builtin::Sqrt => {
-                        self.services.math = true;
-                        let sqrt = if ty == (Type::Float { bits: 32 }) {
-                            "sqrtf"
+                    Builtin::Floor | Builtin::Fract => {
+                        self.services.floor = true;
+                        let bits = if ty == (Type::Float { bits: 32 }) {
+                            32
                         } else {
-                            "sqrt"
+                            64
                         };
-                        self.line(format_args!("{out} = {sqrt}({arg});"));
+                        if op == Builtin::Fract {
+                            self.line(format_args!("{out} = {arg} - recs_floor_f{bits}({arg});"));
+                        } else {
+                            self.line(format_args!("{out} = recs_floor_f{bits}({arg});"));
+                        }
+                    }
+                    Builtin::Sqrt | Builtin::Abs => {
+                        self.services.math = true;
+                        let name = if op == Builtin::Sqrt { "sqrt" } else { "fabs" };
+                        let suffix = if ty == (Type::Float { bits: 32 }) {
+                            "f"
+                        } else {
+                            ""
+                        };
+                        self.line(format_args!("{out} = {name}{suffix}({arg});"));
                     }
                     Builtin::Seconds => {
                         self.services.seconds = true;

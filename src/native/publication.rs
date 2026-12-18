@@ -216,7 +216,13 @@ impl Activation {
                         Operation::Unary(Unary::Not, operand) => {
                             pending.push(Visit::Value(operand));
                         }
-                        Operation::ShortCircuit { left, right, .. } => {
+                        Operation::ShortCircuit {
+                            left,
+                            right,
+                            otherwise,
+                            ..
+                        } => {
+                            pending.extend(otherwise.map(Visit::Value));
                             pending.extend([Visit::Value(right), Visit::Value(left)]);
                         }
                         Operation::Call(id, ref args) if args.is_empty() => {
@@ -315,6 +321,7 @@ impl Activation {
                                 left,
                                 right,
                                 evaluate_right_on,
+                                otherwise: None,
                             } => {
                                 pending.push(Visit::Combine(evaluate_right_on == on));
                                 pending.push(Visit::Value(right, on));
@@ -1496,7 +1503,14 @@ impl Plan {
                 for index in code {
                     match module.steps[index].op {
                         Op::Call(_, id, _, _) => functions.push(id.index()),
-                        Op::ShortCircuit { ref right, .. } => ranges.push(right.clone()),
+                        Op::ShortCircuit {
+                            ref right,
+                            ref otherwise,
+                            ..
+                        } => {
+                            ranges.push(right.clone());
+                            ranges.extend(otherwise.iter().map(|(range, _)| range.clone()));
+                        }
                         Op::Read { mut place, .. } => {
                             fields.clear();
                             loop {

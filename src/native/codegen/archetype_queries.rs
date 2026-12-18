@@ -11,7 +11,6 @@ impl C<'_, '_> {
         let queries = &self.module.world_use.query_matches;
         let creates_tables = self.module.commands.creates_tables();
         for (id, plan) in queries.iter().enumerate() {
-            let scan = &self.module.scans[plan.scan];
             let columns = &plan.columns;
             self.line(format_args!("typedef struct {{"));
             self.indent += 1;
@@ -21,14 +20,14 @@ impl C<'_, '_> {
             }
             self.indent -= 1;
             self.line(format_args!("}} recs_match_{id};"));
-            let count = scan.tables.len();
+            let count = plan.tables.len();
             if count != 0 {
                 let qualifier = if creates_tables { "" } else { "const " };
                 self.line(format_args!(
                     "static {qualifier}recs_match_{id} recs_matches_{id}_image[] = {{"
                 ));
                 self.indent += 1;
-                for &table in scan.tables.iter() {
+                for &table in &plan.tables {
                     let mut entry = format!("{{ &recs_table_{table}");
                     for &key in columns {
                         let index = self.module.world.tables[table]
@@ -124,7 +123,7 @@ impl C<'_, '_> {
         self.line(format_args!("static void recs_drop_query_matches(void) {{"));
         self.indent += 1;
         for (id, plan) in queries.iter().enumerate() {
-            let image = query_image(id, self.module.scans[plan.scan].tables.len());
+            let image = query_image(id, plan.tables.len());
             self.line(format_args!(
                 "if (recs_matches_{id} != {image}) free(recs_matches_{id});"
             ));
@@ -206,6 +205,7 @@ impl C<'_, '_> {
             }
         }
         self.bind_pair_sources(id, None);
+        self.bind_pair_columns(id, None);
         for col in &plan.columns {
             let name = scan_column(id, col.component);
             let index = format!("q{id}_match->c{}", col.component.index());

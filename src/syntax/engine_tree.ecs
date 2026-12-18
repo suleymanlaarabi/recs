@@ -15,3 +15,18 @@ system __engine_transforms in __engine_frame {
         __engine_local(id, &transform);
     }
 }
+
+// Restyle changed instances in place when no full mesh pass is due.
+fn __engine_tint(id: entity, color: &Color) {}
+fn __engine_glow(id: entity, bloom: &Bloom) {}
+query __engine_tints(id: entity, color: changed Color)
+query __engine_glows(id: entity, bloom: changed Bloom)
+
+system __engine_restyle in __engine_frame {
+    for id, color in __engine_tints {
+        __engine_tint(id, &color);
+    }
+    for id, bloom in __engine_glows {
+        __engine_glow(id, &bloom);
+    }
+}

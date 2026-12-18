@@ -139,13 +139,41 @@ impl Verify<'_, '_> {
                         _ => left.ty.is_numeric() && value.ty == left.ty,
                     }
             }
-            Operation::ShortCircuit { left, right, .. } => {
+            Operation::ShortCircuit {
+                left,
+                right,
+                otherwise,
+                ..
+            } => {
                 let left = input(*left)?;
                 let right = input(*right)?;
-                [left, right]
-                    .into_iter()
-                    .all(|arg| arg.ty == Type::Bool && readable(arg))
-                    && value.ty == Type::Bool
+                let alternative = otherwise.map(input).transpose()?.unwrap_or(left);
+                left.ty == Type::Bool
+                    && readable(left)
+                    && [right, alternative]
+                        .into_iter()
+                        .all(|arg| arg.ty == value.ty && readable(arg))
+            }
+            Operation::QueryRows { query, index } => {
+                let query = at.get(&hir.queries, query.index())?;
+                let terms = at.slice(&hir.terms, &query.terms)?;
+                let valid = !query.changed
+                    && terms.iter().all(|term| match term.selector {
+                        Match::Pair { .. } => false,
+                        Match::Component(id) => !matches!(
+                            hir.declaration_info[id.index()].kind,
+                            DeclarationKind::Projection
+                        ),
+                        Match::Source => true,
+                    });
+                valid
+                    && value.place == Place::Owned
+                    && if let Some(index) = index {
+                        let index = input(*index)?;
+                        value.ty == Type::Entity && index.ty == U32 && readable(index)
+                    } else {
+                        value.ty == U32
+                    }
             }
             Operation::Cast(id) => {
                 let arg = input(*id)?;
@@ -193,8 +221,20 @@ impl Verify<'_, '_> {
                             && readable(left)
                             && readable(right)
                     }
+                    (Builtin::Clamp, [arg, low, high]) => {
+                        let operands = [input(*arg)?, input(*low)?, input(*high)?];
+                        value.ty.is_numeric()
+                            && operands
+                                .into_iter()
+                                .all(|operand| operand.ty == value.ty && readable(operand))
+                    }
                     (
                         Builtin::Sqrt
+                        | Builtin::Abs
+                        | Builtin::Floor
+                        | Builtin::Fract
+                        | Builtin::Hash
+                        | Builtin::Rand01
                         | Builtin::Sin
                         | Builtin::Cos
                         | Builtin::Copy
@@ -204,7 +244,16 @@ impl Verify<'_, '_> {
                         let arg = input(*arg)?;
                         readable(arg)
                             && match op {
-                                Builtin::Sqrt | Builtin::Sin | Builtin::Cos => {
+                                Builtin::Abs => value.ty == arg.ty && arg.ty.is_numeric(),
+                                Builtin::Hash => value.ty == U32 && arg.ty == U32,
+                                Builtin::Rand01 => {
+                                    value.ty == Type::Float { bits: 32 } && arg.ty == U32
+                                }
+                                Builtin::Sqrt
+                                | Builtin::Floor
+                                | Builtin::Fract
+                                | Builtin::Sin
+                                | Builtin::Cos => {
                                     matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
                                 }
                                 Builtin::Copy => value.ty == arg.ty,

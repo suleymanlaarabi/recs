@@ -573,6 +573,19 @@ pub enum Expr {
         base: ExprId,
         index: ExprId,
     },
+    /// `if condition { then } else { otherwise }`. Only the chosen branch
+    /// is evaluated. `else if` nests another `If` as `otherwise`.
+    If {
+        condition: ExprId,
+        then: ExprId,
+        otherwise: ExprId,
+    },
+    ArrayFor {
+        index: Name,
+        start: ExprId,
+        end: ExprId,
+        item: ExprId,
+    },
 }
 
 macro_rules! list_accessors {

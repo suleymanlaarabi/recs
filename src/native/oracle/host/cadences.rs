@@ -149,6 +149,7 @@ impl Machine<'_> {
                 left,
                 right,
                 evaluate_right_on,
+                otherwise: None,
             } => {
                 let left = self.state_condition(left, calls, locals);
                 let right = self.state_condition(right, calls, locals);

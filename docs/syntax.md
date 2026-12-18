@@ -77,6 +77,8 @@ receiver     = atom { "." id | "(" list(expr) ")" }
 atom         = id | number | string | "true" | "false" | "(" expr ")" | pair
              | [id] record | "spawn" [id] world
              | "[" list+(expr) "]" | "[" expr ";" expr "]"
+             | if-expr | "[" "for" id "in" header-expr ".." header-expr "{" expr "}" "]"
+if-expr      = "if" header-expr "{" expr "}" "else" ("{" expr "}" | if-expr)
 record       = "{" (list(expr) | list(id ":" expr)) "}"
 postfix      = atom { "." id | "(" list(expr) ")" | "[" (key | header-expr) "]" }
 unary        = postfix | ("!" | "-" | "&" ["mut"]) unary

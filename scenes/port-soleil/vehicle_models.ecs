@@ -13,7 +13,7 @@ prefab Tire(side: f32, leading: bool) : Cylinder {
 }
 prefab Chassis(len: f32, width: f32, height: f32, paint: Color, cruise: f32 = 6.1, power: f32 = 1.65) : Vehicle(size: len, cruise: cruise, power: power) {
     Cube { position: {0,0.23 + height*0.5,0} scale: {len,height,width} color: paint }
-    BodySize: {len, width, road_end}
+    BodySize: {len, width}
     for side in [-1,1] {
         // Small, recessed axle silhouettes remain visible in distant views.
         Cube { position: {side*len*0.32,0.15,0} scale: {0.32,0.28,width*0.82} color: #242637 NoShadowCast }
@@ -123,7 +123,7 @@ prefab MiniBus(paint: Color) : Transit(len: 4.65, paint: paint) {
 }
 
 prefab MotorPool : Spatial {
-    for i in 0..96 { DetailRig {} }
+    for i in 0..DETAIL_COUNT { DetailRig {} }
     CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, Dir.East} }
     CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, Dir.East} }
     CityBus(paint: #ed4a39) { Service: {1} Departure: {8, 5, Dir.West} }

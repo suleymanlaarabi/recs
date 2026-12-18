@@ -158,6 +158,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         pending_returns: Vec::new(),
         return_floor: 0,
         loops: Vec::new(),
+        step_owner: None,
+        step_reads: Vec::new(),
         initial: Initial::Runtime,
         calls: Vec::new(),
         has_constant_functions: false,
@@ -168,6 +170,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         cast_stack: Vec::new(),
         operators: HashMap::new(),
         array_ids: HashMap::new(),
+        array_indices: Vec::new(),
+        array_items: 0,
     };
     checker
         .hir
@@ -187,6 +191,48 @@ pub(crate) fn scene_bound(
     ast: &Ast<'_>,
     expression: ExprId,
 ) -> Result<u32, Vec<Diagnostic>> {
+    scene_constant(
+        source,
+        ast,
+        expression,
+        Some(U32),
+        "expected a constant u32 range bound",
+        |_, v| match v {
+            Constant::Int(number) => u32::try_from(*number).ok(),
+            _ => None,
+        },
+    )
+}
+
+pub(crate) fn scene_array(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    expression: ExprId,
+) -> Result<(u32, Option<DeclId>), Vec<Diagnostic>> {
+    scene_constant(
+        source,
+        ast,
+        expression,
+        None,
+        "expected a constant array",
+        |hir, value| {
+            let Constant::Array { ty, .. } = value else {
+                return None;
+            };
+            let array = hir.arrays[ty.index()];
+            Some((array.length, array.index))
+        },
+    )
+}
+
+fn scene_constant<T>(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    expression: ExprId,
+    expected: Option<Type>,
+    message: &'static str,
+    extract: impl FnOnce(&Hir, &Constant) -> Option<T>,
+) -> Result<T, Vec<Diagnostic>> {
     let mut checker = checker(source, ast);
     checker.collect();
     for index in checker.dependency_order() {
@@ -200,28 +246,19 @@ pub(crate) fn scene_bound(
     }
     checker.check_calls();
     checker.initial = Initial::Const;
-    let ty = Type::Int {
-        signed: false,
-        bits: 32,
-    };
-    let value = checker.owned(expression, Some(ty), true);
+    let value = checker.owned(expression, expected, true);
     checker.lower_defaults();
     if checker.diagnostics.is_empty() {
         let mut evaluator =
             eval::Evaluator::new(checker.hir.values.len(), checker.has_constant_functions);
         if let Some(result) = evaluator.evaluate(&mut checker, value)
-            && let Constant::Int(number) = checker.hir.constants[result.index()]
-            && let Ok(bound) = u32::try_from(number)
+            && let Some(result) = extract(&checker.hir, &checker.hir.constants[result.index()])
         {
-            return Ok(bound);
+            return Ok(result);
         }
     }
     if checker.diagnostics.is_empty() {
-        checker.error(
-            "E209",
-            ast.expression(expression).span,
-            "expected a constant u32 range bound",
-        );
+        checker.error("E209", ast.expression(expression).span, message);
     }
     Err(checker.diagnostics.finish())
 }
@@ -300,6 +337,8 @@ struct Checker<'a, 's> {
     pending_returns: Vec<(ValueId, ExprId)>,
     return_floor: usize,
     loops: Vec<body::Loop>,
+    step_owner: Option<DeclId>,
+    step_reads: Vec<(ValueId, DeclId)>,
     initial: Initial,
     calls: Vec<(DeclId, DeclId, Span)>,
     has_constant_functions: bool,
@@ -313,6 +352,8 @@ struct Checker<'a, 's> {
     /// right operand.
     operators: HashMap<(Binary, Type, Option<Type>), DeclId>,
     array_ids: HashMap<ArrayType, ArrayId>,
+    array_indices: Vec<(LocalId, u32)>,
+    array_items: usize,
 }
 
 impl Checker<'_, '_> {
@@ -571,6 +612,8 @@ impl Checker<'_, '_> {
                         "__engine_sync" => Some(Engine::SYNC),
                         "__engine_topology" => Some(Engine::TOPOLOGY),
                         "__engine_transforms" => Some(Engine::TRANSFORMS),
+                        "__engine_restyle" => Some(Engine::RESTYLE),
+                        "__engine_surfaces" => Some(Engine::SURFACES),
                         "__engine_meshes" => Some(Engine::MESHES),
                         "__engine_lights" => Some(Engine::LIGHTS),
                         "__engine_views" => Some(Engine::VIEWS),
@@ -621,12 +664,12 @@ impl Checker<'_, '_> {
                     }
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
-                        "Color" | "Bloom" | "NoShadowCast" | "Water" | "Trail"
-                        | "ParticleEmitter" => 2,
+                        "Color" | "Bloom" | "NoShadowCast" => 2,
+                        "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
                         "View" | "Camera3d" => 8,
                         "RenderLayers" => 2 | 4,
-                        "Transform3d" => 2 | 4 | 8,
+                        "Transform3d" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
                         _ => 0,
                     };
                     if flags != 0 {
@@ -888,6 +931,15 @@ impl Checker<'_, '_> {
         id
     }
 
+    /// Chains a local into the current scope without making it visible by
+    /// name, so it ends with its block like a `let`.
+    fn install_hidden(&mut self, symbol: Symbol, id: LocalId) {
+        let index = self.scope.changes.len();
+        self.hir.locals[id.index()].previous = self.scope.point(index);
+        let visible = self.scope.names[symbol.index()];
+        self.scope.changes.push((symbol, id, visible));
+    }
+
     fn install(&mut self, name: Name, id: LocalId) {
         let index = self.scope.changes.len();
         self.hir.locals[id.index()].previous = self.scope.point(index);
@@ -1070,6 +1122,7 @@ impl Checker<'_, '_> {
         let old_projection = self.projection.take();
         let old_function = self.function.take();
         let old_returns = self.returns.take();
+        let old_step_owner = self.step_owner.take();
         let old_return_floor =
             std::mem::replace(&mut self.return_floor, self.pending_returns.len());
         let old_loops = std::mem::take(&mut self.loops);
@@ -1081,6 +1134,7 @@ impl Checker<'_, '_> {
         self.projection = old_projection;
         self.function = old_function;
         self.returns = old_returns;
+        self.step_owner = old_step_owner;
         self.return_floor = old_return_floor;
         self.loops = old_loops;
         self.initial = old_initial;
@@ -1141,6 +1195,15 @@ impl Checker<'_, '_> {
             }
             Decl::System { schedule, body, .. } | Decl::Handler { schedule, body, .. } => {
                 self.schedule(id, schedule);
+                let owner = if self.hir.declarations[index].period.is_some() {
+                    Some(id)
+                } else if let Some(Phase::Custom(phase)) = self.hir.declarations[index].phase {
+                    self.resolve(phase);
+                    self.hir.declarations[phase.index()].period.map(|_| phase)
+                } else {
+                    None
+                };
+                self.step_owner = owner;
                 if let Decl::Handler { trigger, .. } = node.kind {
                     self.hir.declarations[index].trigger = match trigger {
                         ast::Trigger::Event { event, binding } => self

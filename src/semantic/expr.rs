@@ -77,6 +77,26 @@ impl Checker<'_, '_> {
         let (ty, place, op) = match node.kind {
             Expr::Name(name) => return self.name_value(name),
             Expr::Group(inner) => return self.expression(inner, expected),
+            Expr::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let left = self.owned(condition, Some(Type::Bool), false);
+                let right = self.owned(then, expected, true);
+                let ty = self.get(right).ty;
+                let otherwise = self.owned(otherwise, expected.or(Some(ty)), true);
+                (
+                    ty,
+                    Place::Owned,
+                    Operation::ShortCircuit {
+                        left,
+                        right,
+                        evaluate_right_on: true,
+                        otherwise: Some(otherwise),
+                    },
+                )
+            }
             Expr::Bool(value) => (
                 Type::Bool,
                 Place::Owned,
@@ -177,6 +197,14 @@ impl Checker<'_, '_> {
             }
             Expr::Member { base, field } => return self.field_value(span, base, field),
             Expr::Array(items) => return self.array_literal(span, ast.args(items), expected),
+            Expr::ArrayFor {
+                index,
+                start,
+                end,
+                item,
+            } => {
+                return self.array_comprehension(span, index, start, end, item, expected);
+            }
             Expr::Repeat { value, count } => {
                 return self.array_repeat(span, value, count, expected);
             }
@@ -407,6 +435,7 @@ impl Checker<'_, '_> {
                     left: value,
                     right,
                     evaluate_right_on: op == Binary::And,
+                    otherwise: None,
                 }
             } else {
                 Operation::Binary(op, value, right)
@@ -563,26 +592,100 @@ impl Checker<'_, '_> {
             element.get_or_insert(self.get(value).ty);
             values.push(value);
         }
+        self.array_value(span, values, element, expected)
+    }
+
+    fn array_value(
+        &mut self,
+        span: Span,
+        values: Vec<ValueId>,
+        element: Option<Type>,
+        expected: Option<Type>,
+    ) -> ValueId {
         let element = element.unwrap_or(Type::Error);
-        let ty = match target {
-            Some(array) => {
-                if array.length as usize != items.len() {
+        let length = values.len();
+        let ty = match expected {
+            Some(ty @ Type::Array(id)) => {
+                let expected_length = self.hir.arrays[id.index()].length;
+                if expected_length as usize != length {
                     self.error(
                         "E305",
                         span,
-                        format!("expected {} items, got {}", array.length, items.len()),
+                        format!("expected {expected_length} items, got {length}"),
                     );
                 }
-                expected.unwrap()
+                ty
             }
-            None if items.len() > 65536 => {
+            _ if length > 65536 => {
                 self.error("E347", span, "an array has at most 65536 items");
                 Type::Error
             }
-            None => self.array_type(span, element, items.len() as u32, None),
+            _ => self.array_type(span, element, length as u32, None),
         };
         let operands = self.operands(values);
         self.value(span, ty, Place::Owned, Operation::Array(operands))
+    }
+
+    fn array_comprehension(
+        &mut self,
+        span: Span,
+        index: Name,
+        start: ExprId,
+        end: ExprId,
+        item: ExprId,
+        expected: Option<Type>,
+    ) -> ValueId {
+        if self.initial != Initial::Const {
+            self.error(
+                "E347",
+                span,
+                "an array comprehension requires a constant initializer",
+            );
+            return self.bad(span);
+        }
+        let Some(start) = self.array_bound(start) else {
+            return self.bad(span);
+        };
+        let Some(end) = self.array_bound(end) else {
+            return self.bad(span);
+        };
+        let length = end.saturating_sub(start) as usize;
+        if !(1..=65536).contains(&length) || length > 1_000_000 - self.array_items {
+            self.error(
+                "E347",
+                span,
+                "array comprehension is empty or expands beyond the item limit",
+            );
+            return self.bad(span);
+        }
+        self.array_items += length;
+        let mut element = match expected {
+            Some(Type::Array(id)) => Some(self.hir.arrays[id.index()].element),
+            _ => None,
+        };
+        self.scope.enter();
+        let local = self.bind(index, U32, Place::Owned, Origin::Owned);
+        let mut values = Vec::with_capacity(length);
+        for i in start..end {
+            self.array_indices.push((local, i));
+            let value = self.owned(item, element, true);
+            self.array_indices.pop();
+            element.get_or_insert(self.get(value).ty);
+            values.push(value);
+        }
+        self.scope.leave();
+        self.array_value(span, values, element, expected)
+    }
+
+    fn array_bound(&mut self, expr: ExprId) -> Option<u32> {
+        let value = self.owned(expr, Some(U32), false);
+        let mut evaluator =
+            super::eval::Evaluator::new(self.hir.values.len(), self.has_constant_functions);
+        let bound = evaluator.evaluate(self, value)?;
+        match self.hir.constants[bound.index()] {
+            Constant::Int(number) => u32::try_from(number).ok(),
+            _ => None,
+        }
     }
 
     /// `[value; count]` copies one value into every element.
@@ -761,6 +864,15 @@ impl Checker<'_, '_> {
 
     fn name_value(&mut self, name: Name) -> ValueId {
         if let Some(local) = self.scope.get(name.symbol) {
+            if let Some(&(_, index)) = self.array_indices.iter().rev().find(|(id, _)| *id == local)
+            {
+                return self.value(
+                    name.span,
+                    U32,
+                    Place::Owned,
+                    Operation::Literal(Constant::Int(index.into())),
+                );
+            }
             let descriptor = self.hir.locals[local.index()];
             return self.value(
                 name.span,
@@ -818,6 +930,24 @@ impl Checker<'_, '_> {
         if let Expr::Name(name) = self.ast.expression(base).kind
             && self.scope.get(name.symbol).is_none()
         {
+            if self.spelling(name) == "time" && self.spelling(field) == "step" {
+                let Some(owner) = self.step_owner else {
+                    self.error(
+                        "E305",
+                        field.span,
+                        "time.step requires a periodic system or handler",
+                    );
+                    return self.bad(span);
+                };
+                let value = self.value(
+                    span,
+                    Type::Duration,
+                    Place::Owned,
+                    Operation::Literal(Constant::Duration(0)),
+                );
+                self.step_reads.push((value, owner));
+                return value;
+            }
             if self.spelling(name) == "time" && matches!(self.spelling(field), "delta" | "elapsed")
             {
                 if self.initial != Initial::Runtime {
@@ -831,6 +961,12 @@ impl Checker<'_, '_> {
                         elapsed: self.spelling(field) == "elapsed",
                     },
                 );
+            }
+            if let Some(id) = self.find(name)
+                && matches!(self.ast.declaration(id).kind, Decl::Query { .. })
+                && self.spelling(field) == "count"
+            {
+                return self.query_rows(span, field, id, None);
             }
             if let Some(id) = self.find(name)
                 && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
@@ -967,6 +1103,19 @@ impl Checker<'_, '_> {
         expected: Option<Type>,
     ) -> ValueId {
         match self.ast.expression(callee).kind {
+            Expr::Member { base, field }
+                if self.spelling(field) == "nth"
+                    && let Expr::Name(name) = self.ast.expression(base).kind
+                    && self.scope.get(name.symbol).is_none()
+                    && let Some(id) = self.find(name)
+                    && matches!(self.ast.declaration(id).kind, Decl::Query { .. }) =>
+            {
+                self.arity(span, args.len(), 1);
+                let Some(&index) = args.first() else {
+                    return self.bad(span);
+                };
+                return self.query_rows(span, field, id, Some(index));
+            }
             Expr::Name(name) if self.scope.get(name.symbol).is_none() => {
                 let spelling = self.spelling(name);
                 if matches!(spelling, "print" | "println") {
@@ -980,8 +1129,16 @@ impl Checker<'_, '_> {
                     "cos" => Some(Builtin::Cos),
                     "atan2" => Some(Builtin::Atan2),
                     "copy" => Some(Builtin::Copy),
+                    "abs" => Some(Builtin::Abs),
+                    "floor" => Some(Builtin::Floor),
+                    "fract" => Some(Builtin::Fract),
+                    "hash" => Some(Builtin::Hash),
+                    "rand01" => Some(Builtin::Rand01),
                     _ => None,
                 };
+                if spelling == "clamp" {
+                    return self.clamp_call(span, args, expected);
+                }
                 if let Some(builtin) = builtin {
                     return self.builtin_call(span, builtin, args, expected);
                 }
@@ -1118,6 +1275,81 @@ impl Checker<'_, '_> {
         )
     }
 
+    /// `Q.count` reads the hidden counter its statement filled first.
+    fn query_rows(
+        &mut self,
+        span: Span,
+        field: Name,
+        id: DeclId,
+        index: Option<ExprId>,
+    ) -> ValueId {
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+            return self.bad(span);
+        }
+        let Some(query) = self.hir.declarations[id.index()].query else {
+            return self.bad(span);
+        };
+        let info = &self.hir.queries[query.index()];
+        let terms = &self.hir.terms[info.terms.start as usize..info.terms.end as usize];
+        if info.changed
+            || terms.iter().any(|term| match term.selector {
+                Match::Pair { .. } => true,
+                Match::Component(id) => {
+                    matches!(self.ast.declaration(id).kind, Decl::Projection { .. })
+                }
+                Match::Source => false,
+            })
+        {
+            self.error(
+                "E305",
+                field.span,
+                "this operation requires a query without changed, relation or projection terms",
+            );
+            return self.bad(span);
+        }
+        let index = index.map(|index| self.owned(index, Some(U32), false));
+        let ty = if index.is_some() { Type::Entity } else { U32 };
+        self.value(
+            span,
+            ty,
+            Place::Owned,
+            Operation::QueryRows { query, index },
+        )
+    }
+
+    fn clamp_call(&mut self, span: Span, args: &[ExprId], expected: Option<Type>) -> ValueId {
+        self.arity(span, args.len(), 3);
+        let [value, low, high] = args else {
+            return self.bad(span);
+        };
+        let context = expected.filter(|ty| ty.is_numeric()).or_else(|| {
+            [*low, *high]
+                .into_iter()
+                .find_map(|bound| self.context_from_right(*value, bound))
+                .map(|id| self.get(id).ty)
+                .filter(|ty| ty.is_numeric())
+        });
+        let value = self.owned(*value, context, false);
+        let ty = self.get(value).ty;
+        if ty != Type::Error && !ty.is_numeric() {
+            self.error("E305", span, "invalid operand type for numeric builtin");
+        }
+        let low = self.owned(*low, Some(ty), false);
+        let high = self.owned(*high, Some(ty), false);
+        for bound in [low, high] {
+            let bound = self.get(bound);
+            self.require(bound.span, bound.ty, ty);
+        }
+        let operands = self.operands([value, low, high]);
+        self.value(
+            span,
+            ty,
+            Place::Owned,
+            Operation::Builtin(Builtin::Clamp, operands),
+        )
+    }
+
     fn builtin_call(
         &mut self,
         span: Span,
@@ -1137,9 +1369,17 @@ impl Checker<'_, '_> {
         let mut lowered_right = None;
         let context = match op {
             Builtin::Seconds => Some(Type::Duration),
-            Builtin::Sqrt | Builtin::Sin | Builtin::Cos | Builtin::Atan2 => expected
+            Builtin::Sqrt
+            | Builtin::Sin
+            | Builtin::Cos
+            | Builtin::Atan2
+            | Builtin::Floor
+            | Builtin::Fract => expected
                 .filter(|ty| matches!(ty, Type::Float { .. }))
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
+            Builtin::Abs => expected.filter(|ty| ty.is_numeric()),
+            Builtin::Hash | Builtin::Rand01 => Some(U32),
+            Builtin::Clamp => unreachable!("clamp uses three operands"),
             Builtin::Min | Builtin::Max => expected.filter(|ty| ty.is_numeric()).or_else(|| {
                 lowered_right = args
                     .get(1)
@@ -1154,10 +1394,15 @@ impl Checker<'_, '_> {
         let ty = self.get(left).ty;
         if ty != Type::Error
             && match op {
-                Builtin::Sqrt | Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
-                    !matches!(ty, Type::Float { .. })
-                }
+                Builtin::Sqrt
+                | Builtin::Sin
+                | Builtin::Cos
+                | Builtin::Atan2
+                | Builtin::Floor
+                | Builtin::Fract => !matches!(ty, Type::Float { .. }),
                 Builtin::Min | Builtin::Max => !ty.is_numeric(),
+                Builtin::Abs => !ty.is_numeric(),
+                Builtin::Hash | Builtin::Rand01 => ty != U32,
                 _ => false,
             }
         {
@@ -1171,10 +1416,10 @@ impl Checker<'_, '_> {
             args.get(1).map(|&arg| self.owned(arg, Some(ty), false))
         };
         let operands = self.operands([left].into_iter().chain(right));
-        let ty = if matches!(op, Builtin::Seconds) {
-            F64
-        } else {
-            ty
+        let ty = match op {
+            Builtin::Seconds => F64,
+            Builtin::Rand01 => Type::Float { bits: 32 },
+            _ => ty,
         };
         self.value(span, ty, Place::Owned, Operation::Builtin(op, operands))
     }

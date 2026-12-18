@@ -210,6 +210,16 @@ fn checked_integer_boundaries_and_numeric_conversions() {
     rejects("const value = 128.0 as i8;", "E307", "128.0");
     rejects("const value = 1 as bool;", "E305", "1 as");
     rejects("const value = -128i8 / -1i8;", "E307", "-128");
+    rejects("const value = abs(-128i8);", "E307", "abs(");
+
+    let hir = valid(
+        "const a = abs(-7); const b = abs(-0.5f32); const c = abs(3u8);\n         const d = clamp(12, 0, 10); const e = clamp(-0.25, 0, 1);",
+    );
+    assert_eq!(initial(&hir, 0), &Constant::Int(7));
+    assert_eq!(initial(&hir, 1), &Constant::F32(0.5));
+    assert_eq!(initial(&hir, 2), &Constant::Int(3));
+    assert_eq!(initial(&hir, 3), &Constant::Int(10));
+    assert_eq!(initial(&hir, 4), &Constant::F64(0.0));
 
     // `==` treats signed zeros as equal; derived values keep them distinct.
     let hir = valid(

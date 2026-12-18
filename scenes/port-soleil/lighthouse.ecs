@@ -39,16 +39,12 @@ tag Lens()
 tag Beam()
 query Beams(l: SpotLight, Beam)
 query Lenses(b: Bloom, Lens)
-mut lit_beacons = false;
 // Every lookout faces the sea along local +Z. Spots emit toward -Z.
-system LightBeacons after DayNight {
-    if night != lit_beacons {
-        lit_beacons = night;
-        for &mut l in Beams {
-            if night { l.intensity = 5; } else { l.intensity = 0; }
-        }
-        for &mut b in Lenses {
-            if night { b.intensity = 2; } else { b.intensity = 0.25; }
-        }
+system LightBeacons when changed night after DayNight {
+    for &mut l in Beams {
+        l.intensity = if night { 5 } else { 0 };
+    }
+    for &mut b in Lenses {
+        b.intensity = if night { 2 } else { 0.25 };
     }
 }

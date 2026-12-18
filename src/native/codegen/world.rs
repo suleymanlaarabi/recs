@@ -431,6 +431,7 @@ impl C<'_, '_> {
         site: Site,
         known_table: Option<usize>,
         capture: bool,
+        memo: bool,
     ) {
         let local = alias.index();
         let ty = self.module.local_types[local];
@@ -482,6 +483,18 @@ impl C<'_, '_> {
                 } else {
                     String::new()
                 };
+                if memo {
+                    self.line(format_args!(
+                        "if ({input} != memo{local}) {{ memo{local} = {input}; memo{local}_at = (void *)recs_find_{index}({input}); }}"
+                    ));
+                    self.line(format_args!("if (!memo{local}_at) goto {no};"));
+                    if address {
+                        self.line(format_args!("l{local} = memo{local}_at;"));
+                    }
+                    self.binding_loan_checks(site, alias, false);
+                    self.line(format_args!("goto {yes};"));
+                    return;
+                }
                 let find = if let Some(&root) = self.module.world_use.shared_slots.get(&alias) {
                     if alias == root {
                         self.line(format_args!("slot_{local} = recs_live_slot({input});"));

@@ -170,12 +170,21 @@ pub enum Builtin {
     Min,
     Max,
     Sqrt,
+    Abs,
+    Clamp,
+    Floor,
+    Fract,
+    Hash,
+    Rand01,
+    QueryCount,
+    QueryNth,
     Copy,
     Print,
     Println,
     Time,
     Delta,
     Elapsed,
+    Step,
     Seconds,
     Add,
     Remove,
@@ -192,6 +201,12 @@ impl Builtin {
             "min" => Builtin::Min,
             "max" => Builtin::Max,
             "sqrt" => Builtin::Sqrt,
+            "abs" => Builtin::Abs,
+            "clamp" => Builtin::Clamp,
+            "floor" => Builtin::Floor,
+            "fract" => Builtin::Fract,
+            "hash" => Builtin::Hash,
+            "rand01" => Builtin::Rand01,
             "copy" => Builtin::Copy,
             "print" => Builtin::Print,
             "println" => Builtin::Println,
@@ -215,6 +230,13 @@ impl Builtin {
             Builtin::Min
                 | Builtin::Max
                 | Builtin::Sqrt
+                | Builtin::Abs
+                | Builtin::Clamp
+                | Builtin::Floor
+                | Builtin::Fract
+                | Builtin::Hash
+                | Builtin::Rand01
+                | Builtin::QueryNth
                 | Builtin::Copy
                 | Builtin::Print
                 | Builtin::Println
@@ -368,6 +390,7 @@ pub enum Role {
     },
     Event,
     Query,
+    QueryMember,
     Term,
     PairRelation,
     PairTarget,

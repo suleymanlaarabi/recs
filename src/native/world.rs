@@ -7,7 +7,7 @@ mod small_scan;
 mod usage;
 pub(super) use initial::Initial;
 pub(super) use small_scan::SmallScan;
-pub(super) use usage::{Availability, ColumnUse, Handles, Route, WorldUse};
+pub(super) use usage::{Availability, ColumnUse, Handles, QueryRows, Route, WorldUse};
 
 use super::layout::{Error, Layouts};
 use crate::ir::{

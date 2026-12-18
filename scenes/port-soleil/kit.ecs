@@ -50,7 +50,7 @@ inline const fn shape(curve: Curve, u: f32) -> f32 {
 }
 
 inline const fn amount(r: Range, value: f32) -> f32 {
-    return shape(r.curve, min(1, max(0, (value - r.start) / (r.end - r.start))));
+    return shape(r.curve, clamp((value - r.start) / (r.end - r.start), 0, 1));
 }
 
 system CapturePoses in Startup {

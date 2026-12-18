@@ -6,16 +6,16 @@ query Stations(id: entity, s: Station)
 
 // Hold an early bus for up to eight extra seconds. The cap keeps the
 // shared lane moving even if two buses arrive together after a bridge lift.
-fn board(b: &mut Service, station: entity, now: f64, seed: u32) {
+fn board(b: &mut Service, station: entity, now: f64, seed: u32, step: f32) {
     if let s = station[Station] {
         if b.wait == 0 {
             mut interval: f32 = 76;
             if b.line == 2 { interval = 126; }
             if b.line == 3 { interval = 64; }
             let early = interval - ((now - s.last) as f32);
-            b.dwell = 4.8 + ((seed % 60) as f32)*0.04 + min(8,max(0,early));
+            b.dwell = 4.8 + ((seed % 60) as f32)*0.04 + clamp(early, 0, 8);
         }
-        b.wait += 0.04;
+        b.wait += step;
         b.doors = smoothstep(0,0.7,b.wait)*(1-smoothstep(b.dwell-1.1,b.dwell-0.4,b.wait));
         if b.wait >= b.dwell {
             b.served = true;
@@ -70,33 +70,39 @@ prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32, paint: Color) : Spati
     }
 }
 
+struct ShelterSpec(x: i32, z: i32, dir: Dir, line: i32, paint: Color)
+const SHELTERS = [
+    ShelterSpec {3, 2, Dir.East, 1, #ed4a39},
+    ShelterSpec {5, 2, Dir.East, 1, #ed4a39},
+    ShelterSpec {7, 2, Dir.East, 1, #ed4a39},
+    ShelterSpec {8, 3, Dir.South, 1, #ed4a39},
+    ShelterSpec {8, 5, Dir.West, 1, #ed4a39},
+    ShelterSpec {6, 5, Dir.West, 1, #ed4a39},
+    ShelterSpec {4, 5, Dir.West, 1, #ed4a39},
+    ShelterSpec {3, 4, Dir.North, 1, #ed4a39},
+    ShelterSpec {1, 0, Dir.East, 2, #228edb},
+    ShelterSpec {5, 0, Dir.East, 2, #228edb},
+    ShelterSpec {9, 0, Dir.East, 2, #228edb},
+    ShelterSpec {11, 1, Dir.South, 2, #228edb},
+    ShelterSpec {11, 4, Dir.South, 2, #228edb},
+    ShelterSpec {11, 9, Dir.South, 2, #228edb},
+    ShelterSpec {10, 11, Dir.West, 2, #228edb},
+    ShelterSpec {6, 11, Dir.West, 2, #228edb},
+    ShelterSpec {2, 11, Dir.West, 2, #228edb},
+    ShelterSpec {0, 10, Dir.North, 2, #228edb},
+    ShelterSpec {0, 5, Dir.North, 2, #228edb},
+    ShelterSpec {0, 2, Dir.North, 2, #228edb},
+    ShelterSpec {4, 4, Dir.East, 3, #10b288},
+    ShelterSpec {6, 4, Dir.East, 3, #10b288},
+    ShelterSpec {7, 4, Dir.South, 3, #10b288},
+    ShelterSpec {7, 7, Dir.South, 3, #10b288},
+    ShelterSpec {7, 8, Dir.West, 3, #10b288},
+    ShelterSpec {6, 8, Dir.West, 3, #10b288},
+    ShelterSpec {5, 8, Dir.West, 3, #10b288},
+    ShelterSpec {4, 8, Dir.North, 3, #10b288},
+];
 prefab BusStops : Spatial {
-    BusShelter(x: 3, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 5, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 7, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 8, z: 3, d: Dir.South, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 8, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 6, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 4, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 3, z: 4, d: Dir.North, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 1, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
-    BusShelter(x: 5, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
-    BusShelter(x: 9, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 1, d: Dir.South, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 4, d: Dir.South, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 9, d: Dir.South, line: 2, paint: #228edb) {}
-    BusShelter(x: 10, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
-    BusShelter(x: 6, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
-    BusShelter(x: 2, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 10, d: Dir.North, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 5, d: Dir.North, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 2, d: Dir.North, line: 2, paint: #228edb) {}
-    BusShelter(x: 4, z: 4, d: Dir.East, line: 3, paint: #10b288) {}
-    BusShelter(x: 6, z: 4, d: Dir.East, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 4, d: Dir.South, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 7, d: Dir.South, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
-    BusShelter(x: 6, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
-    BusShelter(x: 5, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
-    BusShelter(x: 4, z: 8, d: Dir.North, line: 3, paint: #10b288) {}
+    for shelter in SHELTERS {
+        BusShelter(x: shelter.x, z: shelter.z, d: shelter.dir, line: shelter.line, paint: shelter.paint) {}
+    }
 }

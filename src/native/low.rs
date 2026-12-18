@@ -75,7 +75,7 @@ pub(super) enum Scalar {
     Unary(Unary, Temp),
     Binary(Binary, Temp, Temp),
     Cast(Temp),
-    Builtin(Builtin, Temp, Option<Temp>),
+    Builtin(Builtin, Temp, Option<Temp>, Option<Temp>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,6 +134,13 @@ pub(super) enum Op {
         on: bool,
         right: Range<usize>,
         result: Temp,
+        otherwise: Option<(Range<usize>, Temp)>,
+    },
+    QueryRows {
+        out: Temp,
+        query: crate::ir::QueryId,
+        index: Option<Temp>,
+        site: ValueId,
     },
     Call(Temp, DeclId, Range<usize>, ValueId),
     Interpolate(Temp, Range<usize>),
@@ -272,7 +279,7 @@ pub(super) struct Module<'a> {
     pub engine_cells: Vec<super::instances::Cells>,
     pub engine_effects: u8,
     pub engine_meshes: [bool; crate::ir::Engine::PRIMITIVES.len()],
-    pub engine_changes: Vec<u8>,
+    pub engine_changes: Vec<u16>,
     pub tint_tables: Option<Vec<bool>>,
     pub pose_tables: Option<(usize, Vec<bool>)>,
     pub engine_pose_sources: Option<Vec<DeclId>>,
@@ -311,6 +318,8 @@ pub(super) struct Module<'a> {
     pub views: Vec<bool>,
     pub args: Vec<Temp>,
     pub fields: Vec<(FieldId, Temp)>,
+    /// Aliases found through the target of a pair term in an enclosing scan.
+    pub target_presences: std::collections::HashSet<LocalId>,
 }
 
 impl Module<'_> {

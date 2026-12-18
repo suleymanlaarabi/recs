@@ -146,7 +146,11 @@ fn check_trace(text: &str, ticks: u64, period: u64, tail: &str) {
     assert!(expected.ends_with(tail), "{text}\n{expected}");
     let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
     for output in run_ticks(&harness, ticks, period) {
-        assert_eq!(String::from_utf8(success(output)).unwrap(), expected, "{text}");
+        assert_eq!(
+            String::from_utf8(success(output)).unwrap(),
+            expected,
+            "{text}"
+        );
     }
 }
 
@@ -541,7 +545,9 @@ on Hit(hit) as Mirror in Update when eligible() {
             "2 2 2  exit:true/true link:true load:true launch saw=2 HP=8 HP=5 HP=4 saw=3 saw=1\n",
         ),
     ];
-    each_case(cases, |&(text, ticks, period, tail)| check_trace(text, ticks, period, tail));
+    each_case(cases, |&(text, ticks, period, tail)| {
+        check_trace(text, ticks, period, tail)
+    });
 }
 
 #[test]
@@ -572,9 +578,8 @@ phase Physics every 5ms after Update
 slow { Position: {0.0} Velocity: {0.0} }
 body { Position: {0.0} Velocity: {100.0} }
 mut trace = "";
-fn step() -> f32 { return (5ms).seconds() as f32; }
 system Advance in Physics for (pos: Position, vel: Velocity) when vel.x > 0.0 {
-    pos.x += vel.x * step();
+    pos.x += vel.x * (time.step.seconds() as f32);
 }
 system Sample in Shutdown {
     if let pos = body[Position] { trace = "{pos.x}"; }
@@ -654,7 +659,9 @@ system Physics every 16ms when Mode.Running after Resume {
             "0 0 0 \n1 32000000 32000000  resume:10000000ns/32000000ns\n1 64000000 64000000  resume:10000000ns/32000000ns physics:48000000ns/32000000ns physics:64000000ns/32000000ns\n2 64000000 64000000  resume:10000000ns/32000000ns physics:48000000ns/32000000ns physics:64000000ns/32000000ns\n",
         ),
     ];
-    each_case(cases, |&(text, ticks, period, tail)| check_trace(text, ticks, period, tail));
+    each_case(cases, |&(text, ticks, period, tail)| {
+        check_trace(text, ticks, period, tail)
+    });
 }
 
 #[test]
@@ -859,7 +866,9 @@ system Sample when changed (Number, pulse) after Work { trace = "{trace} notifie
             "0 0 0 \n1 16000000 16000000  notified\n1 32000000 32000000  notified\n1 48000000 48000000  notified notified\n1 64000000 64000000  notified notified notified\n2 64000000 64000000  notified notified notified\n",
         ),
     ];
-    each_case(cases, |&(text, ticks, period, tail)| check_trace(text, ticks, period, tail));
+    each_case(cases, |&(text, ticks, period, tail)| {
+        check_trace(text, ticks, period, tail)
+    });
 }
 
 #[test]
@@ -976,31 +985,88 @@ fn count() -> i32 {
         (membership, &[], "anchor.remove(Visible);", "1", true),
         (membership, &[], "anchor.add(Visible);", "1", false),
         (membership, &[], "other.add(Visible);", "1", false),
-        (pairs, &[("INITIAL", "")], "left.add((Link, target));", "0", true),
-        (pairs, &[("INITIAL", "")], "other.add((Link, target));", "0", false),
+        (
+            pairs,
+            &[("INITIAL", "")],
+            "left.add((Link, target));",
+            "0",
+            true,
+        ),
+        (
+            pairs,
+            &[("INITIAL", "")],
+            "other.add((Link, target));",
+            "0",
+            false,
+        ),
         (pairs, &[("INITIAL", "")], "spawn Seed {};", "0", true),
-        (pairs, &[("INITIAL", one)], "left.remove((Link, target));", "1", true),
+        (
+            pairs,
+            &[("INITIAL", one)],
+            "left.remove((Link, target));",
+            "1",
+            true,
+        ),
         (pairs, &[("INITIAL", one)], "despawn target;", "1", true),
-        (pairs, &[("INITIAL", one)], "left.add((Link, right));", "1", true),
-        (pairs, &[("INITIAL", one)], "left.add((Link, target));", "1", false),
-        (optional, &[("INITIAL", ""), ("READ", "total += 1;")], "anchor.add(Data, {2});", "0", true),
-        (optional, &[("INITIAL", data), ("READ", "total += 1;")], "anchor.add(Data, {2});", "1", false),
-        (optional, &[("INITIAL", data), ("READ", "total += data.value;")], "anchor.add(Data, {2});", "1", true),
-        (optional, &[("INITIAL", data), ("READ", "total += 1;")], "anchor.remove(Data);", "1", true),
+        (
+            pairs,
+            &[("INITIAL", one)],
+            "left.add((Link, right));",
+            "1",
+            true,
+        ),
+        (
+            pairs,
+            &[("INITIAL", one)],
+            "left.add((Link, target));",
+            "1",
+            false,
+        ),
+        (
+            optional,
+            &[("INITIAL", ""), ("READ", "total += 1;")],
+            "anchor.add(Data, {2});",
+            "0",
+            true,
+        ),
+        (
+            optional,
+            &[("INITIAL", data), ("READ", "total += 1;")],
+            "anchor.add(Data, {2});",
+            "1",
+            false,
+        ),
+        (
+            optional,
+            &[("INITIAL", data), ("READ", "total += data.value;")],
+            "anchor.add(Data, {2});",
+            "1",
+            true,
+        ),
+        (
+            optional,
+            &[("INITIAL", data), ("READ", "total += 1;")],
+            "anchor.remove(Data);",
+            "1",
+            true,
+        ),
         (nested, &[], "anchor.add(Hidden);", "1", true),
         (nested, &[], "other.add(Hidden);", "1", false),
     ];
-    each_case(cases, |&(program, substitutions, effect, count, rejected)| {
-        let mut text = format!("{program}{}", reaction.replace("EFFECT", effect));
-        for (from, to) in substitutions {
-            text = text.replace(from, to);
-        }
-        if rejected {
-            check_run(&text, 1, 1, &format!("{count}\n"), Some(("R013", effect)));
-        } else {
-            check(&text, 1, 1, &format!("{count}\nfinished\n"));
-        }
-    });
+    each_case(
+        cases,
+        |&(program, substitutions, effect, count, rejected)| {
+            let mut text = format!("{program}{}", reaction.replace("EFFECT", effect));
+            for (from, to) in substitutions {
+                text = text.replace(from, to);
+            }
+            if rejected {
+                check_run(&text, 1, 1, &format!("{count}\n"), Some(("R013", effect)));
+            } else {
+                check(&text, 1, 1, &format!("{count}\nfinished\n"));
+            }
+        },
+    );
 }
 
 #[test]
@@ -1101,7 +1167,7 @@ system React for (row: entity, label: Label) when changed label.value {
     println(label.value);
 }
 "#
-        .replace("println(label.value);", "println(\"row\");");
+    .replace("println(label.value);", "println(\"row\");");
     let mut cases: Vec<(String, u64, &str, Option<&str>)> = vec![
         (
             r#"mut health = 100;
@@ -1113,7 +1179,8 @@ system React when changed health {
 }
 on Hit(hit) as Relay after React { emit Damage(); }
 on Damage(damage) as Apply after Relay { health -= 1; }
-"#.into(),
+"#
+            .into(),
             1,
             "100\n",
             Some("health -= 1;"),
@@ -1135,7 +1202,8 @@ fn accepts() -> bool {
     return false;
 }
 on Write(write) as Apply when accepts() after React { println("handler"); }
-"#.into(),
+"#
+            .into(),
             1,
             "",
             Some("left.remove(Data);"),
@@ -1157,7 +1225,8 @@ system React when changed SelectedValue {
     println("completed");
 }
 system Select after React { selected = left; }
-"#.into(),
+"#
+            .into(),
             2,
             "9\ncompleted\n2\n",
             Some("data.value += 1;"),
@@ -1182,7 +1251,8 @@ system React for (label: Label) when changed label.value {
     println("completed");
 }
 system Select for (selection: Selection) after React { selection.entity = left; }
-"#.into(),
+"#
+            .into(),
             2,
             "9\ncompleted\n2\n",
             Some("data.value += 1;"),
@@ -1204,7 +1274,8 @@ system React when changed SelectedValue {
     println("queued");
 }
 system Select after React { selected = right; right.add(Data, {9}); }
-"#.into(),
+"#
+            .into(),
             2,
             "1\nqueued\n9\nqueued\n",
             Some("right.remove(Data);"),
@@ -1227,7 +1298,8 @@ system Enable after React {
     enabled = true;
     transition Mode.First;
 }
-"#.into(),
+"#
+            .into(),
             2,
             "queued\nexit\nqueued\n",
             Some("transition Mode.Second;"),
@@ -1241,11 +1313,31 @@ system Enable after React {
     for (first, second, rejected) in [("first", "anchor", true), ("second", "other", false)] {
         let finish = |line: &'static str| if rejected { "" } else { line };
         let at = |effect: &'static str| rejected.then_some(effect);
-        cases.push((pass(&events, first), 1, finish("handler finished\n"), at("data.value = 3;")));
-        cases.push((pass(&hooks, first), 1, finish("hook finished\n"), at("data.value = 3;")));
-        cases.push((pass(&moved, second), 1, finish("finished\n"), at("data.value = 2;")));
+        cases.push((
+            pass(&events, first),
+            1,
+            finish("handler finished\n"),
+            at("data.value = 3;"),
+        ));
+        cases.push((
+            pass(&hooks, first),
+            1,
+            finish("hook finished\n"),
+            at("data.value = 3;"),
+        ));
+        cases.push((
+            pass(&moved, second),
+            1,
+            finish("finished\n"),
+            at("data.value = 2;"),
+        ));
         let effect = format!("{second}.add(Data, {{2}});");
-        cases.push((retained.replace("EFFECT", &effect), 1, "", at("anchor.add(Data, {2});")));
+        cases.push((
+            retained.replace("EFFECT", &effect),
+            1,
+            "",
+            at("anchor.add(Data, {2});"),
+        ));
     }
     each_case(&cases, |(text, ticks, expected, at)| {
         check_run(text, *ticks, 1, expected, at.map(|at| ("R013", at)));
@@ -1324,7 +1416,10 @@ system Read in Startup {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, b"1\n");
         let error = String::from_utf8(output.stderr).unwrap();
-        assert!(error.contains("error[R015]") && error.contains("fixture.ecs:10:"), "{error}");
+        assert!(
+            error.contains("error[R015]") && error.contains("fixture.ecs:10:"),
+            "{error}"
+        );
     }
 }
 
@@ -1388,7 +1483,8 @@ system Work in Startup {
             assert!(!code.contains("recs_fail_loan"));
             let caption = declaration(hir, source, "Caption");
             for field in hir.declarations[caption].fields.clone() {
-                let refresh = format!("recs_refresh_projection_{field}((recs_projection_{caption} *)l");
+                let refresh =
+                    format!("recs_refresh_projection_{field}((recs_projection_{caption} *)l");
                 assert_eq!(code.matches(&refresh).count(), 3);
                 let check = format!("if (row->version_{field} == version) return;");
                 code = count_after(&code, &check, "refreshes");
@@ -1424,7 +1520,9 @@ system Read in Startup {
         "1 3\n1 3\n2 3\n2 4\n",
         "refreshes == 4",
         |source, hir, code| {
-            let field = hir.declarations[declaration(hir, source, "Label")].fields.start;
+            let field = hir.declarations[declaration(hir, source, "Label")]
+                .fields
+                .start;
             let check = format!("if (row->version_{field} == version) return;");
             count_after(&code, &check, "refreshes")
         },
@@ -1472,8 +1570,12 @@ system Read in Startup {
             let retired = format!(
                 "if (recs_projection_rows_{label}[{row}].entity || recs_projection_rows_{label}[{row}].reads_{field}.count) abort();"
             );
-            count_after(&code, &format!("recs_begin_reads(&row->reads_{field});"), "refreshes")
-                .replace("RECS_TEST_BOUNDARY(0, 0, 0);", &retired)
+            count_after(
+                &code,
+                &format!("recs_begin_reads(&row->reads_{field});"),
+                "refreshes",
+            )
+            .replace("RECS_TEST_BOUNDARY(0, 0, 0);", &retired)
         },
     );
     // Despawning a relation target retires the cached projection row.
@@ -1898,7 +2000,10 @@ fn ready_ranges_keep_passed_work_and_initialize_summary_words() {
     let code = emit_c(&source, &hir).unwrap();
     assert!(code.contains("static uint64_t recs_ready_summary["));
     for output in run_native(&code, &["--ticks", "3", "--tick-period", "1ns"]) {
-        assert_eq!(success(output), b" early:0 initial late:1 early:1 late:2 early:2 late:3\n");
+        assert_eq!(
+            success(output),
+            b" early:0 initial late:1 early:1 late:2 early:2 late:3\n"
+        );
     }
 }
 
@@ -2065,12 +2170,7 @@ system Start in Startup { observe(); }
     );
     let code = emit_c(&source, &hir).unwrap();
     for output in run_native(&code, &["--ticks", "0"]) {
-        assert_eq!(
-            success(
-                output
-            ),
-            expected.as_bytes()
-        );
+        assert_eq!(success(output), expected.as_bytes());
     }
 }
 
@@ -2154,12 +2254,6 @@ system End in Shutdown { println(total); }
     assert_eq!(machine.stdout, expected);
     let code = emit_c(&source, &hir).unwrap();
     for output in run_native(&code, &["--ticks", "1", "--tick-period", "1ns"]) {
-        assert_eq!(
-            success(
-                output
-            ),
-            expected.as_bytes()
-        );
+        assert_eq!(success(output), expected.as_bytes());
     }
 }
-

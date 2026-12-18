@@ -120,6 +120,7 @@ pub(super) struct Services {
     integer_text: bool,
     float_text: bool,
     pub(super) math: bool,
+    pub(super) floor: bool,
     pub(super) seconds: bool,
     /// Enums whose variant names are formatted.
     enum_names: std::collections::BTreeSet<usize>,
@@ -200,6 +201,7 @@ impl C<'_, '_> {
             (use_.float_text, include_str!("../runtime/decimal.c")),
             (use_.float_text, include_str!("../runtime/float_text.c")),
             (use_.seconds, include_str!("../runtime/seconds.c")),
+            (use_.floor, include_str!("../runtime/floor.c")),
             (true, include_str!("../runtime/host_options.c")),
             (true, include_str!("../runtime/host_clock.c")),
         ] {
@@ -365,7 +367,7 @@ impl C<'_, '_> {
     fn program(&mut self) -> Option<super::engine::EngineUnit> {
         let engine = self.engine_runtime();
         if self.module.world.dynamic
-            || self.module.relations.values().any(|r| !r.direct)
+            || self.module.relations.values().any(|r| r.graph())
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
             || !self.module.host.row_reactions.is_empty()
@@ -452,7 +454,7 @@ impl C<'_, '_> {
         if self.module.world.dynamic {
             self.feedback_bound_value_helper();
         }
-        if !self.feedback_scans.is_empty() {
+        if self.has_composition_feedback() {
             self.composition_feedback_helpers();
         }
         self.row_reaction_helpers();
@@ -469,7 +471,6 @@ impl C<'_, '_> {
         };
         self.line(format_args!("{signature} {{"));
         self.indent += 1;
-        self.engine_mark_changes(index);
         self.temps(expr.temps.clone());
         self.steps(expr.code.clone());
         self.line(format_args!("return {};", t(expr.result)));
@@ -566,6 +567,46 @@ impl C<'_, '_> {
                 self.line(format_args!("uint32_t l{index}_row;"));
             }
         }
+        for block in function.blocks.clone() {
+            if let Exit::Present { input, alias, .. } = self.module.blocks[block].exit
+                && self.memoized_presence(block, input, alias)
+            {
+                let index = alias.index();
+                self.line(format_args!("uint64_t memo{index} = 0;"));
+                self.line(format_args!("void *memo{index}_at = NULL;"));
+            }
+        }
+    }
+
+    /// A lookup through the target of a pair term usually repeats: a prefab
+    /// spawns its parts together, so neighbouring rows share their target.
+    /// Structural changes wait for publication, so a found address stays
+    /// valid for the whole invocation and the last lookup can be reused.
+    pub(super) fn memoized_presence(
+        &self,
+        block: usize,
+        input: Presence,
+        alias: crate::ir::LocalId,
+    ) -> bool {
+        let Presence::Dynamic(_) = input else {
+            return false;
+        };
+        let Type::Record(component) = self.module.local_types[alias.index()] else {
+            return false;
+        };
+        if self.module.projections.contains_key(&component.index())
+            || self.module.host.point_version_locals.contains(&alias.0)
+            || self
+                .module
+                .host
+                .point_version_components
+                .contains(&component.index())
+            || self.module.world_use.shared_slots.contains_key(&alias)
+            || self.module.host.subscription_blocks.contains(&block)
+        {
+            return false;
+        }
+        self.module.target_presences.contains(&alias)
     }
 
     fn function(&mut self, index: usize, function: &Function) {
@@ -613,7 +654,6 @@ impl C<'_, '_> {
             self.line(format_args!("}}"));
             return;
         }
-        self.engine_mark_changes(index);
         self.function_locals(index, function);
         let first = if !function.scans.is_empty()
             && self
@@ -802,6 +842,7 @@ impl C<'_, '_> {
                         Presence::OptionalLocal { .. } => {}
                     }
                 }
+                let memo = self.memoized_presence(id.0, input, alias).then_some(alias);
                 self.present(
                     input,
                     alias,
@@ -811,6 +852,7 @@ impl C<'_, '_> {
                     known_table,
                     self.module.world.dynamic
                         && self.module.host.subscription_blocks.contains(&id.0),
+                    memo.is_some(),
                 );
             }
             Exit::ScanStart { scan, next } => {
@@ -917,6 +959,19 @@ impl C<'_, '_> {
                         self.module.ty(*out),
                         false,
                     );
+                    // A borrowed field reaches the callee without its ECS
+                    // component type, so the callee cannot mark the store.
+                    if mode == AccessMode::Write
+                        && matches!(
+                            self.module.places[place.0].address,
+                            Address::Field(..) | Address::Index(..)
+                        )
+                    {
+                        let dirty = self.store_dirty(*place);
+                        if dirty != 0 {
+                            self.line(format_args!("eng_dirty |= {dirty}u;"));
+                        }
+                    }
                 }
                 Op::TakeField(out, base, field) => {
                     let ty = self.module.ty(*base);
@@ -947,6 +1002,7 @@ impl C<'_, '_> {
                     on,
                     right,
                     result,
+                    otherwise,
                     ..
                 } => {
                     let negation = if *on { "" } else { "!" };
@@ -957,7 +1013,13 @@ impl C<'_, '_> {
                     self.indent -= 1;
                     self.line(format_args!("}} else {{"));
                     self.indent += 1;
-                    self.line(format_args!("{} = {};", t(*out), t(*left)));
+                    let alternative = if let Some((code, result)) = otherwise {
+                        self.steps(code.clone());
+                        *result
+                    } else {
+                        *left
+                    };
+                    self.line(format_args!("{} = {};", t(*out), t(alternative)));
                     self.indent -= 1;
                     self.line(format_args!("}}"));
                 }
@@ -1014,6 +1076,11 @@ impl C<'_, '_> {
                 }
                 Op::TakeIndex(out, base, index) => {
                     self.line(format_args!("{} = {}.v[{}];", t(*out), t(*base), t(*index)));
+                }
+                Op::QueryRows {
+                    out, query, index, ..
+                } => {
+                    self.query_rows(*out, *query, *index, step.span);
                 }
                 Op::Subscript(_, None) => {}
                 Op::Subscript(index, Some(length)) => {
@@ -1073,6 +1140,10 @@ impl C<'_, '_> {
                         false,
                     );
                     self.store_value(id, &place, *temp, step.span);
+                    let dirty = self.store_dirty(PlaceId(id));
+                    if dirty != 0 {
+                        self.line(format_args!("eng_dirty |= {dirty}u;"));
+                    }
                 }
                 Op::State(out, machine, variant, _) => {
                     let machine = machine.index();

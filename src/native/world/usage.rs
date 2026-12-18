@@ -59,9 +59,16 @@ impl ScanUse {
 
 #[derive(Debug, PartialEq)]
 pub(in crate::native) struct QueryMatch {
-    pub scan: usize,
+    pub tables: Vec<usize>,
     pub filters: Vec<(DeclId, Filter)>,
     pub columns: BTreeSet<usize>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(in crate::native) struct QueryRows {
+    pub tables: Vec<usize>,
+    pub query_match: Option<usize>,
+    pub fixed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
@@ -85,11 +92,39 @@ pub(in crate::native) struct WorldUse {
     pub entity_arrays: Vec<bool>,
     pub migration_columns: Vec<bool>,
     pub query_matches: Vec<QueryMatch>,
+    pub query_rows: BTreeMap<usize, QueryRows>,
     pub field_columns: HashMap<DeclId, Vec<crate::ir::FieldId>>,
     pub field_scans: Vec<Option<usize>>,
     pub shared_slots: HashMap<LocalId, LocalId>,
     pub point_fields: HashMap<LocalId, usize>,
     pub lookups: HashMap<usize, super::lookup::Lookup>,
+}
+
+fn query_match(hir: &Hir, query: crate::ir::QueryId, tables: Vec<usize>) -> QueryMatch {
+    let filters = hir.queries[query.index()]
+        .terms
+        .clone()
+        .filter_map(|index| {
+            let term = hir.terms[index as usize];
+            match term.selector {
+                Match::Component(id)
+                    if !super::projection(hir, id)
+                        && matches!(
+                            term.filter,
+                            Filter::Required | Filter::Excluded | Filter::Changed
+                        ) =>
+                {
+                    Some((id, term.filter))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    QueryMatch {
+        tables,
+        filters,
+        columns: BTreeSet::new(),
+    }
 }
 
 impl World {
@@ -483,6 +518,40 @@ impl WorldUse {
                 result.routes[index] = Some((route, address));
             }
         }
+        let mut matches = HashMap::new();
+        for step in &module.steps {
+            let Op::QueryRows { query, index, .. } = step.op else {
+                continue;
+            };
+            let plan = result.query_rows.entry(query.index()).or_insert_with(|| {
+                let tables = world.matches(hir, query);
+                let fixed = !world.dynamic || hir.queries[query.index()].terms.clone().any(|term| {
+                    let term = hir.terms[term as usize];
+                    matches!(term.selector, Match::Component(id) if term.filter == Filter::Required
+                        && module.commands.fixed_membership(id))
+                });
+                let query_match = (migrates && !fixed).then(|| {
+                    let id = result.query_matches.len();
+                    matches.insert(query, id);
+                    result
+                        .query_matches
+                        .push(query_match(hir, query, tables.clone()));
+                    id
+                });
+                QueryRows {
+                    tables,
+                    query_match,
+                    fixed,
+                }
+            });
+            if index.is_some() && !migrates {
+                for &table in &plan.tables {
+                    if !plan.fixed || world.first_handle(table).is_none() {
+                        result.entity_arrays[table] = true;
+                    }
+                }
+            }
+        }
         if migrates {
             result.migration_columns = vec![false; module.records.len()];
             for (index, route) in result.routes.iter().enumerate() {
@@ -492,7 +561,6 @@ impl WorldUse {
                     result.location_rows |= *address;
                 }
             }
-            let mut matches = HashMap::new();
             for (id, plan) in result.scans.iter_mut().enumerate() {
                 if module.scans[id].pair_driver
                     || (!creates_tables && module.scans[id].tables.is_empty())
@@ -502,30 +570,11 @@ impl WorldUse {
                 let query = module.scans[id].query;
                 plan.query_match = *matches.entry(query).or_insert_with(|| {
                     let index = result.query_matches.len();
-                    let filters = hir.queries[query.index()]
-                        .terms
-                        .clone()
-                        .filter_map(|index| {
-                            let term = hir.terms[index as usize];
-                            match term.selector {
-                                Match::Component(id)
-                                    if !is_projection(id)
-                                        && matches!(
-                                            term.filter,
-                                            Filter::Required | Filter::Excluded | Filter::Changed
-                                        ) =>
-                                {
-                                    Some((id, term.filter))
-                                }
-                                _ => None,
-                            }
-                        })
-                        .collect();
-                    result.query_matches.push(QueryMatch {
-                        scan: id,
-                        filters,
-                        columns: BTreeSet::new(),
-                    });
+                    result.query_matches.push(query_match(
+                        hir,
+                        query,
+                        module.scans[id].tables.to_vec(),
+                    ));
                     index
                 });
                 let query = &mut result.query_matches[plan.query_match];

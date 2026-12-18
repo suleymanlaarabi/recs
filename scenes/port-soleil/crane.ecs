@@ -32,7 +32,7 @@ system TransferCargo {
         }
         let travel = (unload+reload)%1;
         p.rotation = rotation_euler(0,h.pad*90deg,0);
-        h.reach = 9-2*max(h.pad,-h.pad);
+        h.reach = 9-2*abs(h.pad);
         h.lift = 5.2*(ease_span(t,1,3.8)-ease_span(t,12.4,3.8)
                       +ease_span(t,32.6,3.2)-ease_span(t,43.2,3.8));
         h.hook = h.lift+4*(ease_span(t,16.7,2.2)-ease_span(t,29.3,2.8));
@@ -58,11 +58,11 @@ system TransferCargo {
             mut pad = h.outbound;
             if load.inbound { pad = h.inbound; }
             let angle = (pad-h.pad)*90deg;
-            if max(angle,-angle) < 0.00001 {
+            if abs(angle) < 0.00001 {
                 p.position = Vec3 {h.sway,h.lift,h.reach};
             } else {
                 let sc = sin_cos(angle);
-                let reach = 9-2*max(pad,-pad);
+                let reach = 9-2*abs(pad);
                 p.position = Vec3 {sc.s*reach,0,sc.c*reach};
             }
             p.rotation = rotation_euler(0,angle,0);

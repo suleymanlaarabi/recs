@@ -132,11 +132,14 @@ pub(super) fn dependency(
             left: lhs,
             right,
             evaluate_right_on,
+            otherwise,
         } => match index {
             0 => Some(*lhs),
-            1 if matches!(evaluated(*lhs).map(|id| &hir.constants[id.index()]), Some(Constant::Bool(b)) if *b == *evaluate_right_on) => {
-                Some(*right)
-            }
+            1 => match evaluated(*lhs).map(|id| &hir.constants[id.index()]) {
+                Some(Constant::Bool(flag)) if flag == evaluate_right_on => Some(*right),
+                Some(Constant::Bool(_)) => *otherwise,
+                _ => None,
+            },
             _ => None,
         },
         Operation::Builtin(_, range) | Operation::String(range) => hir.operands
@@ -190,11 +193,14 @@ pub(super) fn compute(
             left,
             right,
             evaluate_right_on,
+            otherwise,
         } => {
             let lhs = operand(0, *left)?;
             return if matches!(hir.constants[lhs.index()], Constant::Bool(value) if value == *evaluate_right_on)
             {
                 operand(1, *right)
+            } else if let Some(otherwise) = otherwise {
+                operand(1, *otherwise)
             } else {
                 Some(lhs)
             };
@@ -214,7 +220,8 @@ pub(super) fn compute(
                 return operand(0, first);
             }
             let second = args.get(1).and_then(|&arg| get(1, arg));
-            numeric::builtin(*op, get(0, first)?, second)
+            let third = args.get(2).and_then(|&arg| get(2, arg));
+            numeric::builtin(*op, get(0, first)?, second, third, value.ty)
         }
         Operation::Call(function, range) => {
             let name = hir.engine.as_ref()?.math(*function)?;

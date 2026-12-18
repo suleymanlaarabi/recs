@@ -9,6 +9,10 @@ impl C<'_, '_> {
         let plans = &self.module.relations;
         let world = &self.module.world;
         for (&id, plan) in plans {
+            if plan.column {
+                self.relation_columns(id, plan);
+                continue;
+            }
             if !plan.direct || self.fixed_parent == Some(id) {
                 continue;
             }
@@ -30,7 +34,7 @@ impl C<'_, '_> {
                 &data,
             );
         }
-        if plans.values().all(|plan| plan.direct) {
+        if plans.values().all(|plan| !plan.graph()) {
             return;
         }
         self.out.push_str(include_str!("../runtime/relations.c"));
@@ -45,7 +49,7 @@ impl C<'_, '_> {
             self.out.push_str(include_str!("../runtime/reachability.c"));
         }
         for (&id, plan) in plans {
-            if plan.direct {
+            if !plan.graph() {
                 continue;
             }
             self.line(format_args!("static recs_relation r{id};"));
@@ -65,7 +69,7 @@ impl C<'_, '_> {
             self.line(format_args!("static inline recs_relation *recs_pair_graph(uint32_t id) {{ return recs_pair_graphs[id]; }}"));
         }
         for (&id, plan) in plans {
-            if plan.direct {
+            if !plan.graph() {
                 continue;
             }
             let ty = Type::Record(DeclId::from_index(id));
@@ -124,6 +128,50 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+    }
+
+    /// Emit one constant target column per source table. A row holds the
+    /// target slot plus one, or zero without a pair. Source tables are frozen,
+    /// so the image covers every row they can ever hold.
+    fn relation_columns(&mut self, id: usize, plan: &Relation) {
+        let world = &self.module.world;
+        let mut columns: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
+        for &(source, entry) in &plan.initial {
+            let StaticKey::Pair(_, target) = entry.key else {
+                unreachable!()
+            };
+            let at = world.location(source);
+            let data = columns
+                .entry(at.table)
+                .or_insert_with(|| vec![0; world.tables[at.table].entities.len() * 4]);
+            let offset = at.row as usize * 4;
+            data[offset..offset + 4]
+                .copy_from_slice(&(world.location(target).index + 1).to_le_bytes());
+        }
+        for (&table, data) in &columns {
+            super::data::table(
+                &mut self.out,
+                "const ",
+                "uint32_t",
+                &format!("r{id}_t{table}"),
+                data.len() / 4,
+                data,
+            );
+        }
+        let entries = (0..world.tables.len())
+            .map(|table| {
+                if columns.contains_key(&table) {
+                    format!("r{id}_t{table}")
+                } else {
+                    "NULL".into()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.line(format_args!(
+            "static const uint32_t *const r{id}_columns[{}] = {{{entries}}};",
+            world.tables.len()
+        ));
     }
 
     fn relation_insert(&mut self, id: usize, plan: &Relation, ty: Type) {
@@ -342,7 +390,7 @@ impl C<'_, '_> {
 
     pub(super) fn initialize_pairs(&mut self) {
         for (&id, plan) in &self.module.relations {
-            if plan.direct {
+            if !plan.graph() {
                 continue;
             }
             let Some((_, first)) = plan.initial.first() else {
@@ -367,7 +415,7 @@ impl C<'_, '_> {
 
     pub(super) fn drop_pairs(&mut self) {
         for (&id, plan) in &self.module.relations {
-            if plan.direct {
+            if !plan.graph() {
                 continue;
             }
             let ty = Type::Record(DeclId::from_index(id));

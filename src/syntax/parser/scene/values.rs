@@ -109,6 +109,37 @@ impl<T: TokenStream> Parser<'_, T> {
                         value: sub(value),
                         count: sub(count),
                     },
+                    Expr::If {
+                        condition,
+                        then,
+                        otherwise,
+                    } => Expr::If {
+                        condition: sub(condition),
+                        then: sub(then),
+                        otherwise: sub(otherwise),
+                    },
+                    Expr::ArrayFor {
+                        index,
+                        start,
+                        end,
+                        item,
+                    } => {
+                        let start = sub(start);
+                        let end = sub(end);
+                        let item = if bindings.contains_key(&index.symbol) {
+                            let mut inner = bindings.clone();
+                            inner.remove(&index.symbol);
+                            self.substitute(item, &inner)
+                        } else {
+                            sub(item)
+                        };
+                        Expr::ArrayFor {
+                            index,
+                            start,
+                            end,
+                            item,
+                        }
+                    }
                     Expr::Index { base, index } => Expr::Index {
                         base: sub(base),
                         index: sub(index),

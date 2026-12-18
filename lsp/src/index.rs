@@ -1165,6 +1165,13 @@ impl<'a, 's> Walk<'a, 's> {
                             }
                             ty
                         }
+                        SceneIteration::Array(value) => {
+                            self.expr(*value, Ctx::value(Type::Error));
+                            match self.type_of(*value) {
+                                Type::Array(id) => self.ix.arrays[id.index()].element,
+                                _ => Type::Error,
+                            }
+                        }
                     };
                     let mark = self.scope.len();
                     self.declare_local(
@@ -1423,11 +1430,23 @@ impl<'a, 's> Walk<'a, 's> {
                             Target::Def(def) => self.query_binding_types(def),
                             _ => Vec::new(),
                         };
+                        let numbered = self.ast.terms(terms).len() == bindings.len() + 1
+                            && matches!(target, Target::Def(_));
                         for (index, term) in self.ast.terms(terms).to_vec().into_iter().enumerate()
                         {
                             if let Selector::Name(name) = term.selector {
                                 self.note(name, |_| Role::NewName);
-                                let fallback = bindings.get(index).copied().unwrap_or(Type::Error);
+                                let fallback = if numbered && index == 0 {
+                                    Type::Int {
+                                        signed: false,
+                                        bits: 32,
+                                    }
+                                } else {
+                                    bindings
+                                        .get(index - usize::from(numbered))
+                                        .copied()
+                                        .unwrap_or(Type::Error)
+                                };
                                 self.declare_local(name, LocalKind::Binding, scope, fallback);
                             }
                         }
@@ -1639,6 +1658,37 @@ impl<'a, 's> Walk<'a, 's> {
         match node.kind {
             Expr::Name(name) => self.value_name(name, &ctx),
             Expr::Bool(_) | Expr::Number(_) => {}
+            Expr::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expr(condition, Ctx::value(Type::Bool));
+                self.expr(then, Ctx::value(ctx.expect));
+                self.expr(otherwise, Ctx::value(ctx.expect));
+            }
+            Expr::ArrayFor {
+                index,
+                start,
+                end,
+                item,
+            } => {
+                let u32_type = Type::Int {
+                    signed: false,
+                    bits: 32,
+                };
+                self.expr(start, Ctx::value(u32_type));
+                self.expr(end, Ctx::value(u32_type));
+                let mark = self.scope.len();
+                self.declare_local(
+                    index,
+                    LocalKind::Let,
+                    sp(self.ast.expression(item).span),
+                    u32_type,
+                );
+                self.expr(item, Ctx::value(Type::Error));
+                self.scope.truncate(mark);
+            }
             Expr::String(parts) => {
                 for part in self.ast.parts(parts).to_vec() {
                     if let StringPart::Interpolation(inner) = part {
@@ -1948,6 +1998,22 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn member_ref(&mut self, base: ExprId, field: Name) {
+        if let Expr::Name(name) = self.ast.expression(base).kind {
+            let name = self.name_text(name);
+            if self.find_local(name).is_none()
+                && let Some(query) = self.ix.lookup(name)
+                && self.ix.def(query).kind == DefKind::Query
+            {
+                self.note(field, |_| Role::QueryMember);
+                let target = match self.name_text(field) {
+                    "count" => Target::Builtin(Builtin::QueryCount),
+                    "nth" => Target::Builtin(Builtin::QueryNth),
+                    _ => Target::Unresolved,
+                };
+                self.push(sp(field.span), target, Access::Read, Want::Member);
+                return;
+            }
+        }
         let base_ty = self.type_of(base);
         let state = self.state_of(base);
         let time = matches!(self.ast.expression(base).kind, Expr::Name(n) if self.name_text(n) == "time" && self.find_local("time").is_none());
@@ -1965,6 +2031,7 @@ impl<'a, 's> Walk<'a, 's> {
             match text {
                 "delta" => Target::Builtin(Builtin::Delta),
                 "elapsed" => Target::Builtin(Builtin::Elapsed),
+                "step" => Target::Builtin(Builtin::Step),
                 _ => Target::Unresolved,
             }
         } else if let Some(record) = self.ix.record(base_ty) {

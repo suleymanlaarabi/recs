@@ -110,7 +110,7 @@ mut manual_lift: f32 = 0;
 const WARN: f32 = 0.01;
 inline fn reservation(t: f32) -> f32 {
     let slot = (t + 156) % 78;
-    return min(4, max(0, min(slot, 14 - slot)));
+    return clamp(min(slot, 14 - slot), 0, 4);
 }
 // A slot is clear when no reservation starts within the next 7 seconds.
 inline fn slot_clear(t: f32) -> bool {

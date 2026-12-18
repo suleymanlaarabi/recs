@@ -250,6 +250,7 @@ fn lower_bodies<'a, 'p>(
             loans: super::loans::Plan::default(),
             world_use: world::WorldUse::default(),
             scans: Vec::new(),
+            target_presences: Default::default(),
             records: hir
                 .declarations
                 .iter()
@@ -669,6 +670,18 @@ impl Lower<'_, '_> {
                     }
                     EntitySource::Row(_) => Presence::Dynamic(self.value(entity, code)),
                     EntitySource::Dynamic | EntitySource::Static(_) | EntitySource::Spawn(_) => {
+                        if let Operation::Local(target) = self.hir.values[entity.index()].operation
+                            && let Some(scan) = self.scan_locals[target.index()]
+                            && !self.module.scans[scan].pair_driver
+                            && self.module.scans[scan]
+                                .bindings
+                                .iter()
+                                .any(|&(id, binding)| {
+                                    id == target && matches!(binding, world::Binding::PairTarget(_))
+                                })
+                        {
+                            self.module.target_presences.insert(alias);
+                        }
                         Presence::Dynamic(self.value(entity, code))
                     }
                 }
@@ -848,12 +861,13 @@ impl Lower<'_, '_> {
                     left,
                     right,
                     evaluate_right_on,
+                    otherwise,
                 } => {
                     if let Some(flag) = self.hir.known_bool(left) {
                         id = if flag == evaluate_right_on {
                             right
                         } else {
-                            left
+                            otherwise.unwrap_or(left)
                         };
                         continue;
                     }
@@ -871,6 +885,14 @@ impl Lower<'_, '_> {
             result = self.value_step(parent, Some(result), code);
         }
         result
+    }
+
+    fn value_region(&mut self, value: ValueId) -> (std::ops::Range<usize>, Temp) {
+        let mut steps = Vec::new();
+        let result = self.value(value, &mut steps);
+        let start = self.module.steps.len();
+        self.module.steps.append(&mut steps);
+        (start..self.module.steps.len(), result)
     }
 
     fn value_step(&mut self, id: ValueId, first: Option<Temp>, code: &mut Vec<Step>) -> Temp {
@@ -1006,22 +1028,28 @@ impl Lower<'_, '_> {
             Operation::ShortCircuit {
                 right,
                 evaluate_right_on,
+                otherwise,
                 ..
             } => {
-                let left = first.expect("lowered left operand");
-                let mut nested = Vec::new();
-                let result = self.value(*right, &mut nested);
-                let start = self.module.steps.len();
-                self.module.steps.append(&mut nested);
+                let left = first.expect("lowered condition");
+                let (right, result) = self.value_region(*right);
+                let otherwise = otherwise.map(|branch| self.value_region(branch));
                 Op::ShortCircuit {
                     site: id,
                     out,
                     left,
                     on: *evaluate_right_on,
-                    right: start..self.module.steps.len(),
+                    right,
                     result,
+                    otherwise,
                 }
             }
+            Operation::QueryRows { query, index } => Op::QueryRows {
+                out,
+                query: *query,
+                index: index.map(|index| self.value(index, code)),
+                site: id,
+            },
             Operation::Call(callee, args) => {
                 self.demand(*callee);
                 Op::Call(out, *callee, self.arguments(args.clone(), code), id)
@@ -1032,7 +1060,12 @@ impl Lower<'_, '_> {
                 let right = args.next().map(|arg| self.value(arg, code));
                 Op::Compute {
                     out,
-                    scalar: Scalar::Builtin(*op, left, right),
+                    scalar: Scalar::Builtin(
+                        *op,
+                        left,
+                        right,
+                        args.next().map(|arg| self.value(arg, code)),
+                    ),
                     guard,
                     site,
                 }

@@ -869,6 +869,24 @@ impl<'a> Verifier<'a, '_> {
                     let ty = field_type(self.module, self.take(*from)?, *field)?;
                     require(self.define(*out)? == ty, "field move type")?;
                 }
+                Op::QueryRows {
+                    out,
+                    query,
+                    index,
+                    site,
+                } => {
+                    self.sequence.see(Event::QueryRows(*site))?;
+                    let value = get(&self.ecs.hir.values, site.index())?;
+                    require(
+                        matches!(value.operation, Operation::QueryRows { query: expected, index: arg }
+                        if expected == *query && arg.is_some() == index.is_some()),
+                        "query operation differs from HIR",
+                    )?;
+                    if let Some(index) = index {
+                        require(self.take(*index)? == crate::ir::U32, "query index type")?;
+                    }
+                    require(self.define(*out)? == value.ty, "query result type")?;
+                }
                 Op::Subscript(index, _) => {
                     let ty = self.take(*index)?;
                     require(matches!(ty, Type::Int { .. } | Type::Enum(_)), "index type")?;
@@ -928,27 +946,33 @@ impl<'a> Verifier<'a, '_> {
                     right,
                     result,
                     on,
+                    otherwise,
                 } => {
-                    self.sequence.see(Event::ShortEnter(*site, *on))?;
-                    require(
-                        right.end <= index && right.start < right.end,
-                        "invalid short-circuit region",
-                    )?;
                     require(self.take(*left)? == Type::Bool, "short-circuit input type")?;
+                    let ty = self.module.ty(*out);
+                    let branches = std::iter::once((right, result, *on)).chain(
+                        otherwise
+                            .iter()
+                            .map(|(range, result)| (range, result, !*on)),
+                    );
                     let parent = self.region;
                     let live = self.live;
-                    self.region = self.module.blocks.len() + index;
-                    self.steps(right.clone(), false, locals)?;
-                    require(
-                        self.take(*result)? == Type::Bool && self.live == live,
-                        "short-circuit result or cleanup",
-                    )?;
+                    for (range, result, flag) in branches {
+                        self.sequence.see(Event::ShortEnter(*site, flag))?;
+                        require(
+                            range.end <= index && range.start < range.end,
+                            "invalid conditional region",
+                        )?;
+                        self.region = self.module.blocks.len() + range.end;
+                        self.steps(range.clone(), false, locals)?;
+                        require(
+                            self.take(*result)? == ty && self.live == live,
+                            "conditional result or cleanup",
+                        )?;
+                        self.sequence.see(Event::ShortLeave(*site))?;
+                    }
                     self.region = parent;
-                    self.sequence.see(Event::ShortLeave(*site))?;
-                    require(
-                        self.define(*out)? == Type::Bool,
-                        "short-circuit output type",
-                    )?;
+                    require(self.define(*out)? == ty, "conditional output type")?;
                 }
                 Op::Call(out, callee, range, site) => {
                     self.sequence.see(Event::Call(*site))?;
@@ -1263,15 +1287,25 @@ impl<'a> Verifier<'a, '_> {
                     }
             }
             Scalar::Cast(arg) => self.take(arg)?.converts_to(out),
-            Scalar::Builtin(op, arg, extra) => {
+            Scalar::Builtin(op, arg, extra, third) => {
                 let a = self.take(arg)?;
                 let b = extra.map(|temp| self.take(temp)).transpose()?;
+                let c = third.map(|temp| self.take(temp)).transpose()?;
+                require(c.is_some() == (op == Builtin::Clamp), "builtin arity")?;
                 match op {
+                    Builtin::Clamp => a == out && a.is_numeric() && b == Some(a) && c == Some(a),
+                    Builtin::Hash => a == crate::ir::U32 && out == a && b.is_none(),
+                    Builtin::Rand01 => {
+                        a == crate::ir::U32 && out == (Type::Float { bits: 32 }) && b.is_none()
+                    }
+                    Builtin::Abs => a == out && a.is_numeric() && b.is_none(),
                     Builtin::Atan2 => a == out && matches!(a, Type::Float { .. }) && b == Some(a),
                     Builtin::Min | Builtin::Max => a == out && a.is_numeric() && b == Some(a),
-                    Builtin::Sqrt | Builtin::Sin | Builtin::Cos => {
-                        a == out && matches!(a, Type::Float { .. }) && b.is_none()
-                    }
+                    Builtin::Sqrt
+                    | Builtin::Floor
+                    | Builtin::Fract
+                    | Builtin::Sin
+                    | Builtin::Cos => a == out && matches!(a, Type::Float { .. }) && b.is_none(),
                     Builtin::Seconds => {
                         a == Type::Duration && out == (Type::Float { bits: 64 }) && b.is_none()
                     }

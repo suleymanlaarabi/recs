@@ -45,9 +45,7 @@ prefab Extractor : Spatial {
 }
 query FanCycles(c: Cycle, Fan)
 system StaggerFans in Startup {
-    mut delay: f32 = 0;
-    for &mut c in FanCycles {
-        c.offset = delay;
-        delay = (delay + 7.13) % 29;
+    for i, &mut c in FanCycles {
+        c.offset = ((i as f32)*7.13) % 29;
     }
 }

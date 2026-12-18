@@ -144,7 +144,7 @@ system __engine_sync in __engine_frame {
     }
 }
 
-system __engine_meshes in __engine_frame {
+system __engine_surfaces in __engine_frame {
     for id, transform, water, layers in __engine_water_rows {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
@@ -160,6 +160,9 @@ system __engine_meshes in __engine_frame {
         if let source = layers { mask = source.mask; }
         __engine_particles(id, &transform, &particles, mask);
     }
+}
+
+system __engine_meshes in __engine_frame {
     for id, transform, color, layers, bloom in __engine_boxmesh_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
@@ -343,6 +346,15 @@ system __engine_snapshot_size in __engine_frame {
 struct SinCos(s: f32, c: f32)
 inline const fn sin_cos(angle: f32) -> SinCos {
     return SinCos {sin(angle), cos(angle)};
+}
+inline fn time_fraction(period: f64) -> f32 {
+    return ((time.elapsed.seconds() % period) / period) as f32;
+}
+inline const fn wrap_angle(angle: f32) -> f32 {
+    let wrapped = angle % 360deg;
+    return if wrapped >= 180deg { wrapped - 360deg }
+           else if wrapped < -180deg { wrapped + 360deg }
+           else { wrapped };
 }
 inline const fn lerp(a: f32, b: f32, t: f32) -> f32 {
     return a + (b - a) * t;

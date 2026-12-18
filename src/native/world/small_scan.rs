@@ -55,8 +55,14 @@ pub(super) fn plan(
                 return None;
             }
             for index in range {
-                if let Op::ShortCircuit { ref right, .. } = module.steps[index].op {
+                if let Op::ShortCircuit {
+                    ref right,
+                    ref otherwise,
+                    ..
+                } = module.steps[index].op
+                {
                     instructions.push(right.clone());
+                    instructions.extend(otherwise.iter().map(|(range, _)| range.clone()));
                 }
             }
         }

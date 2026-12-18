@@ -75,7 +75,11 @@ fn count() -> i8 {
     return result;
 }
 derive Total = count();
-system Show { println(Total); }
+query Visible(e: entity, Live, !Hidden)
+system Show {
+    if ticks == 0 { println(Visible.nth(0) == seed); }
+    println("{Total} {Visible.count}");
+}
 system Change after Show {
     if ticks == 0 { spawn Row {}; excluded.remove(Hidden); }
     if ticks == 1 { despawn seed; }
@@ -90,12 +94,48 @@ system Change after Show {
     let fault = machine
         .run(&module, Time::Finite(4), 1, 8, |_, _| {})
         .unwrap_err();
-    assert_eq!(machine.stdout, "0\n2\n1\n");
+    assert_eq!(machine.stdout, "true\n0 1\n2 3\n1 2\n");
     let code = emit_c(&source, &hir).unwrap();
-    assert!(code.contains("rows, &l") && !code.contains("q0_row"));
+    assert!(code.matches("rows, &l").count() == 1 && !code.contains("q0_row"));
     for output in run_native(&code, &["--ticks", "4"]) {
         assert_eq!(output.stdout, machine.stdout.as_bytes());
         assert_fault(&source, &fault, output);
+    }
+}
+
+#[test]
+fn conditional_values_evaluate_one_branch_in_native_and_constant_code() {
+    let (source, hir) = lowered(
+        r#"
+const values = [for i in 1..4 { i * 2 }];
+const picked = if false { 1u32 / 0 } else { values[2] };
+tag Row()
+first { Row }
+second { Row }
+query Rows(id: entity, Row)
+mut calls = 0;
+mut sample = -1.5;
+fn next() -> i32 { calls += 1; return -calls; }
+system Show {
+    let choice = if calls == 0 { abs(next()) } else { 12 };
+    let text = if choice == 1 { "chosen {picked}" } else { "wrong {calls}" };
+    println("{text} {calls} {floor(sample)} {fract(sample as f32)} {hash(0)} {rand01(0)}");
+    for i, id in Rows {
+        if i == 0 { continue; }
+        println("{i} {id == second}");
+    }
+}
+"#,
+    );
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(1), 1, 8, |_, _| {})
+        .unwrap();
+    assert_eq!(machine.stdout, "chosen 6 1 -2 0.5 0 0\n1 true\n");
+    let code = emit_c(&source, &hir).unwrap();
+    for output in run_native(&code, &["--ticks", "1"]) {
+        assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
 

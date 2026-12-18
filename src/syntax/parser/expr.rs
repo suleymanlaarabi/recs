@@ -84,6 +84,14 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.expression_node(start, Expr::Unary { op, arg }))
     }
 
+    /// `{ value }`, one branch of an `if` value.
+    fn branch_value(&mut self) -> Parsed<ExprId> {
+        self.require(Kind::LBrace, "expected { before the branch value")?;
+        let value = self.expr()?;
+        self.require(Kind::RBrace, "expected } after the branch value")?;
+        Ok(value)
+    }
+
     fn primary(&mut self, context: ExprContext) -> Parsed<ExprId> {
         let start = self.current.start;
         let kind = match self.current.kind {
@@ -99,6 +107,22 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
             Kind::Hex => return self.hex_color(),
+            Kind::If => {
+                self.bump();
+                let condition = self.header_expr(false)?;
+                let then = self.branch_value()?;
+                self.require(Kind::Else, "expected else: an if value needs both branches")?;
+                let otherwise = if self.at(Kind::If) {
+                    self.nested(|parser| parser.primary(context))?
+                } else {
+                    self.branch_value()?
+                };
+                Expr::If {
+                    condition,
+                    then,
+                    otherwise,
+                }
+            }
             Kind::Number(number) => {
                 self.bump();
                 Expr::Number(number)
@@ -127,6 +151,24 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::LBracket => {
                 self.bump();
+                if self.eat(Kind::For) {
+                    let index = self.name()?;
+                    self.require(Kind::In, "expected in after the index name")?;
+                    let from = self.header_expr(false)?;
+                    self.require(Kind::DotDot, "expected .. in the array range")?;
+                    let end = self.header_expr(false)?;
+                    let item = self.branch_value()?;
+                    self.require(Kind::RBracket, "expected ] after the array comprehension")?;
+                    return Ok(self.expression_node(
+                        start,
+                        Expr::ArrayFor {
+                            index,
+                            start: from,
+                            end,
+                            item,
+                        },
+                    ));
+                }
                 if self.eat(Kind::RBracket) {
                     return self.error(
                         "E206",

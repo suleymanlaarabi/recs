@@ -127,7 +127,14 @@ impl Plan {
             for index in ranges.pop().unwrap() {
                 match module.steps[index].op {
                     Op::Call(_, id, ..) => functions.push(id.index()),
-                    Op::ShortCircuit { ref right, .. } => ranges.push(right.clone()),
+                    Op::ShortCircuit {
+                        ref right,
+                        ref otherwise,
+                        ..
+                    } => {
+                        ranges.push(right.clone());
+                        ranges.extend(otherwise.iter().map(|(range, _)| range.clone()));
+                    }
                     Op::State(..) => {
                         self.subscription_reads.insert(index);
                     }

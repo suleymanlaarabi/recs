@@ -1,13 +1,16 @@
 use traffic;
 
-struct BodySize(len: f32, width: f32, link: entity)
+const DETAIL_COUNT = 96u32;
+const DETAIL_CAPACITY = DETAIL_COUNT * CITY_GRID_SIDE * CITY_GRID_SIDE;
+struct BodySize(len: f32, width: f32)
+struct NearVehicle(pose: Transform3d = Transform3d {}, rig: Rig = Rig {})
 struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
 struct Fittings(blink: i32 = 0)
 struct Wheel(front: bool, side: f32)
 struct Indicator(side: i32)
 struct Door(panel: f32, base: f32)
 tag Brake()
-query Poses(id: entity, t: Travel, p: Transform3d, body: BodySize)
+query Poses(t: Travel, p: Transform3d, body: BodySize, lamps: Lamps)
 query Details(r: Rig, p: Transform3d)
 query Equipment(f: Fittings, p: Transform3d, (ChildOf, as rig))
 query Wheels(w: Wheel, p: Transform3d, (ChildOf, as car))
@@ -18,12 +21,14 @@ query Brakes(glow: Bloom, tint: Color, Brake, (ChildOf, as car))
 // Both straights and circular arcs use distance as their parameter.
 // The tangent at each endpoint is exactly the adjoining lane direction.
 system PlaceVehicles after Drive {
-    let fraction = min(0.04, max(0, (time.elapsed.seconds() - traffic_clock) as f32));
-    let lag = 0.04 - fraction;
+    let step = DRIVE_PERIOD.seconds() as f32;
+    let fraction = clamp((time.elapsed.seconds() - traffic_clock) as f32, 0, step);
+    let lag = step - fraction;
     mut eye = Vec3 {};
     if let view = camera[Transform3d] { eye = copy(view.position); }
-    mut near_head = road_end;
-    for id, t, &mut p, &mut body in Poses {
+    mut near: [NearVehicle; DETAIL_CAPACITY] = [NearVehicle {}; DETAIL_CAPACITY];
+    mut seen = 0u32;
+    for t, &mut p, body, lamps in Poses {
         if let lane, seg = t.road[RoadLane, Segment] {
             let x = seg.x_step;
             let z = seg.z_step;
@@ -55,32 +60,26 @@ system PlaceVehicles after Drive {
             let ex = eye.x - p.position.x*0.36;
             let ez = eye.z - p.position.z*0.36;
             if ex*ex + ez*ez + eye.y*eye.y < 324 {
-                body.link = near_head;
-                near_head = id;
+                near[seen % DETAIL_CAPACITY] = NearVehicle {
+                    copy(p),
+                    Rig {body.len, body.width, t.spin - lag*t.speed/0.235,
+                         s - lane.length + 5.36, t.turn, lamps.blink}
+                };
+                seen += 1;
             }
         }
     }
     // Only the nearby subset needs moving spokes and individual indicators.
+    let earliest = max(seen, DETAIL_CAPACITY) - DETAIL_CAPACITY;
     for &mut r, &mut p in Details {
-        if near_head == road_end {
+        if seen == earliest {
             p.scale = Vec3 {};
             r.len = 0;
         } else {
-            let id = near_head;
-            if let body = id[BodySize] {
-                near_head = body.link;
-                r.len = body.len;
-                r.width = body.width;
-            }
-            if let pose = id[Transform3d] { p = copy(pose); }
-            if let lamps = id[Lamps] { r.blink = lamps.blink; }
-            if let t = id[Travel] {
-                r.turn = t.turn;
-                r.spin = t.spin - lag*t.speed/0.235;
-                if let lane = t.road[RoadLane] {
-                    r.arc = t.s - lag*t.speed - lane.length + 5.36;
-                }
-            }
+            seen -= 1;
+            let item = near[seen % DETAIL_CAPACITY];
+            p = item.pose;
+            r = item.rig;
         }
     }
     for &mut f, &mut p, rig in Equipment {
@@ -122,16 +121,17 @@ system PlaceVehicles after Drive {
     }
     for &mut glow, &mut tint, car in Brakes {
         if let lamps = car[Lamps] {
-            if lamps.brake { glow.intensity = 0.85; tint = #ff2415; }
-            else { glow.intensity = 0; tint = #8c1818; }
+            // Write only on change: an unchanged lamp leaves the renderer clean.
+            if lamps.brake && glow.intensity == 0 { glow.intensity = 0.85; tint = #ff2415; }
+            else if !lamps.brake && glow.intensity != 0 { glow.intensity = 0; tint = #8c1818; }
         }
     }
     let flash = (traffic_clock % 0.76) < 0.38;
     for side, &mut glow, &mut tint, car in Indicators {
         if let lamps = car[Fittings] {
-            if flash && lamps.blink == side.side {
-                glow.intensity = 1.1; tint = #ffb408;
-            } else { glow.intensity = 0; tint = #ad511b; }
+            let lit = flash && lamps.blink == side.side;
+            if lit && glow.intensity == 0 { glow.intensity = 1.1; tint = #ffb408; }
+            else if !lit && glow.intensity != 0 { glow.intensity = 0; tint = #ad511b; }
         }
     }
 }

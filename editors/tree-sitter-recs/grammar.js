@@ -186,7 +186,7 @@ module.exports = grammar({
     scene_repetition: ($) => seq('for', field('binding', $.identifier), 'in',
       choice(
         seq(field('start', $._header_expression), '..', field('end', $._header_expression)),
-        seq('[', commaSep($._expression), ']'),
+        field('values', $._header_expression),
       ),
       $._scene_group_body),
 
@@ -427,10 +427,22 @@ module.exports = grammar({
         $.pair,
         $.array_expression,
         $.spawn_expression,
+        $.if_expression,
       ),
 
+    if_expression: ($) =>
+      seq('if', field('condition', $._header_expression),
+        '{', field('consequence', $._expression), '}',
+        'else', field('alternative', choice(seq('{', $._expression, '}'), $.if_expression))),
+
     array_expression: ($) =>
-      seq('[', choice(commaSep1($._expression), seq(field('value', $._expression), ';', field('count', $._expression))), ']'),
+      seq('[', choice(
+        commaSep1($._expression),
+        seq(field('value', $._expression), ';', field('count', $._expression)),
+        seq('for', field('binding', $.identifier), 'in',
+          field('start', $._header_expression), '..', field('end', $._header_expression),
+          '{', field('value', $._expression), '}'),
+      ), ']'),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

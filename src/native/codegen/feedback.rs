@@ -23,7 +23,7 @@ impl C<'_, '_> {
             self.line(format_args!("static bool recs_feedback_replaced_value(const recs_read_log *, uint64_t, uint32_t, uint64_t, const void *, size_t);"));
             self.line(format_args!("static recs_read_log recs_write_bindings;"));
         }
-        if !self.feedback_scans.is_empty() {
+        if self.has_composition_feedback() {
             self.out
                 .push_str(include_str!("../runtime/membership_change.c"));
             self.line(format_args!(
@@ -39,6 +39,21 @@ impl C<'_, '_> {
             .feedback
             .iter()
             .any(|work| self.module.host.row_reactions.contains_key(work))
+    }
+
+    pub(super) fn has_row_access_feedback(&self) -> bool {
+        self.module.world.dynamic
+            && !self.module.host.feedback.is_empty()
+            && self
+                .module
+                .world_use
+                .query_rows
+                .values()
+                .any(|plan| !plan.fixed)
+    }
+
+    pub(super) fn has_composition_feedback(&self) -> bool {
+        !self.feedback_scans.is_empty() || self.has_row_access_feedback()
     }
 
     pub(super) fn feedback_helpers(&mut self) {
@@ -184,6 +199,24 @@ impl C<'_, '_> {
                 self.indent -= 1;
                 self.line(format_args!("}}"));
             }
+            if self.has_row_access_feedback() {
+                for (&query, plan) in &self.module.world_use.query_rows {
+                    if plan.fixed
+                        || (plan.tables.is_empty() && !self.module.commands.creates_tables())
+                    {
+                        continue;
+                    }
+                    for ordinal in [false, true] {
+                        let id = self.module.scans.len() + 2 * query + usize::from(ordinal);
+                        self.line(format_args!("case {id}: {{"));
+                        self.indent += 1;
+                        self.feedback_rows_test(plan, ordinal);
+                        self.line(format_args!("break;"));
+                        self.indent -= 1;
+                        self.line(format_args!("}}"));
+                    }
+                }
+            }
             self.line(format_args!("}}"));
             self.indent -= 1;
             self.line(format_args!("}}"));
@@ -212,6 +245,40 @@ impl C<'_, '_> {
         self.line(format_args!("}}"));
         self.indent -= 1;
         self.line(format_args!("}}"));
+    }
+
+    fn feedback_rows_test(&mut self, plan: &crate::native::world::QueryRows, ordinal: bool) {
+        let mut before = vec!["!change->spawn".into()];
+        let mut after = vec!["(!change->deleted || change->deleted != change->source)".into()];
+        if let Some(query) = plan.query_match {
+            for (index, &(component, filter)) in self.module.world_use.query_matches[query]
+                .filters
+                .iter()
+                .enumerate()
+            {
+                let component = component.index();
+                let present = format!("present_{index}");
+                let required = filter != Filter::Excluded;
+                self.line(format_args!("const bool {present} = recs_key_index(recs_tables[change->table], {component}) != UINT32_MAX;"));
+                before.push(format!("({present} == {required})"));
+                after.push(format!("((change->component == {component} ? change->add_component : {present}) == {required})"));
+            }
+        } else {
+            let tables = plan
+                .tables
+                .iter()
+                .map(|table| format!("change->table == {table}"))
+                .collect::<Vec<_>>();
+            self.line(format_args!("if (!({})) break;", tables.join(" || ")));
+        }
+        self.line(format_args!("const bool before = {};", before.join(" && ")));
+        self.line(format_args!("const bool after = {};", after.join(" && ")));
+        self.line(format_args!("if (before != after) return true;"));
+        if ordinal && plan.query_match.is_some() {
+            self.line(format_args!(
+                "if (before && change->component != UINT32_MAX) return true;"
+            ));
+        }
     }
 
     fn feedback_query_test(&mut self, id: usize) {
@@ -344,7 +411,7 @@ impl C<'_, '_> {
     }
 
     pub(super) fn check_feedback_composition(&mut self, condition: &str, change: &str) {
-        if self.feedback_scans.is_empty() {
+        if !self.has_composition_feedback() {
             return;
         }
         let row = if self.has_row_feedback() {

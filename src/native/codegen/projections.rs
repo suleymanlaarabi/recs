@@ -781,7 +781,12 @@ impl C<'_, '_> {
                             locals.insert(local);
                         }
                     }
-                    Op::ShortCircuit { right, .. } => ranges.push(right.clone()),
+                    Op::ShortCircuit {
+                        right, otherwise, ..
+                    } => {
+                        ranges.push(right.clone());
+                        ranges.extend(otherwise.iter().map(|(range, _)| range.clone()));
+                    }
                     _ => {}
                 }
             }
