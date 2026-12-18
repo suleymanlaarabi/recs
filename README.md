@@ -23,7 +23,7 @@ recs run   <file> [-O0|-O1|-O3] [--ticks N] [--tick-period D]
 
 | Command | Purpose |
 | --- | --- |
-| `make check` | Fast front-end and LSP tests |
+| `make check` | Check Rust compilation for the compiler and LSP |
 | `make test` | Full test suite |
 | `make lsp` | Build the language server |
 | `make install-zed` | Install the Zed extension |
@@ -31,7 +31,5 @@ recs run   <file> [-O0|-O1|-O3] [--ticks N] [--tick-period D]
 ## Documentation
 
 - [Language specification](docs/rfc.md)
-- [Syntax](docs/syntax.md)
 - [Roadmap](docs/roadmap.md)
-- [Conformance](docs/conformance.md)
 - [Contributor and agent rules](AGENTS.md)

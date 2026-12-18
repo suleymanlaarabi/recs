@@ -6,6 +6,12 @@ permissions:
   contents: read
 
 jobs:
+  lsp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo +stable test --locked -p recs-lsp
+
   native:
     runs-on: ubuntu-latest
     steps:

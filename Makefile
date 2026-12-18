@@ -24,15 +24,14 @@ RECS_GRAMMAR := editors/tree-sitter-recs/src
 
 help:
 	@printf '%s\n' \
-		'make check          Fast check: front-end and LSP tests' \
+		'make check          Check compiler and LSP compilation' \
 		'make test           Full test suite (release)' \
 		'make scene          Run the Port Soleil demo scene' \
 		'make lsp            Build the language server (target/release/recs-lsp)' \
 		'make install-zed    Build and install the RECS extension and language server for Zed'
 
 check:
-	cargo test --release --test syntax --test semantic --test analysis --test frontend --test cli
-	cargo test --release -p recs-lsp
+	cargo check --workspace
 
 test:
 	cargo test --release --workspace

@@ -4,7 +4,7 @@
 
 Implement the full language in [rfc.md](rfc.md), from `.ecs` source to a Linux x86-64 AOT executable. Provide the ECS runtime, source diagnostics and optimizations that preserve observable behavior.
 
-The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. See the [grammar](syntax.md) and the [conformance contracts](conformance.md).
+The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs check` has dump modes for the AST and HIR. The [RFC](rfc.md) defines the language.
 
 The four phases are sequential. Each phase is complete when its exit criteria pass. The checklists track implementation status.
 
@@ -34,7 +34,7 @@ Use typed IDs and compact tables in the compiler. Intern names in the frontend a
 
 ### 1.1. Turn the contract into conformance cases
 
-The [frontend conformance matrix](conformance.md#frontend-contracts) maps syntax and semantic rules to tests. Cases that require execution have expected native traces and a target milestone.
+The [syntax](../tests/syntax.rs) and [semantic](../tests/semantic.rs) tests cover frontend rules, including the RFC examples.
 
 - [x] Transcribe the RFC syntax into the parser grammar, with defined precedence and clause order.
 - [x] Cover types, checked conversions, numeric rules, strings, interpolation, durations and comparisons.
@@ -101,7 +101,7 @@ The [frontend conformance matrix](conformance.md#frontend-contracts) maps syntax
 
 ## Phase 2 — Produce the first native program through C
 
-Compile and run a simple sequential ECS world end to end. See the [clean acceptance procedure](conformance.md#clean-acceptance-procedure).
+Compile and run a simple sequential ECS world end to end. See the [GCC acceptance script](../tests/support/native-acceptance.sh).
 
 ### 2.1. C code generation and native toolchain
 
@@ -161,7 +161,6 @@ Compile and run a simple sequential ECS world end to end. See the [clean accepta
 
 The native path binds component transitions and relation indexes before their repeated use.
 Pair-change windows and row subscriptions are covered in sections 3.3 and 3.5.
-See [conformance](conformance.md#relations-and-scheduling).
 
 ### 3.2. Scheduling and access safety
 
@@ -197,7 +196,7 @@ See [conformance](conformance.md#relations-and-scheduling).
 
 ### 3.5. Derivations and reactivity for presentation
 
-**Native status.** Typed lazy caches stay current through aliases and shared reborrows. Compiled write routes update fixed dependencies by row and field. Fixed global sources share version words. Dynamic read logs replace their entries on refresh and reuse their buffers. Point-only projections can keep their cached values after an unrelated single write. Structural publications retire caches that lose membership. Row reactions preserve pending observations across pauses. Native checks reject feedback through point writes, changes to aggregate query membership, deferred commands, state hooks and event batches before applying the offending effect. See [subscriptions and feedback](conformance.md#subscriptions-and-feedback).
+**Native status.** Typed lazy caches stay current through aliases and shared reborrows. Compiled write routes update fixed dependencies by row and field. Fixed global sources share version words. Dynamic read logs replace their entries on refresh and reuse their buffers. Point-only projections can keep their cached values after an unrelated single write. Structural publications retire caches that lose membership. Row reactions preserve pending observations across pauses. Native checks reject feedback through point writes, changes to aggregate query membership, deferred commands, state hooks and event batches before applying the offending effect.
 
 - [x] Build the value graph and derived result caches. Invalidate on write and recompute before read, including in the same body. Compare the final result with the last published result to notify, without propagating intermediate results.
 - [x] Generate computed components, inferred fields and filters. Keep query aliases, point aliases and shared reborrows live across writes. Reject explicit mutations and multiple-row projection queries.
@@ -232,7 +231,6 @@ See [conformance](conformance.md#relations-and-scheduling).
 - [x] Check dynamic virtual windows, view reassignment and last-window shutdown in the native executable. Check layered viewports, resize, independent closure and per-window input routing on the desktop.
 - [x] Check both keyboard call forms and primary window handoff when windows close.
 
-The [native acceptance scenarios](conformance.md#native-acceptance-scenarios) give inputs and expected results for the HIR handoff.
 The reference executor compares state waves, event batches, change windows,
 cadences, projections and row reactions with GCC at `-O0` and `-O3`.
 The [differential fixtures](../src/native/tests/conformance.rs) check publication boundaries,
@@ -287,7 +285,7 @@ Feedback fixtures cover structural effects on observed entity, relation and
 projection queries, stable component identities across migrations, and
 effects from row-originated hooks and handlers. They compare the reference
 executor and GCC builds at `-O0` and `-O3`, including source locations for
-rejected effects. See [subscriptions and feedback](conformance.md#subscriptions-and-feedback).
+rejected effects.
 
 ## Phase 4 — Optimize, parallelize and ship the complete compiler
 
@@ -298,7 +296,7 @@ rejected effects. See [subscriptions and feedback](conformance.md#subscriptions-
 - [x] Share adjacent entity probes, specialize mixed scans, index dense immutable searches and reuse static mesh runs. Check moving ancestors and changed output offsets. Compare the city and an isolated traffic kernel with release builds.
 
 - [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
-- [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code. [Validation](conformance.md#ordered-commands-and-archetype-migration)
+- [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code.
 - [x] Remove unused code, components, fields, events and `changed` tracking when their absence changes no observable effect.
 - [x] Implement AoS, SoA and hybrid layouts with a consistent internal ABI. Choose the layout from accesses and a measurable cost model.
 - [x] Fuse compatible loops while preserving their full domains, dependencies, commands, events and `changed` observations.
@@ -313,7 +311,6 @@ rejected effects. See [subscriptions and feedback](conformance.md#subscriptions-
 Static projection writers with fixed row targets use a bounded publication path.
 General dynamic projection subscriptions still need compact column storage and
 sparse invalidation after multiple writes or structural changes.
-[Validation](conformance.md#ecs-optimizations)
 
 ### 4.2. Parallelism and reductions
 

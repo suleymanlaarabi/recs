@@ -1,7 +1,6 @@
 /**
- * Tree-sitter grammar for RECS. It follows SYNTAX.md. The compiler remains
- * the reference parser; this grammar drives editor highlighting, outline,
- * brackets, indentation and text objects.
+ * Tree-sitter grammar for editor highlighting, outline, brackets, indentation
+ * and text objects. The compiler implements the language syntax in docs/rfc.md.
  */
 
 const PREC = {
