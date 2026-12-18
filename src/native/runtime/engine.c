@@ -532,10 +532,13 @@ static bool eng_finite_vec(eng_vec v)
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
 
+// Composed unit quaternions drift by a few ulps. Renormalizing them on every
+// use cost a division and a square root per mesh and frame, so the tolerance
+// stays far below any visible rotation error.
 static eng_quat eng_unit_quat(eng_quat q)
 {
     const float squared = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
-    if (squared != 1) {
+    if (!(fabsf(squared - 1) <= 0x1p-20f)) {
         if (isnormal(squared)) {
             const float scale = 1 / sqrtf(squared);
             q = (eng_quat){q.x * scale, q.y * scale, q.z * scale, q.w * scale};
@@ -550,9 +553,15 @@ static eng_quat eng_unit_quat(eng_quat q)
     return q;
 }
 
+static void eng_unit_rotation_matrix(eng_quat q, float *matrix);
+
 static void eng_rotation_matrix(eng_quat rotation, float *matrix)
 {
-    const eng_quat q = eng_unit_quat(rotation);
+    eng_unit_rotation_matrix(eng_unit_quat(rotation), matrix);
+}
+
+static void eng_unit_rotation_matrix(eng_quat q, float *matrix)
+{
     const float x = q.x, y = q.y, z = q.z, w = q.w;
     const float values[16] = {
         1 - 2 * (y*y + z*z), 2 * (x*y + z*w), 2 * (x*z - y*w), 0,
@@ -568,7 +577,7 @@ static eng_pose eng_compose(eng_pose parent, eng_pose local)
 {
     float m[16];
     const eng_quat p = eng_unit_quat(parent.rotation), q = local.rotation;
-    eng_rotation_matrix(p, m);
+    eng_unit_rotation_matrix(p, m);
     const float x = parent.scale.x * local.position.x;
     const float y = parent.scale.y * local.position.y;
     const float z = parent.scale.z * local.position.z;
@@ -681,7 +690,8 @@ ENG_API void eng_propagate(void)
 ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer)
 {
     eng_motion *node = eng_motion_at((uint32_t)id);
-    if (node) node->consumers |= consumer;
+    // Avoid dirtying the motion line once the consumer is registered.
+    if (node && !(node->consumers & consumer)) node->consumers |= consumer;
     return eng_nodes[(uint32_t)id].world;
 }
 #endif

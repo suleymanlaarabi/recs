@@ -180,12 +180,8 @@ fn call_effects_preserve_consumer_requirements_and_witnesses() {
     // Time requirements cross calls and keep every call as a witness.
     valid("fn sample() -> duration { return time.delta; } system Run { sample(); }");
     let time = "fn sample() -> duration { return time.elapsed; } fn sample_again() -> duration { return sample(); }";
-    let error = rejects(
-        &format!("{time} system Run {{ sample_again(); }}"),
-        "E321",
-        "time.elapsed",
-    );
-    assert_eq!(error.notes.len(), 3);
+    // time.elapsed is readable in every context, not only in periodic phases.
+    valid(&format!("{time} system Run {{ sample_again(); }}"));
     let timed = valid(&format!(
         "{time} phase Timed every 4ms after Update system Run in Timed {{ sample_again(); }}"
     ));

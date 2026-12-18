@@ -80,6 +80,13 @@ impl C<'_, '_> {
                     self.constant_bytes(output, value, self.module.field_types[member as usize])?;
                 }
             }
+            Constant::Array { ty: id, items } => {
+                let element = self.module.layouts.arrays[id.index()].element;
+                for item in items.clone() {
+                    let value = self.module.constant_fields[item as usize];
+                    self.constant_bytes(output, value, element)?;
+                }
+            }
             Constant::Unit | Constant::String(_) => return None,
         }
         output.resize(start + layout.size as usize, 0);

@@ -2,7 +2,7 @@ use bus;
 use traffic_light;
 use drawbridge;
 
-struct Departure(x: i32, z: i32, dir: i32)
+struct Departure(x: i32, z: i32, dir: Dir)
 struct Driver(half: f32, cruise: f32, power: f32, seed: u32 = 0)
 struct Travel(road: entity, leader: entity, next: entity, lock: entity,
               s: f32 = 0, speed: f32 = 0, accel: f32 = 0, turn: i32 = 0,
@@ -10,6 +10,12 @@ struct Travel(road: entity, leader: entity, next: entity, lock: entity,
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
 query Drivers(id: entity, t: Travel, v: Driver, rear: Rear, lamps: Lamps, service: ?Service, start: ?Departure)
+
+// The light phase, in seconds, seen by traffic heading in direction `d`.
+inline fn light_time(clock: f64, d: Dir) -> f32 {
+    let cycle = SIGNAL_CYCLE as f64;
+    return ((clock + cycle / 2 * (d as i32 % 2) as f64) % cycle) as f32;
+}
 prefab Vehicle(size: f32, cruise: f32, power: f32) : Spatial {
     Driver: {size * 0.5, cruise, power}
     Travel: {road_end, road_end, road_end, road_end}
@@ -28,11 +34,11 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
             if v.seed % 100 < 24 { turn = 1; }
             else if v.seed % 100 < 46 { turn = -1; }
         }
-        mut target = outgoing(lane.end, (d + turn + 4) % 4);
+        mut target = outgoing(lane.end, turned(d, turn));
         if target == road_end {
             turn = 1;
-            target = outgoing(lane.end, (d + 1) % 4);
-            if target == road_end { turn = -1; target = outgoing(lane.end, (d + 3) % 4); }
+            target = outgoing(lane.end, turned(d, 1));
+            if target == road_end { turn = -1; target = outgoing(lane.end, turned(d, -1)); }
             if target == road_end { turn = 0; target = outgoing(lane.end, d); }
         }
         t.turn = turn;
@@ -75,33 +81,27 @@ system Dispatch in Startup after ConnectRoads {
 
 // Publish approaching through traffic for the next step. A timestamp avoids
 // clearing every junction, and the bounded yield prevents starvation.
-fn announce(node: entity, d: i32, now: f64) {
+fn announce(node: entity, d: Dir, now: f64) {
     if let a = node[Approach] {
-        if d == 0 { a.east = now; }
-        if d == 1 { a.south = now; }
-        if d == 2 { a.west = now; }
-        if d == 3 { a.north = now; }
+        a.at[d] = now;
     }
 }
 
-fn oncoming(node: entity, d: i32, now: f64) -> bool {
+fn oncoming(node: entity, d: Dir, now: f64) -> bool {
     if let a = node[Approach] {
-        if d == 0 { return a.west > now - 0.06; }
-        if d == 1 { return a.north > now - 0.06; }
-        if d == 2 { return a.east > now - 0.06; }
-        return a.south > now - 0.06;
+        return a.at[turned(d, 2)] > now - 0.06;
     }
     return false;
 }
 
 // A straight and a right turn fit alongside the opposite stream.
 // Left turns need the whole crossing. Hold the reservation until the rear exits.
-fn reserve(node: entity, d: i32, turn: i32) -> bool {
+fn reserve(node: entity, d: Dir, turn: i32) -> bool {
     if let j = node[Junction] {
-        mut key = d;
+        mut key = d as i32;
         if turn < 0 { key += 4; }
         if j.first == -1 { j.first = key; return true; }
-        if turn >= 0 && j.second == -1 && j.first == (d + 2) % 4 {
+        if turn >= 0 && j.second == -1 && j.first == turned(d, 2) as i32 {
             j.second = key;
             return true;
         }
@@ -121,10 +121,14 @@ inline fn path_length(turn: i32) -> f32 {
     return (5.36 - 1.2 * (turn as f32)) * 1.57079633;
 }
 
-fn bridge_clear(x: i32, now: f32) -> bool {
-    let a = (now + 156 - 12 * (x as f32)) % 78;
-    let b = (now + 156 - 12 * (11 - (x as f32))) % 78;
-    return !forced && manual_lift == 0 && a >= 14 && a < 71 && b >= 14 && b < 71;
+// The bridge over the canal at each column. Its barrier owns the timetable.
+mut bridges: [entity; 12] = [road_end; 12];
+system FindBridges in Startup {
+    for id: entity, span: Span { bridges[span.index as i32] = id; }
+}
+fn bridge_clear(x: i32) -> bool {
+    if let barrier = bridges[x][Barrier] { return barrier.clear; }
+    return false;
 }
 
 fn exit_clear(road: entity, size: f32) -> bool {
@@ -138,9 +142,8 @@ fn exit_clear(road: entity, size: f32) -> bool {
 }
 
 mut traffic_clock: f64 = 0;
-system Drive every 40ms after TrafficLights {
+system Drive every 40ms {
     traffic_clock = time.elapsed.seconds();
-    let now = (traffic_clock % 312) as f32;
     for id, &mut t, &mut v, rear, &mut lamps, &mut service, start in Drivers {
         if let lane, seg = t.road[RoadLane, Segment] {
             let d = seg.dir;
@@ -175,7 +178,7 @@ system Drive every 40ms after TrafficLights {
                 } else { t.leader = road_end; }
             }
             if lane.length == 64 && !t.crossing {
-                let clear = leader_back >= 40 && bridge_clear(seg.x, now);
+                let clear = leader_back >= 40 && bridge_clear(seg.x);
                 if clear && front >= 24 {
                     t.crossing = true;
                 } else if !clear && 28.5 - front < gap {
@@ -190,8 +193,7 @@ system Drive every 40ms after TrafficLights {
                 limit = min(limit, sqrt(corner*corner + 3.6 * max(0, line - t.s)));
             }
             if !t.committed && remaining < 24 {
-                mut light_time = signal_second;
-                if d % 2 == 1 { light_time = (light_time + 12) % 24; }
+                let light_time = light_time(traffic_clock, d);
                 let green = light_time < 9 || (light_time < 11 && remaining < 0.25*t.speed*t.speed);
                 // Reroute cars when downstream queues fill the selected lane.
                 mut ready = leader_back > line && exit_clear(t.next, 2*v.half);
@@ -199,7 +201,7 @@ system Drive every 40ms after TrafficLights {
                     mut alt = 0;
                     while alt < 3 {
                         let turn = ((alt + (v.seed % 3) as i32) % 3) - 1;
-                        let dest = outgoing(lane.end, (d + turn + 4) % 4);
+                        let dest = outgoing(lane.end, turned(d, turn));
                         if exit_clear(dest, 2*v.half + 2) {
                             t.turn = turn;
                             t.next = dest;

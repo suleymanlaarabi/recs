@@ -1,5 +1,5 @@
 use super::low::{CastBounds, Guard};
-use crate::ir::{Flow, Hir, Operation, RuntimeCheck, Site, Type, integer_bounds};
+use crate::ir::{Flow, Hir, Operation, RuntimeCheck, Site, Type};
 use crate::syntax::ast::{Assign, Binary};
 
 /// Bind all dynamic failure edges, including their typed bounds, before C emission.
@@ -22,9 +22,13 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
         Site::Value(id) => {
             let value = &hir.values[id.index()];
             match value.runtime_check() {
-                None | Some(RuntimeCheck::SpawnAtPublication | RuntimeCheck::AddAtPublication) => {
-                    Guard::None
-                }
+                // `Op::Subscript` checks indices.
+                None
+                | Some(
+                    RuntimeCheck::SpawnAtPublication
+                    | RuntimeCheck::AddAtPublication
+                    | RuntimeCheck::IndexBounds,
+                ) => Guard::None,
                 Some(RuntimeCheck::CheckedArithmetic) => arithmetic(
                     matches!(
                         value.operation,
@@ -36,7 +40,7 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
                     let Operation::Cast(input) = value.operation else {
                         unreachable!()
                     };
-                    conversion(hir.values[input.index()].ty, value.ty)
+                    conversion(hir, hir.values[input.index()].ty, value.ty)
                 }
                 _ => unreachable!("unsupported native check"),
             }
@@ -57,9 +61,9 @@ fn arithmetic(divide: bool, ty: Type) -> Guard {
     }
 }
 
-fn conversion(input: Type, output: Type) -> Guard {
+fn conversion(hir: &Hir, input: Type, output: Type) -> Guard {
     let (signed, bits) = integer(output);
-    let (min, max) = integer_bounds(signed, bits);
+    let (min, max) = hir.integer_range(output).unwrap();
     if let Type::Float { bits: float_bits } = input {
         let precision = if float_bits == 32 { 24 } else { 53 };
         // Truncation admits values immediately below the minimum. If
@@ -72,8 +76,8 @@ fn conversion(input: Type, output: Type) -> Guard {
             narrow: float_bits == 32,
         });
     }
-    let (signed_input, bits_input) = integer(input);
-    let (input_min, input_max) = integer_bounds(signed_input, bits_input);
+    let (signed_input, _) = integer(input);
+    let (input_min, input_max) = hir.integer_range(input).unwrap();
     let below = (min > input_min).then_some(min);
     let above = (max < input_max).then_some(max as u64);
     if below.is_none() && above.is_none() {
@@ -91,6 +95,7 @@ fn integer(ty: Type) -> (bool, u8) {
     match ty {
         Type::Duration => (false, 64),
         Type::Int { signed, bits } => (signed, bits),
+        Type::Enum(_) => (false, 8),
         _ => unreachable!("verified integer conversion"),
     }
 }

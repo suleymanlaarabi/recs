@@ -32,11 +32,10 @@ impl Evaluator {
         &mut self,
         checker: &mut Checker<'_, '_>,
         value: ValueId,
-        constant: bool,
     ) -> Option<ConstantId> {
         match &mut self.0 {
-            Mode::Initializers(evaluator) => evaluator.evaluate(checker, value, constant),
-            Mode::Calls(evaluator) => evaluator.evaluate(checker, value, constant),
+            Mode::Initializers(evaluator) => evaluator.evaluate(checker, value),
+            Mode::Calls(evaluator) => evaluator.evaluate(checker, value),
         }
     }
 }
@@ -110,9 +109,20 @@ pub(super) fn dependency(
         Operation::Default(field) => (index == 0)
             .then(|| hir.fields[field.index()].default)
             .flatten(),
-        Operation::Unary(_, value) | Operation::Cast(value) | Operation::Field(value, _) => {
-            single(*value)
-        }
+        Operation::Unary(_, value)
+        | Operation::Cast(value)
+        | Operation::Field(value, _)
+        | Operation::Repeat(value) => single(*value),
+        Operation::Index {
+            base, index: key, ..
+        } => match index {
+            0 => Some(*base),
+            1 => Some(*key),
+            _ => None,
+        },
+        Operation::Array(range) => hir.operands[range.start as usize..range.end as usize]
+            .get(index)
+            .copied(),
         Operation::Binary(_, left, right) => match index {
             0 => Some(*left),
             1 => Some(*right),
@@ -174,7 +184,7 @@ pub(super) fn compute(
             _ => return None,
         },
         Operation::Default(field) => return operand(0, hir.fields[field.index()].default?),
-        Operation::Cast(inner) => numeric::cast(get(0, *inner)?, value.ty),
+        Operation::Cast(inner) => numeric::cast_to(hir, get(0, *inner)?, value.ty),
         Operation::Unary(op, arg) => numeric::unary(*op, get(0, *arg)?, value.ty),
         Operation::ShortCircuit {
             left,
@@ -251,7 +261,12 @@ pub(super) fn compute(
                 .iter()
                 .enumerate()
             {
-                append(&mut string, get(index, part)?)?;
+                append(
+                    hir,
+                    &mut string,
+                    get(index, part)?,
+                    hir.values[part.index()].ty,
+                )?;
             }
             Some(Constant::String(string.into_boxed_str()))
         }
@@ -278,6 +293,52 @@ pub(super) fn compute(
                 fields: start as u32..checker.hir.constant_fields.len() as u32,
             })
         }
+        Operation::Array(items) => {
+            let Type::Array(ty) = value.ty else {
+                return None;
+            };
+            let start = checker.hir.constant_fields.len();
+            for (index, &item) in checker.hir.operands[items.start as usize..items.end as usize]
+                .to_vec()
+                .iter()
+                .enumerate()
+            {
+                let id = operand(index, item)?;
+                checker.hir.constant_fields.push(id);
+            }
+            Some(Constant::Array {
+                ty,
+                items: start as u32..checker.hir.constant_fields.len() as u32,
+            })
+        }
+        Operation::Repeat(item) => {
+            let Type::Array(ty) = value.ty else {
+                return None;
+            };
+            let id = operand(0, *item)?;
+            let length = checker.hir.arrays[ty.index()].length as usize;
+            let start = checker.hir.constant_fields.len();
+            checker.hir.constant_fields.resize(start + length, id);
+            Some(Constant::Array {
+                ty,
+                items: start as u32..checker.hir.constant_fields.len() as u32,
+            })
+        }
+        Operation::Index { base, index, .. } => {
+            let Constant::Array { items, .. } = get(0, *base)? else {
+                return None;
+            };
+            let Constant::Int(index) = *get(1, *index)? else {
+                return None;
+            };
+            let index = u32::try_from(index)
+                .ok()
+                .filter(|&index| index < items.len() as u32)?;
+            return hir
+                .constant_fields
+                .get((items.start + index) as usize)
+                .copied();
+        }
         Operation::Field(base, field) => {
             let Constant::Record { fields, .. } = get(0, *base)? else {
                 return None;
@@ -301,8 +362,15 @@ pub(super) fn compute(
     }
 }
 const INVALID_CALCULATION: &str = "invalid constant calculation or result out of range";
-pub(crate) fn append(output: &mut String, value: &Constant) -> Option<()> {
+pub(crate) fn append(hir: &Hir, output: &mut String, value: &Constant, ty: Type) -> Option<()> {
     use std::fmt::Write;
+    match (value, ty) {
+        (Constant::Int(index), Type::Enum(id)) => {
+            output.push_str(hir.variant_name(id, *index));
+            return Some(());
+        }
+        _ => {}
+    }
     match value {
         Constant::String(value) => output.push_str(value),
         Constant::Bool(value) => write!(output, "{value}").ok()?,

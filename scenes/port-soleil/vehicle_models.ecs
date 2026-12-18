@@ -124,20 +124,20 @@ prefab MiniBus(paint: Color) : Transit(len: 4.65, paint: paint) {
 
 prefab MotorPool : Spatial {
     for i in 0..96 { DetailRig {} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, 0} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, 0} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {8, 5, 2} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {4, 5, 2} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {0, 0, 0} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {7, 0, 0} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {11, 3, 1} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {11, 11, 2} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {4, 11, 2} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {0, 8, 3} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 4, 0} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 4, 1} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 8, 2} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 8, 3} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, Dir.East} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, Dir.East} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {8, 5, Dir.West} }
+    CityBus(paint: #ed4a39) { Service: {1} Departure: {4, 5, Dir.West} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {0, 0, Dir.East} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {7, 0, Dir.East} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {11, 3, Dir.South} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {11, 11, Dir.West} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {4, 11, Dir.West} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {0, 8, Dir.North} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 4, Dir.East} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 4, Dir.South} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 8, Dir.West} }
+    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 8, Dir.North} }
     for i in 0..12 {
         for paint in [#ef5541,#f3ebd7,#4275ae,#2f9e89,#454e62] {
             CityCar(p: paint) {}

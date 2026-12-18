@@ -168,6 +168,216 @@ impl Checker<'_, '_> {
         Flow::Bind(local, receiver, first)
     }
 
+    /// Bind the scrutinee once, then test the arms in order. Each test is an
+    /// equality, so the C compiler can form a jump table. When the arms cover
+    /// every variant of an enum, the last arm needs no test.
+    fn match_statement(
+        &mut self,
+        span: Span,
+        binding: Name,
+        scrutinee: ExprId,
+        arms: List<Arm>,
+        after: FlowId,
+    ) -> Flow {
+        let value = self.owned(scrutinee, None, false);
+        let ty = self.get(value).ty;
+        let variants = match ty {
+            Type::Enum(id) => Some((id, self.hir.declarations[id.index()].variants.len())),
+            Type::Int { .. } | Type::Bool | Type::Error => None,
+            _ => {
+                let label = self.type_label(ty).into_owned();
+                self.error("E346", span, format!("cannot match on {label}"));
+                None
+            }
+        };
+        self.scope.enter();
+        let local = self.bind(
+            binding,
+            ty,
+            Place::Addressable {
+                mutable: false,
+                alias: false,
+            },
+            Origin::Owned,
+        );
+        let exit = self.leaving(span, after, self.scope.marks.len() - 1);
+        let arms = self.ast.arms(arms);
+        let mut covered = vec![false; variants.map_or(0, |(_, count)| count)];
+        let mut wildcard = None;
+        let mut tests = Vec::with_capacity(arms.len());
+        for arm in arms {
+            if let Some(previous) = wildcard {
+                self.diagnostics.push(
+                    Diagnostic::new("E346", arm.span, "this arm is unreachable")
+                        .note(previous, "the wildcard arm above matches every value"),
+                );
+            }
+            let mut patterns = Vec::new();
+            for &pattern in self.ast.patterns(arm.patterns) {
+                match pattern {
+                    Pattern::Wildcard(span) => {
+                        wildcard.get_or_insert(span);
+                        patterns.clear();
+                        break;
+                    }
+                    Pattern::Variant(name) => {
+                        let Some((id, _)) = variants else {
+                            if ty != Type::Error {
+                                self.error(
+                                    "E346",
+                                    name.span,
+                                    "a bare variant needs an enum value; write a literal",
+                                );
+                            }
+                            continue;
+                        };
+                        let Some(&index) = self.members.get(&(id, name.symbol)) else {
+                            let label = self.type_label(ty).into_owned();
+                            self.error("E308", name.span, format!("unknown variant of {label}"));
+                            continue;
+                        };
+                        if std::mem::replace(&mut covered[index as usize], true) {
+                            self.error("E346", name.span, "this variant is already matched");
+                        }
+                        let literal = self.value(
+                            name.span,
+                            ty,
+                            Place::Owned,
+                            Operation::Literal(Constant::Int(index.into())),
+                        );
+                        patterns.push(literal);
+                    }
+                    Pattern::Value(expr) => {
+                        let value = self.owned(expr, Some(ty), false);
+                        let node = self.get(value);
+                        if let Operation::Literal(Constant::Int(index)) = node.operation
+                            && variants.is_some()
+                            && node.ty == ty
+                            && let Some(done) = usize::try_from(index)
+                                .ok()
+                                .and_then(|index| covered.get_mut(index))
+                            && std::mem::replace(done, true)
+                        {
+                            let span = self.get(value).span;
+                            self.error("E346", span, "this variant is already matched");
+                        }
+                        patterns.push(value);
+                    }
+                }
+            }
+            tests.push((arm, patterns, wildcard.is_some()));
+        }
+        let exhaustive = variants.is_some() && covered.iter().all(|&done| done);
+        if wildcard.is_none() && !exhaustive && ty != Type::Error {
+            let message = match variants {
+                Some((id, _)) => {
+                    let missing: Vec<_> = covered
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &done)| !done)
+                        .map(|(index, _)| self.hir.variant_name(id, index as i128))
+                        .collect();
+                    format!(
+                        "the arms do not cover {}; add them or a `_` arm",
+                        missing.join(", ")
+                    )
+                }
+                None => "the arms do not cover every value; add a `_` arm".to_owned(),
+            };
+            self.error("E346", span, message);
+        }
+        // Without a wildcard, a failed last test leaves the match.
+        let last = tests.len().saturating_sub(1);
+        let mut next = self.flow(span, Flow::End);
+        let first = next;
+        for (index, (arm, patterns, unconditional)) in tests.into_iter().enumerate() {
+            let start = self.flow(arm.span, Flow::End);
+            self.block(arm.body, start, exit);
+            if unconditional || (exhaustive && index == last && wildcard.is_none()) {
+                self.patch(next, Flow::Jump(start));
+                next = self.flow(span, Flow::End);
+                break;
+            }
+            for pattern in patterns {
+                let read = self.value(
+                    self.get(pattern).span,
+                    ty,
+                    Place::Addressable {
+                        mutable: false,
+                        alias: false,
+                    },
+                    Operation::Local(local),
+                );
+                let span = self.get(pattern).span;
+                let condition = self.value(
+                    span,
+                    Type::Bool,
+                    Place::Owned,
+                    Operation::Binary(Binary::Equal, read, pattern),
+                );
+                let no = self.flow(span, Flow::End);
+                self.patch(
+                    next,
+                    Flow::Branch {
+                        condition,
+                        yes: start,
+                        no,
+                    },
+                );
+                next = no;
+            }
+        }
+        self.patch(next, Flow::Jump(exit));
+        self.scope.leave();
+        Flow::Bind(local, value, first)
+    }
+
+    /// `place += value` on a struct calls its `+` operator. The place is a
+    /// path without effects, so reading it again observes the same value.
+    fn record_update(
+        &mut self,
+        span: Span,
+        place: ExprId,
+        target: ValueId,
+        op: Assign,
+        value: ExprId,
+        after: FlowId,
+    ) -> Flow {
+        if !self.pure_place(place) {
+            self.error(
+                "E344",
+                span,
+                "a compound struct update needs a plain variable, field or global",
+            );
+        }
+        let binary = match op {
+            Assign::Add => Binary::Add,
+            Assign::Subtract => Binary::Subtract,
+            Assign::Multiply => Binary::Multiply,
+            Assign::Divide => Binary::Divide,
+            Assign::Remainder => Binary::Remainder,
+            Assign::Set => unreachable!(),
+        };
+        let current = self.expression(place, None);
+        let result = self.binary_operator(span, binary, current, value, None);
+        let (ty, actual) = (self.get(target).ty, self.get(result));
+        self.require(actual.span, actual.ty, ty);
+        Flow::Assign {
+            target,
+            op: Assign::Set,
+            value: result,
+            next: after,
+        }
+    }
+
+    fn pure_place(&self, id: ExprId) -> bool {
+        match self.ast.expression(id).kind {
+            Expr::Name(_) => true,
+            Expr::Group(inner) | Expr::Member { base: inner, .. } => self.pure_place(inner),
+            _ => false,
+        }
+    }
+
     fn statement(&mut self, id: StmtId, at: FlowId, after: FlowId) {
         let node = *self.ast.statement(id);
         let span = node.span;
@@ -209,19 +419,27 @@ impl Checker<'_, '_> {
                 );
                 Flow::Bind(local, value, after)
             }
-            Stmt::Assign { target, op, value } => {
-                let target = self.expression(target, None);
+            Stmt::Assign {
+                target: place,
+                op,
+                value,
+            } => {
+                let target = self.expression(place, None);
                 self.writable(target);
                 let ty = self.get(target).ty;
-                let value = self.owned(value, Some(ty), true);
-                if !matches!(op, Assign::Set) && ty != Type::Error && !ty.is_numeric() {
-                    self.error("E305", span, "compound assignment needs numeric operands");
-                }
-                Flow::Assign {
-                    target,
-                    op,
-                    value,
-                    next: after,
+                if !matches!(op, Assign::Set) && matches!(ty, Type::Record(_)) {
+                    self.record_update(span, place, target, op, value, after)
+                } else {
+                    let value = self.owned(value, Some(ty), true);
+                    if !matches!(op, Assign::Set) && ty != Type::Error && !ty.is_numeric() {
+                        self.error("E305", span, "compound assignment needs numeric operands");
+                    }
+                    Flow::Assign {
+                        target,
+                        op,
+                        value,
+                        next: after,
+                    }
                 }
             }
             Stmt::Expr(expr) => Flow::Evaluate(self.owned(expr, None, false), after),
@@ -295,6 +513,11 @@ impl Checker<'_, '_> {
                 };
                 branch
             }
+            Stmt::Match {
+                binding,
+                scrutinee,
+                arms,
+            } => self.match_statement(span, binding, scrutinee, arms, after),
             Stmt::While { condition, body } => {
                 let condition = self.owned(condition, Some(Type::Bool), false);
                 let yes = self.flow(span, Flow::End);

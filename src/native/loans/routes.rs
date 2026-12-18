@@ -148,7 +148,7 @@ impl<'a> Calls<'a> {
         };
         loop {
             match self.hir.values[input.index()].operation {
-                Operation::Field(base, _) => input = base,
+                Operation::Field(base, _) | Operation::Index { base, .. } => input = base,
                 Operation::Global(_) => return Some(Root::Independent),
                 Operation::Local(local) => {
                     return match self.hir.locals[local.index()].origin {

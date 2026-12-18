@@ -120,8 +120,14 @@ fn check_run(
     let fault = match (result, fault) {
         (Ok(()), None) => None,
         (Err(found), Some((code, at))) => {
-            let at = text.find(at).unwrap_or_else(|| panic!("{at:?} not in {text}"));
-            assert_eq!((found.code, found.span.start as usize), (code, at), "{text}");
+            let at = text
+                .find(at)
+                .unwrap_or_else(|| panic!("{at:?} not in {text}"));
+            assert_eq!(
+                (found.code, found.span.start as usize),
+                (code, at),
+                "{text}"
+            );
             Some(found)
         }
         (result, _) => panic!("{text}\nunexpected oracle result {:?}", result.err()),
@@ -276,6 +282,38 @@ int main(void) {
     for output in run_native(&harness, &[]) {
         assert_eq!(success(output), expected.as_bytes());
     }
+}
+
+#[test]
+fn enums_matches_and_arrays_match_the_oracle() {
+    // Enum indices need no check; an integer index fails at its own location.
+    let text = r#"
+enum Dir { East, South, West, North }
+const ARC: [f32; 3] = [0.0, 0.5, 1.0];
+struct Exits(to: [entity; Dir], last: [f64; Dir] = [0.0; Dir])
+hub { Exits: {to: [hub; Dir]} }
+mut grid: [[i32; 3]; 2] = [[0; 3]; 2];
+fn turn(d: Dir) -> Dir {
+    match d {
+        East => return Dir.South,
+        South | West => return Dir.North,
+        North => {}
+    }
+    return ((d as u8 + 1) % 4) as Dir;
+}
+system Run in Startup {
+    if let x = hub[Exits] {
+        x.last[turn(Dir.East)] += 1.5;
+        println("{turn(Dir.North)} {x.last[Dir.South]} {x.to[Dir.West] == hub}");
+    }
+    mut i = 0;
+    while i < 6 { grid[i / 3][i % 3] = i * ARC[2] as i32; i += 1; }
+    println("{grid[1][2]} {grid == [[0, 1, 2], [3, 4, 5]]}");
+    let k = i - 3;
+    println("{grid[0][k]}");
+}
+"#;
+    check_run(text, 1, 1, "East 1.5 true\n5 true\n", Some(("N111", "k]")));
 }
 
 #[test]
@@ -1296,13 +1334,11 @@ fn billion_root_scenes_cull_only_local_poses() {
             let code = code
                 .replace(
                     "typedef struct { eng_pose pose; uint8_t slice; }",
-                    "static uint32_t examined;
-typedef struct { eng_pose pose; uint8_t slice; }",
+                    "static uint32_t examined;\ntypedef struct { eng_pose pose; uint8_t slice; }",
                 )
                 .replace(
                     "    if (!width) {",
-                    "    if (!width) {
-        ++examined;",
+                    "    if (!width) {\n        ++examined;",
                 )
                 .replace(
                     "eng_present();",

@@ -98,6 +98,11 @@ impl<T> Lists<T> {
         self.pending.push(item);
     }
 
+    /// Drops the items pushed since `mark`.
+    pub fn discard(&mut self, mark: usize) {
+        self.pending.truncate(mark);
+    }
+
     pub fn finish(&mut self, mark: usize) -> List<T> {
         if self.pending.len() == mark {
             return List::default();
@@ -131,8 +136,12 @@ pub struct Name {
 #[derive(Clone, Copy, Debug)]
 pub struct TypeRef {
     pub span: Span,
+    /// The element type for an array.
     pub name: Name,
     pub mode: PassMode,
+    /// Array dimensions, innermost first: `[[f32; 3]; Dir]` stores `3, Dir`.
+    /// Each is a constant integer or an enum name.
+    pub dims: List<ExprId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -278,6 +287,8 @@ pub enum Decl {
         name: Name,
         constant: bool,
         inline: bool,
+        /// Set for `operator`. Subtraction with one parameter is negation.
+        operator: Option<Binary>,
         params: List<Field>,
         result: Option<TypeRef>,
         body: BlockId,
@@ -287,6 +298,10 @@ pub enum Decl {
         terms: List<QueryTerm>,
     },
     State {
+        name: Name,
+        variants: List<Name>,
+    },
+    Enum {
         name: Name,
         variants: List<Name>,
     },
@@ -339,6 +354,22 @@ pub enum Condition {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum Pattern {
+    /// A bare variant of the scrutinee's enum.
+    Variant(Name),
+    /// A constant expression such as `3` or `Dir.East`.
+    Value(ExprId),
+    Wildcard(Span),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Arm {
+    pub span: Span,
+    pub patterns: List<Pattern>,
+    pub body: BlockId,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Else {
     Block(BlockId),
     If(StmtId),
@@ -377,6 +408,12 @@ pub enum Stmt {
     While {
         condition: ExprId,
         body: BlockId,
+    },
+    Match {
+        /// The `match` keyword names the hidden scrutinee local.
+        binding: Name,
+        scrutinee: ExprId,
+        arms: List<Arm>,
     },
     For {
         terms: List<QueryTerm>,
@@ -461,7 +498,7 @@ pub enum Unary {
     BorrowMut,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Binary {
     Multiply,
     Divide,
@@ -523,6 +560,19 @@ pub enum Expr {
         entries: List<Entry>,
     },
     Changed(List<ExprId>),
+    /// `[a, b, c]`.
+    Array(List<ExprId>),
+    /// `[value; count]`.
+    Repeat {
+        value: ExprId,
+        count: ExprId,
+    },
+    /// `base[index]` with an index other than a bare name or a pair.
+    /// A bare name parses as `Access` and indexes when the base is an array.
+    Index {
+        base: ExprId,
+        index: ExprId,
+    },
 }
 
 macro_rules! list_accessors {
@@ -577,6 +627,8 @@ pub struct Ast<'source> {
     pub(crate) instructions: Lists<StmtId>,
     pub(crate) parts: Lists<StringPart>,
     pub(crate) orders: Lists<Order>,
+    pub(crate) patterns: Lists<Pattern>,
+    pub(crate) arms: Lists<Arm>,
 }
 
 impl Ast<'_> {
@@ -644,6 +696,7 @@ impl Ast<'_> {
     list_accessors! {
         groups: GroupBinding, fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
         args: ExprId, instructions: StmtId, parts: StringPart, orders: Order,
+        patterns: Pattern, arms: Arm,
     }
 
     /// Write flat tables to keep inspection linear even for long expression chains.
@@ -670,6 +723,8 @@ impl Ast<'_> {
         write_table(out, "args", &self.args.items)?;
         write_table(out, "instructions", &self.instructions.items)?;
         write_table(out, "parts", &self.parts.items)?;
-        write_table(out, "orders", &self.orders.items)
+        write_table(out, "orders", &self.orders.items)?;
+        write_table(out, "patterns", &self.patterns.items)?;
+        write_table(out, "arms", &self.arms.items)
     }
 }

@@ -96,6 +96,7 @@ impl Machine<'_> {
                     Some(self.next_deadline(owner, cadence, deadline)?);
             }
         }
+        self.host.elapsed = now;
         Ok(())
     }
 

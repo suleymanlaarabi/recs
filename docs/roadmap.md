@@ -89,6 +89,7 @@ The [frontend conformance matrix](conformance.md#frontend-contracts) maps syntax
 - [x] Infer the reads of pure functions. Reject forbidden effects in `derive` and proved computation/reaction cycles. Keep dynamic obligations.
 - [x] Represent access paths, loan checks, value dependencies, triggers and ordering constraints in verifiable, backend-independent HIR.
 
+- [x] Check enums, `match` coverage, fixed arrays with constant bounds, struct operators with literal typing, and `self` in prefab descendants.
 - [x] Check the argument and result types of `print` and `println`, and propagate their immediate output effect through calls for initializer and purity checks.
 
 ### Exit criteria
@@ -108,6 +109,7 @@ Compile and run a simple sequential ECS world end to end. See the [clean accepta
 - [x] Lower the verified HIR and ECS IR to typed low-level RECS IR with explicit evaluation order, control flow, memory operations, lifetime boundaries and residual checks. Verify the lowered module before emission.
 - [x] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
 - [x] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
+- [x] Lower enums to one byte and `match` to compare chains, with the last arm of a complete enum match taken without a test. Store arrays inline. Omit index checks proved by an enum or a narrow unsigned index.
 - [x] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
 
 - [x] Lower output calls to typed writes. Reuse interpolation formatting and emit the output service only for reachable calls. Compare native output bytes with the oracle and check source diagnostics for failed output.

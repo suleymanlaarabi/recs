@@ -289,6 +289,20 @@ impl Item {
                 Stmt::While { condition, body } => {
                     pending.extend([Self::Expr(condition), Self::Block(body)])
                 }
+                Stmt::Match {
+                    scrutinee, arms, ..
+                } => {
+                    pending.push(Self::Expr(scrutinee));
+                    for arm in ast.arms(arms) {
+                        pending.push(Self::Block(arm.body));
+                        pending.extend(ast.patterns(arm.patterns).iter().filter_map(|pattern| {
+                            match *pattern {
+                                Pattern::Value(expr) => Some(Self::Expr(expr)),
+                                _ => None,
+                            }
+                        }));
+                    }
+                }
                 Stmt::If {
                     condition,
                     body,

@@ -10,7 +10,6 @@ enum State {
 
 pub(super) struct Initializers {
     state: Vec<State>,
-    handle_use: Vec<Option<Span>>,
     stack: Vec<(ValueId, usize)>,
 }
 
@@ -18,7 +17,6 @@ impl Initializers {
     pub fn new(values: usize) -> Self {
         Self {
             state: vec![State::New; values],
-            handle_use: vec![None; values],
             stack: Vec::new(),
         }
     }
@@ -30,12 +28,7 @@ impl Initializers {
         }
     }
 
-    pub fn evaluate(
-        &mut self,
-        checker: &mut Checker<'_, '_>,
-        root: ValueId,
-        constant: bool,
-    ) -> Option<ConstantId> {
+    pub fn evaluate(&mut self, checker: &mut Checker<'_, '_>, root: ValueId) -> Option<ConstantId> {
         if matches!(self.state[root.index()], State::New) {
             self.state[root.index()] = State::Active;
             self.stack.push((root, 0));
@@ -66,19 +59,10 @@ impl Initializers {
                         self.fail_path();
                     }
                     State::Done(None) => self.fail_path(),
-                    State::Done(Some(_)) => {
-                        self.handle_use[value.index()] =
-                            self.handle_use[value.index()].or(self.handle_use[child.index()]);
-                        self.stack.last_mut().unwrap().1 += 1;
-                    }
+                    State::Done(Some(_)) => self.stack.last_mut().unwrap().1 += 1,
                 }
             } else {
                 self.stack.pop();
-                if let Operation::Global(decl) = checker.get(value).operation
-                    && matches!(checker.ast.declaration(decl).kind, Decl::Entity { .. })
-                {
-                    self.handle_use[value.index()] = Some(checker.get(value).span);
-                }
                 let computed = compute(
                     checker,
                     value,
@@ -88,12 +72,7 @@ impl Initializers {
                 self.state[value.index()] = State::Done(computed);
             }
         }
-        let value = self.cached(root)?;
-        if constant && let Some(span) = self.handle_use[root.index()] {
-            checker.world_read(span);
-            return None;
-        }
-        Some(value)
+        self.cached(root)
     }
 
     fn fail_path(&mut self) {

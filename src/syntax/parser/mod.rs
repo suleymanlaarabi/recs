@@ -391,6 +391,21 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         }
     }
 
+    /// Runs `work`. If it fails, drops the items it left pending in `table`,
+    /// so an enclosing list does not take them.
+    fn pending<T, R>(
+        &mut self,
+        table: impl for<'table> Fn(&'table mut Ast<'a>) -> &'table mut Lists<T>,
+        work: impl FnOnce(&mut Self) -> Parsed<R>,
+    ) -> Parsed<R> {
+        let mark = table(&mut self.ast).mark();
+        let result = work(self);
+        if result.is_err() {
+            table(&mut self.ast).discard(mark);
+        }
+        result
+    }
+
     fn separated<T>(
         &mut self,
         end: ListEnd,

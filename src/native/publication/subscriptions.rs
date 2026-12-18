@@ -133,7 +133,7 @@ impl Plan {
                     }
                     Op::Read { mut place, .. } => loop {
                         match module.places[place.0].address {
-                            Address::Field(base, _) => place = base,
+                            Address::Field(base, _) | Address::Index(base, _) => place = base,
                             Address::Local(local) => {
                                 if module.storage[local.index()] != Storage::Value {
                                     self.subscription_reads.insert(index);

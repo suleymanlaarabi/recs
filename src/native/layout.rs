@@ -1,4 +1,4 @@
-use crate::ir::{DeclarationKind, Hir, Type};
+use crate::ir::{ArrayType, DeclarationKind, Hir, Type};
 use crate::syntax::ast::DeclId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,9 +17,18 @@ impl Layout {
         }
     }
 
-    pub fn of(ty: Type, records: &[Option<Self>]) -> Self {
+    pub fn of(ty: Type, records: &[Option<Self>], arrays: &[ArrayType]) -> Self {
         match ty {
-            Type::Unit | Type::Bool => Self::plain(1),
+            Type::Array(id) => {
+                let array = arrays[id.index()];
+                let element = Self::of(array.element, records, arrays);
+                Self {
+                    size: element.size.saturating_mul(u64::from(array.length)),
+                    align: element.align,
+                    owned: false,
+                }
+            }
+            Type::Unit | Type::Bool | Type::Enum(_) => Self::plain(1),
             Type::Duration | Type::Entity => Self::plain(8),
             Type::Int { bits, .. } | Type::Float { bits } => Self::plain(u64::from(bits) / 8),
             Type::String => Self {
@@ -46,6 +55,7 @@ pub(super) struct Layouts {
     pub offsets: Vec<u64>,
     /// Dependencies precede records that embed them.
     pub order: Vec<DeclId>,
+    pub arrays: Vec<ArrayType>,
 }
 
 impl Layouts {
@@ -54,6 +64,7 @@ impl Layouts {
             records: vec![None; hir.declarations.len()],
             offsets: vec![0; hir.fields.len()],
             order: Vec::new(),
+            arrays: hir.arrays.clone(),
         };
         let mut active = vec![false; hir.declarations.len()];
         let mut stack = Vec::new();
@@ -75,7 +86,11 @@ impl Layouts {
             active[index] = true;
             while let Some((id, pending)) = stack.last_mut() {
                 if let Some(field) = pending.next() {
-                    if let Type::Record(dep) = hir.fields[field as usize].ty
+                    let mut ty = hir.fields[field as usize].ty;
+                    while let Type::Array(id) = ty {
+                        ty = hir.arrays[id.index()].element;
+                    }
+                    if let Type::Record(dep) = ty
                         && result.records[dep.index()].is_none()
                     {
                         if std::mem::replace(&mut active[dep.index()], true) {
@@ -95,6 +110,9 @@ impl Layouts {
                 for field in hir.declarations[id.index()].fields.clone() {
                     let index = field as usize;
                     let member = result.get(hir.fields[index].ty);
+                    if member.size == u64::MAX {
+                        return Err(Error::TooLarge(id));
+                    }
                     let offset = align_up(layout.size, member.align).ok_or(Error::TooLarge(id))?;
                     result.offsets[index] = offset;
                     layout.size = offset.checked_add(member.size).ok_or(Error::TooLarge(id))?;
@@ -111,7 +129,7 @@ impl Layouts {
     }
 
     pub fn get(&self, ty: Type) -> Layout {
-        Layout::of(ty, &self.records)
+        Layout::of(ty, &self.records, &self.arrays)
     }
 }
 

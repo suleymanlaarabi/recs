@@ -38,6 +38,8 @@ pub enum Kind {
     Less,
     Greater,
     Arrow,
+    FatArrow,
+    Pipe,
     PlusEq,
     MinusEq,
     StarEq,
@@ -58,8 +60,11 @@ pub enum Kind {
     Prefab,
     Fn,
     Inline,
+    Operator,
     Query,
     State,
+    Enum,
+    Match,
     Phase,
     System,
     On,
@@ -249,6 +254,10 @@ impl<'a> Lexer<'a> {
                 b'*' => self.operator(b'=', Kind::StarEq, Kind::Star),
                 b'%' => self.operator(b'=', Kind::PercentEq, Kind::Percent),
                 b'!' => self.operator(b'=', Kind::NotEq, Kind::Bang),
+                b'=' if self.peek() == b'>' => {
+                    self.pos += 1;
+                    Kind::FatArrow
+                }
                 b'=' => self.operator(b'=', Kind::EqEq, Kind::Equal),
                 b'<' => self.operator(b'=', Kind::LessEq, Kind::Less),
                 b'>' => self.operator(b'=', Kind::GreaterEq, Kind::Greater),
@@ -257,6 +266,7 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     Kind::Or
                 }
+                b'|' => Kind::Pipe,
                 _ => {
                     self.pos = start + self.source[start..].chars().next().unwrap().len_utf8();
                     self.error(diagnostics, start, "E101", "unexpected character", "identifiers use ASCII letters, digits and underscores; use || for logical OR");
@@ -518,8 +528,11 @@ fn keyword(bytes: &[u8]) -> Kind {
         b"prefab" => Kind::Prefab,
         b"fn" => Kind::Fn,
         b"inline" => Kind::Inline,
+        b"operator" => Kind::Operator,
         b"query" => Kind::Query,
         b"state" => Kind::State,
+        b"enum" => Kind::Enum,
+        b"match" => Kind::Match,
         b"phase" => Kind::Phase,
         b"system" => Kind::System,
         b"on" => Kind::On,

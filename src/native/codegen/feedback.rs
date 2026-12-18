@@ -368,7 +368,7 @@ impl C<'_, '_> {
                 }
                 Address::Local(_) => break true,
                 Address::Global(_) => break false,
-                Address::Field(base, _) => place = base.0,
+                Address::Field(base, _) | Address::Index(base, _) => place = base.0,
             }
         };
         let row = if self.has_row_feedback() {

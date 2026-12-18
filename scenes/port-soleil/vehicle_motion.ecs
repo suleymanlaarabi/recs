@@ -18,7 +18,7 @@ query Brakes(glow: Bloom, tint: Color, Brake, (ChildOf, as car))
 // Both straights and circular arcs use distance as their parameter.
 // The tangent at each endpoint is exactly the adjoining lane direction.
 system PlaceVehicles after Drive {
-    let fraction = min(0.04, max(0, (animation_time - traffic_clock) as f32));
+    let fraction = min(0.04, max(0, (time.elapsed.seconds() - traffic_clock) as f32));
     let lag = 0.04 - fraction;
     mut eye = Vec3 {};
     if let view = camera[Transform3d] { eye = copy(view.position); }
@@ -37,7 +37,7 @@ system PlaceVehicles after Drive {
             // still belong to the last few degrees of the previous arc.
             if s < 5.36 {
                 tangent = 5.36;
-                turn = (seg.dir + 5 - (t.entry as i32)) % 4 - 1;
+                turn = (seg.dir as i32 + 5 - (t.entry as i32)) % 4 - 1;
             }
             let arc = s - tangent;
             if (arc > 0 || s < 5.36) && turn != 0 {

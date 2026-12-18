@@ -50,6 +50,16 @@ impl<T: TokenStream> Parser<'_, T> {
                     body: self.block()?,
                 }
             }
+            Kind::Match => {
+                let keyword = self.bump();
+                let binding = self.intern(keyword);
+                self.nested(|p| {
+                    p.pending(
+                        |ast| &mut ast.arms,
+                        |p| p.pending(|ast| &mut ast.patterns, |p| p.match_stmt(binding)),
+                    )
+                })?
+            }
             Kind::For => {
                 self.bump();
                 self.for_stmt()?
@@ -138,6 +148,75 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
         })
+    }
+
+    /// `match value { A | B => statement, C => { block } _ => { block } }`.
+    /// A comma ends an arm written as one statement and is optional after a block.
+    fn match_stmt(&mut self, binding: Name) -> Parsed<Stmt> {
+        let scrutinee = self.header_expr(false)?;
+        self.require(Kind::LBrace, "expected { before the match arms")?;
+        let mark = self.ast.arms.mark();
+        while !self.eat(Kind::RBrace) {
+            if self.at(Kind::Eof) {
+                return self.expected("expected } to close the match");
+            }
+            let start = self.current.start;
+            let patterns = self.ast.patterns.mark();
+            loop {
+                let pattern = self.pattern()?;
+                self.ast.patterns.push(pattern);
+                if !self.eat(Kind::Pipe) {
+                    break;
+                }
+            }
+            let patterns = self.ast.patterns.finish(patterns);
+            self.require(Kind::FatArrow, "expected => after the patterns")?;
+            let body = if self.at(Kind::LBrace) {
+                let body = self.block()?;
+                self.eat(Kind::Comma);
+                body
+            } else {
+                let at = self.current.start;
+                let kind = self.simple_statement()?;
+                let statement = self.statement_node(at, kind);
+                if !self.at(Kind::RBrace) {
+                    self.require(Kind::Comma, "expected , after the arm")?;
+                }
+                let instructions = self.ast.instructions.store([statement]);
+                let id = BlockId::from_index(self.ast.blocks.len());
+                let span = self.span_from(at);
+                self.ast.blocks.push(Node {
+                    span,
+                    kind: instructions,
+                });
+                id
+            };
+            let span = self.span_from(start);
+            self.ast.arms.push(Arm {
+                span,
+                patterns,
+                body,
+            });
+        }
+        Ok(Stmt::Match {
+            binding,
+            scrutinee,
+            arms: self.ast.arms.finish(mark),
+        })
+    }
+
+    fn pattern(&mut self) -> Parsed<Pattern> {
+        if self.at(Kind::Name) && !matches!(self.next.kind, Kind::Dot | Kind::LParen) {
+            let token = self.bump();
+            let name = self.intern(token);
+            let span = token.span(self.file);
+            return Ok(if &self.source[span.range()] == "_" {
+                Pattern::Wildcard(span)
+            } else {
+                Pattern::Variant(name)
+            });
+        }
+        Ok(Pattern::Value(self.header_expr(false)?))
     }
 
     fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {

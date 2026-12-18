@@ -1,5 +1,5 @@
 //! Reference projection membership and field reads.
-use super::{Address, Fault, Frame, Machine, Result, Root, Value, host::equal, member};
+use super::{Address, Fault, Frame, Machine, Result, Root, Value, host::equal};
 use crate::ir::{DeclarationKind, FieldId, Hir, Match, Site};
 use crate::native::oracle::world::{Handle, Row};
 use crate::syntax::ast::{DeclId, Filter};
@@ -156,10 +156,7 @@ impl Machine<'_> {
         };
         let mut value = self.project_field(entity, first)?;
         for &field in rest {
-            let Value::Record(owner, mut fields) = value else {
-                unreachable!()
-            };
-            value = fields.swap_remove(member(self.hir, owner, field));
+            value = super::step(self.hir, &value, field).clone();
         }
         Ok(value)
     }

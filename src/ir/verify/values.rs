@@ -15,7 +15,8 @@ impl Verify<'_, '_> {
             Operation::Error => false,
             Operation::Literal(constant) => {
                 self.constant_type(at, constant, value.ty)?;
-                value.place == Place::Owned && !matches!(constant, Constant::Record { .. })
+                value.place == Place::Owned
+                    && !matches!(constant, Constant::Record { .. } | Constant::Array { .. })
             }
             Operation::Local(id) => {
                 let local = at.get(&hir.locals, id.index())?;
@@ -45,6 +46,55 @@ impl Verify<'_, '_> {
                 let base = input(*base)?;
                 let field = at.get(&hir.fields, id.index())?;
                 base.ty == Type::Record(field.owner) && value.ty == field.ty && readable(base)
+            }
+            Operation::Index {
+                base,
+                index,
+                checked,
+            } => {
+                let base = input(*base)?;
+                let index = input(*index)?;
+                at.check(
+                    !*checked || matches!(index.ty, Type::Int { .. }),
+                    "checked index type",
+                )?;
+                let Type::Array(id) = base.ty else {
+                    return Err(at.error("indexing a value that is not an array"));
+                };
+                let array = at.get(&hir.arrays, id.index())?;
+                let key = match array.index {
+                    Some(owner) => index.ty == Type::Enum(owner),
+                    None => matches!(index.ty, Type::Int { .. }),
+                };
+                key && value.ty == array.element && readable(base) && readable(index)
+            }
+            Operation::Array(range) => {
+                let Type::Array(id) = value.ty else {
+                    return Err(at.error("array operation has no array type"));
+                };
+                let array = at.get(&hir.arrays, id.index())?;
+                let items = at.slice(&hir.operands, range)?;
+                at.check(
+                    items.len() == array.length as usize,
+                    "array length mismatch",
+                )?;
+                for &item in items {
+                    let item = input(item)?;
+                    at.check(
+                        item.ty == array.element && by_value(item),
+                        "invalid array item",
+                    )?;
+                }
+                value.place == Place::Owned
+            }
+            Operation::Repeat(item) => {
+                let Type::Array(id) = value.ty else {
+                    return Err(at.error("array operation has no array type"));
+                };
+                let item = input(*item)?;
+                item.ty == at.get(&hir.arrays, id.index())?.element
+                    && by_value(item)
+                    && value.place == Place::Owned
             }
             Operation::Access(base, key) => {
                 let owner = self.key(at, *key, true)?;
@@ -99,7 +149,7 @@ impl Verify<'_, '_> {
             }
             Operation::Cast(id) => {
                 let arg = input(*id)?;
-                value.ty.is_numeric() && arg.ty.is_numeric() && readable(arg)
+                arg.ty.converts_to(value.ty) && readable(arg)
             }
             Operation::Call(id, args) => {
                 at.check(

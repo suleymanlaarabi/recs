@@ -18,6 +18,14 @@ impl Checker<'_, '_> {
         explicit_copy: bool,
     ) -> ValueId {
         let result = self.typed(id, expected);
+        self.check_owned(result);
+        if explicit_copy {
+            return self.pass_value(result);
+        }
+        result
+    }
+
+    pub(super) fn check_owned(&mut self, result: ValueId) {
         let value = self.get(result);
         match value.place {
             Place::Reference { .. } => self.error(
@@ -28,14 +36,8 @@ impl Checker<'_, '_> {
             Place::Optional { .. } => {
                 self.error("E306", value.span, "use if let to access an optional value")
             }
-            Place::Addressable { alias: true, .. } if explicit_copy => self.error(
-                "E306",
-                value.span,
-                "use copy to pass or store an alias by value",
-            ),
             _ => {}
         }
-        result
     }
 
     pub(super) fn readable(&mut self, id: ValueId) {
@@ -127,6 +129,14 @@ impl Checker<'_, '_> {
                 );
                 self.readable(value);
                 let ty = self.get(value).ty;
+                if op == Unary::Negate && matches!(ty, Type::Record(_)) {
+                    let Some(&id) = self.operators.get(&(Binary::Subtract, ty, None)) else {
+                        let label = self.type_label(ty).into_owned();
+                        self.error("E344", span, format!("no operator `-` for {label}"));
+                        return self.bad(span);
+                    };
+                    return self.call_operator(span, id, &[value]);
+                }
                 let place = match op {
                     Unary::Not => {
                         self.require(span, ty, Type::Bool);
@@ -166,11 +176,37 @@ impl Checker<'_, '_> {
                 return self.call(span, callee, ast.args(args), expected);
             }
             Expr::Member { base, field } => return self.field_value(span, base, field),
+            Expr::Array(items) => return self.array_literal(span, ast.args(items), expected),
+            Expr::Repeat { value, count } => {
+                return self.array_repeat(span, value, count, expected);
+            }
+            Expr::Index { base, index } => {
+                let base = self.expression(base, None);
+                return self.index_value(span, base, |checker, expected| {
+                    checker.owned(index, expected, false)
+                });
+            }
             Expr::Access { base, key } => {
+                let base = self.expression(base, None);
+                if let Type::Array(_) = self.get(base).ty
+                    && let WorldKey::Component(name) = key
+                {
+                    return self.index_value(span, base, |checker, expected| {
+                        let value = checker.name_value(name);
+                        if let Some(ty) = expected {
+                            let actual = checker.get(value);
+                            checker.require(actual.span, actual.ty, ty);
+                        }
+                        checker.check_owned(value);
+                        value
+                    });
+                }
                 if self.initial != Initial::Runtime {
                     self.world_read(span);
                 }
-                let base = self.owned(base, Some(Type::Entity), false);
+                let actual = self.get(base);
+                self.require(actual.span, actual.ty, Type::Entity);
+                self.check_owned(base);
                 let Some(key) = self.world_key(key, true) else {
                     return self.bad(span);
                 };
@@ -269,7 +305,14 @@ impl Checker<'_, '_> {
                 None
             };
             if let Some(id) = right_value {
-                context = Some(self.get(id).ty).filter(|ty| ty.is_numeric());
+                let right = self.get(id).ty;
+                context = Some(right).filter(|ty| ty.is_numeric());
+                if matches!(right, Type::Record(_)) {
+                    // `2 * v` types the literal from the only numeric overload.
+                    context = self.unique_operand(op, |&(o, l, r)| {
+                        (o == op && r == Some(right) && l.is_numeric()).then_some(l)
+                    });
+                }
             }
             self.binary_stack
                 .push((span, op, right, context, right_value));
@@ -281,9 +324,52 @@ impl Checker<'_, '_> {
             }
         };
         while self.binary_stack.len() > mark {
-            let (span, op, right, _, lowered) = self.binary_stack.pop().unwrap();
+            let (span, op, right, _, mut lowered) = self.binary_stack.pop().unwrap();
             let left = self.get(value);
             let operand = left.ty;
+            // `k * v` with a numeric `k` may still name a struct operator:
+            // type the right side first when such an overload exists.
+            if lowered.is_none()
+                && operand.is_numeric()
+                && matches!(
+                    op,
+                    Binary::Add
+                        | Binary::Subtract
+                        | Binary::Multiply
+                        | Binary::Divide
+                        | Binary::Remainder
+                )
+                && self
+                    .operators
+                    .keys()
+                    .any(|&(o, l, r)| o == op && l == operand && r.is_some())
+            {
+                let id = self.expression(right, Some(operand));
+                self.check_owned(id);
+                lowered = Some(id);
+            }
+            if !matches!(
+                op,
+                Binary::And
+                    | Binary::Or
+                    | Binary::Equal
+                    | Binary::NotEqual
+                    | Binary::Less
+                    | Binary::LessEqual
+                    | Binary::Greater
+                    | Binary::GreaterEqual
+            ) && (matches!(operand, Type::Record(_))
+                || lowered.is_some_and(|id| matches!(self.get(id).ty, Type::Record(_))))
+            {
+                value = self.binary_operator(span, op, value, right, lowered);
+                if self.binary_stack.len() > mark
+                    && let Some(expected) = self.binary_stack.last().unwrap().3
+                {
+                    let ty = self.get(value).ty;
+                    self.require(span, ty, expected);
+                }
+                continue;
+            }
             let right = if let Some(right) = lowered {
                 let value = self.get(right);
                 self.require(value.span, value.ty, operand);
@@ -335,6 +421,269 @@ impl Checker<'_, '_> {
         value
     }
 
+    /// Return the operand type shared by every overload `select` accepts.
+    fn unique_operand(
+        &self,
+        op: Binary,
+        select: impl Fn(&(Binary, Type, Option<Type>)) -> Option<Type>,
+    ) -> Option<Type> {
+        let _ = op;
+        let mut found = None;
+        for key in self.operators.keys() {
+            if let Some(ty) = select(key) {
+                if found.is_some_and(|other| other != ty) {
+                    return None;
+                }
+                found = Some(ty);
+            }
+        }
+        found
+    }
+
+    pub(super) fn binary_operator(
+        &mut self,
+        span: Span,
+        op: Binary,
+        left: ValueId,
+        right: ExprId,
+        lowered: Option<ValueId>,
+    ) -> ValueId {
+        let left_ty = self.get(left).ty;
+        let right = match lowered {
+            Some(id) => id,
+            None => {
+                // The overload is chosen from the operand types, so a mismatch
+                // is reported once, as a missing operator.
+                let literal = self.contextual_number(right).is_some();
+                let expected = self.unique_operand(op, |&(o, l, r)| {
+                    (o == op && l == left_ty && (!literal || r?.is_numeric())).then_some(r?)
+                });
+                let value = self.expression(right, expected);
+                self.check_owned(value);
+                value
+            }
+        };
+        let right_ty = self.get(right).ty;
+        if left_ty == Type::Error || right_ty == Type::Error {
+            return self.bad(span);
+        }
+        let Some(&id) = self.operators.get(&(op, left_ty, Some(right_ty))) else {
+            let symbol = match op {
+                Binary::Add => "+",
+                Binary::Subtract => "-",
+                Binary::Multiply => "*",
+                Binary::Divide => "/",
+                _ => "%",
+            };
+            let (left, right) = (
+                self.type_label(left_ty).into_owned(),
+                self.type_label(right_ty).into_owned(),
+            );
+            self.error(
+                "E344",
+                span,
+                format!("no operator `{symbol}` for {left} and {right}"),
+            );
+            return self.bad(span);
+        };
+        self.call_operator(span, id, &[left, right])
+    }
+
+    /// Operands are read by value, as arguments are.
+    pub(super) fn call_operator(&mut self, span: Span, id: DeclId, args: &[ValueId]) -> ValueId {
+        let values: Vec<_> = args.iter().map(|&arg| self.pass_value(arg)).collect();
+        if self.initial != Initial::Runtime && !self.hir.declarations[id.index()].constant_function
+        {
+            if self.initial == Initial::Function {
+                self.error(
+                    "E311",
+                    span,
+                    "constant functions can only use constant operators",
+                );
+            } else {
+                self.world_read(span);
+            }
+        }
+        if let Some(caller) = self.function {
+            self.calls.push((caller, id, span));
+        }
+        let ty = self.result(id);
+        let args = self.operands(values);
+        self.value(span, ty, Place::Owned, Operation::Call(id, args))
+    }
+
+    /// Pass or store a value. A plain alias is copied implicitly, as for a
+    /// numeric field, but a value that owns a string still needs `copy`.
+    fn pass_value(&mut self, arg: ValueId) -> ValueId {
+        let (place, span, ty) = {
+            let value = self.get(arg);
+            (value.place, value.span, value.ty)
+        };
+        if !matches!(place, Place::Addressable { alias: true, .. }) {
+            return arg;
+        }
+        if self.owns_string(ty) {
+            self.error(
+                "E306",
+                span,
+                "use copy to pass or store a value that owns a string",
+            );
+        }
+        let operands = self.operands([arg]);
+        self.value(
+            span,
+            ty,
+            Place::Owned,
+            Operation::Builtin(Builtin::Copy, operands),
+        )
+    }
+
+    pub(super) fn owns_string(&self, ty: Type) -> bool {
+        match ty {
+            Type::String => true,
+            Type::Array(id) => self.owns_string(self.hir.arrays[id.index()].element),
+            Type::Record(owner) => self.hir.declarations[owner.index()]
+                .fields
+                .clone()
+                .any(|field| self.owns_string(self.hir.fields[field as usize].ty)),
+            _ => false,
+        }
+    }
+
+    /// `[a, b, c]`. The expected array type gives the element type and length.
+    fn array_literal(&mut self, span: Span, items: &[ExprId], expected: Option<Type>) -> ValueId {
+        let target = match expected {
+            Some(Type::Array(id)) => Some(self.hir.arrays[id.index()]),
+            _ => None,
+        };
+        let mut element = target.map(|array| array.element);
+        let mut values = Vec::with_capacity(items.len());
+        for &item in items {
+            let value = self.owned(item, element, true);
+            element.get_or_insert(self.get(value).ty);
+            values.push(value);
+        }
+        let element = element.unwrap_or(Type::Error);
+        let ty = match target {
+            Some(array) => {
+                if array.length as usize != items.len() {
+                    self.error(
+                        "E305",
+                        span,
+                        format!("expected {} items, got {}", array.length, items.len()),
+                    );
+                }
+                expected.unwrap()
+            }
+            None if items.len() > 65536 => {
+                self.error("E347", span, "an array has at most 65536 items");
+                Type::Error
+            }
+            None => self.array_type(span, element, items.len() as u32, None),
+        };
+        let operands = self.operands(values);
+        self.value(span, ty, Place::Owned, Operation::Array(operands))
+    }
+
+    /// `[value; count]` copies one value into every element.
+    fn array_repeat(
+        &mut self,
+        span: Span,
+        value: ExprId,
+        count: ExprId,
+        expected: Option<Type>,
+    ) -> ValueId {
+        let element = match expected {
+            Some(Type::Array(id)) => Some(self.hir.arrays[id.index()].element),
+            _ => None,
+        };
+        let value = self.owned(value, element, true);
+        let element = self.get(value).ty;
+        let ty = match self.array_dim(count) {
+            // `[v; 4]` fills an expected `[T; Enum]` of four variants.
+            Some((length, _))
+                if expected.is_some_and(|ty| {
+                    matches!(ty, Type::Array(id)
+                        if self.hir.arrays[id.index()].element == element
+                            && self.hir.arrays[id.index()].length == length)
+                }) =>
+            {
+                expected.unwrap()
+            }
+            Some((length, index)) => self.array_type(span, element, length, index),
+            None => Type::Error,
+        };
+        self.value(span, ty, Place::Owned, Operation::Repeat(value))
+    }
+
+    /// `base[index]`. An enum index needs no check. A constant integer index
+    /// is checked here, and any other integer index at run time.
+    fn index_value(
+        &mut self,
+        span: Span,
+        base: ValueId,
+        index: impl FnOnce(&mut Self, Option<Type>) -> ValueId,
+    ) -> ValueId {
+        self.readable(base);
+        let input = self.get(base);
+        let Type::Array(id) = input.ty else {
+            if input.ty != Type::Error {
+                let label = self.type_label(input.ty).into_owned();
+                self.error("E305", input.span, format!("cannot index {label}"));
+            }
+            return self.bad(span);
+        };
+        let place = input.place;
+        let array = self.hir.arrays[id.index()];
+        let index = index(self, array.index.map(Type::Enum));
+        let key = self.get(index);
+        let mut checked = false;
+        match key.ty {
+            Type::Int { signed, bits } if array.index.is_none() => {
+                if let Operation::Literal(Constant::Int(value)) = key.operation {
+                    if !(0..i128::from(array.length)).contains(&value) {
+                        self.error(
+                            "E347",
+                            key.span,
+                            format!("index {value} is out of bounds for length {}", array.length),
+                        );
+                    }
+                } else {
+                    // A narrow unsigned index can be proved by its type.
+                    checked = signed || bits >= 32 || (1u64 << bits) > u64::from(array.length);
+                }
+            }
+            Type::Enum(index) if array.index == Some(index) => {}
+            Type::Error => {}
+            // The expected enum type already reported a wrong index.
+            _ if array.index.is_some() => {}
+            _ => {
+                let label = self.type_label(Type::Array(id)).into_owned();
+                self.error("E305", key.span, format!("{label} needs an integer index"));
+            }
+        }
+        let place = match place {
+            Place::Addressable {
+                mutable,
+                alias: true,
+            } if !matches!(array.element, Type::Record(_) | Type::Array(_)) => Place::Addressable {
+                mutable,
+                alias: false,
+            },
+            other => other,
+        };
+        self.value(
+            span,
+            array.element,
+            place,
+            Operation::Index {
+                base,
+                index,
+                checked,
+            },
+        )
+    }
+
     fn cast_spine(&mut self, span: Span, mut input: ExprId, ty: Name) -> ValueId {
         let mark = self.cast_stack.len();
         self.cast_stack.push((span, ty));
@@ -351,11 +700,12 @@ impl Checker<'_, '_> {
             let (span, name) = self.cast_stack.pop().unwrap();
             let target = self.type_name(name);
             let actual = self.get(value).ty;
-            if (!actual.is_numeric() || !target.is_numeric())
-                && actual != Type::Error
-                && target != Type::Error
-            {
-                self.error("E305", span, "conversion needs numeric types");
+            if !actual.converts_to(target) && actual != Type::Error && target != Type::Error {
+                self.error(
+                    "E305",
+                    span,
+                    "conversion needs numeric types, or an enum and an integer",
+                );
             }
             value = self.value(span, target, Place::Owned, Operation::Cast(value));
         }
@@ -421,15 +771,19 @@ impl Checker<'_, '_> {
         }
         if let Some(id) = self.find(name) {
             let (ty, place) = match self.ast.declaration(id).kind {
-                Decl::Entity { .. } => {
-                    if matches!(self.initial, Initial::Const | Initial::Function) {
-                        self.world_read(name.span);
-                    }
-                    (Type::Entity, Place::Owned)
-                }
+                // A static handle is reserved before startup: it is a constant.
+                Decl::Entity { .. } => (Type::Entity, Place::Owned),
                 Decl::Global { mutable, .. } => {
                     if mutable && self.initial != Initial::Runtime {
                         self.world_read(name.span);
+                    }
+                    // An array length can read a constant before the
+                    // declarations are resolved in dependency order.
+                    if !mutable
+                        && self.initial == Initial::Const
+                        && self.visits[id.index()] == Visit::New
+                    {
+                        self.resolve_constant(id);
                     }
                     (
                         self.result(id),
@@ -478,6 +832,21 @@ impl Checker<'_, '_> {
                     },
                 );
             }
+            if let Some(id) = self.find(name)
+                && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
+            {
+                let Some(&index) = self.members.get(&(id, field.symbol)) else {
+                    let label = self.spelling(name).to_owned();
+                    self.error("E308", field.span, format!("unknown variant of {label}"));
+                    return self.bad(span);
+                };
+                return self.value(
+                    span,
+                    Type::Enum(id),
+                    Place::Owned,
+                    Operation::Literal(Constant::Int(index.into())),
+                );
+            }
             if let Some(state) = self.find(name)
                 && matches!(self.ast.declaration(state).kind, Decl::State { .. })
             {
@@ -512,7 +881,7 @@ impl Checker<'_, '_> {
                 Place::Addressable {
                     mutable,
                     alias: true,
-                } if !matches!(ty, Type::Record(_)) => Place::Addressable {
+                } if !matches!(ty, Type::Record(_) | Type::Array(_)) => Place::Addressable {
                     mutable,
                     alias: false,
                 },

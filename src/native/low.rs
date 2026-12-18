@@ -58,6 +58,8 @@ pub(super) enum Address {
     Local(LocalId),
     Global(DeclId),
     Field(PlaceId, FieldId),
+    /// An array element. The index temp is checked when it is created.
+    Index(PlaceId, Temp),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -111,6 +113,13 @@ pub(super) enum Op {
         old: bool,
     },
     TakeField(Temp, Temp, FieldId),
+    /// An element of an owned array value, at a subscripted index.
+    TakeIndex(Temp, Temp, Temp),
+    /// Consume an index for addressing. With a length, fail unless
+    /// `0 <= index < length`; without one, the index is proved in range.
+    Subscript(Temp, Option<u32>),
+    Array(Temp, Range<usize>),
+    Repeat(Temp, Temp),
     Borrow(Temp, PlaceId, ValueId),
     Compute {
         out: Temp,
@@ -287,6 +296,8 @@ pub(super) struct Module<'a> {
     pub scans: Vec<Scan>,
     pub constants: &'a [Constant],
     pub constant_fields: &'a [ConstantId],
+    pub variant_names: &'a [Box<str>],
+    pub enum_variants: Vec<Range<u32>>,
     pub globals: Vec<Option<Global>>,
     pub functions: Vec<Option<Function>>,
     pub projections: BTreeMap<usize, Projection>,
@@ -326,7 +337,7 @@ impl Module<'_> {
                         .as_ref()
                         .is_some_and(|global| !global.mutable);
                 }
-                Address::Field(base, _) => id = base,
+                Address::Field(base, _) | Address::Index(base, _) => id = base,
             }
         }
     }

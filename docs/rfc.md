@@ -38,6 +38,8 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 | `string` | Owned UTF-8 text; interpolation `"Score: {score}"`. |
 | `duration` | Unsigned 64-bit nanoseconds; checked arithmetic. |
 | `entity` | Opaque handle made of an index and a generation. |
+| `enum Name { A, B }` | A closed set of named values, stored in one byte. |
+| `[T; N]`, `[T; Enum]` | A fixed array of plain data, stored inline. |
 
 - Literals without context: integer `i32`, decimal `f64`. A typed context fixes their type; suffixes such as `0u32` make it explicit.
 - No implicit change between different numeric types; `value as Type` converts with a range check. Float to integer: truncation toward zero, NaN and infinities rejected.
@@ -51,7 +53,83 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 - `min` and `max` accept two numbers of the same type; `sqrt` retains the float type of its argument.
 - Recursive functions: return annotated with `-> Type`. Other returns are inferred; without a returned value, the result is `unit`.
 - Parameter `T`: independent value; `&T`: read borrow; `&mut T`: exclusive write borrow. No borrow can be returned or stored beyond the call.
-- Queries and `entity[Component]` give aliases without copying. `copy(alias)` produces an independent value. Passing an alias to a `T` parameter requires this explicit copy.
+- Queries and `entity[Component]` give aliases without copying. `copy(alias)` produces an independent value. Passing or storing an alias by value copies plain data implicitly. A value that owns a string needs an explicit `copy`, because copying it allocates.
+
+### Enums
+
+```ecs
+enum Dir { East, South, West, North }
+
+const STEP_X: [i32; Dir] = [1, 0, -1, 0];
+
+fn turned(d: Dir, turn: i32) -> Dir {
+    return ((d as i32 + turn + 4) % 4) as Dir;
+}
+
+fn reverse(d: Dir) -> Dir {
+    match d {
+        East => return Dir.West,
+        West => return Dir.East,
+        South | North => return turned(d, 2),
+    }
+}
+```
+
+- An enum has 1 to 256 variants. `Dir.East` names a variant. Values compare with `==` and `!=`.
+- `as` converts between an enum and an integer. The integer of a variant is its position, from 0. Converting an integer outside the variants is a runtime error.
+- Interpolation formats a variant by its name.
+- An enum can index an array: `[T; Dir]` has one element per variant, and its index needs no runtime check.
+
+### Fixed arrays
+
+```ecs
+struct Grid(cells: [[u8; 4]; 3])
+
+fn total(g: &Grid) -> u32 {
+    mut sum: u32 = 0;
+    mut row = 0;
+    while row < 3 {
+        mut col = 0;
+        while col < 4 {
+            sum += g.cells[row][col] as u32;
+            col += 1;
+        }
+        row += 1;
+    }
+    return sum;
+}
+```
+
+- `[T; N]` stores `N` elements inline, with `N` from 1 to 65536. `N` is an integer literal, an integer constant or an enum name.
+- `[a, b, c]` lists every element. `[value; N]` repeats one value. An expected type fixes the element type, and `[value; 4]` fills a `[T; Enum]` of four variants.
+- Elements are plain data: an array cannot own strings.
+- `a[i]` reads or writes one element. An integer index is checked at run time, unless its type or its constant value proves it in bounds. An out-of-bounds index stops the program with its location.
+- `array[name]` with a component name is a component access only when the base is an entity; on an array, `name` is a value.
+
+### Struct operators
+
+```ecs
+struct V2(x: f32 = 0, y: f32 = 0)
+
+inline const operator + (a: V2, b: V2) -> V2 { return V2 {a.x + b.x, a.y + b.y}; }
+inline const operator * (a: V2, k: f32) -> V2 { return V2 {a.x * k, a.y * k}; }
+inline const operator * (k: f32, a: V2) -> V2 { return a * k; }
+inline const operator - (a: V2) -> V2 { return V2 {-a.x, -a.y}; }
+
+const HALF: V2 = V2 {1, 2} * 0.5;
+
+system Step {
+    mut p = V2 {};
+    p += 2 * HALF;
+    p = p + -HALF;
+}
+```
+
+- `operator` defines `+`, `-`, `*`, `/` or `%` for operand types of which at least one is a struct. A one-parameter `-` defines negation.
+- Each combination of symbol and operand types has at most one definition. Overloads are chosen from the operand types, without conversions. An unmatched combination is an error.
+- A number literal takes the numeric operand type of the only overload that fits, so `2 * v` needs no suffix.
+- `a op= b` on a struct calls `op` and assigns the result. The target is a plain variable, field or global.
+- An operator follows the rules of a function, including `inline` and `const`.
 
 ## Bodies and control flow
 
@@ -86,16 +164,18 @@ system Inspect {
 | `if let name = access { ... }` | Optional component, pair, or query binding. The alias is scoped to the success block. An `else` branch is optional. |
 | `if let a, b = e[A, B] { ... }` | Bind several components of one entity when all are present. |
 | `while condition { ... }` | Boolean condition reevaluated before each iteration. |
+| `match value { A => ..., B \| C => { ... } _ => ... }` | Run the first arm whose pattern equals the value. |
 | `for bindings in Query { ... }` | ECS traversal; local form `for typed bindings { ... }`. |
 | `break;` / `continue;` | Leave the nearest loop / go to its next iteration; error outside a loop. |
 | `return expression;` / `return;` | Leave a function with a value / `unit`; error outside a function. |
 
+- `match` evaluates its value once and tests the arms in order. A pattern is an enum variant, `_`, or an expression compared with `==`. An arm body is a block, or one simple statement followed by a comma. A match on an enum covers every variant or ends with `_`; a match on an integer ends with `_`. A duplicate variant or an arm after `_` is an error.
 - `if` and `while` conditions require a `bool`. Blocks produce no value; all exits of a function return the same type and no path can omit its value return.
 - Local bindings are visible after their declaration, in their block and its sub-blocks. Redeclaring in the same scope is forbidden; a nested scope can shadow an outer name.
 - `break`, `continue` and `return` release the borrows they leave; they do not publish commands. Publication remains at the end of the system or batch.
 - Simple statements end with `;`; no `;` follows a control block. `emit`, `transition`, `despawn` and `stop` are also statements, described below.
 - Identifiers: ASCII letters or `_`, then letters, digits or `_`; keywords are reserved. Comments: `//` to the end of the line and `/* ... */` without nesting.
-- Strings use double quotes; escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\{`, `\}`. An interpolation `{expression}` uses the same typed expressions as the rest of the language; booleans, numbers, durations and strings can be formatted, other types are rejected.
+- Strings use double quotes; escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\{`, `\}`. An interpolation `{expression}` uses the same typed expressions as the rest of the language; booleans, numbers, durations, strings and enum variants can be formatted, other types are rejected.
 
 ### Lexical and syntactic details
 
@@ -146,7 +226,7 @@ player {}
 ```
 
 - A `const` is evaluated at compile time. It can reference other constants declared anywhere in the file. A cycle between constants or default fields, or an invalid constant calculation, is a compile error.
-- Declaration initializers use literals, constants, built-in operations and value constructions. Initializers of `mut` globals, entities, prefabs and default fields can also use static entity handles.
+- Declaration initializers use literals, constants, built-in operations, value constructions and static entity handles. A static handle is reserved before startup, so it is a constant.
 - Initializers and field defaults can call `const fn` and the constant built-ins. World access, mutable globals, time, state, and ordinary function calls are forbidden. Use a `Startup` system to compute a value from the world.
 - Global accesses during execution take part in dependency analysis.
 
@@ -203,6 +283,7 @@ enemy : Monster {
 ```
 
 - Single inheritance, without cycles; the instance overrides inherited values.
+- In a prefab's descendants, `self` names the root entity of the instance. A child can target it, as in `(DrivenBy, self)`, or pass it to a nested prefab.
 - Omitted field: declared default value, otherwise an error. Initializations are positional or named, not mixed.
 - Each declaration lists each component or `(relation, target)` pair at most once. After overrides are applied, relations respect `exclusive` and `acyclic`.
 - The compiler prepares the prefab template once. Each instance receives independent values. `spawn` evaluates its overrides when it issues the command.
@@ -426,7 +507,7 @@ system Autosave every 30s {
 - RECS samples the duration once at frame start. Every system, handler, hook, function and runtime derivation reads the same value throughout the frame, including every catch-up step.
 - Before the first frame, `time.delta` is `0ns`. `Shutdown` reads the last frame's delta, or `0ns` if no frame ran.
 - At frame start, publish any change in `time.delta` before the first scheduled work. Invalidate dependent derivations, stabilize the observed results and notify reactions as at other publications. Derivations compare their published results under the normal value equality rules.
-- `time.elapsed` gives the current deadline on the simulation timeline. It is available in systems with a cadence, in periodic phases and in functions called from either context.
+- `time.elapsed` gives the current position on the simulation timeline. Inside a periodic phase or a system with a cadence it is the current deadline. Elsewhere it is the simulation time at the start of the frame. It is available everywhere, so animations need no clock of their own.
 - Durations use `ns`, `us`, `ms` or `s`. `duration.seconds()` returns an `f64`. Convert explicitly to `f32` when needed. A fixed-step calculation uses the cadence period as its integration step.
 
 An ordinary system can read the frame duration directly. For example, `system LogFrame { println(time.delta.seconds()); }` logs the duration in seconds on every frame.
@@ -1057,6 +1138,22 @@ screen {
 cube : Cube { Color: {255, 115, 64} }
 light { Transform3d: {} DirectionalLight: {} }
 ```
+
+The engine defines vector and rotation math on `Vec3` and `Quat`. Every
+operation is an `inline const` function or operator, so it costs plain
+arithmetic and works in constants.
+
+| Operation | Result |
+| --- | --- |
+| `a + b`, `a - b`, `-a` | Component-wise `Vec3` arithmetic. |
+| `v * k`, `k * v`, `v / k` | Scale a `Vec3` by an `f32`. |
+| `dot(a, b)`, `cross(a, b)` | Dot product (`f32`) and cross product (`Vec3`). |
+| `length(v)`, `normalize(v)` | Euclidean length, and the unit vector. A zero vector gives NaN components. |
+| `axis_angle(axis, angle)` | The rotation by `angle` radians around a unit `axis`. |
+| `q * r` | The rotation `r`, then `q`. |
+| `q * v` | `v` rotated by the unit quaternion `q`. |
+| `conj(q)` | The inverse of a unit quaternion. |
+| `look_along(forward, up)` | The rotation that points local -Z along `forward`. |
 
 ### Scene data
 

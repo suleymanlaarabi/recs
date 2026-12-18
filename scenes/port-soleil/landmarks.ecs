@@ -1,0 +1,156 @@
+use engine;
+
+// Lookouts, the observatory, the fire station and the pavilion garden.
+prefab Lookout(const offset: f32) : Block {
+    Lighthouse(offset: offset) { position: {-5, 0, 0} }
+    Villa(roof: #287687) { position: {5.6, 0, -5.7} }
+    Kiosk(canvas: #ee5e35) { position: {5, 0, 3} }
+    for x in [-8, -2, 4, 9] {
+        Palm { position: {x, 0, 8} scale: 0.8 }
+        Bench { position: {x, 0, 9.7} }
+    }
+}
+
+prefab Observatory : Block {
+    Cylinder { position: {0, 3, -2} scale: {16, 6, 16} color: #ead9bb }
+    Cylinder { position: {0, 3.8, -2} scale: {16.1, 1.8, 16.1} color: #24496b }
+    Cylinder { position: {0, 5.96, -2} scale: {17, 0.54, 17} color: #c97b3d }
+    for i in 0..16 {
+        Spatial {
+            position: {0, 0, -2}
+            rotation: {0, i * 22.5deg, 0}
+            Trim { position: {0, 3, 8} scale: {0.32, 6, 0.32} }
+        }
+    }
+    Sphere { position: {0, 6, -2} scale: {15.7, 14, 15.7} color: #647abb }
+    Sphere { position: {0, 6, -2} scale: {5, 14.4, 16.1} color: #293d68 }
+    Spatial {
+        position: {0, 6.4, -2}
+        rotation: {48deg, 0, 0}
+        Cylinder { position: {0, 9, 0} scale: {2.8, 7, 2.8} color: #eedfc2 }
+        Cylinder { position: {0, 12.45, 0} scale: {3.4, 1.1, 3.4} color: #ec882a }
+        Cylinder { position: {0, 13.04, 0} scale: {2.8, 0.12, 2.8} color: #174369 }
+    }
+    Entrance { position: {0, 0, 6.2} }
+    for x in [-7, 7] {
+        Pine { position: {x, 0, 5} scale: 1.35 }
+        Bench { position: {x, 0, 8} }
+    }
+}
+
+prefab FireStation : Block {
+    Cube { position: {0, 3, -5} scale: {20, 6, 10} color: #c5392c }
+    Trim { position: {0, 6, -5} scale: {20.6, 0.38, 10.6} }
+    for x in [-7, -2, 3] {
+        Pane { position: {x, 1.84, 0} scale: {4.56, 3.68, 0.17} color: #392f38 }
+        for y in [0.42, 1.22, 2.02, 2.82] {
+            Cube { position: {x, y, 0.1} scale: {4.18, 0.72, 0.18} color: #ee5739 }
+        }
+        Pane { position: {x, 2.04, 0.21} scale: {3.8, 0.42, 0.08} }
+        Room { position: {x, 4.86, 0} scale: {4.2, 1.16, 0.18} }
+    }
+    for x in [-9.5, -4.5, 0.5, 5.5] {
+        RoadPaint { position: {x, 0.02, 5} scale: {0.12, 0.04, 10} }
+    }
+    Cube { position: {7.7, 5.6, -2.6} scale: {4.4, 11.2, 6} color: #aa3125 }
+    Trim { position: {7.7, 11.2, -2.6} scale: {4.9, 0.4, 6.48} }
+    for y in [4.6, 7, 9.4] {
+        Pane { position: {7.7, y, -2.6} scale: {4.5, 1.34, 6.1} }
+    }
+    Entrance { position: {7.7, 0, 0.4} }
+    Hydrant { position: {8, 0, 6} }
+    Spatial {
+        position: {-2, 0, 5}
+        Cube { position: {0, 1, 0} scale: {2.4, 1.24, 6} color: #e8271b }
+        Pane { position: {0, 1.89, 2} scale: {2.36, 0.8, 1.96} }
+        Trim { position: {0, 2.32, 2} scale: {2.52, 0.16, 2.1} }
+        for side in [-1, 1] {
+            Trim { position: {side * 0.44, 1.82, -0.98} scale: {0.13, 0.14, 4.4} }
+            Glow { position: {side * 0.78, 0.83, 3.04} scale: {0.48, 0.34, 0.1} }
+            Cube { position: {side * 0.69, 2.53, 2} scale: {0.58, 0.26, 0.46} color: #26beff }
+            for z in [-2, 2] {
+                Cylinder { position: {side * 1.16, 0.49, z} rotation: {0, 0, 90deg} scale: {0.98, 0.4, 0.98} color: #212a38 }
+            }
+        }
+        for i in 0..8 {
+            Trim { position: {0, 1.82, -3 + i * 0.56} scale: {0.88, 0.1, 0.1} }
+        }
+    }
+}
+
+prefab PavilionGarden : Block {
+    Cube { position: {0, 0.06, 0} scale: {22, 0.12, 22} color: #89b84b }
+    Cylinder { position: {0, 0.14, 4.6} scale: {16, 0.08, 10} color: #289caa }
+    Cube { position: {0, 0.29, 5} scale: {2.8, 0.22, 11} color: #9c542b }
+    for x in [-1.34, 1.34] {
+        Cube { position: {x, 1.17, 5} scale: {0.14, 0.17, 11} color: #ee4632 }
+        for z in [0, 2.5, 5, 7.5, 10] {
+            Cube { position: {x, 0.8, z} scale: {0.18, 0.9, 0.18} color: #b8201b }
+        }
+    }
+    Cube { position: {0, 0.21, -5} scale: {8.78, 0.42, 8.78} color: #777a79 }
+    Cube { position: {0, 0.33, -0.55} scale: {3.8, 0.18, 1.12} color: #beada0 }
+    for i in 0..3 {
+        Spatial {
+            position: {0, 0.42 + i * 3.4, -5}
+            Cube { position: {0, 1.5, 0} scale: {8 - i, 3, 8 - i} color: #a53122 }
+            Cube { position: {0, 0.14, 0} scale: {8.4 - i, 0.28, 8.4 - i} color: #522b26 }
+            Cube { position: {0, 2.67, 0} scale: {9.1 - i, 0.27, 9.1 - i} color: #712d20 }
+            Cube { position: {0, 2.92, 0} scale: {11 - i, 0.24, 11 - i} color: #153947 }
+            Cube { position: {0, 3.16, 0} scale: {9.65 - i, 0.26, 9.65 - i} color: #1b696a }
+            Cube { position: {0, 3.36, 0} scale: {8.4 - i, 0.2, 8.4 - i} color: #205863 }
+            for turn in [0deg, 90deg, 180deg, 270deg] {
+                Spatial {
+                    rotation: {0, turn, 0}
+                    Spatial {
+                        position: {0, 0, 4 - i * 0.5}
+                        Room { position: {0, 1.44, 0} scale: {7.74 - i, 1.82, 0.12} color: #ffe4ad }
+                        for y in [0.56, 1.48, 2.34] {
+                            Cube { position: {0, y, 0.1} scale: {8 - i, 0.095, 0.1} color: #612c22 }
+                        }
+                        for side in [-1, 1] {
+                            for x in [0.45, 1.57, 2.18, 2.72] {
+                                Cube { position: {side * x, 1.44, 0.085} scale: {0.065, 1.82, 0.08} color: #733220 }
+                            }
+                            Cube { position: {side * 1.08, 1.38, 0.12} scale: {0.22, 2.54, 0.32} color: #dc4020 }
+                        }
+                        Cube { position: {3.95 - i * 0.5, 1.39, 0} scale: {0.38, 2.62, 0.38} color: #dc4020 }
+                        for x in [-2.4, -1.08, 1.08, 2.4] {
+                            Cube { position: {x, 2.52, 0.38} scale: {0.3, 0.26, 1.1} color: #d74425 }
+                            Cube { position: {x, 2.52, 0.94} scale: {0.23, 0.2, 0.06} color: #ffb631 }
+                        }
+                        Cube { position: {0, 3.19, 0.82} rotation: {16deg, 0, 0} scale: {8.12 - i, 0.18, 1.53} color: #257578 }
+                        Cube { position: {0, 2.99, 1.52} scale: {11.16 - i, 0.12, 0.16} color: #103743 }
+                        Sphere { position: {5.51 - i * 0.5, 3.4, 1.51} scale: 0.31 color: #ffb631 }
+                        Cube { position: {4.96 - i * 0.5, 3.19, 1.51} rotation: {0, 0, 19deg} scale: {1.38, 0.18, 0.24} color: #174e57 }
+                        Cube { position: {-4.96 + i * 0.5, 3.19, 1.51} rotation: {0, 0, -19deg} scale: {1.38, 0.18, 0.24} color: #174e57 }
+                    }
+                }
+            }
+        }
+    }
+    TriangularPrism { position: {0, 11.55, -5} rotation: {-90deg, 0, 0} scale: {6.5, 5.3, 1.96} color: #a5361e }
+    for side in [-1, 1] {
+        Cube { position: {side * 1.8, 11.55, -5} rotation: {0, 0, side * -30deg} scale: {4.22, 0.24, 6.62} color: #164a58 }
+        Cube { position: {0, 11.06, -5 + side * 2.68} scale: {4.1, 0.15, 0.14} color: #ffc446 }
+        Cube { position: {side * 1.62, 2.76, -0.45} scale: {0.06, 0.73, 0.06} color: #482e29 }
+        Sphere { position: {side * 1.62, 2.19, -0.45} scale: {0.49, 0.69, 0.49} color: #ff5726 }
+        Glow { position: {side * 1.62, 1.85, -0.45} scale: {0.18, 0.12, 0.18} }
+    }
+    Cube { position: {0, 12.64, -5} scale: {0.36, 0.3, 6.95} color: #133944 }
+    Cylinder { position: {0, 13.28, -5} scale: {0.14, 1.34, 0.14} color: #ffbf36 }
+    for i in 0..4 {
+        Cylinder { position: {0, 12.86 + i * 0.24, -5} scale: {0.86 - i * 0.16, 0.12, 0.86 - i * 0.16} color: #ffc446 }
+    }
+    Sphere { position: {0, 14, -5} scale: 0.35 color: #ffc446 }
+    Cube { position: {0, 1.44, -0.78} scale: {1.96, 2.04, 0.22} color: #522923 }
+    for side in [-1, 1] {
+        Cube { position: {side * 0.48, 1.42, -0.64} scale: {0.89, 1.83, 0.1} color: #b7341d }
+        Sphere { position: {side * 0.16, 1.32, -0.56} scale: 0.16 color: #ffc446 }
+    }
+    for x in [-9, 9] {
+        for z in [-8, -1, 7] {
+            Tree(leaf: #ffacc3, shade: #d65b84) { position: {x, 0.12, z} scale: 1.27 }
+        }
+    }
+}

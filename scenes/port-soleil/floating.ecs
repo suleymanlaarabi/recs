@@ -3,7 +3,7 @@ use animation;
 // Store the phase as a unit vector so each hull only needs dot products.
 struct FloatMotion(wave: SinCos, height: f32, tilt: f32)
 query Bobbing(p: Transform3d, m: FloatMotion)
-system Swell after AdvanceAnimation {
+system Swell {
     let a = sin_cos(cycle_fraction(4.8) * 360deg);
     let b = sin_cos(cycle_fraction(7.2) * 360deg);
     for &mut p, m in Bobbing {

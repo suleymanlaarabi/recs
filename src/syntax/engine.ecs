@@ -363,3 +363,39 @@ inline const fn smoothstep64(a: f64, b: f64, x: f64) -> f64 {
     let t = min(1, max(0, (x - a) / (b - a)));
     return t * t * (3 - 2 * t);
 }
+
+// Vector and rotation math. Every operation is inline and branch-free.
+inline const operator + (a: Vec3, b: Vec3) -> Vec3 { return Vec3 {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline const operator - (a: Vec3, b: Vec3) -> Vec3 { return Vec3 {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline const operator - (a: Vec3) -> Vec3 { return Vec3 {-a.x, -a.y, -a.z}; }
+inline const operator * (a: Vec3, k: f32) -> Vec3 { return Vec3 {a.x * k, a.y * k, a.z * k}; }
+inline const operator * (k: f32, a: Vec3) -> Vec3 { return Vec3 {a.x * k, a.y * k, a.z * k}; }
+inline const operator / (a: Vec3, k: f32) -> Vec3 { return a * (1 / k); }
+inline const fn dot(a: Vec3, b: Vec3) -> f32 { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline const fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3 {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline const fn length(a: Vec3) -> f32 { return sqrt(dot(a, a)); }
+inline const fn normalize(a: Vec3) -> Vec3 { return a * (1 / length(a)); }
+// Hamilton product: `a * b` applies `b` first, then `a`.
+inline const operator * (a: Quat, b: Quat) -> Quat {
+    return Quat {
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    };
+}
+// Rotate a vector by a unit quaternion with two cross products.
+inline const operator * (q: Quat, v: Vec3) -> Vec3 {
+    let u = Vec3 {q.x, q.y, q.z};
+    let t = 2 * cross(u, v);
+    return v + q.w * t + cross(u, t);
+}
+inline const fn conj(q: Quat) -> Quat { return Quat {-q.x, -q.y, -q.z, q.w}; }
+// `axis` must have unit length.
+inline const fn axis_angle(axis: Vec3, angle: f32) -> Quat {
+    let half = sin_cos(angle * 0.5);
+    return Quat {axis.x * half.s, axis.y * half.s, axis.z * half.s, half.c};
+}
+inline const fn look_along(forward: Vec3, up: Vec3) -> Quat { return look_at(Vec3 {}, forward, up); }

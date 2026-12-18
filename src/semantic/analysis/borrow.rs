@@ -458,10 +458,12 @@ impl Pass<'_> {
         | (AccessRoot::Data { data, .. }, AccessRoot::Parameter(local)) = (left.root, right.root)
             && let Type::Record(ty) = self.hir.locals[local.index()].ty
             && ty != data
-            && self.hir.declarations[data.index()]
-                .fields
-                .clone()
-                .all(|i| !matches!(self.hir.fields[i as usize].ty, Type::Record(_)))
+            && self.hir.declarations[data.index()].fields.clone().all(|i| {
+                !matches!(
+                    self.hir.fields[i as usize].ty,
+                    Type::Record(_) | Type::Array(_)
+                )
+            })
         {
             return;
         }

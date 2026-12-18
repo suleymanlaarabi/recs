@@ -30,6 +30,14 @@ impl<T: TokenStream> Parser<'_, T> {
         self.symbols.get(text) == Some(&name.symbol)
     }
 
+    /// Whether `name` was made by `fresh`. Such names share the `_` source.
+    pub(super) fn generated(&self, name: Name) -> bool {
+        self.symbols.get("_").is_some_and(|&placeholder| {
+            placeholder != name.symbol
+                && self.ast.symbols[placeholder.index()] == self.ast.symbols[name.symbol.index()]
+        })
+    }
+
     pub(super) fn substitute(&mut self, id: ExprId, bindings: &Bindings) -> ExprId {
         if bindings.is_empty() {
             return id;
@@ -90,6 +98,50 @@ impl<T: TokenStream> Parser<'_, T> {
                         }
                         Expr::String(self.ast.parts.store(parts))
                     }
+                    Expr::Array(items) => {
+                        let mut items = self.ast.args(items).to_vec();
+                        for item in &mut items {
+                            *item = self.substitute(*item, bindings);
+                        }
+                        Expr::Array(self.ast.args.store(items))
+                    }
+                    Expr::Repeat { value, count } => Expr::Repeat {
+                        value: sub(value),
+                        count: sub(count),
+                    },
+                    Expr::Index { base, index } => Expr::Index {
+                        base: sub(base),
+                        index: sub(index),
+                    },
+                    Expr::Pair { relation, target } => Expr::Pair {
+                        relation,
+                        target: sub(target),
+                    },
+                    // `table[d]` parses as a component key. A bound name
+                    // makes it an index.
+                    Expr::Access {
+                        base,
+                        key: WorldKey::Component(name),
+                    } => match bindings.get(&name.symbol) {
+                        Some(&index) => Expr::Index {
+                            base: sub(base),
+                            index,
+                        },
+                        None => Expr::Access {
+                            base: sub(base),
+                            key: WorldKey::Component(name),
+                        },
+                    },
+                    Expr::Access {
+                        base,
+                        key: WorldKey::Pair { relation, target },
+                    } => Expr::Access {
+                        base: sub(base),
+                        key: WorldKey::Pair {
+                            relation,
+                            target: sub(target),
+                        },
+                    },
                     _ => kind,
                 };
                 self.node(span, kind)

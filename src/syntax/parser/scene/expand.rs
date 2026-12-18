@@ -26,6 +26,8 @@ struct Expansion {
     varying_shape: bool,
     slots: usize,
     sets: Vec<InstanceSet>,
+    /// Whether a prefab's children mention `self`, by prefab name.
+    uses_self: HashMap<Symbol, bool>,
 }
 
 #[derive(Default)]
@@ -375,6 +377,16 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.issue(scene.name.span, "missing required prefab argument");
                 continue;
             };
+            // A generated entity name, such as `self` of a repeated instance,
+            // only exists in its own expansion: substitute it directly.
+            if let Expr::Name(target) = self.ast.expression(value).kind
+                && self.generated(target)
+            {
+                if bindings.insert(param.name.symbol, value).is_some() {
+                    self.issue(param.name.span, "duplicate prefab parameter");
+                }
+                continue;
+            }
             let span = self.ast.expression(value).span;
             let name = self.fresh(span);
             if expansion.in_set && self.varies(value, &expansion.varying) {
@@ -421,6 +433,7 @@ impl<T: TokenStream> Parser<'_, T> {
         scene: &Scene,
         base: Option<Name>,
         scope: &Scope,
+        root: Name,
     ) -> Instance {
         let mut instance = Instance {
             base,
@@ -470,6 +483,14 @@ impl<T: TokenStream> Parser<'_, T> {
                 Self::overlay(&mut inherited, entries);
             }
             if !prefab.children.is_empty() {
+                let mut bindings = bindings;
+                // `self` in a prefab's descendants names the instance root.
+                if let Some(&symbol) = self.symbols.get("self")
+                    && self.uses_self(expansion, &prefab, symbol)
+                {
+                    let target = self.node(root.span, Expr::Name(root));
+                    bindings.insert(symbol, target);
+                }
                 instance.children.push((prefab, bindings));
             }
         }
@@ -593,6 +614,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 span,
                 name: ty,
                 mode: PassMode::Value,
+                dims: Default::default(),
             },
             value,
         );
@@ -666,7 +688,7 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             scene.name
         };
-        let mut instance = self.instance(expansion, scene, base, scope);
+        let mut instance = self.instance(expansion, scene, base, scope, name);
         if let Some(parent) = scope.parent {
             if !anonymous
                 && !self.is(scene.name, "_")
@@ -732,6 +754,76 @@ impl<T: TokenStream> Parser<'_, T> {
                 });
             }
         }
+    }
+
+    fn uses_self(&self, expansion: &mut Expansion, prefab: &Scene, symbol: Symbol) -> bool {
+        if let Some(&known) = expansion.uses_self.get(&prefab.name.symbol) {
+            return known;
+        }
+        let mut pending: Vec<&Item> = prefab.children.iter().collect();
+        let mut exprs = Vec::new();
+        while let Some(item) = pending.pop() {
+            match item {
+                Item::Entity(scene) => {
+                    exprs.extend(scene.args.iter().map(|arg| arg.value));
+                    for entry in self.ast.entries(scene.entries) {
+                        if let WorldKey::Pair { target, .. } = entry.key {
+                            exprs.push(target);
+                        }
+                        exprs.extend(entry.value);
+                    }
+                    pending.extend(&scene.children);
+                }
+                Item::With(entries, items) => {
+                    exprs.extend(entries.iter().filter_map(|entry| entry.value));
+                    pending.extend(items);
+                }
+                Item::Repeat(_, _, items) => pending.extend(items),
+            }
+        }
+        let found = exprs.into_iter().any(|expr| self.mentions(expr, symbol));
+        expansion.uses_self.insert(prefab.name.symbol, found);
+        found
+    }
+
+    /// Whether an expression names `symbol`.
+    fn mentions(&self, expr: ExprId, symbol: Symbol) -> bool {
+        let mut pending = vec![expr];
+        while let Some(id) = pending.pop() {
+            match self.ast.expression(id).kind {
+                Expr::Name(name) => {
+                    if name.symbol == symbol {
+                        return true;
+                    }
+                }
+                Expr::Group(v)
+                | Expr::Unary { arg: v, .. }
+                | Expr::Cast { value: v, .. }
+                | Expr::Member { base: v, .. }
+                | Expr::Pair { target: v, .. }
+                | Expr::Access { base: v, .. } => pending.push(v),
+                Expr::Binary { left, right, .. }
+                | Expr::Index {
+                    base: left,
+                    index: right,
+                } => pending.extend([left, right]),
+                Expr::Repeat { value, count } => pending.extend([value, count]),
+                Expr::Call { args: items, .. } | Expr::Array(items) => {
+                    pending.extend(self.ast.args(items))
+                }
+                Expr::Record { fields, .. } => {
+                    pending.extend(self.ast.values(fields).iter().map(|field| field.value))
+                }
+                Expr::String(parts) => {
+                    pending.extend(self.ast.parts(parts).iter().filter_map(|part| match part {
+                        StringPart::Interpolation(v) => Some(*v),
+                        _ => None,
+                    }))
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn items(
@@ -1065,6 +1157,7 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             name: self.known_name("entity", span),
             mode: PassMode::Value,
+            dims: Default::default(),
         };
         let params = self.ast.fields.store(constructor.params);
         let mut statements = constructor.statements;
@@ -1119,6 +1212,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 name: function,
                 constant: false,
                 inline: false,
+                operator: None,
                 params,
                 result: Some(ty),
                 body,

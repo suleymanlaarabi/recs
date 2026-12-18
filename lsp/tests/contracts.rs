@@ -75,6 +75,9 @@ fn completion_follows_role_expected_type_and_incomplete_code() {
     }
     assert!(labels("system A { let e = sp§").iter().any(|l| l == "spawn"), "expression keyword");
     assert!(labels("system A { let e = spawn { He§").iter().any(|l| l.starts_with("Health")), "spawn component");
+    let engine = labels("use engine;\nsystem A { let e = § }");
+    assert!(engine.iter().any(|l| l == "sqrt"), "{engine:?}");
+    assert!(!engine.iter().any(|l| l.starts_with(['+', '-', '*', '/'])), "operators: {engine:?}");
     assert!(labels("// s§").is_empty(), "line comment");
     assert!(labels("/* // */ s§").iter().any(|l| l == "system"), "closed block comment");
     // A condition expects bool: state variants rank before the u32 global.

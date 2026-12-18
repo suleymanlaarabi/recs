@@ -131,6 +131,15 @@ impl Verify<'_, '_> {
                     | DeclarationKind::Relation { .. }
                     | DeclarationKind::Projection
             ),
+            Type::Enum(id) => matches!(self.kind(at, id)?, DeclarationKind::Enum),
+            Type::Array(id) => {
+                let array = at.get(&self.hir.arrays, id.index())?;
+                self.ty(at, array.element)?;
+                array.length > 0
+                    && array.index.is_none_or(|index| {
+                        self.hir.declarations[index.index()].variants.len() == array.length as usize
+                    })
+            }
             Type::Error => false,
             _ => true,
         };

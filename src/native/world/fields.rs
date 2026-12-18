@@ -99,6 +99,11 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                     record |= field.replace(member).is_some();
                     place = base;
                 }
+                // Elements stay in their record: do not split this component.
+                Address::Index(base, _) => {
+                    record = true;
+                    place = base;
+                }
             }
         };
         let Some(local) =

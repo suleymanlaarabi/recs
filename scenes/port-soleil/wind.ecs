@@ -1,3 +1,4 @@
+use kit;
 use animation;
 
 // World wind is sampled once, including the slow change of bearing.
@@ -29,7 +30,7 @@ system PrimeChimneys in Startup {
     }
 }
 
-system SeaBreeze every 100ms after AdvanceAnimation {
+system SeaBreeze every 100ms {
     wind_heading = 54deg + 32deg*sin_cos(cycle_fraction(137)*360deg).s;
     wind_speed = 6 + 4.1*sin_cos(cycle_fraction(39)*360deg).s
                    + 1.4*sin_cos(cycle_fraction(6.7)*360deg).s;
@@ -43,8 +44,9 @@ system SeaBreeze every 100ms after AdvanceAnimation {
     }
 }
 
-struct Rotor(angle: f32, speed: f32, gain: f32, response: f32)
-query Rotors(p: Transform3d, drive: Rotor)
+// A rotor eases its spin rate toward the wind. The kit turns it.
+struct Rotor(gain: f32, response: f32)
+query Rotors(spin: Spin, drive: Rotor)
 tag Nacelle()
 query Nacelles(p: Transform3d, Nacelle)
 mut bearing_angle: f32 = 54deg;
@@ -53,11 +55,9 @@ system SpinRotors after SeaBreeze {
     bearing_angle += (wind_heading-bearing_angle)*min(1,dt*0.4);
     let yaw = rotation_euler(0,bearing_angle+180deg,0);
     for &mut p in Nacelles { p.rotation = yaw; }
-    for &mut p, &mut drive in Rotors {
+    for &mut spin, drive in Rotors {
         let target = min(9,max(0,wind_speed-1.6))*drive.gain;
-        drive.speed += (target-drive.speed)*min(1,dt*drive.response);
-        drive.angle = (drive.angle+dt*drive.speed)%360deg;
-        p.rotation = rotation_euler(0,0,drive.angle);
+        spin.rate += (target-spin.rate)*min(1,dt*drive.response);
     }
 }
 
@@ -90,7 +90,8 @@ prefab Offshore(const offset: f32, gain: f32) : Spatial {
         Glow { position: {0,1.28,-2.4} scale: 0.32 color: #fe4827 }
         Spatial {
             position: {0,0,2.45}
-            Rotor: {offset,36deg,gain,0.48}
+            Rotor: {gain,0.48}
+            Spin: {{0,0,1},36deg,offset}
             Sphere { scale: {2.5,2.5,3} color: #e6eff2 }
             for i in 0..3 {
                 Spatial {

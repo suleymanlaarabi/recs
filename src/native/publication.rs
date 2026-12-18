@@ -1074,7 +1074,7 @@ impl Plan {
                 let mut base = place;
                 let binding = loop {
                     match module.places[base].address {
-                        Address::Field(place, _) => base = place.0,
+                        Address::Field(place, _) | Address::Index(place, _) => base = place.0,
                         Address::Local(local) => break bindings[local.index()],
                         Address::Global(_) => break None,
                     }
@@ -1127,7 +1127,7 @@ impl Plan {
                     match module.places[place.0].address {
                         Address::Local(local) => break local,
                         Address::Global(_) => break LocalId(u32::MAX),
-                        Address::Field(base, _) => place = base,
+                        Address::Field(base, _) | Address::Index(base, _) => place = base,
                     }
                 };
                 if local.0 == u32::MAX {
@@ -1518,6 +1518,11 @@ impl Plan {
                                     }
                                     Address::Field(base, field) => {
                                         fields.push(field);
+                                        place = base;
+                                    }
+                                    // Any element may be read: keep the array's path.
+                                    Address::Index(base, _) => {
+                                        fields.clear();
                                         place = base;
                                     }
                                 }

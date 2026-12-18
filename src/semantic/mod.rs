@@ -166,6 +166,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         active: Vec::new(),
         binary_stack: Vec::new(),
         cast_stack: Vec::new(),
+        operators: HashMap::new(),
+        array_ids: HashMap::new(),
     };
     checker
         .hir
@@ -207,7 +209,7 @@ pub(crate) fn scene_bound(
     if checker.diagnostics.is_empty() {
         let mut evaluator =
             eval::Evaluator::new(checker.hir.values.len(), checker.has_constant_functions);
-        if let Some(result) = evaluator.evaluate(&mut checker, value, true)
+        if let Some(result) = evaluator.evaluate(&mut checker, value)
             && let Constant::Int(number) = checker.hir.constants[result.index()]
             && let Ok(bound) = u32::try_from(number)
         {
@@ -307,6 +309,10 @@ struct Checker<'a, 's> {
     active: Vec<DeclId>,
     binary_stack: Vec<BinaryFrame>,
     cast_stack: Vec<(Span, Name)>,
+    /// Operator overloads by operator and operand types. Negation has no
+    /// right operand.
+    operators: HashMap<(Binary, Type, Option<Type>), DeclId>,
+    array_ids: HashMap<ArrayType, ArrayId>,
 }
 
 impl Checker<'_, '_> {
@@ -370,6 +376,11 @@ impl Checker<'_, '_> {
         if let Some(ty) = primitive(self.spelling(name)) {
             return ty;
         }
+        if let Some(id) = self.find(name)
+            && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
+        {
+            return Type::Enum(id);
+        }
         self.expect_decl(name, "a value type", |decl| {
             matches!(
                 decl,
@@ -390,7 +401,121 @@ impl Checker<'_, '_> {
                 "references are allowed only in parameter types",
             );
         }
-        self.type_name(ty.name)
+        let mut result = self.type_name(ty.name);
+        for &dim in self.ast.args(ty.dims) {
+            let Some((length, index)) = self.array_dim(dim) else {
+                result = Type::Error;
+                continue;
+            };
+            result = self.array_type(ty.span, result, length, index);
+        }
+        result
+    }
+
+    /// The value of an integer constant. Array types are resolved before the
+    /// constants are prepared, so the constant is evaluated on demand.
+    fn constant_int(&mut self, id: DeclId) -> Option<i128> {
+        if self.hir.declarations[id.index()].initial_value.is_none() {
+            self.resolve_constant(id);
+            let value = self.hir.declarations[id.index()].value?;
+            let mut evaluator =
+                eval::Evaluator::new(self.hir.values.len(), self.has_constant_functions);
+            self.hir.declarations[id.index()].initial_value = evaluator.evaluate(self, value);
+        }
+        let value = self.hir.declarations[id.index()].initial_value?;
+        match self.hir.constants[value.index()] {
+            Constant::Int(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Resolves a constant early, with its declared type.
+    fn resolve_constant(&mut self, id: DeclId) {
+        if let Decl::Global { ty: Some(ty), .. } = self.ast.declaration(id).kind
+            && self.hir.declarations[id.index()].result.is_none()
+        {
+            self.hir.declarations[id.index()].result = Some(self.type_ref(ty, false));
+        }
+        self.resolve(id);
+    }
+
+    /// An array length: an integer literal, an integer constant or an enum.
+    fn array_dim(&mut self, dim: ExprId) -> Option<(u32, Option<DeclId>)> {
+        let node = *self.ast.expression(dim);
+        let length = match node.kind {
+            Expr::Name(name) => match self.find(name) {
+                Some(id) if matches!(self.ast.declaration(id).kind, Decl::Enum { .. }) => {
+                    let count = self.hir.declarations[id.index()].variants.len();
+                    return Some((count as u32, Some(id)));
+                }
+                Some(id)
+                    if matches!(
+                        self.ast.declaration(id).kind,
+                        Decl::Global { mutable: false, .. }
+                    ) =>
+                {
+                    self.constant_int(id)
+                }
+                _ => None,
+            },
+            Expr::Number(number) => crate::syntax::engine::literal_text(self.source, node.span)
+                .and_then(|text| {
+                    numeric::literal(
+                        text,
+                        number,
+                        Type::Int {
+                            signed: false,
+                            bits: 32,
+                        },
+                        false,
+                    )
+                })
+                .and_then(|value| match value {
+                    Constant::Int(value) => Some(value),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        match length {
+            Some(length @ 1..=65536) => Some((length as u32, None)),
+            _ => {
+                self.error(
+                    "E347",
+                    node.span,
+                    "an array length is an integer from 1 to 65536 or an enum",
+                );
+                None
+            }
+        }
+    }
+
+    /// Intern an array type. Elements are plain data, so arrays copy by value.
+    fn array_type(
+        &mut self,
+        span: Span,
+        element: Type,
+        length: u32,
+        index: Option<DeclId>,
+    ) -> Type {
+        if element == Type::Error {
+            return Type::Error;
+        }
+        if self.owns_string(element) {
+            self.error("E347", span, "array elements cannot own strings");
+            return Type::Error;
+        }
+        let key = ArrayType {
+            element,
+            length,
+            index,
+        };
+        if let Some(&id) = self.array_ids.get(&key) {
+            return Type::Array(id);
+        }
+        let id = ArrayId(self.hir.arrays.len() as u32);
+        self.hir.arrays.push(key);
+        self.array_ids.insert(key, id);
+        Type::Array(id)
     }
 
     fn collect(&mut self) {
@@ -409,6 +534,7 @@ impl Checker<'_, '_> {
                 Decl::Function { .. } => DeclarationKind::Function,
                 Decl::Query { .. } => DeclarationKind::Query,
                 Decl::State { .. } => DeclarationKind::State,
+                Decl::Enum { .. } => DeclarationKind::Enum,
                 Decl::Phase { .. } => DeclarationKind::Phase,
                 Decl::System { .. } => DeclarationKind::System,
                 Decl::Handler { .. } => DeclarationKind::Handler,
@@ -419,6 +545,16 @@ impl Checker<'_, '_> {
                 span: node.span,
                 kind,
             });
+            if let Decl::Function {
+                name,
+                operator: Some(_),
+                ..
+            } = node.kind
+            {
+                // Operators are found by their operand types, never by name.
+                self.hir.declarations[id.index()].name = Some(name.span);
+                continue;
+            }
             if let Some(name) = decl_name(node.kind) {
                 self.hir.declarations[id.index()].name = Some(name.span);
                 let builtin = ast.spelling(self.source, name.symbol).unwrap();
@@ -541,6 +677,28 @@ impl Checker<'_, '_> {
                 }
             }
         }
+        // Variants come first: a field type such as `[T; Enum]` needs their count.
+        for (id, node) in ast.declarations() {
+            let (Decl::Enum { variants, .. } | Decl::State { variants, .. }) = node.kind else {
+                continue;
+            };
+            let variants = ast.variants(variants);
+            if matches!(node.kind, Decl::Enum { .. }) && variants.len() > 256 {
+                self.error(
+                    "E345",
+                    variants[256].span,
+                    "an enum has at most 256 variants",
+                );
+            }
+            let start = self.hir.variants.len() as u32;
+            for (index, name) in variants.iter().enumerate() {
+                self.member(id, *name, index as u32);
+                self.hir.variants.push(name.span);
+                let text = self.spelling(*name).into();
+                self.hir.variant_names.push(text);
+            }
+            self.hir.declarations[id.index()].variants = start..self.hir.variants.len() as u32;
+        }
         for (id, node) in ast.declarations() {
             let start = self.hir.fields.len() as u32;
             match node.kind {
@@ -562,16 +720,10 @@ impl Checker<'_, '_> {
                         self.projection_exprs[id.index()] = Some(field.value);
                     }
                 }
-                Decl::State { variants, .. } => {
-                    let start = self.hir.variants.len() as u32;
-                    for (index, name) in ast.variants(variants).iter().enumerate() {
-                        self.member(id, *name, index as u32);
-                        self.hir.variants.push(name.span);
-                    }
-                    self.hir.declarations[id.index()].variants =
-                        start..self.hir.variants.len() as u32;
-                }
-                Decl::Function { result, .. } | Decl::Global { ty: result, .. } => {
+                // An array length may have resolved a constant already.
+                Decl::Function { result, .. } | Decl::Global { ty: result, .. }
+                    if self.hir.declarations[id.index()].result.is_none() =>
+                {
                     self.hir.declarations[id.index()].result =
                         result.map(|ty| self.type_ref(ty, false));
                 }
@@ -611,6 +763,81 @@ impl Checker<'_, '_> {
                 self.hir.declarations[id.index()].parameters = start..self.hir.locals.len() as u32;
             }
         }
+        for (id, node) in ast.declarations() {
+            if let Decl::Function {
+                name,
+                operator: Some(op),
+                params,
+                result,
+                ..
+            } = node.kind
+            {
+                self.declare_operator(id, name, op, ast.fields(params), result.is_some());
+            }
+        }
+    }
+
+    fn declare_operator(
+        &mut self,
+        id: DeclId,
+        name: Name,
+        op: Binary,
+        params: &[ast::Field],
+        has_result: bool,
+    ) {
+        let types: Vec<Type> = self.hir.declarations[id.index()]
+            .parameters
+            .clone()
+            .map(|param| self.hir.locals[param as usize].ty)
+            .collect();
+        if !has_result {
+            self.error("E343", name.span, "an operator needs a result type")
+        }
+        for param in params {
+            if !matches!(param.ty.mode, PassMode::Value) {
+                self.error(
+                    "E343",
+                    param.ty.name.span,
+                    "operator parameters are passed by value",
+                );
+            }
+        }
+        let (left, right) = match (op, types.as_slice()) {
+            (Binary::Subtract, &[operand]) => (operand, None),
+            (_, &[left, right]) => (left, Some(right)),
+            _ => {
+                let expected = if op == Binary::Subtract {
+                    "one or two parameters"
+                } else {
+                    "two parameters"
+                };
+                self.error("E343", name.span, format!("this operator takes {expected}"));
+                return;
+            }
+        };
+        if left == Type::Error || right == Some(Type::Error) {
+            return;
+        }
+        let user_type = |ty: Type| matches!(ty, Type::Record(_));
+        if !user_type(left) && !right.is_some_and(user_type) {
+            self.error(
+                "E343",
+                name.span,
+                "an operator needs a struct operand; built-in operators cannot be redefined",
+            );
+            return;
+        }
+        let op = if right.is_none() {
+            Binary::Subtract
+        } else {
+            op
+        };
+        if let Some(&first) = self.operators.get(&(op, left, right)) {
+            let previous = self.hir.declarations[first.index()].name.unwrap();
+            self.duplicate(name.span, previous);
+            return;
+        }
+        self.operators.insert((op, left, right), id);
     }
 
     fn member(&mut self, id: DeclId, name: Name, index: u32) {
@@ -620,7 +847,9 @@ impl Checker<'_, '_> {
                 entry.insert(index);
             }
             Entry::Occupied(entry) => {
-                let previous = if let Decl::State { variants, .. } = self.ast.declaration(id).kind {
+                let previous = if let Decl::State { variants, .. } | Decl::Enum { variants, .. } =
+                    self.ast.declaration(id).kind
+                {
                     self.ast.variants(variants)[*entry.get() as usize].span
                 } else {
                     self.hir.fields[*entry.get() as usize].span
@@ -713,9 +942,18 @@ impl Checker<'_, '_> {
                 format!("{}{bits}", if signed { 'i' } else { 'u' }).into()
             }
             Type::Float { bits } => format!("f{bits}").into(),
-            Type::Record(id) => self
+            Type::Record(id) | Type::Enum(id) => self
                 .spelling(decl_name(self.ast.declaration(id).kind).unwrap())
                 .into(),
+            Type::Array(id) => {
+                let array = self.hir.arrays[id.index()];
+                let element = self.type_label(array.element);
+                match array.index {
+                    Some(index) => format!("[{element}; {}]", self.type_label(Type::Enum(index))),
+                    None => format!("[{element}; {}]", array.length),
+                }
+                .into()
+            }
             Type::Error => "<invalid type>".into(),
         }
     }
@@ -755,6 +993,7 @@ fn decl_name(decl: Decl) -> Option<Name> {
         | Decl::Function { name, .. }
         | Decl::Query { name, .. }
         | Decl::State { name, .. }
+        | Decl::Enum { name, .. }
         | Decl::Phase { name, .. }
         | Decl::System { name, .. }
         | Decl::Derive { name, .. }

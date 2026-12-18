@@ -18,28 +18,64 @@ pub use analysis::*;
 pub use verify::VerificationError;
 pub(crate) use verify::scope_intervals;
 
-ids!(ValueId, FieldId, LocalId, QueryId, FlowId, ConstantId);
+ids!(
+    ValueId, FieldId, LocalId, QueryId, FlowId, ConstantId, ArrayId
+);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl ArrayId {
+    pub fn new(index: usize) -> Self {
+        Self(index as u32)
+    }
+}
+
+/// A fixed array type. Types are interned, so equal shapes share one id.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ArrayType {
+    pub element: Type,
+    pub length: u32,
+    /// The enum that indexes the array, for `[T; Enum]`.
+    pub index: Option<DeclId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Type {
     Unit,
     Bool,
     String,
     Duration,
     Entity,
-    Int { signed: bool, bits: u8 },
-    Float { bits: u8 },
+    Int {
+        signed: bool,
+        bits: u8,
+    },
+    Float {
+        bits: u8,
+    },
     Record(DeclId),
+    /// One byte holding a variant index. An enum has at most 256 variants.
+    Enum(DeclId),
+    /// Inline fixed-length storage, see `Hir::arrays`.
+    Array(ArrayId),
     Error,
 }
 
 impl Type {
     pub(crate) fn is_formattable(self) -> bool {
-        self.is_numeric() || matches!(self, Self::Bool | Self::String)
+        self.is_numeric() || matches!(self, Self::Bool | Self::String | Self::Enum(_))
     }
 
     pub(crate) fn is_numeric(self) -> bool {
         matches!(self, Self::Int { .. } | Self::Float { .. } | Self::Duration)
+    }
+
+    /// `as` converts between numbers, and between an enum and an integer
+    /// by variant index.
+    pub(crate) fn converts_to(self, target: Self) -> bool {
+        match (self, target) {
+            (Self::Enum(_), Self::Enum(_)) => self == target,
+            (Self::Enum(_), other) | (other, Self::Enum(_)) => matches!(other, Self::Int { .. }),
+            _ => self.is_numeric() && target.is_numeric(),
+        }
     }
 }
 
@@ -88,6 +124,11 @@ pub enum Constant {
         owner: DeclId,
         fields: std::ops::Range<u32>,
     },
+    /// Items in `constant_fields`.
+    Array {
+        ty: ArrayId,
+        items: std::ops::Range<u32>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +170,12 @@ pub enum Operation {
         elapsed: bool,
     },
     Field(ValueId, FieldId),
+    /// An array element. `checked` marks an integer index not proved in range.
+    Index {
+        base: ValueId,
+        index: ValueId,
+        checked: bool,
+    },
     Access(ValueId, Key),
     Unary(Unary, ValueId),
     Binary(Binary, ValueId, ValueId),
@@ -147,6 +194,10 @@ pub enum Operation {
         newline: bool,
     },
     Record(std::ops::Range<u32>),
+    /// Array items, in `operands`.
+    Array(std::ops::Range<u32>),
+    /// One value copied into every element.
+    Repeat(ValueId),
     Default(FieldId),
     /// Evaluate overrides and reserve a handle before deferred insertion.
     Spawn(Option<DeclId>, std::ops::Range<u32>),
@@ -350,6 +401,7 @@ pub enum DeclarationKind {
     Function,
     Query,
     State,
+    Enum,
     Phase,
     System,
     Handler,
@@ -459,6 +511,9 @@ pub struct Hir {
     pub constant_fields: Vec<ConstantId>,
     pub declaration_info: Vec<Node<DeclarationKind>>,
     pub variants: Vec<Span>,
+    /// Variant spellings, parallel to `variants`; formatting an enum prints them.
+    pub variant_names: Vec<Box<str>>,
+    pub arrays: Vec<ArrayType>,
     pub orders: Vec<Node<(crate::syntax::ast::Direction, OrderTarget)>>,
     pub call_groups: Vec<u32>,
 }
@@ -697,6 +752,7 @@ pub enum RuntimeCheck {
     NumericConversion,
     AddAtPublication,
     SpawnAtPublication,
+    IndexBounds,
 }
 
 impl Value {
@@ -715,9 +771,12 @@ impl Value {
             ) if matches!(self.ty, Type::Int { .. } | Type::Duration) => {
                 Some(RuntimeCheck::CheckedArithmetic)
             }
-            Operation::Cast(_) if matches!(self.ty, Type::Int { .. } | Type::Duration) => {
+            Operation::Cast(_)
+                if matches!(self.ty, Type::Int { .. } | Type::Duration | Type::Enum(_)) =>
+            {
                 Some(RuntimeCheck::NumericConversion)
             }
+            Operation::Index { checked: true, .. } => Some(RuntimeCheck::IndexBounds),
             Operation::Add(..) => Some(RuntimeCheck::AddAtPublication),
             Operation::Spawn(..) => Some(RuntimeCheck::SpawnAtPublication),
             _ => None,
@@ -741,6 +800,22 @@ impl Flow {
 }
 
 impl Hir {
+    /// The spelling of an enum variant.
+    pub fn variant_name(&self, id: DeclId, index: i128) -> &str {
+        let range = &self.declarations[id.index()].variants;
+        &self.variant_names[range.start as usize + index as usize]
+    }
+
+    /// Integer bounds of an integer, duration or enum type.
+    pub fn integer_range(&self, ty: Type) -> Option<(i128, i128)> {
+        Some(match ty {
+            Type::Int { signed, bits } => integer_bounds(signed, bits),
+            Type::Duration => (0, u64::MAX as i128),
+            Type::Enum(id) => (0, self.declarations[id.index()].variants.len() as i128 - 1),
+            _ => return None,
+        })
+    }
+
     /// The one-argument form of an engine keyboard function.
     pub fn primary_key_overload(&self, name: &str) -> Option<DeclId> {
         self.engine.as_ref()?.primary_keys.get(name).copied()

@@ -98,13 +98,7 @@ query Q(d: Data, (Parent, = b))
 
     // Query bindings never resolve to a global entity of the same name.
     let hir = valid(
-        "relation Link()
-         a { (Link, b) }
-         b {}
-         target {}
-         query All(e: entity, (Link, as target))
-         query One(e: entity, (Link, = target))
-         query Any(e: entity, (Link, _))",
+        "relation Link()\n         a { (Link, b) }\n         b {}\n         target {}\n         query All(e: entity, (Link, as target))\n         query One(e: entity, (Link, = target))\n         query Any(e: entity, (Link, _))",
     );
     let counts: Vec<_> = hir
         .queries
@@ -113,9 +107,7 @@ query Q(d: Data, (Parent, = b))
         .collect();
     assert_eq!(counts, [2, 1, 1]);
     valid(
-        "struct Data(x: i32 = 0) target { Data } query Q(d: Data)
-         system Scan { for &mut d in Q { d.x = 2; } }
-         system Point { if let &mut d = target[Data] { d.x = 3; } }",
+        "struct Data(x: i32 = 0) target { Data } query Q(d: Data)\n         system Scan { for &mut d in Q { d.x = 2; } }\n         system Point { if let &mut d = target[Data] { d.x = 3; } }",
     );
 }
 
@@ -158,9 +150,7 @@ fn loops() -> i32 {
 
     // Return paths use immutable conditions declared later.
     valid(
-        "fn value() -> i32 { if !disabled { return 1; } }
-         fn wait() -> i32 { while !false { continue; } }
-         const disabled = 1 == 2;",
+        "fn value() -> i32 { if !disabled { return 1; } }\n         fn wait() -> i32 { while !false { continue; } }\n         const disabled = 1 == 2;",
     );
 
     // Long flat chains and forward call chains lower without recursion limits.
@@ -223,9 +213,7 @@ fn checked_integer_boundaries_and_numeric_conversions() {
 
     // `==` treats signed zeros as equal; derived values keep them distinct.
     let hir = valid(
-        "const a = 0.0; const b = -0.0; const c = a == b;
-         const d = (18446744073709551615ns).seconds();
-         const e = min(0.0, -0.0); const f = max(0.0, -0.0);",
+        "const a = 0.0; const b = -0.0; const c = a == b;\n         const d = (18446744073709551615ns).seconds();\n         const e = min(0.0, -0.0); const f = max(0.0, -0.0);",
     );
     let value = |index: usize| hir.declarations[index].initial_value.unwrap();
     assert_eq!(initial(&hir, 2), &Constant::Bool(true));
@@ -242,15 +230,7 @@ fn checked_integer_boundaries_and_numeric_conversions() {
 #[test]
 fn constant_functions_share_types_and_report_invalid_evaluations() {
     let hir = valid(
-        "struct Pair(x: u32, y: u32)
-         const limit: u32 = 3;
-         const fn total(n: u32) -> u32 {
-             if n == 0 { return 0; }
-             mut pair = Pair {n, limit};
-             pair.x += total(n - 1);
-             return pair.x + pair.y;
-         }
-         const result = total(2);",
+        "struct Pair(x: u32, y: u32)\n         const limit: u32 = 3;\n         const fn total(n: u32) -> u32 {\n             if n == 0 { return 0; }\n             mut pair = Pair {n, limit};\n             pair.x += total(n - 1);\n             return pair.x + pair.y;\n         }\n         const result = total(2);",
     );
     let result = hir.declarations.last().unwrap().initial_value.unwrap();
     assert!(matches!(hir.constants[result.index()], Constant::Int(9)));
@@ -297,8 +277,7 @@ fn constant_functions_share_types_and_report_invalid_evaluations() {
     }
 
     // A call that fails at compile time stays a run-time call.
-    let text = "const fn divide(n: i32) -> i32 { return 12 / n; }
-                system Run { println(divide(3)); println(divide(0)); }";
+    let text = "const fn divide(n: i32) -> i32 { return 12 / n; }\n                system Run { println(divide(3)); println(divide(0)); }";
     let hir = valid(text);
     assert!(hir.values.iter().any(|value| {
         matches!(value.operation, Operation::Literal(Constant::Int(4)))
@@ -312,13 +291,7 @@ fn constant_functions_share_types_and_report_invalid_evaluations() {
 #[test]
 fn engine_types_use_regular_queries_and_constant_initializers() {
     let hir = valid(
-        "use engine;
-        const Identity = rotation_euler(0, 0, 0);
-        first : Cube {}
-        query Cubes(transform: Transform3d, Cube)
-        system Spin {
-            for transform in Cubes { transform.rotation = Identity; }
-        }",
+        "use engine;\n        const Identity = rotation_euler(0, 0, 0);\n        first : Cube {}\n        query Cubes(transform: Transform3d, Cube)\n        system Spin {\n            for transform in Cubes { transform.rotation = Identity; }\n        }",
     );
     let Constant::Record { fields, .. } = initial(&hir, 0) else {
         panic!("expected a prepared rotation");
@@ -365,9 +338,7 @@ fn engine_types_use_regular_queries_and_constant_initializers() {
             "WindowInput",
         ),
         (
-            "use engine; screen { Window: {} } system Write {
-                if let input = screen[WindowInput] { input.focused = true; }
-            }",
+            "use engine; screen { Window: {} } system Write {\n                if let input = screen[WindowInput] { input.focused = true; }\n            }",
             "E338",
             "input.focused",
         ),
@@ -379,15 +350,7 @@ fn engine_types_use_regular_queries_and_constant_initializers() {
 #[test]
 fn scope_and_initializer_errors_preserve_witnesses() {
     let hir = valid(
-        "fn first(flag: bool) -> i32 { if flag { return second(false); } return 1; }
-         fn second(flag: bool) -> i32 { if flag { return first(false); } return 2; }
-         fn idle() {}
-         system Work {
-             let x = 1;
-             { let x = true; x; }
-             x;
-             idle();
-         }",
+        "fn first(flag: bool) -> i32 { if flag { return second(false); } return 1; }\n         fn second(flag: bool) -> i32 { if flag { return first(false); } return 2; }\n         fn idle() {}\n         system Work {\n             let x = 1;\n             { let x = true; x; }\n             x;\n             idle();\n         }",
     );
     assert_eq!(hir.call_groups[0], hir.call_groups[1]);
     assert_eq!(hir.declarations[2].result, Some(Type::Unit));
@@ -491,9 +454,40 @@ fn rejects_semantic_errors_at_the_relevant_source() {
             "d.x",
         ),
         (
-            "struct Data(x: i32) fn f(d: Data) {} system Run { for d: Data { f(d); } }",
+            "struct Data(x: string) fn f(d: Data) {} system Run { for d: Data { f(d); } }",
             "E306",
             "d);",
+        ),
+        (
+            "enum D { A, B, C } fn f(d: D) -> i32 { match d { A => return 1, B => return 2, } }",
+            "E346",
+            "match",
+        ),
+        (
+            "const T: [i32; 3] = [1, 2, 3]; const X: i32 = T[4];",
+            "E347",
+            "4]",
+        ),
+        (
+            "enum D { A, B } fn f(d: D) -> i32 { match d { 7 => return 1, _ => return 2, } }",
+            "E305",
+            "7 =>",
+        ),
+        (
+            "enum D { A, B, C, E, F, G } const T: [i32; 4] = [1, 2, 3, 4]; fn f(d: D) -> i32 { return T[d]; }",
+            "E305",
+            "d];",
+        ),
+        // A constant length is known before the constants are prepared.
+        (
+            "const T: [i32; N] = [1, 2, 3]; const N: u32 = M + 1; const M: u32 = 2; const X: i32 = T[5];",
+            "E347",
+            "5]",
+        ),
+        (
+            "struct V(x: f32) system S { let v = V {1} + 1; }",
+            "E344",
+            "V {1} + 1",
         ),
     ];
     for (text, code, token) in cases {

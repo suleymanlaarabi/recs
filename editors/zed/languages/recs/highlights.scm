@@ -33,6 +33,8 @@
 (let_condition name: (identifier) @variable)
 
 (state_variant) @variant
+(enum_variant) @variant
+(wildcard_pattern) @variable.special
 (field_identifier) @property
 (relation_modifier) @attribute
 
@@ -86,7 +88,7 @@
 
 [
   "struct" "tag" "relation" "event" "const" "mut" "prefab" "fn" "inline" "query"
-  "state" "phase" "system" "on" "derive" "let" "with" "expose"
+  "state" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 
 [
@@ -94,7 +96,7 @@
 ] @keyword
 
 [
-  "if" "else" "while" "return" "break" "continue" "stop"
+  "if" "else" "while" "match" "return" "break" "continue" "stop"
 ] @keyword
 
 [
@@ -107,7 +109,7 @@
 
 [
   "=" "+=" "-=" "*=" "/=" "%=" "==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "/" "%"
-  "&&" "||" "!" "&" "?" "->" ".."
+  "&&" "||" "!" "&" "?" "->" "=>" "|" ".."
 ] @operator
 
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket

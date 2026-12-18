@@ -1,12 +1,7 @@
 use engine;
 
-mut animation_time: f64 = 0;
-system AdvanceAnimation {
-    animation_time += time.delta.seconds();
-}
-
 inline fn cycle_fraction(period: f64) -> f32 {
-    return ((animation_time % period) / period) as f32;
+    return ((time.elapsed.seconds() % period) / period) as f32;
 }
 
 // Zero velocity at both endpoints, including the clamped holds.

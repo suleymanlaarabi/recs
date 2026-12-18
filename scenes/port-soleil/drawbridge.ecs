@@ -1,34 +1,35 @@
-use animation;
-struct SpanPart(index: f32)
-tag Warning()
-query Warnings(light: Bloom, color: Color, span: SpanPart, Warning)
-tag LiftDeck()
-tag RoadGate()
-tag LiftCable()
-query Cables(pose: Transform3d, span: SpanPart, LiftCable)
-query Decks(pose: Transform3d, span: SpanPart, LiftDeck)
-query Gates(pose: Transform3d, span: SpanPart, RoadGate)
+use kit;
 
-tag Counterweight()
-tag ReturnCable()
-query Weights(pose: Transform3d, span: SpanPart, Counterweight)
-query Returns(pose: Transform3d, span: SpanPart, ReturnCable)
+// A bridge root drives its parts with its lift, in seconds of the 0..4
+// reservation ramp. The deck rises over its last three seconds.
+struct Span(index: f32)
+// Traffic may enter the span: no lift is due before a car can clear it.
+struct Barrier(clear: bool = true)
+query Spans(s: Signal, b: Barrier, span: Span)
+const DECK_RISE: f32 = 2.64;
 
 prefab Steel : Cube { color: #23465d }
 prefab Girder : Cube { color: #df482c }
 
 // Each portal faces the canal. The two ropes meet opposite sides of the sheave.
-prefab LiftTower(index: f32) : Spatial {
+prefab LiftTower(const driver: entity) : Spatial {
     Steel { position: {0, 2.5, 2.67} scale: {0.38, 5.2, 0.34} }
     Trim { position: {0, 0.32, 2.71} scale: {0.62, 0.76, 0.56} }
     Girder { position: {0, 4.86, 2.67} scale: {0.54, 0.22, 0.84} }
     Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.92, 0.29, 0.92} color: #ffad25 }
     Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.53, 0.32, 0.53} color: #344356 }
     Cylinder { position: {0, 5.28, 2.67} rotation: {0, 0, 90deg} scale: {0.2, 0.58, 0.2} color: #ffe1a0 }
-    Steel { LiftCable SpanPart: {index} position: {0, 3.24, 2.21} scale: {0.055, 4.08, 0.055} }
-    Steel { ReturnCable SpanPart: {index} position: {0, 4.84, 3.13} scale: {0.055, 0.88, 0.055} }
+    // The lift cable shortens as the deck rises and the return cable lengthens.
+    Steel {
+        position: {0, 3.24, 2.21} scale: {0.055, 4.08, 0.055}
+        Slide: {{0, DECK_RISE / 2, 0}} Grow: {{0, -DECK_RISE, 0}} Range: {1, 4} (DrivenBy, driver)
+    }
+    Steel {
+        position: {0, 4.84, 3.13} scale: {0.055, 0.88, 0.055}
+        Slide: {{0, -DECK_RISE / 2, 0}} Grow: {{0, DECK_RISE, 0}} Range: {1, 4} (DrivenBy, driver)
+    }
     Spatial {
-        Counterweight SpanPart: {index}
+        Slide: {{0, -DECK_RISE, 0}} Range: {1, 4} (DrivenBy, driver)
         position: {0, 3.91, 3.13}
         Steel { scale: {0.54, 1, 0.42} }
         for y in [-0.32, 0.32] {
@@ -38,14 +39,21 @@ prefab LiftTower(index: f32) : Spatial {
 }
 
 prefab Bridge(index: f32) : Spatial {
-    MovingSpan(index: index) {}
+    Signal
+    Span: {index}
+    Barrier
+    MovingSpan(driver: self) {}
     for turn in [0deg, 180deg] {
         Spatial {
             rotation: {0, turn, 0}
             for side in [-1, 1] {
-                LiftTower(index: index) { position: {side * 3.62, 0, 0} }
+                LiftTower(driver: self) { position: {side * 3.62, 0, 0} }
                 Steel { position: {side * 3.07, 3.93, 2.67} rotation: {0, 0, side * 45deg} scale: {0.18, 1.56, 0.2} }
-                Glow { Warning SpanPart: {index} position: {side * 3.06, 5.14, 2.67} scale: {0.18, 0.22, 0.18} }
+                Glow {
+                    position: {side * 3.06, 5.14, 2.67} scale: {0.18, 0.22, 0.18}
+                    color: #254356 Bloom: {color: #ff3415, intensity: 0}
+                    Lit: {bright: #ff3415, dim: #254356, glow: 1.6, start: WARN} (DrivenBy, self)
+                }
             }
             for y in [4.43, 4.96] {
                 Girder { position: {0, y, 2.67} scale: {7.18, 0.16, 0.29} }
@@ -57,9 +65,9 @@ prefab Bridge(index: f32) : Spatial {
             }
             Cube { position: {-2.6, 0.46, 2.66} scale: {0.3, 0.92, 0.32} color: #344356 }
             Spatial {
-                RoadGate SpanPart: {index}
                 position: {-2.6, 0.88, 2.66}
                 rotation: {0, 0, 90deg}
+                Turn: {axis: {0, 0, 1}, to: -90deg} Range: {0, 1} (DrivenBy, self)
                 Trim { position: {2.53, 0, 0} scale: {5.06, 0.13, 0.12} }
                 for i in 0..6 {
                     Cube { position: {0.39 + i * 0.84, 0, 0} scale: {0.42, 0.15, 0.14} color: #ed4126 }
@@ -69,8 +77,8 @@ prefab Bridge(index: f32) : Spatial {
     }
 }
 
-prefab MovingSpan(index: f32) : Spatial {
-    LiftDeck SpanPart: {index}
+prefab MovingSpan(const driver: entity) : Spatial {
+    Slide: {{0, DECK_RISE, 0}} Range: {1, 4} (DrivenBy, driver)
     Cube { position: {0, -0.27, 0} scale: {7.52, 0.34, 4.78} color: #495463 }
     RoadPaint { position: {0, -0.097, 0} scale: {0.09, 0.016, 1.6} }
     for side in [-1, 1] {
@@ -95,23 +103,21 @@ prefab MovingSpan(index: f32) : Spatial {
 
 // The timetable reserves each span in advance. Evaluate both directions
 // analytically so a long frame cannot leave a taxi under a closed deck.
-mut canal_time: f32 = 0;
+// A forced lift warns for seven seconds before the deck moves.
 mut forced = false;
 mut warning_time: f32 = 0;
 mut manual_lift: f32 = 0;
+const WARN: f32 = 0.01;
 inline fn reservation(t: f32) -> f32 {
     let slot = (t + 156) % 78;
     return min(4, max(0, min(slot, 14 - slot)));
 }
-inline fn lift_at(index: f32) -> f32 {
-    let east = reservation(canal_time - 12 * index);
-    let west = reservation(canal_time - 12 * (11 - index));
-    return max(manual_lift, max(east, west));
+// A slot is clear when no reservation starts within the next 7 seconds.
+inline fn slot_clear(t: f32) -> bool {
+    let slot = (t + 156) % 78;
+    return slot >= 14 && slot < 71;
 }
-inline fn deck_height(index: f32) -> f32 {
-    return 2.64 * smoothstep(1, 4, lift_at(index));
-}
-system LiftBridges after AdvanceAnimation {
+system LiftBridges {
     if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { forced = !forced; }
     let step = time.delta.seconds() as f32;
     if forced {
@@ -119,30 +125,13 @@ system LiftBridges after AdvanceAnimation {
         if warning_time > 7 { manual_lift = min(4, manual_lift + step); }
     }
     else { warning_time = 0; manual_lift = max(0, manual_lift - step); }
-    canal_time = (animation_time % 312) as f32;
-    for &mut pose, span in Gates {
-        let angle = (1 - smoothstep(0, 1, lift_at(span.index))) * 90deg;
-        pose.rotation = rotation_euler(0, 0, angle);
-    }
-    for &mut pose, span in Decks { pose.position.y = deck_height(span.index); }
-    for &mut pose, span in Weights { pose.position.y = 3.91 - deck_height(span.index); }
-    for &mut pose, span in Cables {
-        let rise = deck_height(span.index);
-        pose.position.y = 3.24 + rise * 0.5;
-        pose.scale.y = 4.08 - rise;
-    }
-    for &mut pose, span in Returns {
-        let rise = deck_height(span.index);
-        pose.position.y = 4.84 - rise * 0.5;
-        pose.scale.y = 0.88 + rise;
-    }
-    for &mut light, &mut color, span in Warnings {
-        if forced || lift_at(span.index) > 0 {
-            color = #ff3415;
-            light.intensity = 1.6;
-        } else {
-            color = #254356;
-            light.intensity = 0;
-        }
+    mut floor: f32 = manual_lift;
+    if forced { floor = max(floor, WARN); }
+    let now = (time.elapsed.seconds() % 312) as f32;
+    for &mut s, &mut b, span in Spans {
+        let east = now - 12 * span.index;
+        let west = now - 12 * (11 - span.index);
+        s.value = max(floor, max(reservation(east), reservation(west)));
+        b.clear = floor == 0 && slot_clear(east) && slot_clear(west);
     }
 }

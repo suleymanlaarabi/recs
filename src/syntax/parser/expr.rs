@@ -125,6 +125,40 @@ impl<T: TokenStream> Parser<'_, T> {
                     Expr::Group(inner)
                 }
             }
+            Kind::LBracket => {
+                self.bump();
+                if self.eat(Kind::RBracket) {
+                    return self.error(
+                        "E206",
+                        "an array needs at least one item",
+                        "write [value; count] or list the items",
+                    );
+                }
+                let first = self.expr()?;
+                if self.eat(Kind::Semicolon) {
+                    let count = self.expr()?;
+                    self.require(Kind::RBracket, "expected ] after the array length")?;
+                    Expr::Repeat {
+                        value: first,
+                        count,
+                    }
+                } else {
+                    let items = self.pending(
+                        |ast| &mut ast.args,
+                        |p| {
+                            let mark = p.ast.args.mark();
+                            p.ast.args.push(first);
+                            while p.eat(Kind::Comma) && !p.at(Kind::RBracket) {
+                                let item = p.expr()?;
+                                p.ast.args.push(item);
+                            }
+                            Ok(p.ast.args.finish(mark))
+                        },
+                    )?;
+                    self.require(Kind::RBracket, "expected , or ] after the array item")?;
+                    Expr::Array(items)
+                }
+            }
             Kind::LBrace if context.record => Expr::Record {
                 ty: None,
                 fields: self.record()?,
@@ -178,9 +212,22 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 Kind::LBracket if !group => {
                     self.bump();
-                    let key = self.world_key()?;
-                    self.require(Kind::RBracket, "expected ] after the component or pair")?;
-                    Expr::Access { base, key }
+                    let index = self.header_expr(false)?;
+                    self.require(
+                        Kind::RBracket,
+                        "expected ] after the index, component or pair",
+                    )?;
+                    match self.ast.expression(index).kind {
+                        Expr::Name(name) => Expr::Access {
+                            base,
+                            key: WorldKey::Component(name),
+                        },
+                        Expr::Pair { relation, target } => Expr::Access {
+                            base,
+                            key: WorldKey::Pair { relation, target },
+                        },
+                        _ => Expr::Index { base, index },
+                    }
                 }
                 _ => return Ok(base),
             };

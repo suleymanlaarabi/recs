@@ -1,7 +1,7 @@
 use road_network;
 
 struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, doors: f32 = 0, served: bool = false)
-struct Station(x: i32, z: i32, dir: i32, line: i32, last: f64 = -300)
+struct Station(x: i32, z: i32, dir: Dir, line: i32, last: f64 = -300)
 query Stations(id: entity, s: Station)
 
 // Hold an early bus for up to eight extra seconds. The cap keeps the
@@ -28,22 +28,30 @@ fn board(b: &mut Service, station: entity, now: f64, seed: u32) {
 
 // Clockwise routes. A stays north of the canal, B follows the sea wall,
 // C shuttles between banks on the two central crossings.
-fn bus_turn(line: i32, x: i32, z: i32, d: i32) -> i32 {
+fn bus_turn(line: i32, x: i32, z: i32, d: Dir) -> i32 {
     mut west = 3;
     mut east = 8;
     mut north = 2;
     mut south = 5;
     if line == 2 { west = 0; east = 11; north = 0; south = 11; }
     if line == 3 { west = 4; east = 7; north = 4; south = 8; }
-    if (d == 0 && x == east) || (d == 1 && z == south) ||
-       (d == 2 && x == west) || (d == 3 && z == north) { return 1; }
+    mut corner = false;
+    match d {
+        East => corner = x == east,
+        South => corner = z == south,
+        West => corner = x == west,
+        North => corner = z == north,
+    }
+    if corner { return 1; }
     return 0;
 }
 
-prefab BusShelter(x: i32, z: i32, d: i32, angle: f32, line: i32, paint: Color) : Spatial {
+// A shelter faces the kerb of its lane.
+const SHELTER_YAW: [f32; Dir] = [0, -90deg, 180deg, 90deg];
+prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32, paint: Color) : Spatial {
     Station: {x, z, d, line}
     position: {-176 + (x as f32)*32, 0, -176 + (z as f32)*32}
-    rotation: {0, angle, 0}
+    rotation: {0, SHELTER_YAW[d], 0}
     Spatial {
         position: {16, 0, 3.42}
         Cube { position: {0, 2.04, 0} scale: {4.1, 0.15, 1.48} color: paint }
@@ -63,32 +71,32 @@ prefab BusShelter(x: i32, z: i32, d: i32, angle: f32, line: i32, paint: Color) :
 }
 
 prefab BusStops : Spatial {
-    BusShelter(x: 3, z: 2, d: 0, angle: 0deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 5, z: 2, d: 0, angle: 0deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 7, z: 2, d: 0, angle: 0deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 8, z: 3, d: 1, angle: -90deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 8, z: 5, d: 2, angle: 180deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 6, z: 5, d: 2, angle: 180deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 4, z: 5, d: 2, angle: 180deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 3, z: 4, d: 3, angle: 90deg, line: 1, paint: #ed4a39) {}
-    BusShelter(x: 1, z: 0, d: 0, angle: 0deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 5, z: 0, d: 0, angle: 0deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 9, z: 0, d: 0, angle: 0deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 1, d: 1, angle: -90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 4, d: 1, angle: -90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 11, z: 9, d: 1, angle: -90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 10, z: 11, d: 2, angle: 180deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 6, z: 11, d: 2, angle: 180deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 2, z: 11, d: 2, angle: 180deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 10, d: 3, angle: 90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 5, d: 3, angle: 90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 0, z: 2, d: 3, angle: 90deg, line: 2, paint: #228edb) {}
-    BusShelter(x: 4, z: 4, d: 0, angle: 0deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 6, z: 4, d: 0, angle: 0deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 4, d: 1, angle: -90deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 7, d: 1, angle: -90deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 7, z: 8, d: 2, angle: 180deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 6, z: 8, d: 2, angle: 180deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 5, z: 8, d: 2, angle: 180deg, line: 3, paint: #10b288) {}
-    BusShelter(x: 4, z: 8, d: 3, angle: 90deg, line: 3, paint: #10b288) {}
+    BusShelter(x: 3, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 5, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 7, z: 2, d: Dir.East, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 8, z: 3, d: Dir.South, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 8, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 6, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 4, z: 5, d: Dir.West, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 3, z: 4, d: Dir.North, line: 1, paint: #ed4a39) {}
+    BusShelter(x: 1, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
+    BusShelter(x: 5, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
+    BusShelter(x: 9, z: 0, d: Dir.East, line: 2, paint: #228edb) {}
+    BusShelter(x: 11, z: 1, d: Dir.South, line: 2, paint: #228edb) {}
+    BusShelter(x: 11, z: 4, d: Dir.South, line: 2, paint: #228edb) {}
+    BusShelter(x: 11, z: 9, d: Dir.South, line: 2, paint: #228edb) {}
+    BusShelter(x: 10, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
+    BusShelter(x: 6, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
+    BusShelter(x: 2, z: 11, d: Dir.West, line: 2, paint: #228edb) {}
+    BusShelter(x: 0, z: 10, d: Dir.North, line: 2, paint: #228edb) {}
+    BusShelter(x: 0, z: 5, d: Dir.North, line: 2, paint: #228edb) {}
+    BusShelter(x: 0, z: 2, d: Dir.North, line: 2, paint: #228edb) {}
+    BusShelter(x: 4, z: 4, d: Dir.East, line: 3, paint: #10b288) {}
+    BusShelter(x: 6, z: 4, d: Dir.East, line: 3, paint: #10b288) {}
+    BusShelter(x: 7, z: 4, d: Dir.South, line: 3, paint: #10b288) {}
+    BusShelter(x: 7, z: 7, d: Dir.South, line: 3, paint: #10b288) {}
+    BusShelter(x: 7, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
+    BusShelter(x: 6, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
+    BusShelter(x: 5, z: 8, d: Dir.West, line: 3, paint: #10b288) {}
+    BusShelter(x: 4, z: 8, d: Dir.North, line: 3, paint: #10b288) {}
 }

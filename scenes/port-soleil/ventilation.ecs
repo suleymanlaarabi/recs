@@ -1,4 +1,4 @@
-use animation;
+use kit;
 
 prefab Condenser(const speed: u32 = 1) : Spatial {
     Cube { position: {0, 0.1, 0} scale: {1.46, 0.2, 1.64} color: #435062 }
@@ -13,10 +13,18 @@ prefab Condenser(const speed: u32 = 1) : Spatial {
     }
 }
 
+// A motor cycle lasts 29 seconds: 22 seconds of run, then a rest. The run
+// ends on a whole revolution, so a parked fan skips its transform write.
+tag Fan()
 prefab Impeller(const speed: u32) : Spatial {
+    Fan
+    Signal
+    Cycle: {29}
     Spatial {
         position: {0, 1.025, 0}
-        FanDrive: {speed}
+        Turn: {axis: {0, 1, 0}, to: (12 + 4 * speed as f32) * 360deg}
+        Range: {0, 22, Curve.Ease}
+        (DrivenBy, self)
         for i in 0..5 {
             Spatial {
                 rotation: {0, i * 72deg, 0}
@@ -35,35 +43,11 @@ prefab Extractor : Spatial {
     Cylinder { position: {0,0.1,0} scale: {1.34,0.04,1.34} color: #152938 }
     Impeller(speed: 2) { position: {0,-0.87,0} }
 }
-struct FanDrive(speed: u32, shift: f32 = 0)
-query FanMotors(drive: FanDrive)
-query Fans(p: Transform3d, drive: FanDrive)
-
+query FanCycles(c: Cycle, Fan)
 system StaggerFans in Startup {
     mut delay: f32 = 0;
-    for &mut drive in FanMotors {
-        drive.shift = delay;
-        delay = (delay+7.13)%29;
-    }
-}
-
-// Integral of a trapezoidal speed profile. The full cycle ends on a
-// whole revolution, so a stopped motor can skip transform writes.
-inline fn motor_turns(t: f32) -> f32 {
-    if t < 2 { return t*t*0.25; }
-    if t < 20 { return t-1; }
-    if t < 22 { return 20-(22-t)*(22-t)*0.25; }
-    return 20;
-}
-
-system SpinFans after AdvanceAnimation {
-    let clock = (animation_time%29) as f32;
-    let dt = time.delta.seconds() as f32;
-    for &mut p, drive in Fans {
-        let t = (clock+drive.shift)%29;
-        if t <= 22+dt {
-            let speed = 0.6+0.2*(drive.speed as f32);
-            p.rotation = rotation_euler(0,motor_turns(t)*speed*360deg,0);
-        }
+    for &mut c in FanCycles {
+        c.offset = delay;
+        delay = (delay + 7.13) % 29;
     }
 }

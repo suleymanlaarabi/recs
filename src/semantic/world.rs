@@ -159,20 +159,20 @@ impl Checker<'_, '_> {
             eval::Evaluator::new(self.hir.values.len(), self.has_constant_functions);
         for (id, node) in self.ast.declarations() {
             let constant = match node.kind {
-                Decl::Global { mutable, .. } => self.hir.declarations[id.index()]
+                Decl::Global { .. } => self.hir.declarations[id.index()]
                     .value
-                    .and_then(|value| evaluator.evaluate(self, value, !mutable)),
+                    .and_then(|value| evaluator.evaluate(self, value)),
                 _ => None,
             };
             self.hir.declarations[id.index()].initial_value = constant;
             if let Some(period) = self.hir.declarations[id.index()].period {
-                let prepared = evaluator.evaluate(self, period, true);
+                let prepared = evaluator.evaluate(self, period);
                 self.hir.declarations[id.index()].prepared_period = prepared;
             }
         }
         for field in std::mem::take(&mut self.runtime_defaults) {
             if let Some(value) = self.hir.fields[field.index()].default {
-                evaluator.evaluate(self, value, false);
+                evaluator.evaluate(self, value);
             }
         }
 
@@ -265,7 +265,7 @@ impl Checker<'_, '_> {
                 let key = match entry.key {
                     Key::Component(id) => StaticKey::Component(id),
                     Key::Pair { relation, target } => {
-                        let Some(value) = evaluator.evaluate(self, target, false) else {
+                        let Some(value) = evaluator.evaluate(self, target) else {
                             continue;
                         };
                         let Constant::Entity(target) = self.hir.constants[value.index()] else {
@@ -276,7 +276,7 @@ impl Checker<'_, '_> {
                 };
                 let value = entry
                     .value
-                    .and_then(|value| evaluator.evaluate(self, value, false));
+                    .and_then(|value| evaluator.evaluate(self, value));
                 let prepared = InitialEntry {
                     key,
                     value,

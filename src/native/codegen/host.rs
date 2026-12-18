@@ -146,6 +146,9 @@ impl C<'_, '_> {
             self.line(format_args!("recs_simulation = simulation;"));
         }
         self.line(format_args!("RECS_TEST_TICK_ENTRY();"));
+        if plan.time_elapsed {
+            self.line(format_args!("recs_elapsed = simulation;"));
+        }
         if plan.time_delta {
             if plan.frame_delta.derives.is_empty() && plan.projection_delta.is_empty() {
                 self.line(format_args!("recs_delta = delta;"));

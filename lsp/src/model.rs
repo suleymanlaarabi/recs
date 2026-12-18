@@ -45,6 +45,7 @@ pub enum DefKind {
     Function,
     Query,
     State,
+    Enum,
     Phase,
     System,
     Handler,
@@ -68,6 +69,7 @@ impl DefKind {
             DefKind::Function => "function",
             DefKind::Query => "query",
             DefKind::State => "state",
+            DefKind::Enum => "enum",
             DefKind::Phase => "phase",
             DefKind::System => "system",
             DefKind::Handler => "handler",
@@ -79,7 +81,10 @@ impl DefKind {
     }
 
     pub fn is_value(self) -> bool {
-        matches!(self, DefKind::Const | DefKind::Mut | DefKind::Entity | DefKind::Derive)
+        matches!(
+            self,
+            DefKind::Const | DefKind::Mut | DefKind::Entity | DefKind::Derive
+        )
     }
 
     pub fn is_schedulable(self) -> bool {
@@ -207,7 +212,12 @@ impl Builtin {
     pub fn is_function(self) -> bool {
         matches!(
             self,
-            Builtin::Min | Builtin::Max | Builtin::Sqrt | Builtin::Copy | Builtin::Print | Builtin::Println
+            Builtin::Min
+                | Builtin::Max
+                | Builtin::Sqrt
+                | Builtin::Copy
+                | Builtin::Print
+                | Builtin::Println
         )
     }
 }
@@ -217,7 +227,9 @@ pub const PRIMITIVES: &[&str] = &[
     "duration", "entity",
 ];
 
-pub const NUMERIC: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
+pub const NUMERIC: &[&str] = &[
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+];
 
 pub fn primitive(name: &str) -> Option<Type> {
     Some(match name {
@@ -309,7 +321,10 @@ pub struct Arg {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    Function { def: DefId, signature: DefId },
+    Function {
+        def: DefId,
+        signature: DefId,
+    },
     Builtin(Builtin),
     Add,
     Remove,
@@ -331,25 +346,48 @@ pub enum Role {
     Import,
     /// A name being declared: nothing to complete.
     NewName,
-    EventBinding { event: String },
+    EventBinding {
+        event: String,
+    },
     LoopStart,
-    Clause { kind: HeaderKind, next: u8 },
+    Clause {
+        kind: HeaderKind,
+        next: u8,
+    },
     Phase,
     OrderTarget,
-    Type { cast: bool, borrow: bool },
+    Type {
+        cast: bool,
+        borrow: bool,
+    },
     Prefab,
     OnTrigger,
     State,
-    Variant { state: Option<DefId> },
+    Variant {
+        state: Option<DefId>,
+    },
     Event,
     Query,
     Term,
     PairRelation,
     PairTarget,
-    WorldKey { listed: Vec<String> },
-    RecordField { record: Option<DefId>, used: Vec<String> },
-    Expr { expect: Type, statement: bool, condition: bool },
-    Member { base: Type, state: Option<DefId>, time: bool },
+    WorldKey {
+        listed: Vec<String>,
+    },
+    RecordField {
+        record: Option<DefId>,
+        used: Vec<String>,
+    },
+    Expr {
+        expect: Type,
+        statement: bool,
+        condition: bool,
+    },
+    Member {
+        base: Type,
+        state: Option<DefId>,
+        time: bool,
+    },
     AccessKey,
     CommandArg,
     ChangedPath,
@@ -382,6 +420,8 @@ pub struct Index {
     pub scene_ranges: Vec<Span>,
     pub scene_bases: HashMap<DefId, DefId>,
     pub generated: std::ops::Range<usize>,
+    /// Array types, indexed like `Type::Array` ids from the compiler.
+    pub arrays: Vec<recs::ir::ArrayType>,
 }
 
 impl Index {
@@ -431,7 +471,13 @@ impl Index {
         self.defs
             .iter()
             .enumerate()
-            .find(|(i, d)| !self.generated.contains(i) && !d.library && d.parent.is_none() && d.full.start <= offset && offset < d.full.end.max(d.full.start + 1))
+            .find(|(i, d)| {
+                !self.generated.contains(i)
+                    && !d.library
+                    && d.parent.is_none()
+                    && d.full.start <= offset
+                    && offset < d.full.end.max(d.full.start + 1)
+            })
             .map(|(i, _)| i as DefId)
     }
 
@@ -474,10 +520,20 @@ impl Index {
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => format!("{}{bits}", if signed { 'i' } else { 'u' }),
             Type::Float { bits } => format!("f{bits}"),
-            Type::Record(id) => self
+            Type::Record(id) | Type::Enum(id) => self
                 .defs
                 .get(id.index())
                 .map_or_else(|| "record".into(), |d| d.name.clone()),
+            Type::Array(id) => match self.arrays.get(id.index()) {
+                Some(array) => {
+                    let element = self.display(array.element);
+                    match array.index {
+                        Some(index) => format!("[{element}; {}]", self.display(Type::Enum(index))),
+                        None => format!("[{element}; {}]", array.length),
+                    }
+                }
+                None => "array".into(),
+            },
             Type::Error => "_".into(),
         }
     }
@@ -492,8 +548,16 @@ impl Index {
 
     pub fn type_name(&self, name: &str) -> Type {
         primitive(name).unwrap_or_else(|| match self.lookup(name) {
-            Some(def) if matches!(self.def(def).kind, DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection) => {
+            Some(def)
+                if matches!(
+                    self.def(def).kind,
+                    DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection
+                ) =>
+            {
                 Type::Record(recs::syntax::ast::DeclId::from_index(def as usize))
+            }
+            Some(def) if self.def(def).kind == DefKind::Enum => {
+                Type::Enum(recs::syntax::ast::DeclId::from_index(def as usize))
             }
             _ => Type::Error,
         })

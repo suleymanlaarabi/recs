@@ -3,11 +3,11 @@ mod support;
 use std::borrow::Cow;
 use support::{FILE, fragment_context, source};
 
-use recs::parse;
 use recs::source::{Diagnostic, render_diagnostics};
 use recs::syntax::ast::{
     Assign, Ast, Binary, Condition, Decl, Expr, Number, Stmt, StringPart, Unary,
 };
+use recs::{parse, parse_partial};
 
 fn valid(text: &str) -> Ast<'_> {
     parse(&source(text)).unwrap_or_else(|diagnostics| panic!("{text}\n{diagnostics:?}"))
@@ -262,6 +262,21 @@ fn recovers_across_lists_blocks_and_declarations_and_bounds_nesting() {
         output.contains("   |     let s = \"café\" | false;"),
         "{output}"
     );
+
+    // A failed inner match leaves none of its arms to the outer match.
+    let text = "system S in Update {\n    match x {\n        1 => { match y { 1 => println(\"a\"), + => println(\"b\") } }\n    }\n}";
+    let (ast, _) = parse_partial(&source(text));
+    let Decl::System { body, .. } = ast.declarations().next().unwrap().1.kind else {
+        panic!("expected system")
+    };
+    let [outer] = ast.instructions(ast.block(body).kind) else {
+        panic!("expected one statement")
+    };
+    let Stmt::Match { arms, .. } = ast.statement(*outer).kind else {
+        panic!("expected match")
+    };
+    let starts: Vec<_> = ast.arms(arms).iter().map(|arm| arm.span.start).collect();
+    assert_eq!(starts, [text.find("1 =>").unwrap() as u32]);
 
     let deep = format!("const X = {}0{};", "f(".repeat(4096), ")".repeat(4096));
     let diagnostics = invalid(&deep);

@@ -81,6 +81,30 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
                 )?;
                 (ty, base.align >= align && offset % align == 0)
             }
+            Address::Index(base, temp) => {
+                require(base.0 < index, "cyclic index address")?;
+                let base = module.places[base.0];
+                require(
+                    matches!(source.operation, Operation::Index { base: receiver, .. } if receiver == base.origin),
+                    "index address origin",
+                )?;
+                let Type::Array(id) = base.ty else {
+                    return Err("index receiver type".into());
+                };
+                let array = *get(&module.layouts.arrays, id.index())?;
+                let key = *get(&module.temps, temp.0)?;
+                require(
+                    match array.index {
+                        Some(owner) => key == Type::Enum(owner),
+                        None => matches!(key, Type::Int { .. }),
+                    },
+                    "index type",
+                )?;
+                (
+                    array.element,
+                    base.align >= module.layouts.get(array.element).align,
+                )
+            }
         };
         require(
             place.ty == source.ty
@@ -845,6 +869,45 @@ impl<'a> Verifier<'a, '_> {
                     let ty = field_type(self.module, self.take(*from)?, *field)?;
                     require(self.define(*out)? == ty, "field move type")?;
                 }
+                Op::Subscript(index, _) => {
+                    let ty = self.take(*index)?;
+                    require(matches!(ty, Type::Int { .. } | Type::Enum(_)), "index type")?;
+                }
+                Op::TakeIndex(out, from, index) => {
+                    let Type::Array(id) = self.take(*from)? else {
+                        return Err("indexed value type".into());
+                    };
+                    let array = *get(&self.module.layouts.arrays, id.index())?;
+                    require(
+                        array.index.map_or(
+                            matches!(self.module.ty(*index), Type::Int { .. }),
+                            |owner| self.module.ty(*index) == Type::Enum(owner),
+                        ) && self.define(*out)? == array.element,
+                        "element move type",
+                    )?;
+                }
+                Op::Array(out, range) => {
+                    let Type::Array(id) = self.define(*out)? else {
+                        return Err("array result type".into());
+                    };
+                    let array = *get(&self.module.layouts.arrays, id.index())?;
+                    let items = self
+                        .module
+                        .args
+                        .get(range.clone())
+                        .ok_or("array operands")?;
+                    require(items.len() == array.length as usize, "array length")?;
+                    for &item in items {
+                        require(self.take(item)? == array.element, "array item type")?;
+                    }
+                }
+                Op::Repeat(out, item) => {
+                    let Type::Array(id) = self.define(*out)? else {
+                        return Err("array result type".into());
+                    };
+                    let element = get(&self.module.layouts.arrays, id.index())?.element;
+                    require(self.take(*item)? == element, "array item type")?;
+                }
                 Op::Compute {
                     out,
                     scalar,
@@ -1114,7 +1177,7 @@ impl<'a> Verifier<'a, '_> {
         let mut address = id;
         loop {
             match self.module.places[address.0].address {
-                Address::Field(base, _) => address = base,
+                Address::Field(base, _) | Address::Index(base, _) => address = base,
                 Address::Global(id) => {
                     require(
                         !write || global(self.module, id)?.mutable,
@@ -1199,7 +1262,7 @@ impl<'a> Verifier<'a, '_> {
                         _ => a.is_numeric() && out == a,
                     }
             }
-            Scalar::Cast(arg) => self.take(arg)?.is_numeric() && out.is_numeric(),
+            Scalar::Cast(arg) => self.take(arg)?.converts_to(out),
             Scalar::Builtin(op, arg, extra) => {
                 let a = self.take(arg)?;
                 let b = extra.map(|temp| self.take(temp)).transpose()?;
@@ -1252,6 +1315,9 @@ fn constant_matches(value: &Constant, ty: Type) -> bool {
             (min..=max).contains(value)
         }
         (Constant::Record { owner, .. }, Type::Record(id)) => *owner == id,
+        (Constant::Array { ty, .. }, Type::Array(id)) => *ty == id,
+        // The HIR verifier checks the variant count.
+        (Constant::Int(value), Type::Enum(_)) => (0..=255).contains(value),
         _ => false,
     }
 }

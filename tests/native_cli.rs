@@ -989,6 +989,7 @@ system InspectTransfer after TransferCargo {
 fn city_traffic_keeps_clearance_and_rolls_about_the_axle() {
     let dir = Scratch::new("city-traffic");
     dir.copy_scenes(&[
+        "kit",
         "animation",
         "drawbridge",
         "traffic_light",
@@ -1066,7 +1067,7 @@ system CountTrips every 120s {
 #[test]
 fn traffic_lights_keep_opposite_directions_safe_during_catch_up() {
     let dir = Scratch::new("traffic");
-    dir.copy_scenes(&["traffic_light"]);
+    dir.copy_scenes(&["kit", "traffic_light"]);
     fs::write(
         dir.0.join("grid.ecs"),
         r#"
@@ -1078,15 +1079,19 @@ grid : Spatial {
     }
 }
 
-system Inspect every 1s after TrafficLights {
+query SignalLamps(l: Bloom, m: Lit, (DrivenBy, as driver))
+// Each 5s frame owes 100 lamp deadlines and catches up eight of them.
+system Inspect in Animate after LightLits {
     mut east: u32 = 0;
     mut north: u32 = 0;
-    for l, c in EastGreen { if l.intensity > 0 { east += 1; } }
-    for l, c in EastAmber { if l.intensity > 0 { east += 10; } }
-    for l, c in EastRed { if l.intensity > 0 { east += 100; } }
-    for l, c in NorthGreen { if l.intensity > 0 { north += 1; } }
-    for l, c in NorthAmber { if l.intensity > 0 { north += 10; } }
-    for l, c in NorthRed { if l.intensity > 0 { north += 100; } }
+    for l, m, driver in SignalLamps {
+        if l.intensity > 0 {
+            mut n: u32 = 1;
+            if m.start == 9 { n = 10; } else if m.start == 11 { n = 100; }
+            if driver == east_west_signal { east += n; } else { north += n; }
+        }
+    }
+    println(time.elapsed.seconds());
     println(east);
     println(north);
 }
@@ -1099,9 +1104,9 @@ system Inspect every 1s after TrafficLights {
             "grid.ecs",
             "-O3",
             "--ticks",
-            "8",
+            "24",
             "--tick-period",
-            "6s",
+            "5s",
         ])
         .lines()
         .map(|n| n.parse::<u32>().unwrap())
@@ -1111,34 +1116,47 @@ system Inspect every 1s after TrafficLights {
         9..=10 => 10000,
         _ => 100000,
     };
-    assert_eq!(counts.len(), 96);
-    for (i, pair) in counts.chunks_exact(2).enumerate() {
-        let t = i + 1;
+    assert_eq!(counts.len(), 72);
+    let mut seconds = [false; 24];
+    for frame in counts.chunks_exact(3) {
+        let t = frame[0] as usize;
+        seconds[t % 24] = true;
         assert_eq!(
-            pair,
+            frame[1..],
             [expected(t % 24), expected((t + 12) % 24)],
             "second {t}"
         );
     }
+    assert!(seconds.iter().all(|&seen| seen));
 }
 
 #[test]
 fn wheel_rotation_keeps_cabins_level_and_exposes_fixed_axes_to_gcc() {
     let dir = Scratch::new("wheel");
-    dir.copy_scenes(&["ferris_wheel"]);
+    dir.copy_scenes(&["kit", "ferris_wheel"]);
     fs::write(
         dir.0.join("ride.ecs"),
         r#"
 use ferris_wheel;
 ride : FerrisWheel {}
-system Inspect after SpinFerrisWheel {
-    for rotor in WheelRotors {
-        println(rotor.rotation.z);
-        println(rotor.rotation.w);
+query Spinning(p: Transform3d, m: Spin)
+mut tilt = Quat {};
+system Tilt {
+    let rotation = rotation_euler(0, 0, time.elapsed.seconds() as f32);
+    tilt = rotation;
+}
+system Inspect in Animate after SpinParts {
+    for p, m in Spinning {
+        if m.rate > 0 {
+            println(p.rotation.z);
+            println(p.rotation.w);
+        }
     }
-    for cabin in WheelCabins {
-        println(cabin.rotation.z);
-        println(cabin.rotation.w);
+    for p, m in Spinning {
+        if m.rate < 0 {
+            println(p.rotation.z);
+            println(p.rotation.w);
+        }
     }
 }
 "#,
@@ -1171,9 +1189,11 @@ system Inspect after SpinFerrisWheel {
     let values: Vec<f32> = stdout.lines().map(|s| s.parse().unwrap()).collect();
     assert_eq!(values.len(), 4 * 26);
     for (i, frame) in values.chunks_exact(26).enumerate() {
+        // Each tick turns the rotor 90 degrees. Spins keep w >= 0.
         let angle = ((i + 1) % 4) as f32 * std::f32::consts::FRAC_PI_4;
-        assert!((frame[0] - angle.sin()).abs() < 1e-6);
-        assert!((frame[1] - angle.cos()).abs() < 1e-6);
+        let sign = if angle.cos() < -1e-6 { -1.0 } else { 1.0 };
+        assert!((frame[0] - sign * angle.sin()).abs() < 1e-6, "{frame:?}");
+        assert!((frame[1] - sign * angle.cos()).abs() < 1e-6, "{frame:?}");
         for cabin in frame[2..].chunks_exact(2) {
             assert_eq!(cabin, [-frame[0], frame[1]]);
         }
@@ -1184,6 +1204,7 @@ system Inspect after SpinFerrisWheel {
 fn city_motion_keeps_beams_offshore_and_crossings_open() {
     let dir = Scratch::new("coastal-motion");
     dir.copy_scenes(&[
+        "kit",
         "animation",
         "floating",
         "canal",
@@ -1212,21 +1233,29 @@ town : Spatial {
 }
 
 const bearing_test: f64 = atan2(sin(0.75), cos(0.75));
-system InspectMotion after NavigateCanal after SweepLight after TurnHands {
-    if animation_time == 1 { println(bearing_test); }
-    for p, lantern in Lanterns {
-        if 1 - 2 * p.rotation.y * p.rotation.y > -0.91 { println("inland beam"); }
+query Turning(p: Transform3d, m: Turn)
+query Sliding(p: Transform3d, m: Slide, (DrivenBy, as driver))
+query Spinning(p: Transform3d, m: Spin)
+system InspectMotion in Animate after SlideParts after TurnParts after SpinParts {
+    let now = time.elapsed.seconds();
+    if now == 1 { println(bearing_test); }
+    // Only the lanterns turn about Y.
+    for p, m in Turning {
+        if m.axis.y > 0 && 1 - 2 * p.rotation.y * p.rotation.y > -0.91 { println("inland beam"); }
     }
     for p, service in Shuttles {
-        for deck, span in Decks {
-            let d = p.position.x - (span.index * 32 - 176);
-            if d > -7 && d < 7 && deck.position.y < 2.63 { println("closed crossing"); }
+        // Only the decks slide up by the full rise.
+        for deck, m, driver in Sliding {
+            if let span = driver[Span] {
+                let d = p.position.x - (span.index * 32 - 176);
+                if m.by.y == DECK_RISE && d > -7 && d < 7 && deck.position.y < 2.63 { println("closed crossing"); }
+            }
         }
-        if animation_time == 312 { println(p.position.x); }
+        if now == 312 { println(p.position.x); }
     }
-    if animation_time == 720 {
-        for p in Hours { println(p.rotation.z); }
-        for p in Minutes { println(p.rotation.w); }
+    if now == 720 {
+        for p, m in Spinning { if m.rate > -1deg { println(p.rotation.z); } }
+        for p, m in Spinning { if m.rate <= -1deg { println(p.rotation.w); } }
     }
 }
 "#;

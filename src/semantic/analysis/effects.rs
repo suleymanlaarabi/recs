@@ -345,7 +345,6 @@ impl Pass<'_> {
                     }
                 }
             }
-            let mut bad_time = None;
             for &id in &summary.effects {
                 let effect = self.out.effects[id.index()];
                 if body.publication_empty
@@ -358,10 +357,7 @@ impl Pass<'_> {
                     body.publication_empty = false;
                 }
                 match effect.kind {
-                    EffectKind::Time { elapsed: true } => {
-                        body.requires_time = true;
-                        bad_time.get_or_insert(id);
-                    }
+                    EffectKind::Time { elapsed: true } => body.requires_time = true,
                     EffectKind::ChangedQuery(query) => {
                         body.requires_consumer = true;
                         if body.boundary.is_some() {
@@ -371,26 +367,6 @@ impl Pass<'_> {
                     EffectKind::Transition(..) => body.transition_limit = true,
                     _ => {}
                 }
-            }
-            if let Some(effect) = bad_time
-                && body.boundary.is_some()
-                && self.out.cadence_owner[owner].is_none()
-            {
-                let origin = self.out.effects[effect.index()];
-                self.diagnostics.push(
-                    self.witness(
-                        Diagnostic::new(
-                            "E321",
-                            origin.span,
-                            "time.elapsed requires a periodic context",
-                        )
-                        .note(
-                            self.span(Site::Declaration(consumer)),
-                            "this consumer has no cadence",
-                        ),
-                        effect,
-                    ),
-                );
             }
             if owner < count {
                 self.out.bodies.push(body);

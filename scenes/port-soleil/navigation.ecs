@@ -59,7 +59,7 @@ const arc_14: f32 = arc_length(0.875) / arc_length(1);
 const arc_15: f32 = arc_length(0.9375) / arc_length(1);
 const arc_16: f32 = arc_length(1.0) / arc_length(1);
 
-system SailCoast after AdvanceAnimation {
+system SailCoast {
     for &mut p, route in Cruises {
         let u = (cycle_fraction(route.period) * 4 + route.start) % 4;
         mut s = u % 1;

@@ -50,7 +50,7 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
             DefKind::Phase => (0, 0),
             DefKind::Prefab => (1, 0),
             DefKind::Relation => (2, 0),
-            DefKind::State => (3, 0),
+            DefKind::State | DefKind::Enum => (3, 0),
             DefKind::Tag => (4, 0),
             DefKind::Struct | DefKind::Projection => (5, 0),
             DefKind::Query => (6, 0),
@@ -123,7 +123,11 @@ pub fn encode(ix: &Index, text: &str, lines: &Lines, range: Option<Span>) -> Vec
             continue;
         }
         let delta_line = start.line - line;
-        let delta_start = if delta_line == 0 { start.character - column } else { start.character };
+        let delta_start = if delta_line == 0 {
+            start.character - column
+        } else {
+            start.character
+        };
         out.push(SemanticToken {
             delta_line,
             delta_start,

@@ -834,6 +834,7 @@ impl C<'_, '_> {
                     head = Some(field.index() as u32);
                     place = base;
                 }
+                Address::Index(base, _) => place = base,
                 Address::Global(_) => return (None, head),
             }
         }

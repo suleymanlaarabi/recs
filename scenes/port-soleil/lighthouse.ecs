@@ -1,6 +1,9 @@
-use animation;
+use kit;
 
+// The lamp sweeps 24 degrees each side of the sea every 42 seconds.
 prefab Lighthouse(const offset: f32) : Spatial {
+    Signal
+    Cycle: {42, offset * 42 / 360deg}
     Cylinder { position: {0, 0.6, 0} scale: {7, 1.2, 7} color: #455369 }
     Cylinder { position: {0, 7.2, 0} scale: {5.2, 12, 5.2} color: #fff3d4 }
     for y in [4.8, 9.6] {
@@ -12,8 +15,10 @@ prefab Lighthouse(const offset: f32) : Spatial {
     Cylinder { position: {0, 16.23, 0} scale: {4.85, 0.18, 4.85} color: #24364e }
     Spatial {
         position: {0, 14.92, 0}
-        Lantern: {sin_cos(offset)}
         rotation: {0, 180deg, 0}
+        Turn: {axis: {0, 1, 0}, from: -24deg, to: 24deg}
+        Range: {0, 42, Curve.Wave}
+        (DrivenBy, self)
         Cylinder { scale: {0.32, 2.7, 0.32} color: #455369 }
         Cylinder { position: {0, 0, 0.62} rotation: {90deg, 0, 0} scale: {1.92, 0.5, 1.92} color: #dc8422 }
         Sphere { position: {0, 0, -0.22} scale: {1.64, 1.64, 1.68} color: #fff1ad Bloom: {intensity: 0.25} Lens NoShadowCast }
@@ -30,20 +35,13 @@ prefab Lighthouse(const offset: f32) : Spatial {
     Cone { position: {0, 17.5, 0} scale: {5.8, 2.5, 5.8} color: #d33526 }
     Sphere { position: {0, 18.8, 0} scale: 0.48 color: #ffba22 }
 }
-struct Lantern(shift: SinCos)
 tag Lens()
 tag Beam()
-query Lanterns(p: Transform3d, lantern: Lantern)
 query Beams(l: SpotLight, Beam)
 query Lenses(b: Bloom, Lens)
 mut lit_beacons = false;
-system SweepLight after AdvanceAnimation after DayNight {
-    // Every lookout faces the sea along local +Z. Spots emit toward -Z.
-    let sweep = sin_cos(cycle_fraction(42) * 360deg);
-    for &mut p, lantern in Lanterns {
-        let arc = sweep.s * lantern.shift.c + sweep.c * lantern.shift.s;
-        p.rotation = rotation_euler(0, 180deg + 24deg * arc, 0);
-    }
+// Every lookout faces the sea along local +Z. Spots emit toward -Z.
+system LightBeacons after DayNight {
     if night != lit_beacons {
         lit_beacons = night;
         for &mut l in Beams {

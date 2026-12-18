@@ -14,8 +14,8 @@ query HoistCables(p: Transform3d, Ropes, (ChildOf, as arm))
 query Spreaders(p: Transform3d, Latch, (ChildOf, as arm))
 query Loads(p: Transform3d, load: Payload, (ChildOf, as arm))
 
-system TransferCargo after AdvanceAnimation {
-    let clock = (animation_time%100) as f32;
+system TransferCargo {
+    let clock = (time.elapsed.seconds()%100) as f32;
     for &mut p, &mut h in Arms {
         let local = (clock+h.offset)%100;
         let t = local%50;

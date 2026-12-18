@@ -184,7 +184,7 @@ impl Loop {
     fn row_place(&self, module: &Module<'_>, mut place: PlaceId) -> bool {
         loop {
             match module.places[place.0].address {
-                Address::Field(base, _) => place = base,
+                Address::Field(base, _) | Address::Index(base, _) => place = base,
                 Address::Local(local) => {
                     return module.scans[self.scan]
                         .bindings

@@ -52,15 +52,30 @@ impl Sequence {
             Flow::Assign {
                 target, op, value, ..
             } => {
-                if op != Assign::Set {
-                    self.expected.push(Event::ReadOld(target));
-                }
+                // Target indices run first, from the root outward, then the
+                // old value is read, then the value is computed and stored.
                 self.pending.push(Visit::Emit(Event::Store(target)));
                 if node.kind.runtime_check(hir).is_some() {
                     self.pending
                         .push(Visit::Emit(Event::Check(Site::Flow(flow), node.span)));
                 }
-                value
+                self.pending.push(Visit::Expression(value));
+                if op != Assign::Set {
+                    self.pending.push(Visit::Emit(Event::ReadOld(target)));
+                }
+                let mut place = target;
+                loop {
+                    match hir.values[place.index()].operation {
+                        Operation::Field(base, _) => place = base,
+                        Operation::Index { base, index, .. } => {
+                            self.pending.push(Visit::Expression(index));
+                            place = base;
+                        }
+                        _ => break,
+                    }
+                }
+                self.finish_walk(hir);
+                return;
             }
             Flow::Present { value, .. } => value,
             Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
@@ -144,6 +159,7 @@ impl Sequence {
             && !matches!(
                 value.operation,
                 Operation::Access(..)
+                    | Operation::Index { .. }
                     | Operation::Spawn(..)
                     | Operation::Add(..)
                     | Operation::Remove(..)
@@ -169,9 +185,16 @@ impl Sequence {
                 self.pending
                     .extend([Visit::Emit(Event::Borrow(id)), Child(*arg)]);
             }
-            Operation::Unary(_, arg) | Operation::Cast(arg) | Operation::Field(arg, _) => {
+            Operation::Unary(_, arg)
+            | Operation::Cast(arg)
+            | Operation::Field(arg, _)
+            | Operation::Repeat(arg) => {
                 self.pending.push(Child(*arg));
             }
+            Operation::Index { base, index, .. } => {
+                self.pending.extend([Child(*index), Child(*base)]);
+            }
+            Operation::Array(items) => self.pending.push(Visit::Operands(items.clone())),
             Operation::Binary(_, left, right) => self.pending.extend([Child(*right), Child(*left)]),
             Operation::ShortCircuit {
                 left,

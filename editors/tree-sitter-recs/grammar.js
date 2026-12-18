@@ -42,6 +42,7 @@ function expressionRules(header) {
       header ? alias($[call], $.call_expression) : $[call],
       header ? alias($[fieldAccess], $.field_expression) : $[fieldAccess],
       node($, 'access_expression'),
+      node($, 'index_expression'),
       header ? $.changed_expression : $.record_expression,
     );
   const table = [
@@ -61,7 +62,9 @@ function expressionRules(header) {
   rules[fieldAccess] = ($) =>
     prec(PREC.postfix, seq(field('value', e($)), '.', field('field', alias($.identifier, $.field_identifier))));
   rules[`${p}access_expression`] = ($) =>
-    prec(PREC.postfix, seq(field('value', e($)), '[', field('key', choice($._type_name, $.pair)), ']'));
+    prec(PREC.postfix, prec.dynamic(1, seq(field('value', e($)), '[', field('key', choice($._type_name, $.pair)), ']')));
+  rules[`${p}index_expression`] = ($) =>
+    prec(PREC.postfix, seq(field('value', e($)), '[', field('index', $._header_expression), ']'));
   return rules;
 }
 
@@ -73,7 +76,7 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   supertypes: ($) => [$._declaration, $._statement],
-  conflicts: ($) => [[$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration]],
+  conflicts: ($) => [[$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -93,6 +96,8 @@ module.exports = grammar({
         $.function_declaration,
         $.query_declaration,
         $.state_declaration,
+        $.enum_declaration,
+        $.operator_declaration,
         $.phase_declaration,
         $.system_declaration,
         $.handler_declaration,
@@ -111,7 +116,9 @@ module.exports = grammar({
 
     primitive_type: (_) => choice(...PRIMITIVES),
 
-    _type: ($) => choice($.primitive_type, $._type_name),
+    _type: ($) => choice($.primitive_type, $._type_name, $.array_type),
+
+    array_type: ($) => seq('[', field('element', $._type), ';', field('length', $._expression), ']'),
 
     borrow: (_) => seq('&', optional('mut')),
 
@@ -163,7 +170,7 @@ module.exports = grammar({
     prefab_declaration: ($) =>
       seq('prefab', field('name', $._type_name),
         optional(seq('(', commaSep($.prefab_parameter), ')')),
-        optional(seq(':', field('base', $._type_name))), field('body', $.world_block)),
+        optional(seq(':', field('base', $._type_name), optional($.prefab_arguments))), field('body', $.world_block)),
 
     prefab_parameter: ($) => seq(optional('const'), field('name', $.identifier), ':', field('type', $._type),
       optional(seq('=', field('default', $._expression)))),
@@ -210,6 +217,17 @@ module.exports = grammar({
         field('body', $.block),
       ),
 
+    operator_declaration: ($) =>
+      seq(
+        optional('inline'),
+        optional('const'),
+        'operator',
+        field('operator', choice('+', '-', '*', '/', '%')),
+        field('parameters', $.parameter_list),
+        optional(seq('->', field('result', $._type))),
+        field('body', $.block),
+      ),
+
     parameter_list: ($) => seq('(', commaSep($.parameter), ')'),
 
     parameter: ($) => seq(field('name', $.identifier), ':', optional($.borrow), field('type', $._type)),
@@ -236,6 +254,9 @@ module.exports = grammar({
 
     state_declaration: ($) =>
       seq('state', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.state_variant)), '}'),
+
+    enum_declaration: ($) =>
+      seq('enum', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.enum_variant)), '}'),
 
     state_path: ($) => seq(field('state', $._type_name), '.', field('variant', alias($.identifier, $.state_variant))),
 
@@ -300,6 +321,7 @@ module.exports = grammar({
         $.block,
         $.if_statement,
         $.while_statement,
+        $.match_statement,
         $.for_statement,
         $.let_statement,
         $.return_statement,
@@ -352,6 +374,31 @@ module.exports = grammar({
 
     while_statement: ($) => seq('while', field('condition', $._header_expression), field('body', $.block)),
 
+    match_statement: ($) =>
+      seq('match', field('value', $._header_expression), '{', repeat($.match_arm), '}'),
+
+    match_arm: ($) =>
+      seq(
+        field('pattern', $._pattern),
+        repeat(seq('|', field('pattern', $._pattern))),
+        '=>',
+        choice(seq(field('body', $.block), optional(',')), seq(field('body', $._arm_statement), optional(','))),
+      ),
+
+    _pattern: ($) => choice(alias('_', $.wildcard_pattern), $._header_expression),
+
+    _arm_statement: ($) =>
+      choice(
+        alias($._arm_assignment, $.assignment_statement),
+        alias($._expression, $.expression_statement),
+        alias(prec.right(seq('return', optional($._expression))), $.return_statement),
+        alias('break', $.break_statement),
+        alias('continue', $.continue_statement),
+      ),
+
+    _arm_assignment: ($) =>
+      seq(field('left', $._expression), field('operator', choice('=', '+=', '-=', '*=', '/=', '%=')), field('right', $._expression)),
+
     for_statement: ($) => seq('for', choice($.loop_bindings, commaSep1($.query_term)), field('body', $.block)),
 
     loop_bindings: ($) => seq(commaSep1(seq(optional($.borrow), field('binding', $.identifier))), 'in', field('query', $._type_name)),
@@ -378,8 +425,12 @@ module.exports = grammar({
         $.string,
         $.parenthesized_expression,
         $.pair,
+        $.array_expression,
         $.spawn_expression,
       ),
+
+    array_expression: ($) =>
+      seq('[', choice(commaSep1($._expression), seq(field('value', $._expression), ';', field('count', $._expression))), ']'),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

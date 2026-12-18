@@ -12,9 +12,10 @@ inline fn crossing_distance(t: f32) -> f32 {
     return 12 + 4 * (t - 7);
 }
 
-system NavigateCanal after LiftBridges {
+system NavigateCanal {
+    let now = (time.elapsed.seconds() % 312) as f32;
     for &mut p, service in Shuttles {
-        let clock = (canal_time + service.offset) % 312;
+        let clock = (now + service.offset) % 312;
         mut sign: f32 = 1;
         if clock >= 156 { sign = -1; }
         let t = clock % 156;

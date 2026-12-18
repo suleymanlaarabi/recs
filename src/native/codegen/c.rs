@@ -34,6 +34,8 @@ pub(super) fn emit(
         fixed_parent: None,
         mesh_runs: Default::default(),
         records: vec![RecordUse::default(); module.records.len()],
+        arrays: vec![RecordUse::default(); module.layouts.arrays.len()],
+        arrays_done: vec![false; module.layouts.arrays.len()],
     };
     let engine = c.program();
     let body = std::mem::take(&mut c.out);
@@ -119,6 +121,8 @@ pub(super) struct Services {
     float_text: bool,
     pub(super) math: bool,
     pub(super) seconds: bool,
+    /// Enums whose variant names are formatted.
+    enum_names: std::collections::BTreeSet<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -143,6 +147,9 @@ pub(super) struct C<'a, 's> {
     pub(super) mesh_runs: super::engine_tree::MeshRuns,
     pub(super) fixed_parent: Option<usize>,
     records: Vec<RecordUse>,
+    /// Array types in use. Only `layout` and `equal` apply: elements are plain data.
+    arrays: Vec<RecordUse>,
+    arrays_done: Vec<bool>,
 }
 
 impl C<'_, '_> {
@@ -201,6 +208,19 @@ impl C<'_, '_> {
                 self.out.push('\n');
             }
         }
+        // One constant table per formatted enum: printing a variant is one load.
+        for &id in &self.services.enum_names {
+            let range = self.module.enum_variants[id].clone();
+            write!(
+                self.out,
+                "static const recs_piece recs_variants_{id}[] = {{"
+            )
+            .unwrap();
+            for name in &self.module.variant_names[range.start as usize..range.end as usize] {
+                write!(self.out, "{{\"{name}\", {}}}, ", name.len()).unwrap();
+            }
+            self.out.push_str("};\n");
+        }
     }
 
     fn types_and_helpers(&mut self) {
@@ -223,6 +243,14 @@ impl C<'_, '_> {
                 }
             }
         }
+        // Equality of an array needs equality of its element.
+        for index in (0..self.arrays.len()).rev() {
+            if self.arrays[index].equal {
+                let element = self.module.layouts.arrays[index].element;
+                self.use_equal(element);
+                self.use_type(element);
+            }
+        }
         for &owner in &self.module.layouts.order {
             let needed = self.records[owner.index()];
             if !needed.layout {
@@ -231,6 +259,11 @@ impl C<'_, '_> {
             let ty = Type::Record(owner);
             let name = c_type(ty);
             let members = self.module.records[owner.index()].clone();
+            for raw in members.clone() {
+                if let Type::Array(id) = self.module.field_types[raw as usize] {
+                    self.array_definition(id.index());
+                }
+            }
             let layout = self.module.layouts.get(ty);
             self.line(format_args!("typedef struct {{"));
             self.indent += 1;
@@ -289,6 +322,43 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
             self.out.push('\n');
+        }
+        for index in 0..self.arrays.len() {
+            self.array_definition(index);
+        }
+    }
+
+    /// A struct wraps the elements so arrays assign and pass by value.
+    /// Inner arrays and element records come first.
+    fn array_definition(&mut self, index: usize) {
+        if !self.arrays[index].layout || std::mem::replace(&mut self.arrays_done[index], true) {
+            return;
+        }
+        let array = self.module.layouts.arrays[index];
+        if let Type::Array(inner) = array.element {
+            self.array_definition(inner.index());
+        }
+        let ty = Type::Array(crate::ir::ArrayId(index as u32));
+        let name = c_type(ty);
+        let element = c_type(array.element);
+        let length = array.length;
+        self.line(format_args!(
+            "typedef struct {{ {element} v[{length}]; }} {name};"
+        ));
+        if self.arrays[index].equal {
+            self.line(format_args!(
+                "static inline bool recs_equal_a{index}(const {name} *left, const {name} *right) {{"
+            ));
+            self.indent += 1;
+            let left = helper_arg(array.element, "left->v[i]");
+            let right = helper_arg(array.element, "right->v[i]");
+            let equal = equal_args(array.element, &left, &right);
+            self.line(format_args!(
+                "for (uint32_t i = 0; i < {length}; ++i) if (!({equal})) return false;"
+            ));
+            self.line(format_args!("return true;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
         }
     }
 
@@ -574,7 +644,9 @@ impl C<'_, '_> {
                     cloned[block.0 - function.blocks.start] = true;
                 }
             }
-            if let Some(small) = &self.module.world_use.scans[id].small {
+            if self.cloned_scan(id)
+                && let Some(small) = &self.module.world_use.scans[id].small
+            {
                 named[small.next.0 - function.blocks.start] = true;
                 for block in &small.blocks {
                     cloned[block.0 - function.blocks.start] = true;
@@ -750,7 +822,9 @@ impl C<'_, '_> {
                 self.scan_start(scan, next);
             }
             Exit::ScanNext { scan, row, end } => {
-                if let Some(small) = &self.module.world_use.scans[scan].small {
+                if self.cloned_scan(scan)
+                    && let Some(small) = &self.module.world_use.scans[scan].small
+                {
                     self.small_scan(scan, small, row, end, result);
                 } else {
                     self.scan_next(scan, row, end, id);
@@ -938,6 +1012,36 @@ impl C<'_, '_> {
                 Op::Interpolate(out, range) => {
                     self.interpolate(*out, &self.module.args[range.clone()], step.span)
                 }
+                Op::TakeIndex(out, base, index) => {
+                    self.line(format_args!("{} = {}.v[{}];", t(*out), t(*base), t(*index)));
+                }
+                Op::Subscript(_, None) => {}
+                Op::Subscript(index, Some(length)) => {
+                    let unsigned =
+                        matches!(self.module.ty(*index), Type::Int { signed: false, .. });
+                    let condition = if unsigned {
+                        format!("__builtin_expect({} >= {length}u, 0)", t(*index))
+                    } else {
+                        format!("__builtin_expect((uint64_t){} >= {length}u, 0)", t(*index))
+                    };
+                    self.fail_if(&condition, "N111", "array index out of bounds", step.span);
+                }
+                Op::Array(out, range) => {
+                    for (i, &item) in self.module.args[range.clone()].iter().enumerate() {
+                        self.line(format_args!("{}.v[{i}] = {};", t(*out), t(item)));
+                    }
+                }
+                Op::Repeat(out, item) => {
+                    let Type::Array(id) = self.module.ty(*out) else {
+                        unreachable!("verified array");
+                    };
+                    let length = self.module.layouts.arrays[id.index()].length;
+                    self.line(format_args!(
+                        "for (uint32_t i = 0; i < {length}; ++i) {}.v[i] = {};",
+                        t(*out),
+                        t(*item)
+                    ));
+                }
                 Op::Record(out, range) => {
                     let fields = &self.module.fields[range.clone()];
                     if fields.is_empty() {
@@ -1114,6 +1218,10 @@ impl C<'_, '_> {
                     self.line(format_args!("char text{i}[328];"));
                     format!("recs_text_float(text{i}, {input}, {})", bits == 32)
                 }
+                Type::Enum(id) => {
+                    self.services.enum_names.insert(id.index());
+                    format!("recs_variants_{}[{input}]", id.index())
+                }
                 _ => unreachable!("verified text operand"),
             };
             self.line(format_args!("parts[{i}] = {expression};"));
@@ -1126,14 +1234,14 @@ impl C<'_, '_> {
             match self.module.places[id.0].address {
                 Address::Local(local) => {
                     if let Some(&table) = self.module.world_use.point_fields.get(&local) {
-                        let [field] = path[..] else {
+                        let [Ok(field)] = path[..] else {
                             unreachable!("proved field access")
                         };
                         let name = super::world::field_column(table, field);
                         return format!("{name}[l{} - 1]", local.index());
                     }
                     if let Some(scan) = self.module.world_use.field_scan(local) {
-                        let [field] = path[..] else {
+                        let [Ok(field)] = path[..] else {
                             unreachable!("proved single-field storage access");
                         };
                         let name = super::query::scan_field(scan, field);
@@ -1148,13 +1256,20 @@ impl C<'_, '_> {
                 }
                 Address::Global(global) => break format!("g{}", global.index()),
                 Address::Field(base, field) => {
-                    path.push(field);
+                    path.push(Ok(field));
+                    id = base;
+                }
+                Address::Index(base, index) => {
+                    path.push(Err(index));
                     id = base;
                 }
             }
         };
-        for field in path.into_iter().rev() {
-            write!(result, ".m{}", field.index()).unwrap();
+        for step in path.into_iter().rev() {
+            match step {
+                Ok(field) => write!(result, ".m{}", field.index()).unwrap(),
+                Err(index) => write!(result, ".v[{}]", t(index)).unwrap(),
+            }
         }
         result
     }
@@ -1163,6 +1278,11 @@ impl C<'_, '_> {
         match ty {
             Type::String => self.services.string = true,
             Type::Record(id) => self.records[id.index()].layout = true,
+            Type::Array(id) => {
+                if !std::mem::replace(&mut self.arrays[id.index()].layout, true) {
+                    self.use_type(self.module.layouts.arrays[id.index()].element);
+                }
+            }
             _ => {}
         }
     }
@@ -1198,6 +1318,7 @@ impl C<'_, '_> {
         match ty {
             Type::String => self.services.equal = true,
             Type::Record(id) => self.records[id.index()].equal = true,
+            Type::Array(id) => self.arrays[id.index()].equal = true,
             _ => {}
         }
     }
@@ -1227,10 +1348,21 @@ impl C<'_, '_> {
         let mut result = String::new();
         let mut pending = Vec::new();
         self.constant_part(&mut result, &mut pending, value, ty, initializer);
-        while let Some((members, children)) = pending.last_mut() {
-            if let Some((field, child)) = members.next().zip(children.next()) {
-                write!(result, ".m{field} = ").unwrap();
-                let ty = self.module.field_types[field as usize];
+        while let Some(Pending {
+            members,
+            children,
+            element,
+            close,
+        }) = pending.last_mut()
+        {
+            let next = match element {
+                Some(element) => children.next().map(|child| (*element, child)),
+                None => members.next().zip(children.next()).map(|(field, child)| {
+                    write!(result, ".m{field} = ").unwrap();
+                    (self.module.field_types[field as usize], child)
+                }),
+            };
+            if let Some((ty, child)) = next {
                 let id = self.module.constant_fields[child as usize];
                 let depth = pending.len();
                 self.constant_part(
@@ -1244,8 +1376,8 @@ impl C<'_, '_> {
                     result.push_str(", ");
                 }
             } else {
+                result.push_str(close);
                 pending.pop();
-                result.push('}');
                 if !pending.is_empty() {
                     result.push_str(", ");
                 }
@@ -1257,7 +1389,7 @@ impl C<'_, '_> {
     fn constant_part(
         &self,
         result: &mut String,
-        pending: &mut Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>,
+        pending: &mut Vec<Pending>,
         value: &Constant,
         ty: Type,
         initializer: bool,
@@ -1294,8 +1426,25 @@ impl C<'_, '_> {
                     result.push_str("{0}");
                 } else {
                     result.push('{');
-                    pending.push((members, fields.clone()));
+                    pending.push(Pending {
+                        members,
+                        children: fields.clone(),
+                        element: None,
+                        close: "}",
+                    });
                 }
+            }
+            Constant::Array { ty: id, items } => {
+                if !initializer {
+                    write!(result, "({})", c_type(ty)).unwrap();
+                }
+                result.push_str("{{");
+                pending.push(Pending {
+                    members: 0..0,
+                    children: items.clone(),
+                    element: Some(self.module.layouts.arrays[id.index()].element),
+                    close: "}}",
+                });
             }
         }
     }
@@ -1304,7 +1453,7 @@ impl C<'_, '_> {
         let arg = |input: Temp| {
             let name = t(input);
             if self.module.views[input.0] {
-                if matches!(ty, Type::Record(_)) {
+                if matches!(ty, Type::Record(_) | Type::Array(_)) {
                     name
                 } else {
                     format!("*{name}")
@@ -1332,6 +1481,14 @@ impl C<'_, '_> {
     }
 }
 
+/// An open aggregate initializer: record members, or array elements of one type.
+pub(super) struct Pending {
+    members: std::ops::Range<u32>,
+    children: std::ops::Range<u32>,
+    element: Option<Type>,
+    close: &'static str,
+}
+
 pub(super) fn t(temp: Temp) -> String {
     format!("t{}", temp.0)
 }
@@ -1346,6 +1503,8 @@ pub(super) fn c_type(ty: Type) -> String {
         Type::Float { bits: 32 } => "float".into(),
         Type::Float { .. } => "double".into(),
         Type::Record(id) => format!("recs_r{}", id.index()),
+        Type::Enum(_) => "uint8_t".into(),
+        Type::Array(id) => format!("recs_a{}", id.index()),
         Type::Error => unreachable!("verified C type"),
     }
 }
@@ -1363,12 +1522,13 @@ fn stem(ty: Type) -> String {
     match ty {
         Type::String => "string".into(),
         Type::Record(id) => format!("r{}", id.index()),
+        Type::Array(id) => format!("a{}", id.index()),
         _ => unreachable!("scalar helper"),
     }
 }
 
 fn helper_arg(ty: Type, value: &str) -> String {
-    if matches!(ty, Type::Record(_)) {
+    if matches!(ty, Type::Record(_) | Type::Array(_)) {
         format!("&{value}")
     } else {
         value.to_owned()
@@ -1377,7 +1537,9 @@ fn helper_arg(ty: Type, value: &str) -> String {
 
 fn equal_args(ty: Type, left: &str, right: &str) -> String {
     match ty {
-        Type::String | Type::Record(_) => format!("recs_equal_{}({left}, {right})", stem(ty)),
+        Type::String | Type::Record(_) | Type::Array(_) => {
+            format!("recs_equal_{}({left}, {right})", stem(ty))
+        }
         _ => format!("{left} == {right}"),
     }
 }

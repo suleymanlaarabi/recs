@@ -266,6 +266,12 @@ fn lower_bodies<'a, 'p>(
                 .collect(),
             constants: &hir.constants,
             constant_fields: &hir.constant_fields,
+            variant_names: &hir.variant_names,
+            enum_variants: hir
+                .declarations
+                .iter()
+                .map(|decl| decl.variants.clone())
+                .collect(),
             globals: (0..count).map(|_| None).collect(),
             functions: (0..count).map(|_| None).collect(),
             projections: Default::default(),
@@ -318,7 +324,7 @@ struct Lower<'a, 'p> {
     bindings: &'p [Option<ValueId>],
     noops: &'p HashSet<Site>,
     place_ids: Vec<Option<PlaceId>>,
-    place_path: Vec<(ValueId, crate::ir::FieldId)>,
+    place_path: Vec<(ValueId, PathStep)>,
     spine: Vec<ValueId>,
 }
 
@@ -445,7 +451,7 @@ impl Lower<'_, '_> {
                     value,
                     next,
                 } => {
-                    let place = self.place(target);
+                    let place = self.place(target, code);
                     let result = if let Some(binary) = assignment(op) {
                         let ty = self.module.places[place.0].ty;
                         let old = self.temp(ty);
@@ -757,7 +763,9 @@ impl Lower<'_, '_> {
         });
     }
 
-    fn place(&mut self, mut id: ValueId) -> PlaceId {
+    /// Index values are evaluated in path order, from the root outward.
+    fn place(&mut self, mut id: ValueId, code: &mut Vec<Step>) -> PlaceId {
+        let mark = self.place_path.len();
         let mut base = loop {
             if let Some(place) = self.place_ids[id.index()] {
                 break place;
@@ -770,7 +778,12 @@ impl Lower<'_, '_> {
                     Address::Global(global)
                 }
                 Operation::Field(base, field) => {
-                    self.place_path.push((id, field));
+                    self.place_path.push((id, PathStep::Field(field)));
+                    id = base;
+                    continue;
+                }
+                Operation::Index { base, .. } => {
+                    self.place_path.push((id, PathStep::Index));
                     id = base;
                     continue;
                 }
@@ -778,10 +791,36 @@ impl Lower<'_, '_> {
             };
             break self.add_place(id, address);
         };
-        while let Some((id, field)) = self.place_path.pop() {
-            base = self.add_place(id, Address::Field(base, field));
+        while self.place_path.len() > mark {
+            let (id, step) = self.place_path.pop().unwrap();
+            let address = match step {
+                PathStep::Field(field) => Address::Field(base, field),
+                PathStep::Index => Address::Index(base, self.index(id, code)),
+            };
+            base = self.add_place(id, address);
         }
         base
+    }
+
+    /// Evaluate an index and check it unless its type or value proves it.
+    /// Evaluate an index. The checker marks the indices that need a check.
+    fn index(&mut self, element: ValueId, code: &mut Vec<Step>) -> Temp {
+        let Operation::Index {
+            base,
+            index,
+            checked,
+        } = self.hir.values[element.index()].operation
+        else {
+            unreachable!("verified array index");
+        };
+        let Type::Array(id) = self.hir.values[base.index()].ty else {
+            unreachable!("verified array index");
+        };
+        let length = self.hir.arrays[id.index()].length;
+        let span = self.hir.values[index.index()].span;
+        let temp = self.value(index, code);
+        push(code, span, Op::Subscript(temp, checked.then_some(length)));
+        temp
     }
 
     fn add_place(&mut self, id: ValueId, address: Address) -> PlaceId {
@@ -909,15 +948,28 @@ impl Lower<'_, '_> {
                 }
                 Op::Observe(out, id)
             }
-            Operation::Local(_) | Operation::Global(_) | Operation::Field(_, _)
+            Operation::Local(_)
+            | Operation::Global(_)
+            | Operation::Field(_, _)
+            | Operation::Index { .. }
                 if matches!(value.place, crate::ir::Place::Addressable { .. }) =>
             {
                 Op::Read {
                     out,
-                    place: self.place(id),
+                    place: self.place(id, code),
                     old: false,
                 }
             }
+            Operation::Index { base, .. } => {
+                let base = self.value(*base, code);
+                let index = self.index(id, code);
+                Op::TakeIndex(out, base, index)
+            }
+            Operation::Array(items) => {
+                let items = self.arguments(items.clone(), code);
+                Op::Array(out, items)
+            }
+            Operation::Repeat(item) => Op::Repeat(out, self.value(*item, code)),
             Operation::Field(_, field) => {
                 Op::TakeField(out, first.expect("lowered receiver"), *field)
             }
@@ -927,7 +979,7 @@ impl Lower<'_, '_> {
                 } else {
                     Storage::Exclusive
                 };
-                Op::Borrow(out, self.place(*input), id)
+                Op::Borrow(out, self.place(*input, code), id)
             }
             Operation::Unary(op, input) => Op::Compute {
                 out,
@@ -1127,18 +1179,20 @@ impl Lower<'_, '_> {
     fn static_text(&self, parts: std::ops::Range<u32>) -> Option<Box<str>> {
         let parts = parts.map(|index| {
             let id = self.hir.operands[index as usize];
+            let ty = self.hir.values[id.index()].ty;
             match &self.hir.values[id.index()].operation {
-                Operation::Literal(value) => Some(value),
+                Operation::Literal(value) => Some((value, ty)),
                 Operation::Global(id)
                     if matches!(
                         self.hir.declaration_info[id.index()].kind,
                         DeclarationKind::Global { mutable: false }
                     ) =>
                 {
-                    Some(
+                    Some((
                         &self.hir.constants
                             [self.hir.declarations[id.index()].initial_value?.index()],
-                    )
+                        ty,
+                    ))
                 }
                 _ => None,
             }
@@ -1147,8 +1201,8 @@ impl Lower<'_, '_> {
             return None;
         }
         let mut text = String::new();
-        for part in parts.flatten() {
-            crate::semantic::eval::append(&mut text, part)?;
+        for (part, ty) in parts.flatten() {
+            crate::semantic::eval::append(self.hir, &mut text, part, ty)?;
         }
         Some(text.into_boxed_str())
     }
@@ -1207,6 +1261,12 @@ pub(super) fn assignment(op: Assign) -> Option<Binary> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum PathStep {
+    Field(crate::ir::FieldId),
+    Index,
+}
+
 /// Comparing and formatting can read stable owned values without touching
 /// their reference counts. Scalar calls cannot mutate a caller's locals.
 fn bind_views(module: &mut Module<'_>) {
@@ -1235,6 +1295,9 @@ fn bind_views(module: &mut Module<'_>) {
             | Op::Prepared(out, _)
             | Op::Derived(out, ..)
             | Op::TakeField(out, ..)
+            | Op::TakeIndex(out, ..)
+            | Op::Array(out, _)
+            | Op::Repeat(out, _)
             | Op::Compute { out, .. }
             | Op::ShortCircuit { out, .. }
             | Op::Call(out, ..)
@@ -1247,5 +1310,5 @@ fn bind_views(module: &mut Module<'_>) {
 }
 
 pub(super) fn viewable(ty: Type) -> bool {
-    matches!(ty, Type::String | Type::Record(_))
+    matches!(ty, Type::String | Type::Record(_) | Type::Array(_))
 }

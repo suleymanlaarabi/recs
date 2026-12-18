@@ -18,6 +18,7 @@ pub(super) enum Value {
     Scalar(Constant),
     Entity(world::Handle),
     Record(DeclId, Vec<Value>),
+    Array(Vec<Value>),
 }
 
 impl Value {
@@ -212,7 +213,7 @@ impl<'a> Machine<'a> {
                     value,
                     next,
                 } => {
-                    let place = self.address(target);
+                    let place = self.address(target)?;
                     let value = if op == Assign::Set {
                         self.value(value)?
                     } else {
@@ -348,10 +349,13 @@ impl<'a> Machine<'a> {
             {
                 Value::Entity(self.handles.named(*decl))
             }
-            Operation::Local(..) | Operation::Global(..) | Operation::Field(..)
+            Operation::Local(..)
+            | Operation::Global(..)
+            | Operation::Field(..)
+            | Operation::Index { .. }
                 if matches!(value.place, Place::Addressable { .. }) =>
             {
-                let place = self.address(id);
+                let place = self.address(id)?;
                 self.check(Site::Value(id), AccessMode::Read, None, &place)?;
                 self.capture_read(&place);
                 self.read_value(&place)?
@@ -387,6 +391,19 @@ impl<'a> Machine<'a> {
                 };
                 fields.swap_remove(member(hir, owner, *field))
             }
+            Operation::Index { base, index, .. } => {
+                let Value::Array(mut items) = self.value(*base)? else {
+                    unreachable!("oracle array receiver");
+                };
+                let index = self.element(*base, *index)?;
+                items.swap_remove(index)
+            }
+            Operation::Array(range) => Value::Array(self.arguments(range.clone())?),
+            Operation::Repeat(item) => {
+                let Type::Array(id) = ty else { unreachable!() };
+                let item = self.value(*item)?;
+                Value::Array(vec![item; hir.arrays[id.index()].length as usize])
+            }
             Operation::Unary(op, arg) => {
                 let arg = self.value(*arg)?;
                 Value::Scalar(numeric::unary(*op, arg.scalar(), ty).ok_or_else(|| fault("N101"))?)
@@ -399,7 +416,9 @@ impl<'a> Machine<'a> {
             }
             Operation::Cast(input) => {
                 let input = self.value(*input)?;
-                Value::Scalar(numeric::cast(input.scalar(), ty).ok_or_else(|| fault("N103"))?)
+                Value::Scalar(
+                    numeric::cast_to(self.hir, input.scalar(), ty).ok_or_else(|| fault("N103"))?,
+                )
             }
             Operation::ShortCircuit {
                 left,
@@ -424,7 +443,7 @@ impl<'a> Machine<'a> {
                             } else {
                                 AccessMode::Write
                             };
-                            let address = self.address(input);
+                            let address = self.address(input)?;
                             self.check(Site::Value(arg), mode, None, &address)?;
                             self.frame_mut().arguments.insert(arg, address.clone());
                             Binding::Alias(address)
@@ -474,8 +493,9 @@ impl<'a> Machine<'a> {
                 Value::Record(owner, fields)
             }
             Operation::Print { input, newline } => {
+                let ty = self.hir.values[input.index()].ty;
                 let value = self.value(*input)?;
-                eval::append(&mut self.stdout, value.scalar()).unwrap();
+                eval::append(self.hir, &mut self.stdout, value.scalar(), ty).unwrap();
                 if *newline {
                     self.stdout.push('\n');
                 }
@@ -483,8 +503,10 @@ impl<'a> Machine<'a> {
             }
             Operation::String(parts) => {
                 let mut text = String::new();
-                for value in self.arguments(parts.clone())? {
-                    eval::append(&mut text, value.scalar()).unwrap();
+                let hir = self.hir;
+                for (arg, value) in parts.clone().zip(self.arguments(parts.clone())?) {
+                    let ty = hir.values[hir.operands[arg as usize].index()].ty;
+                    eval::append(hir, &mut text, value.scalar(), ty).unwrap();
                 }
                 Value::Scalar(Constant::String(text.into()))
             }
@@ -543,8 +565,43 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn address(&self, mut id: ValueId) -> Address {
+    /// Evaluate and check an index, from the root outward like native code.
+    fn element(&mut self, base: ValueId, index: ValueId) -> Result<usize> {
+        let Type::Array(id) = self.hir.values[base.index()].ty else {
+            unreachable!("oracle array receiver");
+        };
+        let length = self.hir.arrays[id.index()].length;
+        let span = self.hir.values[index.index()].span;
+        match *self.value(index)?.scalar() {
+            Constant::Int(value) if (0..i128::from(length)).contains(&value) => Ok(value as usize),
+            _ => Err(Fault { code: "N111", span }),
+        }
+    }
+
+    fn address(&mut self, mut id: ValueId) -> Result<Address> {
         let mut fields = Vec::new();
+        let mut indices = Vec::new();
+        loop {
+            match self.hir.values[id.index()].operation {
+                Operation::Index { base, index, .. } => {
+                    indices.push((fields.len(), base, index));
+                    fields.push(FieldId(0));
+                    id = base;
+                }
+                Operation::Field(base, field) => {
+                    fields.push(field);
+                    id = base;
+                }
+                _ => break,
+            }
+        }
+        for &(slot, base, index) in indices.iter().rev() {
+            fields[slot] = element_step(self.element(base, index)?);
+        }
+        Ok(self.address_root(id, fields))
+    }
+
+    fn address_root(&self, id: ValueId, mut fields: Vec<FieldId>) -> Address {
         loop {
             match self.hir.values[id.index()].operation {
                 Operation::Global(global) => {
@@ -569,10 +626,6 @@ impl<'a> Machine<'a> {
                         Binding::Absent(_) => unreachable!("absent address"),
                     };
                 }
-                Operation::Field(base, field) => {
-                    fields.push(field);
-                    id = base;
-                }
                 _ => unreachable!("unsupported address"),
             }
         }
@@ -591,10 +644,7 @@ impl<'a> Machine<'a> {
             Root::Pair(key) => self.pairs[&key].as_ref().unwrap(),
         };
         for &field in &place.fields {
-            let Value::Record(owner, fields) = value else {
-                unreachable!()
-            };
-            value = &fields[member(self.hir, *owner, field)];
+            value = step(self.hir, value, field);
         }
         value
     }
@@ -620,10 +670,11 @@ impl<'a> Machine<'a> {
                 .unwrap(),
         };
         for &field in &place.fields {
-            let Value::Record(owner, fields) = value else {
-                unreachable!()
+            value = match value {
+                Value::Record(owner, fields) => &mut fields[member(self.hir, *owner, field)],
+                Value::Array(items) => &mut items[element_index(field)],
+                _ => unreachable!(),
             };
-            value = &mut fields[member(self.hir, *owner, field)];
         }
         value
     }
@@ -728,7 +779,7 @@ fn passed_parameter(hir: &Hir, call: ValueId, parameter: LocalId) -> Option<Opti
     };
     loop {
         match hir.values[target.index()].operation {
-            Operation::Field(base, _) => target = base,
+            Operation::Field(base, _) | Operation::Index { base, .. } => target = base,
             Operation::Global(_) => return Some(None),
             Operation::Local(local) => {
                 return match hir.locals[local.index()].origin {
@@ -742,6 +793,32 @@ fn passed_parameter(hir: &Hir, call: ValueId, parameter: LocalId) -> Option<Opti
     }
 }
 
+/// Address paths store an array element as a reserved field id. Field ids
+/// stay below `ELEMENT`, so an element step never matches a field step.
+const ELEMENT: u32 = 1 << 31;
+
+fn element_step(index: usize) -> FieldId {
+    FieldId(ELEMENT + index as u32)
+}
+
+fn element_index(step: FieldId) -> usize {
+    debug_assert!(step.0 >= ELEMENT);
+    (step.0 - ELEMENT) as usize
+}
+
+/// One address step into a record or an array.
+pub(in crate::native::oracle) fn step<'a>(
+    hir: &Hir,
+    value: &'a Value,
+    field: FieldId,
+) -> &'a Value {
+    match value {
+        Value::Record(owner, fields) => &fields[member(hir, *owner, field)],
+        Value::Array(items) => &items[element_index(field)],
+        _ => unreachable!(),
+    }
+}
+
 fn member(hir: &Hir, owner: DeclId, field: FieldId) -> usize {
     field.index() - hir.declarations[owner.index()].fields.start as usize
 }
@@ -751,6 +828,12 @@ fn prepared(hir: &Hir, handles: &world::Handles, id: ConstantId) -> Value {
         Constant::Record { owner, fields } => Value::Record(
             *owner,
             fields
+                .clone()
+                .map(|index| prepared(hir, handles, hir.constant_fields[index as usize]))
+                .collect(),
+        ),
+        Constant::Array { items, .. } => Value::Array(
+            items
                 .clone()
                 .map(|index| prepared(hir, handles, hir.constant_fields[index as usize]))
                 .collect(),

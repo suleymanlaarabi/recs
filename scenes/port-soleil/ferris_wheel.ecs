@@ -1,10 +1,8 @@
-use engine;
+use kit;
 
-// Only the rotor and the suspended cabins need dynamic local transforms.
-tag WheelRotor()
-tag WheelCabin()
-query WheelRotors(pose: Transform3d, WheelRotor)
-query WheelCabins(pose: Transform3d, WheelCabin)
+// One turn a minute. Each cabin counter-spins at the same rate, so it
+// stays level without reading the rotor.
+const WHEEL_RATE: f32 = 6deg;
 
 prefab WheelBulb : Cube {
     color: #ffce75
@@ -15,7 +13,7 @@ prefab WheelBulb : Cube {
 // A Z quaternion stores sine and cosine of its half-angle. Bake each
 // attachment directly into the rotor's frame so every cabin starts level.
 prefab SuspendedCabin(const bearing: Quat) : Spatial {
-    WheelCabin
+    Spin: {{0, 0, 1}, -WHEEL_RATE}
     position: {-8.5 * bearing.z, 8.5 * bearing.w, 0}
     // The axle spans both rims. Each yoke hangs from a sleeve inside the rim.
     Cylinder { rotation: {90deg, 0, 0} scale: {0.14, 2.35, 0.14} color: #233750 }
@@ -49,7 +47,7 @@ prefab FerrisWheel : Spatial {
     }
     Cylinder { position: {0, 11, 0} rotation: {90deg, 0, 0} scale: {1.4, 5, 1.4} color: #25415e }
     Spatial {
-        WheelRotor
+        Spin: {{0, 0, 1}, WHEEL_RATE}
         position: {0, 11, 0}
         for i in 0..24 {
             Spatial {
@@ -70,14 +68,4 @@ prefab FerrisWheel : Spatial {
             SuspendedCabin(bearing: rotation_euler(0, 0, i * 60deg)) {}
         }
     }
-}
-
-mut wheel_seconds: f64 = 0;
-system SpinFerrisWheel {
-    wheel_seconds += time.delta.seconds();
-    if wheel_seconds >= 60 { wheel_seconds -= 60; }
-    let spin = rotation_euler(0, 0, (wheel_seconds as f32) * 6deg);
-    let level = Quat {0, 0, -spin.z, spin.w};
-    for &mut pose in WheelRotors { pose.rotation = spin; }
-    for &mut pose in WheelCabins { pose.rotation = level; }
 }

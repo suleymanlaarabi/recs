@@ -91,7 +91,7 @@ impl C<'_, '_> {
         if plan.virtual_sources {
             self.line(format_args!("const uint64_t *q{id}_virtual_sources;"));
         }
-        if plan.small.is_some() {
+        if self.cloned_scan(id) {
             return;
         }
         if self.module.commands.migrates() {
@@ -147,7 +147,7 @@ impl C<'_, '_> {
             self.line(format_args!("goto q{id}_setup;"));
             return;
         }
-        if self.module.world_use.scans[id].small.is_some() {
+        if self.cloned_scan(id) {
             self.line(format_args!("goto b{};", next.0));
             return;
         }
@@ -464,6 +464,18 @@ impl C<'_, '_> {
             self.scan_table(id, *table);
             self.line(format_args!("goto q{id}_body;"));
         }
+    }
+
+    /// Whether a scan clones its tables, unless the scan skips unchanged mesh
+    /// runs or static poses: those skips save far more than the clone.
+    pub(super) fn cloned_scan(&self, id: usize) -> bool {
+        self.module.world_use.scans[id].small.is_some()
+            && !self.mesh_runs.contains_key(&id)
+            && self
+                .module
+                .pose_tables
+                .as_ref()
+                .is_none_or(|(pose, _)| *pose != id)
     }
 
     pub(super) fn small_scan(

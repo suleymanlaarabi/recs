@@ -407,7 +407,7 @@ impl Plan {
                 match module.places[base].address {
                     Address::Local(local) => break handles[local.index()],
                     Address::Global(_) => break None,
-                    Address::Field(parent, _) => base = parent.0,
+                    Address::Field(parent, _) | Address::Index(parent, _) => base = parent.0,
                 }
             };
             let handle = handle.filter(|handle| {

@@ -69,6 +69,8 @@ impl<T: TokenStream> Parser<'_, T> {
                 Ok(Decl::Event { name, fields })
             }
             Kind::Const if self.eat(Kind::Fn) => self.function(true, false),
+            Kind::Const if self.eat(Kind::Operator) => self.operator(true, false),
+            Kind::Operator => self.operator(false, false),
             Kind::Mut | Kind::Const => {
                 let (name, ty, value) = self.binding()?;
                 Ok(Decl::Global {
@@ -85,7 +87,10 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::Fn => self.function(false, false),
             Kind::Inline => {
                 let constant = self.eat(Kind::Const);
-                self.require(Kind::Fn, "inline applies to a function")?;
+                if self.eat(Kind::Operator) {
+                    return self.operator(constant, true);
+                }
+                self.require(Kind::Fn, "inline applies to a function or an operator")?;
                 self.function(constant, true)
             }
             Kind::Query => {
@@ -101,6 +106,17 @@ impl<T: TokenStream> Parser<'_, T> {
                     }
                 }
                 Ok(Decl::Query { name, terms })
+            }
+            Kind::Enum => {
+                let name = self.name()?;
+                self.require(Kind::LBrace, "expected { before the enum variants")?;
+                let variants = self.separated(
+                    ListEnd::Token(Kind::RBrace),
+                    false,
+                    |ast| &mut ast.variants,
+                    Self::name,
+                )?;
+                Ok(Decl::Enum { name, variants })
             }
             Kind::State => {
                 let name = self.name()?;
@@ -143,8 +159,32 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    fn operator(&mut self, constant: bool, inline: bool) -> Parsed<Decl> {
+        let op = match self.current.kind {
+            Kind::Plus => Binary::Add,
+            Kind::Minus => Binary::Subtract,
+            Kind::Star => Binary::Multiply,
+            Kind::Slash => Binary::Divide,
+            Kind::Percent => Binary::Remainder,
+            _ => return self.expected("expected +, -, *, / or % after operator"),
+        };
+        let token = self.bump();
+        let name = self.intern(token);
+        self.function_rest(name, constant, inline, Some(op))
+    }
+
     fn function(&mut self, constant: bool, inline: bool) -> Parsed<Decl> {
         let name = self.name()?;
+        self.function_rest(name, constant, inline, None)
+    }
+
+    fn function_rest(
+        &mut self,
+        name: Name,
+        constant: bool,
+        inline: bool,
+        operator: Option<Binary>,
+    ) -> Parsed<Decl> {
         let params = self.fields(FieldContext::Parameters)?;
         let result = if self.eat(Kind::Arrow) {
             Some(self.type_ref(false)?)
@@ -156,6 +196,7 @@ impl<T: TokenStream> Parser<'_, T> {
             name,
             constant,
             inline,
+            operator,
             params,
             result,
             body,
@@ -221,11 +262,26 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             PassMode::Value
         };
+        if self.eat(Kind::LBracket) {
+            let inner = self.type_ref(false)?;
+            self.require(Kind::Semicolon, "expected ; before the array length")?;
+            let dim = self.expr()?;
+            self.require(Kind::RBracket, "expected ] after the array length")?;
+            let mut dims = self.ast.args.get(inner.dims).to_vec();
+            dims.push(dim);
+            return Ok(TypeRef {
+                span: self.span_from(start),
+                name: inner.name,
+                mode,
+                dims: self.ast.args.store(dims),
+            });
+        }
         let name = self.name()?;
         Ok(TypeRef {
             span: self.span_from(start),
             name,
             mode,
+            dims: Default::default(),
         })
     }
 

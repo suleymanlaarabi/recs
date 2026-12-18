@@ -94,7 +94,7 @@ impl Plan {
                             continue;
                         }
                         Address::Local(local) => data(local, fields),
-                        Address::Field(..) => unreachable!(),
+                        Address::Field(..) | Address::Index(..) => unreachable!(),
                     };
                     enqueue(param, route, &mut routes, &mut pending);
                 }
@@ -153,7 +153,7 @@ impl Plan {
                     }
                     candidates.len()
                 }
-                Address::Field(..) => unreachable!(),
+                Address::Field(..) | Address::Index(..) => unreachable!(),
             };
             if !signals.is_empty() {
                 let writes = signals
@@ -180,6 +180,11 @@ fn root(module: &Module<'_>, mut place: PlaceId) -> (Address, Vec<FieldId>) {
         match module.places[place.0].address {
             Address::Field(base, field) => {
                 fields.push(field);
+                place = base;
+            }
+            // A write to any element writes the array.
+            Address::Index(base, _) => {
+                fields.clear();
                 place = base;
             }
             address => {

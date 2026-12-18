@@ -6,16 +6,10 @@ const TRIAL_LIMIT: u32 = 64;
 const CALL_LIMIT: usize = 256;
 
 #[derive(Clone, Copy)]
-struct Evaluated {
-    id: ConstantId,
-    handle_use: Option<Span>,
-}
-
-#[derive(Clone, Copy)]
 enum State {
     New,
     Active,
-    Done(Option<Evaluated>),
+    Done(Option<ConstantId>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,14 +28,13 @@ enum Task {
     FinishCall {
         value: ValueId,
         scope: Scope,
-        handle_use: Option<Span>,
     },
     Step(FlowId),
     Bind(LocalId, FlowId),
     Assign {
         local: LocalId,
         fields: Vec<FieldId>,
-        old: Option<(Assign, Evaluated)>,
+        old: Option<(Assign, ConstantId)>,
         ty: Type,
         span: Span,
         next: FlowId,
@@ -52,15 +45,14 @@ enum Task {
 
 struct Frame {
     call: Span,
-    locals: HashMap<LocalId, Evaluated>,
-    handle_use: Option<Span>,
+    locals: HashMap<LocalId, ConstantId>,
 }
 
 pub(super) struct Calls {
     state: Vec<State>,
     active: Vec<ValueId>,
     tasks: Vec<Task>,
-    results: Vec<Evaluated>,
+    results: Vec<ConstantId>,
     frames: Vec<Frame>,
     remaining: u32,
     scalar_trial: bool,
@@ -81,20 +73,15 @@ impl Calls {
 
     pub fn cached(&self, value: ValueId) -> Option<ConstantId> {
         match self.state[value.index()] {
-            State::Done(Some(value)) => Some(value.id),
+            State::Done(Some(value)) => Some(value),
             _ => None,
         }
     }
 
-    pub fn evaluate(
-        &mut self,
-        checker: &mut Checker<'_, '_>,
-        root: ValueId,
-        constant: bool,
-    ) -> Option<ConstantId> {
+    pub fn evaluate(&mut self, checker: &mut Checker<'_, '_>, root: ValueId) -> Option<ConstantId> {
         self.remaining = INSTRUCTION_LIMIT;
         self.scalar_trial = false;
-        self.evaluate_root(checker, root, constant)
+        self.evaluate_root(checker, root)
     }
 
     pub fn try_scalar(
@@ -104,14 +91,13 @@ impl Calls {
     ) -> Option<ConstantId> {
         self.remaining = TRIAL_LIMIT;
         self.scalar_trial = true;
-        self.evaluate_root(checker, root, true)
+        self.evaluate_root(checker, root)
     }
 
     fn evaluate_root(
         &mut self,
         checker: &mut Checker<'_, '_>,
         root: ValueId,
-        constant: bool,
     ) -> Option<ConstantId> {
         self.tasks.push(Task::Evaluate(root, Scope::Shared));
         if self.run(checker).is_none() {
@@ -123,12 +109,7 @@ impl Calls {
             self.frames.clear();
             return None;
         }
-        let value = self.results.pop()?;
-        if constant && let Some(span) = value.handle_use {
-            checker.world_read(span);
-            return None;
-        }
-        Some(value.id)
+        self.results.pop()
     }
 
     fn run(&mut self, checker: &mut Checker<'_, '_>) -> Option<()> {
@@ -141,9 +122,9 @@ impl Calls {
                     start,
                 } => {
                     let args = &self.results[start..];
-                    if let Some(child) = dependency(checker, value, args.len(), |_| {
-                        args.first().map(|arg| arg.id)
-                    }) {
+                    if let Some(child) =
+                        dependency(checker, value, args.len(), |_| args.first().copied())
+                    {
                         let scope_of_child = match checker.get(value).operation {
                             Operation::Global(_) | Operation::Default(_) => Scope::Shared,
                             _ => scope,
@@ -157,13 +138,11 @@ impl Calls {
                         continue;
                     }
                     let node = checker.get(value);
-                    let handle_use = args.iter().find_map(|arg| arg.handle_use);
                     match node.operation {
                         Operation::Call(function, _)
                             if checker.hir.declarations[function.index()].constant_function =>
                         {
-                            if !self.enter_call(checker, value, scope, start, function, handle_use)
-                            {
+                            if !self.enter_call(checker, value, scope, start, function) {
                                 return None;
                             }
                         }
@@ -172,38 +151,22 @@ impl Calls {
                             self.finish(value, scope, result);
                         }
                         _ => {
-                            let handle_use = handle_use.or_else(|| match node.operation {
-                                Operation::Global(decl)
-                                    if matches!(
-                                        checker.ast.declaration(decl).kind,
-                                        Decl::Entity { .. }
-                                    ) =>
-                                {
-                                    Some(node.span)
-                                }
-                                _ => None,
-                            });
                             let id = compute(
                                 checker,
                                 value,
-                                |index, _| args.get(index).map(|arg| arg.id),
+                                |index, _| args.get(index).copied(),
                                 |checker, span| {
                                     self.report(checker, "E307", span, INVALID_CALCULATION)
                                 },
                             )?;
                             self.results.truncate(start);
-                            self.finish(value, scope, Evaluated { id, handle_use });
+                            self.finish(value, scope, id);
                         }
                     }
                 }
-                Task::FinishCall {
-                    value,
-                    scope,
-                    handle_use,
-                } => {
-                    let frame = self.frames.pop()?;
-                    let mut result = self.results.pop()?;
-                    result.handle_use = result.handle_use.or(frame.handle_use).or(handle_use);
+                Task::FinishCall { value, scope } => {
+                    self.frames.pop()?;
+                    let result = self.results.pop()?;
                     self.finish(value, scope, result);
                 }
                 Task::Step(flow) => self.step(checker, flow)?,
@@ -232,15 +195,15 @@ impl Calls {
                         };
                         let value = numeric::binary(
                             op,
-                            &checker.hir.constants[old.id.index()],
-                            &checker.hir.constants[result.id.index()],
+                            &checker.hir.constants[old.index()],
+                            &checker.hir.constants[result.index()],
                             ty,
                         );
                         let Some(value) = value else {
                             self.report(checker, "E307", span, INVALID_CALCULATION);
                             return None;
                         };
-                        result = Self::store(checker, value, old.handle_use.or(result.handle_use));
+                        result = Self::store(checker, value);
                     }
                     let destination = self.frames.last_mut()?.locals.get_mut(&local)?;
                     if fields.is_empty() {
@@ -252,7 +215,7 @@ impl Calls {
                 }
                 Task::Branch(yes, no) => {
                     let result = self.results.pop()?;
-                    let Constant::Bool(value) = checker.hir.constants[result.id.index()] else {
+                    let Constant::Bool(value) = checker.hir.constants[result.index()] else {
                         return None;
                     };
                     self.tasks.push(Task::Step(if value { yes } else { no }));
@@ -282,10 +245,7 @@ impl Calls {
             )
             && let Some(id) = checker.hir.declarations[id.index()].initial_value
         {
-            self.results.push(Evaluated {
-                id,
-                handle_use: None,
-            });
+            self.results.push(id);
             return Some(());
         }
         if scope == Scope::Shared {
@@ -328,14 +288,11 @@ impl Calls {
         Some(())
     }
 
-    fn finish(&mut self, value: ValueId, scope: Scope, result: Evaluated) {
+    fn finish(&mut self, value: ValueId, scope: Scope, result: ConstantId) {
         if scope == Scope::Shared {
             let active = self.active.pop();
             debug_assert_eq!(active, Some(value));
             self.state[value.index()] = State::Done(Some(result));
-        }
-        if let Some(frame) = self.frames.last_mut() {
-            frame.handle_use = frame.handle_use.or(result.handle_use);
         }
         self.results.push(result);
     }
@@ -347,7 +304,6 @@ impl Calls {
         scope: Scope,
         start: usize,
         function: DeclId,
-        handle_use: Option<Span>,
     ) -> bool {
         let span = checker.get(value).span;
         if self.frames.len() == CALL_LIMIT {
@@ -367,16 +323,8 @@ impl Calls {
             .map(LocalId)
             .zip(self.results.drain(start..))
             .collect();
-        self.frames.push(Frame {
-            call: span,
-            locals,
-            handle_use: None,
-        });
-        self.tasks.push(Task::FinishCall {
-            value,
-            scope,
-            handle_use,
-        });
+        self.frames.push(Frame { call: span, locals });
+        self.tasks.push(Task::FinishCall { value, scope });
         self.tasks.push(Task::Step(root));
         true
     }
@@ -425,7 +373,7 @@ impl Calls {
                 } else {
                     let mut old = *self.frames.last()?.locals.get(&local)?;
                     for &field in fields.iter().rev() {
-                        old.id = Self::field(checker, old.id, field)?;
+                        old = Self::field(checker, old, field)?;
                     }
                     Some((op, old))
                 };
@@ -445,7 +393,7 @@ impl Calls {
             }
             Flow::Return(Some(value), _) => self.tasks.push(Task::Evaluate(value, Scope::Call)),
             Flow::Return(None, _) => {
-                let result = Self::store(checker, Constant::Unit, None);
+                let result = Self::store(checker, Constant::Unit);
                 self.results.push(result);
             }
             _ => return None,
@@ -469,14 +417,14 @@ impl Calls {
 
     fn replace_field(
         checker: &mut Checker<'_, '_>,
-        record: Evaluated,
+        record: ConstantId,
         fields: &[FieldId],
-        result: Evaluated,
-    ) -> Option<Evaluated> {
+        result: ConstantId,
+    ) -> Option<ConstantId> {
         let Some((&field, rest)) = fields.split_last() else {
             return Some(result);
         };
-        let Constant::Record { owner, fields } = checker.hir.constants[record.id.index()].clone()
+        let Constant::Record { owner, fields } = checker.hir.constants[record.index()].clone()
         else {
             return None;
         };
@@ -484,36 +432,25 @@ impl Calls {
             .0
             .checked_sub(checker.hir.declarations[owner.index()].fields.start)?;
         let at = (fields.start + offset) as usize;
-        let old = Evaluated {
-            id: *checker.hir.constant_fields.get(at)?,
-            handle_use: record.handle_use,
-        };
+        let old = *checker.hir.constant_fields.get(at)?;
         let new = Self::replace_field(checker, old, rest, result)?;
         let start = checker.hir.constant_fields.len();
         checker
             .hir
             .constant_fields
             .extend_from_within(fields.start as usize..fields.end as usize);
-        checker.hir.constant_fields[start + offset as usize] = new.id;
+        checker.hir.constant_fields[start + offset as usize] = new;
         let result = Constant::Record {
             owner,
             fields: start as u32..checker.hir.constant_fields.len() as u32,
         };
-        Some(Self::store(
-            checker,
-            result,
-            record.handle_use.or(new.handle_use),
-        ))
+        Some(Self::store(checker, result))
     }
 
-    fn store(
-        checker: &mut Checker<'_, '_>,
-        constant: Constant,
-        handle_use: Option<Span>,
-    ) -> Evaluated {
+    fn store(checker: &mut Checker<'_, '_>, constant: Constant) -> ConstantId {
         let id = ConstantId(checker.hir.constants.len() as u32);
         checker.hir.constants.push(constant);
-        Evaluated { id, handle_use }
+        id
     }
 
     fn charge(&mut self, checker: &mut Checker<'_, '_>, span: Span) -> Option<()> {

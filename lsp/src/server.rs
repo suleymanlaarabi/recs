@@ -5,8 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
@@ -70,10 +70,14 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
             Encoding::Utf8 => PositionEncodingKind::UTF8,
             Encoding::Utf16 => PositionEncodingKind::UTF16,
         }),
-        text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::INCREMENTAL)),
+        text_document_sync: Some(TextDocumentSyncCapability::Kind(
+            TextDocumentSyncKind::INCREMENTAL,
+        )),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(
-                (b'a'..=b'z').chain(b'A'..=b'Z').chain(b"_.:([&!? ".iter().copied())
+                (b'a'..=b'z')
+                    .chain(b'A'..=b'Z')
+                    .chain(b"_.:([&!? ".iter().copied())
                     .map(|byte| char::from(byte).to_string())
                     .collect(),
             ),
@@ -103,12 +107,14 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
             work_done_progress_options: WorkDoneProgressOptions::default(),
         })),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
-        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
-            legend: tokens::legend(),
-            range: Some(true),
-            full: Some(SemanticTokensFullOptions::Bool(true)),
-            ..SemanticTokensOptions::default()
-        })),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                legend: tokens::legend(),
+                range: Some(true),
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..SemanticTokensOptions::default()
+            },
+        )),
         inlay_hint_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
     }
@@ -171,19 +177,31 @@ fn diagnostics_worker(receiver: Receiver<Job>, sender: Sender<Checked>) {
     while let Ok(job) = receiver.recv() {
         let (index, diagnostics) = catch_unwind(AssertUnwindSafe(|| {
             let (index, compiled) = index::analyze(&job.text);
-            let diagnostics = diagnostics::convert(&job.uri, &job.text, &job.lines, &index, &compiled);
+            let diagnostics =
+                diagnostics::convert(&job.uri, &job.text, &job.lines, &index, &compiled);
             (Some(index), diagnostics)
         }))
         .unwrap_or_else(|_| {
-            (None, vec![Diagnostic {
-                severity: Some(DiagnosticSeverity::ERROR),
-                code: Some(NumberOrString::String("I000".into())),
-                source: Some("recs".into()),
-                message: "internal compiler error while checking this file".into(),
-                ..Diagnostic::default()
-            }])
+            (
+                None,
+                vec![Diagnostic {
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    code: Some(NumberOrString::String("I000".into())),
+                    source: Some("recs".into()),
+                    message: "internal compiler error while checking this file".into(),
+                    ..Diagnostic::default()
+                }],
+            )
         });
-        if sender.send(Checked { uri: job.uri, revision: job.revision, index, diagnostics }).is_err() {
+        if sender
+            .send(Checked {
+                uri: job.uri,
+                revision: job.revision,
+                index,
+                diagnostics,
+            })
+            .is_err()
+        {
             return;
         }
     }
@@ -225,7 +243,9 @@ impl Server {
         if self.checking {
             return;
         }
-        let Some((at, (uri, document))) = self.documents.iter_mut()
+        let Some((at, (uri, document))) = self
+            .documents
+            .iter_mut()
             .filter_map(|(uri, document)| Some((document.check_at?, (uri, document))))
             .min_by_key(|(at, _)| *at)
         else {
@@ -239,12 +259,15 @@ impl Server {
         }
         self.wakeup = never();
         document.check_at = None;
-        self.checking = self.jobs.send(Job {
-            uri: uri.clone(),
-            revision: document.revision,
-            text: document.text.clone(),
-            lines: document.lines.clone(),
-        }).is_ok();
+        self.checking = self
+            .jobs
+            .send(Job {
+                uri: uri.clone(),
+                revision: document.revision,
+                text: document.text.clone(),
+                lines: document.lines.clone(),
+            })
+            .is_ok();
     }
 
     fn publish(&mut self, checked: Checked) -> Result<(), crossbeam_channel::SendError<Message>> {
@@ -262,16 +285,20 @@ impl Server {
             diagnostics: checked.diagnostics,
             version: Some(document.version),
         };
-        self.connection.sender.send(Message::Notification(Notification::new(
-            note::PublishDiagnostics::METHOD.into(),
-            params,
-        )))
+        self.connection
+            .sender
+            .send(Message::Notification(Notification::new(
+                note::PublishDiagnostics::METHOD.into(),
+                params,
+            )))
     }
 
     fn notification(&mut self, notification: Notification) {
         match notification.method.as_str() {
             note::DidOpenTextDocument::METHOD => {
-                let Ok(params) = serde_json::from_value::<DidOpenTextDocumentParams>(notification.params) else {
+                let Ok(params) =
+                    serde_json::from_value::<DidOpenTextDocumentParams>(notification.params)
+                else {
                     return;
                 };
                 let document = params.text_document;
@@ -291,7 +318,9 @@ impl Server {
                 self.check_ready();
             }
             note::DidChangeTextDocument::METHOD => {
-                let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(notification.params) else {
+                let Ok(params) =
+                    serde_json::from_value::<DidChangeTextDocumentParams>(notification.params)
+                else {
                     return;
                 };
                 let uri = params.text_document.uri;
@@ -303,7 +332,11 @@ impl Server {
                 }
                 for change in params.content_changes {
                     match change.range {
-                        Some(range) => document.lines.apply(&mut document.text, range, &change.text),
+                        Some(range) => {
+                            document
+                                .lines
+                                .apply(&mut document.text, range, &change.text)
+                        }
                         None => {
                             document.text = change.text;
                             document.lines = Lines::new(&document.text, self.encoding);
@@ -318,17 +351,22 @@ impl Server {
                 self.check_ready();
             }
             note::DidCloseTextDocument::METHOD => {
-                if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(notification.params) {
+                if let Ok(params) =
+                    serde_json::from_value::<DidCloseTextDocumentParams>(notification.params)
+                {
                     self.documents.remove(&params.text_document.uri);
                     let clear = PublishDiagnosticsParams {
                         uri: params.text_document.uri,
                         diagnostics: Vec::new(),
                         version: None,
                     };
-                    let _ = self.connection.sender.send(Message::Notification(Notification::new(
-                        note::PublishDiagnostics::METHOD.into(),
-                        clear,
-                    )));
+                    let _ = self
+                        .connection
+                        .sender
+                        .send(Message::Notification(Notification::new(
+                            note::PublishDiagnostics::METHOD.into(),
+                            clear,
+                        )));
                     self.check_ready();
                 }
             }
@@ -352,8 +390,15 @@ impl Server {
                     return ok(Value::Null);
                 };
                 let offset = document.lines.offset(&document.text, position.position);
-                if params.context.as_ref().is_some_and(|context| context.trigger_character.as_deref() == Some(" "))
-                    && document.text[..offset as usize].trim_end().rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').next() != Some("use")
+                if params
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.trigger_character.as_deref() == Some(" "))
+                    && document.text[..offset as usize]
+                        .trim_end()
+                        .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                        .next()
+                        != Some("use")
                 {
                     return ok(CompletionResponse::Array(Vec::new()));
                 }
@@ -417,12 +462,20 @@ impl Server {
             }
             req::ColorPresentationRequest::METHOD => {
                 let params: ColorPresentationParams = parse(request.params)?;
-                ok(colors::presentation(params.color, params.range).into_iter().collect::<Vec<_>>())
+                ok(colors::presentation(params.color, params.range)
+                    .into_iter()
+                    .collect::<Vec<_>>())
             }
-            req::GotoDeclaration::METHOD | req::GotoDefinition::METHOD | req::GotoTypeDefinition::METHOD => {
+            req::GotoDeclaration::METHOD
+            | req::GotoDefinition::METHOD
+            | req::GotoTypeDefinition::METHOD => {
                 let type_definition = request.method == req::GotoTypeDefinition::METHOD;
                 let params: GotoDefinitionParams = parse(request.params)?;
-                let uri = params.text_document_position_params.text_document.uri.clone();
+                let uri = params
+                    .text_document_position_params
+                    .text_document
+                    .uri
+                    .clone();
                 let encoding = self.encoding;
                 let (document, offset) = self.at(&params.text_document_position_params)?;
                 let ix = document.index();
@@ -432,9 +485,10 @@ impl Server {
                     nav::definition(&ix, offset)
                 };
                 let location = match destination {
-                    Some(nav::Destination::Source(span)) => {
-                        Some(Location::new(uri, document.lines.range(&document.text, span)))
-                    }
+                    Some(nav::Destination::Source(span)) => Some(Location::new(
+                        uri,
+                        document.lines.range(&document.text, span),
+                    )),
                     Some(nav::Destination::Engine(def)) => engine_location(&ix, def, encoding),
                     None => None,
                 };
@@ -449,7 +503,9 @@ impl Server {
                 let locations: Vec<Location> = nav::occurrences(&ix, offset)
                     .into_iter()
                     .filter(|(_, access)| include || *access != Access::Decl)
-                    .map(|(span, _)| Location::new(uri.clone(), document.lines.range(&document.text, span)))
+                    .map(|(span, _)| {
+                        Location::new(uri.clone(), document.lines.range(&document.text, span))
+                    })
                     .collect();
                 ok(locations)
             }
@@ -474,7 +530,9 @@ impl Server {
                 let params: TextDocumentPositionParams = parse(request.params)?;
                 let (document, offset) = self.at(&params)?;
                 let ix = document.index();
-                ok(nav::prepare_rename(&ix, offset).map(|span| PrepareRenameResponse::Range(document.lines.range(&document.text, span))))
+                ok(nav::prepare_rename(&ix, offset).map(|span| {
+                    PrepareRenameResponse::Range(document.lines.range(&document.text, span))
+                }))
             }
             req::Rename::METHOD => {
                 let params: RenameParams = parse(request.params)?;
@@ -485,16 +543,28 @@ impl Server {
                     Ok(spans) => {
                         let edits = spans
                             .into_iter()
-                            .map(|span| TextEdit::new(document.lines.range(&document.text, span), params.new_name.clone()))
+                            .map(|span| {
+                                TextEdit::new(
+                                    document.lines.range(&document.text, span),
+                                    params.new_name.clone(),
+                                )
+                            })
                             .collect();
                         ok(WorkspaceEdit {
                             changes: Some(HashMap::from([(uri, edits)])),
                             ..WorkspaceEdit::default()
                         })
                     }
-                    Err(nav::RenameError::NotRenamable) => Err((ErrorCode::InvalidRequest, "only declarations and locals can be renamed".into())),
-                    Err(nav::RenameError::Invalid(why)) => Err((ErrorCode::InvalidParams, format!("cannot rename: {why}"))),
-                    Err(nav::RenameError::Conflict(why)) => Err((ErrorCode::InvalidParams, format!("cannot rename: {why}"))),
+                    Err(nav::RenameError::NotRenamable) => Err((
+                        ErrorCode::InvalidRequest,
+                        "only declarations and locals can be renamed".into(),
+                    )),
+                    Err(nav::RenameError::Invalid(why)) => {
+                        Err((ErrorCode::InvalidParams, format!("cannot rename: {why}")))
+                    }
+                    Err(nav::RenameError::Conflict(why)) => {
+                        Err((ErrorCode::InvalidParams, format!("cannot rename: {why}")))
+                    }
                 }
             }
             req::DocumentSymbolRequest::METHOD => {
@@ -503,7 +573,9 @@ impl Server {
                 let ix = document.index();
                 let symbols = nav::symbols(&ix, &document.text);
                 let convert = |s: &nav::Symbol| document_symbol(s, &document.text, &document.lines);
-                ok(DocumentSymbolResponse::Nested(symbols.iter().map(convert).collect()))
+                ok(DocumentSymbolResponse::Nested(
+                    symbols.iter().map(convert).collect(),
+                ))
             }
             req::WorkspaceSymbolRequest::METHOD => {
                 let params: WorkspaceSymbolParams = parse(request.params)?;
@@ -521,7 +593,10 @@ impl Server {
                             kind: symbol_kind(symbol.kind),
                             tags: None,
                             deprecated: None,
-                            location: Location::new(uri.clone(), document.lines.range(&document.text, symbol.selection)),
+                            location: Location::new(
+                                uri.clone(),
+                                document.lines.range(&document.text, symbol.selection),
+                            ),
                             container_name: None,
                         });
                     }
@@ -535,26 +610,29 @@ impl Server {
                 let start = document.lines.offset(&document.text, params.range.start);
                 let end = document.lines.offset(&document.text, params.range.end);
                 let ix = document.index();
-                let actions: Vec<CodeActionOrCommand> = actions::fixes(&ix, &document.text, Span::new(start, end))
-                    .into_iter()
-                    .map(|fix| {
-                        let edits = fix
-                            .edits
-                            .into_iter()
-                            .map(|(span, text)| TextEdit::new(document.lines.range(&document.text, span), text))
-                            .collect();
-                        CodeActionOrCommand::CodeAction(CodeAction {
-                            title: fix.title,
-                            kind: Some(CodeActionKind::QUICKFIX),
-                            is_preferred: Some(fix.preferred),
-                            edit: Some(WorkspaceEdit {
-                                changes: Some(HashMap::from([(uri.clone(), edits)])),
-                                ..WorkspaceEdit::default()
-                            }),
-                            ..CodeAction::default()
+                let actions: Vec<CodeActionOrCommand> =
+                    actions::fixes(&ix, &document.text, Span::new(start, end))
+                        .into_iter()
+                        .map(|fix| {
+                            let edits = fix
+                                .edits
+                                .into_iter()
+                                .map(|(span, text)| {
+                                    TextEdit::new(document.lines.range(&document.text, span), text)
+                                })
+                                .collect();
+                            CodeActionOrCommand::CodeAction(CodeAction {
+                                title: fix.title,
+                                kind: Some(CodeActionKind::QUICKFIX),
+                                is_preferred: Some(fix.preferred),
+                                edit: Some(WorkspaceEdit {
+                                    changes: Some(HashMap::from([(uri.clone(), edits)])),
+                                    ..WorkspaceEdit::default()
+                                }),
+                                ..CodeAction::default()
+                            })
                         })
-                    })
-                    .collect();
+                        .collect();
                 ok(actions)
             }
             req::Formatting::METHOD => {
@@ -567,7 +645,9 @@ impl Server {
                 };
                 let edits: Vec<TextEdit> = actions::format(&document.text, &indent)
                     .into_iter()
-                    .map(|(span, text)| TextEdit::new(document.lines.range(&document.text, span), text))
+                    .map(|(span, text)| {
+                        TextEdit::new(document.lines.range(&document.text, span), text)
+                    })
                     .collect();
                 ok(edits)
             }
@@ -581,7 +661,8 @@ impl Server {
                     .filter_map(|&span| {
                         let start = document.lines.position(&document.text, span.start);
                         let end = document.lines.position(&document.text, span.end);
-                        let comment = document.text[span.start as usize..].starts_with("//") || document.text[span.start as usize..].starts_with("/*");
+                        let comment = document.text[span.start as usize..].starts_with("//")
+                            || document.text[span.start as usize..].starts_with("/*");
                         (end.line > start.line).then(|| FoldingRange {
                             start_line: start.line,
                             start_character: Some(start.character),
@@ -603,7 +684,10 @@ impl Server {
                 let document = self.document(&params.text_document.uri)?;
                 let ix = document.index();
                 let data = tokens::encode(&ix, &document.text, &document.lines, None);
-                ok(SemanticTokensResult::Tokens(SemanticTokens { result_id: None, data }))
+                ok(SemanticTokensResult::Tokens(SemanticTokens {
+                    result_id: None,
+                    data,
+                }))
             }
             req::SemanticTokensRangeRequest::METHOD => {
                 let params: SemanticTokensRangeParams = parse(request.params)?;
@@ -614,7 +698,10 @@ impl Server {
                 );
                 let ix = document.index();
                 let data = tokens::encode(&ix, &document.text, &document.lines, Some(range));
-                ok(SemanticTokensRangeResult::Tokens(SemanticTokens { result_id: None, data }))
+                ok(SemanticTokensRangeResult::Tokens(SemanticTokens {
+                    result_id: None,
+                    data,
+                }))
             }
             req::InlayHintRequest::METHOD => {
                 let params: InlayHintParams = parse(request.params)?;
@@ -629,7 +716,11 @@ impl Server {
                     .map(|hint| InlayHint {
                         position: document.lines.position(&document.text, hint.offset),
                         label: InlayHintLabel::String(hint.label),
-                        kind: Some(if hint.parameter { InlayHintKind::PARAMETER } else { InlayHintKind::TYPE }),
+                        kind: Some(if hint.parameter {
+                            InlayHintKind::PARAMETER
+                        } else {
+                            InlayHintKind::TYPE
+                        }),
                         text_edits: None,
                         tooltip: None,
                         padding_left: None,
@@ -639,7 +730,10 @@ impl Server {
                     .collect();
                 ok(hints)
             }
-            _ => Err((ErrorCode::MethodNotFound, format!("unsupported request {}", request.method))),
+            _ => Err((
+                ErrorCode::MethodNotFound,
+                format!("unsupported request {}", request.method),
+            )),
         }
     }
 
@@ -649,29 +743,40 @@ impl Server {
             .ok_or((ErrorCode::InvalidParams, "document is not open".into()))
     }
 
-    fn at(&mut self, position: &TextDocumentPositionParams) -> Result<(&mut Document, u32), (ErrorCode, String)> {
+    fn at(
+        &mut self,
+        position: &TextDocumentPositionParams,
+    ) -> Result<(&mut Document, u32), (ErrorCode, String)> {
         let document = self.document(&position.text_document.uri)?;
         let offset = document.lines.offset(&document.text, position.position);
         Ok((document, offset))
     }
 }
 
-fn engine_location(ix: &Index, def: Option<crate::model::DefId>, encoding: Encoding) -> Option<Location> {
+fn engine_location(
+    ix: &Index,
+    def: Option<crate::model::DefId>,
+    encoding: Encoding,
+) -> Option<Location> {
     use fluent_uri::enc::{EString, encoder::PathEncoder};
     use recs::syntax::ENGINE_SOURCE;
 
     static ENGINE: OnceLock<Option<(Uri, Index)>> = OnceLock::new();
-    let (uri, engine) = ENGINE.get_or_init(|| {
-        let local = std::env::current_exe().ok()?.with_file_name("engine.ecs");
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/syntax/engine.ecs");
-        let path = [local, checkout].into_iter().find(|path| {
-            std::fs::read_to_string(path).is_ok_and(|text| text == ENGINE_SOURCE)
-        })?.canonicalize().ok()?;
-        let mut encoded = EString::<PathEncoder>::new();
-        encoded.push(path.as_os_str().as_encoded_bytes());
-        let uri = format!("file://{}", encoded.into_string()).parse().ok()?;
-        Some((uri, index::build(ENGINE_SOURCE, None)))
-    }).as_ref()?;
+    let (uri, engine) = ENGINE
+        .get_or_init(|| {
+            let local = std::env::current_exe().ok()?.with_file_name("engine.ecs");
+            let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/syntax/engine.ecs");
+            let path = [local, checkout]
+                .into_iter()
+                .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text == ENGINE_SOURCE))?
+                .canonicalize()
+                .ok()?;
+            let mut encoded = EString::<PathEncoder>::new();
+            encoded.push(path.as_os_str().as_encoded_bytes());
+            let uri = format!("file://{}", encoded.into_string()).parse().ok()?;
+            Some((uri, index::build(ENGINE_SOURCE, None)))
+        })
+        .as_ref()?;
     let span = match def {
         Some(id) => {
             let def = ix.def(id);
@@ -697,7 +802,13 @@ fn document_symbol(symbol: &nav::Symbol, text: &str, lines: &Lines) -> DocumentS
         deprecated: None,
         range: lines.range(text, symbol.full),
         selection_range: lines.range(text, symbol.selection),
-        children: (!symbol.children.is_empty()).then(|| symbol.children.iter().map(|c| document_symbol(c, text, lines)).collect()),
+        children: (!symbol.children.is_empty()).then(|| {
+            symbol
+                .children
+                .iter()
+                .map(|c| document_symbol(c, text, lines))
+                .collect()
+        }),
     }
 }
 
@@ -713,7 +824,7 @@ fn symbol_kind(kind: crate::model::DefKind) -> SymbolKind {
         D::Entity => SymbolKind::OBJECT,
         D::Function => SymbolKind::FUNCTION,
         D::Query => SymbolKind::KEY,
-        D::State => SymbolKind::ENUM,
+        D::State | D::Enum => SymbolKind::ENUM,
         D::Variant => SymbolKind::ENUM_MEMBER,
         D::Phase => SymbolKind::NAMESPACE,
         D::System | D::Handler => SymbolKind::METHOD,

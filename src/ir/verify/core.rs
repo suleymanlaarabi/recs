@@ -73,9 +73,13 @@ impl Verify<'_, '_> {
                     let Place::Optional { mutable } = value.place else {
                         return at.check(false, "invalid presence origin");
                     };
-                    let place = Place::Addressable { mutable, alias: value.ty != Type::Entity };
+                    let place = Place::Addressable {
+                        mutable,
+                        alias: value.ty != Type::Entity,
+                    };
                     at.check(
-                        value.ty == local.ty && (local.place == place || local.place == place.read_only()),
+                        value.ty == local.ty
+                            && (local.place == place || local.place == place.read_only()),
                         "invalid presence origin",
                     )?;
                 }
@@ -88,7 +92,8 @@ impl Verify<'_, '_> {
                     let descriptor = at.get(&hir.bindings, binding as usize)?;
                     at.check(
                         local.ty == descriptor.ty
-                            && (local.place == descriptor.place || local.place == descriptor.place.read_only()),
+                            && (local.place == descriptor.place
+                                || local.place == descriptor.place.read_only()),
                         "invalid query local",
                     )?;
                 }
@@ -142,6 +147,19 @@ impl Verify<'_, '_> {
                     for (&id, field) in values.iter().zip(fields) {
                         at.check(id.index() < index, "invalid constant dependency")?;
                         self.prepared(at, id, field.ty)?;
+                    }
+                }
+                Constant::Array { ty, items } => {
+                    self.ty(at, Type::Array(*ty))?;
+                    let array = hir.arrays[ty.index()];
+                    let values = at.slice(&hir.constant_fields, items)?;
+                    at.check(
+                        values.len() == array.length as usize,
+                        "wrong prepared array length",
+                    )?;
+                    for &id in values {
+                        at.check(id.index() < index, "invalid constant dependency")?;
+                        self.prepared(at, id, array.element)?;
                     }
                 }
                 _ => {}
@@ -376,7 +394,12 @@ impl Verify<'_, '_> {
                 self.entity(at, *id)?;
                 true
             }
+            (Constant::Int(value), Type::Enum(_)) => self
+                .hir
+                .integer_range(ty)
+                .is_some_and(|(min, max)| (min..=max).contains(value)),
             (Constant::Record { owner, .. }, Type::Record(id)) => *owner == id,
+            (Constant::Array { ty, .. }, Type::Array(id)) => *ty == id,
             _ => false,
         };
         at.check(valid, "constant does not match its type")

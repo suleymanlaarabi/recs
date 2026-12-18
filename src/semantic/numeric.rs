@@ -122,6 +122,17 @@ fn duration(text: &str, power: i64) -> Option<u64> {
     value.checked_mul(10u64.checked_pow(scale as u32)?)
 }
 
+/// Convert a constant. An enum target accepts an integer naming a variant.
+pub(crate) fn cast_to(hir: &crate::ir::Hir, value: &Constant, ty: Type) -> Option<Constant> {
+    match (value, ty) {
+        (Constant::Int(index), Type::Enum(_)) => {
+            let (min, max) = hir.integer_range(ty)?;
+            (min..=max).contains(index).then_some(Constant::Int(*index))
+        }
+        _ => cast(value, ty),
+    }
+}
+
 pub(crate) fn cast(value: &Constant, ty: Type) -> Option<Constant> {
     use Constant::*;
     match (value, ty) {

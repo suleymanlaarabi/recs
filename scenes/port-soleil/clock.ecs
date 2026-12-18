@@ -1,4 +1,4 @@
-use animation;
+use kit;
 
 prefab ClockHall : Spatial {
     Entrance { position: {0, 0, 4.78} }
@@ -26,12 +26,11 @@ prefab ClockHall : Spatial {
             }
         }
         Spatial {
-            HourHand
-            rotation: {0, 0, -90deg}
+            Spin: {{0, 0, 1}, -360deg / 720, -90deg}
             Glow { position: {0, 0.42, 0.11} scale: {0.16, 1.16, 0.07} }
         }
         Spatial {
-            MinuteHand
+            Spin: {{0, 0, 1}, -360deg / 60}
             Trim { position: {0, 0.57, 0.2} scale: {0.1, 1.56, 0.07} }
         }
         Cylinder { position: {0, 0, 0.25} rotation: {90deg, 0, 0} scale: {0.3, 0.14, 0.3} color: #ed633b }
@@ -39,13 +38,4 @@ prefab ClockHall : Spatial {
     Cone { position: {0, 15, 2} scale: {7, 6, 7} color: #1d827a }
     Sphere { position: {0, 18, 2} scale: 0.86 color: #ffbf24 }
 }
-tag HourHand()
-tag MinuteHand()
-query Hours(p: Transform3d, HourHand)
-query Minutes(p: Transform3d, MinuteHand)
-system TurnHands after AdvanceAnimation {
-    let minute = rotation_euler(0, 0, -360deg * cycle_fraction(60));
-    let hour = rotation_euler(0, 0, -90deg - 360deg * cycle_fraction(720));
-    for &mut p in Hours { p.rotation = hour; }
-    for &mut p in Minutes { p.rotation = minute; }
-}
+

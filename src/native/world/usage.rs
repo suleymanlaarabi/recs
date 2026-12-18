@@ -172,7 +172,7 @@ impl WorldUse {
             };
             loop {
                 match module.places[place.0].address {
-                    Address::Field(base, _) => place = base,
+                    Address::Field(base, _) | Address::Index(base, _) => place = base,
                     Address::Local(local) => {
                         if let (Origin::Query(..) | Origin::Presence(_), Type::Record(component)) = (
                             hir.locals[local.index()].origin,

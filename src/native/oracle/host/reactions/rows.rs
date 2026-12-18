@@ -143,7 +143,7 @@ impl Machine<'_> {
                         values.push(None);
                         continue;
                     }
-                    let address = self.address(id);
+                    let address = self.address(id)?;
                     written |= self
                         .host
                         .reactions

@@ -22,10 +22,12 @@ declaration  = "struct" id "(" list(field) ")"
              | "relation" id "(" list(field) ")" { "exclusive" | "acyclic" }
              | "event" id "(" list(typed-name) ")"
              | ("const" | "mut") binding
-             | ["prefab"] id [":" id] world
-             | ["inline"] ["const"] "fn" id "(" list(parameter) ")" ["->" id] block
+             | ["prefab"] id ["(" list(prefab-param) ")"] [":" id ["(" list(id ":" expr) ")"]] world
+             | ["inline"] ["const"] "fn" id "(" list(parameter) ")" ["->" type] block
+             | ["inline"] ["const"] "operator" ("+" | "-" | "*" | "/" | "%") "(" list(parameter) ")" ["->" type] block
              | "query" id query
              | "state" id "{" list+(id) "}"
+             | "enum" id "{" list+(id) "}"
              | "phase" id [cadence] orders
              | "system" id ["in" id] ["for" query] [cadence] ["when" system-condition] orders block
              | "on" id "(" id ")" ["as" id] ["in" id] ["when" header-expr] orders block
@@ -33,9 +35,11 @@ declaration  = "struct" id "(" list(field) ")"
              | "derive" id "=" expr ";"
              | "derive" id "for" query "{" { id "=" expr ";" } "}"
 field        = typed-name ["=" expr]
-typed-name   = id ":" id
-parameter    = id ":" ["&" ["mut"]] id
-binding      = id [":" id] "=" expr ";"
+typed-name   = id ":" type
+type         = id | "[" type ";" expr "]"
+parameter    = id ":" ["&" ["mut"]] type
+prefab-param = ["const"] typed-name ["=" expr]
+binding      = id [":" type] "=" expr ";"
 world        = "{" { key [":" record] } "}"
 key          = id | pair
 pair         = "(" id "," expr ")"
@@ -49,15 +53,20 @@ variant      = id "." id
 block        = "{" { statement } "}"
 statement    = block | if
              | "while" header-expr block
+             | "match" header-expr "{" { arm } "}"
              | "for" list+(loop-binding) "in" id block
              | "for" list+(term) block
              | ("let" | "mut") binding
-             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=") expr] ";"
+             | expr [assign-op expr] ";"
              | "return" [expr] ";"
              | ("break" | "continue" | "stop") ";"
              | "emit" id "(" list(expr) ")" ";"
              | "transition" variant ";"
              | "despawn" expr ";"
+arm          = pattern { "|" pattern } "=>" (block [","] | simple ("," | &"}"))
+pattern      = "_" | id | header-expr
+simple       = expr [assign-op expr] | "return" [expr] | "break" | "continue"
+assign-op    = "=" | "+=" | "-=" | "*=" | "/=" | "%="
 loop-binding = ["&" ["mut"]] id
 if           = "if" condition block ["else" (if | block)]
 condition    = header-expr | "let" loop-binding "=" header-expr
@@ -67,8 +76,9 @@ receiver     = atom { "." id | "(" list(expr) ")" }
 
 atom         = id | number | string | "true" | "false" | "(" expr ")" | pair
              | [id] record | "spawn" [id] world
+             | "[" list+(expr) "]" | "[" expr ";" expr "]"
 record       = "{" (list(expr) | list(id ":" expr)) "}"
-postfix      = atom { "." id | "(" list(expr) ")" | "[" key "]" }
+postfix      = atom { "." id | "(" list(expr) ")" | "[" (key | header-expr) "]" }
 unary        = postfix | ("!" | "-" | "&" ["mut"]) unary
 cast         = unary { "as" id }
 
@@ -79,6 +89,8 @@ path         = id { "." id }
 Expression precedence, highest first, is postfix, unary, cast, `* / %`, `+ -`, `< <= > >=`, `== !=`, `&&`, and `||`. Binary operators associate left. Prefix operators nest right. The AST preserves short-circuit operators and the order of arguments.
 
 A header expression uses the same operators. A bare `{` ends the header. Parenthesize a record used directly there. A system condition adds `change` as an atom. A `changed` query term is a filter with a separate AST representation.
+
+A bracket holding a bare name or a pair is a component access in the AST. Resolution turns a bare name into an index when the base is an array. Any other bracket content is an index. A match pattern that is a bare name, not followed by `.` or `(`, is a variant or `_`.
 
 The grouped receiver follows the header rule for records. The first unparenthesized access bracket starts the group. The parser requires one component name per binding and no trailing comma in either list.
 

@@ -20,14 +20,14 @@ impl C<'_, '_> {
         if plan.time_delta {
             self.line(format_args!("static uint64_t recs_delta;"));
         }
+        if plan.time_elapsed {
+            self.line(format_args!("static uint64_t recs_elapsed;"));
+        }
         if plan.timers.is_empty() {
             return;
         }
         self.out.push_str(include_str!("../runtime/cadences.c"));
         self.line(format_args!("static bool recs_report_lag;"));
-        if plan.time_elapsed {
-            self.line(format_args!("static uint64_t recs_elapsed;"));
-        }
         if self.has_state_cadences() {
             self.line(format_args!("static uint64_t recs_simulation;"));
         }
@@ -228,6 +228,10 @@ impl C<'_, '_> {
         }
         self.indent -= 1;
         self.line(format_args!("}}"));
+        if plan.time_elapsed {
+            // Later work in the frame reads the frame's simulation time.
+            self.line(format_args!("recs_elapsed = simulation;"));
+        }
         self.indent -= 1;
         self.line(format_args!("}}"));
     }

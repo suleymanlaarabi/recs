@@ -140,8 +140,16 @@ impl Diagnostics {
         self.entries.len() > MAX_DIAGNOSTICS
     }
 
+    /// Repeated reports, such as one per prefab expansion, keep their first copy.
     #[cold]
     pub fn push(&mut self, diagnostic: Diagnostic) {
+        if self.entries.iter().any(|entry| {
+            entry.code == diagnostic.code
+                && entry.primary == diagnostic.primary
+                && entry.message == diagnostic.message
+        }) {
+            return;
+        }
         if self.entries.len() < MAX_DIAGNOSTICS {
             self.entries.push(diagnostic);
         } else if self.entries.len() == MAX_DIAGNOSTICS {

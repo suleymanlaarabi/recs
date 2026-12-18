@@ -272,11 +272,16 @@ impl Pass<'_> {
         tasks.push(Task::Finish(id));
         match value.operation {
             Operation::Field(..)
+            | Operation::Index { .. }
             | Operation::Global(_)
             | Operation::Local(_)
             | Operation::Access(..) => {
                 tasks.push(Task::Access(id, mode));
                 self.address_tasks(id, tasks);
+            }
+            Operation::Repeat(item) => tasks.push(Task::Value(item, AccessMode::Read)),
+            Operation::Array(ref range) => {
+                Self::push_values(tasks, slice(&self.hir.operands, range.clone()));
             }
             Operation::Unary(_, input) | Operation::Cast(input) => {
                 tasks.push(Task::Value(input, AccessMode::Read));
@@ -356,6 +361,10 @@ impl Pass<'_> {
         loop {
             match self.hir.values[id.index()].operation {
                 Operation::Field(base, _) => id = base,
+                Operation::Index { base, index, .. } => {
+                    tasks.push(Task::Value(index, AccessMode::Read));
+                    id = base;
+                }
                 Operation::Access(entity, key) => {
                     Self::key_tasks(key, tasks);
                     tasks.push(Task::Value(entity, AccessMode::Read));
@@ -430,7 +439,7 @@ impl Pass<'_> {
     pub(super) fn local_base(&self, mut id: ValueId) -> Option<LocalId> {
         loop {
             match self.hir.values[id.index()].operation {
-                Operation::Field(base, _) => id = base,
+                Operation::Field(base, _) | Operation::Index { base, .. } => id = base,
                 Operation::Local(local) => return Some(local),
                 _ => return None,
             }
@@ -605,6 +614,12 @@ impl Pass<'_> {
                     if let Some(previous) = first.replace(field) {
                         fields.push(previous);
                     }
+                    root = base;
+                }
+                // An element is tracked as its whole array.
+                Operation::Index { base, .. } => {
+                    first = None;
+                    fields.clear();
                     root = base;
                 }
                 Operation::Local(local) => {

@@ -241,6 +241,7 @@ impl Machine<'_> {
                 simulation: self.host.simulation,
                 delta,
             });
+            self.host.elapsed = self.host.simulation;
             self.tick(module, budget)?;
             observe(self.boundary(1), self);
         }

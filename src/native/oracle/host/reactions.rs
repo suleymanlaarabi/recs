@@ -3,7 +3,7 @@ mod rows;
 use super::{Fault, Machine, Result, Root, Value};
 use crate::ir::{AccessRoot, Constant, DeclarationKind, Hir, Match, Operation, ValueId};
 use crate::native::oracle::{
-    Address, QueryId, member,
+    Address, QueryId,
     world::{Entries, Handle, MembershipChange, Row},
 };
 use crate::source::Span;
@@ -447,10 +447,7 @@ impl Machine<'_> {
 
 fn field_value<'a>(hir: &Hir, mut value: &'a Value, address: &Address) -> &'a Value {
     for &field in &address.fields {
-        let Value::Record(owner, fields) = value else {
-            unreachable!()
-        };
-        value = &fields[member(hir, *owner, field)];
+        value = super::super::step(hir, value, field);
     }
     value
 }
@@ -470,6 +467,10 @@ pub(in crate::native::oracle) fn equal(left: &Value, right: &Value) -> bool {
                     .zip(right)
                     .all(|(left, right)| equal(left, right))
         }
+        (Value::Array(left), Value::Array(right)) => left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| equal(left, right)),
         _ => left == right,
     }
 }
