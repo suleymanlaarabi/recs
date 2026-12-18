@@ -1,30 +1,72 @@
 # Project rules
 
-## Language and documentation
+RECS is an ECS language. The compiler is written in Rust and compiles a closed-world program to C, then to a native binary with GCC.
 
-- Always write code, identifiers, comments, diagnostics, tests, and project documentation in English. Use short examples, simple sentences, and scannable lists.
-- The RFC describes the final language. Every feature it presents must have defined syntax and behavior. Resolve design alternatives and semantic questions before adding them. Keep version splits and speculative extensions out of the specification.
-- The roadmap describes the complete implementation in four phases. Keep language guarantees separate from implementation status.
+## Repository map
 
-## Design
+Read only what the task needs. Start from this map instead of scanning the tree.
 
-- Consider ergonomics, ease of learning and use, and performance together. Prefer simple and predictable rules that avoid implicit work, allocation, and traversal. Explain tradeoffs briefly.
-- Consider concrete uses, diagnostic quality, and costs at small and large scales. Reflect the chosen contract in the RFC and its validation in the roadmap. Distinguish legitimate work from repeated execution caused by a loop.
+| Path | Contents |
+| --- | --- |
+| `src/source/` | Source files, spans, diagnostics, local `use` imports |
+| `src/syntax/` | Lexer, parser, AST. `engine.ecs` declares the built-in engine API |
+| `src/semantic/` | Name resolution, types, initial world. `analysis/` covers effects, scheduling and borrows |
+| `src/ir.rs`, `src/ir/` | Typed HIR tables, dump and verifier |
+| `src/native/` | Lowering to ECS IR (`lower.rs`, `low.rs`), storage and binding plans (`world`, `publication`, `commands`, `relations`), verifier, `oracle` for differential tests |
+| `src/native/codegen/` | C emission, one file per feature |
+| `src/native/runtime/` | C and GLSL runtime pieces that codegen inlines with `include_str!` |
+| `src/main.rs` | CLI: `recs check`, `recs build`, `recs run` |
+| `lsp/` | Language server built on the compiler front-end |
+| `editors/` | Tree-sitter grammar and Zed extension |
+| `tests/` | Integration tests. `tests/support/` has helpers and the clean GCC acceptance script |
+| `examples/` | Small `.ecs` programs used by tests and docs |
+| `scenes/port-soleil/` | The large demo scene (`main.ecs` and its modules) |
+| `tools/` | Maintenance scripts, such as the shader generator |
+| `docs/rfc.md` | The language specification |
+| `docs/syntax.md` | The grammar summary |
+| `docs/roadmap.md` | The implementation plan and status |
+| `docs/conformance.md` | Contracts and acceptance scenarios, and the tests that check them |
 
-## Code and performance
+Which doc to read:
 
-- Question and review existing code at any level of complexity. For every change, addition, or fix, consider whether it exposes a deeper problem. When justified, review and refactor the affected code to improve reuse, performance, readability, modularity, or how responsibilities are divided.
-- Treat every RECS executable as a closed world for types. Resolve component, tag and relation identities, layouts, lifecycle operations, hook routes and fixed dependencies during AOT compilation. Emit constants, typed operations and direct calls wherever the compiler knows the target. Use internal IDs only where they serve an actual lookup or dispatch. Never require a component registry, runtime type registration, reflection, or a lookup of a known type's size, alignment or behavior in the execution path.
-- Apply this rule from the first native implementation. Lower assignments, component access, `spawn`, `add`, `remove` and `despawn` to code specialized on the facts available. Bind copy, move, drop, hook and notification work during lowering and omit work proved unnecessary. Preserve observable order, errors and effects. Use the facts valid at execution or publication, including preceding commands.
-- Keep dynamic work proportional to the world data actually touched. Resolve liveness, presence, active state and other facts only where needed. Precompute known table layouts and transitions, bind new table and transition plans once, and reuse them. Resolve query columns and invariant predicates outside row loops. Use contiguous typed kernels for known data and share kernels with bound column parameters to control code size.
-- Omit runtime services and their state when program effects prove they are unused. Keep compiler tables, diagnostics and any explicitly designed tooling interface out of the normal execution path.
-- Inspect generated C and release machine code from GCC, including helper bodies, before accepting a generated path. Use Clang-generated LLVM IR as an optional inspection aid. Account for branches, calls, lookups, copies and allocations that remain. Compare with equivalent direct native code on matched workloads and measure compile time and binary size when adding variants.
-- Lay out hot data around what each pass reads together. Favor contiguous tables, typed IDs, and slices. Avoid pointer chasing, per-item allocation, and redundant copies.
-- Account for branches, cache misses, repeated scans, and allocations on hot paths. Keep diagnostics and formatting in cold paths. Prepare shared data once when several passes use it.
-- Reuse logic and representations that enforce the same invariant. Keep types explicit and indexed access direct. Check the cost of each abstraction used in a hot loop.
-- Measure optimization proposals in release builds with reproducible inputs and matched workloads. Check cycles, branch misses, and cache misses when counters are available. Distinguish measured results from expectations and preserve readability and language guarantees.
+- Language behavior: the matching section of `docs/rfc.md`. Do not read the whole file.
+- Grammar or editor work: `docs/syntax.md`.
+- Implementation status: `docs/roadmap.md`.
+
+## Working
+
+- Make the smallest correct change for the task. Fix the cause, not the symptom.
+- Do not refactor, rename or reformat code outside the task. If you see a deeper problem, report it and propose a fix.
+- Do not run `cargo fmt` on the whole workspace. Format only the files you changed (`rustfmt --edition 2024 <file>`).
+- Put temporary files in `target/scratch/`. Never create files at the repository root.
+- Do not add scripts, benchmarks or docs unless the task asks for them.
+- Update the RFC, the roadmap or `docs/conformance.md` only when the change alters a contract or a status.
 
 ## Tests
 
-- Keep the suite small. Each test must protect an explicit contract or a concrete regression. Group related cases and assert a specific observable result.
-- Use real examples and high-risk boundaries. Check diagnostic codes and source locations. Avoid duplicate tests and full snapshots of internal structures.
+- While working, run only the tests you need: `cargo test --release --test <file> <name>`, or `cargo test --release -p recs-lsp` for the LSP.
+- Run the full suite (`make test`) once, at the end.
+- Add a test only for a new contract or a concrete regression. Add at most one test per fix. A refactoring needs no new test.
+- Extend an existing test or table before you create a new one. Assert a specific observable result: output, diagnostic code and location. Do not snapshot internal structures.
+- `tests/syntax.rs` and `tests/semantic.rs` compile every `ecs` block of `docs/rfc.md`. Keep RFC examples valid.
+
+## Language and documentation
+
+- Write code, identifiers, comments, diagnostics, tests and docs in English. Use short sentences and scannable lists.
+- The RFC describes the final language. Every feature it presents has defined syntax and behavior. Resolve design questions before you add a feature. Keep version splits and speculative extensions out of the RFC.
+- The roadmap describes the full implementation in four phases. Keep language guarantees separate from implementation status.
+
+## Design
+
+- Weigh ergonomics, ease of learning and performance together. Prefer simple, predictable rules that avoid implicit work, allocation and traversal.
+- Consider diagnostic quality and costs at small and large scale. Reflect the chosen contract in the RFC and its validation in the roadmap.
+
+## Native code generation and runtime
+
+These rules apply to changes in `src/native/`.
+
+- Each RECS executable is a closed world. Resolve component, tag and relation identities, layouts, lifecycle operations, hook routes and fixed dependencies at compile time. Emit constants, typed operations and direct calls. Never require a runtime type registry, reflection, or a lookup of a known type's size, alignment or behavior.
+- Lower assignments, component access, `spawn`, `add`, `remove` and `despawn` to code specialized on known facts. Bind copy, move, drop, hook and notification work during lowering. Omit work proved unnecessary. Preserve observable order, errors and effects.
+- Keep dynamic work proportional to the data touched. Precompute table layouts and transitions. Resolve query columns and invariant predicates outside row loops. Omit runtime services the program does not use.
+- Favor contiguous tables, typed IDs and slices. Avoid pointer chasing, per-item allocation and redundant copies. Keep diagnostics and formatting in cold paths.
+- When a change alters generated hot-path code, inspect the generated C (`recs build file.ecs --emit=c`) and check for leftover branches, calls, lookups, copies and allocations. Measure in release builds only when the change claims a performance gain, and report measured results separately from expectations.

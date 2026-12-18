@@ -20,12 +20,25 @@ ZED_SOURCE := editors/zed
 ZED_WASM_BUILD := $(CURDIR)/target/zed-extension-rust
 RECS_GRAMMAR := editors/tree-sitter-recs/src
 
-.PHONY: help install-zed lsp
+.PHONY: help check test scene install-zed lsp
 
 help:
 	@printf '%s\n' \
-		'make install-zed    Build and install the RECS extension and language server for Zed' \
-		'make lsp            Build the language server (target/release/recs-lsp)'
+		'make check          Fast check: front-end and LSP tests' \
+		'make test           Full test suite (release)' \
+		'make scene          Run the Port Soleil demo scene' \
+		'make lsp            Build the language server (target/release/recs-lsp)' \
+		'make install-zed    Build and install the RECS extension and language server for Zed'
+
+check:
+	cargo test --release --test syntax --test semantic --test frontend --test cli
+	cargo test --release -p recs-lsp
+
+test:
+	cargo test --release --workspace
+
+scene:
+	cargo run --release -- run scenes/port-soleil/main.ecs
 
 lsp:
 	cargo build --locked --release -p recs-lsp
