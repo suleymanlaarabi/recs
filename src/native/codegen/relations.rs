@@ -25,13 +25,13 @@ impl C<'_, '_> {
                 data[offset..offset + 4]
                     .copy_from_slice(&(world.location(target).index + 1).to_le_bytes());
             }
-            super::data::table(
+            self.images.table(
                 &mut self.out,
                 "const ",
                 "uint32_t",
                 &format!("r{id}_targets"),
                 world.entities.len(),
-                &data,
+                data,
             );
         }
         if plans.values().all(|plan| !plan.graph()) {
@@ -148,16 +148,6 @@ impl C<'_, '_> {
             data[offset..offset + 4]
                 .copy_from_slice(&(world.location(target).index + 1).to_le_bytes());
         }
-        for (&table, data) in &columns {
-            super::data::table(
-                &mut self.out,
-                "const ",
-                "uint32_t",
-                &format!("r{id}_t{table}"),
-                data.len() / 4,
-                data,
-            );
-        }
         let entries = (0..world.tables.len())
             .map(|table| {
                 if columns.contains_key(&table) {
@@ -168,6 +158,16 @@ impl C<'_, '_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        for (table, data) in columns {
+            self.images.table(
+                &mut self.out,
+                "const ",
+                "uint32_t",
+                &format!("r{id}_t{table}"),
+                data.len() / 4,
+                data,
+            );
+        }
         self.line(format_args!(
             "static const uint32_t *const r{id}_columns[{}] = {{{entries}}};",
             world.tables.len()
@@ -348,7 +348,7 @@ impl C<'_, '_> {
             [source, target].map(|id| world.location(id).handle())
         });
         let name = format!("r{id}_endpoints");
-        if !super::data::array(
+        if !self.images.array(
             &mut self.out,
             "const ",
             "recs_endpoints",

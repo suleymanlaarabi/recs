@@ -420,8 +420,18 @@ impl<T: TokenStream> Parser<'_, T> {
                     },
                 });
             }
-            let value = self.node(span, Expr::Name(name));
-            if bindings.insert(param.name.symbol, value).is_some() {
+            let reference = self.node(span, Expr::Name(name));
+            // The typed global still participates in semantic checking.
+            // Expansion can use its known value without checking all globals.
+            if (param.constant || expansion.constructor.is_none())
+                && matches!(param.ty.mode, PassMode::Value)
+                && self.is(param.ty.name, "u32")
+                && self.ast.args.get(param.ty.dims).is_empty()
+                && let Some(bound) = self.known_bound(expansion, value)
+            {
+                expansion.bounds.insert(reference, Some(bound));
+            }
+            if bindings.insert(param.name.symbol, reference).is_some() {
                 self.issue(param.name.span, "duplicate prefab parameter");
             }
         }
@@ -1161,6 +1171,18 @@ impl<T: TokenStream> Parser<'_, T> {
         Some(items)
     }
 
+    fn known_bound(&self, expansion: &Expansion, expr: ExprId) -> Option<u32> {
+        let node = self.ast.expression(expr);
+        match node.kind {
+            Expr::Number(Number::Generated(value)) => Some(value),
+            Expr::Number(Number::Integer | Number::U32) if node.span.file == self.file => {
+                let text = self.source.get(node.span.range())?;
+                text.strip_suffix("u32").unwrap_or(text).parse().ok()
+            }
+            _ => expansion.bounds.get(&expr).copied().flatten(),
+        }
+    }
+
     fn range_bound(
         &mut self,
         expansion: &mut Expansion,
@@ -1173,17 +1195,8 @@ impl<T: TokenStream> Parser<'_, T> {
             expansion.varying_shape = true;
             return None;
         }
-        let node = self.ast.expression(expr);
-        let value = match node.kind {
-            Expr::Number(Number::Generated(n)) => return Some(n),
-            Expr::Number(Number::Integer) if node.span.file == self.file => self
-                .source
-                .get(node.span.range())
-                .and_then(|text| text.parse().ok()),
-            _ => None,
-        };
-        if value.is_some() {
-            return value;
+        if let Some(bound) = self.known_bound(expansion, expr) {
+            return Some(bound);
         }
         if let Some(value) = expansion.bounds.get(&expr) {
             return *value;

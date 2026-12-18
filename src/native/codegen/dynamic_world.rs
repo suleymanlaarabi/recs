@@ -40,19 +40,20 @@ impl C<'_, '_> {
         let slots = world.entities.len();
         let packed = pairs.is_empty()
             && projection.is_empty()
-            && super::data::array(
+            && self.images.array(
                 &mut self.out,
                 "",
                 "recs_slot",
                 "recs_initial_slots",
                 slots,
                 |bytes| {
-                    for &entity in &world.entities {
-                        let at = world.location(entity);
-                        for value in [1, at.table as u32, at.row] {
-                            bytes.extend(value.to_le_bytes());
-                        }
-                    }
+                    bytes.resize(slots * 12, 0);
+                    super::data::fill_rows(bytes, 12, |row, bytes| {
+                        let at = world.location(world.entities[row]);
+                        bytes[..4].copy_from_slice(&1u32.to_le_bytes());
+                        bytes[4..8].copy_from_slice(&(at.table as u32).to_le_bytes());
+                        bytes[8..].copy_from_slice(&at.row.to_le_bytes());
+                    });
                     Some(())
                 },
             );

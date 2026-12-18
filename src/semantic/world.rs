@@ -224,7 +224,8 @@ impl Checker<'_, '_> {
         let count = self.hir.declarations.len();
         let mut visited = vec![false; count];
         let mut positions = HashMap::new();
-        let mut set_entries = Vec::new();
+        let sets = &self.ast.instances;
+        let mut set_entries = vec![Vec::new(); sets.len()];
         for index in graph::postorder(count, |node| inheritance[node].as_slice()) {
             let id = DeclId::from_index(index);
             let node = self.ast.declaration(id);
@@ -261,11 +262,11 @@ impl Checker<'_, '_> {
                     self.diagnostics.push(diagnostic);
                 }
             }
-            let repeated = self
-                .ast
-                .instances
-                .iter()
-                .any(|set| set.declarations.contains(&index));
+            // Expansion emits disjoint declaration ranges in source order.
+            let set = sets.partition_point(|set| set.declarations.end <= index);
+            let repeated = sets
+                .get(set)
+                .is_some_and(|s| s.declarations.contains(&index));
             for index in input[index].clone() {
                 let entry = self.hir.entries[index as usize];
                 let key = match entry.key {
@@ -292,7 +293,7 @@ impl Checker<'_, '_> {
                     let at = positions
                         .get(&key)
                         .map_or(self.hir.initial_entries.len(), |&(index, _)| index);
-                    set_entries.push((at as u32, value));
+                    set_entries[set].push((at as u32, value));
                 }
                 match positions.entry(key) {
                     std::collections::hash_map::Entry::Occupied(mut slot) => {
@@ -319,8 +320,10 @@ impl Checker<'_, '_> {
     }
 
     fn validate_relations(&mut self) {
-        let mut graph = HashMap::<_, Vec<_>>::new();
-        let mut roots = Vec::new();
+        // Strictly decreasing declaration IDs prove acyclicity. If any edge
+        // breaks that order, check every edge of that relation together.
+        let mut unordered = vec![false; self.hir.declarations.len()];
+        let mut edges = Vec::new();
         let mut exclusive = vec![None; self.hir.declarations.len()];
         for (source, node) in self.ast.declarations() {
             if !matches!(node.kind, Decl::Entity { .. } | Decl::Prefab { .. }) {
@@ -358,15 +361,23 @@ impl Checker<'_, '_> {
                     );
                 }
                 if acyclic && matches!(node.kind, Decl::Entity { .. }) {
-                    let children = graph.entry((relation, source)).or_insert_with(|| {
-                        roots.push((relation, source));
-                        Vec::new()
-                    });
-                    children.push(((relation, target), entry.span));
+                    unordered[relation.index()] |= target.index() >= source.index();
+                    edges.push((source, relation, target, entry.span));
                 }
             }
         }
 
+        let mut graph = HashMap::<_, Vec<_>>::new();
+        let mut roots = Vec::new();
+        for (source, relation, target, span) in edges {
+            if unordered[relation.index()] {
+                let children = graph.entry((relation, source)).or_insert_with(|| {
+                    roots.push((relation, source));
+                    Vec::new()
+                });
+                children.push(((relation, target), span));
+            }
+        }
         let mut visited = HashMap::new();
         let mut stack = Vec::new();
         for root in roots {

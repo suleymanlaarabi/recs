@@ -23,11 +23,11 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         module.views.len() == module.temps.len() && module.references.len() == module.temps.len(),
         "temporary metadata sizes",
     )?;
-    storage::verify(hir, module)?;
+    storage::verify(ecs, module)?;
     verify_schedule(ecs, module)?;
     storage::commands(ecs, module)?;
     require(
-        super::relations::plan(hir, module) == module.relations,
+        super::relations::plan(ecs, module) == module.relations,
         "relation plan",
     )?;
 

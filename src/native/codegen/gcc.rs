@@ -1,5 +1,6 @@
 use super::Unit;
 use super::cache::{self, Cache};
+use super::data::Image;
 use super::target::LINUX_X86_64;
 use std::fmt;
 use std::fs::{self, DirBuilder};
@@ -125,6 +126,34 @@ pub fn publish_program(
     optimization: Optimization,
     c: &str,
 ) -> Result<(), BuildError> {
+    publish_parts(inputs, destination, artifact, optimization, c, &[])
+}
+
+pub fn publish_unit(
+    inputs: &[impl AsRef<Path>],
+    destination: &Path,
+    artifact: Artifact,
+    optimization: Optimization,
+    unit: &Unit,
+) -> Result<(), BuildError> {
+    publish_parts(
+        inputs,
+        destination,
+        artifact,
+        optimization,
+        &unit.source,
+        &unit.images,
+    )
+}
+
+fn publish_parts(
+    inputs: &[impl AsRef<Path>],
+    destination: &Path,
+    artifact: Artifact,
+    optimization: Optimization,
+    c: &str,
+    images: &[Image],
+) -> Result<(), BuildError> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -133,7 +162,7 @@ pub fn publish_program(
         reject_alias(input.as_ref(), destination)?;
     }
     let stage = Stage::new(&parent.canonicalize()?)?;
-    let staged = compile_artifact(&stage, artifact, optimization, c, false)?;
+    let staged = compile_artifact(&stage, artifact, optimization, c, images, false)?;
     for input in inputs {
         reject_alias(input.as_ref(), destination)?;
     }
@@ -146,56 +175,236 @@ pub(super) fn compile_artifact(
     artifact: Artifact,
     optimization: Optimization,
     c: &str,
+    images: &[Image],
     isolated: bool,
 ) -> Result<PathBuf, BuildError> {
-    let translation_unit = stage.0.join("unit.c");
-    fs::write(&translation_unit, c)?;
-    Ok(match artifact {
-        Artifact::C => translation_unit,
-        Artifact::Object | Artifact::Executable => {
-            let graphics = c.lines().nth(1) == Some("#define RECS_ENGINE_SDL3 1");
-            let sdl_flags = |mode: &str| {
-                if graphics {
-                    sdl_flags(mode)
-                } else {
-                    Ok(Vec::new())
-                }
-            };
-            let object = stage.0.join("unit.o");
-            let output = gcc(
-                Command::new("gcc")
-                    .args(LINUX_X86_64.c_flags)
-                    .args(sdl_flags("--cflags")?)
-                    .arg(optimization.flag())
-                    .arg("-c")
-                    .arg(&translation_unit)
-                    .arg("-o")
-                    .arg(&object),
-                isolated,
-            )?;
-            if !output.status.success() {
-                return Err(BuildError::Compile(output));
-            }
-            if matches!(artifact, Artifact::Object) {
-                object
+    if matches!(artifact, Artifact::C) {
+        let path = stage.0.join("unit.c");
+        fs::write(&path, c)?;
+        return Ok(path);
+    }
+    let graphics = c.lines().nth(1) == Some("#define RECS_ENGINE_SDL3 1");
+    let flags = if graphics {
+        sdl_flags("--cflags")?
+    } else {
+        Vec::new()
+    };
+    let mut objects = compile_objects(stage, optimization, c, &flags, images, isolated, None)?;
+    if matches!(artifact, Artifact::Object) {
+        if objects.len() == 1 {
+            return Ok(objects.remove(0));
+        }
+        let combined = stage.0.join("combined.o");
+        link(
+            Command::new("gcc").arg("-r").args(objects),
+            &combined,
+            isolated,
+        )?;
+        return Ok(combined);
+    }
+    let executable = stage.0.join("program");
+    let libraries = if graphics {
+        sdl_flags("--libs")?
+    } else {
+        Vec::new()
+    };
+    let executable_link = |flag: Option<&str>| {
+        let mut command = Command::new("gcc");
+        command
+            .args(flag)
+            .args(&objects)
+            .args(&libraries)
+            .arg("-lm");
+        link(&mut command, &executable, isolated)
+    };
+    // Hashing hundreds of MB for the default build ID can dominate linking.
+    // Keep a deterministic ID and the default linker on supporting toolchains.
+    if images.is_empty() || executable_link(Some("-Wl,--build-id=xx")).is_err() {
+        executable_link(None)?;
+    }
+    Ok(executable)
+}
+
+// Preserve the single optimized translation unit. Its extern arrays only
+// need to be ready when the linker starts.
+fn compile_objects(
+    stage: &Stage,
+    optimization: Optimization,
+    source: &str,
+    flags: &[String],
+    images: &[Image],
+    isolated: bool,
+    reuse: Option<&Objects<'_>>,
+) -> Result<Vec<PathBuf>, BuildError> {
+    let compile = || {
+        let Some(objects) = reuse else {
+            return compile_object(stage, optimization, source, flags, isolated);
+        };
+        let key = cache::key(&[
+            objects.common[0],
+            objects.common[1],
+            optimization.flag().as_bytes(),
+            source.as_bytes(),
+        ]) + ".code.o";
+        if let Some(path) = objects.get(stage, &key) {
+            return Ok(path);
+        }
+        let staged = compile_object(stage, optimization, source, flags, isolated)?;
+        Ok(objects.insert(stage, &key, &staged)?)
+    };
+    if images.is_empty() {
+        return Ok(vec![compile()?]);
+    }
+
+    std::thread::scope(|scope| {
+        let code = std::thread::Builder::new().spawn_scoped(scope, compile)?;
+        let mut tables = Vec::new();
+        let mut group = Vec::new();
+        for image in images {
+            // Keep large cached tables independent. Amortize assembler
+            // startup for the other tables.
+            if reuse.is_some() && image.bytes.len() >= 1024 * 1024 {
+                tables.push(assemble(stage, vec![image], isolated, reuse)?);
             } else {
-                let executable = stage.0.join("program");
-                let output = gcc(
-                    Command::new("gcc")
-                        .arg(&object)
-                        .args(sdl_flags("--libs")?)
-                        .arg("-lm")
-                        .arg("-o")
-                        .arg(&executable),
-                    isolated,
-                )?;
-                if !output.status.success() {
-                    return Err(BuildError::Link(output));
-                }
-                executable
+                group.push(image);
             }
         }
+        if !group.is_empty() {
+            tables.push(assemble(stage, group, isolated, reuse)?);
+        }
+        tables.insert(0, code.join().unwrap()?);
+        Ok(tables)
     })
+}
+
+fn compile_object(
+    stage: &Stage,
+    optimization: Optimization,
+    c: &str,
+    flags: &[String],
+    isolated: bool,
+) -> Result<PathBuf, BuildError> {
+    let input = stage.0.join("unit.c");
+    let object = stage.0.join("unit.o");
+    fs::write(&input, c)?;
+    let output = gcc(
+        Command::new("gcc")
+            .args(LINUX_X86_64.c_flags)
+            .args(flags)
+            .arg(optimization.flag())
+            .arg("-c")
+            .arg(input)
+            .arg("-o")
+            .arg(&object),
+        isolated,
+    )?;
+    if !output.status.success() {
+        return Err(BuildError::Compile(output));
+    }
+    Ok(object)
+}
+
+fn link(command: &mut Command, output: &Path, isolated: bool) -> Result<(), BuildError> {
+    let result = gcc(command.arg("-o").arg(output), isolated)?;
+    if !result.status.success() {
+        return Err(BuildError::Link(result));
+    }
+    Ok(())
+}
+
+struct Objects<'a> {
+    cache: &'a Cache,
+    common: [&'a [u8]; 2],
+}
+
+impl Objects<'_> {
+    // Keep objects alive until linking finishes, even if another run evicts them.
+    fn get(&self, stage: &Stage, key: &str) -> Option<PathBuf> {
+        let local = stage.0.join(key);
+        if !local.exists() {
+            fs::hard_link(self.cache.get(key)?, &local).ok()?;
+        }
+        Some(local)
+    }
+
+    fn insert(&self, stage: &Stage, key: &str, object: &Path) -> io::Result<PathBuf> {
+        let local = stage.0.join(key);
+        fs::hard_link(object, &local)?;
+        self.cache.insert(key, object)?;
+        Ok(local)
+    }
+}
+
+// The assembler copies the target bytes verbatim. Each symbol has the same
+// mutability and alignment as its C declaration. No runtime loader is needed.
+fn assemble(
+    stage: &Stage,
+    images: Vec<&Image>,
+    isolated: bool,
+    reuse: Option<&Objects<'_>>,
+) -> Result<PathBuf, BuildError> {
+    use std::fmt::Write;
+    use std::io::Write as _;
+    let mut assembly = String::new();
+    let mut offset = 0;
+    for image in &images {
+        let (section, flags) = if image.read_only {
+            ("rodata", "a")
+        } else {
+            ("data", "aw")
+        };
+        let name = &image.name;
+        let size = image.bytes.len();
+        writeln!(
+            assembly,
+            ".section .{section}.{name},\"{flags}\",@progbits
+.balign 16
+.globl {name}
+.hidden {name}
+.type {name},@object
+{name}:
+.incbin \"tables.bin\", {offset}, {size}
+.size {name}, {size}"
+        )
+        .unwrap();
+        offset += size;
+    }
+    assembly.push_str(".section .note.GNU-stack,\"\",@progbits\n");
+    let key = reuse.map(|objects| {
+        let mut parts = objects.common.to_vec();
+        parts.push(assembly.as_bytes());
+        parts.extend(images.iter().map(|image| image.bytes.as_slice()));
+        cache::key(&parts) + ".data.o"
+    });
+    if let (Some(objects), Some(key)) = (reuse, &key)
+        && let Some(path) = objects.get(stage, key)
+    {
+        return Ok(path);
+    }
+    let mut bytes = fs::File::create(stage.0.join("tables.bin"))?;
+    for image in images {
+        bytes.write_all(&image.bytes)?;
+    }
+    let input = stage.0.join("tables.s");
+    fs::write(&input, assembly)?;
+    let object = stage.0.join("tables.o");
+    let output = gcc(
+        Command::new("gcc")
+            .args(["-Xassembler", "-I", "-Xassembler"])
+            .arg(&stage.0)
+            .arg("-c")
+            .arg(input)
+            .arg("-o")
+            .arg(&object),
+        isolated,
+    )?;
+    if !output.status.success() {
+        return Err(BuildError::Compile(output));
+    }
+    match (reuse, key) {
+        (Some(objects), Some(key)) => Ok(objects.insert(stage, &key, &object)?),
+        _ => Ok(object),
+    }
 }
 
 fn sdl_flags(mode: &str) -> Result<Vec<String>, BuildError> {
@@ -218,33 +427,40 @@ pub(super) fn prepare(
     cache: &Cache,
     optimization: Optimization,
     unit: &Unit,
+    compiler: &[u8],
+    name: &str,
 ) -> Result<PathBuf, BuildError> {
-    let compiler = cache::compiler().ok_or(BuildError::MissingGcc)?;
     let flags = LINUX_X86_64.c_flags.join(" ");
     let split = if matches!(optimization, Optimization::O3) {
         None
     } else {
         unit.split()
     };
-    let common = [&compiler[..], flags.as_bytes()];
-    let name = cache::key(&[
-        common[0],
-        common[1],
-        optimization.flag().as_bytes(),
-        unit.source.as_bytes(),
-    ]) + ".run";
-    if let Some(program) = cache.get(&name) {
-        return Ok(program);
-    }
+    let common = [compiler, flags.as_bytes()];
     let stage = Stage::new(cache.directory())?;
+    let objects = Objects { cache, common };
     let fast = match &split {
         Some((engine, parts)) => {
-            let engine = prepare_engine(cache, &stage, &common, engine)?;
+            let engine = prepare_engine(&objects, &stage, engine)?;
             let program = ["#define RECS_SPLIT_ENGINE\n", parts[0], parts[1]].concat();
-            build_fast(&stage, optimization, &program, Some(engine))?
+            build_fast(
+                &stage,
+                optimization,
+                &program,
+                Some(engine),
+                &objects,
+                &unit.images,
+            )?
         }
         None if matches!(optimization, Optimization::O3) => None,
-        None => build_fast(&stage, optimization, &unit.source, None)?,
+        None => build_fast(
+            &stage,
+            optimization,
+            &unit.source,
+            None,
+            &objects,
+            &unit.images,
+        )?,
     };
     let staged = match fast {
         Some(program) => program,
@@ -254,29 +470,31 @@ pub(super) fn prepare(
             Artifact::Executable,
             optimization,
             &unit.source,
+            &unit.images,
             true,
         )?,
     };
-    Ok(cache.insert(&name, &staged)?)
+    Ok(cache.insert(name, &staged)?)
 }
 
 /// Return the engine object and its link flags.
 fn prepare_engine(
-    cache: &Cache,
+    objects: &Objects<'_>,
     stage: &Stage,
-    common: &[&[u8]; 2],
     source: &str,
 ) -> Result<(PathBuf, Vec<String>), BuildError> {
-    let key = cache::key(&[common[0], common[1], source.as_bytes()]);
+    let key = cache::key(&[objects.common[0], objects.common[1], source.as_bytes()]);
     let (object, libraries) = (format!("{key}.o"), format!("{key}.libs"));
-    if let (Some(object), Some(libraries)) = (cache.get(&object), cache.get(&libraries)) {
+    if let (Some(object), Some(libraries)) =
+        (objects.get(stage, &object), objects.get(stage, &libraries))
+    {
         let libraries = fs::read_to_string(libraries)?;
         return Ok((object, libraries.lines().map(str::to_owned).collect()));
     }
     let flags = sdl_flags("--libs")?;
     let staged = stage.0.join("libs");
     fs::write(&staged, flags.join("\n"))?;
-    cache.insert(&libraries, &staged)?;
+    objects.cache.insert(&libraries, &staged)?;
     let (input, output) = (stage.0.join("engine.c"), stage.0.join("engine.o"));
     fs::write(&input, source)?;
     let result = gcc(
@@ -292,19 +510,44 @@ fn prepare_engine(
     if !result.status.success() {
         return Err(BuildError::Compile(result));
     }
-    Ok((cache.insert(&object, &output)?, flags))
+    Ok((objects.insert(stage, &object, &output)?, flags))
 }
 
-// One GCC process compiles and links. Return `None` when either step fails.
+// Small programs compile and link in one invocation. Larger ones reuse objects.
 fn build_fast(
     stage: &Stage,
     optimization: Optimization,
     source: &str,
     engine: Option<(PathBuf, Vec<String>)>,
+    objects: &Objects<'_>,
+    images: &[Image],
 ) -> Result<Option<PathBuf>, BuildError> {
     let (input, output) = (stage.0.join("unit.c"), stage.0.join("program"));
-    fs::write(&input, source)?;
     let (object, libraries) = engine.unzip();
+    if !images.is_empty() {
+        let compiled = compile_objects(
+            stage,
+            optimization,
+            source,
+            &[],
+            images,
+            true,
+            Some(objects),
+        )?;
+        let mut command = Command::new("gcc");
+        command.args(compiled);
+        link(
+            command
+                .args(object)
+                .args(libraries.unwrap_or_default())
+                .args(cache::linker())
+                .args(["-Wl,--gc-sections", "-lm"]),
+            &output,
+            true,
+        )?;
+        return Ok(Some(output));
+    }
+    fs::write(&input, source)?;
     let result = gcc(
         Command::new("gcc")
             .args(LINUX_X86_64.c_flags)

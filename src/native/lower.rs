@@ -47,7 +47,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     module.loans = super::loans::Plan::bind(hir, &module);
     module.world_use = world::WorldUse::plan(hir, &module);
     module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
-    module.relations = super::relations::plan(hir, &module);
+    module.relations = super::relations::plan(ecs, &module);
     module.execution = super::execution::Plan::bind(&module);
     for (&id, relation) in &module.relations {
         let count = relation.initial.len() as u64;
@@ -184,7 +184,7 @@ fn lower_bodies<'a, 'p>(
             (Vec::new(), 0)
         };
     let layouts = Layouts::compute(hir)?;
-    let mut world = world::World::plan(hir, &layouts, !command_sites.is_empty())?;
+    let mut world = world::World::plan(ecs, &layouts, !command_sites.is_empty())?;
     let commands = super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, bindings)?;
     let mut event_handlers = HashMap::<_, Vec<_>>::new();
     for &(event, handler) in &hir.analysis.event_routes {

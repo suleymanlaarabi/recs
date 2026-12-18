@@ -3,24 +3,17 @@ use super::super::low::Module;
 use crate::ir::StaticKey;
 use crate::native::pose::Pose;
 
-fn write_pose(pose: Pose, output: &mut Vec<u8>) -> Option<()> {
-    for value in pose
-        .position
+fn pose_values(pose: Pose) -> impl Iterator<Item = f32> {
+    pose.position
         .into_iter()
         .chain(pose.rotation)
         .chain(pose.scale)
-    {
-        if !value.is_finite() {
-            return None;
-        }
-        output.extend(value.to_le_bytes());
-    }
-    Some(())
 }
 
 #[derive(Default, Clone)]
 struct Node {
     moving: bool,
+    motion: u32,
     local: Pose,
     world: Pose,
     parent: usize,
@@ -104,7 +97,11 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
     }
 }
 
-pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<String> {
+pub(super) fn initial_tree(
+    module: &Module<'_>,
+    runs: &mut MeshRuns,
+    images: &mut super::data::Images,
+) -> Option<String> {
     let engine = module.engine?;
     let parent = engine.parent?;
     let transform = engine.transform?;
@@ -160,43 +157,58 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<S
             child = nodes[child - 1].sibling;
         }
     }
-    let mut data = Vec::with_capacity(nodes.len() * 48);
     let mut motion = Vec::new();
-    for node in &nodes {
-        write_pose(node.world, &mut data)?;
-        data.extend((node.parent as u32).to_le_bytes());
-        let index = if node.moving {
-            write_pose(node.local, &mut motion)?;
+    for node in &mut nodes {
+        if !pose_values(node.world).all(f32::is_finite) {
+            return None;
+        }
+        if node.moving {
+            for value in pose_values(node.local) {
+                if !value.is_finite() {
+                    return None;
+                }
+                motion.extend(value.to_le_bytes());
+            }
             motion.extend((node.child as u32).to_le_bytes());
             motion.extend((node.sibling as u32).to_le_bytes());
             motion.extend([0, 0, 0, 0]);
-            (motion.len() / 52) as u32
-        } else {
-            0
-        };
-        data.extend(index.to_le_bytes());
+            node.motion = (motion.len() / 52) as u32;
+        }
     }
+    mesh_runs(module, &nodes, runs);
     let mut out = String::new();
-    super::data::table(
+    let size = nodes.len() * 48;
+    images.generate(
         &mut out,
         "",
         "eng_node",
         "eng_fixed_nodes",
         nodes.len(),
-        &data,
+        size,
+        move || {
+            let mut data = vec![0; size];
+            super::data::fill_rows(&mut data, 48, |row, bytes| {
+                let node = &nodes[row];
+                for (field, value) in bytes.chunks_exact_mut(4).zip(pose_values(node.world)) {
+                    field.copy_from_slice(&value.to_le_bytes());
+                }
+                bytes[40..44].copy_from_slice(&(node.parent as u32).to_le_bytes());
+                bytes[44..].copy_from_slice(&node.motion.to_le_bytes());
+            });
+            data
+        },
     );
     if motion.is_empty() {
         out.push_str("#define eng_fixed_motion NULL\n");
     } else {
-        super::data::table(
+        images.table(
             &mut out,
             "",
             "eng_motion",
             "eng_fixed_motion",
             motion.len() / 52,
-            &motion,
+            motion,
         );
     }
-    mesh_runs(module, &nodes, runs);
     Some(out)
 }

@@ -62,7 +62,7 @@ impl Checker<'_, '_> {
     /// fails, so diagnostics still describe the failing instance.
     pub(super) fn evaluate_instances(
         &mut self,
-        entries: &[(u32, ValueId)],
+        entries: &[Vec<(u32, ValueId)>],
         evaluator: &eval::Evaluator,
     ) {
         if self.ast.instances.is_empty() || !self.diagnostics.is_empty() {
@@ -80,18 +80,13 @@ impl Checker<'_, '_> {
         }
         let ast = self.ast;
         let mut budget = MAX_EXHAUSTIVE_WORK;
-        for set in &ast.instances {
+        for (set, entries) in ast.instances.iter().zip(entries) {
             dependents.unsupported = false;
             let declarations = set.declarations.start as u32..set.declarations.end as u32;
             let first = dependents.order.len();
             let mut varying = Vec::new();
             for &(entry, value) in entries {
-                let owner = set.declarations.clone().any(|index| {
-                    self.hir.declarations[index]
-                        .initial_entries
-                        .contains(&entry)
-                });
-                if owner && dependents.visit(self, evaluator, value) {
+                if dependents.visit(self, evaluator, value) {
                     varying.push((entry, value));
                 }
             }

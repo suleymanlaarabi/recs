@@ -160,7 +160,12 @@ fn half_pair(first: f32, second: f32) -> u32 {
     half(first) | (half(second) << 16)
 }
 
-pub(super) fn emit(output: &mut String, sets: &[Cells], effects: u8) {
+pub(super) fn emit(
+    output: &mut String,
+    images: &mut super::data::Images,
+    sets: &[Cells],
+    effects: u8,
+) {
     if sets.is_empty() {
         return;
     }
@@ -231,7 +236,7 @@ pub(super) fn emit(output: &mut String, sets: &[Cells], effects: u8) {
                     .iter()
                     .flat_map(|value| value.to_le_bytes())
                     .collect();
-                super::data::bytes(output, &format!("eng_set{index}_{axis}"), &data);
+                images.bytes(output, &format!("eng_set{index}_{axis}"), data);
             }
         }
         write!(

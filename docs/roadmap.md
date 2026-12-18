@@ -340,13 +340,13 @@ sparse invalidation after multiple writes or structural changes.
 
 ### 4.4. Performance validation and delivery
 
-- [x] Lower a root scene loop once and keep the values that change between instances in columns. Expand it when the shape varies, a value needs the general evaluator, or any work can observe its entities.
+- [x] Lower a root scene loop once and keep the values that change between instances in columns. Expand it when the shape varies or a value needs the general evaluator or per-instance resource checks.
 - [x] Draw unobserved scene loops from one template and one pose per root. Cull instances, select tessellation by projected size and upload static data once.
-- [x] Reuse a prepared `-O3` engine and unchanged executables in `recs run`.
+- [x] Reuse unchanged executables before semantic analysis in `recs run`. On edits, reuse matching compiled code, engine and large table objects.
 - [x] Compile shared light and bloom data for unobserved scene loops, and omit render passes and SPIR-V variants by program effects.
 - [x] Bound local lights per view and tile. Reuse cascaded sun and spot shadow maps until their projections or casters change. Composite depth-tested bloom independently per view.
 - [x] Validate the lighting budgets on the 1080p example and the 100 × 100 Pine Hollow scene. Compare p95 CPU and GPU times with matched baselines.
-- [ ] Store observed scene loops as regular columns with computed handles and parents instead of expanding every entity in the compiler.
+- [x] Lower fixed-shape observed scene loops to regular ECS columns. Compute handles, local references and parent links per copy.
 - [x] Validate particle emitter parameters and check world-space extraction with opaque scene geometry.
 - [ ] Compare engine publication, extraction and upload costs against matched direct C/SDL scenes with one and two windows. Record compiler time, binary size, CPU and GPU costs, and confirm omission of unused SDL and input services.
 

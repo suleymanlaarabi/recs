@@ -183,7 +183,11 @@ const BUILDERS: [fn(&mut Mesh, usize); crate::ir::Engine::PRIMITIVES.len()] = [
 
 /// Emit each vertex as eight signed normalized shorts. Positions are doubled
 /// so the faces of a unit shape are exact.
-pub(super) fn emit(output: &mut String, enabled: [bool; BUILDERS.len()]) {
+pub(super) fn emit(
+    output: &mut String,
+    images: &mut super::data::Images,
+    enabled: [bool; BUILDERS.len()],
+) {
     let mut mesh = Mesh::default();
     let mut ranges = [[(0, 0); LEVELS.len()]; BUILDERS.len()];
     for (shape, build) in BUILDERS.into_iter().enumerate() {
@@ -218,8 +222,8 @@ pub(super) fn emit(output: &mut String, enabled: [bool; BUILDERS.len()]) {
         .iter()
         .flat_map(|index| index.to_le_bytes())
         .collect();
-    super::data::bytes(output, "eng_vertices", &vertices);
-    super::data::bytes(output, "eng_indices", &indices);
+    images.bytes(output, "eng_vertices", vertices);
+    images.bytes(output, "eng_indices", indices);
     output.push_str("static const eng_range eng_mesh_ranges[][ENG_LODS] = {\n");
     for levels in ranges {
         output.push_str("    {");

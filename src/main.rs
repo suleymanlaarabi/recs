@@ -152,32 +152,38 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             run,
         } => {
             let input = Path::new(&path);
-            let unit = native::compile_with_limits(&source, max_catch_up, max_transition_waves)
-                .map_err(|error| match error {
-                    CompileError::Frontend(diagnostics)
-                    | CompileError::Unsupported(diagnostics) => report(&source, &diagnostics),
-                    CompileError::Defect(error) => {
-                        eprintln!("error[N010] — native compiler defect: {error}")
-                    }
-                })?;
+            let diagnostic = |error| match error {
+                CompileError::Frontend(diagnostics) | CompileError::Unsupported(diagnostics) => {
+                    report(&source, &diagnostics)
+                }
+                CompileError::Defect(error) => {
+                    eprintln!("error[N010] — native compiler defect: {error}")
+                }
+            };
             if let (Some(runner), Some(arguments)) = (runner, run) {
                 let status = runner
-                    .run(optimization, &unit, &arguments)
-                    .map_err(|error| eprintln!("{error}"))?;
+                    .run_source(
+                        &source,
+                        optimization,
+                        max_catch_up,
+                        max_transition_waves,
+                        &arguments,
+                    )
+                    .map_err(|error| match error {
+                        native::RunError::Build(error) => eprintln!("{error}"),
+                        native::RunError::Compile(error) => diagnostic(error),
+                    })?;
                 Ok(status
                     .code()
                     .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
             } else {
                 let destination =
                     destination.map_or_else(|| artifact.destination(input), Into::into);
-                native::publish_program(
-                    program.paths(),
-                    &destination,
-                    artifact,
-                    optimization,
-                    &unit.source,
-                )
-                .map_err(|error| eprintln!("{error}"))?;
+                let unit =
+                    native::compile_for(&source, max_catch_up, max_transition_waves, artifact)
+                        .map_err(diagnostic)?;
+                native::publish_unit(program.paths(), &destination, artifact, optimization, &unit)
+                    .map_err(|error| eprintln!("{error}"))?;
                 Ok(0)
             }
         }

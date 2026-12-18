@@ -1,5 +1,4 @@
-//! Entities of a scene loop that no program work can observe. They need no
-//! ECS storage. Rendering shares the template and computes the retained root poses.
+//! Choose render-only templates or independently addressable ECS rows.
 use super::pose::Pose;
 use crate::ir::{
     Constant, ConstantId, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, SceneFloat,
@@ -50,29 +49,50 @@ pub(super) struct Cells {
 /// one of them needs individual entities.
 #[cfg(test)]
 pub(super) fn freeze(hir: &mut Hir) -> Option<Vec<Cells>> {
-    freeze_selected(hir).ok()
+    let scene = freeze_selected(hir).ok()?;
+    scene.batches.is_empty().then_some(scene.cells)
 }
 
-pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Vec<Cells>, Vec<crate::source::Span>> {
-    let mut cells = Vec::new();
+#[derive(Default)]
+pub(super) struct Scene {
+    pub cells: Vec<Cells>,
+    pub batches: Vec<super::rows::Batch>,
+}
+
+pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source::Span>> {
+    let mut scene = Scene::default();
     let mut rejected = Vec::new();
-    for set in &hir.instances {
-        let members = set.declarations.start as usize..set.declarations.end as usize;
-        if members.clone().any(|index| observed(hir, index)) || plan(hir, set, &mut cells).is_none()
+    let mut next = hir.declarations.len();
+    for set in std::mem::take(&mut hir.instances) {
+        let start = scene.cells.len();
+        if !set
+            .declarations
+            .clone()
+            .any(|id| observed(hir, id as usize))
+            && plan(hir, &set, &mut scene.cells).is_some()
         {
+            for index in set.declarations {
+                hir.declaration_info[index as usize].kind = DeclarationKind::Prefab;
+            }
+            continue;
+        }
+        // Planning may have emitted earlier roots before rejecting a later one.
+        scene.cells.truncate(start);
+        let extra = (set.count as usize - 1) * set.declarations.len();
+        if next + extra <= u32::MAX as usize
+            && let Some(batch) = super::rows::Batch::prepare(hir, &set, next)
+        {
+            scene.batches.push(batch);
+            next += extra;
+        } else {
             rejected.push(set.span);
         }
     }
-    if !rejected.is_empty() {
-        return Err(rejected);
+    if rejected.is_empty() {
+        Ok(scene)
+    } else {
+        Err(rejected)
     }
-    for set in std::mem::take(&mut hir.instances) {
-        for index in set.declarations {
-            // The representative only serves as a template from here on.
-            hir.declaration_info[index as usize].kind = DeclarationKind::Prefab;
-        }
-    }
-    Ok(cells)
 }
 
 fn entries(hir: &Hir, index: usize) -> impl Iterator<Item = (u32, crate::ir::InitialEntry)> + '_ {

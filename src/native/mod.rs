@@ -12,6 +12,7 @@ mod lower;
 mod pose;
 mod publication;
 mod relations;
+mod rows;
 mod support;
 mod verify;
 mod world;
@@ -21,7 +22,10 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{Artifact, BuildError, Optimization, Runner, Unit, publish, publish_program};
+pub use codegen::{
+    Artifact, BuildError, Optimization, RunError, Runner, Unit, publish, publish_program,
+    publish_unit,
+};
 
 use crate::{
     ir::Hir,
@@ -52,12 +56,21 @@ pub fn compile_with_limits(
     max_catch_up: Option<std::num::NonZeroU32>,
     max_transition_waves: Option<std::num::NonZeroU32>,
 ) -> Result<Unit, CompileError> {
+    compile_for(source, max_catch_up, max_transition_waves, Artifact::C)
+}
+
+pub fn compile_for(
+    source: &Source<'_>,
+    max_catch_up: Option<std::num::NonZeroU32>,
+    max_transition_waves: Option<std::num::NonZeroU32>,
+    artifact: Artifact,
+) -> Result<Unit, CompileError> {
     let mut expanded = Vec::new();
-    let (mut hir, cells) = loop {
+    let (mut hir, scene) = loop {
         let mut hir =
             crate::lower_selected(source, &mut expanded).map_err(CompileError::Frontend)?;
         match instances::freeze_selected(&mut hir) {
-            Ok(cells) => break (hir, cells),
+            Ok(scene) => break (hir, scene),
             Err(mut ranges) => expanded.append(&mut ranges),
         }
     };
@@ -65,7 +78,7 @@ pub fn compile_with_limits(
         hir.analysis.defaults.max_transition_waves = limit.get();
     }
     let catch_up = max_catch_up.map_or(hir.analysis.defaults.max_catch_up, |limit| limit.get());
-    emit_with_limit(source, &hir, cells, catch_up)
+    emit_program(source, &hir, scene, catch_up, artifact)
 }
 
 #[cfg(test)]
@@ -74,13 +87,35 @@ fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
         .map(|unit| unit.source)
 }
 
+#[cfg(test)]
 fn emit_with_limit(
     source: &Source<'_>,
     hir: &Hir,
     cells: Vec<instances::Cells>,
     max_catch_up: u32,
 ) -> Result<Unit, CompileError> {
-    let ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
+    emit_program(
+        source,
+        hir,
+        instances::Scene {
+            cells,
+            batches: Vec::new(),
+        },
+        max_catch_up,
+        Artifact::C,
+    )
+}
+
+fn emit_program(
+    source: &Source<'_>,
+    hir: &Hir,
+    scene: instances::Scene,
+    max_catch_up: u32,
+    artifact: Artifact,
+) -> Result<Unit, CompileError> {
+    let mut ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
+    let instances::Scene { cells, batches } = scene;
+    ecs.batches = batches;
     let mut low = lower::lower(&ecs).map_err(|error| match error {
         layout::Error::Cycle => CompileError::Defect("recursive record layout".into()),
         layout::Error::WorldTooLarge(id) => CompileError::Unsupported(vec![Diagnostic::new(
@@ -106,5 +141,5 @@ fn emit_with_limit(
         low.engine_cells = cells;
     }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
-    Ok(codegen::emit(source, verified, max_catch_up))
+    Ok(codegen::emit(source, verified, max_catch_up, artifact))
 }

@@ -94,19 +94,40 @@ fn find(name: &str) -> Option<(PathBuf, fs::Metadata)> {
     })
 }
 
-/// Identify the GCC that `PATH` selects.
+/// Identify the tools and environment used to build a native program.
 pub(super) fn compiler() -> Option<Vec<u8>> {
-    let (path, data) = find("gcc")?;
-    let mut identity = path.into_os_string().into_encoded_bytes();
-    for number in [
-        data.mtime(),
-        data.mtime_nsec(),
-        data.ino() as i64,
-        data.size() as i64,
-    ] {
-        identity.extend(number.to_le_bytes());
+    let identity = |(path, data): (PathBuf, fs::Metadata)| {
+        (
+            path.canonicalize().unwrap_or(path),
+            data.dev(),
+            data.ino(),
+            data.size(),
+            data.mtime(),
+            data.mtime_nsec(),
+            data.ctime(),
+            data.ctime_nsec(),
+        )
+    };
+    let gcc = identity(find("gcc")?);
+    let mut state = std::hash::DefaultHasher::new();
+    gcc.hash(&mut state);
+    for tool in ["as", "ld", "ld.lld", "ld.mold", "pkg-config"] {
+        find(tool).map(identity).hash(&mut state);
     }
-    Some(identity)
+    for variable in [
+        "GCC_EXEC_PREFIX",
+        "COMPILER_PATH",
+        "LIBRARY_PATH",
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+        "PKG_CONFIG_SYSROOT_DIR",
+        "SOURCE_DATE_EPOCH",
+    ] {
+        std::env::var_os(variable).hash(&mut state);
+    }
+    Some(state.finish().to_le_bytes().to_vec())
 }
 
 /// Select a faster linker than the default one when it is installed.

@@ -119,6 +119,7 @@ ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, b
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
 #if ENG_EFFECTS & 56
+ENG_API void eng_reset_surfaces(void);
 ENG_API void eng_sample_surfaces(uint64_t simulation);
 #endif
 #if ENG_EFFECTS & 8

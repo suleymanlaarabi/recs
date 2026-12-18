@@ -209,7 +209,7 @@ static void eng_draw_particles(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass
 }
 #endif
 
-static void eng_reset_surfaces(void)
+ENG_API void eng_reset_surfaces(void)
 {
 #if ENG_EFFECTS & 32
     eng_emitter_count = 0;

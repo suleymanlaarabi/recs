@@ -564,7 +564,12 @@ exec "$REAL_GCC" "$@"
 #[test]
 fn run_reuses_an_executable_until_the_program_changes() {
     let scratch = Scratch::new("cache");
-    let input = scratch.0.join("value.ecs");
+    fs::write(
+        scratch.0.join("value.ecs"),
+        "use values; system Show in Startup { println(value); }",
+    )
+    .unwrap();
+    let input = scratch.0.join("values.ecs");
     let entries = || {
         let directory = scratch.0.join("cache/recs").read_dir().unwrap();
         let mut names: Vec<_> = directory.map(|entry| entry.unwrap().file_name()).collect();
@@ -572,7 +577,7 @@ fn run_reuses_an_executable_until_the_program_changes() {
         names
     };
     let run = |value: i32, flag: &str| {
-        let text = format!("system Show in Startup {{ println({value}); }}");
+        let text = format!("const value: i32 = {value};");
         fs::write(&input, text).unwrap();
         let output = scratch
             .recs()
@@ -589,6 +594,85 @@ fn run_reuses_an_executable_until_the_program_changes() {
     assert_eq!(run(2, "-O1").len(), 2);
     assert_eq!(run(2, "-O0").len(), 3);
     assert!(!scratch.staged());
+}
+
+#[test]
+fn packed_world_tables_link_and_preserve_writes() {
+    let scratch = Scratch::new("packed-world");
+    fs::write(
+        scratch.0.join("world.ecs"),
+        r#"
+struct Counter(n: u32)
+struct Position(x: f32, z: f32)
+struct Ref(target: entity)
+prefab Family { _ { Ref: {self} } }
+for x in 1..33 {
+    for z in 0..64 {
+        _ : Family {
+            Position: {x * 2, z - 1}
+            part { Counter: {(x - 1) * 64 + z + 1} }
+            Counter: {(x - 1) * 64 + z + 1}
+        }
+    }
+}
+query Counts(c: Counter, !Position, (ChildOf, as parent))
+system Show {
+    mut sum: u32 = 0;
+    mut positions: f32 = 0;
+    for &mut c, parent in Counts {
+        c.n += 1;
+        sum += c.n;
+        if let p = parent[Position] { positions += p.x + p.z; }
+    }
+    mut refs: u32 = 0;
+    for r: Ref {
+        if let c = r.target[Counter] { refs += c.n; }
+    }
+    println(sum);
+    println(positions);
+    println(refs);
+}
+"#,
+    )
+    .unwrap();
+    let expected = "2100224\n130048\n2098176\n2102272\n130048\n2098176\n";
+    assert_eq!(
+        scratch.stdout(&["run", "world.ecs", "--ticks", "2"]),
+        expected
+    );
+    scratch.stdout(&["build", "world.ecs", "--emit=obj"]);
+    success(
+        Command::new("gcc")
+            .current_dir(&scratch.0)
+            .args(["world.o", "-lm", "-o", "world"])
+            .output()
+            .unwrap(),
+    );
+    let output = Command::new(scratch.0.join("world"))
+        .args(["--ticks", "2"])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, expected.as_bytes());
+    success(output);
+
+    // Independent ECS rows can exceed the parser's syntax expansion limit.
+    fs::write(
+        scratch.0.join("large.ecs"),
+        r#"
+tag Marker()
+for i in 0..1000001 { _ { Marker } }
+system Count {
+    mut n: u32 = 0;
+    for id: entity, Marker { n += 1; }
+    println(n);
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        scratch.stdout(&["run", "large.ecs", "--ticks", "1"]),
+        "1000001\n"
+    );
 }
 
 #[test]

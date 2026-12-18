@@ -296,7 +296,8 @@ prefab City : Spatial {
 }
 
 
-const CITY_GRID_SIDE = 2u32;
+const CITY_GRID_SIDE = 1u32;
+
 for x in 0..CITY_GRID_SIDE {
     for z in 0..CITY_GRID_SIDE {
         _ {

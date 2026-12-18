@@ -72,9 +72,10 @@ impl C<'_, '_> {
         }
         self.out.push_str(after);
         let end = self.out.len();
-        super::engine_meshes::emit(&mut self.out, self.module.engine_meshes);
+        super::engine_meshes::emit(&mut self.out, &mut self.images, self.module.engine_meshes);
         super::engine_cells::emit(
             &mut self.out,
+            &mut self.images,
             &self.module.engine_cells,
             self.module.engine_effects,
         );
@@ -85,7 +86,9 @@ impl C<'_, '_> {
             .iter()
             .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
         let tree = (!mutable)
-            .then(|| super::engine_tree::initial_tree(self.module, &mut self.mesh_runs))
+            .then(|| {
+                super::engine_tree::initial_tree(self.module, &mut self.mesh_runs, &mut self.images)
+            })
             .flatten();
         let cells = &self.module.engine_cells;
         let leaves: usize = cells.iter().map(|cells| cells.leaves.len()).sum();

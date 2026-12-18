@@ -73,47 +73,65 @@ pub(super) struct World {
 }
 
 impl World {
-    pub fn plan(hir: &Hir, layouts: &Layouts, dynamic: bool) -> Result<Self, Error> {
+    pub fn plan(
+        ecs: &super::ecs::Module<'_>,
+        layouts: &Layouts,
+        dynamic: bool,
+    ) -> Result<Self, Error> {
+        let hir = ecs.hir;
         let mut world = Self {
-            entities: Vec::new(),
-            locations: vec![None; hir.declarations.len()],
+            entities: Vec::with_capacity(ecs.world_slots() - hir.declarations.len()),
+            locations: vec![None; ecs.world_slots()],
             tables: Vec::new(),
             dynamic,
         };
         let mut archetypes = BTreeMap::new();
         let mut entries = Vec::new();
         let mut signature = Vec::new();
-        for (index, info) in hir.declaration_info.iter().enumerate() {
-            if !matches!(info.kind, DeclarationKind::Entity) {
-                continue;
-            }
-            let id = DeclId::from_index(index);
+        for instance in ecs.rows() {
+            let id = instance.id;
+            let index = id.index();
             let slot = u32::try_from(world.entities.len())
                 .ok()
                 .filter(|&slot| slot < SLOT_CAPACITY)
-                .ok_or(Error::WorldTooLarge(id))?;
-            let entity = &hir.declarations[index];
-            entries.clear();
-            for entry in entity.initial_entries.clone() {
-                let entry = hir.initial_entries[entry as usize];
-                let StaticKey::Component(key) = entry.key else {
-                    continue;
-                };
-                entries.push((key, entry.value));
-            }
-            entries.sort_unstable_by_key(|(key, _)| key.index());
-            signature.clear();
-            signature.extend(entries.iter().map(|(key, _)| key.index()));
-            let table = world.intern_table(hir, &mut archetypes, &signature);
+                .ok_or(Error::WorldTooLarge(instance.template))?;
+            let table = if id == instance.template {
+                entries.clear();
+                for index in instance.entries.clone() {
+                    let entry = hir.initial_entries[index as usize];
+                    if let StaticKey::Component(key) = entry.key {
+                        entries.push((key, entry.value));
+                    }
+                }
+                entries.sort_unstable_by_key(|(key, _)| key.index());
+                signature.clear();
+                signature.extend(entries.iter().map(|(key, _)| key.index()));
+                let table = world.intern_table(hir, &mut archetypes, &signature);
+                let values = entries.iter().filter_map(|(_, value)| *value);
+                for (column, value) in world.tables[table].columns.iter_mut().zip(values) {
+                    column.values.push(value);
+                }
+                table
+            } else {
+                // A fixed-shape loop cannot change table membership.
+                let template = world.location(instance.template);
+                let storage = &mut world.tables[template.table];
+                for column in &mut storage.columns {
+                    column.values.push(column.values[template.row as usize]);
+                }
+                for (entry, value) in instance.patches() {
+                    if let StaticKey::Component(key) = hir.initial_entries[entry as usize].key {
+                        let column = storage
+                            .columns
+                            .binary_search_by_key(&key.index(), |c| c.component.index())
+                            .unwrap();
+                        storage.columns[column].values[storage.entities.len()] = value;
+                    }
+                }
+                template.table
+            };
             let storage = &mut world.tables[table];
             let row = storage.entities.len() as u32;
-            for (column, (_, value)) in storage
-                .columns
-                .iter_mut()
-                .zip(entries.iter().filter(|(_, value)| value.is_some()))
-            {
-                column.values.push(value.unwrap());
-            }
             storage.entities.push(id);
             world.entities.push(id);
             world.locations[index] = Some(Location {
@@ -126,7 +144,7 @@ impl World {
             for column in &table.columns {
                 let stride = layouts.get(Type::Record(column.component)).size;
                 if stride > i64::MAX as u64 / (table.entities.len() as u64) {
-                    return Err(Error::WorldTooLarge(*table.entities.last().unwrap()));
+                    return Err(Error::WorldTooLarge(table.entities[0]));
                 }
             }
         }

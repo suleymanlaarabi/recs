@@ -127,14 +127,18 @@ impl C<'_, '_> {
             self.line(format_args!("static {ty} {name}[{len}];"));
             return;
         }
-        let mut out = std::mem::take(&mut self.out);
-        let packed = data::array(&mut out, qualifier, &ty, &name, len, |bytes| {
-            col.values.iter().try_for_each(|&value| {
-                let (value, ty) = self.field_constant(col, value, field);
-                self.constant_bytes(bytes, value, ty)
-            })
-        });
-        self.out = out;
+        let offset = field.0 - self.module.records[col.component.index()].start;
+        let field_type = self.module.field_types[field.index()];
+        let packed = self
+            .images
+            .array(&mut self.out, qualifier, &ty, &name, len, |bytes| {
+                data::Encoder::new(self.module).column(
+                    bytes,
+                    field_type,
+                    &col.values,
+                    Some(offset as usize),
+                )
+            });
         if packed {
             return;
         }
@@ -163,13 +167,11 @@ impl C<'_, '_> {
             self.line(format_args!("static {cty} {name}[{len}];"));
             return;
         }
-        let mut out = std::mem::take(&mut self.out);
-        let packed = data::array(&mut out, qualifier, &cty, name, len, |bytes| {
-            col.values
-                .iter()
-                .try_for_each(|&value| self.constant_bytes(bytes, value, ty))
-        });
-        self.out = out;
+        let packed = self
+            .images
+            .array(&mut self.out, qualifier, &cty, name, len, |bytes| {
+                data::Encoder::new(self.module).column(bytes, ty, &col.values, None)
+            });
         if packed {
             return;
         }
@@ -186,16 +188,17 @@ impl C<'_, '_> {
     pub(super) fn entity_image(&mut self, table: usize, name: &str, qualifier: &str) {
         let world = &self.module.world;
         let entities = &world.tables[table].entities;
-        if data::array(
+        if self.images.array(
             &mut self.out,
             qualifier,
             "uint64_t",
             name,
             entities.len(),
             |bytes| {
-                for &entity in entities {
-                    data::word(bytes, world.location(entity).handle());
-                }
+                bytes.resize(entities.len() * 8, 0);
+                data::fill_rows(bytes, 8, |row, bytes| {
+                    bytes.copy_from_slice(&world.location(entities[row]).handle().to_le_bytes());
+                });
                 Some(())
             },
         ) {

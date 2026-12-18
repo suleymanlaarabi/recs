@@ -10,6 +10,7 @@ pub(super) fn emit(
     module: Verified<'_>,
     target: &Target,
     max_catch_up: u32,
+    artifact: super::Artifact,
 ) -> Unit {
     let module = module.module();
     let lines = std::iter::once(0)
@@ -29,6 +30,7 @@ pub(super) fn emit(
         source,
         lines,
         out: String::new(),
+        images: super::data::Images::new(artifact),
         indent: 0,
         services: Services::default(),
         fixed_parent: None,
@@ -59,13 +61,15 @@ pub(super) fn emit(
     });
     Unit {
         source: c.out,
+        images: c.images.tables,
         engine,
     }
 }
 
-/// One generated program. Its source is a complete translation unit.
+/// Native builds can store large initializers separately from the C source.
 pub struct Unit {
     pub source: String,
+    pub(super) images: Vec<super::data::Image>,
     engine: Option<Engine>,
 }
 
@@ -143,6 +147,7 @@ pub(super) struct C<'a, 's> {
     pub(super) source: &'s Source<'s>,
     pub(super) lines: Vec<usize>,
     pub(super) out: String,
+    pub(super) images: super::data::Images,
     pub(super) indent: usize,
     pub(super) services: Services,
     pub(super) mesh_runs: super::engine_tree::MeshRuns,

@@ -31,7 +31,8 @@ const IDENTITY: u8 = 4;
 
 pub(super) type Plan = BTreeMap<usize, Relation>;
 
-pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
+pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
+    let hir = ecs.hir;
     let mut used = Plan::new();
     for projection in module.projections.values() {
         for term in &projection.pairs {
@@ -117,13 +118,13 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Plan {
     if used.is_empty() {
         return used;
     }
-    for &source in &module.world.entities {
-        for index in hir.declarations[source.index()].initial_entries.clone() {
+    for row in ecs.rows() {
+        for index in row.entries.clone() {
             let entry = hir.initial_entries[index as usize];
             if let StaticKey::Pair(relation, _) = entry.key
                 && let Some(plan) = used.get_mut(&relation.index())
             {
-                plan.initial.push((source, entry));
+                plan.initial.push((row.id, row.entry(hir, index)));
             }
         }
     }

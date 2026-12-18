@@ -140,6 +140,7 @@ impl<'a> Schedule<'a> {
 
 pub(super) struct Module<'a> {
     pub hir: &'a Hir,
+    pub batches: Vec<super::rows::Batch>,
     pub schedule: Schedule<'a>,
     pub engine_graphics: bool,
     pub engine_snapshots: [bool; 2],
@@ -167,6 +168,7 @@ impl<'a> Module<'a> {
         };
         Self {
             hir,
+            batches: Vec::new(),
             schedule: Schedule::new(hir),
             engine_graphics,
             engine_snapshots,

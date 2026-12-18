@@ -1,9 +1,9 @@
 use super::{Result, get, require};
 use crate::ir::{DeclarationKind, Flow, Hir, Origin, StaticKey, Type};
 use crate::native::{low::Module, lower, world};
-use crate::syntax::ast::DeclId;
 
-pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
+pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Result {
+    let hir = ecs.hir;
     let world = &module.world;
     require(
         module.storage.len() == hir.locals.len()
@@ -22,25 +22,22 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
         )?;
     }
     require(
-        world.locations.len() == hir.declarations.len()
-            && world.tables.len() < (u32::MAX - 2) as usize,
+        world.locations.len() == ecs.world_slots() && world.tables.len() < (u32::MAX - 2) as usize,
         "static location table size",
     )?;
     let mut entities = world.entities.iter();
     let mut next_row = vec![0; world.tables.len()];
     for (index, node) in hir.declaration_info.iter().enumerate() {
-        let decl = DeclId::from_index(index);
-        let Some(at) = world.locations[index] else {
-            require(
-                !matches!(node.kind, DeclarationKind::Entity),
-                "missing initial entity",
-            )?;
-            continue;
-        };
         require(
-            matches!(node.kind, DeclarationKind::Entity)
-                && world.entities.get(at.index as usize) == Some(&decl)
-                && entities.next() == Some(&decl),
+            world.locations[index].is_some() == matches!(node.kind, DeclarationKind::Entity),
+            "initial entity location",
+        )?;
+    }
+    for instance in ecs.rows() {
+        let decl = instance.id;
+        let at = world.locations[decl.index()].ok_or("missing initial entity")?;
+        require(
+            world.entities.get(at.index as usize) == Some(&decl) && entities.next() == Some(&decl),
             "static handle assignment",
         )?;
         let table = get(&world.tables, at.table)?;
@@ -49,10 +46,10 @@ pub(super) fn verify(hir: &Hir, module: &Module<'_>) -> Result {
             "static row assignment",
         )?;
         next_row[at.table] += 1;
-        let entries = hir.declarations[index].initial_entries.clone();
+        let entries = instance.entries.clone();
         let mut components = 0;
         for entry in entries {
-            let entry = hir.initial_entries[entry as usize];
+            let entry = instance.entry(hir, entry);
             let StaticKey::Component(key) = entry.key else {
                 continue;
             };
@@ -215,7 +212,7 @@ pub(super) fn commands(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Res
         }
     }
     let mut world =
-        world::World::plan(hir, &module.layouts, true).map_err(|_| "invalid command world")?;
+        world::World::plan(ecs, &module.layouts, true).map_err(|_| "invalid command world")?;
     let plan =
         crate::native::commands::Plan::bind(ecs, &mut world, &module.layouts, &sites, &bindings)
             .map_err(|_| "invalid command plan")?;

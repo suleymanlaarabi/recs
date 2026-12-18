@@ -825,9 +825,6 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 }
 #endif
 
-#if ENG_EFFECTS & 56
-static void eng_reset_surfaces(void);
-#endif
 ENG_API void eng_begin_meshes(void)
 {
     eng_edit_count = 0;
