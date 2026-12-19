@@ -262,7 +262,7 @@ impl C<'_, '_> {
                 self.line(format_args!("q{id}_entities = w{table}_entities;"))
             }
             Some(table) => {
-                let first = self.module.world.first_handle(table).unwrap();
+                let first = self.module.world.handle_base(table);
                 self.line(format_args!("q{id}_entities = UINT64_C({first});"));
             }
         }
@@ -308,7 +308,8 @@ impl C<'_, '_> {
         if indirect {
             self.line(format_args!("q{id}_source = q{id}_entities[q{id}_row];"));
         } else {
-            self.line(format_args!("q{id}_source = q{id}_entities + q{id}_row;"));
+            let handle = self.scan_handle(id, None);
+            self.line(format_args!("q{id}_source = {handle};"));
         }
         for term in scan.pairs.iter().filter(|term| !wildcard(term)) {
             let index = term.index;

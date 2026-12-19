@@ -3,7 +3,8 @@ use super::data;
 use crate::ir::{Constant, ConstantId, FieldId, LocalId, Site, Type};
 use crate::native::low::Presence;
 use crate::native::world::{
-    Availability, Column, ColumnUse, Initial, Location, Route, STATIC_HANDLE_BASE, record,
+    Availability, Column, ColumnUse, Initial, Location, Ranks, Route, STATIC_HANDLE_BASE, Segment,
+    record,
 };
 use crate::syntax::ast::DeclId;
 
@@ -28,7 +29,7 @@ impl C<'_, '_> {
             for (index, route) in used.routes.iter().enumerate() {
                 if let Some((route, address)) = route {
                     let component = DeclId::from_index(index);
-                    if matches!(route, Route::Regular { .. }) {
+                    if matches!(route, Route::Regular(_)) {
                         self.route(component, route, *address);
                     } else {
                         self.archetype_route(component, *address);
@@ -344,28 +345,31 @@ impl C<'_, '_> {
                 self.line(format_args!("(void)entity;"));
                 self.line(format_args!("return {missing};"));
             }
-            Route::Regular {
-                table,
-                first,
-                shift,
-            } => {
-                let len = self.module.world.tables[*table].entities.len();
-                let present = if *shift == 0 {
-                    self.line(format_args!("uint64_t row = entity - UINT64_C({first});"));
-                    format!("row < {len}")
-                } else {
-                    let mask = (1u32 << shift) - 1;
-                    self.line(format_args!("uint64_t slot = entity - UINT64_C({first});"));
-                    self.line(format_args!("uint64_t row = slot >> {shift};"));
-                    format!("(slot & UINT64_C({mask})) == 0 && row < {len}")
+            Route::Regular(table) => {
+                let found = |row: &str| {
+                    if split {
+                        format!("(uint32_t)({row}) + 1")
+                    } else if address {
+                        format!("&{}[{row}]", column(*table, component))
+                    } else {
+                        "true".into()
+                    }
                 };
-                if split {
-                    self.line(format_args!("return {present} ? (uint32_t)row + 1 : 0;"));
-                } else if address {
-                    let name = column(*table, component);
-                    self.line(format_args!("return {present} ? &{name}[row] : NULL;"));
+                let segments = self.module.world.segments(*table).unwrap();
+                if let [segment] = segments
+                    && segment.ranks == Ranks::Run(1)
+                    && segment.period == 1
+                {
+                    let first = segment.first_handle();
+                    let len = segment.rows();
+                    self.line(format_args!("uint64_t row = entity - UINT64_C({first});"));
+                    let found = found("row");
+                    self.line(format_args!("return row < {len} ? {found} : {missing};"));
                 } else {
-                    self.line(format_args!("return {present};"));
+                    for segment in segments {
+                        self.inverse_segment(segment, &found("row"), missing);
+                    }
+                    self.line(format_args!("return {missing};"));
                 }
             }
             Route::Located(tables) => {
@@ -407,6 +411,64 @@ impl C<'_, '_> {
                 self.line(format_args!("}}"));
             }
         }
+        self.indent -= 1;
+        self.line(format_args!("}}"));
+    }
+
+    /// Return `found` with `row` bound when the segment holds `entity`.
+    fn inverse_segment(&mut self, segment: &Segment, found: &str, missing: &str) {
+        let first = segment.first_handle();
+        let period = segment.period;
+        let width = segment.ranks.width();
+        let base = if segment.row == 0 {
+            String::new()
+        } else {
+            format!("UINT64_C({}) + ", segment.row)
+        };
+        self.line(format_args!("{{"));
+        self.indent += 1;
+        self.line(format_args!(
+            "const uint64_t at = entity - UINT64_C({first});"
+        ));
+        self.line(format_args!("if (at < UINT64_C({})) {{", segment.span()));
+        self.indent += 1;
+        match &segment.ranks {
+            Ranks::Run(1) if period == 1 => {
+                self.line(format_args!("const uint64_t row = {base}at;"));
+            }
+            Ranks::Run(1) => {
+                self.line(format_args!("if (at % {period}u) return {missing};"));
+                self.line(format_args!("const uint64_t row = {base}at / {period}u;"));
+            }
+            Ranks::Run(_) => {
+                self.line(format_args!("const uint64_t rank = at % {period}u;"));
+                self.line(format_args!("if (rank >= {width}u) return {missing};"));
+                self.line(format_args!(
+                    "const uint64_t row = {base}at / {period}u * {width}u + rank;"
+                ));
+            }
+            Ranks::Listed(ranks) => {
+                let mut inverse = vec![-1i64; period as usize];
+                for (index, &rank) in ranks.iter().enumerate() {
+                    inverse[rank as usize] = index as i64;
+                }
+                let items: Vec<_> = inverse.iter().map(i64::to_string).collect();
+                self.line(format_args!(
+                    "static const int32_t inverse[{period}] = {{{}}};",
+                    items.join(", ")
+                ));
+                self.line(format_args!(
+                    "const int32_t rank = inverse[at % {period}u];"
+                ));
+                self.line(format_args!("if (rank < 0) return {missing};"));
+                self.line(format_args!(
+                    "const uint64_t row = {base}at / {period}u * {width}u + (uint64_t)rank;"
+                ));
+            }
+        }
+        self.line(format_args!("return {found};"));
+        self.indent -= 1;
+        self.line(format_args!("}}"));
         self.indent -= 1;
         self.line(format_args!("}}"));
     }

@@ -1,10 +1,12 @@
 //! Closed-world storage and binding plans. Only used columns reach C emission.
 mod cardinality;
 mod fields;
+mod identity;
 mod initial;
 mod lookup;
 mod small_scan;
 mod usage;
+pub(super) use identity::{Ranks, Segment, Shape};
 pub(super) use initial::Initial;
 pub(super) use small_scan::SmallScan;
 pub(super) use usage::{Availability, ColumnUse, Handles, QueryRows, Route, WorldUse};
@@ -44,6 +46,8 @@ pub(super) struct Table {
     pub signature: Vec<DeclId>,
     pub entities: Vec<DeclId>,
     pub columns: Vec<Column>,
+    /// Arithmetic row and slot mappings of the initial rows, unless irregular.
+    pub identity: Option<Vec<Segment>>,
 }
 
 impl Table {
@@ -86,6 +90,7 @@ impl World {
             dynamic,
         };
         let mut archetypes = BTreeMap::new();
+        let mut identities: Vec<identity::Builder> = Vec::new();
         let mut entries = Vec::new();
         let mut signature = Vec::new();
         for instance in ecs.rows() {
@@ -132,6 +137,10 @@ impl World {
             };
             let storage = &mut world.tables[table];
             let row = storage.entities.len() as u32;
+            if identities.len() <= table {
+                identities.resize_with(table + 1, Default::default);
+            }
+            identities[table].push(row, slot, instance.repeat);
             storage.entities.push(id);
             world.entities.push(id);
             world.locations[index] = Some(Location {
@@ -139,6 +148,10 @@ impl World {
                 row,
                 index: slot,
             });
+        }
+        identities.resize_with(world.tables.len(), Default::default);
+        for (table, identity) in world.tables.iter_mut().zip(identities) {
+            table.identity = identity.finish();
         }
         for table in &world.tables {
             for column in &table.columns {
@@ -180,6 +193,7 @@ impl World {
             signature,
             entities: Vec::new(),
             columns,
+            identity: None,
         });
         table
     }

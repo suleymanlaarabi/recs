@@ -1,5 +1,5 @@
 //! Compile routes and identify storage required by reachable native code.
-use super::{Binding, Initial, SmallScan, World, cardinality, record, small_scan};
+use super::{Binding, Initial, Shape, SmallScan, World, cardinality, record, small_scan};
 use crate::ir::{Hir, LocalId, Match, Origin, Type};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -7,11 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::native) enum Route {
     Missing,
-    Regular {
-        table: usize,
-        first: u64,
-        shift: u32,
-    },
+    /// The table's identity segments locate every handle.
+    Regular(usize),
     Located(Box<[usize]>),
 }
 
@@ -32,13 +29,16 @@ pub(in crate::native) struct ScanColumn {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::native) enum Handles {
     Unused,
-    Dense(LocalId),
+    /// Arithmetic from the scan's shape and the table's base handle.
+    Computed(LocalId),
     Indirect(LocalId),
 }
 
 #[derive(Debug, PartialEq)]
 pub(in crate::native) struct ScanUse {
     pub source: Handles,
+    /// Row to handle mapping of computed sources, including pair sources.
+    pub identity: Option<Shape>,
     pub pair_sources_indirect: bool,
     pub virtual_sources: bool,
     pub columns: Vec<ScanColumn>,
@@ -124,38 +124,6 @@ fn query_match(hir: &Hir, query: crate::ir::QueryId, tables: Vec<usize>) -> Quer
         tables,
         filters,
         columns: BTreeSet::new(),
-    }
-}
-
-impl World {
-    pub fn first_handle(&self, table: usize) -> Option<u64> {
-        let entities = &self.tables[table].entities;
-        let first = self.location(*entities.first()?).handle();
-        let last = self.location(*entities.last()?).handle();
-        (last - first + 1 == entities.len() as u64).then_some(first)
-    }
-
-    fn route_shift(&self, table: usize) -> Option<u32> {
-        let entities = &self.tables[table].entities;
-        let [first, .., last] = entities.as_slice() else {
-            return Some(0);
-        };
-        let first = self.location(*first).index;
-        let distance = self.location(*last).index - first;
-        let last_row = (entities.len() - 1) as u32;
-        let stride = distance / last_row;
-        // Slots increase strictly, so consecutive endpoints prove a dense range.
-        if stride == 1 && distance == last_row {
-            return Some(0);
-        }
-        if !stride.is_power_of_two() || stride * last_row != distance {
-            return None;
-        }
-        entities[1..entities.len() - 1]
-            .iter()
-            .enumerate()
-            .all(|(row, &entity)| self.location(entity).index == first + stride * (row as u32 + 1))
-            .then_some(stride.trailing_zeros())
     }
 }
 
@@ -312,6 +280,7 @@ impl WorldUse {
             if scan.pair_driver {
                 result.scans.push(ScanUse {
                     source: Handles::Unused,
+                    identity: None,
                     columns: Vec::new(),
                     pair_sources_indirect: false,
                     virtual_sources: false,
@@ -333,12 +302,12 @@ impl WorldUse {
                     result.entity_arrays[table] = true;
                 }
             }
-            let pair_sources_indirect = !scan.pairs.is_empty()
-                && (world.dynamic
-                    || scan
-                        .tables
-                        .iter()
-                        .any(|&table| world.first_handle(table).is_none()));
+            let shape = if world.dynamic {
+                None
+            } else {
+                world.shape(&scan.tables)
+            };
+            let pair_sources_indirect = !scan.pairs.is_empty() && shape.is_none();
             if pair_sources_indirect {
                 for &table in scan.tables.iter() {
                     result.entity_arrays[table] = true;
@@ -354,15 +323,7 @@ impl WorldUse {
                         columns.insert(component.index(), true);
                     }
                     Binding::Column(_) => {}
-                    Binding::Source
-                        if !world.dynamic
-                            && scan
-                                .tables
-                                .iter()
-                                .all(|&table| world.first_handle(table).is_some()) =>
-                    {
-                        handles = Handles::Dense(local);
-                    }
+                    Binding::Source if shape.is_some() => handles = Handles::Computed(local),
                     Binding::Source => {
                         handles = Handles::Indirect(local);
                         for &table in scan.tables.iter() {
@@ -412,8 +373,11 @@ impl WorldUse {
                     }
                 })
                 .collect();
+            let computed = matches!(handles, Handles::Computed(_))
+                || (!scan.pairs.is_empty() && shape.is_some());
             result.scans.push(ScanUse {
                 source: handles,
+                identity: shape.filter(|_| computed),
                 pair_sources_indirect,
                 virtual_sources,
                 columns,
@@ -486,7 +450,6 @@ impl WorldUse {
                 }
             }
         }
-        let mut route_shifts = None;
         for (index, tables) in candidates.into_iter().enumerate() {
             if let Some(address) = dynamic[index] {
                 let route = match tables.as_slice() {
@@ -498,15 +461,10 @@ impl WorldUse {
                                 && module.commands.fixed_membership(DeclId::from_index(index))
                                 && !module.host.point_version_components.contains(&index)) =>
                     {
-                        let shifts =
-                            route_shifts.get_or_insert_with(|| vec![None; world.tables.len()]);
-                        match *shifts[table].get_or_insert_with(|| world.route_shift(table)) {
-                            Some(shift) => Route::Regular {
-                                table,
-                                first: world.location(world.tables[table].entities[0]).handle(),
-                                shift,
-                            },
-                            None => Route::Located(tables.into_boxed_slice()),
+                        if world.computed(table) {
+                            Route::Regular(table)
+                        } else {
+                            Route::Located(tables.into_boxed_slice())
                         }
                     }
                     _ => Route::Located(tables.into_boxed_slice()),
@@ -546,7 +504,7 @@ impl WorldUse {
             });
             if index.is_some() && !migrates {
                 for &table in &plan.tables {
-                    if !plan.fixed || world.first_handle(table).is_none() {
+                    if !plan.fixed || !world.computed(table) {
                         result.entity_arrays[table] = true;
                     }
                 }
@@ -671,7 +629,7 @@ fn shared_slots(
         };
         let key = record(module.local_types[alias.index()]).index();
         if module.projections.contains_key(&key)
-            || matches!(used.routes[key], Some((Route::Regular { .. }, _)))
+            || matches!(used.routes[key], Some((Route::Regular(_), _)))
         {
             return None;
         }

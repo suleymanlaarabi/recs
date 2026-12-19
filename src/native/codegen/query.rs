@@ -2,8 +2,68 @@ use super::c::{C, c_type, location, t};
 use super::world::{column, field_column, scan_column};
 use crate::ir::{FieldId, Site, Type};
 use crate::native::low::BlockId;
-use crate::native::world::{Availability, Binding, Handles, SmallScan};
+use crate::native::world::{Availability, Binding, Handles, Ranks, Segment, Shape, SmallScan};
 use std::fmt::Write;
+
+/// The handle at `row`, where `base` is the handle of the first row. Listed
+/// ranks read the array `ranks`. Divisors are constants.
+pub(super) fn shaped_handle(shape: &Shape, ranks: &str, base: &str, row: &str) -> String {
+    let period = shape.period;
+    match shape.ranks {
+        Ranks::Run(1) if period == 1 => format!("{base} + {row}"),
+        Ranks::Run(1) => format!("{base} + {row} * UINT64_C({period})"),
+        Ranks::Run(width) => format!(
+            "{base} + {row} + ({row} / {width}u) * UINT64_C({})",
+            period - width
+        ),
+        Ranks::Listed(ref list) => {
+            let width = list.len();
+            format!("{base} + ({row} / {width}u) * UINT64_C({period}) + {ranks}[{row} % {width}u]")
+        }
+    }
+}
+
+/// A static rank table for listed ranks.
+pub(super) fn rank_table(ranks: &Ranks, name: &str) -> Option<String> {
+    let Ranks::Listed(list) = ranks else {
+        return None;
+    };
+    let items: Vec<_> = list.iter().map(u32::to_string).collect();
+    Some(format!(
+        "static const uint32_t {name}[{}] = {{{}}};",
+        list.len(),
+        items.join(", ")
+    ))
+}
+
+/// The handle of a table row from its segments, `row` being below the table
+/// length. The rank tables are named `{ranks}_{segment}`.
+pub(super) fn segment_handle(segments: &[Segment], ranks: &str, row: &str) -> String {
+    let mut out = String::new();
+    for (index, segment) in segments.iter().enumerate() {
+        let shape = Shape {
+            period: segment.period,
+            ranks: segment.ranks.clone(),
+        };
+        let local = if segment.row == 0 {
+            row.to_string()
+        } else {
+            format!("({row} - {}u)", segment.row)
+        };
+        let handle = shaped_handle(
+            &shape,
+            &format!("{ranks}_{index}"),
+            &format!("UINT64_C({})", segment.first_handle()),
+            &local,
+        );
+        if index + 1 == segments.len() {
+            out.push_str(&handle);
+        } else {
+            write!(out, "{row} < {}u ? {handle} : ", segment.end()).unwrap();
+        }
+    }
+    out
+}
 
 pub(super) fn scan_field(scan: usize, field: FieldId) -> String {
     format!("q{scan}_field_{}", field.index())
@@ -91,6 +151,13 @@ impl C<'_, '_> {
         if plan.virtual_sources {
             self.line(format_args!("const uint64_t *q{id}_virtual_sources;"));
         }
+        if let Some(table) = plan
+            .identity
+            .as_ref()
+            .and_then(|shape| rank_table(&shape.ranks, &format!("q{id}_ranks")))
+        {
+            self.line(format_args!("{table}"));
+        }
         if self.cloned_scan(id) {
             return;
         }
@@ -104,7 +171,7 @@ impl C<'_, '_> {
         }
         match plan.source {
             Handles::Unused => {}
-            Handles::Dense(_) => self.line(format_args!("uint64_t q{id}_entities;")),
+            Handles::Computed(_) => self.line(format_args!("uint64_t q{id}_entities;")),
             Handles::Indirect(_) => self.line(format_args!("const uint64_t *q{id}_entities;")),
         }
         self.pair_scan_locals(id);
@@ -220,9 +287,9 @@ impl C<'_, '_> {
         }
         match plan.source {
             Handles::Unused => {}
-            Handles::Dense(_) => self.line(format_args!(
+            Handles::Computed(_) => self.line(format_args!(
                 "q{id}_entities = UINT64_C({});",
-                world.first_handle(table).unwrap()
+                world.handle_base(table)
             )),
             Handles::Indirect(_) => self.line(format_args!("q{id}_entities = w{table}_entities;")),
         }
@@ -420,6 +487,16 @@ impl C<'_, '_> {
                 );
             } else {
                 for &table in &plan.tables {
+                    if plan.fixed && world.computed(table) {
+                        let segments = world.segments(table).unwrap();
+                        for (part, segment) in segments.iter().enumerate() {
+                            if let Some(ranks) =
+                                rank_table(&segment.ranks, &format!("ranks_w{table}_{part}"))
+                            {
+                                self.line(format_args!("{ranks}"));
+                            }
+                        }
+                    }
                     let (count, entity) = if !plan.fixed {
                         (
                             format!("w{table}_count"),
@@ -430,10 +507,15 @@ impl C<'_, '_> {
                         if count == 0 {
                             continue;
                         }
-                        let entity = world.first_handle(table).map_or_else(
-                            || format!("w{table}_entities[{index}]"),
-                            |first| format!("UINT64_C({first}) + {index}"),
-                        );
+                        let entity = if world.computed(table) {
+                            segment_handle(
+                                world.segments(table).unwrap(),
+                                &format!("ranks_w{table}"),
+                                &index,
+                            )
+                        } else {
+                            format!("w{table}_entities[{index}]")
+                        };
                         (count.to_string(), entity)
                     };
                     self.line(format_args!(
@@ -638,18 +720,28 @@ impl C<'_, '_> {
         self.acknowledge_row_reaction(scan);
     }
 
+    /// The computed handle of the current scan row.
+    pub(super) fn scan_handle(&self, id: usize, table: Option<usize>) -> String {
+        let shape = self.module.world_use.scans[id]
+            .identity
+            .as_ref()
+            .expect("computed scan identity");
+        let base = table.map_or_else(
+            || format!("q{id}_entities"),
+            |table| format!("UINT64_C({})", self.module.world.handle_base(table)),
+        );
+        shaped_handle(shape, &format!("q{id}_ranks"), &base, &format!("q{id}_row"))
+    }
+
     pub(super) fn bind_scan_row(&mut self, id: usize, table: Option<usize>) {
         let scan = &self.module.scans[id];
         let world = &self.module.world;
         let plan = &self.module.world_use.scans[id];
         match plan.source {
             Handles::Unused => {}
-            Handles::Dense(local) => {
-                let base = table.map_or_else(
-                    || format!("q{id}_entities"),
-                    |table| format!("UINT64_C({})", world.first_handle(table).unwrap()),
-                );
-                self.line(format_args!("l{} = {base} + q{id}_row;", local.index()));
+            Handles::Computed(local) => {
+                let handle = self.scan_handle(id, table);
+                self.line(format_args!("l{} = {handle};", local.index()));
             }
             Handles::Indirect(local) => {
                 let base = table.map_or_else(

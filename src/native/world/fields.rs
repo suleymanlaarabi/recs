@@ -29,7 +29,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                 && !used.routes[id.index()]
                     .as_ref()
                     .is_some_and(|(route, address)| {
-                        *address && !matches!(route, super::Route::Regular { .. })
+                        *address && !matches!(route, super::Route::Regular(_))
                     })
             {
                 fields.entry(id).or_default();
@@ -65,7 +65,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
         } = block.exit
             && used.locals[alias.index()]
             && let Type::Record(id) = module.local_types[alias.index()]
-            && let Some((super::Route::Regular { table, .. }, true)) = used.routes[id.index()]
+            && let Some((super::Route::Regular(table), true)) = used.routes[id.index()]
         {
             points.insert(alias, table);
         }

@@ -308,6 +308,8 @@ rejected effects.
 - [x] Remove unused derivations, limit allocations and string copies, and measure the value of lazy evaluation while keeping required diagnostics and observations.
 - [x] Maintain an aggregate from changes when the transformation preserves its results and errors, including on additions, removals and overflow. Measure the maintenance cost against a full traversal.
 - [x] Split mutually exclusive state domains when their disjointness is proved. No fusion crosses an incompatible transition, deadline or reactive observation.
+- [x] Derive row and slot mappings of static tables from retained batches as periodic segments. Scans with a shared single-segment shape, `.nth` and single-table point routes compute handles and rows instead of reading entity or location arrays.
+- [ ] Omit redundant compiler vectors and target images for eligible batches, then support mutable populations with sparse identity exceptions.
 
 Static projection writers with fixed row targets use a bounded publication path.
 General dynamic projection subscriptions still need compact column storage and

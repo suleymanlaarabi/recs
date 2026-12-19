@@ -29,6 +29,7 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
     )?;
     let mut entities = world.entities.iter();
     let mut next_row = vec![0; world.tables.len()];
+    let mut segment = vec![0; world.tables.len()];
     for (index, node) in hir.declaration_info.iter().enumerate() {
         require(
             world.locations[index].is_some() == matches!(node.kind, DeclarationKind::Entity),
@@ -48,6 +49,24 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
             "static row assignment",
         )?;
         next_row[at.table] += 1;
+        if let Some(segments) = &table.identity {
+            let cursor = &mut segment[at.table];
+            while segments
+                .get(*cursor)
+                .is_some_and(|s| u64::from(at.row) >= s.end())
+            {
+                *cursor += 1;
+            }
+            let s = get(segments, *cursor)?;
+            let local = u64::from(at.row)
+                .checked_sub(u64::from(s.row))
+                .ok_or("static row identity")?;
+            require(
+                s.slot_of(local) == u64::from(at.index)
+                    && s.row_of(u64::from(at.index)) == Some(u64::from(at.row)),
+                "static row identity",
+            )?;
+        }
         let entries = instance.entries.clone();
         let mut components = 0;
         for entry in entries {
@@ -92,6 +111,17 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
                     .all(|cols| cols[0].component.index() < cols[1].component.index()),
             "invalid static archetype",
         )?;
+        if let Some(segments) = &table.identity {
+            let mut row = 0;
+            for s in segments {
+                require(
+                    s.valid() && u64::from(s.row) == row,
+                    "static identity segment",
+                )?;
+                row = s.end();
+            }
+            require(row == rows as u64, "static identity coverage")?;
+        }
         let mut columns = table.columns.iter();
         for &key in &table.signature {
             match get(&hir.declaration_info, key.index())?.kind {
