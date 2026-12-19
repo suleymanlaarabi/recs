@@ -2,10 +2,20 @@
 typedef struct ui_view ui_view;
 static void ui_release(ui_view *);
 static void ui_shutdown(void);
+static void ui_collect(SDL_Event *);
+#if UI_ATK
+static void ui_access_update(eng_window *);
+static void ui_access_drop(eng_window *);
+static void ui_access_shutdown(void);
+static void ui_access_pump(void);
+#endif
+static void ui_disconnect(eng_window *);
+typedef struct ui_input ui_input;
 #endif
 struct eng_window {
 #if ENG_UI
     ui_view *ui;
+    ui_input *routing;
     float ui_scale, ui_input_scale;
 #endif
     uint64_t id;
@@ -285,6 +295,9 @@ static void eng_open_video(void)
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
         eng_sdl_error("cannot initialize video");
     eng_video = true;
+#if UI_CONTROL
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+#endif
     eng_device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
     if (!eng_device)
         eng_sdl_error("cannot initialize the Vulkan GPU device");
@@ -401,6 +414,10 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
 static void eng_destroy_window(eng_window *window)
 {
 #if ENG_UI
+#if UI_ATK
+    ui_access_drop(window);
+#endif
+    ui_disconnect(window);
     ui_release(window->ui);
 #endif
     if (window->depth)
@@ -464,9 +481,15 @@ ENG_API void eng_poll(void)
             window->buttons[button] &= 1;
         #endif
     }
+#if UI_ATK
+    ui_access_pump();
+#endif
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         eng_window *window;
+#if UI_CONTROL
+        ui_collect(&event);
+#endif
         switch (event.type) {
         case SDL_EVENT_QUIT:
             *eng_scene.stop = 1;
@@ -2831,6 +2854,9 @@ ENG_API void eng_present(void)
 ENG_API void eng_shutdown(void)
 {
 #if ENG_UI
+#if UI_ATK
+    ui_access_shutdown();
+#endif
     ui_shutdown();
 #endif
 #if ENG_EFFECTS & 56

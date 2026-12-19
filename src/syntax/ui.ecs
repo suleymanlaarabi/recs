@@ -1,4 +1,6 @@
 
+phase UiBindings after Update
+
 enum UiUnit { Auto, Pixels, Percent }
 enum UiDirection { Column, Row, Stack }
 enum UiWrap { NoWrap, Wrap, Word }
@@ -11,7 +13,7 @@ enum UiVisibility { Visible, Hidden, Collapsed }
 enum UiOverflow { Visible, Hidden, Scroll }
 enum UiFit { Contain, Cover, Fill, Native }
 enum UiTextAlign { Start, End, Center }
-enum UiTextDirection { Auto, Ltr, Rtl }
+enum UiTextDirection { Inherit, Ltr, Rtl, Auto }
 
 struct UiLength(value: f32 = 0, unit: UiUnit = UiUnit.Auto)
 const fn percent(points: f32) -> UiLength { return UiLength {points, UiUnit.Percent}; }
@@ -40,12 +42,12 @@ struct UiFlexItem(basis: UiLength = UiLength {}, grow: f32 = 0, shrink: f32 = 1,
 struct UiPosition(position: UiPositionMode = UiPositionMode.Flow, top: UiLength = UiLength {}, right: UiLength = UiLength {},
     bottom: UiLength = UiLength {}, left: UiLength = UiLength {}, z_index: i32 = 0)
 struct UiAppearance(visibility: UiVisibility = UiVisibility.Visible, opacity: f32 = 1, overflow: UiOverflow = UiOverflow.Visible)
-struct UiBackground(color: UiPaint)
-struct UiBorder(width: UiEdges, color: UiPaint)
-struct UiRadius(corners: UiCorners)
-struct UiShadow(x: f32, y: f32, blur: f32, color: UiPaint)
-struct UiFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0, family: string = "", language: string = "", text_direction: UiTextDirection = UiTextDirection.Auto)
-struct UiForeground(color: UiPaint)
+struct UiBackground(color: UiPaint = UiPaint {0,0,0,0})
+struct UiBorder(width: UiEdges = UiEdges {}, color: UiPaint = UiPaint {0,0,0,0})
+struct UiRadius(corners: UiCorners = UiCorners {})
+struct UiShadow(x: f32 = 0, y: f32 = 0, blur: f32 = 0, color: UiPaint = UiPaint {0,0,0,0})
+struct UiFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0, family: string = "", language: string = "", text_direction: UiTextDirection = UiTextDirection.Inherit)
+struct UiForeground(color: UiPaint = UiPaint {}, inherited: bool = false)
 struct UiText(value: string = "", max_lines: u32 = 0, ellipsis: bool = false, text_align: UiTextAlign = UiTextAlign.Start)
 struct UiImage(source: string = "", fit: UiFit = UiFit.Contain, tint: UiPaint = UiPaint {})
 struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
@@ -53,7 +55,44 @@ struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
     baseline: f32 = 0, extent_width: f32 = 0, extent_height: f32 = 0)
 struct UiClip(chain: u32 = 0)
 
+enum UiRole { Decorative, Button, Checkbox, Slider }
+enum UiHit { Auto, SelfOnly, Children, None, Both }
+struct UiControl(role: UiRole = UiRole.Decorative, disabled: bool = false,
+    checked: bool = false, value: f32 = 0, min: f32 = 0, max: f32 = 100, step: f32 = 1,
+    hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false)
+event HoverEnter(target: entity)
+event HoverLeave(target: entity)
+event Click(target: entity, position: Vec2, button: u16)
+event Activate(target: entity)
+event ToggleRequested(target: entity, checked: bool)
+event SliderRequested(target: entity, value: f32)
+
+struct UiHover(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
+struct UiFocusVisible(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
+struct UiPressed(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
+struct UiDisabled(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
+
+struct UiFocusLeft(target: entity)
+struct UiFocusRight(target: entity)
+struct UiFocusUp(target: entity)
+struct UiFocusDown(target: entity)
 prefab Node {
+    expose optional UiFocusDown.target as focus_down
+    expose optional UiFocusUp.target as focus_up
+    expose optional UiFocusRight.target as focus_right
+    expose optional UiFocusLeft.target as focus_left
+    expose optional UiControl.disabled
+    expose optional UiControl.hit
+    expose optional UiControl.accessible_name
+    expose optional UiControl.modal
     UiNode
     UiSize: {}
     UiSpacing: {}
@@ -123,6 +162,83 @@ prefab Image : Node {
     expose UiImage.tint
 }
 
+prefab Button : Text {
+    UiControl: {role: UiRole.Button}
+    expose UiText.value as label
+    background: #394465 color: #ffffff radius: 10 padding: {12, 18}
+    weight: Bold text_align: Center max_lines: 1
+    hover { background: #505f8c }
+    pressed { background: #26304e }
+    disabled { opacity: 0.45 }
+}
+prefab Checkbox : Button {
+    UiControl: {role: UiRole.Checkbox}
+    expose UiControl.checked
+    text_align: Start padding: {12, 44}
+}
+prefab Slider : Node {
+    UiControl: {role: UiRole.Slider}
+    expose UiControl.value
+    expose UiControl.min
+    expose UiControl.max
+    expose UiControl.step
+    height: 32 background: #303955 radius: 16 color: #79dfc4
+    disabled { opacity: 0.45 }
+}
+
+enum UiStage { Capture, Target, Bubble }
+enum UiInputKind { Assistive, Down, Move, Up, Cancel, KeyDown, KeyUp, Wheel, Text, Composition, Focus, Blur }
+struct UiDispatch(target: entity, current: entity, stage: UiStage, kind: UiInputKind,
+    local: Vec2, device: u64, code: u32, delta: Vec2, text: string)
+struct UiResponse(stop_propagation: bool = false, prevent_default: bool = false)
+fn __engine_route_default(record: &UiDispatch) -> UiResponse { return UiResponse {}; }
+fn __engine_ui_step(id: entity, index: u32) -> UiDispatch {
+    return UiDispatch {id, id, UiStage.Target, UiInputKind.Assistive, Vec2 {}, 0, 0, Vec2 {}, ""};
+}
+struct UiAction(target: entity, click: bool, activate: bool, position: Vec2, button: u16, value: f32, steps: u32, request: bool, hover: u32)
+fn __engine_ui_prevent() {}
+fn __engine_ui_action(fallback: entity) -> UiAction {
+    return UiAction {fallback, false, false, Vec2 {}, 0, 0, 0, false, 0};
+}
+system __engine_ui_dispatch in __engine_frame {
+    for id, window in __engine_windows {
+        let action = __engine_ui_action(id);
+        if action.hover == 1 { emit HoverEnter(action.target); break; }
+        if action.hover == 2 { emit HoverLeave(action.target); break; }
+        mut index: u32 = 0;
+        mut prevent = false;
+        while index < action.steps {
+            let record = __engine_ui_step(id, index);
+            if let node = record.current[UiNode] {
+                let response = __engine_route_default(&record);
+                if response.prevent_default { prevent = true; }
+                if response.stop_propagation { break; }
+            } else {
+                prevent = true;
+                break;
+            }
+            index += 1;
+        }
+        if prevent { __engine_ui_prevent(); break; }
+        if !action.request { break; }
+        if let control = action.target[UiControl] {
+            if !control.disabled {
+                if action.click { emit Click(action.target, action.position, action.button); }
+                if control.role == UiRole.Slider {
+                    emit SliderRequested(action.target, action.value);
+                } else if action.activate {
+                    if control.role == UiRole.Checkbox {
+                        emit ToggleRequested(action.target, !control.checked);
+                    } else if control.role == UiRole.Button {
+                        emit Activate(action.target);
+                    }
+                }
+            }
+        }
+        break;
+    }
+}
+
 fn __engine_ui_node(id: entity, parent: entity, dim: &UiSize, space: &UiSpacing, flex: &UiFlex,
     item: &UiFlexItem, pos: &UiPosition, appearance: &UiAppearance) {}
 fn __engine_ui_root(id: entity) {}
@@ -150,10 +266,37 @@ query __engine_ui_texts(id: entity, data: UiText)
 fn __engine_ui_image(id: entity, data: &UiImage) {}
 query __engine_ui_images(id: entity, data: UiImage)
 
+fn __engine_ui_hover(id: entity, data: &UiHover) {}
+query __engine_ui_hover_rows(id: entity, data: UiHover)
+fn __engine_ui_focusvisible(id: entity, data: &UiFocusVisible) {}
+query __engine_ui_focusvisible_rows(id: entity, data: UiFocusVisible)
+fn __engine_ui_pressed(id: entity, data: &UiPressed) {}
+query __engine_ui_pressed_rows(id: entity, data: UiPressed)
+fn __engine_ui_disabled(id: entity, data: &UiDisabled) {}
+query __engine_ui_disabled_rows(id: entity, data: UiDisabled)
+fn __engine_ui_control(id: entity, data: &UiControl) {}
+query __engine_ui_control_rows(id: entity, data: UiControl)
+fn __engine_ui_focus_left(id: entity, data: &UiFocusLeft) {}
+query __engine_ui_focus_left_rows(id: entity, data: UiFocusLeft)
+fn __engine_ui_focus_right(id: entity, data: &UiFocusRight) {}
+query __engine_ui_focus_right_rows(id: entity, data: UiFocusRight)
+fn __engine_ui_focus_up(id: entity, data: &UiFocusUp) {}
+query __engine_ui_focus_up_rows(id: entity, data: UiFocusUp)
+fn __engine_ui_focus_down(id: entity, data: &UiFocusDown) {}
+query __engine_ui_focus_down_rows(id: entity, data: UiFocusDown)
 system __engine_ui in __engine_frame {
     for id, parent, dim, space, flex, item, pos, appearance in __engine_ui_nodes {
         __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
     }
+    for id, data in __engine_ui_hover_rows { __engine_ui_hover(id, &data); }
+    for id, data in __engine_ui_focusvisible_rows { __engine_ui_focusvisible(id, &data); }
+    for id, data in __engine_ui_pressed_rows { __engine_ui_pressed(id, &data); }
+    for id, data in __engine_ui_disabled_rows { __engine_ui_disabled(id, &data); }
+    for id, data in __engine_ui_control_rows { __engine_ui_control(id, &data); }
+    for id, data in __engine_ui_focus_left_rows { __engine_ui_focus_left(id, &data); }
+    for id, data in __engine_ui_focus_right_rows { __engine_ui_focus_right(id, &data); }
+    for id, data in __engine_ui_focus_up_rows { __engine_ui_focus_up(id, &data); }
+    for id, data in __engine_ui_focus_down_rows { __engine_ui_focus_down(id, &data); }
     for id in __engine_ui_roots { __engine_ui_root(id); }
     for id, data in __engine_ui_backgrounds { __engine_ui_background(id, &data); }
     for id, data in __engine_ui_foregrounds { __engine_ui_foreground(id, &data); }

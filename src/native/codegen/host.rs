@@ -176,6 +176,13 @@ impl C<'_, '_> {
         if self.module.engine_graphics {
             self.line(format_args!("eng_poll();"));
             self.engine_snapshots();
+            if self.module.engine.unwrap().host_work[Engine::UI_DISPATCH].is_some() {
+                self.line(format_args!("while (ui_next()) {{"));
+                self.indent += 1;
+                self.engine_invoke(Engine::UI_DISPATCH);
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+            }
             self.line(format_args!("if (eng_any_close) {{"));
             self.indent += 1;
             self.engine_invoke(Engine::EVENTS);

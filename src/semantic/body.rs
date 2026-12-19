@@ -177,6 +177,7 @@ impl Checker<'_, '_> {
         binding: Name,
         scrutinee: ExprId,
         arms: List<Arm>,
+        entity_dispatch: bool,
         after: FlowId,
     ) -> Flow {
         let value = self.owned(scrutinee, None, false);
@@ -193,8 +194,12 @@ impl Checker<'_, '_> {
         );
         let exit = self.leaving(span, after, self.scope.marks.len() - 1);
         let arms = self.ast.arms(arms);
-        let (tests, exhaustive, wildcard) =
-            self.match_patterns(span, ty, arms.iter().map(|arm| (arm.span, arm.patterns)));
+        let (tests, exhaustive, wildcard) = self.match_patterns(
+            span,
+            ty,
+            entity_dispatch,
+            arms.iter().map(|arm| (arm.span, arm.patterns)),
+        );
         let tests: Vec<_> = arms
             .iter()
             .zip(tests)
@@ -254,10 +259,12 @@ impl Checker<'_, '_> {
         &mut self,
         span: Span,
         ty: Type,
+        entity_dispatch: bool,
         arms: impl Iterator<Item = (Span, List<Pattern>)>,
     ) -> (Vec<(Vec<ValueId>, bool)>, bool, Option<Span>) {
         let variants = match ty {
             Type::Enum(id) => Some((id, self.hir.declarations[id.index()].variants.len())),
+            Type::Entity if entity_dispatch => None,
             Type::Int { .. } | Type::Bool | Type::Error => None,
             _ => {
                 let label = self.type_label(ty).into_owned();
@@ -331,7 +338,7 @@ impl Checker<'_, '_> {
             tests.push((patterns, wildcard.is_some()));
         }
         let exhaustive = variants.is_some() && covered.iter().all(|&done| done);
-        if wildcard.is_none() && !exhaustive && ty != Type::Error {
+        if !entity_dispatch && wildcard.is_none() && !exhaustive && ty != Type::Error {
             let message = match variants {
                 Some((id, _)) => {
                     let missing: Vec<_> = covered
@@ -537,7 +544,8 @@ impl Checker<'_, '_> {
                 binding,
                 scrutinee,
                 arms,
-            } => self.match_statement(span, binding, scrutinee, arms, after),
+                entity_dispatch,
+            } => self.match_statement(span, binding, scrutinee, arms, entity_dispatch, after),
             Stmt::While { condition, body } => {
                 let condition = self.owned(condition, Some(Type::Bool), false);
                 let yes = self.flow(span, Flow::End);

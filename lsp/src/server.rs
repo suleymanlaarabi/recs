@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::thread;
@@ -20,6 +20,8 @@ use crate::text::{Encoding, Lines};
 use crate::{actions, colors, complete, diagnostics, hints, hover, index, nav, tokens};
 
 struct Document {
+    /// The file on disk, which places the buffer in its program.
+    path: Option<PathBuf>,
     text: String,
     version: i32,
     revision: u64,
@@ -31,24 +33,27 @@ struct Document {
 impl Document {
     fn index(&mut self) -> Rc<Index> {
         self.index
-            .get_or_insert_with(|| Rc::new(index::build(&self.text, None)))
+            .get_or_insert_with(|| Rc::new(index::build(self.path.as_deref(), &self.text, None)))
             .clone()
     }
 }
 
-const CHECK_DELAY: Duration = Duration::from_millis(35);
+/// The full check runs once typing pauses; the index needs no delay.
+const CHECK_DELAY: Duration = Duration::from_millis(250);
 
+/// A revision to check, sent to the checking process as JSON.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Job {
     uri: Uri,
+    path: Option<PathBuf>,
     revision: u64,
     text: String,
-    lines: Lines,
+    utf8: bool,
 }
 
 struct Checked {
     uri: Uri,
     revision: u64,
-    index: Option<Index>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -56,12 +61,20 @@ pub struct Server {
     connection: Connection,
     documents: HashMap<Uri, Document>,
     encoding: Encoding,
-    snippets: bool,
     revision: u64,
     jobs: Sender<Job>,
     checked: Receiver<Checked>,
-    checking: bool,
     wakeup: Receiver<Instant>,
+    completions: Sender<Completion>,
+}
+
+/// A completion request, answered on its own thread.
+struct Completion {
+    id: lsp_server::RequestId,
+    path: Option<PathBuf>,
+    text: String,
+    lines: Lines,
+    offset: u32,
 }
 
 pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
@@ -148,60 +161,176 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     };
     connection.initialize_finish(id, serde_json::to_value(result)?)?;
 
-    let (jobs, receiver) = bounded(1);
-    let (results, checked) = bounded(1);
+    let (jobs, receiver) = crossbeam_channel::unbounded();
+    let (results, checked) = crossbeam_channel::unbounded();
     let worker = thread::Builder::new()
         .name("recs-diagnostics".into())
         .spawn(move || diagnostics_worker(receiver, results))?;
+
+    let (completions, requests) = crossbeam_channel::unbounded();
+    let sender = connection.sender.clone();
+    let completer = thread::Builder::new()
+        .name("recs-completion".into())
+        .spawn(move || completion_worker(requests, sender, snippets))?;
 
     let mut server = Server {
         connection,
         documents: HashMap::new(),
         encoding,
-        snippets,
         revision: 0,
         jobs,
         checked,
-        checking: false,
         wakeup: never(),
+        completions,
     };
     let result = server.main_loop();
     drop(server);
     let _ = worker.join();
+    let _ = completer.join();
     result?;
     io.join()?;
     Ok(())
 }
 
+/// Check revisions in a child process, as `recs check` would: the full
+/// initial world is built there, its memory returns to the system when the
+/// process exits, and a newer revision of the same document cancels it.
 fn diagnostics_worker(receiver: Receiver<Job>, sender: Sender<Checked>) {
-    while let Ok(job) = receiver.recv() {
-        let (index, diagnostics) = catch_unwind(AssertUnwindSafe(|| {
-            let (index, compiled) = index::analyze(&job.text);
-            let diagnostics =
-                diagnostics::convert(&job.uri, &job.text, &job.lines, &index, &compiled);
-            (Some(index), diagnostics)
-        }))
-        .unwrap_or_else(|_| {
-            (
-                None,
-                vec![Diagnostic {
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    code: Some(NumberOrString::String("I000".into())),
-                    source: Some("recs".into()),
-                    message: "internal compiler error while checking this file".into(),
-                    ..Diagnostic::default()
-                }],
-            )
+    let mut queue: Vec<Job> = Vec::new();
+    loop {
+        if queue.is_empty() {
+            match receiver.recv() {
+                Ok(job) => queue.push(job),
+                Err(_) => return,
+            }
+        }
+        queue.extend(receiver.try_iter());
+        let job = queue.remove(0);
+        if queue.iter().any(|next| next.uri == job.uri) {
+            continue;
+        }
+        let Ok(mut child) = spawn_check(&job) else {
+            continue;
+        };
+        let stdout = child.stdout.take();
+        let (done, output) = bounded(1);
+        thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut stdout) = stdout {
+                let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+            }
+            let _ = done.send(text);
         });
-        if sender
-            .send(Checked {
-                uri: job.uri,
-                revision: job.revision,
-                index,
-                diagnostics,
+        let mut canceled = false;
+        let finished = loop {
+            select! {
+                recv(output) -> text => break text.ok(),
+                recv(receiver) -> next => {
+                    let Ok(next) = next else {
+                        canceled = true;
+                        break None;
+                    };
+                    canceled = next.uri == job.uri;
+                    queue.push(next);
+                    if canceled {
+                        break None;
+                    }
+                }
+            }
+        };
+        if canceled {
+            let _ = child.kill();
+            let _ = child.wait();
+            continue;
+        }
+        let succeeded = child.wait().is_ok_and(|status| status.success());
+        let diagnostics = finished
+            .filter(|_| succeeded)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(internal_error);
+        let checked = Checked {
+            uri: job.uri,
+            revision: job.revision,
+            diagnostics,
+        };
+        if sender.send(checked).is_err() {
+            return;
+        }
+    }
+}
+
+fn spawn_check(job: &Job) -> std::io::Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--check")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let input = serde_json::to_vec(job).map_err(std::io::Error::other)?;
+    let mut stdin = child.stdin.take();
+    thread::spawn(move || {
+        if let Some(stdin) = &mut stdin {
+            let _ = std::io::Write::write_all(stdin, &input);
+        }
+    });
+    Ok(child)
+}
+
+fn internal_error() -> Vec<Diagnostic> {
+    vec![Diagnostic {
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String("I000".into())),
+        source: Some("recs".into()),
+        message: "internal compiler error while checking this file".into(),
+        ..Diagnostic::default()
+    }]
+}
+
+/// The checking process: read a job on stdin, write its diagnostics on stdout.
+pub fn check() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    let job: Job = serde_json::from_reader(std::io::stdin().lock())?;
+    let encoding = if job.utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
+    let lines = Lines::new(&job.text, encoding);
+    let diagnostics = catch_unwind(AssertUnwindSafe(|| {
+        let (index, compiled) = index::analyze(job.path.as_deref(), &job.text);
+        diagnostics::convert(&job.uri, &job.text, &lines, &index, &compiled)
+    }))
+    .unwrap_or_else(|_| internal_error());
+    serde_json::to_writer(std::io::stdout().lock(), &diagnostics)?;
+    Ok(())
+}
+
+/// Completion analyzes the program with the cursor: answer only the latest
+/// request and cancel the ones typing has already replaced.
+fn completion_worker(receiver: Receiver<Completion>, sender: Sender<Message>, snippets: bool) {
+    while let Ok(mut job) = receiver.recv() {
+        while let Ok(next) = receiver.try_recv() {
+            let canceled = Response::new_err(
+                job.id,
+                ErrorCode::RequestCanceled as i32,
+                "a newer completion request replaced this one".into(),
+            );
+            if sender.send(Message::Response(canceled)).is_err() {
+                return;
+            }
+            job = next;
+        }
+        let items = catch_unwind(AssertUnwindSafe(|| {
+            complete::complete(&complete::Request {
+                path: job.path.as_deref(),
+                text: &job.text,
+                offset: job.offset,
+                lines: &job.lines,
+                snippets,
             })
-            .is_err()
-        {
+        }))
+        .unwrap_or_default();
+        let list = CompletionResponse::List(CompletionList {
+            is_incomplete: false,
+            items,
+        });
+        if sender.send(Message::Response(Response::new_ok(job.id, list))).is_err() {
             return;
         }
     }
@@ -216,58 +345,98 @@ impl Server {
                         if self.connection.handle_shutdown(&request)? {
                             return Ok(());
                         }
-                        let id = request.id.clone();
-                        let result = catch_unwind(AssertUnwindSafe(|| self.request(request)))
-                            .unwrap_or_else(|_| Err((ErrorCode::InternalError, "internal error while handling the request".into())));
-                        let response = match result {
-                            Ok(value) => Response::new_ok(id, value),
-                            Err((code, message)) => Response::new_err(id, code as i32, message),
-                        };
-                        self.connection.sender.send(Message::Response(response))?;
+                        if request.method == req::Completion::METHOD {
+                            self.complete(request)?;
+                        } else {
+                            self.respond(request)?;
+                        }
                     }
                     Ok(Message::Notification(notification)) => self.notification(notification),
                     Ok(Message::Response(_)) => {}
                     Err(_) => return Ok(()),
                 },
-                recv(self.checked) -> result => {
-                    self.checking = false;
-                    self.publish(result?)?;
-                    self.check_ready();
-                }
+                recv(self.checked) -> result => self.publish(result?)?,
                 recv(self.wakeup) -> _ => self.check_ready(),
             }
         }
     }
 
-    fn check_ready(&mut self) {
-        if self.checking {
-            return;
-        }
-        let Some((at, (uri, document))) = self
-            .documents
-            .iter_mut()
-            .filter_map(|(uri, document)| Some((document.check_at?, (uri, document))))
-            .min_by_key(|(at, _)| *at)
-        else {
-            self.wakeup = never();
-            return;
+    fn respond(&mut self, request: Request) -> Result<(), crossbeam_channel::SendError<Message>> {
+        let id = request.id.clone();
+        let result = catch_unwind(AssertUnwindSafe(|| self.request(request))).unwrap_or_else(|_| {
+            Err((ErrorCode::InternalError, "internal error while handling the request".into()))
+        });
+        let response = match result {
+            Ok(value) => Response::new_ok(id, value),
+            Err((code, message)) => Response::new_err(id, code as i32, message),
         };
-        let delay = at.saturating_duration_since(Instant::now());
-        if !delay.is_zero() {
-            self.wakeup = after(delay);
-            return;
+        self.connection.sender.send(Message::Response(response))
+    }
+
+    fn complete(&mut self, request: Request) -> Result<(), crossbeam_channel::SendError<Message>> {
+        let id = request.id.clone();
+        let job = serde_json::from_value::<CompletionParams>(request.params)
+            .ok()
+            .and_then(|params| {
+                let position = params.text_document_position;
+                let document = self.documents.get(&position.text_document.uri)?;
+                let offset = document.lines.offset(&document.text, position.position);
+                // A space completes only a module name after `use`.
+                let space = params
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.trigger_character.as_deref() == Some(" "));
+                let after_use = document.text[..offset as usize]
+                    .trim_end()
+                    .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .next()
+                    == Some("use");
+                (!space || after_use).then(|| Completion {
+                    id: id.clone(),
+                    path: document.path.clone(),
+                    text: document.text.clone(),
+                    lines: document.lines.clone(),
+                    offset,
+                })
+            });
+        match job {
+            Some(job) => {
+                let _ = self.completions.send(job);
+                Ok(())
+            }
+            None => {
+                let empty = CompletionResponse::Array(Vec::new());
+                let value = serde_json::to_value(empty).unwrap_or(Value::Null);
+                self.connection
+                    .sender
+                    .send(Message::Response(Response::new_ok(id, value)))
+            }
         }
-        self.wakeup = never();
-        document.check_at = None;
-        self.checking = self
-            .jobs
-            .send(Job {
+    }
+
+    /// Send the revisions whose delay has passed; wake up for the next one.
+    fn check_ready(&mut self) {
+        let now = Instant::now();
+        let utf8 = self.encoding == Encoding::Utf8;
+        let mut next = None::<Instant>;
+        for (uri, document) in &mut self.documents {
+            let Some(at) = document.check_at else {
+                continue;
+            };
+            if at > now {
+                next = Some(next.map_or(at, |next| next.min(at)));
+                continue;
+            }
+            document.check_at = None;
+            let _ = self.jobs.send(Job {
                 uri: uri.clone(),
+                path: document.path.clone(),
                 revision: document.revision,
                 text: document.text.clone(),
-                lines: document.lines.clone(),
-            })
-            .is_ok();
+                utf8,
+            });
+        }
+        self.wakeup = next.map_or_else(never, |at| after(at.saturating_duration_since(now)));
     }
 
     fn publish(&mut self, checked: Checked) -> Result<(), crossbeam_channel::SendError<Message>> {
@@ -277,11 +446,8 @@ impl Server {
         if document.revision != checked.revision {
             return Ok(());
         }
-        if document.index.is_none() {
-            document.index = checked.index.map(Rc::new);
-        }
         let params = PublishDiagnosticsParams {
-            uri: checked.uri,
+            uri: checked.uri.clone(),
             diagnostics: checked.diagnostics,
             version: Some(document.version),
         };
@@ -307,6 +473,7 @@ impl Server {
                 self.documents.insert(
                     document.uri.clone(),
                     Document {
+                        path: file_path(&document.uri),
                         text: document.text,
                         version: document.version,
                         revision: self.revision,
@@ -381,38 +548,7 @@ impl Server {
         fn ok<T: serde::Serialize>(value: T) -> Result<Value, (ErrorCode, String)> {
             serde_json::to_value(value).map_err(|e| (ErrorCode::InternalError, e.to_string()))
         }
-        let snippets = self.snippets;
         match request.method.as_str() {
-            req::Completion::METHOD => {
-                let params: CompletionParams = parse(request.params)?;
-                let position = params.text_document_position;
-                let Some(document) = self.documents.get(&position.text_document.uri) else {
-                    return ok(Value::Null);
-                };
-                let offset = document.lines.offset(&document.text, position.position);
-                if params
-                    .context
-                    .as_ref()
-                    .is_some_and(|context| context.trigger_character.as_deref() == Some(" "))
-                    && document.text[..offset as usize]
-                        .trim_end()
-                        .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                        .next()
-                        != Some("use")
-                {
-                    return ok(CompletionResponse::Array(Vec::new()));
-                }
-                let items = complete::complete(&complete::Request {
-                    text: &document.text,
-                    offset,
-                    lines: &document.lines,
-                    snippets,
-                });
-                ok(CompletionResponse::List(CompletionList {
-                    is_incomplete: false,
-                    items,
-                }))
-            }
             req::HoverRequest::METHOD => {
                 let params: HoverParams = parse(request.params)?;
                 let (document, offset) = self.at(&params.text_document_position_params)?;
@@ -490,6 +626,9 @@ impl Server {
                         document.lines.range(&document.text, span),
                     )),
                     Some(nav::Destination::Engine(def)) => engine_location(&ix, def, encoding),
+                    Some(nav::Destination::Import(path, span)) => {
+                        import_location(&self.documents, &path, span, encoding)
+                    }
                     None => None,
                 };
                 ok(location.map(GotoDefinitionResponse::Scalar))
@@ -582,7 +721,9 @@ impl Server {
                 let query = params.query.to_lowercase();
                 let mut out = Vec::new();
                 for (uri, document) in self.documents.iter_mut() {
-                    let ix = document.index();
+                    let Some(ix) = document.index.clone() else {
+                        continue;
+                    };
                     for symbol in nav::symbols(&ix, &document.text) {
                         if !symbol.name.to_lowercase().contains(&query) {
                             continue;
@@ -753,12 +894,45 @@ impl Server {
     }
 }
 
+/// The local file a `file:` URI names.
+fn file_path(uri: &Uri) -> Option<PathBuf> {
+    if uri.scheme()?.as_str() != "file" {
+        return None;
+    }
+    Some(PathBuf::from(uri.path().as_estr().decode().into_string().ok()?.into_owned()))
+}
+
+fn file_uri(path: &Path) -> Option<Uri> {
+    use fluent_uri::enc::{EString, encoder::PathEncoder};
+    let mut encoded = EString::<PathEncoder>::new();
+    encoded.push(path.as_os_str().as_encoded_bytes());
+    format!("file://{}", encoded.into_string()).parse().ok()
+}
+
+/// A span of an imported file, read from its open buffer or from disk.
+fn import_location(
+    documents: &HashMap<Uri, Document>,
+    path: &Path,
+    span: Span,
+    encoding: Encoding,
+) -> Option<Location> {
+    let path = path.canonicalize().ok()?;
+    let uri = file_uri(&path)?;
+    let location = |text: &str, lines: &Lines| Location::new(uri.clone(), lines.range(text, span));
+    match documents.get(&uri) {
+        Some(document) => Some(location(&document.text, &document.lines)),
+        None => {
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(location(&text, &Lines::new(&text, encoding)))
+        }
+    }
+}
+
 fn engine_location(
     ix: &Index,
     def: Option<crate::model::DefId>,
     encoding: Encoding,
 ) -> Option<Location> {
-    use fluent_uri::enc::{EString, encoder::PathEncoder};
     use recs::syntax::ENGINE_SOURCE;
 
     static ENGINE: OnceLock<Option<(Uri, Index)>> = OnceLock::new();
@@ -771,10 +945,7 @@ fn engine_location(
                 .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text == ENGINE_SOURCE))?
                 .canonicalize()
                 .ok()?;
-            let mut encoded = EString::<PathEncoder>::new();
-            encoded.push(path.as_os_str().as_encoded_bytes());
-            let uri = format!("file://{}", encoded.into_string()).parse().ok()?;
-            Some((uri, index::build(ENGINE_SOURCE, None)))
+            Some((file_uri(&path)?, index::build(None, ENGINE_SOURCE, None)))
         })
         .as_ref()?;
     let span = match def {

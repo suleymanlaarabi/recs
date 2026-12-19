@@ -23,6 +23,7 @@
 (system_declaration name: (identifier) @function)
 (handler_name name: (identifier) @function)
 (handler_declaration binding: (identifier) @variable.parameter)
+(entity_handler binding: (identifier) @variable.parameter)
 (parameter name: (identifier) @variable.parameter)
 (prefab_parameter name: (identifier) @variable.parameter)
 (loop_bindings binding: (identifier) @variable.parameter)
@@ -64,8 +65,10 @@
 (prefab_declaration base: (type_identifier) @constructor)
 (emit_statement event: (type_identifier) @constructor)
 (handler_declaration event: (type_identifier) @constructor)
+(entity_handler event: (type_identifier) @constructor)
 (pair relation: (type_identifier) @type)
 (term_pair relation: (type_identifier) @type)
+(query_term relation: (type_identifier) @type)
 (world_entry key: (type_identifier) @type)
 (state_path state: (type_identifier) @enum)
 (change_path (identifier) @variable)
@@ -92,7 +95,7 @@
 ] @keyword
 
 [
-  "in" "for" "every" "when" "before" "after" "as" "enter" "exit"
+  "in" "for" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind"
 ] @keyword
 
 [

@@ -1,0 +1,608 @@
+// Handles in the routing snapshot include the generation. Zero represents
+// no owner, so store a handle plus one even for the first world slot.
+typedef struct {
+    uint64_t device, owner, hover;
+    float x, y;
+    bool present;
+} ui_pointer;
+typedef struct {
+    uint64_t scope, focus;
+    bool visible;
+} ui_bookmark;
+struct ui_input {
+    uint64_t *order, focus, key, modal, window;
+    ui_bookmark *history;
+    size_t depth, history_capacity;
+    SDL_Scancode key_code;
+    uint64_t key_device;
+    size_t count, capacity, cursor;
+    ui_pointer *pointers;
+    size_t used, allocated;
+    bool visible;
+};
+// Events keep the scale of their originating window at collection. Only
+// advance the input state machine after the previous invocation published.
+typedef struct {
+    uint64_t window;
+    float scale, width, height;
+    SDL_Event event;
+    char *text;
+} ui_record;
+static ui_record *ui_records;
+static size_t ui_cursor, ui_total, ui_record_capacity;
+static void ui_route(ui_record *);
+static ui_input *ui_dispatch_window;
+static uint64_t ui_prior_focus;
+static bool ui_prior_visible;
+static ui_action *ui_actions;
+static size_t ui_read, ui_written, ui_action_capacity;
+
+static ui_node *ui_parent(ui_node *);
+static ui_step *ui_path;
+static size_t ui_depth, ui_path_capacity;
+ENG_API ui_step ui_route_step(uint32_t index)
+{
+    size_t target = ui_depth - 1;
+    ui_step step = ui_path[index < target ? target - index : index - target];
+    step.stage = index < target ? 0 : index == target ? 1 : 2;
+    return step;
+}
+ENG_API bool ui_next(void)
+{
+    if (ui_read) {
+        SDL_free(ui_actions[ui_read - 1].text);
+        ui_actions[ui_read - 1].text = NULL;
+    }
+    for (;;) {
+        if (ui_read == ui_written) {
+            ui_read = ui_written = 0;
+            ui_dispatch_window = NULL;
+            if (ui_cursor == ui_total) {
+                ui_cursor = ui_total = 0;
+                return false;
+            }
+            ui_record *record = ui_records + ui_cursor++;
+            ui_route(record);
+            SDL_free(record->text);
+            continue;
+        }
+        ui_action *a = ui_actions + ui_read++;
+        // Hover transitions are notifications, with no cancellable default.
+        if (a->hover)
+            return true;
+        ui_depth = 0;
+        for (ui_node *n = ui_lookup(a->target); n; n = ui_parent(n)) {
+            ui_path = eng_reserve(ui_path, &ui_path_capacity, ui_depth + 1, sizeof(*ui_path));
+            ui_path[ui_depth++] = (ui_step){n->id, 0, a->x - n->screen_x, a->y - n->screen_y};
+        }
+        if (ui_depth) {
+            a->steps = 2 * ui_depth - 1;
+            return true;
+        }
+        SDL_free(a->text);
+        a->text = NULL;
+    }
+}
+ENG_API ui_action ui_current(void)
+{
+    return ui_actions[ui_read - 1];
+}
+static void ui_input_shutdown(void)
+{
+    for (size_t i = ui_cursor; i < ui_total; i++)
+        SDL_free(ui_records[i].text);
+    free(ui_records);
+    free(ui_path);
+    for (size_t i = 0; i < ui_written; i++)
+        SDL_free(ui_actions[i].text);
+    free(ui_actions);
+    if (UI_CONTROL && eng_video)
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+}
+static void ui_disconnect(eng_window *w)
+{
+    if (!w->routing)
+        return;
+    free(w->routing->order);
+    free(w->routing->history);
+    free(w->routing->pointers);
+    free(w->routing);
+    w->routing = NULL;
+}
+static ui_node *ui_owner(uint64_t token)
+{
+    return token ? ui_lookup(token - 1) : NULL;
+}
+static ui_node *ui_parent(ui_node *n)
+{
+    return n->style.root ? NULL : ui_lookup(n->parent);
+}
+static bool ui_inside(ui_node *n, float x, float y)
+{
+    x -= n->screen_x;
+    y -= n->screen_y;
+    float w = n->box.w, h = n->box.h;
+    if (x < 0 || y < 0 || x >= w || y >= h)
+        return false;
+    float *r = n->style.radius.v, scale = 1;
+    for (int i = 0; i < 4; i++) {
+        float sum = r[i] + r[(i + 1) % 4];
+        if (sum > 0)
+            scale = fminf(scale, (i % 2 ? h : w) / sum);
+    }
+    for (int i = 0; i < 4; i++) {
+        float radius = r[i] * scale;
+        float dx = fmaxf(0, radius - ((i == 1 || i == 2) ? w - x : x));
+        float dy = fmaxf(0, radius - (i >= 2 ? h - y : y));
+        if (dx * dx + dy * dy > radius * radius)
+            return false;
+    }
+    return true;
+}
+static bool ui_eligible(ui_input *in, ui_node *n)
+{
+    if (!n || n->committed != ui_revision || n->window != in->window || !n->interactive || n->disabled)
+        return false;
+    if (!in->modal)
+        return true;
+    for (; n; n = ui_parent(n))
+        if (n->id + 1 == in->modal)
+            return true;
+    return false;
+}
+static uint64_t ui_hit(ui_input *in, float x, float y)
+{
+    uint64_t best = 0, paint = 0;
+    for (size_t i = 0; i < in->count; i++) {
+        ui_node *n = ui_owner(in->order[i]);
+        if (!ui_eligible(in, n) || n->paint_order <= paint ||
+            (n->style.control.hit == 2 || n->style.control.hit == 3) || !ui_inside(n, x, y))
+            continue;
+        ui_node *p = ui_parent(n);
+        for (; p; p = ui_parent(p)) {
+            if (p->style.control.hit == 1 || p->style.control.hit == 3 ||
+                (p->style.appearance.overflow && !ui_inside(p, x, y)))
+                break;
+        }
+        if (!p) {
+            paint = n->paint_order;
+            best = n->id + 1;
+        }
+    }
+    return best;
+}
+static void ui_flags(ui_input *in, uint64_t id)
+{
+    ui_node *n = ui_owner(id);
+    if (!n)
+        return;
+    bool hover = false, pressed = in->key == id, focused = in->focus == id && in->visible;
+    for (size_t i = 0; i < in->used; i++) {
+        hover |= in->pointers[i].hover == id;
+        pressed |= in->pointers[i].owner == id;
+    }
+    if (n->hover != hover || n->pressed != pressed || n->focused != focused) {
+        if (n->hover != hover && (hover ? UI_HOVER_ENTER : UI_HOVER_LEAVE)) {
+            ui_actions = eng_reserve(ui_actions, &ui_action_capacity, ui_written + 1, sizeof(*ui_actions));
+            ui_actions[ui_written++] = (ui_action){.target = n->id, .hover = hover ? 1 : 2};
+        }
+        n->hover = hover;
+        n->pressed = pressed;
+        n->focused = focused;
+        ui_pending = true;
+    }
+}
+static void ui_change(ui_input *in, uint64_t *slot, uint64_t next)
+{
+    uint64_t prior = *slot;
+    *slot = next;
+    ui_flags(in, prior);
+    if (prior != next)
+        ui_flags(in, next);
+}
+static void ui_focus(ui_input *in, uint64_t id, bool visible)
+{
+    if (in->focus != id) {
+        ui_change(in, &in->key, 0);
+        ui_pending = true;
+    }
+    in->visible = visible;
+    ui_change(in, &in->focus, id);
+    for (size_t i = 0; i < in->count; i++)
+        if (in->order[i] == id) {
+            in->cursor = i;
+            break;
+        }
+}
+ENG_API void ui_prevent(void)
+{
+    ui_input *in = ui_dispatch_window;
+    if (!in)
+        return;
+    ui_action a = ui_current();
+    if (a.kind == 1) {
+        for (size_t i = 0; i < in->used; i++)
+            if (in->pointers[i].device == a.device)
+                ui_change(in, &in->pointers[i].owner, 0);
+    } else if (a.kind == 5) {
+        ui_change(in, &in->key, 0);
+    } else
+        return;
+    ui_focus(in, ui_prior_focus, ui_prior_visible);
+}
+static void ui_traverse(ui_input *in, int step, int dx, int dy)
+{
+    ui_node *from = ui_owner(in->focus);
+    if (from && !step) {
+        uint64_t link = from->style.neighbors[dx < 0 ? 0 : dx > 0 ? 1 : dy < 0 ? 2 : 3];
+        ui_node *preferred = ui_owner(link);
+        if (ui_eligible(in, preferred) && preferred->style.control.role) {
+            ui_focus(in, link, true);
+            return;
+        }
+    }
+    float best = FLT_MAX;
+    uint64_t next = 0;
+    for (size_t i = 0; i < in->count; i++) {
+        size_t k = i;
+        if (step || !from) {
+            size_t start = from ? in->cursor + 1 : 0;
+            k = (start + i) % in->count;
+            if (step < 0)
+                k = ((from ? in->cursor : 0) + in->count - 1 - i) % in->count;
+        }
+        ui_node *n = ui_owner(in->order[k]);
+        if (!ui_eligible(in, n) || !n->style.control.role)
+            continue;
+        if (step || !from) {
+            next = n->id + 1;
+            break;
+        }
+        float x = n->screen_x - from->screen_x + (n->box.w - from->box.w) / 2;
+        float y = n->screen_y - from->screen_y + (n->box.h - from->box.h) / 2;
+        if (x * dx + y * dy > 0 && x * x + y * y < best) {
+            next = n->id + 1;
+            best = x * x + y * y;
+        }
+    }
+    if (next)
+        ui_focus(in, next, true);
+}
+static void ui_index(ui_input *in, ui_node *n, float x, float y, bool visible)
+{
+    ui_style *s = &n->style;
+    n->window = in->window;
+    n->committed = ui_revision;
+    n->screen_x = x + n->box.x;
+    n->screen_y = y + n->box.y;
+    visible = visible && !s->appearance.visibility && s->appearance.opacity > 0;
+    n->interactive = visible && n->box.w > 0 && n->box.h > 0 &&
+                     (s->control.role || s->control.hit == 1 || s->control.hit == 4);
+    if (visible && s->control.modal)
+        in->modal = n->id + 1;
+    if (n->interactive) {
+        in->order = eng_reserve(in->order, &in->capacity, in->count + 1, sizeof(*in->order));
+        in->order[in->count++] = n->id + 1;
+    }
+    for (unsigned i = 0; i < n->count; i++)
+        ui_index(in, ui_child(n, i), n->screen_x, n->screen_y, visible);
+}
+static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
+{
+    if (!UI_CONTROL)
+        return;
+    if (!window->routing) {
+        window->routing = calloc(1, sizeof(ui_input));
+        if (!window->routing)
+            eng_error("UI routing allocation failed");
+    }
+    ui_input *in = window->routing;
+    in->window = window->id;
+    uint64_t prior = in->modal;
+    in->modal = in->count = 0;
+    for (size_t i = 0; i < count; i++)
+        ui_index(in, ui_nodes + roots[i], 0, 0, true);
+    if (prior != in->modal) {
+        size_t depth = in->depth;
+        while (depth && in->history[depth - 1].scope != in->modal)
+            depth--;
+        if (depth) {
+            in->depth = depth - 1;
+            ui_bookmark saved = in->history[in->depth];
+            ui_focus(in, saved.focus, saved.visible);
+        } else {
+            in->history =
+                eng_reserve(in->history, &in->history_capacity, in->depth + 1, sizeof(*in->history));
+            in->history[in->depth++] = (ui_bookmark){prior, in->focus, in->visible};
+            ui_focus(in, 0, true);
+            ui_traverse(in, 1, 0, 0);
+        }
+    }
+    if (in->focus) {
+        size_t i = 0;
+        while (i < in->count && in->order[i] != in->focus)
+            i++;
+        if (i == in->count || !ui_eligible(in, ui_owner(in->focus))) {
+            size_t start = in->cursor;
+            ui_focus(in, 0, true);
+            for (size_t j = 0; j < in->count; j++) {
+                uint64_t id = in->order[(start + j) % in->count];
+                if (ui_eligible(in, ui_owner(id)) && ui_owner(id)->style.control.role) {
+                    ui_focus(in, id, true);
+                    break;
+                }
+            }
+        } else
+            in->cursor = i;
+    }
+}
+static void ui_rehit(eng_window *window)
+{
+    if (!window->routing)
+        return;
+    ui_input *in = window->routing;
+    for (size_t i = 0; i < in->used; i++) {
+        ui_pointer *p = in->pointers + i;
+        if (!ui_eligible(in, ui_owner(p->owner)))
+            ui_change(in, &p->owner, 0);
+        ui_change(in, &p->hover, p->present ? ui_hit(in, p->x, p->y) : 0);
+    }
+}
+static void ui_request(ui_node *n, bool click, bool activate, float x, float y, int delta)
+{
+    ui_control c = n->style.control;
+    float value = c.value;
+    if (c.role == 3) {
+        float step = c.step > 0 ? c.step : 1;
+        if (delta)
+            value += delta * step;
+        else if (!activate || click) {
+            float knob = fminf(18, n->box.h);
+            float t = (x - n->screen_x - knob / 2) / fmaxf(1, n->box.w - knob);
+            value = c.min + roundf(t * (c.max - c.min) / step) * step;
+        }
+        value = fmaxf(c.min, fminf(c.max, value));
+    }
+    ui_actions = eng_reserve(ui_actions, &ui_action_capacity, ui_written + 1, sizeof(*ui_actions));
+    ui_actions[ui_written++] =
+        (ui_action){n->id, click, activate, x, y, click ? 1 : 0, value, .request = true};
+}
+static ui_action *ui_record_input(uint64_t token, unsigned kind)
+{
+    if (!token)
+        return NULL;
+    ui_actions = eng_reserve(ui_actions, &ui_action_capacity, ui_written + 1, sizeof(*ui_actions));
+    ui_action *a = ui_actions + ui_written++;
+    *a = (ui_action){.target = token - 1, .kind = kind};
+    return a;
+}
+static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, int kind)
+{
+    size_t i = 0;
+    while (i < in->used && in->pointers[i].device != device)
+        i++;
+    if (i == in->used) {
+        in->pointers = eng_reserve(in->pointers, &in->allocated, i + 1, sizeof(*in->pointers));
+        in->pointers[in->used++] = (ui_pointer){.device = device};
+    }
+    ui_pointer *p = in->pointers + i;
+    p->x = x;
+    p->y = y;
+    p->present = true;
+    uint64_t hit = ui_hit(in, x, y);
+    ui_change(in, &p->hover, hit);
+    if (kind == 1) {
+        ui_focus(in, hit, false);
+        ui_change(in, &p->owner, hit);
+    }
+    ui_node *n = ui_owner(p->owner);
+    size_t before = ui_written;
+    if (ui_eligible(in, n) && kind != 3) {
+        bool click = kind == 2 && hit == p->owner;
+        if (click || n->style.control.role == 3)
+            ui_request(n, click, click, x, y, 0);
+    }
+    unsigned event = kind == 1 ? 1 : kind == 2 ? 3 : kind == 3 ? 4 : 2;
+    ui_action *a =
+        before < ui_written ? ui_actions + before : ui_record_input(p->owner ? p->owner : hit, event);
+    if (a) {
+        a->kind = event;
+        a->x = x;
+        a->y = y;
+        a->device = device;
+        a->button = kind == 0 ? 0 : 1;
+        a->code = a->button;
+    }
+    if (kind >= 2) {
+        ui_change(in, &p->owner, 0);
+        if (device) {
+            ui_change(in, &p->hover, 0);
+            *p = in->pointers[--in->used];
+        }
+    }
+}
+static void ui_key_default(ui_input *in, SDL_Scancode code, bool down, bool shift, uint64_t device)
+{
+    ui_node *n = ui_owner(in->focus);
+    if (code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER) {
+        if (!ui_eligible(in, n))
+            return;
+        ui_focus(in, in->focus, true);
+        if (down && !in->key) {
+            in->key_code = code;
+            in->key_device = device;
+            ui_change(in, &in->key, in->focus);
+        } else if (!down && in->key == in->focus && in->key_code == code && in->key_device == device) {
+            ui_change(in, &in->key, 0);
+            ui_request(n, false, true, 0, 0, 0);
+        }
+        return;
+    }
+    if (!down)
+        return;
+    if (code == SDL_SCANCODE_TAB)
+        ui_traverse(in, shift ? -1 : 1, 0, 0);
+    int dx = (code == SDL_SCANCODE_RIGHT) - (code == SDL_SCANCODE_LEFT);
+    int dy = (code == SDL_SCANCODE_DOWN) - (code == SDL_SCANCODE_UP);
+    if (dx && n && n->style.control.role == 3) {
+        ui_focus(in, in->focus, true);
+        ui_request(n, false, false, 0, 0, dx);
+    } else if (dx || dy)
+        ui_traverse(in, 0, dx, dy);
+}
+static void ui_keyboard(ui_input *in, SDL_Scancode code, bool down, bool shift, uint64_t device)
+{
+    uint64_t token = in->focus;
+    size_t before = ui_written;
+    ui_key_default(in, code, down, shift, device);
+    ui_action *a =
+        before < ui_written ? ui_actions + before : ui_record_input(token ? token : in->focus, down ? 5 : 6);
+    if (a) {
+        a->kind = down ? 5 : 6;
+        a->device = device;
+        a->code = code;
+    }
+}
+static void ui_collect(SDL_Event *e)
+{
+    if (e->type == SDL_EVENT_GAMEPAD_ADDED) {
+        SDL_OpenGamepad(e->gdevice.which);
+        return;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED) {
+        SDL_Gamepad *pad = SDL_GetGamepadFromID(e->gdevice.which);
+        if (pad)
+            SDL_CloseGamepad(pad);
+        return;
+    }
+    SDL_Window *native = SDL_GetWindowFromEvent(e);
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP)
+        native = SDL_GetKeyboardFocus();
+    if (!native && eng_window_count == 1 &&
+        (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP))
+        native = eng_windows[0].native;
+    if (!native)
+        return;
+    eng_window *w = eng_find_native(SDL_GetWindowID(native));
+    if (!w || !w->routing)
+        return;
+    ui_records = eng_reserve(ui_records, &ui_record_capacity, ui_total + 1, sizeof(*ui_records));
+    ui_record *r = ui_records + ui_total++;
+    *r = (ui_record){
+        w->id, w->ui_input_scale, w->size.pixel_width / w->ui_scale, w->size.pixel_height / w->ui_scale, *e,
+        NULL};
+    if (e->type == SDL_EVENT_TEXT_INPUT || e->type == SDL_EVENT_TEXT_EDITING)
+        r->text = SDL_strdup(e->type == SDL_EVENT_TEXT_INPUT ? e->text.text : e->edit.text);
+}
+static void ui_route(ui_record *r)
+{
+    eng_window *w = eng_find_window(r->window);
+    if (!w || !w->routing)
+        return;
+    ui_input *in = w->routing;
+    ui_dispatch_window = in;
+    ui_prior_focus = in->focus;
+    ui_prior_visible = in->visible;
+    SDL_Event *e = &r->event;
+    float scale = r->scale;
+    switch (e->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        if (e->motion.which != SDL_TOUCH_MOUSEID)
+            ui_pointer_event(in, 0, e->motion.x * scale, e->motion.y * scale, 0);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e->button.which != SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT)
+            ui_pointer_event(in, 0, e->button.x * scale, e->button.y * scale, e->button.down ? 1 : 2);
+        break;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        ui_pointer_event(in, e->tfinger.fingerID + 1, e->tfinger.x * r->width, e->tfinger.y * r->height,
+                         e->type == SDL_EVENT_FINGER_DOWN       ? 1
+                         : e->type == SDL_EVENT_FINGER_UP       ? 2
+                         : e->type == SDL_EVENT_FINGER_CANCELED ? 3
+                                                                : 0);
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        if (e->key.down && e->key.scancode == SDL_SCANCODE_ESCAPE) {
+            ui_change(in, &in->key, 0);
+            for (size_t i = 0; i < in->used; i++) {
+                ui_record_input(in->pointers[i].owner, 4);
+                ui_change(in, &in->pointers[i].owner, 0);
+            }
+        }
+        if (!e->key.repeat)
+            ui_keyboard(in, e->key.scancode, e->key.down, e->key.mod & SDL_KMOD_SHIFT, e->key.which);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        SDL_Scancode code;
+        switch (e->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            code = SDL_SCANCODE_RETURN;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            code = SDL_SCANCODE_LEFT;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            code = SDL_SCANCODE_RIGHT;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            code = SDL_SCANCODE_UP;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            code = SDL_SCANCODE_DOWN;
+            break;
+        default:
+            return;
+        }
+        ui_keyboard(in, code, e->gbutton.down, false, e->gbutton.which);
+        break;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: {
+        float x = e->wheel.mouse_x * scale, y = e->wheel.mouse_y * scale;
+        ui_action *a = ui_record_input(ui_hit(in, x, y), 7);
+        if (a) {
+            a->x = x;
+            a->y = y;
+            a->dx = e->wheel.x;
+            a->dy = e->wheel.y;
+            a->device = e->wheel.which;
+        }
+        break;
+    }
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_TEXT_EDITING: {
+        bool editing = e->type == SDL_EVENT_TEXT_EDITING;
+        ui_action *a = ui_record_input(in->focus, editing ? 9 : 8);
+        if (a) {
+            a->text = r->text;
+            r->text = NULL;
+        }
+        break;
+    }
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        ui_record_input(in->focus, 10);
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (e->type != SDL_EVENT_WINDOW_MOUSE_LEAVE)
+            ui_record_input(in->focus, 11);
+        for (size_t i = 0; i < in->used; i++) {
+            ui_pointer *p = in->pointers + i;
+            p->present = false;
+            ui_change(in, &p->hover, 0);
+            if (e->type != SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+                ui_record_input(p->owner, 4);
+                ui_change(in, &p->owner, 0);
+            }
+        }
+        if (e->type != SDL_EVENT_WINDOW_MOUSE_LEAVE)
+            ui_change(in, &in->key, 0);
+        break;
+    }
+}

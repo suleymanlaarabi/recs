@@ -979,6 +979,29 @@ Like hooks, handlers accept a name with `as` and `before` / `after` constraints.
 
 Two `Hit(player, 10)` in the same batch remove 10 health in turn. If the first event requests `despawn player`, the second can still read `Health`: the despawn happens at the end of the batch. To make the structural effects of one event visible to the next, emit them from two ordered systems: they create two separate publications.
 
+### Entity-scoped events
+
+An entity or prefab can handle any event that declares a `target: entity`
+field. The payload binding is optional. Inside the body, `self` is the
+target handle. Anonymous entities use the same syntax.
+
+```ecs
+event Hit(target: entity, damage: u32)
+mut health: u32 = 75;
+player {
+    on Hit(hit) { health -= min(health, hit.damage); }
+}
+```
+
+Local handlers share one ordinary consumer per event type. Each payload
+is dispatched to its exact target before the next payload. Prefab handlers
+run before the instance's own handlers. Multiple handlers on one owner
+run in declaration order. Static targets use a compile-time match on entity
+handles. Shared templates use a private tag on their instances, including
+spawned instances. Handler bodies can read the payload, globals and
+components through `self`. Scene parameters and iteration variables are
+outside the handler scope. Scheduling clauses belong to top-level handlers.
+
 ### An event between two phases
 
 ```ecs
@@ -1495,6 +1518,88 @@ app : Window {
   Applications cannot write these results. UI draws after all camera views,
   ordered by increasing `z_index` then sibling order. Each subtree composites
   as a group. DPI conversion and shared-edge snapping happen at paint time.
+
+### Slots, bindings and controls
+
+The [settings panel](../examples/ui/02-settings/example.ecs) uses the same
+section prefab twice. A prefab may put `slot children` anywhere in its tree
+to place unqualified children and `slot actions` to place the contents of
+an `actions { ... }` group. Slot names are inherited and unique across the
+prefab hierarchy. A group introduces no entity. Empty slots insert nothing.
+Supplied children resolve arguments in the caller's scope and take their
+paths from the physical insertion parent. Without slots, children append.
+
+```ecs
+use ui;
+
+mut health: u32 = 75;
+prefab Section : Column {
+    Column { slot children }
+    footer : Row { slot actions }
+}
+app : Window {
+    screen : Root {
+        stats : Section {
+            Text { value: bind "{health} / 100" }
+            actions { reset : Button { label: "Reset" } }
+        }
+    }
+}
+on Activate(action) {
+    if action.target == app.screen.stats.footer.reset { health = 100; }
+}
+```
+
+- `bind expression` on an exposed property creates a typed projection and a
+  change-triggered update for its owner. The expression follows the purity,
+  optional access, dependency and equality rules of `derive`. Use a pure
+  helper with `if let` and a typed fallback for a source that can disappear.
+  The first update precedes layout. A binding lives with its owner.
+- A local initializer supersedes an inherited binding to the same field.
+  Writes to other fields remain legal. A write or structural command that
+  conflicts with an owned destination is an error. Dynamic alias checks run
+  at the access. Bindings cannot form cycles or consume `UiLayout` or
+  `UiClip`. Application systems can read the previously committed geometry.
+- The host publishes routed input before application updates. After
+  `Update`, `UiBindings` samples the published world once. Each changed
+  result updates its destination once. Later invalidations wait for the next
+  pass. Normal event batches and phase deadlines still apply. The engine
+  resolves presentation states, lays out the tree and presents each window.
+- A palette is an ordinary record. Use constants for fixed themes and
+  bindings for live values. Visual state blocks override individual
+  `background`, `color`, `opacity`, `outline` and `shadow` values. Precedence
+  increases from base through `hover`, `focus_visible`, `pressed`, `disabled`.
+  Overrides leave the bound base current. Focus outlines consume no space.
+- `hit` accepts `Auto`, `SelfOnly`, `Children`, `None` and `Both`. Decorative
+  nodes pass through by default. Pointer coordinates are logical pixels.
+  Hit testing uses the previous layout, stacking order and ancestor clips.
+  Capture keeps a slider dragging beyond its bounds. Escape, removal,
+  disability and window focus loss cancel the press.
+- An application can define `fn route_ui(record: &UiDispatch) -> UiResponse`.
+  It runs synchronously on the snapshotted path in `Capture`, `Target` and
+  `Bubble` order. The record carries the target, current node, local point,
+  input kind, device, code, delta and text. Return `stop_propagation` to skip
+  remaining nodes or `prevent_default` to suppress the action. An ordinary
+  buffered handler cannot change that decision.
+- `on HoverEnter { ... }` and `on HoverLeave { ... }` run when the first
+  pointer enters and the last pointer leaves a hit target. The visual
+  `hover { ... }` block works independently. Use `on Activate { ... }`
+  for a button across input devices or `on Click(click) { ... }` for
+  pointer-specific data.
+- A matching pointer release sends `Click(target, position, button)`.
+  `Button` emits `Activate(target)`. `Checkbox` proposes a new `checked`
+  state in `ToggleRequested(target, checked)`. `Slider` sends
+  `SliderRequested(target, value)` using `min`, `max` and `step`. The
+  application commits controlled values in ordinary handlers.
+- Tab and Shift+Tab traverse enabled controls. Arrow keys and the controller
+  D-pad use `focus_left`, `focus_right`, `focus_up` and `focus_down` links,
+  then nearest centers. Left and right adjust a focused slider. Space,
+  Enter and the controller's south button activate on release. A
+  `modal: true` subtree scopes input and restores previous focus on close.
+- `accessible_name` overrides the control label. On Linux, native programs
+  with controls use the `atk` and `atk-bridge-2.0` development packages.
+  The AT-SPI tree exposes roles, state, values, bounds and actions in logical
+  order. Assistive actions go through the control's ordinary event path.
 
 ### Input and host boundaries
 

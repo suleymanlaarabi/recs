@@ -1,0 +1,110 @@
+use engine;
+use ui;
+
+
+struct Palette(surface: Color, panel: Color, ink: Color, accent: Color)
+const night = Palette {#101624, #1d273b, #eef2ff, #397b72};
+const day = Palette {#e4edf4, #ffffff, #192642, #28645c};
+mut light = false;
+mut compact = false;
+mut music = true;
+mut volume: f32 = 65;
+mut health: u32 = 75;
+mut saved: f32 = 65;
+derive theme = if light { day } else { night };
+derive critical = health < 25u32;
+
+prefab Section(title: string) : Panel {
+    background: bind theme.panel
+    gap: 16 padding: 24
+    Text { value: title size: 22 weight: Bold }
+    Column { gap: 12 slot children }
+    footer : Row { gap: 12 justify: End slot actions }
+}
+
+prefab Primary : Button {
+    background: bind theme.accent
+    hover { background: #459488 }
+    pressed { background: #205951 }
+}
+
+app : Window {
+    size: {960, 720}
+    title: "Settings"
+    screen : Root {
+        background: bind theme.surface
+        color: bind theme.ink
+        padding: 32 gap: 24
+        Text { value: "Settings" size: 32 weight: Bold }
+        body : Row {
+            gap: 24 grow: 1
+            sidebar : Column {
+                width: bind if compact { 146 } else { 224 }
+                gap: 12
+                Text { value: "Appearance" weight: Bold size: 18 }
+                theme_switch : Button {
+                    label: bind if light { "Dark theme" } else { "Light theme" }
+                    on Activate { light = !light; }
+                }
+                density : Button {
+                    label: bind if compact { "Expand" } else { "Compact sidebar" }
+                    on Activate { compact = !compact; }
+                }
+            }
+            main : Column {
+                grow: 1 gap: 20
+                status : Section(title: "Health preview") {
+                    Text {
+                        value: bind "{health} / 100"
+                        color: bind if critical { #ef475e } else { theme.ink }
+                        size: 28 weight: Bold height: 40
+                    }
+                    actions {
+                        damage : Button {
+                            width: 60
+                            height: 48
+                            label: "− 1"
+                            accessible_name: "Decrease health"
+
+                            on Activate(action) {
+                                if health > 0 { health -= 1; }
+                            }
+                        }
+                        heal : Button {
+                            width: 60
+                            height: 48
+                            label: "+ 1"
+                            accessible_name: "Increase health"
+                            on Activate { if health < 100 { health += 1; } }
+                        }
+                        reset : Button {
+                            label: "Reset"
+                            on Activate { health = 75; }
+                        }
+                    }
+                }
+                audio : Section(title: "Audio") {
+                    enabled : Checkbox {
+                        label: "Music"
+                        checked: bind music
+                        on ToggleRequested(action) { music = action.checked; }
+                    }
+                    Text { value: bind "Volume   {volume}%" }
+                    level : Slider {
+                        accessible_name: "Music volume"
+                        value: bind volume
+                        disabled: bind !music
+                        on SliderRequested(action) { volume = action.value; }
+                    }
+                    actions {
+                        Text { value: bind "Applied volume   {saved}%" grow: 1 align_self: Center }
+                        apply : Primary {
+                            label: "Apply"
+                            on Activate { saved = volume; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

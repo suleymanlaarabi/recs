@@ -187,7 +187,7 @@ pub(super) fn emit(
     output: &mut String,
     images: &mut super::data::Images,
     enabled: [bool; BUILDERS.len()],
-) {
+) -> (usize, usize) {
     let mut mesh = Mesh::default();
     let mut ranges = [[(0, 0); LEVELS.len()]; BUILDERS.len()];
     for (shape, build) in BUILDERS.into_iter().enumerate() {
@@ -222,6 +222,7 @@ pub(super) fn emit(
         .iter()
         .flat_map(|index| index.to_le_bytes())
         .collect();
+    let sizes = (vertices.len(), indices.len());
     images.bytes(output, "eng_vertices", vertices);
     images.bytes(output, "eng_indices", indices);
     output.push_str("static const eng_range eng_mesh_ranges[][ENG_LODS] = {\n");
@@ -233,6 +234,7 @@ pub(super) fn emit(
         output.push_str("},\n");
     }
     output.push_str("};\n");
+    sizes
 }
 
 #[cfg(test)]

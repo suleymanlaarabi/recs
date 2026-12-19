@@ -49,6 +49,46 @@ typedef struct {
     uint8_t direction;
 } ui_font;
 typedef struct {
+    uint8_t role;
+    bool disabled, checked;
+    float value, min, max, step;
+    uint8_t hit;
+    const char *name;
+    bool modal;
+} ui_control;
+typedef struct {
+    ui_paint background, color;
+    float opacity;
+    ui_paint outline;
+    unsigned mask;
+    ui_shadow shadow;
+} ui_state;
+typedef struct {
+    uint64_t target;
+    bool click, activate;
+    float x, y;
+    uint16_t button;
+    float value;
+    uint32_t steps;
+    bool request;
+    uint32_t kind, code, hover;
+    uint64_t device;
+    float dx, dy;
+    char *text;
+} ui_action;
+typedef struct {
+    uint64_t current;
+    unsigned stage;
+    float x, y;
+} ui_step;
+ENG_API ui_step ui_route_step(uint32_t);
+ENG_API void ui_prevent(void);
+ENG_API bool ui_next(void);
+ENG_API ui_action ui_current(void);
+typedef struct {
+    uint64_t neighbors[4];
+    ui_control control;
+    ui_state states[4];
     ui_size dim;
     ui_spacing space;
     ui_flex flex;

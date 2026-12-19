@@ -25,6 +25,10 @@ fn capped(hp: u32, damage: u32) -> u32 {
 
 fn completions(case: &str, snippets: bool) -> Vec<CompletionItem> {
     let source = format!("{PRELUDE}{case}");
+    source_completions(&source, snippets)
+}
+
+fn source_completions(source: &str, snippets: bool) -> Vec<CompletionItem> {
     let offset = source.find('§').expect("cursor") as u32;
     let text = source.replacen('§', "", 1);
     let lines = Lines::new(&text, Encoding::Utf16);
@@ -33,6 +37,7 @@ fn completions(case: &str, snippets: bool) -> Vec<CompletionItem> {
         offset,
         lines: &lines,
         snippets,
+        path: None,
     })
 }
 
@@ -101,7 +106,11 @@ fn completion_edits_replace_the_typed_word() {
         assert_eq!(edit.new_text, insert, "{case}");
         assert_eq!(edit.range.end.character - edit.range.start.character, replaced, "{case}");
     }
-    assert!(labels("use engine;\nu§").iter().all(|l| l != "use"), "already imported");
+    // Local modules may follow `use engine;`, but only in the import block.
+    let item = source_completions("use engine;\nu§", false).into_iter().find(|item| item.label == "use");
+    assert_eq!(item.map(|item| edit(&item, "use").new_text.clone()).as_deref(), Some("use "), "after the engine import");
+    let items = source_completions("use engine;\nscreen {}\nu§", false);
+    assert!(items.iter().all(|item| item.label != "use"), "after a declaration");
     assert!(labels("system A { let use = 0; use §").iter().all(|l| l != "engine"), "`use` as a local");
 
     // Component access places the cursor after the closing bracket.
@@ -150,7 +159,7 @@ fn keyboard_completion_prefers_the_primary_window() {
     );
 
     let text = "use engine;\nscreen {}\nsystem Input { if key_down(Key.Up) || key_down(screen, Key.Up) {} }";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     for (argument, label) in [
         ("Key.Up)", "fn key_down(key: u16) -> bool"),
         ("screen, Key.Up)", "fn key_down(window: entity, key: u16) -> bool"),
@@ -163,7 +172,7 @@ fn keyboard_completion_prefers_the_primary_window() {
 #[test]
 fn semantic_tokens_and_hints_follow_name_resolution() {
     let text = "const limit = 3;\nsystem A { let n = limit; }\n";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     let lines = Lines::new(text, Encoding::Utf16);
     let legend = tokens::legend();
     let kinds: Vec<(&str, u32)> = tokens::encode(&ix, text, &lines, None)
@@ -176,7 +185,7 @@ fn semantic_tokens_and_hints_follow_name_resolution() {
     // Engine calls are default-library functions; only source bindings get hints.
     let demo = include_str!("../../examples/cube-demo.ecs");
     let text = format!("{demo}\nfn unused(button: u16) {{}}\n");
-    let ix = index::build(&text, None);
+    let ix = index::build(None, &text, None);
     let lines = Lines::new(&text, Encoding::Utf16);
     let uri = "file:///cube-demo.ecs".parse().unwrap();
     let diagnostics = diagnostics::convert(&uri, &text, &lines, &ix, &diagnostics::compile(&text));
@@ -241,7 +250,7 @@ fn line_index_round_trips_utf16_and_tracks_incremental_edits() {
 #[test]
 fn hover_rename_and_definitions_resolve_source_declarations() {
     let text = "// Health of an entity.\nstruct Health(value: u32 = 100)\nmut ratio = 1.5f32;\nsystem A { ratio += 1.0; }\n";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     let declaration = hover::hover(&ix, text, text.find("Health(").unwrap() as u32).unwrap();
     assert!(declaration.markdown.contains("struct Health(value: u32 = 100)"));
     assert!(declaration.markdown.contains("Health of an entity."));
@@ -249,7 +258,7 @@ fn hover_rename_and_definitions_resolve_source_declarations() {
     assert!(global.markdown.contains("mut ratio: f32"), "{}", global.markdown);
 
     let text = "struct Health(value: u32)\nevent Hit(damage: u32)\nsystem A { for hp: Health { hp.value += 1; } }\n";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     let at = text.find("Health").unwrap() as u32;
     assert!(matches!(nav::rename(&ix, at, "Hit"), Err(nav::RenameError::Conflict(_))));
     assert!(matches!(nav::rename(&ix, at, "system"), Err(nav::RenameError::Invalid(_))));
@@ -266,7 +275,7 @@ prefab Panel(span: u32 = 3) {
 }
 panel : Panel(span: 4) { width: 5 }
 ";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     for (usage, declaration, uses) in [("span: 4", "span: u32", 3), ("width: 5", "width\n", 2), ("span}", "span: u32", 3)] {
         let start = text.find(usage).unwrap() as u32;
         let expected = text.find(declaration).unwrap() as u32;
@@ -292,8 +301,73 @@ fn diagnostics_keep_compiler_codes_and_quick_fixes_suggest_names() {
     assert_eq!(&text[error.primary.start as usize..error.primary.end as usize], "missing");
 
     let text = "fn f(hp: u32, damage: u32) -> u32 {\n    return mni(hp, damage);\n}\n";
-    let ix = index::build(text, None);
+    let ix = index::build(None, text, None);
     let at = text.find("mni").unwrap() as u32;
     let titles: Vec<String> = actions::fixes(&ix, text, Span::new(at, at + 3)).into_iter().map(|f| f.title).collect();
     assert_eq!(titles, ["Replace with `min`", "Declare `fn mni(hp: u32, damage: u32)`"]);
+}
+
+#[test]
+fn scoped_events_and_expanded_child_completions() {
+    let scene = "app { screen { body { sidebar { play {} } main {} } } }\n";
+    for (path, expected) in [
+        ("app.", "screen"),
+        ("app.screen.", "body"),
+        ("app.screen.body.si", "sidebar"),
+        ("app.screen.body.sidebar.", "play"),
+    ] {
+        let items = labels(&format!("{scene}system A {{ let target = {path}§\n}}"));
+        assert!(
+            items.iter().any(|name| name == expected),
+            "{path}: {items:?}"
+        );
+        assert!(!items.iter().any(|name| name == "score"));
+    }
+    let slots = "prefab Section { footer { slot actions } }
+        app { panel : Section { actions { save {} } } }
+        system A { let target = app.panel.footer.§; }";
+    assert!(labels(slots).contains(&"save".to_owned()));
+    assert!(labels("owner { § }").contains(&"on Hit".to_owned()));
+    assert!(labels("owner { on § }").contains(&"Hit".to_owned()));
+    assert!(labels("owner { on Hit(msg) { score += msg.§").contains(&"damage".to_owned()));
+    assert!(labels("owner { on Hit(msg) { score += msg.§; } }").contains(&"damage".to_owned()));
+}
+
+#[test]
+fn settings_completion_uses_concrete_slot_and_event_types() {
+    let settings = include_str!("../../examples/ui/02-settings/example.ecs");
+    for (path, expected, excluded) in [
+        ("app.screen.body.", "sidebar", "damage"),
+        ("app.screen.body.sidebar.", "theme_switch", "main"),
+        ("app.screen.body.main.status.footer.", "damage", "apply"),
+        ("app.screen.body.main.audio.footer.", "apply", "damage"),
+    ] {
+        let case = format!("{settings}\nsystem Inspect {{ let target = {path}§; }}");
+        let items = source_completions(&case, true);
+        assert!(items.iter().any(|i| i.label == expected), "{path}");
+        assert!(!items.iter().any(|i| i.label == excluded), "{path}");
+    }
+    for (fragment, replacement, expected) in [
+        ("on Activate(action)", "on §(action)", "Activate"),
+        ("on Activate(action)", "on §(action)", "HoverEnter"),
+        ("action.checked", "action.§", "checked"),
+        ("action.value", "action.§", "value"),
+    ] {
+        let case = settings.replace(fragment, replacement);
+        let items = source_completions(&case, true);
+        assert!(
+            items.iter().any(|i| i.label == expected),
+            "{replacement} {expected}"
+        );
+    }
+    let text = format!(
+        "{settings}\nsystem Inspect {{ let button = app.screen.body.main.status.footer.damage; }}"
+    );
+    let ix = index::build(None, &text, None);
+    let Some(Destination::Source(span)) =
+        nav::definition(&ix, text.rfind("damage").unwrap() as u32)
+    else {
+        panic!("missing child definition");
+    };
+    assert_eq!(span.start as usize, text.find("damage : Button").unwrap());
 }

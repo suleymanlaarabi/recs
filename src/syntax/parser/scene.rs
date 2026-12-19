@@ -9,10 +9,14 @@ mod values;
 
 #[derive(Default)]
 pub struct Scenes {
+    reactive: std::collections::HashSet<ExprId>,
     pub roots: Vec<(usize, Rc<Scene>)>,
     pub spawns: Vec<(ExprId, Rc<Scene>)>,
-    paths: Vec<(Name, Vec<Name>)>,
+    pub paths: Vec<(Name, Vec<Name>)>,
     pub groups: Vec<Item>,
+    /// Expanded parent, source child name and concrete child, for editors.
+    pub children: HashMap<(Symbol, Symbol), Name>,
+    pub resolved: HashMap<ExprId, (ExprId, Name)>,
 }
 
 pub struct Scene {
@@ -24,6 +28,14 @@ pub struct Scene {
     pub entries: List<Entry>,
     pub children: Vec<Item>,
     pub aliases: Vec<Alias>,
+    pub handlers: Vec<SceneHandler>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SceneHandler {
+    pub event: Name,
+    pub binding: Option<Name>,
+    pub body: BlockId,
 }
 
 #[derive(Clone, Copy)]
@@ -33,7 +45,9 @@ pub struct Alias {
     pub field: Option<Name>,
 }
 
+#[derive(Clone)]
 pub enum Item {
+    Slot(Name),
     Entity(Rc<Scene>),
     With(Vec<Entry>, Vec<Item>),
     Repeat(Name, Iteration, Vec<Item>),
@@ -41,6 +55,7 @@ pub enum Item {
     If(ExprId, Vec<Item>, Vec<Item>),
 }
 
+#[derive(Clone)]
 pub enum Iteration {
     List(Vec<ExprId>),
     Range(ExprId, ExprId),
@@ -170,9 +185,32 @@ impl<T: TokenStream> Parser<'_, T> {
         let mark = self.ast.entries.mark();
         let mut children = Vec::new();
         let mut aliases = Vec::new();
+        let mut handlers = Vec::new();
         let parsed = self.nested(|p| {
             while !p.eat(Kind::RBrace) {
-                if p.scene_group_start() {
+                if p.partial && p.at(Kind::Eof) {
+                    let _ = p.expected::<()>("expected } to close the entity");
+                    break;
+                }
+                if p.eat(Kind::On) {
+                    let event = p.name()?;
+                    let binding = if p.eat(Kind::LParen) {
+                        let name = p.name()?;
+                        p.require(Kind::RParen, "expected ) after the event binding")?;
+                        Some(name)
+                    } else {
+                        None
+                    };
+                    let body = p.block()?;
+                    handlers.push(SceneHandler {
+                        event,
+                        binding,
+                        body,
+                    });
+                } else if p.word("slot") && p.next.kind == Kind::Name {
+                    p.bump();
+                    children.push(Item::Slot(p.name()?));
+                } else if p.scene_group_start() {
                     children.push(p.scene_group()?);
                 } else if prefab && p.word("expose") && p.next.kind == Kind::Name {
                     p.bump();
@@ -205,6 +243,19 @@ impl<T: TokenStream> Parser<'_, T> {
                 } else if p.at(Kind::Name) {
                     let name = p.name()?;
                     if p.at(Kind::LBrace)
+                        && p.ast.ui.is_some()
+                        && let Some((_, ty)) = [
+                            ("hover", "UiHover"),
+                            ("pressed", "UiPressed"),
+                            ("focus_visible", "UiFocusVisible"),
+                            ("disabled", "UiDisabled"),
+                        ]
+                        .into_iter()
+                        .find(|(key, _)| p.is(name, key))
+                    {
+                        let entry = p.presentation(name, ty)?;
+                        p.ast.entries.push(entry);
+                    } else if p.at(Kind::LBrace)
                         || p.at(Kind::LParen)
                             && (p.next.kind == Kind::RParen || p.ahead(2) == Kind::Colon)
                     {
@@ -238,6 +289,7 @@ impl<T: TokenStream> Parser<'_, T> {
             params,
             children,
             aliases,
+            handlers,
             entries,
         }))
     }
@@ -246,7 +298,7 @@ impl<T: TokenStream> Parser<'_, T> {
         match self.ahead(2) {
             Kind::LBrace => {
                 let text = &self.source[self.next.span(self.file).range()];
-                !matches!(text, "Vec3" | "Quat" | "Color")
+                !matches!(text, "Vec3" | "Quat" | "Color" | "bind")
             }
             Kind::LParen => match self.ahead(3) {
                 Kind::Name => self.ahead(4) == Kind::Colon,
@@ -259,7 +311,21 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn scene_entry(&mut self, start: u32, key: WorldKey) -> Parsed<Entry> {
         let value = if self.eat(Kind::Colon) {
-            Some(self.expr()?)
+            let value_start = self.current.start;
+            let reactive = self.word("bind");
+            if reactive {
+                self.bump();
+            }
+            let value = self.expr()?;
+            if reactive {
+                self.scenes.reactive.insert(value);
+            }
+            if self.partial {
+                self.ast
+                    .scene_values
+                    .insert(value, self.raw_span_from(value_start));
+            }
+            Some(value)
         } else {
             None
         };
@@ -283,7 +349,12 @@ impl<T: TokenStream> Parser<'_, T> {
             } else {
                 let name = self.name()?;
                 let base = self.prefab_base()?;
-                children.push(Item::Entity(self.scene(name, base, List::default(), false)?));
+                children.push(Item::Entity(self.scene(
+                    name,
+                    base,
+                    List::default(),
+                    false,
+                )?));
             }
         }
         Ok(children)

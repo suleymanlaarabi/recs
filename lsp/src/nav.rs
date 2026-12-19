@@ -13,6 +13,8 @@ pub fn symbol_at(ix: &Index, offset: u32) -> Option<(Target, Span)> {
 pub enum Destination {
     Source(Span),
     Engine(Option<DefId>),
+    /// A name in an imported file, in that file's offsets.
+    Import(std::path::PathBuf, Span),
 }
 
 pub fn definition(ix: &Index, offset: u32) -> Option<Destination> {
@@ -41,10 +43,11 @@ pub fn type_definition(ix: &Index, offset: u32) -> Option<Destination> {
 }
 
 fn location(ix: &Index, def: DefId) -> Destination {
-    if ix.def(def).library {
-        Destination::Engine(Some(def))
-    } else {
-        Destination::Source(ix.def(def).name_span)
+    let d = ix.def(def);
+    match &d.origin {
+        Some(origin) => Destination::Import(ix.imports[origin.file as usize].clone(), origin.name),
+        None if d.library => Destination::Engine(Some(def)),
+        None => Destination::Source(d.name_span),
     }
 }
 
@@ -73,7 +76,7 @@ pub enum RenameError {
 pub fn prepare_rename(ix: &Index, offset: u32) -> Option<Span> {
     let (target, span) = symbol_at(ix, offset)?;
     let name = match target {
-        Target::Def(def) if !ix.def(def).library => &ix.def(def).name,
+        Target::Def(def) if !ix.def(def).external() => &ix.def(def).name,
         Target::Local(local) => &ix.local(local).name,
         _ => return None,
     };
@@ -84,7 +87,7 @@ pub fn rename(ix: &Index, offset: u32, new_name: &str) -> Result<Vec<Span>, Rena
     let Some((target, _)) = symbol_at(ix, offset) else {
         return Err(RenameError::NotRenamable);
     };
-    if matches!(target, Target::Def(def) if ix.def(def).library) {
+    if matches!(target, Target::Def(def) if ix.def(def).external()) {
         return Err(RenameError::NotRenamable);
     }
     if !is_identifier(new_name) {

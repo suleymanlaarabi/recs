@@ -47,20 +47,18 @@ pub(crate) fn parse_selected<'a>(
 /// syntax errors are reported. Editor tooling uses this on incomplete code.
 /// A statement missing its terminator or a block missing its closing brace
 /// may still be kept for editor features.
+///
+/// Scenes are sampled rather than fully expanded: each scene loop runs its
+/// first iteration and each prefab expands its own children at its first
+/// instance, so every template is named and typed at a cost independent of
+/// the size of the initial world. Diagnostics of the expansion are those of
+/// the sample; `parse` reports them for the whole world.
 pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
-    let partial = |compact| {
-        let mut parser = run_files(source, true);
-        parser.compact = compact;
-        let source_count = parser.ast.declarations.len();
-        parser.append_engine();
-        let original_scenes = parser.expand_scenes();
-        parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
-        parser
-    };
-    let mut parser = partial(true);
-    if !parser.ast.expanded_ranges.is_empty() {
-        parser = partial(false);
-    }
+    let mut parser = run_files(source, true);
+    let source_count = parser.ast.declarations.len();
+    parser.append_engine();
+    let original_scenes = parser.expand_scenes();
+    parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
     (parser.ast, parser.diagnostics.finish())
 }
 
@@ -251,8 +249,27 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         std::mem::swap(&mut self.ast, &mut parser.ast);
         std::mem::swap(&mut self.symbols, &mut parser.symbols);
         parser.synthetic = Some(anchor);
+        parser.partial = self.partial;
         parser.ast.engine_start = parser.ast.declarations.len();
+        let first = parser.ast.expressions.len();
         parser.declarations();
+        // The optional synchronous routing function is resolved and type
+        // checked like a direct call in the library dispatch system.
+        if parser.ast.ui.is_some()
+            && let Some(&symbol) = parser.symbols.get("route_ui")
+            && parser.ast.declarations[..parser.ast.engine_start]
+                .iter()
+                .any(|d| matches!(d.kind,Decl::Function{name,..} if name.symbol==symbol))
+        {
+            let default = parser.symbols["__engine_route_default"];
+            for expr in &mut parser.ast.expressions[first..] {
+                if let Expr::Name(name) = &mut expr.kind
+                    && name.symbol == default
+                {
+                    name.symbol = symbol;
+                }
+            }
+        }
         assert!(
             parser.diagnostics.finish().is_empty(),
             "invalid engine declarations"

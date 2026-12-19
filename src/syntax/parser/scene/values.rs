@@ -240,6 +240,12 @@ impl<T: TokenStream> Parser<'_, T> {
                 span: key.span,
                 ..alias.component
             };
+            if self.scenes.reactive.contains(&value) {
+                if !records.iter().any(|(n, _)| n.symbol == component.symbol) {
+                    records.push((component, Vec::new()));
+                }
+                continue;
+            }
             if self.ast.ui.is_some() {
                 value = self.ui_value(component, alias.field, value);
                 entry.value = Some(value);

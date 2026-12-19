@@ -2,13 +2,20 @@ use super::values::Bindings;
 use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
+mod handlers;
+use handlers::HandlerOwner;
+
 const MAX_ENTITIES: usize = 1_000_000;
 const MAX_ITERATIONS: usize = 1_000_000;
 
 #[derive(Default)]
 struct Expansion {
+    slot_names: HashMap<Symbol, HashMap<Symbol, Name>>,
+    insertions: Vec<Insertions>,
     prefabs: HashMap<Symbol, Rc<Scene>>,
     paths: HashMap<(Symbol, Symbol), Name>,
+    handlers: Vec<(SceneHandler, HandlerOwner)>,
+    tags: HashMap<Span, Name>,
     parent: Option<Name>,
     active: Vec<Symbol>,
     count: usize,
@@ -31,6 +38,15 @@ struct Expansion {
     sets: Vec<InstanceSet>,
     /// Whether a prefab's children mention `self`, by prefab name.
     uses_self: HashMap<Symbol, bool>,
+    /// Prefabs whose own children a partial parse has expanded once.
+    sampled: std::collections::HashSet<Symbol>,
+}
+
+struct Insertions {
+    items: HashMap<Span, Vec<Item>>,
+    bindings: Bindings,
+    caller: bool,
+    depth: usize,
 }
 
 #[derive(Default)]
@@ -93,15 +109,17 @@ fn component(entry: &Entry) -> Option<Symbol> {
 
 impl<T: TokenStream> Parser<'_, T> {
     pub(in crate::syntax::parser) fn expand_scenes(&mut self) -> Scenes {
-        let scenes = std::mem::take(&mut self.scenes);
-        if !self.diagnostics.is_empty() {
+        let mut scenes = std::mem::take(&mut self.scenes);
+        if !self.partial && !self.diagnostics.is_empty() {
             return scenes;
         }
         if self.ast.engine.is_none()
+            && scenes.reactive.is_empty()
             && scenes.paths.is_empty()
             && scenes.groups.is_empty()
             && scenes.roots.iter().all(|(_, s)| {
                 s.children.is_empty()
+                    && s.handlers.is_empty()
                     && s.aliases.is_empty()
                     && s.args.is_empty()
                     && self.ast.fields(s.params).is_empty()
@@ -110,7 +128,7 @@ impl<T: TokenStream> Parser<'_, T> {
             && scenes
                 .spawns
                 .iter()
-                .all(|(_, s)| s.children.is_empty() && s.args.is_empty())
+                .all(|(_, s)| s.children.is_empty() && s.handlers.is_empty() && s.args.is_empty())
             && !scenes
                 .roots
                 .iter()
@@ -118,6 +136,7 @@ impl<T: TokenStream> Parser<'_, T> {
         {
             return scenes;
         }
+        self.scenes.reactive.clone_from(&scenes.reactive);
         let mut expansion = Expansion::default();
         for (_, node) in self.ast.declarations() {
             if let Decl::Struct { name, fields } = node.kind {
@@ -132,8 +151,11 @@ impl<T: TokenStream> Parser<'_, T> {
         let original = self.ast.declarations.len();
         for &(index, ref scene) in &scenes.roots {
             if matches!(self.ast.declarations[index].kind, Decl::Prefab { .. }) {
-                self.prepare_prefab(&expansion, index, scene);
-            } else {
+                self.prepare_prefab(&mut expansion, index, scene);
+            }
+        }
+        for &(index, ref scene) in &scenes.roots {
+            if !matches!(self.ast.declarations[index].kind, Decl::Prefab { .. }) {
                 let mut entities = Vec::new();
                 self.instantiate(&mut expansion, &mut entities, scene, &Scope::default());
                 self.install(entities, Some(index));
@@ -194,7 +216,11 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
-        self.resolve_paths(&expansion, &scenes.paths);
+        self.install_handlers(&expansion.handlers);
+        self.resolve_paths(&expansion, &scenes.paths, &mut scenes.resolved);
+        if self.partial {
+            scenes.children = expansion.paths;
+        }
         if self.ast.engine.is_some() {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
@@ -230,7 +256,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    fn prepare_prefab(&mut self, expansion: &Expansion, index: usize, scene: &Scene) {
+    fn prepare_prefab(&mut self, expansion: &mut Expansion, index: usize, scene: &Scene) {
         for alias in &scene.aliases {
             let Some(&fields) = expansion.records.get(&alias.component.symbol) else {
                 self.issue(alias.component.span, "expose requires a component type");
@@ -246,12 +272,37 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.issue(field.span, "unknown exposed component field");
             }
         }
+        let mut slots = HashMap::new();
         let mut aliases = Vec::new();
         let mut current = Some(scene);
         let mut seen = std::collections::HashSet::new();
         while let Some(prefab) = current {
             if !seen.insert(prefab.name.symbol) {
                 return;
+            }
+            let mut pending = prefab.children.iter().collect::<Vec<_>>();
+            while let Some(item) = pending.pop() {
+                match item {
+                    Item::Slot(name) => {
+                        if let Some(first) = slots.insert(name.symbol, *name) {
+                            self.diagnostics.push(
+                                Diagnostic::new(
+                                    "E209",
+                                    name.span,
+                                    "duplicate slot in prefab hierarchy",
+                                )
+                                .note(first.span, "other insertion point")
+                                .note(scene.name.span, "while expanding this prefab"),
+                            );
+                        }
+                    }
+                    Item::Entity(child) => pending.extend(&child.children),
+                    Item::Repeat(_, _, items) | Item::With(_, items) => pending.extend(items),
+                    Item::If(_, a, b) => {
+                        pending.extend(a);
+                        pending.extend(b);
+                    }
+                }
             }
             for &alias in &prefab.aliases {
                 if aliases
@@ -265,6 +316,9 @@ impl<T: TokenStream> Parser<'_, T> {
             current = prefab
                 .base
                 .and_then(|base| expansion.prefabs.get(&base.symbol).map(Rc::as_ref));
+        }
+        if !slots.is_empty() {
+            expansion.slot_names.insert(scene.name.symbol, slots);
         }
         let entries = if self.ast.fields(scene.params).is_empty() && scene.args.is_empty() {
             if aliases.is_empty() {
@@ -282,7 +336,12 @@ impl<T: TokenStream> Parser<'_, T> {
         };
     }
 
-    fn resolve_paths(&mut self, expansion: &Expansion, paths: &[(Name, Vec<Name>)]) {
+    fn resolve_paths(
+        &mut self,
+        expansion: &Expansion,
+        paths: &[(Name, Vec<Name>)],
+        resolved: &mut HashMap<ExprId, (ExprId, Name)>,
+    ) {
         if expansion.paths.is_empty() && paths.is_empty() {
             return;
         }
@@ -292,6 +351,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 && let Expr::Name(parent) = self.ast.expression(base).kind
                 && let Some(child) = expansion.paths.get(&(parent.symbol, field.symbol))
             {
+                if self.partial {
+                    resolved.insert(ExprId::from_index(i), (base, field));
+                }
                 self.ast.expressions[i].kind = Expr::Name(Name {
                     span: node.span,
                     ..*child
@@ -494,6 +556,56 @@ impl<T: TokenStream> Parser<'_, T> {
         if chain.is_empty() && !scene.args.is_empty() {
             self.issue(scene.name.span, "arguments require a parameterized prefab");
         }
+        if !self.scenes.reactive.is_empty() {
+            let mut active = Vec::new();
+            for (layer, env) in chain
+                .iter()
+                .rev()
+                .map(|(p, b)| (p.as_ref(), b))
+                .chain([(scene, &scope.bindings)])
+            {
+                let mut seen = std::collections::HashSet::new();
+                for entry in self.ast.entries(layer.entries).to_vec() {
+                    let Some(key) = component(&entry) else {
+                        continue;
+                    };
+                    let reactive = entry.value.filter(|v| self.scenes.reactive.contains(v));
+                    let Some(alias) = instance.aliases.iter().find(|a| a.name.symbol == key) else {
+                        active.retain(|(a, _, _): &(Alias, _, _)| a.component.symbol != key);
+                        if reactive.is_some() {
+                            self.issue(entry.span, "bind requires an exposed property");
+                        }
+                        continue;
+                    };
+                    let destination = (
+                        alias.component.symbol,
+                        alias.field.map(|field| field.symbol),
+                    );
+                    if seen
+                        .iter()
+                        .any(|&(component, field): &(Symbol, Option<Symbol>)| {
+                            component == destination.0
+                                && (field.is_none() || destination.1.is_none())
+                        })
+                        || !seen.insert(destination)
+                    {
+                        self.issue(entry.span, "duplicate property assignment");
+                    }
+                    active.retain(|(a, _, _)| {
+                        a.component.symbol != destination.0
+                            || (a.field.is_some()
+                                && destination.1.is_some()
+                                && a.field.map(|field| field.symbol) != destination.1)
+                    });
+                    if let Some(value) = reactive {
+                        active.push((*alias, self.substitute(value, env), entry.span));
+                    }
+                }
+            }
+            for (alias, value, span) in active {
+                self.property_system(&mut instance.entries, alias, value, span);
+            }
+        }
         let mut inherited = Vec::new();
         for (prefab, bindings) in chain.into_iter().rev() {
             let specialized = !bindings.is_empty() || !prefab.args.is_empty();
@@ -505,6 +617,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 Self::overlay(&mut inherited, entries);
             }
+            self.collect_handlers(expansion, &prefab, root, true, &mut instance.entries);
             if !prefab.children.is_empty() {
                 let mut bindings = bindings;
                 // `self` in a prefab's descendants names the instance root.
@@ -545,6 +658,9 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         Self::overlay(&mut instance.entries, entries);
+        if self.ast.ui.is_some() && !instance.aliases.is_empty() {
+            self.materialize_paints(&mut instance.entries, &inherited, scene.name.span);
+        }
         instance
     }
 
@@ -665,9 +781,130 @@ impl<T: TokenStream> Parser<'_, T> {
             if let WorldKey::Pair { target, .. } = &mut entry.key {
                 *target = self.substitute(*target, bindings);
             }
-            entry.value = entry.value.map(|v| self.substitute(v, bindings));
+            entry.value = entry.value.map(|v| {
+                if self.scenes.reactive.contains(&v) {
+                    v
+                } else {
+                    self.substitute(v, bindings)
+                }
+            });
         }
         self.properties(entries, aliases)
+    }
+
+    // A private tag scopes the projection and reaction to this property owner.
+    fn property_system(
+        &mut self,
+        entries: &mut Vec<Entry>,
+        alias: Alias,
+        value: ExprId,
+        span: Span,
+    ) {
+        if self.ast.ui.is_none() {
+            self.issue(span, "UI bindings require use ui");
+            return;
+        }
+        for key in ["UiLayout", "UiClip"] {
+            if let Some(&symbol) = self.symbols.get(key)
+                && self.mentions(value, symbol)
+            {
+                self.issue(span, "a UI binding cannot read layout outputs");
+            }
+        }
+        let component = alias.component;
+        let field = alias.field.unwrap_or(alias.name);
+        let value = self.ui_value(component, alias.field, value);
+        let tag = self.fresh(span);
+        let projection = self.fresh(span);
+        let output = self.fresh(span);
+        let input = self.fresh(span);
+        let name = self.fresh(span);
+        self.ast
+            .ui_bindings
+            .push((tag.symbol, projection.symbol, name.symbol));
+        let term = |ty, binding| QueryTerm {
+            span,
+            binding,
+            borrow: None,
+            filter: Filter::Required,
+            selector: Selector::Name(ty),
+        };
+        entries.push(Entry {
+            span,
+            key: WorldKey::Component(tag),
+            value: None,
+        });
+        self.ast.declarations.push(Node {
+            span,
+            kind: Decl::Tag { name: tag },
+        });
+        let query = if let Some(&symbol) = self.symbols.get("self")
+            && self.mentions(value, symbol)
+        {
+            let entity = self.known_name("entity", span);
+            self.ast
+                .terms
+                .store([term(entity, Some(Name { symbol, span })), term(tag, None)])
+        } else {
+            self.ast.terms.store([term(tag, None)])
+        };
+        let fields = self.ast.values.store([ValueField {
+            name: Some(field),
+            value,
+        }]);
+        self.ast.declarations.push(Node {
+            span,
+            kind: Decl::Projection {
+                name: projection,
+                query,
+                fields,
+            },
+        });
+        let query = self.ast.terms.store([
+            term(tag, None),
+            term(projection, Some(input)),
+            term(component, Some(output)),
+        ]);
+        let base = self.node(span, Expr::Name(input));
+        let sources = self.ast.args.store([base]);
+        let condition = self.node(span, Expr::Changed(sources));
+        let base = self.node(span, Expr::Name(input));
+        let value = self.node(span, Expr::Member { base, field });
+        let base = self.node(span, Expr::Name(output));
+        let target = if alias.field.is_some() {
+            self.node(span, Expr::Member { base, field })
+        } else {
+            base
+        };
+        let stmt = StmtId::from_index(self.ast.statements.len());
+        self.ast.statements.push(Node {
+            span,
+            kind: Stmt::Assign {
+                target,
+                op: Assign::Set,
+                value,
+            },
+        });
+        let body = BlockId::from_index(self.ast.blocks.len());
+        self.ast.blocks.push(Node {
+            span,
+            kind: self.ast.instructions.store([stmt]),
+        });
+        let phase = self.known_name("UiBindings", span);
+        let schedule = Schedule {
+            phase: Some(phase),
+            query: Some(query),
+            condition: Some(condition),
+            ..Schedule::default()
+        };
+        self.ast.declarations.push(Node {
+            span,
+            kind: Decl::System {
+                name,
+                schedule,
+                body,
+            },
+        });
     }
 
     fn instantiate(
@@ -681,7 +918,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if expansion.exhausted {
             return;
         }
-        if expansion.active.len() >= 48 {
+        if expansion.active.len() >= 48 || expansion.insertions.len() >= 48 {
             self.issue(span, "prefab nesting limit reached");
             return;
         }
@@ -712,6 +949,11 @@ impl<T: TokenStream> Parser<'_, T> {
             scene.name
         };
         let mut instance = self.instance(expansion, scene, base, scope, name);
+        let shared = expansion.constructor.is_some()
+            || !expansion.active.is_empty()
+            || !scope.bindings.is_empty()
+            || expansion.in_set;
+        self.collect_handlers(expansion, scene, name, shared, &mut instance.entries);
         let mut kind = ParentKind::Other;
         if self.ast.ui.is_some() {
             let mut cursor = base;
@@ -786,10 +1028,62 @@ impl<T: TokenStream> Parser<'_, T> {
             base: instance.base,
             entries: instance.entries,
         });
+        let slots = base.and_then(|b| expansion.slot_names.get(&b.symbol));
+        let slotted = slots.is_some();
+        if let Some(slots) = slots {
+            let mut inserts = HashMap::new();
+            for slot in slots.values() {
+                inserts.insert(slot.span, Vec::new());
+            }
+            for item in &scene.children {
+                if let Item::Entity(group) = item
+                    && group.base.is_none()
+                {
+                    if let Some(slot) = slots.get(&group.name.symbol) {
+                        if self.anonymous_base(expansion, group)
+                            || !group.args.is_empty()
+                            || !group.handlers.is_empty()
+                            || !self.ast.entries(group.entries).is_empty()
+                        {
+                            self.issue(group.span, "ambiguous slot group or misplaced properties");
+                        } else {
+                            inserts
+                                .get_mut(&slot.span)
+                                .unwrap()
+                                .extend_from_slice(&group.children);
+                        }
+                        continue;
+                    }
+                    if !self.anonymous_base(expansion, group) && !self.is(group.name, "_") {
+                        self.issue(group.span, "unknown named slot group");
+                        continue;
+                    }
+                }
+                if let Some(slot) = slots.values().find(|s| self.is(**s, "children")) {
+                    inserts.get_mut(&slot.span).unwrap().push(item.clone());
+                } else {
+                    let span = match item {
+                        Item::Entity(child) => child.span,
+                        _ => scene.span,
+                    };
+                    self.issue(span, "unplaced child: prefab has no children slot");
+                }
+            }
+            expansion.insertions.push(Insertions {
+                items: inserts,
+                bindings: scope.bindings.clone(),
+                caller: scope.caller,
+                depth: expansion.active.len(),
+            });
+        }
         for (prefab, bindings) in instance.children {
+            // A partial parse samples each template; slots carry caller items.
+            if self.partial && !slotted && !expansion.sampled.insert(prefab.name.symbol) {
+                continue;
+            }
             if expansion.active.contains(&prefab.name.symbol) {
                 self.issue(span, "recursive prefab children");
-                return;
+                continue;
             }
             expansion.active.push(prefab.name.symbol);
             let children = Scope {
@@ -802,7 +1096,9 @@ impl<T: TokenStream> Parser<'_, T> {
             self.items(expansion, entities, &prefab.children, &children);
             expansion.active.pop();
         }
-        if !scene.children.is_empty() {
+        if slotted {
+            expansion.insertions.pop();
+        } else if !scene.children.is_empty() {
             let children = Scope {
                 kind,
                 parent: Some(name),
@@ -837,6 +1133,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut exprs = Vec::new();
         while let Some(item) = pending.pop() {
             match item {
+                Item::Slot(_) => {}
                 Item::Entity(scene) => {
                     exprs.extend(scene.args.iter().map(|arg| arg.value));
                     for entry in self.ast.entries(scene.entries) {
@@ -874,6 +1171,10 @@ impl<T: TokenStream> Parser<'_, T> {
                         return true;
                     }
                 }
+                Expr::Access {
+                    key: WorldKey::Component(name),
+                    ..
+                } if name.symbol == symbol => return true,
                 Expr::Group(v)
                 | Expr::Unary { arg: v, .. }
                 | Expr::Cast { value: v, .. }
@@ -936,6 +1237,29 @@ impl<T: TokenStream> Parser<'_, T> {
                 return;
             }
             match item {
+                Item::Slot(slot) => {
+                    let Some(frame) = expansion
+                        .insertions
+                        .iter()
+                        .rev()
+                        .find(|f| f.items.contains_key(&slot.span))
+                    else {
+                        self.issue(slot.span, "slot declarations require a prefab");
+                        continue;
+                    };
+                    let items = frame.items[&slot.span].clone();
+                    let insertion = Scope {
+                        kind: scope.kind,
+                        parent: scope.parent,
+                        bindings: frame.bindings.clone(),
+                        caller: frame.caller,
+                        defaults: scope.defaults.clone(),
+                    };
+                    // A caller can explicitly nest the same slotted prefab.
+                    let suspended = expansion.active.split_off(frame.depth);
+                    self.items(expansion, entities, &items, &insertion);
+                    expansion.active.extend(suspended);
+                }
                 Item::Entity(scene) => self.instantiate(expansion, entities, scene, scope),
                 Item::With(defaults, children) => {
                     let mut entries = scope.defaults.clone();
@@ -1028,6 +1352,12 @@ impl<T: TokenStream> Parser<'_, T> {
                         caller: scope.caller,
                         defaults: scope.defaults.clone(),
                         bindings: scope.bindings.clone(),
+                    };
+                    // A partial parse samples the first iteration.
+                    let values = if self.partial {
+                        &values[..values.len().min(1)]
+                    } else {
+                        values
                     };
                     for &value in values {
                         expansion.iterations += 1;
@@ -1179,6 +1509,7 @@ impl<T: TokenStream> Parser<'_, T> {
     // A named entity repeated by a loop is a duplicate declaration.
     fn anonymous(&self, expansion: &Expansion, items: &[Item]) -> bool {
         items.iter().all(|item| match item {
+            Item::Slot(_) => false,
             Item::Entity(scene) => {
                 self.is(scene.name, "_") || self.anonymous_base(expansion, scene)
             }

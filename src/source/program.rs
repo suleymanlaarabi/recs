@@ -1,5 +1,5 @@
 use super::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, SourceFile, Span, render_diagnostics};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -27,17 +27,53 @@ impl Program {
         &self.paths
     }
 
-    /// Breadth-first discovery gives stable declaration order without recursive I/O.
+    /// Each linked file and the offset of its first byte in the linked text.
+    pub fn files(&self) -> impl Iterator<Item = (&Path, usize)> {
+        self.paths
+            .iter()
+            .zip(&self.files)
+            .map(|(path, file)| (path.as_path(), file.start))
+    }
+
     pub fn load(entry: impl AsRef<Path>) -> Result<Self, String> {
-        let mut paths = vec![entry.as_ref().to_owned()];
+        Self::link(vec![entry.as_ref().to_owned()], None, &mut |_, source, diagnostic| {
+            Err(render(source, diagnostic))
+        })
+    }
+
+    /// Links an editor buffer first, so its offsets stay unchanged, then the
+    /// entry file of the program it belongs to. Imports the buffer cannot
+    /// resolve are returned and left out; those of other files are left out.
+    pub fn open(path: &Path, text: String) -> Result<(Self, Vec<Diagnostic>), String> {
+        let mut paths = vec![path.to_owned()];
+        paths.extend(entry_of(path));
+        let mut unresolved = Vec::new();
+        let program = Self::link(paths, Some(text), &mut |file, _, diagnostic| {
+            if file == 0 {
+                unresolved.push(diagnostic);
+            }
+            Ok(())
+        })?;
+        Ok((program, unresolved))
+    }
+
+    /// Breadth-first discovery gives stable declaration order without recursive I/O.
+    fn link(
+        mut paths: Vec<PathBuf>,
+        mut first: Option<String>,
+        unresolved: &mut dyn FnMut(usize, &Source<'_>, Diagnostic) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let mut files = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<_> = paths.iter().filter_map(|path| path.canonicalize().ok()).collect();
         let mut text = String::new();
         let mut first_line = 0;
         while files.len() < paths.len() {
             let path = paths[files.len()].clone();
             let name = path.to_string_lossy();
-            let part = read_text(&path)?;
+            let part = match first.take() {
+                Some(part) => part,
+                None => read_text(&path)?,
+            };
             let source = Source::new(FILE, &name, &part).map_err(|_| size_error(&name))?;
             let start = text.len() + usize::from(!files.is_empty());
             if start + part.len() > MAX_SOURCE_BYTES {
@@ -46,25 +82,21 @@ impl Program {
             let mut imports_end = start;
             for span in crate::syntax::imports(&source) {
                 imports_end = start + span.end as usize;
-                if seen.is_empty() {
-                    seen.insert(
-                        path.canonicalize()
-                            .map_err(|error| format!("error[E003] — {name}: {error}"))?,
-                    );
-                }
                 let target = path.with_file_name(format!("{}.ecs", &part[span.range()]));
-                let key = target.canonicalize().map_err(|error| {
-                    render(
-                        &source,
-                        Diagnostic::new(
+                match target.canonicalize() {
+                    Ok(key) => {
+                        if seen.insert(key) {
+                            paths.push(target);
+                        }
+                    }
+                    Err(error) => {
+                        let diagnostic = Diagnostic::new(
                             "E208",
                             span,
                             format!("cannot resolve {}: {error}", target.display()),
-                        ),
-                    )
-                })?;
-                if seen.insert(key) {
-                    paths.push(target);
+                        );
+                        unresolved(files.len(), &source, diagnostic)?;
+                    }
                 }
             }
             files.push(SourceFile {
@@ -85,6 +117,46 @@ impl Program {
         }
         Ok(Self { text, files, paths })
     }
+}
+
+/// The sibling that imports `path`, directly or not, and that no sibling
+/// imports: the entry file of the program `path` belongs to.
+fn entry_of(path: &Path) -> Option<PathBuf> {
+    let module = path.file_stem()?.to_str()?;
+    let mut importers: HashMap<String, Vec<String>> = HashMap::new();
+    for entry in std::fs::read_dir(path.parent()?).ok()?.flatten() {
+        let sibling = entry.path();
+        let Some(name) = sibling.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if sibling.extension() != Some("ecs".as_ref()) || name == module {
+            continue;
+        }
+        let Ok(text) = read_text(&sibling) else {
+            continue;
+        };
+        let Ok(source) = Source::new(FILE, "", &text) else {
+            continue;
+        };
+        for span in crate::syntax::imports(&source) {
+            importers
+                .entry(text[span.range()].to_owned())
+                .or_default()
+                .push(name.to_owned());
+        }
+    }
+    let mut seen = HashSet::from([module.to_owned()]);
+    let mut queue = vec![module.to_owned()];
+    let mut entries = Vec::new();
+    while let Some(name) = queue.pop() {
+        match importers.get(&name) {
+            Some(names) => queue.extend(names.iter().filter(|n| seen.insert((*n).clone())).cloned()),
+            None if name != module => entries.push(name),
+            None => {}
+        }
+    }
+    let entry = entries.into_iter().min()?;
+    Some(path.with_file_name(format!("{entry}.ecs")))
 }
 
 fn read_text(path: &Path) -> Result<String, String> {

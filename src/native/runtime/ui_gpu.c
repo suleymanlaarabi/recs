@@ -345,6 +345,7 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     ui_layout b = n->box;
     if (s->appearance.visibility || !s->appearance.opacity)
         return;
+    n->paint_order = ++ui_paint_order;
     float k = v->scale, x = px + b.x * k, y = py + b.y * k;
     float w = roundf(x + b.w * k) - roundf(x), h = roundf(y + b.h * k) - roundf(y);
     bool group = s->appearance.opacity < 1, prior = v->clear;
@@ -375,6 +376,16 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         ui_rgba(shadow.stroke, s->shadow.color);
         ui_emit(v, shadow, 0, true);
     }
+    if (n->outline.a) {
+        ui_quad ring = q;
+        for (int i = 0; i < 4; i++) {
+            ring.rect[i] += (i < 2 ? -4 : 8) * k;
+            ring.radius[i] += 4 * k;
+            ring.border[i] = 2 * k;
+        }
+        ui_rgba(ring.stroke, n->outline);
+        ui_emit(v, ring, 0, true);
+    }
     ui_rgba(q.fill, s->bg);
     ui_rgba(q.stroke, s->border.color);
     bool visible = w > 0 && h > 0 && (s->bg.a || s->border.color.a);
@@ -382,6 +393,38 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         uint32_t idx = ui_emit(v, q, 0, visible);
         if (s->appearance.overflow || s->image)
             clip = idx;
+    }
+    if (s->control.role == 2 || s->control.role == 3) {
+        ui_control c = s->control;
+        float size = fminf(18 * k, h), track = fmaxf(0, w - size);
+        float t = c.max > c.min ? fminf(1, fmaxf(0, (c.value - c.min) / (c.max - c.min))) : 0;
+        ui_quad knob = {.rect = {x + (c.role == 2 ? 14 * k : track * t), y + (h - size) / 2, size, size},
+                        .clip = clip};
+        for (int i = 0; i < 4; i++) {
+            knob.radius[i] = (c.role == 2 ? 4 * k : size / 2);
+            knob.border[i] = 2 * k;
+        }
+        ui_rgba(knob.stroke, n->color);
+        if (c.role == 3) {
+            ui_quad progress = q;
+            progress.rect[2] = size + track * t;
+            for (int i = 0; i < 4; i++)
+                progress.radius[i] = fminf(progress.radius[i], progress.rect[2] / 2);
+            ui_paint tint = n->color;
+            tint.a /= 3;
+            ui_rgba(progress.fill, tint);
+            ui_emit(v, progress, 0, true);
+            ui_rgba(knob.fill, n->color);
+        }
+        ui_emit(v, knob, 0, true);
+        if (c.role == 2 && c.checked && size > 9 * k) {
+            for (int i = 0; i < 4; i++) {
+                knob.rect[i] += (i < 2 ? 4 : -8) * k;
+                knob.radius[i] = 2 * k;
+            }
+            ui_rgba(knob.fill, n->color);
+            ui_emit(v, knob, 0, true);
+        }
     }
 #if UI_TEXT
     if (s->text)

@@ -196,10 +196,16 @@ pub enum QueryTarget {
 #[derive(Clone, Copy, Debug)]
 pub enum Selector {
     Name(Name),
-    Pair { relation: Name, target: QueryTarget },
+    Pair {
+        relation: Name,
+        target: QueryTarget,
+    },
     /// `binding: Component of Relation` reads a component of the target of
     /// the source's pair.
-    Lookup { component: Name, relation: Name },
+    Lookup {
+        component: Name,
+        relation: Name,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -421,6 +427,8 @@ pub enum Stmt {
         body: BlockId,
     },
     Match {
+        /// Internal matches on static entity handles have an implicit no-op default.
+        entity_dispatch: bool,
         /// The `match` keyword names the hidden scrutinee local.
         binding: Name,
         scrutinee: ExprId,
@@ -636,6 +644,8 @@ impl InstanceSet {
 
 #[derive(Default)]
 pub struct Ast<'source> {
+    pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
+    pub(crate) ui_bindings: Vec<(Symbol, Symbol, Symbol)>,
     pub(crate) instances: Vec<InstanceSet>,
     pub(crate) expanded_ranges: Vec<Span>,
     pub(crate) origin: Option<(FileId, &'source str)>,
@@ -685,6 +695,11 @@ impl Ast<'_> {
     pub fn spelling<'a>(&self, source: &Source<'a>, symbol: Symbol) -> Option<&'a str> {
         let span = *self.symbols.get(symbol.index())?;
         super::engine::literal_text(source, span)
+    }
+
+    /// Original property initializer for editor completion.
+    pub fn scene_value_text<'a>(&self, source: &Source<'a>, value: ExprId) -> Option<&'a str> {
+        super::engine::literal_text(source, *self.scene_values.get(&value)?)
     }
 
     /// The source range used to anchor the built-in engine declarations.

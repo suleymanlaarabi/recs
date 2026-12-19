@@ -78,27 +78,57 @@ recs run examples/ui/02-settings/example.ecs
 
 ### Composition and scheduling
 
-- [ ] Implement default and named slots with caller scope, inherited insertion points, expanded paths, empty groups and diagnostics for ambiguous or misplaced children.
-- [ ] Lower `bind` to typed derivations and scheduled field updates. Support global, per-entity and dynamic dependencies, first initialization, equal-result suppression, coalescing, late producers, optional sources and subscription cleanup.
-- [ ] Enforce binding ownership, inherited overrides, purity and cycle detection. Handle dynamic alias conflicts and reject same-pass layout feedback. Expose previously committed geometry to application systems.
-- [ ] Establish the §7 frame order from host input through application publications, membership, bindings, layout and presentation. Preserve ordinary event batches, phase deadlines and one presentation per window.
-- [ ] Implement constant and reactive themes, inheritance boundaries, base values and `hover`, `focus_visible`, `pressed`, `disabled` precedence. Materialize the component union at construction. Keep masked bindings current without triggering unnecessary paint.
+- [x] Implement default and named slots with caller scope, inherited insertion points, expanded paths, empty groups and diagnostics for ambiguous or misplaced children.
+- [x] Lower `bind` to typed derivations and scheduled field updates. Support global, per-entity and dynamic dependencies, first initialization, equal-result suppression, coalescing, late producers, optional sources and subscription cleanup.
+- [x] Enforce binding ownership, inherited overrides, purity and cycle detection. Handle dynamic alias conflicts and reject same-pass layout feedback. Expose previously committed geometry to application systems.
+- [x] Establish the §7 frame order from host input through application publications, membership, bindings, layout and presentation. Preserve ordinary event batches, phase deadlines and one presentation per window.
+- [x] Implement constant and reactive themes, inheritance boundaries, base values and `hover`, `focus_visible`, `pressed`, `disabled` precedence. Materialize the component union at construction. Keep masked bindings current without triggering unnecessary paint.
 
 ### Input and controls
 
-- [ ] Collect ordered per-window input records alongside existing polling. Route against committed geometry using inverse DPI conversion, rounded hit bounds, inherited clips, reverse paint order and hit policies. Refresh hover after geometry moves.
-- [ ] Implement scoped capture, target and bubble dispatch, propagation stops, default prevention and buffered typed actions. Preserve the target path across structural changes and validate handles between records.
-- [ ] Implement per-pointer capture, drag cancellation, hover, press ownership, click matching, per-window focus, visible focus rings, Tab traversal, directional navigation, focus scopes and restoration on removal or close.
-- [ ] Implement `Button`, `Checkbox` and `Slider` in RECS. Expose `Click`, `Activate`, `ToggleRequested` and `SliderRequested`. Keep controlled values in the application model.
-- [ ] Implement semantic roles, accessible names, values, supported actions, logical reading order and incremental platform accessibility export. Route assistive activation through the same control behavior.
-- [ ] Add diagnostics with source spans and prefab chains. Provide language-server completion, expected values, alias navigation and inherited defaults for the implemented properties.
+- [x] Collect ordered per-window input records alongside existing polling. Route against committed geometry using inverse DPI conversion, rounded hit bounds, inherited clips, reverse paint order and hit policies. Refresh hover after geometry moves.
+- [x] Implement scoped capture, target and bubble dispatch, propagation stops, default prevention and buffered typed actions. Preserve the target path across structural changes and validate handles between records.
+- [x] Implement per-pointer capture, drag cancellation, hover, press ownership, click matching, per-window focus, visible focus rings, Tab traversal, directional navigation, focus scopes and restoration on removal or close.
+- [x] Implement `Button`, `Checkbox` and `Slider` in RECS. Expose `Click`, `Activate`, `ToggleRequested` and `SliderRequested`. Keep controlled values in the application model.
+- [x] Implement semantic roles, accessible names, values, supported actions, logical reading order and incremental platform accessibility export. Route assistive activation through the same control behavior.
+- [x] Add diagnostics with source spans and prefab chains. Provide language-server completion, expected values, alias navigation and inherited defaults for the implemented properties.
 
 ### Acceptance
 
-- [ ] Changing health from 75 to 74 updates the label without writing its color. Crossing below 25 changes the color. Repeated writes before the binding slot coalesce. A producer after the slot refreshes on the next eligible pass.
-- [ ] Reuse the section twice without sharing local state. Change theme during hover, release the override and observe the latest base color. Hovering a fixed-size button causes zero text measurements and flex resolutions.
-- [ ] Deliver two clicks in one frame, activate once per accepted keyboard or controller action, drag outside the slider and remove its owner mid-drag. Confirm cancellation, focus behavior and accessible names and actions.
-- [ ] Confirm an idle screen evaluates zero bindings and a fixed-size counter update leaves unrelated labels and sibling geometry untouched when consumed metrics stay equal.
+- [x] Changing health from 75 to 74 updates the label without writing its color. Crossing below 25 changes the color. Repeated writes before the binding slot coalesce. A producer after the slot refreshes on the next eligible pass.
+- [x] Reuse the section twice without sharing local state. Change theme during hover, release the override and observe the latest base color. Hovering a fixed-size button causes zero text measurements and flex resolutions.
+- [x] Deliver two clicks in one frame, activate once per accepted keyboard or controller action, drag outside the slider and remove its owner mid-drag. Confirm cancellation, focus behavior and accessible names and actions.
+- [x] Confirm an idle screen evaluates zero bindings and a fixed-size counter update leaves unrelated labels and sibling geometry untouched when consumed metrics stay equal.
+
+### Phase 2 evidence
+
+- Built and opened the settings panel with SDL3, X11 and Vulkan at 2×.
+  Checked both UI examples with `recs check` and the compiler and language
+  server with `make check`. The control example also needs the Linux
+  `atk` and `atk-bridge-2.0` development packages.
+- Injected ordered SDL records into an instrumented copy of the generated
+  C. A frame with two damage clicks took health from 74 to 72. A frame
+  with 48 clicks took it to 24 with two property evaluations and one
+  foreground write. From 75 to 74 the label changed with zero foreground
+  writes, zero measurements of other labels and zero flex passes. Idle
+  and fixed-button hover frames had zero evaluations, text measurements
+  and flex passes. A producer in a phase after `UiBindings` changed the
+  model on the first frame and the label on the second.
+- Changed the palette while Apply was hovered. The visible green channel
+  stayed at 148 while the base changed from 123 to 100. Moving off the
+  button exposed 100. Space activated once and an SDL gamepad south-button
+  press and release toggled Music once. Controller input was simulated.
+  A captured drag outside the track reached 100. A variant removing the
+  slider during a drag cleared capture, advanced focus and ignored later
+  motion. A routing callback prevented the damage action.
+- Inspected the running application's AT-SPI tree. It exported eight named
+  controls in logical order, with activation, toggle and range actions.
+  Assistive activation switched the theme and an assistive write changed
+  volume from 65 to 48 through the application handler.
+- Checked inherited slots, caller arguments, empty groups, duplicate and
+  misplaced children, binding overrides, optional entity reads and cycles.
+  A conflicting direct write produced E339 and a selected-entity write
+  stopped at its source line with R018.
 
 ## Phase 3 — Ship the complete UI framework
 

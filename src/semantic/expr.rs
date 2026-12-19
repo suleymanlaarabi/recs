@@ -134,8 +134,12 @@ impl Checker<'_, '_> {
             self.error("E346", span, "a match value needs at least one arm");
             return self.bad(span);
         }
-        let (tests, _, _) =
-            self.match_patterns(span, ty, arms.iter().map(|arm| (arm.span, arm.patterns)));
+        let (tests, _, _) = self.match_patterns(
+            span,
+            ty,
+            false,
+            arms.iter().map(|arm| (arm.span, arm.patterns)),
+        );
         let cut = tests
             .iter()
             .position(|(_, unconditional)| *unconditional)

@@ -9,10 +9,10 @@ use std::ops::Range;
 /// Offsets can address up to u32::MAX source bytes (exclusive end).
 pub const MAX_SOURCE_BYTES: usize = u32::MAX as usize;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct FileId(pub u32);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Span {
     pub file: FileId,
     pub start: u32,

@@ -21,8 +21,15 @@ typedef struct {
     ui_style style, previous;
     ui_font font;
     ui_paint color;
-    char *strings[3];
-    size_t lengths[3];
+    char *strings[4];
+    size_t lengths[4];
+    float screen_x, screen_y;
+    bool disabled, hover, pressed, focused, interactive;
+    ui_paint outline, base_fg, base_bg;
+    ui_shadow base_shadow;
+    float base_opacity;
+    bool base_has_color;
+    uint64_t paint_order, window, committed;
     uint32_t first, count;
     bool live, seen, dirty, placed, changed, relinked;
     ui_layout box;
@@ -87,7 +94,7 @@ static float ui_resolve(ui_length l, float limit, float fallback)
 }
 static void ui_free_node(ui_node *n)
 {
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         free(n->strings[i]);
 #if UI_TEXT
     if (n->natural)
@@ -102,8 +109,11 @@ static void ui_free_node(ui_node *n)
 #endif
     *n = (ui_node){0};
 }
+static void ui_input_shutdown(void);
+static bool ui_pending, ui_paint_dirty;
 static void ui_shutdown(void)
 {
+    ui_input_shutdown();
     for (size_t i = 0; i < ui_used; i++)
         if (ui_nodes[i].live)
             ui_free_node(ui_nodes + i);
@@ -183,6 +193,8 @@ ENG_API const char *ui_string(uint64_t id, unsigned k, const char *s, size_t len
         free(n->strings[k]);
         n->strings[k] = str;
         n->lengths[k] = len;
+        if (k == 3)
+            return str;
         n->changed = true;
 #if UI_TEXT
         n->reshape = true;
@@ -223,6 +235,8 @@ static int64_t ui_stamp(const char *path)
 #endif
 ENG_API bool ui_poll(void)
 {
+    if (ui_pending)
+        return true;
 #if UI_IMAGE || UI_TEXT
     static uint64_t last;
     uint64_t now = SDL_GetTicks();
@@ -343,9 +357,45 @@ static ui_node *ui_child(ui_node *n, unsigned i)
 }
 static ui_extent ui_measure(ui_node *, float, float, float);
 static void ui_place(ui_node *, float, float, float, float, uint32_t);
-static bool ui_prepare(ui_node *n, ui_font font, ui_paint color)
+static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
 {
     ui_style *s = &n->style;
+    if (ui_snapshot) {
+        n->base_shadow = s->shadow;
+        n->base_fg = s->fg;
+        n->base_bg = s->bg;
+        n->base_opacity = s->appearance.opacity;
+        n->base_has_color = s->has_color;
+    } else {
+        s->shadow = n->base_shadow;
+        s->fg = n->base_fg;
+        s->bg = n->base_bg;
+        s->appearance.opacity = n->base_opacity;
+        s->has_color = n->base_has_color;
+    }
+    n->disabled = disabled || s->control.disabled;
+    if (n->disabled)
+        n->hover = n->pressed = n->focused = false;
+    ui_paint prior_outline = n->outline, prior_color = n->color;
+    n->outline = n->focused ? (ui_paint){140, 211, 255, 255} : (ui_paint){0};
+    bool active[] = {n->hover, n->focused, n->pressed, n->disabled};
+    for (unsigned i = 0; i < 4; i++) {
+        ui_state state = s->states[i];
+        if (!active[i])
+            continue;
+        if (state.mask & 1)
+            s->bg = state.background;
+        if (state.mask & 2) {
+            s->has_color = true;
+            s->fg = state.color;
+        }
+        if (state.mask & 4)
+            s->appearance.opacity = state.opacity;
+        if (state.mask & 8)
+            n->outline = state.outline;
+        if (state.mask & 16)
+            s->shadow = state.shadow;
+    }
     if (ui_nn(s->font.size))
         font.size = s->font.size;
     if (s->font.weight)
@@ -357,7 +407,7 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color)
     if (s->font.language && *s->font.language)
         font.language = s->font.language;
     if (s->font.direction)
-        font.direction = s->font.direction;
+        font.direction = s->font.direction == 3 ? 0 : s->font.direction;
     n->color = s->has_color ? s->fg : color;
     for (int i = 0; i < 4; i++) {
         s->space.margin.v[i] = ui_clean(s->space.margin.v[i]);
@@ -408,12 +458,15 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color)
         }
     }
 #endif
+    ui_paint_dirty |= n->changed || parent_changed || memcmp(s, old, sizeof(*s)) ||
+                      memcmp(&prior_outline, &n->outline, sizeof(ui_paint)) ||
+                      memcmp(&prior_color, &n->color, sizeof(ui_paint));
     n->previous = *s;
     n->dirty = n->changed;
     n->changed = n->relinked = false;
     for (unsigned i = 0; i < n->count; i++) {
         ui_node *child = ui_child(n, i);
-        n->dirty |= ui_prepare(child, font, n->color);
+        n->dirty |= ui_prepare(child, font, n->color,n->disabled);
     }
     if (!n->dirty)
         return false;
@@ -888,13 +941,21 @@ static void ui_dynamic_ranges(void)
     }
     ui_end = end;
 }
+static void ui_commit(eng_window *, uint32_t *, size_t);
+static uint64_t ui_paint_order;
+static void ui_rehit(eng_window *);
 ENG_API void ui_finish(void)
 {
+    bool interaction = ui_pending;
+    ui_pending = false;
+    ui_paint_order = 0;
+    static size_t previous_count;
+    ui_paint_dirty = previous_count != ui_count || (eng_dirty & 1024u) || ui_edit_count;
+    previous_count = ui_count;
     ++ui_revision;
-    bool prepare = ui_snapshot || !(eng_dirty & 1024u);
+    bool prepare = ui_snapshot || interaction || !(eng_dirty & 1024u);
     if (ui_snapshot)
         ui_dynamic_ranges();
-    ui_snapshot = false;
     uint32_t end = ui_end;
     for (size_t i = 0; i < eng_window_count; i++) {
         eng_window *window = eng_windows + i;
@@ -904,14 +965,20 @@ ENG_API void ui_finish(void)
             if (!n->style.root || n->parent != window->id)
                 continue;
             if (prepare)
-                ui_prepare(n, (ui_font){.size = 16, .weight = 400}, (ui_paint){255, 255, 255, 255});
+                ui_prepare(n, (ui_font){.size = 16, .weight = 400}, (ui_paint){255, 255, 255, 255}, false);
             float scale = eng_virtual ? 1 : window->ui_scale;
             ui_place(n, 0, 0, window->size.pixel_width / scale, window->size.pixel_height / scale, 0);
             ui_children[end + roots++] = ui_order[j];
         }
+        ui_commit(window, roots ? ui_children + end : NULL, roots);
+#if UI_ATK
+        ui_access_update(window);
+#endif
         if (roots > 1)
             qsort(ui_children + end, roots, sizeof(uint32_t), ui_z);
-        if (!eng_virtual)
+        if (!eng_virtual && (ui_paint_dirty || !window->ui))
             ui_rebuild(window, roots ? ui_children + end : NULL, roots);
+        ui_rehit(window);
     }
+    ui_snapshot = false;
 }

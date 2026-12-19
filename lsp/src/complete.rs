@@ -24,6 +24,8 @@ pub struct Request<'a> {
     pub offset: u32,
     pub lines: &'a Lines,
     pub snippets: bool,
+    /// The file on disk, which places the buffer in its program.
+    pub path: Option<&'a std::path::Path>,
 }
 
 pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
@@ -39,11 +41,21 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     if in_comment_or_string(text, offset, &tokens) {
         return Vec::new();
     }
-    let (ix, patched) = context(text, offset, &tokens);
+    // A module name needs no analysis of the program.
+    let (ix, patched) = match fallback(text, offset, &tokens, &Index::default()) {
+        Some(completion) if matches!(completion.role, Role::Import) => (
+            Index {
+                completion: Some(completion),
+                ..Index::default()
+            },
+            text.to_owned(),
+        ),
+        _ => context(request.path, text, offset, &tokens),
+    };
     let Some(completion) = &ix.completion else {
         return Vec::new();
     };
-    let edit_end = if matches!(completion.role, Role::Import) {
+    let edit_end = if matches!(completion.role, Role::Import | Role::EntityChildren(_)) {
         let index = tokens.partition_point(|token| token.end <= offset && token.kind != K::Eof);
         tokens
             .get(index)
@@ -54,6 +66,7 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     };
     let mut c = Collector {
         ix: &ix,
+        path: request.path,
         text: &patched,
         offset,
         completion,
@@ -66,10 +79,15 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
 }
 
 /// Index the text with the cursor placeholder and return the context.
-fn context(text: &str, offset: u32, tokens: &[recs::syntax::Token]) -> (Index, String) {
+fn context(
+    path: Option<&std::path::Path>,
+    text: &str,
+    offset: u32,
+    tokens: &[recs::syntax::Token],
+) -> (Index, String) {
     let at = offset as usize;
     let patched = format!("{}{CURSOR}{}", &text[..at], &text[at..]);
-    let mut ix = index::build(&patched, Some(offset));
+    let mut ix = index::build(path, &patched, Some(offset));
     if ix.completion.is_none() {
         ix.completion = fallback(text, offset, tokens, &ix);
     }
@@ -203,6 +221,7 @@ fn fallback(
         Some(K::In) if header => Role::Phase,
         Some(K::In) => Role::Query,
         Some(K::Before | K::After) => Role::OrderTarget,
+        Some(K::On) if depth > 0 => Role::EntityTrigger,
         Some(K::On) => Role::OnTrigger,
         Some(K::Enter | K::Exit | K::Transition) => Role::State,
         Some(K::Emit) => Role::Event,
@@ -318,10 +337,16 @@ fn fallback(
             if kind(1) == Some(K::Spawn)
                 || (kind(1) == Some(K::Name) && kind(2) == Some(K::Spawn)) =>
         {
-            Role::WorldKey { listed: Vec::new() }
+            Role::WorldKey {
+                listed: Vec::new(),
+                properties: Vec::new(),
+            }
         }
         Some(K::LBrace) if matches!(decl, Some((_, K::Name | K::Prefab))) && depth == 1 => {
-            Role::WorldKey { listed: Vec::new() }
+            Role::WorldKey {
+                listed: Vec::new(),
+                properties: Vec::new(),
+            }
         }
         Some(K::LBrace | K::RBrace | K::Semicolon) if depth == 0 => Role::DeclStart,
         Some(K::LBrace | K::RBrace | K::Semicolon) if in_body => expr(true),
@@ -377,6 +402,27 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
     };
     if receiver.kind != K::Name {
         return unknown;
+    }
+    // A half-written statement can be absent from the partial AST.
+    let mut first = before.len() - 2;
+    while first >= 2 && before[first - 1].kind == K::Dot && before[first - 2].kind == K::Name {
+        first -= 2;
+    }
+    let spelling = |i: usize| &text[before[i].start as usize..before[i].end as usize];
+    if let Some(root) = ix.lookup(spelling(first))
+        && ix.def(root).kind == DefKind::Entity
+        && !ix.locals.iter().any(|l| {
+            l.name == spelling(first)
+                && l.scope.start <= receiver.start
+                && receiver.end <= l.scope.end
+        })
+        && let Some(owner) = (first + 2..before.len() - 1)
+            .step_by(2)
+            .try_fold(root, |owner, i| {
+                ix.scene_children.get(&owner)?.get(spelling(i)).copied()
+            })
+    {
+        return Role::EntityChildren(owner);
     }
     let name = &text[receiver.start as usize..receiver.end as usize];
     let span = Span::new(receiver.start, receiver.end);
@@ -455,6 +501,7 @@ struct Item {
 
 struct Collector<'a> {
     ix: &'a Index,
+    path: Option<&'a std::path::Path>,
     text: &'a str,
     offset: u32,
     completion: &'a Completion,
@@ -479,16 +526,10 @@ impl Collector<'_> {
         self.items.last_mut().unwrap()
     }
 
-    fn slice(&self, span: Span) -> &str {
-        self.text
-            .get(span.start as usize..span.end as usize)
-            .unwrap_or("")
-    }
-
     /// Code block with the declaration header, plus its documentation.
     fn def_doc(&self, def: DefId) -> String {
         let d = self.ix.def(def);
-        let head = squeeze(self.slice(d.head));
+        let head = squeeze(d.head_text(self.text));
         let mut out = format!("```recs\n{head}\n```");
         if let Some(doc) = &d.doc {
             out.push_str("\n\n");
@@ -559,6 +600,11 @@ impl Collector<'_> {
             {
                 Some(format!(": {}", self.ix.display(d.ty)))
             }
+            DefKind::Entity if d.parent.is_some() => self
+                .ix
+                .scene_bases
+                .get(&def)
+                .map(|&base| format!(": {}", self.ix.def(base).name)),
             DefKind::Entity | DefKind::Prefab if !d.listed.is_empty() => {
                 Some(format!(" {{ {} }}", d.listed.join(" ")))
             }
@@ -611,6 +657,72 @@ impl Collector<'_> {
         item
     }
 
+    /// Only `use` directives precede the cursor: imports are still allowed.
+    fn in_imports(&self, end: usize) -> bool {
+        let Ok(source) = Source::new(FileId(0), "", &self.text[..end]) else {
+            return false;
+        };
+        let tokens = recs::syntax::tokens(&source);
+        let tokens = &tokens[..tokens.len() - 1];
+        tokens.len() % 3 == 0
+            && tokens.chunks(3).all(|t| {
+                t[0].kind == K::Name
+                    && &self.text[t[0].start as usize..t[0].end as usize] == "use"
+                    && t[1].kind == K::Name
+                    && t[2].kind == K::Semicolon
+            })
+    }
+
+    /// The engine modules and the sibling files not imported yet.
+    fn imports(&mut self) {
+        let Ok(source) = Source::new(FileId(0), "", self.text) else {
+            return;
+        };
+        let tokens = recs::syntax::tokens(&source);
+        let imported: Vec<&str> = tokens
+            .windows(3)
+            .filter(|w| {
+                w[0].kind == K::Name
+                    && &self.text[w[0].start as usize..w[0].end as usize] == "use"
+                    && w[1].kind == K::Name
+                    && w[2].kind == K::Semicolon
+                    // The directive being edited does not count.
+                    && !(w[1].start <= self.offset && self.offset <= w[1].end)
+            })
+            .map(|w| &self.text[w[1].start as usize..w[1].end as usize])
+            .collect();
+        let directive = self.text[..self.completion.span.start as usize]
+            .trim_end()
+            .strip_suffix("use")
+            .map_or(0, str::len);
+        // Local modules are imported before any other declaration.
+        let path = self.path.filter(|_| self.in_imports(directive));
+        let own = path.and_then(|path| path.file_stem()).and_then(|stem| stem.to_str());
+        let mut modules: Vec<(String, &str, i32)> =
+            vec![("engine".into(), "engine", 990), ("ui".into(), "engine with UI", 980)];
+        if let Some(entries) = path.and_then(|path| std::fs::read_dir(path.parent()?).ok()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "ecs")
+                    && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                    && Some(stem) != own
+                {
+                    modules.push((stem.to_owned(), "local module", 900));
+                }
+            }
+        }
+        let semicolon = self.followed_by(';');
+        for (name, description, score) in modules {
+            if imported.contains(&name.as_str()) {
+                continue;
+            }
+            let insert = (!semicolon).then(|| format!("{name};"));
+            let item = self.add(name, CompletionItemKind::MODULE, score);
+            item.description = Some(description.into());
+            item.insert = insert;
+        }
+    }
+
     fn followed_by(&self, ch: char) -> bool {
         self.after.starts_with(ch)
     }
@@ -618,15 +730,7 @@ impl Collector<'_> {
     fn collect(&mut self) {
         match self.completion.role.clone() {
             Role::DeclStart => self.declarations(),
-            Role::Import => {
-                if self.ix.engine_import.is_none() {
-                    let has_semicolon = self.followed_by(';');
-                    let item = self.add("engine", CompletionItemKind::MODULE, 990);
-                    if !has_semicolon {
-                        item.insert = Some("engine;".into());
-                    }
-                }
-            }
+            Role::Import => self.imports(),
             Role::NewName => {}
             Role::EventBinding { event } => {
                 let name = binding_name(&event);
@@ -644,6 +748,15 @@ impl Collector<'_> {
                 }
             }
             Role::OnTrigger => self.triggers(),
+            Role::EntityTrigger => self.entity_triggers(false),
+            Role::EntityChildren(owner) => {
+                if let Some(children) = self.ix.scene_children.get(&owner) {
+                    for &child in children.values() {
+                        self.def_item(child, 1050);
+                    }
+                }
+                self.members(Type::Entity, None, false);
+            }
             Role::State => {
                 for def in self.defs(&[DefKind::State]) {
                     let name = self.ix.def(def).name.clone();
@@ -701,7 +814,50 @@ impl Collector<'_> {
                 self.add("target", CompletionItemKind::VARIABLE, 600)
                     .description = Some("new binding".into());
             }
-            Role::WorldKey { listed } => self.world_keys(&listed),
+            Role::PropertyValue { expect } => {
+                self.keyword("bind", "bind ", 1050);
+                if self.ix.display(expect) == "UiLength" {
+                    self.keyword("Auto", "Auto", 1020);
+                    self.snippet(
+                        "percent",
+                        CompletionItemKind::FUNCTION,
+                        "percent($0)".into(),
+                        1010,
+                    );
+                }
+                self.values(expect, false, false);
+            }
+            Role::WorldKey { listed, properties } => {
+                self.entity_triggers(true);
+                let mut ui = false;
+                for (name, field, default) in properties {
+                    ui |= name == "background";
+                    if listed.contains(&name) {
+                        continue;
+                    }
+                    let ty = self.ix.display(self.ix.def(field).ty);
+                    let default = default.or_else(|| self.default_text(field));
+                    let item = self.snippet(
+                        format!("{name}:"),
+                        CompletionItemKind::FIELD,
+                        format!("{name}: $0"),
+                        990,
+                    );
+                    item.detail = Some(ty);
+                    item.description = default.map(|value| format!("default {value}"));
+                }
+                if ui {
+                    for state in ["hover", "pressed", "focus_visible", "disabled"] {
+                        self.snippet(
+                            state,
+                            CompletionItemKind::SNIPPET,
+                            format!("{state} {{ $0 }}"),
+                            890,
+                        );
+                    }
+                }
+                self.world_keys(&listed)
+            }
             Role::RecordField { record, used } => self.record_fields(record, &used),
             Role::Expr {
                 expect,
@@ -723,12 +879,14 @@ impl Collector<'_> {
 
     fn declarations(&mut self) {
         let k = CompletionItemKind::SNIPPET;
-        if self.ix.engine_import.is_none() {
-            let import = if self.followed_by(';') {
-                "use engine"
-            } else {
-                "use engine;"
-            };
+        // `use engine;` goes anywhere; local modules only in the import block.
+        let import = match (self.ix.engine_import.is_none(), self.followed_by(';')) {
+            (true, true) => Some("use engine"),
+            (true, false) => Some("use engine;"),
+            // Typing the module name then completes it.
+            (false, _) => self.in_imports(self.completion.span.start as usize).then_some("use "),
+        };
+        if let Some(import) = import {
             self.add("use", CompletionItemKind::KEYWORD, 922).insert = Some(import.into());
         }
         self.keyword("system", "system ${1:Name} {\n\t$0\n}", 990);
@@ -916,6 +1074,36 @@ impl Collector<'_> {
             DefKind::Projection,
         ]) {
             self.def_item(def, score);
+        }
+    }
+
+    fn entity_triggers(&mut self, prefix: bool) {
+        for def in self.defs(&[DefKind::Event]) {
+            if !self
+                .ix
+                .member(def, "target")
+                .is_some_and(|id| self.ix.def(id).ty == Type::Entity)
+            {
+                continue;
+            }
+            let name = &self.ix.def(def).name;
+            let label = if prefix {
+                format!("on {name}")
+            } else {
+                name.clone()
+            };
+            let body = if self.followed_by('(') || self.followed_by('{') {
+                label.clone()
+            } else {
+                format!(
+                    "{label}(${{1:action}}) {{
+	$0
+}}"
+                )
+            };
+            let detail = self.def_detail(def);
+            self.snippet(label, CompletionItemKind::EVENT, body, 915)
+                .detail = detail;
         }
     }
 
@@ -1134,7 +1322,8 @@ impl Collector<'_> {
         if !d.default {
             return None;
         }
-        let text = self.slice(d.full);
+        // A field's header is the whole field.
+        let text = d.head_text(self.text);
         text.split_once('=').map(|(_, v)| v.trim().to_owned())
     }
 
@@ -1238,6 +1427,13 @@ impl Collector<'_> {
     }
 
     fn values(&mut self, expect: Type, statement: bool, condition: bool) {
+        if let Type::Enum(id) = expect
+            && id.index() < self.ix.defs.len()
+        {
+            for variant in self.ix.def(id.index() as DefId).members.clone() {
+                self.def_item(variant, 1100);
+            }
+        }
         // Locals: the most recent first.
         let mut seen = std::collections::HashSet::new();
         let locals = self.completion.locals.clone();

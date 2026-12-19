@@ -262,6 +262,7 @@ impl C<'_, '_> {
             .get(&place)
             .map_or(&[][..], Vec::as_slice);
         self.check_feedback_store(place, address, span);
+        self.check_bound_store(place, address, span);
         let ty = self.module.ty(input);
         let tracked = !writes.is_empty() || dirty != 0;
         if tracked {
@@ -285,6 +286,82 @@ impl C<'_, '_> {
             self.line(format_args!("}}"));
             self.indent -= 1;
             self.line(format_args!("}}"));
+        }
+    }
+
+    fn check_bound_store(&mut self, mut place: usize, address: &str, span: Span) {
+        use crate::native::low::{Address, Storage};
+        let Some(engine) = self.module.engine else {
+            return;
+        };
+        if engine.bindings.is_empty() {
+            return;
+        }
+        let mut field = None;
+        let local = loop {
+            match self.module.places[place].address {
+                Address::Global(_) => return,
+                Address::Local(local) => break local,
+                Address::Field(parent, f) => {
+                    field = Some(f);
+                    place = parent.0;
+                }
+                Address::Index(parent, _) => place = parent.0,
+            }
+        };
+        if self.module.storage[local.index()] == Storage::Value {
+            return;
+        }
+        let Type::Record(data) = self.module.local_types[local.index()] else {
+            return;
+        };
+        let bindings = engine
+            .bindings
+            .iter()
+            .filter(|b| {
+                b.component == data && field.is_none_or(|f| b.field.is_none_or(|bound| bound == f))
+            })
+            .collect::<Vec<_>>();
+        if bindings.is_empty() || bindings.iter().any(|b| b.span == span) {
+            return;
+        }
+        let ty = c_type(Type::Record(data));
+        let message = "write conflicts with a bound UI property";
+        let tables = &self.module.world.tables;
+        if self.module.commands.migrates() {
+            let count = if self.module.commands.creates_tables() {
+                "recs_table_count".into()
+            } else {
+                tables.len().to_string()
+            };
+            let tags = bindings
+                .iter()
+                .map(|b| format!("recs_key_index(bt,{})!=UINT32_MAX", b.tag.index()))
+                .collect::<Vec<_>>()
+                .join(" || ");
+            self.line(format_args!("for(uint32_t bi=0;bi<{count};bi++) {{ const recs_table *bt=recs_tables[bi]; uint32_t bk=recs_key_index(bt,{});",data.index()));
+            self.fail_if(&format!("bk!=UINT32_MAX && (uintptr_t)&({address})-(uintptr_t)bt->entries[bk].base < (size_t)bt->count*sizeof({ty}) && ({tags})"),"R018",message,span);
+            self.line(format_args!("}}"));
+        } else {
+            for (i, table) in tables.iter().enumerate() {
+                if !table.contains(data) || !bindings.iter().any(|b| table.contains(b.tag)) {
+                    continue;
+                }
+                let base = super::world::column(i, data);
+                let count = if self.module.world.dynamic {
+                    format!("w{i}_count")
+                } else {
+                    table.entities.len().to_string()
+                };
+                self.fail_if(
+                    &format!(
+                        "(uintptr_t)&({address})-(uintptr_t){base} < (size_t){count}*sizeof({ty})"
+                    ),
+                    "R018",
+                    message,
+                    span,
+                );
+            }
         }
     }
 

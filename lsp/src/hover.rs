@@ -62,7 +62,7 @@ pub fn signature(ix: &Index, text: &str, def: DefId) -> String {
     if d.library {
         return library_signature(ix, d);
     }
-    let head = slice(text, d.head);
+    let head = d.head_text(text);
     let head = if head.contains('\n') && head.len() < 240 {
         head.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
@@ -98,8 +98,8 @@ pub fn signature(ix: &Index, text: &str, def: DefId) -> String {
         }
         DefKind::Mut | DefKind::Const | DefKind::Derive if !head.contains(':') || d.kind == DefKind::Derive => {
             // Show the inferred type before the initializer.
-            let name_end = (d.name_span.end - d.head.start) as usize;
-            let raw = slice(text, d.head);
+            let name_end = d.name_end() as usize;
+            let raw = d.head_text(text);
             if d.ty != Type::Error && name_end <= raw.len() && !raw[name_end..].trim_start().starts_with(':') {
                 let rest = raw[name_end..].trim_start();
                 let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");

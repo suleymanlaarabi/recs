@@ -2,6 +2,7 @@ use super::c::{C, c_type};
 use crate::ir::{Engine, Type};
 use crate::native::low::{Function, Storage};
 use crate::syntax::ast::DeclId;
+use std::fmt::Write as _;
 
 pub(super) struct EngineUnit {
     /// Configuration and declarations shared with the program.
@@ -123,12 +124,23 @@ impl C<'_, '_> {
         self.out.push_str(scene);
         if ui {
             self.out.push_str(include_str!("../runtime/ui.c"));
+            let [enter, leave] = engine.ui_hover_events.map(|event| {
+                u8::from(event.is_some_and(|id| self.module.host.events.contains_key(&id.index())))
+            });
+            writeln!(
+                self.out,
+                "#define UI_HOVER_ENTER {enter}\n#define UI_HOVER_LEAVE {leave}"
+            )
+            .unwrap();
+            self.out.push_str(include_str!("../runtime/ui_input.c"));
+            self.out.push_str(include_str!("../runtime/ui_access.c"));
             self.out.push_str(include_str!("../runtime/ui_shaders.inc"));
             self.out.push_str(include_str!("../runtime/ui_gpu.c"));
         }
         self.out.push_str(present);
         let end = self.out.len();
-        super::engine_meshes::emit(&mut self.out, &mut self.images, self.module.engine_meshes);
+        let (vertex_bytes, index_bytes) =
+            super::engine_meshes::emit(&mut self.out, &mut self.images, self.module.engine_meshes);
         super::engine_cells::emit(&mut self.out, &mut self.images, self.module, indexed);
         let cells = &self.module.engine_cells.sets;
         let leaves: usize = self
@@ -147,7 +159,7 @@ impl C<'_, '_> {
             ".vertices = eng_vertices, .indices = eng_indices, .meshes = eng_mesh_ranges,"
         ));
         self.line(format_args!(
-            ".vertex_bytes = sizeof(eng_vertices) - 1, .index_bytes = sizeof(eng_indices) - 1,"
+            ".vertex_bytes = {vertex_bytes}, .index_bytes = {index_bytes},"
         ));
         let routes: usize = cells.iter().map(|c| c.anchors.len()).sum();
         if routes != 0 {
@@ -519,6 +531,22 @@ impl C<'_, '_> {
                 )
             }
             "reorder" => format!("ui_move({},{});", args[0].0, args[1].0),
+            "__engine_ui_prevent" => "ui_prevent();".into(),
+            "__engine_ui_step" => {
+                self.services.join = true;
+                self.services.failure = true;
+                format!(
+                    r#"ui_action a=ui_current(); ui_step step=ui_route_step({});
+                    recs_piece text={{a.text?a.text:"",a.text?strlen(a.text):0}};
+                    return ({}){{a.target,step.current,step.stage,a.kind,{{step.x,step.y}},a.device,a.code,{{a.dx,a.dy}},recs_join(&text,1,"UI input")}};"#,
+                    args[1].0,
+                    c_type(function.result)
+                )
+            }
+            "__engine_ui_action" => format!(
+                "ui_action a=ui_current(); return ({}){{a.target,a.click,a.activate,{{a.x,a.y}},a.button,a.value,a.steps,a.request,a.hover}};",
+                c_type(function.result)
+            ),
             "__engine_ui_layout" => format!(
                 "ui_layout v=ui_result({}); return ({}){{v.x,v.y,v.w,v.h,v.cx,v.cy,v.cw,v.ch,v.baseline,v.ew,v.eh}};",
                 args[0].0,
@@ -552,9 +580,43 @@ impl C<'_, '_> {
                 let string =
                     |slot, i| format!("ui_string({id},{slot},{0}.data,{0}.length)", scalar(i));
                 let set = match n {
+                    "__engine_ui_focus_left" => format!("s->neighbors[0]={}+1;", scalar(0)),
+                    "__engine_ui_focus_right" => format!("s->neighbors[1]={}+1;", scalar(0)),
+                    "__engine_ui_focus_up" => format!("s->neighbors[2]={}+1;", scalar(0)),
+                    "__engine_ui_focus_down" => format!("s->neighbors[3]={}+1;", scalar(0)),
+                    "__engine_ui_control" => format!(
+                        "s->control=(ui_control){{{},{},{},{},{},{},{},{},{},{}}};",
+                        scalar(0),
+                        scalar(1),
+                        scalar(2),
+                        scalar(3),
+                        scalar(4),
+                        scalar(5),
+                        scalar(6),
+                        scalar(7),
+                        string(3, 8),
+                        scalar(9)
+                    ),
+                    "__engine_ui_hover"
+                    | "__engine_ui_focusvisible"
+                    | "__engine_ui_pressed"
+                    | "__engine_ui_disabled" => {
+                        let slot = match n {
+                            "__engine_ui_hover" => 0,
+                            "__engine_ui_focusvisible" => 1,
+                            "__engine_ui_pressed" => 2,
+                            _ => 3,
+                        };
+                        format!(
+                            "s->states[{slot}]=(ui_state){};",
+                            self.ui_init(args[1].1, &args[1].0, args[1].2)
+                        )
+                    }
                     "__engine_ui_root" => "s->root=true;".into(),
                     "__engine_ui_background" => format!("s->bg={};", paint(0)),
-                    "__engine_ui_foreground" => format!("s->has_color=true; s->fg={};", paint(0)),
+                    "__engine_ui_foreground" => {
+                        format!("s->has_color=!{}; s->fg={};", scalar(1), paint(0))
+                    }
                     "__engine_ui_border" => format!(
                         "s->border=(ui_border){};",
                         self.ui_init(args[1].1, &args[1].0, args[1].2)
@@ -814,29 +876,43 @@ impl C<'_, '_> {
         // Immutable enum columns determine which layout paths can run.
         // Keep all paths when a reachable write can change the selection.
         let mutable = commands.iter().any(|cmd| {
-            matches!(cmd.action, Action::Spawn { .. } | Action::Mutate { add: true, .. } | Action::Replace { .. })
-                && self.engine_command_mask(cmd) & Engine::UI_DIRTY != 0
-        }) || self.module.engine_changes.iter().any(|mask| mask & Engine::UI_DIRTY != 0);
+            matches!(
+                cmd.action,
+                Action::Spawn { .. } | Action::Mutate { add: true, .. } | Action::Replace { .. }
+            ) && self.engine_command_mask(cmd) & Engine::UI_DIRTY != 0
+        }) || self
+            .module
+            .engine_changes
+            .iter()
+            .any(|mask| mask & Engine::UI_DIRTY != 0);
         let variant = |component: Option<DeclId>, field: usize, tag: i128| {
             let Some(id) = component else { return false };
-            mutable || tables.iter()
-                .filter_map(|table| table.column(id))
-                .flat_map(|column| &column.values)
-                .any(|value| {
-                    let Constant::Record { fields, .. } = &self.module.constants[value.index()] else {
-                        return true;
-                    };
-                    let key = self.module.constant_fields[fields.start as usize + field];
-                    matches!(self.module.constants[key.index()], Constant::Int(v) if v == tag)
-                })
+            mutable
+                || tables
+                    .iter()
+                    .filter_map(|table| table.column(id))
+                    .flat_map(|column| &column.values)
+                    .any(|value| {
+                        let Constant::Record { fields, .. } = &self.module.constants[value.index()]
+                        else {
+                            return true;
+                        };
+                        let key = self.module.constant_fields[fields.start as usize + field];
+                        matches!(self.module.constants[key.index()], Constant::Int(v) if v == tag)
+                    })
         };
         interface.push_str("#define ENG_UI 1\n");
         for (name, enabled) in [
+            ("CONTROL", used(engine.ui_control)),
+            ("ATK", cfg!(target_os = "linux") && used(engine.ui_control)),
             ("TEXT", used(engine.ui_text)),
             ("IMAGE", used(engine.ui_image)),
             ("SHADOW", used(engine.ui_shadow)),
             ("STACK", variant(engine.ui_flex, 0, 2)),
-            ("WRAP", variant(engine.ui_flex, 1, 1) || variant(engine.ui_flex, 1, 2)),
+            (
+                "WRAP",
+                variant(engine.ui_flex, 1, 1) || variant(engine.ui_flex, 1, 2),
+            ),
             ("ABSOLUTE", variant(engine.ui_position, 0, 1)),
         ] {
             writeln!(interface, "#define UI_{name} {}", u8::from(enabled)).unwrap();

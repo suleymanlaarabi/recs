@@ -461,6 +461,9 @@ fn assemble(
 
 fn sdl_flags(mode: &str, source: &str) -> Result<Vec<String>, BuildError> {
     let mut packages = vec![mode, "sdl3 >= 3.2"];
+    if source.contains("#define UI_ATK 1") {
+        packages.extend(["atk", "atk-bridge-2.0"]);
+    }
     if source.contains("#define UI_TEXT 1") {
         packages.push("pangocairo");
     }

@@ -119,7 +119,7 @@ pub(super) struct Services {
     equal: bool,
     pub(super) failure: bool,
     pub(super) loan: bool,
-    join: bool,
+    pub(super) join: bool,
     pub(super) print: bool,
     integer_text: bool,
     float_text: bool,

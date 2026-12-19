@@ -199,6 +199,7 @@ impl<T: TokenStream> Parser<'_, T> {
             });
         }
         Ok(Stmt::Match {
+            entity_dispatch: false,
             binding,
             scrutinee,
             arms: self.ast.arms.finish(mark),

@@ -554,8 +554,18 @@ pub struct Hir {
     pub call_groups: Vec<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct UiBinding {
+    pub writer: DeclId,
+    pub tag: DeclId,
+    pub component: DeclId,
+    pub field: Option<FieldId>,
+    pub span: Span,
+}
+
 #[derive(Default)]
 pub(crate) struct Engine {
+    pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
     pub transform: Option<DeclId>,
@@ -573,7 +583,7 @@ pub(crate) struct Engine {
     pub color: Option<DeclId>,
     pub layers: Option<DeclId>,
     pub anchor: Option<Span>,
-    pub host_work: [Option<DeclId>; 14],
+    pub host_work: [Option<DeclId>; 15],
     pub ui_flex: Option<DeclId>,
     pub ui_position: Option<DeclId>,
     pub ui_shadow: Option<DeclId>,
@@ -584,6 +594,8 @@ pub(crate) struct Engine {
     pub pixels: Option<DeclId>,
     pub paint: Option<DeclId>,
     pub ui_results: [Option<DeclId>; 2],
+    pub ui_hover_events: [Option<DeclId>; 2],
+    pub ui_control: Option<DeclId>,
     pub ui_text: Option<DeclId>,
     pub ui_image: Option<DeclId>,
     pub window_input: Option<DeclId>,
@@ -628,6 +640,7 @@ impl Engine {
     pub const RESTYLE: usize = 10;
     pub const SURFACES: usize = 11;
     pub const UI: usize = 12;
+    pub const UI_DISPATCH: usize = 14;
     pub const UI_RESULTS: usize = 13;
     pub const UI_DIRTY: u16 = 512;
     /// A store into Color or Bloom: patch the instance's style in place.

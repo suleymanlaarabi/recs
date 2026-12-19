@@ -117,6 +117,41 @@ pub struct Def {
     pub bindings: Vec<(String, Type)>,
     /// Components and relations listed by an entity or prefab.
     pub listed: Vec<String>,
+    /// Where a declaration of an imported file is written. Its spans in
+    /// this buffer are then empty.
+    pub origin: Option<Origin>,
+}
+
+impl Def {
+    /// Declared outside this buffer: by the engine or an imported file.
+    pub fn external(&self) -> bool {
+        self.library || self.origin.is_some()
+    }
+
+    /// The declaration without its body.
+    pub fn head_text<'a>(&'a self, text: &'a str) -> &'a str {
+        match &self.origin {
+            Some(origin) => &origin.head,
+            None => text.get(self.head.start as usize..self.head.end as usize).unwrap_or(""),
+        }
+    }
+
+    /// The end of the name within `head_text`.
+    pub fn name_end(&self) -> u32 {
+        self.origin
+            .as_ref()
+            .map_or(self.name_span.end.saturating_sub(self.head.start), |origin| origin.name_end)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Origin {
+    /// Index into `Index::imports`.
+    pub file: u32,
+    /// The name, in offsets of that file.
+    pub name: Span,
+    pub head: String,
+    pub name_end: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -385,6 +420,8 @@ pub enum Role {
     },
     Prefab,
     OnTrigger,
+    EntityTrigger,
+    EntityChildren(DefId),
     State,
     Variant {
         state: Option<DefId>,
@@ -395,7 +432,11 @@ pub enum Role {
     Term,
     PairRelation,
     PairTarget,
+    PropertyValue {
+        expect: Type,
+    },
     WorldKey {
+        properties: Vec<(String, DefId, Option<String>)>,
         listed: Vec<String>,
     },
     RecordField {
@@ -442,10 +483,13 @@ pub struct Index {
     pub completion: Option<Completion>,
     pub engine_import: Option<Span>,
     pub scene_ranges: Vec<Span>,
+    pub scene_children: HashMap<DefId, HashMap<String, DefId>>,
     pub scene_bases: HashMap<DefId, DefId>,
     pub generated: std::ops::Range<usize>,
     /// Array types, indexed like `Type::Array` ids from the compiler.
     pub arrays: Vec<recs::ir::ArrayType>,
+    /// The files linked after this buffer, in link order.
+    pub imports: Vec<std::path::PathBuf>,
 }
 
 impl Index {
@@ -497,7 +541,7 @@ impl Index {
             .enumerate()
             .find(|(i, d)| {
                 !self.generated.contains(i)
-                    && !d.library
+                    && !d.external()
                     && d.parent.is_none()
                     && d.full.start <= offset
                     && offset < d.full.end.max(d.full.start + 1)
@@ -514,7 +558,7 @@ impl Index {
     }
 
     pub fn source_declarations(&self) -> impl Iterator<Item = (DefId, &Def)> {
-        self.top_level().filter(|(_, d)| !d.library)
+        self.top_level().filter(|(_, d)| !d.external())
     }
 
     pub fn parameter_label(&self, id: LocalId) -> String {

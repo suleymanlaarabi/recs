@@ -25,6 +25,18 @@ pub(crate) fn literal_text<'a>(source: &Source<'a>, span: Span) -> Option<&'a st
 
 pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     [
+        "__engine_ui_prevent",
+        "__engine_ui_step",
+        "__engine_ui_action",
+        "__engine_ui_focus_left",
+        "__engine_ui_focus_right",
+        "__engine_ui_focus_up",
+        "__engine_ui_focus_down",
+        "__engine_ui_control",
+        "__engine_ui_hover",
+        "__engine_ui_focusvisible",
+        "__engine_ui_pressed",
+        "__engine_ui_disabled",
         "__engine_ui_background",
         "__engine_ui_foreground",
         "__engine_ui_border",

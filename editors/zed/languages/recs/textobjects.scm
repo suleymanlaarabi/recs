@@ -1,6 +1,7 @@
 (function_declaration body: (_ "{" (_)* @function.inside "}")) @function.around
 (system_declaration body: (_ "{" (_)* @function.inside "}")) @function.around
 (handler_declaration body: (_ "{" (_)* @function.inside "}")) @function.around
+(entity_handler body: (_ "{" (_)* @function.inside "}")) @function.around
 (hook_declaration body: (_ "{" (_)* @function.inside "}")) @function.around
 
 (struct_declaration) @class.around

@@ -69,6 +69,9 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
     let (mut hir, mut diagnostics) = build_hir(source, ast);
     if diagnostics.is_empty() {
         hir.analysis = analysis::run(&hir, &mut diagnostics);
+        if diagnostics.is_empty() && !ast.ui_bindings.is_empty() {
+            check_ui_bindings(ast, &mut hir, &mut diagnostics);
+        }
         if let Some(engine) = &hir.engine {
             let mut reported = std::collections::HashSet::new();
             for effect in &hir.analysis.effects {
@@ -105,6 +108,165 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
         ));
     }
     (hir, diagnostics.finish())
+}
+
+fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics) {
+    let ids: HashMap<_, _> = ast
+        .declarations()
+        .filter_map(|(id, node)| decl_name(node.kind).map(|name| (name.symbol, id)))
+        .collect();
+    let mut bindings = Vec::new();
+    let tags: std::collections::HashSet<_> =
+        ast.ui_bindings.iter().map(|(tag, _, _)| ids[tag]).collect();
+    let mut owners = HashMap::new();
+    for (id, node) in ast.declarations() {
+        if let Decl::Entity { .. } = node.kind {
+            let range = &hir.declarations[id.index()].initial_entries;
+            for entry in &hir.initial_entries[range.start as usize..range.end as usize] {
+                if let StaticKey::Component(tag) = entry.key
+                    && tags.contains(&tag)
+                {
+                    owners.insert(tag, id);
+                }
+            }
+        }
+    }
+    let engine = hir.engine.as_ref().unwrap();
+    for &(tag, _, writer) in &ast.ui_bindings {
+        let tag = ids[&tag];
+        let writer = ids[&writer];
+        let span = hir.declaration_info[writer.index()].span;
+        for effect in hir.effects(hir.analysis.bodies[writer.index()].effects.clone()) {
+            if let EffectKind::Access(path, AccessMode::Write) = effect.kind {
+                let access = &hir.analysis.accesses[path.index()];
+                if let AccessRoot::Data { data, .. } = access.root {
+                    let field = access.fields.first().copied();
+                    bindings.push(UiBinding {
+                        writer,
+                        tag,
+                        component: data,
+                        field,
+                        span,
+                    });
+                }
+            }
+        }
+    }
+    let mut destinations: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, b) in bindings.iter().enumerate() {
+        if let Some(&owner) = owners.get(&b.tag) {
+            destinations
+                .entry((owner, b.component))
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut edges = Vec::new();
+    for (index, &(_, projection, _)) in ast.ui_bindings.iter().enumerate() {
+        let projection = ids[&projection];
+        let field = hir.declarations[projection.index()].fields.start as usize;
+        let mut pending = vec![hir.analysis.projection_bodies[field].effects.clone()];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(range) = pending.pop() {
+            for effect in hir.effects(range) {
+                let (EffectKind::Access(path, AccessMode::Read)
+                | EffectKind::Acquire(path, AccessMode::Read, _)) = effect.kind
+                else {
+                    continue;
+                };
+                let access = &hir.analysis.accesses[path.index()];
+                if let AccessRoot::Global(id) = access.root
+                    && visited.insert(id)
+                {
+                    pending.push(hir.analysis.bodies[id.index()].effects.clone());
+                }
+                let AccessRoot::Data { data, source, .. } = access.root else {
+                    continue;
+                };
+                if engine.ui_results.contains(&Some(data)) {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            "E339",
+                            effect.span,
+                            "UI bindings cannot read layout outputs",
+                        )
+                        .note(
+                            hir.declaration_info[projection.index()].span,
+                            "binding declared here",
+                        ),
+                    );
+                }
+                let owner = match source {
+                    EntityIdentity::Static(owner) => Some(owner),
+                    EntityIdentity::Row(_) => bindings
+                        .get(index)
+                        .and_then(|b| owners.get(&b.tag))
+                        .copied(),
+                    _ => None,
+                };
+                if let Some(owner) = owner
+                    && let Some(sources) = destinations.get(&(owner, data))
+                {
+                    for &dependency in sources {
+                        if access.fields.first().is_none_or(|f| {
+                            bindings[dependency].field.is_none_or(|bound| *f == bound)
+                        }) {
+                            edges.push((index, dependency));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let groups = graph::strongly_connected(ast.ui_bindings.len(), edges.iter().copied());
+    for (a, b) in edges {
+        if groups[a] == groups[b]
+            && let Some(binding) = bindings.get(a)
+        {
+            diagnostics.push(
+                Diagnostic::new("E339", binding.span, "cyclic UI property binding")
+                    .note(bindings[b].span, "dependency in this cycle"),
+            );
+        }
+    }
+    for effect in &hir.analysis.effects {
+        let path = match effect.kind {
+            EffectKind::Access(path, AccessMode::Write)
+            | EffectKind::Structure(Structural::Remove(path) | Structural::Add(path)) => path,
+            _ => continue,
+        };
+        let access = &hir.analysis.accesses[path.index()];
+        let AccessRoot::Data {
+            data,
+            source: EntityIdentity::Static(owner),
+            ..
+        } = access.root
+        else {
+            continue;
+        };
+        if let Some(fields) = destinations.get(&(owner, data))
+            && let Some(binding) = fields.iter().map(|&i| &bindings[i]).find(|b| {
+                access
+                    .fields
+                    .first()
+                    .is_none_or(|f| b.field.is_none_or(|bound| *f == bound))
+            })
+        {
+            diagnostics.push(
+                Diagnostic::new(
+                    "E339",
+                    effect.span,
+                    "cannot overwrite or remove a bound UI property",
+                )
+                .note(binding.span, "binding declared here")
+                .note(
+                    hir.declaration_info[owner.index()].span,
+                    "owner instantiated here",
+                ),
+            );
+        }
+    }
+    hir.engine.as_mut().unwrap().bindings = bindings;
 }
 
 fn start_of(source: &Source<'_>) -> Span {
@@ -504,7 +666,10 @@ impl Checker<'_, '_> {
             for (index, &id) in set.iter().enumerate() {
                 let types: Vec<_> = self.signature(id).into_iter().map(|(ty, _)| ty).collect();
                 if let Some(&first) = set[..index].iter().find(|&&other| {
-                    self.signature(other).into_iter().map(|(ty, _)| ty).eq(types.iter().copied())
+                    self.signature(other)
+                        .into_iter()
+                        .map(|(ty, _)| ty)
+                        .eq(types.iter().copied())
                 }) {
                     let span = self.hir.declarations[id.index()].name.unwrap();
                     let previous = self.hir.declarations[first.index()].name.unwrap();
@@ -763,6 +928,7 @@ impl Checker<'_, '_> {
                 if self.ast.engine.is_some() && id.index() >= self.ast.engine_start {
                     let function = crate::syntax::engine::native_function(builtin);
                     let work = match builtin {
+                        "__engine_ui_dispatch" => Some(Engine::UI_DISPATCH),
                         "__engine_ui" => Some(Engine::UI),
                         "__engine_ui_results_work" => Some(Engine::UI_RESULTS),
                         "__engine_sync" => Some(Engine::SYNC),
@@ -825,6 +991,9 @@ impl Checker<'_, '_> {
                         "__engine_paint" => engine.paint = Some(id),
                         "UiLayout" => engine.ui_results[0] = Some(id),
                         "UiClip" => engine.ui_results[1] = Some(id),
+                        "HoverEnter" => engine.ui_hover_events[0] = Some(id),
+                        "HoverLeave" => engine.ui_hover_events[1] = Some(id),
+                        "UiControl" => engine.ui_control = Some(id),
                         "UiText" => engine.ui_text = Some(id),
                         "UiImage" => engine.ui_image = Some(id),
                         "WindowInput" => engine.window_input = Some(id),
@@ -1455,7 +1624,11 @@ impl Checker<'_, '_> {
             let (locals, lookups) = self.bind_query(query, names);
             if !lookups.is_empty() {
                 let span = self.hir.values[lookups[0].0.index()].span;
-                self.error("E314", span, "a per-entity system cannot read a pair target");
+                self.error(
+                    "E314",
+                    span,
+                    "a per-entity system cannot read a pair target",
+                );
             }
             self.hir.declarations[index].query = Some(query);
             self.hir.declarations[index].row_locals = locals;

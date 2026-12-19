@@ -17,18 +17,54 @@ use districts;
 use gardens;
 use coast;
 use landmarks;
+use ui;
+
+mut entity_count: u32 = 0;
+
+query Entities()
+
+system UpdateEntityCount {
+    entity_count = Entities.count;
+}
 
 camera : Camera3d {
     position: {18, 29, 33}
     rotation: {-36deg, 30deg, 0}
 }
+
+
+mut fps: u32 = 0;
+mut frames: u32 = 0;
+mut window: f64 = 0;
+
+system CountFps {
+    frames += 1u32;
+    window += time.delta.seconds();
+    if window >= 0.5 {
+        fps = (frames as f64 / window) as u32;
+        frames = 0u32;
+        window = 0;
+    }
+}
+
+
 screen : Window {
     title: "Port Soleil"
     size: {1280, 720}
     clear: #afdbea
 
+    _: Root {
+        Row {
+            padding: 8
+            gap: 8
+            Text { value: bind "entities: {entity_count} fps: {fps}" size: 22 weight: Bold }
+        }
+    }
+
     (View, camera)
 }
+
+
 
 sun : DirectionalLight {
     rotation: {-44deg, -52deg, 0}

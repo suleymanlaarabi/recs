@@ -16,7 +16,7 @@ pub fn inlay_hints(ix: &Index, text: &str, range: Span) -> Vec<Hint> {
     let annotated = |end: u32| text[end as usize..].trim_start().starts_with(':');
     // Inferred types of locals and globals.
     for local in &ix.locals {
-        if !range.contains(local.span.start) || local.ty == Type::Error {
+        if local.span.is_empty() || !range.contains(local.span.start) || local.ty == Type::Error {
             continue;
         }
         let show = match local.kind {

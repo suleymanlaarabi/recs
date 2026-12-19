@@ -110,8 +110,24 @@ impl C<'_, '_> {
         let facts = self.module.schedule.facts;
         let plan = &self.module.host;
         let mut pending = None;
+        let mut observed = false;
         for rank in slots.clone() {
             let slot = facts.slots[rank as usize].kind;
+            if !observed
+                && let SlotKind::Work(id) = slot
+                && self
+                    .module
+                    .engine
+                    .is_some_and(|engine| engine.bindings.iter().any(|b| b.writer == id))
+            {
+                if let Some(first) = pending.take() {
+                    self.run_ready(first..rank);
+                }
+                self.line(format_args!(
+                    "if (recs_bindings_dirty) recs_observe_bindings();"
+                ));
+                observed = true;
+            }
             if matches!(slot, SlotKind::Work(id) if self.module.engine.is_some_and(|engine| engine.host_work.contains(&Some(id))))
             {
                 if let Some(first) = pending.take() {

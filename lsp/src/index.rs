@@ -7,9 +7,10 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 
 use recs::ir::{Hir, Type};
-use recs::source::{Diagnostic, FileId, Source};
+use recs::source::{Diagnostic, FileId, Program, Source};
 use recs::syntax::ast::*;
 use recs::syntax::{Scene, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
 
@@ -18,42 +19,129 @@ use crate::model::{self, *};
 /// Placeholder identifier inserted at the cursor for completion.
 pub const CURSOR: &str = "__recs_cursor__";
 
-pub fn build(text: &str, cursor: Option<u32>) -> Index {
-    let Ok(source) = Source::new(FileId(0), "", text) else {
-        return Index::default();
-    };
-    let Ok((ast, _)) = catch_unwind(AssertUnwindSafe(|| recs::parse_partial(&source))) else {
-        return Index::default();
-    };
-    let hir = catch_unwind(AssertUnwindSafe(|| recs::check(&source, &ast).0)).ok();
-    walk(&source, &ast, hir.as_ref(), cursor)
+/// The buffer at `path`, linked first with the program it belongs to, as
+/// `recs check` links its entry file. A buffer without a readable path is
+/// checked alone. Imports the buffer cannot resolve come with it.
+struct Linked(Option<Program>);
+
+impl Linked {
+    fn new(path: Option<&Path>, text: &str) -> (Self, Vec<Diagnostic>) {
+        match path.and_then(|path| Program::open(path, text.to_owned()).ok()) {
+            Some((program, unresolved)) => (Self(Some(program)), unresolved),
+            None => (Self(None), Vec::new()),
+        }
+    }
+
+    fn source<'a>(&'a self, text: &'a str) -> Result<Source<'a>, Diagnostic> {
+        match &self.0 {
+            Some(program) => Ok(program.source(FileId(0))),
+            None => Source::new(FileId(0), "", text),
+        }
+    }
+
+    /// The files after the buffer and their offsets in the linked text.
+    fn imports(&self) -> Vec<(&Path, u32)> {
+        self.0.as_ref().map_or_else(Vec::new, |program| {
+            program.files().skip(1).map(|(path, start)| (path, start as u32)).collect()
+        })
+    }
 }
 
-/// Share parsing and type checking between push diagnostics and the index.
-pub(crate) fn analyze(text: &str) -> (Index, Vec<Diagnostic>) {
-    let source = match Source::new(FileId(0), "", text) {
+pub fn build(path: Option<&Path>, text: &str, cursor: Option<u32>) -> Index {
+    let (linked, _) = Linked::new(path, text);
+    match linked.source(text) {
+        Ok(source) => editor_index(&source, &linked, cursor),
+        Err(_) => Index::default(),
+    }
+}
+
+/// The index, and the diagnostics `recs check` reports for the program,
+/// restricted to the buffer.
+pub(crate) fn analyze(path: Option<&Path>, text: &str) -> (Index, Vec<Diagnostic>) {
+    let (linked, unresolved) = Linked::new(path, text);
+    let source = match linked.source(text) {
         Ok(source) => source,
         Err(error) => return (Index::default(), vec![error]),
     };
-    let (ast, syntax) = recs::parse_partial(&source);
-    let (hir, diagnostics) = if syntax.is_empty() {
-        recs::analyze_recovering(&source, &ast)
-    } else {
-        (recs::check(&source, &ast).0, syntax)
-    };
-    // Instances that need their own evaluation can report their own errors.
-    let diagnostics = if hir.needs_expansion {
-        recs::lower(&source).err().unwrap_or_default()
-    } else {
-        diagnostics
-    };
-    (walk(&source, &ast, Some(&hir), None), diagnostics)
+    let limit = text.len() as u32;
+    let inside = |span: recs::source::Span| span.end <= limit;
+    let mut diagnostics: Vec<_> = recs::lower_compact(&source)
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|diagnostic| inside(diagnostic.primary))
+        .collect();
+    for diagnostic in &mut diagnostics {
+        diagnostic.notes.retain(|note| inside(note.span));
+    }
+    diagnostics.splice(0..0, unresolved);
+    (editor_index(&source, &linked, None), diagnostics)
 }
 
-fn walk(source: &Source<'_>, ast: &Ast<'_>, hir: Option<&Hir>, cursor: Option<u32>) -> Index {
+/// Index the editor parse, which expands each scene loop and each prefab's
+/// own children once: types and names, not the full initial world.
+fn editor_index(source: &Source<'_>, linked: &Linked, cursor: Option<u32>) -> Index {
+    let Ok((ast, _)) = catch_unwind(AssertUnwindSafe(|| recs::parse_partial(source))) else {
+        return Index::default();
+    };
+    let hir = catch_unwind(AssertUnwindSafe(|| recs::check(source, &ast).0)).ok();
+    walk(source, &ast, hir.as_ref(), cursor, &linked.imports())
+}
+
+fn walk(
+    source: &Source<'_>,
+    ast: &Ast<'_>,
+    hir: Option<&Hir>,
+    cursor: Option<u32>,
+    imports: &[(&Path, u32)],
+) -> Index {
     let mut walk = Walk::new(source, ast, hir, cursor);
     walk.run();
-    walk.ix
+    let mut ix = walk.ix;
+    if let Some(&(_, start)) = imports.first() {
+        externalize(&mut ix, source.text(), start - 1, imports);
+    }
+    ix
+}
+
+/// Declarations of imported files keep their header and documentation, and
+/// move out of the buffer; what else lies past `limit` is dropped.
+fn externalize(ix: &mut Index, text: &str, limit: u32, imports: &[(&Path, u32)]) {
+    let outside = |span: model::Span| span.end > limit;
+    for def in &mut ix.defs {
+        if def.library || !outside(def.full) && !outside(def.name_span) {
+            continue;
+        }
+        let file = imports.partition_point(|&(_, start)| start <= def.name_span.start).max(1) - 1;
+        let start = imports[file].1;
+        def.origin = Some(Origin {
+            file: file as u32,
+            name: model::Span::new(
+                def.name_span.start.saturating_sub(start),
+                def.name_span.end.saturating_sub(start),
+            ),
+            head: text
+                .get(def.head.start as usize..def.head.end as usize)
+                .unwrap_or("")
+                .to_owned(),
+            name_end: def.name_span.end.saturating_sub(def.head.start),
+        });
+        def.name_span = model::Span::default();
+        def.full = model::Span::default();
+        def.head = model::Span::default();
+    }
+    for local in &mut ix.locals {
+        if outside(local.span) {
+            local.span = model::Span::default();
+            local.scope = model::Span::default();
+        }
+    }
+    ix.refs.retain(|r| !outside(r.span));
+    ix.calls.retain(|call| !outside(call.span));
+    ix.folds.retain(|&fold| !outside(fold));
+    ix.types.retain(|&span, _| !outside(span));
+    ix.scene_ranges.retain(|&range| !outside(range));
+    ix.imports = imports.iter().map(|&(path, _)| path.to_owned()).collect();
 }
 
 #[derive(Clone)]
@@ -91,6 +179,8 @@ struct Walk<'a, 's> {
     expr_depth: u16,
     scenes: HashMap<usize, &'a Scene>,
     spawns: HashMap<ExprId, &'a Scene>,
+    query_paths: HashMap<model::Span, &'a [Name]>,
+    entities: HashMap<Symbol, DefId>,
     prefabs: HashMap<DefId, &'a Scene>,
 }
 
@@ -161,6 +251,8 @@ impl<'a, 's> Walk<'a, 's> {
             expr_depth: 0,
             scenes: HashMap::new(),
             spawns: HashMap::new(),
+            query_paths: HashMap::new(),
+            entities: HashMap::new(),
             prefabs: HashMap::new(),
         }
     }
@@ -286,6 +378,12 @@ impl<'a, 's> Walk<'a, 's> {
 
     fn run(&mut self) {
         if let Some((generated, scenes)) = self.ast.editor_scenes() {
+            self.query_paths.extend(
+                scenes
+                    .paths
+                    .iter()
+                    .map(|(key, path)| (sp(key.span), path.as_slice())),
+            );
             self.scenes.extend(
                 scenes
                     .roots
@@ -325,6 +423,7 @@ impl<'a, 's> Walk<'a, 's> {
                     Some(name),
                 ),
                 Decl::Entity { name, .. } => {
+                    self.entities.insert(name.symbol, id.index() as DefId);
                     let name = self.scenes.get(&id.index()).map_or(Some(name), |scene| {
                         let text = self.name_text(scene.name);
                         let anonymous = scene.base.is_none()
@@ -385,6 +484,7 @@ impl<'a, 's> Walk<'a, 's> {
                     .map(|id| id.index() as DefId),
                 bindings: Vec::new(),
                 listed: Vec::new(),
+                origin: None,
             };
             self.declare_def(def);
             let generated = self.ix.generated.contains(&id.index());
@@ -412,6 +512,41 @@ impl<'a, 's> Walk<'a, 's> {
             self.members(index);
         }
         if let Some((_, scenes)) = self.ast.editor_scenes() {
+            // The compiler has already applied prefab inheritance and placed
+            // slots. Expose children only under their concrete parent.
+            for (&(parent, symbol), child) in &scenes.children {
+                let (Some(&owner), Some(&id)) =
+                    (self.entities.get(&parent), self.entities.get(&child.symbol))
+                else {
+                    continue;
+                };
+                let name = self
+                    .name_text(Name {
+                        symbol,
+                        span: child.span,
+                    })
+                    .to_owned();
+                let def = &mut self.ix.defs[id as usize];
+                def.name.clone_from(&name);
+                def.parent = Some(owner);
+                def.ty = Type::Entity;
+                if let Decl::Entity {
+                    base: Some(base), ..
+                } = self.ast.declaration(DeclId::from_index(id as usize)).kind
+                    && let Some(base_id) = self.ix.lookup(self.name_text(base))
+                {
+                    self.ix.scene_bases.insert(id, base_id);
+                    if base.span.start >= child.span.end {
+                        self.ix.defs[id as usize].head.end = base.span.end;
+                    }
+                }
+                self.ix
+                    .scene_children
+                    .entry(owner)
+                    .or_default()
+                    .insert(name, id);
+                self.decl_ref(id);
+            }
             for (_, scene) in &scenes.roots {
                 if let Some(id) = self.ix.lookup(self.name_text(scene.name))
                     && self.ix.def(id).kind == DefKind::Prefab
@@ -613,6 +748,7 @@ impl<'a, 's> Walk<'a, 's> {
             primary_overload: None,
             bindings: Vec::new(),
             listed: Vec::new(),
+            origin: None,
         };
         self.declare_def(def)
     }
@@ -955,7 +1091,16 @@ impl<'a, 's> Walk<'a, 's> {
                     self.global(relation, Want::Relation, |_| Role::PairRelation);
                     match target {
                         QueryTarget::Fixed(target) => {
-                            self.global(target, Want::PairTarget, |_| Role::PairTarget);
+                            if let Some(&path) = self.query_paths.get(&sp(target.span)) {
+                                let mut owner =
+                                    self.global(path[0], Want::PairTarget, |_| Role::PairTarget);
+                                for &part in &path[1..] {
+                                    let Target::Def(id) = owner else { break };
+                                    owner = self.child_ref(id, part);
+                                }
+                            } else {
+                                self.global(target, Want::PairTarget, |_| Role::PairTarget);
+                            }
                         }
                         QueryTarget::Binding(target) => match scope {
                             Some(scope) => {
@@ -1132,6 +1277,27 @@ impl<'a, 's> Walk<'a, 's> {
             }
         }
         let listed = self.scene_entries(self.ast.entries(scene.entries), base);
+        for handler in &scene.handlers {
+            let mark = self.scope.len();
+            let target = self.global(handler.event, Want::Event, |_| Role::EntityTrigger);
+            if let Some(binding) = handler.binding {
+                self.note(binding, |this| Role::EventBinding {
+                    event: this.name_text(handler.event).to_owned(),
+                });
+                let ty = match target {
+                    Target::Def(id) => self.record_type(id),
+                    _ => Type::Error,
+                };
+                self.declare_local(
+                    binding,
+                    LocalKind::Event,
+                    sp(self.ast.block(handler.body).span),
+                    ty,
+                );
+            }
+            self.block(handler.body);
+            self.scope.truncate(mark);
+        }
         self.scene_items(&scene.children, scene.span.end);
         listed
     }
@@ -1159,6 +1325,7 @@ impl<'a, 's> Walk<'a, 's> {
     fn scene_items(&mut self, items: &[SceneItem], end: u32) {
         for item in items {
             match item {
+                SceneItem::Slot(_) => {}
                 SceneItem::Entity(scene) => {
                     self.scene(scene, self.scene_base(scene, false));
                 }
@@ -1276,6 +1443,39 @@ impl<'a, 's> Walk<'a, 's> {
         self.scene_entries(self.ast.entries(entries), None)
     }
 
+    fn property_completions(&self, base: Option<DefId>) -> Vec<(String, DefId, Option<String>)> {
+        let Some(root) = base else { return Vec::new() };
+        let mut current = Some(root);
+        let mut properties = Vec::new();
+        let mut defaults = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = current
+            && seen.insert(id)
+            && let Some(scene) = self.prefabs.get(&id)
+        {
+            for entry in self.ast.entries(scene.entries) {
+                if let WorldKey::Component(key) = entry.key
+                    && let Some(value) = entry.value
+                    && let Some(text) = self.ast.scene_value_text(self.source, value)
+                {
+                    defaults.entry(self.name_text(key)).or_insert(text);
+                }
+            }
+            for alias in &scene.aliases {
+                let key = self.name_text(alias.name);
+                if let Some(Target::Def(field)) = self.property(root, key) {
+                    properties.push((
+                        key.to_owned(),
+                        field,
+                        defaults.get(key).map(|s| s.to_string()),
+                    ));
+                }
+            }
+            current = scene.base.and_then(|b| self.ix.lookup(self.name_text(b)));
+        }
+        properties
+    }
+
     fn scene_entries(&mut self, entries: &[Entry], base: Option<DefId>) -> Vec<String> {
         let library = self.def.is_some_and(|id| self.ix.def(id).library);
         let mut listed = Vec::new();
@@ -1298,12 +1498,28 @@ impl<'a, 's> Walk<'a, 's> {
                                 Target::Def(id) => Some(id),
                                 _ => None,
                             };
-                            self.expr_record(value, Ctx::value(Type::Error), record);
+                            let expected = match target {
+                                Target::Def(id) => self.ix.def(id).ty,
+                                _ => Type::Error,
+                            };
+                            if let Expr::Name(cursor) = self.ast.expression(value).kind
+                                && self.is_cursor(cursor)
+                                && self.ix.lookup("UiNode").is_some()
+                                && !self
+                                    .ast
+                                    .scene_value_text(self.source, value)
+                                    .is_some_and(|s| s.starts_with("bind "))
+                            {
+                                self.note(cursor, |_| Role::PropertyValue { expect: expected });
+                            }
+                            self.expr_record(value, Ctx::value(expected), record);
                         }
+                        listed.push(self.name_text(name).to_owned());
                         continue;
                     }
                     let snapshot = listed.clone();
-                    self.global(name, Want::Component, move |_| Role::WorldKey {
+                    self.global(name, Want::Component, move |walk| Role::WorldKey {
+                        properties: walk.property_completions(base),
                         listed: snapshot,
                     });
                     listed.push(self.name_text(name).to_owned());
@@ -1673,6 +1889,12 @@ impl<'a, 's> Walk<'a, 's> {
     }
 
     fn expr_inner(&mut self, id: ExprId, ctx: Ctx) {
+        if let Some((_, scenes)) = self.ast.editor_scenes()
+            && let Some(&(base, field)) = scenes.resolved.get(&id)
+        {
+            self.member(base, field, ctx);
+            return;
+        }
         if let Some(scene) = self.spawns.get(&id).copied() {
             self.scene(scene, scene.base);
             return;
@@ -2028,7 +2250,27 @@ impl<'a, 's> Walk<'a, 's> {
         self.member_ref(base, field);
     }
 
+    fn child_ref(&mut self, owner: DefId, field: Name) -> Target {
+        self.note(field, |_| Role::EntityChildren(owner));
+        let target = self
+            .ix
+            .scene_children
+            .get(&owner)
+            .and_then(|children| children.get(self.name_text(field)))
+            .copied()
+            .map_or(Target::Unresolved, Target::Def);
+        self.push(sp(field.span), target, Access::Read, Want::Member);
+        target
+    }
+
     fn member_ref(&mut self, base: ExprId, field: Name) {
+        if let Expr::Name(name) = self.ast.expression(base).kind
+            && let Some(&owner) = self.entities.get(&name.symbol)
+            && self.find_local(self.name_text(name)).is_none()
+        {
+            self.child_ref(owner, field);
+            return;
+        }
         if let Expr::Name(name) = self.ast.expression(base).kind {
             let name = self.name_text(name);
             if self.find_local(name).is_none()
@@ -2045,7 +2287,12 @@ impl<'a, 's> Walk<'a, 's> {
                 return;
             }
         }
-        let base_ty = self.type_of(base);
+        let base_ty = match (self.type_of(base), self.ast.expression(base).kind) {
+            (Type::Error, Expr::Name(name)) => self
+                .find_local(self.name_text(name))
+                .map_or(Type::Error, |id| self.ix.local(id).ty),
+            (ty, _) => ty,
+        };
         let state = self.state_of(base);
         let time = matches!(self.ast.expression(base).kind, Expr::Name(n) if self.name_text(n) == "time" && self.find_local("time").is_none());
         self.note(field, |_| Role::Member {

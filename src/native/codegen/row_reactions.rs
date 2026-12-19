@@ -165,76 +165,107 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
-        self.line(format_args!("static void recs_observe_rows_now(void) {{"));
-        self.indent += 1;
-        self.line(format_args!("recs_rows_dirty = false;"));
-        self.line(format_args!("if (recs_observation_epoch == UINT64_MAX - 1) recs_fail(\"R017\", \"row reactions\", \"change version overflow\");"));
-        self.line(format_args!("++recs_observation_epoch;"));
-        self.prepare_row_write_logs();
-        for (&work, groups) in &plan.row_reactions {
-            if plan.sparse_row_reactions.contains_key(&work) {
-                self.line(format_args!(
-                    "if (!recs_sparse_initialized_{work} || recs_sparse_dirty_count_{work}) {{"
-                ));
-                self.indent += 1;
-                self.line(format_args!("f{work}(true);"));
-                self.line(format_args!("recs_sparse_initialized_{work} = true;"));
-                self.line(format_args!("for (size_t i = 0; i < recs_sparse_dirty_count_{work}; ++i) recs_sparse_marked_{work}[recs_sparse_dirty_{work}[i]] = false;"));
-                self.line(format_args!("recs_sparse_dirty_count_{work} = 0;"));
-                self.update_row_reaction_ready(work);
-                self.indent -= 1;
-                self.line(format_args!("}}"));
-                continue;
+        // Preserve publication-time observations for application reactions.
+        // UI projections sample the last published value at their phase.
+        let bindings: std::collections::BTreeSet<_> = self
+            .module
+            .engine
+            .into_iter()
+            .flat_map(|engine| engine.bindings.iter().map(|b| b.writer.index()))
+            .collect();
+        if !bindings.is_empty() {
+            self.line(format_args!("static bool recs_bindings_dirty = true;"));
+        }
+        for ui in [false, true] {
+            if ui && bindings.is_empty() {
+                break;
             }
-            let indexed = plan.indexed_row_reactions.contains(&work);
-            if self.module.commands.has_spawn() && !indexed {
-                self.line(format_args!(
-                    "if (recs_slot_count > recs_observations_capacity_{work}) {{"
-                ));
-                self.indent += 1;
-                self.line(format_args!(
-                    "const size_t max = PTRDIFF_MAX / sizeof(recs_observation_{work});"
-                ));
-                self.line(format_args!(
-                    "if (recs_slot_count > max) recs_storage_error(\"row reactions\");"
-                ));
-                self.line(format_args!("const size_t capacity = recs_capacity(recs_observations_capacity_{work}, recs_slot_count, max < UINT32_MAX ? max : UINT32_MAX);"));
-                self.line(format_args!("recs_observations_{work} = RECS_GROW(recs_observations_{work}, recs_observations_image_{work}, recs_observations_capacity_{work}, capacity, \"row reactions\");"));
-                self.line(format_args!("memset(recs_observations_{work} + recs_observations_capacity_{work}, 0, (capacity - recs_observations_capacity_{work}) * sizeof(recs_observation_{work}));"));
-                self.line(format_args!(
-                    "recs_observations_capacity_{work} = (uint32_t)capacity;"
-                ));
-                self.indent -= 1;
-                self.line(format_args!("}}"));
-            }
-            self.line(format_args!("f{work}(true);"));
-            self.line(format_args!("recs_pending_rows_{work} = 0;"));
-            let count = if indexed {
-                format!("recs_observations_capacity_{work}")
+            if ui {
+                self.line(format_args!("static void recs_observe_bindings(void) {{"));
+                self.line(format_args!("    recs_bindings_dirty = false;"));
             } else {
-                count.clone()
-            };
-            self.line(format_args!("for (size_t i = 0; i < {count}; ++i) {{"));
+                self.line(format_args!("static void recs_observe_rows_now(void) {{"));
+                self.line(format_args!("    recs_rows_dirty = false;"));
+                if !bindings.is_empty() {
+                    self.line(format_args!("    recs_bindings_dirty = true;"));
+                }
+            }
             self.indent += 1;
-            self.line(format_args!(
-                "recs_observation_{work} *row = &recs_observations_{work}[i];"
-            ));
-            self.line(format_args!("if (!row->entity) continue;"));
-            let tombstone = if indexed {
-                format!(" row->seen = UINT64_MAX; --recs_observations_live_{work};")
-            } else {
-                String::new()
-            };
-            self.line(format_args!("if (row->seen != recs_observation_epoch) {{ recs_clear_observation_{work}(row);{tombstone} continue; }}"));
-            let pending = pending_flags(groups, "row");
-            self.line(format_args!("recs_pending_rows_{work} += ({pending});"));
+            self.line(format_args!("if (recs_observation_epoch == UINT64_MAX - 1) recs_fail(\"R017\", \"row reactions\", \"change version overflow\");"));
+            self.line(format_args!("++recs_observation_epoch;"));
+            if !ui {
+                self.prepare_row_write_logs();
+            }
+            for (&work, groups) in &plan.row_reactions {
+                if bindings.contains(&work) != ui {
+                    continue;
+                }
+                if plan.sparse_row_reactions.contains_key(&work) {
+                    self.line(format_args!(
+                        "if (!recs_sparse_initialized_{work} || recs_sparse_dirty_count_{work}) {{"
+                    ));
+                    self.indent += 1;
+                    self.line(format_args!("f{work}(true);"));
+                    self.line(format_args!("recs_sparse_initialized_{work} = true;"));
+                    self.line(format_args!("for (size_t i = 0; i < recs_sparse_dirty_count_{work}; ++i) recs_sparse_marked_{work}[recs_sparse_dirty_{work}[i]] = false;"));
+                    self.line(format_args!("recs_sparse_dirty_count_{work} = 0;"));
+                    self.update_row_reaction_ready(work);
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                    continue;
+                }
+                let indexed = plan.indexed_row_reactions.contains(&work);
+                if self.module.commands.has_spawn() && !indexed {
+                    self.line(format_args!(
+                        "if (recs_slot_count > recs_observations_capacity_{work}) {{"
+                    ));
+                    self.indent += 1;
+                    self.line(format_args!(
+                        "const size_t max = PTRDIFF_MAX / sizeof(recs_observation_{work});"
+                    ));
+                    self.line(format_args!(
+                        "if (recs_slot_count > max) recs_storage_error(\"row reactions\");"
+                    ));
+                    self.line(format_args!("const size_t capacity = recs_capacity(recs_observations_capacity_{work}, recs_slot_count, max < UINT32_MAX ? max : UINT32_MAX);"));
+                    self.line(format_args!("recs_observations_{work} = RECS_GROW(recs_observations_{work}, recs_observations_image_{work}, recs_observations_capacity_{work}, capacity, \"row reactions\");"));
+                    self.line(format_args!("memset(recs_observations_{work} + recs_observations_capacity_{work}, 0, (capacity - recs_observations_capacity_{work}) * sizeof(recs_observation_{work}));"));
+                    self.line(format_args!(
+                        "recs_observations_capacity_{work} = (uint32_t)capacity;"
+                    ));
+                    self.indent -= 1;
+                    self.line(format_args!("}}"));
+                }
+                self.line(format_args!("f{work}(true);"));
+                self.line(format_args!("recs_pending_rows_{work} = 0;"));
+                let count = if indexed {
+                    format!("recs_observations_capacity_{work}")
+                } else {
+                    count.clone()
+                };
+                self.line(format_args!("for (size_t i = 0; i < {count}; ++i) {{"));
+                self.indent += 1;
+                self.line(format_args!(
+                    "recs_observation_{work} *row = &recs_observations_{work}[i];"
+                ));
+                self.line(format_args!("if (!row->entity) continue;"));
+                let tombstone = if indexed {
+                    format!(" row->seen = UINT64_MAX; --recs_observations_live_{work};")
+                } else {
+                    String::new()
+                };
+                self.line(format_args!("if (row->seen != recs_observation_epoch) {{ recs_clear_observation_{work}(row);{tombstone} continue; }}"));
+                let pending = pending_flags(groups, "row");
+                self.line(format_args!("recs_pending_rows_{work} += ({pending});"));
+                self.indent -= 1;
+                self.line(format_args!("}}"));
+                self.update_row_reaction_ready(work);
+            }
+            if !ui {
+                self.clear_row_write_logs(false);
+            }
             self.indent -= 1;
             self.line(format_args!("}}"));
-            self.update_row_reaction_ready(work);
         }
-        self.clear_row_write_logs(false);
-        self.indent -= 1;
-        self.line(format_args!("}}"));
     }
 
     pub(super) fn publish_row_observations(&mut self) {

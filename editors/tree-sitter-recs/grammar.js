@@ -75,7 +75,8 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   supertypes: ($) => [$._declaration, $._statement],
-  conflicts: ($) => [[$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom]],
+  conflicts: ($) => [[$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
+    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -90,6 +91,7 @@ module.exports = grammar({
         $.global_declaration,
         $.entity_declaration,
         $.scene_repetition,
+        $.scene_condition,
         $.scene_defaults,
         $.prefab_declaration,
         $.function_declaration,
@@ -176,9 +178,12 @@ module.exports = grammar({
 
     prefab_arguments: ($) => seq('(', commaSep($.field_initializer), ')'),
 
-    world_block: ($) => seq('{', repeat(choice($.world_entry, $._scene_child, $.scene_expose)), '}'),
+    world_block: ($) => seq('{', repeat(choice($.world_entry, $._scene_child, $.scene_expose, $.entity_handler)), '}'),
 
-    _scene_child: ($) => choice($.entity_declaration, $.scene_repetition, $.scene_defaults),
+    entity_handler: ($) => seq('on', field('event', $._type_name),
+      optional(seq('(', field('binding', $.identifier), ')')), field('body', $.block)),
+
+    _scene_child: ($) => choice($.entity_declaration, $.scene_repetition, $.scene_condition, $.scene_defaults),
 
     _scene_group_body: ($) => seq('{', repeat($._scene_child), '}'),
 
@@ -189,6 +194,9 @@ module.exports = grammar({
       ),
       $._scene_group_body),
 
+    scene_condition: ($) => seq('if', field('condition', $._header_expression), $._scene_group_body,
+      optional(seq('else', choice($._scene_group_body, $.scene_condition)))),
+
     scene_defaults: ($) => seq('with', commaSep1($.world_entry), $._scene_group_body),
 
     scene_expose: ($) => seq('expose', field('component', $._type_name),
@@ -196,7 +204,7 @@ module.exports = grammar({
       optional(seq('as', alias($.identifier, $.field_identifier)))),
 
     world_entry: ($) => seq(field('key', choice($._type_name, $.pair)),
-      optional(seq(':', field('value', choice($.record, $.scene_record, $._header_expression))))),
+      optional(seq(':', optional('bind'), field('value', choice($.record, $.scene_record, $._header_expression))))),
 
     scene_record: ($) => seq(
       field('type', alias(choice('Vec3', 'Quat', 'Color'), $.type_identifier)), field('fields', $.record)),
@@ -241,7 +249,10 @@ module.exports = grammar({
       seq(
         optional(seq(optional($.borrow), field('binding', $.identifier), ':')),
         optional(field('filter', choice('!', '?', 'changed'))),
-        choice(field('component', choice($._type_name, $.primitive_type)), $.term_pair),
+        choice(
+          seq(field('component', choice($._type_name, $.primitive_type)), optional(seq('of', field('relation', $._type_name)))),
+          $.term_pair,
+        ),
       ),
 
     term_pair: ($) => seq('(', field('relation', $._type_name), ',',
@@ -374,7 +385,7 @@ module.exports = grammar({
     while_statement: ($) => seq('while', field('condition', $._header_expression), field('body', $.block)),
 
     match_statement: ($) =>
-      seq('match', field('value', $._header_expression), '{', repeat($.match_arm), '}'),
+      prec.dynamic(1, seq('match', field('value', $._header_expression), '{', repeat($.match_arm), '}')),
 
     match_arm: ($) =>
       seq(
@@ -427,12 +438,19 @@ module.exports = grammar({
         $.array_expression,
         $.spawn_expression,
         $.if_expression,
+        $.match_expression,
       ),
 
     if_expression: ($) =>
       seq('if', field('condition', $._header_expression),
         '{', field('consequence', $._expression), '}',
         'else', field('alternative', choice(seq('{', $._expression, '}'), $.if_expression))),
+
+    match_expression: ($) =>
+      seq('match', field('value', $._header_expression), '{', commaSep($.match_value_arm), '}'),
+
+    match_value_arm: ($) =>
+      seq(field('pattern', $._pattern), repeat(seq('|', field('pattern', $._pattern))), '=>', field('value', $._expression)),
 
     array_expression: ($) =>
       seq('[', choice(
@@ -463,9 +481,9 @@ module.exports = grammar({
 
     boolean: (_) => choice('true', 'false'),
 
-    number: (_) => /\d+(\.\d+)?([eE][+-]?\d+)?(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|deg|ns|us|ms|s)?/,
+    number: (_) => /\d+(\.\d+)?([eE][+-]?\d+)?(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|deg|ns|us|ms|s|%)?/,
 
-    color: (_) => /#[0-9a-fA-F]{6}/,
+    color: (_) => /#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?/,
 
     string: ($) => seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
 

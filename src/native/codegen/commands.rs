@@ -130,6 +130,11 @@ impl C<'_, '_> {
             Action::Pair { .. } => self.apply_pair_command(id, command),
             Action::Replace { tables, .. } => {
                 self.live_receiver();
+                for field in &command.fields {
+                    if let Payload::Component(key) = field.key {
+                        self.guard_bound_command(DeclId::from_index(key));
+                    }
+                }
                 if command.fields.is_empty() {
                     return;
                 }
@@ -153,6 +158,7 @@ impl C<'_, '_> {
             Action::MutationNoop => self.live_receiver(),
             Action::Mutate { component, add } => {
                 self.live_receiver();
+                self.guard_bound_command(*component);
                 self.check_feedback_composition(
                     "true",
                     &format!(".source = cmd.entity, .table = slot->table, .component = {}, .relation = UINT32_MAX, .add_component = {add}", component.index()),
@@ -222,6 +228,34 @@ impl C<'_, '_> {
                 ));
                 self.indent -= 1;
                 self.line(format_args!("}}"));
+            }
+        }
+    }
+
+    fn guard_bound_command(&mut self, component: DeclId) {
+        let Some(engine) = self.module.engine else {
+            return;
+        };
+        for binding in engine.bindings.iter().filter(|b| b.component == component) {
+            let tag = binding.tag;
+            let test = if self.module.commands.creates_tables() {
+                format!(
+                    "recs_key_index(recs_tables[slot->table],{})!=UINT32_MAX",
+                    tag.index()
+                )
+            } else {
+                self.module
+                    .world
+                    .tables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, table)| table.contains(tag))
+                    .map(|(i, _)| format!("slot->table=={i}"))
+                    .collect::<Vec<_>>()
+                    .join(" || ")
+            };
+            if !test.is_empty() {
+                self.line(format_args!("if ({test}) recs_fail(\"R018\",cmd.site,\"component command conflicts with a bound UI property\");"));
             }
         }
     }

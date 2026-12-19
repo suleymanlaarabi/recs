@@ -13,6 +13,7 @@
 (phase_declaration "phase" @context name: (_) @name) @item
 (system_declaration "system" @context name: (_) @name) @item
 (handler_declaration "on" @context event: (_) @name) @item
+(entity_handler "on" @context event: (_) @name) @item
 (hook_declaration "on" @context trigger: _ @context state: (_) @name) @item
 (derive_declaration "derive" @context name: (_) @name) @item
 (projection_declaration "derive" @context name: (_) @name) @item

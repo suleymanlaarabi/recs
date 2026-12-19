@@ -1,6 +1,110 @@
 use super::*;
 
 impl<T: TokenStream> Parser<'_, T> {
+    pub(super) fn presentation(&mut self, name: Name, ty: &'static str) -> Parsed<Entry> {
+        let component = self.known_name(ty, name.span);
+        self.bump();
+        let mut values = Vec::new();
+        let mut mask = 0;
+        while !self.eat(Kind::RBrace) {
+            let field = self.name()?;
+            self.require(Kind::Colon, "expected a presentation value")?;
+            let mut value = self.expr()?;
+            let Some(index) = ["background", "color", "opacity", "outline", "shadow"]
+                .iter()
+                .position(|key| self.is(field, key))
+            else {
+                self.issue(
+                    field.span,
+                    "only paint properties are allowed in visual states",
+                );
+                continue;
+            };
+            mask |= 1 << index;
+            if index == 4 {
+                let shadow = self.known_name("UiShadow", field.span);
+                value = self.ui_value(shadow, None, value);
+            } else if index != 2 {
+                value = self.ui_paint(value);
+            }
+            values.push(ValueField {
+                name: Some(field),
+                value,
+            });
+        }
+        let span = self.span_from(name.span.start);
+        let value = self.node(span, Expr::Number(Number::Generated(mask)));
+        values.push(ValueField {
+            name: Some(self.known_name("mask", span)),
+            value,
+        });
+        let fields = self.ast.values.store(values);
+        let value = self.node(
+            span,
+            Expr::Record {
+                ty: Some(component),
+                fields,
+            },
+        );
+        Ok(Entry {
+            span,
+            key: WorldKey::Component(component),
+            value: Some(value),
+        })
+    }
+
+    // State changes must never add or remove a component. An implicit
+    // foreground keeps inheriting until an override supplies a color.
+    pub(super) fn materialize_paints(
+        &mut self,
+        entries: &mut Vec<Entry>,
+        inherited: &[Entry],
+        span: Span,
+    ) {
+        let mut mask = 0;
+        for e in inherited.iter().chain(entries.iter()) {
+            if let WorldKey::Component(c) = e.key
+                && ["UiHover", "UiPressed", "UiFocusVisible", "UiDisabled"]
+                    .iter()
+                    .any(|key| self.is(c, key))
+                && let Some(value) = e.value
+                && let Expr::Record { fields, .. } = self.ast.expression(value).kind
+            {
+                for f in self.ast.values(fields) {
+                    if f.name.is_some_and(|n| self.is(n, "mask"))
+                        && let Expr::Number(Number::Generated(bits)) =
+                            self.ast.expression(f.value).kind
+                    {
+                        mask |= bits;
+                    }
+                }
+            }
+        }
+        for (bit, ty) in [(1, "UiBackground"), (2, "UiForeground"), (16, "UiShadow")] {
+            if mask & bit == 0
+                || inherited
+                    .iter()
+                    .chain(entries.iter())
+                    .any(|e| matches!(e.key,WorldKey::Component(c) if self.is(c,ty)))
+            {
+                continue;
+            }
+            let component = self.known_name(ty, span);
+            let value = if bit == 2 {
+                let paint = self.ui_record(span, "UiPaint", &[]);
+                let inherit = self.node(span, Expr::Bool(true));
+                self.ui_record(span, ty, &[paint, inherit])
+            } else {
+                self.ui_record(span, ty, &[])
+            };
+            entries.push(Entry {
+                span,
+                key: WorldKey::Component(component),
+                value: Some(value),
+            });
+        }
+    }
+
     fn ui_record(&mut self, span: Span, name: &'static str, values: &[ExprId]) -> ExprId {
         let ty = Some(self.known_name(name, span));
         let fields = self.ast.values.store(
