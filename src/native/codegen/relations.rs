@@ -225,6 +225,17 @@ impl C<'_, '_> {
                 "recs_mark_projection_membership(r{id}.rows[row - 1].endpoint[0]);"
             ));
         }
+        if self
+            .module
+            .engine
+            .filter(|_| self.module.engine_graphics)
+            .and_then(|engine| engine.resources.get(&DeclId::from_index(id)))
+            .is_some_and(|mask| mask & crate::ir::Engine::UI_COLLECTION != 0)
+        {
+            self.line(format_args!(
+                "ui_rows_touch(r{id}.rows[row - 1].endpoint[0]);"
+            ));
+        }
         if plan.data {
             self.drop_value(ty, &format!("r{id}_values[row - 1]"));
             self.line(format_args!(

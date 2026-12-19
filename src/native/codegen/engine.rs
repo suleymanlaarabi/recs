@@ -133,6 +133,8 @@ impl C<'_, '_> {
             )
             .unwrap();
             self.out.push_str(include_str!("../runtime/ui_input.c"));
+            self.out.push_str(include_str!("../runtime/ui_editor.c"));
+            self.out.push_str(include_str!("../runtime/ui_rows.c"));
             self.out.push_str(include_str!("../runtime/ui_access.c"));
             self.out.push_str(include_str!("../runtime/ui_shaders.inc"));
             self.out.push_str(include_str!("../runtime/ui_gpu.c"));
@@ -435,7 +437,7 @@ impl C<'_, '_> {
             self.ui_ranges();
             self.indent -= 1;
             self.line(format_args!("}}"));
-            self.line(format_args!("ui_finish();"));
+            self.line(format_args!("ui_finish(false);"));
             self.engine_invoke(Engine::UI_RESULTS);
             self.line(format_args!("eng_dirty &= ~1536u;"));
             self.indent -= 1;
@@ -531,6 +533,44 @@ impl C<'_, '_> {
                 )
             }
             "reorder" => format!("ui_move({},{});", args[0].0, args[1].0),
+            "__engine_rows_begin" => {
+                let field = |i| member(2, i).0;
+                format!(
+                    "return ui_rows_begin({},{},{},{},{4}.data,{4}.length,{5},{6},{7});",
+                    args[0].0,
+                    args[1].0,
+                    field(0),
+                    field(1),
+                    field(2),
+                    field(3),
+                    args[3].0,
+                    args[4].0
+                )
+            }
+            "__engine_rows_add" => {
+                let access = if args[2].2 { "->" } else { "." };
+                format!(
+                    "ui_rows_add({},{},{2}{access}data,{2}{access}length,0);",
+                    args[0].0, args[1].0, args[2].0
+                )
+            }
+            "__engine_rows_number" => format!(
+                "ui_rows_add({},{},NULL,0,{});",
+                args[0].0, args[1].0, args[2].0
+            ),
+            "__engine_rows_next" => format!(
+                "ui_row_task t=ui_rows_next(); return ({}){{t.done,t.remove,t.row,t.source,t.target,t.refresh}};",
+                c_type(function.result)
+            ),
+            "__engine_rows_attach" => format!("ui_rows_attach({});", args[0].0),
+            "__engine_ui_default" => "return ui_default();".into(),
+            "__engine_ui_edit" => {
+                self.services.join = true;
+                self.services.failure = true;
+                r#"const char *s=ui_edit_value(); recs_piece text={s,strlen(s)};
+                return recs_join(&text,1,"UI edit");"#
+                    .into()
+            }
             "__engine_ui_prevent" => "ui_prevent();".into(),
             "__engine_ui_step" => {
                 self.services.join = true;
@@ -544,7 +584,7 @@ impl C<'_, '_> {
                 )
             }
             "__engine_ui_action" => format!(
-                "ui_action a=ui_current(); return ({}){{a.target,a.click,a.activate,{{a.x,a.y}},a.button,a.value,a.steps,a.request,a.hover}};",
+                "ui_action a=ui_current(); return ({}){{a.target,a.click,a.activate,{{a.x,a.y}},a.button,a.value,a.steps,a.request,a.hover,a.drop!=0,a.drop?a.drop-1:a.target}};",
                 c_type(function.result)
             ),
             "__engine_ui_layout" => format!(
@@ -584,8 +624,29 @@ impl C<'_, '_> {
                     "__engine_ui_focus_right" => format!("s->neighbors[1]={}+1;", scalar(0)),
                     "__engine_ui_focus_up" => format!("s->neighbors[2]={}+1;", scalar(0)),
                     "__engine_ui_focus_down" => format!("s->neighbors[3]={}+1;", scalar(0)),
+                    "__engine_ui_site" => {
+                        let sites = &self.module.engine.unwrap().ui_sites;
+                        let locations = sites
+                            .iter()
+                            .map(|&span| super::c::location(self.source, &self.lines, span))
+                            .collect::<Vec<_>>();
+                        format!(
+                            "static const char *const paths[]={{NULL,{}}}; if({}<{}) s->site=paths[1+{}];",
+                            locations.join(","),
+                            scalar(0),
+                            sites.len(),
+                            scalar(0)
+                        )
+                    }
+                    "__engine_ui_scroll" => format!(
+                        "s->scroll=(ui_scroll){{true,{{{},{}}},{{{},{}}}}};",
+                        scalar(0),
+                        scalar(1),
+                        scalar(2),
+                        scalar(3)
+                    ),
                     "__engine_ui_control" => format!(
-                        "s->control=(ui_control){{{},{},{},{},{},{},{},{},{},{}}};",
+                        "s->control=(ui_control){{{},{},{},{},{},{},{},{},{},{},{}}};",
                         scalar(0),
                         scalar(1),
                         scalar(2),
@@ -595,7 +656,8 @@ impl C<'_, '_> {
                         scalar(6),
                         scalar(7),
                         string(3, 8),
-                        scalar(9)
+                        scalar(9),
+                        scalar(10)
                     ),
                     "__engine_ui_hover"
                     | "__engine_ui_focusvisible"
@@ -903,7 +965,17 @@ impl C<'_, '_> {
         };
         interface.push_str("#define ENG_UI 1\n");
         for (name, enabled) in [
-            ("CONTROL", used(engine.ui_control)),
+            ("CONTROL", used(engine.ui_control) || used(engine.ui_scroll)),
+            (
+                "ROWS",
+                engine.functions.iter().any(|(id, name)| {
+                    *name == "__engine_rows_begin" && self.module.functions[id.index()].is_some()
+                }),
+            ),
+            (
+                "EDIT",
+                used(engine.ui_text) && variant(engine.ui_control, 0, 4),
+            ),
             ("ATK", cfg!(target_os = "linux") && used(engine.ui_control)),
             ("TEXT", used(engine.ui_text)),
             ("IMAGE", used(engine.ui_image)),

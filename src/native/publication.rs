@@ -409,6 +409,7 @@ pub(super) struct Plan {
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
     pub state_projections: BTreeMap<usize, BTreeSet<usize>>,
     pub projection_delta: BTreeSet<usize>,
+    pub ui_isolated_fields: BTreeSet<usize>,
     pub projection_point_fields: BTreeSet<usize>,
     pub projection_point_versions: BTreeSet<usize>,
     pub projection_field_routes: BTreeMap<usize, usize>,
@@ -619,7 +620,12 @@ impl Plan {
                             plan.row_observations.insert(id.index(), index);
                             let scan = module.functions[owner].as_ref().unwrap().scans.start;
                             plan.row_reaction_scans.insert(scan, owner);
-                            if hir.queries[module.scans[scan].query.index()].multiple_rows {
+                            if hir.queries[module.scans[scan].query.index()].multiple_rows
+                                || module.world.dynamic
+                                    && module.engine.is_some_and(|engine| {
+                                        engine.bindings.iter().any(|b| b.writer.index() == owner)
+                                    })
+                            {
                                 plan.indexed_row_reactions.insert(owner);
                             }
                             plan.reactions.entry(owner).or_default();
@@ -907,6 +913,17 @@ impl Plan {
         }
         plan.row_address_resources
             .extend(&plan.row_observed_resources);
+        if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
+            for (&component, &mask) in &engine.resources {
+                if mask & crate::ir::Engine::UI_COLLECTION != 0
+                    && !module.records[component.index()].is_empty()
+                    && !module.relations.contains_key(&component.index())
+                    && !module.projections.contains_key(&component.index())
+                {
+                    plan.row_address_resources.insert(component.index());
+                }
+            }
+        }
         plan.bind_sparse_rows(hir, module, &mut data_writes);
         let mut by_global = vec![Vec::new(); hir.declarations.len()];
         for (path, signal) in &watched {

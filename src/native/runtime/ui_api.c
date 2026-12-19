@@ -54,7 +54,7 @@ typedef struct {
     float value, min, max, step;
     uint8_t hit;
     const char *name;
-    bool modal;
+    bool modal, overlay;
 } ui_control;
 typedef struct {
     ui_paint background, color;
@@ -75,6 +75,10 @@ typedef struct {
     uint64_t device;
     float dx, dy;
     char *text;
+    unsigned modifiers, keycode;
+    int preedit_start;
+    bool flipped;
+    uint64_t drop;
 } ui_action;
 typedef struct {
     uint64_t current;
@@ -82,10 +86,28 @@ typedef struct {
     float x, y;
 } ui_step;
 ENG_API ui_step ui_route_step(uint32_t);
+typedef struct {
+    bool done, remove, refresh;
+    uint64_t row, source, target;
+} ui_row_task;
+ENG_API void ui_rows_touch(uint64_t);
+ENG_API bool ui_rows_begin(uint64_t, uint32_t, float, uint32_t, const char *, size_t, bool, bool, uint32_t);
+ENG_API void ui_rows_add(uint64_t, uint64_t, const char *, size_t, double);
+ENG_API ui_row_task ui_rows_next(void);
+ENG_API void ui_rows_attach(uint64_t);
+ENG_API bool ui_default(void);
+ENG_API const char *ui_edit_value(void);
 ENG_API void ui_prevent(void);
 ENG_API bool ui_next(void);
 ENG_API ui_action ui_current(void);
 typedef struct {
+    bool active;
+    float requested[2];
+    bool enabled[2];
+} ui_scroll;
+typedef struct {
+    const char *site;
+    ui_scroll scroll;
     uint64_t neighbors[4];
     ui_control control;
     ui_state states[4];
@@ -119,6 +141,6 @@ ENG_API ui_style *ui_add(uint64_t, uint64_t);
 ENG_API ui_style *ui_get(uint64_t);
 ENG_API const char *ui_string(uint64_t, unsigned, const char *, size_t);
 ENG_API void ui_source(uint64_t, const char *, const char *, size_t);
-ENG_API void ui_finish(void);
+ENG_API void ui_finish(bool);
 ENG_API ui_layout ui_result(uint64_t);
 ENG_API bool ui_poll(void);

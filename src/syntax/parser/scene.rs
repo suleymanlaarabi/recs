@@ -60,6 +60,12 @@ pub enum Iteration {
     List(Vec<ExprId>),
     Range(ExprId, ExprId),
     Array(ExprId),
+    Query {
+        query: Name,
+        bindings: Vec<Name>,
+        key: Vec<Name>,
+        order: Option<ExprId>,
+    },
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -381,7 +387,51 @@ impl<T: TokenStream> Parser<'_, T> {
             let mut defaults = Vec::new();
             let repeat = if p.eat(Kind::For) {
                 let var = p.name()?;
-                p.require(Kind::In, "expected in before the static range")?;
+                let mut bindings = vec![var];
+                while p.eat(Kind::Comma) {
+                    bindings.push(p.name()?);
+                }
+                p.require(Kind::In, "expected in before a range or query")?;
+                if bindings.len() > 1 {
+                    let query = p.name()?;
+                    let mut key = Vec::new();
+                    if p.word("key") {
+                        p.bump();
+                        p.require(Kind::LParen, "expected ( before the row key")?;
+                        loop {
+                            key.push(p.name()?);
+                            if !p.eat(Kind::Comma) {
+                                break;
+                            }
+                        }
+                        p.require(Kind::RParen, "expected ) after the row key")?;
+                    }
+                    let order = if p.word("order") {
+                        p.bump();
+                        if !p.word("by") {
+                            return p.error(
+                                "E207",
+                                "expected by after order",
+                                "use order by item.name",
+                            );
+                        }
+                        p.bump();
+                        Some(p.header_expr(false)?)
+                    } else {
+                        None
+                    };
+                    let children = p.scene_items()?;
+                    return Ok(Item::Repeat(
+                        var,
+                        Iteration::Query {
+                            query,
+                            bindings,
+                            key,
+                            order,
+                        },
+                        children,
+                    ));
+                }
                 let values = if p.eat(Kind::LBracket) {
                     let mut values = Vec::new();
                     while !p.at(Kind::RBracket) {

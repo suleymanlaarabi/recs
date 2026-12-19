@@ -1561,7 +1561,9 @@ on Activate(action) {
   at the access. Bindings cannot form cycles or consume `UiLayout` or
   `UiClip`. Application systems can read the previously committed geometry.
 - The host publishes routed input before application updates. After
-  `Update`, `UiBindings` samples the published world once. Each changed
+  `Update`, `UiCollectionInputs` applies bound list configuration and
+  `UiCollections` reconciles query children. Then `UiBindings` samples
+  the published world including newly created rows. Each changed
   result updates its destination once. Later invalidations wait for the next
   pass. Normal event batches and phase deadlines still apply. The engine
   resolves presentation states, lays out the tree and presents each window.
@@ -1600,6 +1602,76 @@ on Activate(action) {
   with controls use the `atk` and `atk-bridge-2.0` development packages.
   The AT-SPI tree exposes roles, state, values, bounds and actions in logical
   order. Assistive actions go through the control's ordinary event path.
+
+### Scrolling and query children
+
+A `Scroll` has one content child. It clips its viewport, measures content
+without a limit along enabled axes and clamps effective offsets to the
+content bounds. Vertical scrolling is enabled by default. Use `horizontal`,
+`vertical`, `offset_x` and `offset_y` to configure the axes and requested
+logical coordinates. Wheel input passes the unused delta to enclosing
+scroll containers. Moving focus can reveal a control.
+
+```ecs
+struct Item(name: string, count: u32)
+tag InInventory()
+query Inventory(id: entity, item: Item, InInventory)
+prefab InventoryTable : Table {
+    height: 320
+    row_height: 40
+    for id, item in Inventory order by item.name {
+        Row {
+            Text { value: bind item.name }
+            Text { value: bind "{item.count}" }
+        }
+    }
+}
+```
+
+- A named query in a static UI container creates a persistent group at
+  the loop's sibling position. Each iteration has one root and local
+  names. Bind the source entity first. Read component data through
+  `bind` or a handler. The compiler reacquires the source for each read.
+  Each generated node carries a read-only `UiRowSource` with `source`
+  and `target`. With no target both fields identify the source.
+- The key includes the entity generation. For a relation with several
+  targets use `for id, item, target in Items key (id, target)`. Multiple
+  independent target dimensions, ambiguous keys, duplicate live keys
+  and a template that directly populates its own query are errors.
+- The default order compares index then generation for each handle.
+  `order by` accepts a string or a numeric component field. It compares
+  UTF-8 bytes or values converted to `f64`, breaking ties by key.
+  A live key keeps its row across moves and archetype changes. Removing
+  a key releases the owned subtree. Store durable state on the source.
+- `VirtualList` requires one query group, a definite viewport height and
+  a positive literal `row_height` including spacing. Use internal padding
+  for spacing. `overscan` defaults to two rows on each side. `Table` uses
+  40 pixels and three rows. `filter` matches a case-sensitive substring of
+  a string sort key. `descending` reverses value order.
+- At offset `y`, viewport height `h`, extent `r` and overscan `k`, realize
+  `[floor(y/r) - k, ceil((y+h)/r) + k)` intersected with the source range.
+  A zero-height viewport has no ordinary rows. Focus or capture can pin a
+  row. Inserting above the viewport preserves the first visible key and
+  its intra-row offset. Arrow, Page Up, Page Down, Home and End navigate
+  rows. Linux exposes list size, item position and a zero-based seek value.
+
+### Editing and overlays
+
+- `TextInput` edits one line. Bind `value` to the model and accept changes
+  with `on EditRequested(action) { draft = copy(action.value); }`.
+  Composition is transient until commit. Selection and deletion use Pango
+  cursor boundaries. Shift extends the selection. Control or Command
+  supports select all, cut, copy, paste, undo and redo.
+- `Modal` and `Tooltip` paint above ordinary content outside ancestor
+  clips while retaining their parent. A modal scopes focus. A tooltip
+  ignores hits. Set visibility or manage lifetime through a query.
+- `Tabs`, `SplitPane` and `TreeView` supply row or column layouts.
+  Application handlers control the active tab, divider and expansion.
+  A completed drag emits `Dropped(target, destination)` on its origin.
+  The [inventory editor](../examples/ui/03-editor/example.ecs) shows
+  these patterns with source-based selection and a temporary dialog.
+- F12 logs the picked node and ancestors, source locations, constraints,
+  geometry, effective paint and invalidation information.
 
 ### Input and host boundaries
 

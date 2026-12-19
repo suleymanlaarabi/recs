@@ -28,7 +28,9 @@ impl C<'_, '_> {
             if plan.feedback.contains(&work) {
                 self.line(format_args!("recs_read_log reads;"));
             }
-            if pairs > 0 {
+            if indexed && pairs == 0 {
+                self.line(format_args!("uint64_t targets[1];"));
+            } else if pairs > 0 {
                 self.line(format_args!("uint64_t targets[{pairs}];"));
             }
             for group in groups {
@@ -309,6 +311,9 @@ impl C<'_, '_> {
         }
         let indexed = self.module.host.indexed_row_reactions.contains(&work);
         if indexed {
+            if targets.is_empty() {
+                self.line(format_args!("const uint64_t recs_row_targets[1] = {{0}};"));
+            }
             self.line(format_args!("recs_observation_{work} *recs_observed_row = recs_find_row_observation_{work}(recs_observed_entity, recs_row_targets, recs_observe_rows);"));
             self.line(format_args!("if (!recs_observed_row) goto {repeat};"));
         } else {

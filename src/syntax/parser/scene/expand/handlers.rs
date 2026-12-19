@@ -55,18 +55,21 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             HandlerOwner::Fixed(owner)
         };
-        expansion
-            .handlers
-            .extend(scene.handlers.iter().map(|&handler| (handler, owner)));
+        for mut handler in scene.handlers.iter().copied() {
+            if let Some(row) = &expansion.row {
+                self.row_handler(row, &mut handler);
+            }
+            expansion.handlers.push((handler, owner));
+        }
     }
 
-    fn handler_stmt(&mut self, span: Span, kind: Stmt) -> StmtId {
+    pub(super) fn handler_stmt(&mut self, span: Span, kind: Stmt) -> StmtId {
         let id = StmtId::from_index(self.ast.statements.len());
         self.ast.statements.push(Node { span, kind });
         id
     }
 
-    fn handler_block(&mut self, span: Span, statements: Vec<StmtId>) -> BlockId {
+    pub(super) fn handler_block(&mut self, span: Span, statements: Vec<StmtId>) -> BlockId {
         let id = BlockId::from_index(self.ast.blocks.len());
         self.ast.blocks.push(Node {
             span,

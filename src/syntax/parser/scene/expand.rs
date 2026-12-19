@@ -3,6 +3,7 @@ use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
 mod handlers;
+mod rows;
 use handlers::HandlerOwner;
 
 const MAX_ENTITIES: usize = 1_000_000;
@@ -10,6 +11,9 @@ const MAX_ITERATIONS: usize = 1_000_000;
 
 #[derive(Default)]
 struct Expansion {
+    row: Option<rows::Row>,
+    groups: u32,
+    sites: HashMap<Span, u32>,
     slot_names: HashMap<Symbol, HashMap<Symbol, Name>>,
     insertions: Vec<Insertions>,
     prefabs: HashMap<Symbol, Rc<Scene>>,
@@ -603,7 +607,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
             for (alias, value, span) in active {
-                self.property_system(&mut instance.entries, alias, value, span);
+                self.property_system(
+                    &mut instance.entries,
+                    alias,
+                    value,
+                    span,
+                    expansion.row.as_ref(),
+                );
             }
         }
         let mut inherited = Vec::new();
@@ -612,7 +622,7 @@ impl<T: TokenStream> Parser<'_, T> {
             if specialized || !instance.aliases.is_empty() {
                 let mut entries = self.bound_entries(prefab.entries, &bindings, &instance.aliases);
                 self.inherit_fields(expansion, &inherited, &mut entries);
-                if specialized {
+                if specialized || self.ast.ui.is_some() && !instance.aliases.is_empty() {
                     Self::overlay(&mut instance.entries, entries.clone());
                 }
                 Self::overlay(&mut inherited, entries);
@@ -799,6 +809,7 @@ impl<T: TokenStream> Parser<'_, T> {
         alias: Alias,
         value: ExprId,
         span: Span,
+        row: Option<&rows::Row>,
     ) {
         if self.ast.ui.is_none() {
             self.issue(span, "UI bindings require use ui");
@@ -808,7 +819,9 @@ impl<T: TokenStream> Parser<'_, T> {
             if let Some(&symbol) = self.symbols.get(key)
                 && self.mentions(value, symbol)
             {
-                self.issue(span, "a UI binding cannot read layout outputs");
+                self.diagnostics.push(Diagnostic::new("E209", span,
+                    format!("UI binding cycle through {key}: layout outputs are unavailable during UiBindings"))
+                    .note(alias.name.span, "this property is resolved before layout"));
             }
         }
         let component = alias.component;
@@ -838,16 +851,23 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             kind: Decl::Tag { name: tag },
         });
-        let query = if let Some(&symbol) = self.symbols.get("self")
+        let mut terms = Vec::new();
+        let value = if let Some(row) = row {
+            let link = self.fresh(span);
+            let source = self.known_name("UiRowSource", span);
+            terms.push(term(source, Some(link)));
+            self.row_property(row, link, value, alias, span)
+        } else {
+            value
+        };
+        if let Some(&symbol) = self.symbols.get("self")
             && self.mentions(value, symbol)
         {
             let entity = self.known_name("entity", span);
-            self.ast
-                .terms
-                .store([term(entity, Some(Name { symbol, span })), term(tag, None)])
-        } else {
-            self.ast.terms.store([term(tag, None)])
-        };
+            terms.insert(0, term(entity, Some(Name { symbol, span })));
+        }
+        terms.push(term(tag, None));
+        let query = self.ast.terms.store(terms);
         let fields = self.ast.values.store([ValueField {
             name: Some(field),
             value,
@@ -890,7 +910,14 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             kind: self.ast.instructions.store([stmt]),
         });
-        let phase = self.known_name("UiBindings", span);
+        let phase = self.known_name(
+            if self.is(alias.component, "UiVirtual") {
+                "UiCollectionInputs"
+            } else {
+                "UiBindings"
+            },
+            span,
+        );
         let schedule = Schedule {
             phase: Some(phase),
             query: Some(query),
@@ -981,6 +1008,28 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.issue(span, "Text and Image cannot contain children");
             }
             if matches!(kind, ParentKind::Container | ParentKind::Leaf) {
+                if span.file == self.file {
+                    let site = self.known_name("__engine_UiSite", self.ast.engine.unwrap());
+                    let index = *expansion.sites.entry(span).or_insert_with(|| {
+                        let index = self.ast.ui_sites.len() as u32;
+                        self.ast.ui_sites.push(span);
+                        index
+                    });
+                    let value = self.node(span, Expr::Number(Number::Generated(index)));
+                    let fields = self.ast.values.store([ValueField { name: None, value }]);
+                    let value = self.node(
+                        span,
+                        Expr::Record {
+                            ty: Some(site),
+                            fields,
+                        },
+                    );
+                    instance.entries.push(Entry {
+                        span,
+                        key: WorldKey::Component(site),
+                        value: Some(value),
+                    });
+                }
                 let explicit_parent = instance.entries.iter().any(
                     |e| matches!(e.key,WorldKey::Pair{relation,..} if self.is(relation,"ChildOf")),
                 );
@@ -991,7 +1040,8 @@ impl<T: TokenStream> Parser<'_, T> {
                 {
                     self.issue(span, "a UI root must be a direct child of a Window");
                 } else if !root
-                    && scope.parent.is_some()
+                    && (scope.parent.is_some()
+                        || expansion.constructor.is_none() && !explicit_parent)
                     && scope.kind != ParentKind::Container
                     && scope.kind != ParentKind::Leaf
                 {
@@ -1004,6 +1054,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         if let Some(parent) = scope.parent {
             if !anonymous
+                && (expansion.row.is_none() || !entities.is_empty())
                 && !self.is(scene.name, "_")
                 && expansion
                     .paths
@@ -1107,6 +1158,44 @@ impl<T: TokenStream> Parser<'_, T> {
                 defaults: Vec::new(),
             };
             self.items(expansion, entities, &scene.children, &children);
+        }
+        if self.ast.ui.is_some()
+            && entities[index]
+                .entries
+                .iter()
+                .any(|e| matches!(e.key, WorldKey::Component(c) if self.is(c, "UiScroll")))
+        {
+            let count = entities[index + 1..]
+                .iter()
+                .filter(|e| {
+                    e.entries.iter().any(|entry| {
+                        matches!(entry.key, WorldKey::Pair { relation, target }
+                    if self.is(relation, "ChildOf") && matches!(self.ast.expression(target).kind,
+                    Expr::Name(p) if p.symbol == name.symbol))
+                    })
+                })
+                .count();
+            let virtual_list = entities[index]
+                .entries
+                .iter()
+                .any(|e| matches!(e.key, WorldKey::Component(c) if self.is(c, "UiVirtual")));
+            if virtual_list {
+                self.check_virtual(scene, &entities[index].entries);
+                if count != 0
+                    || !matches!(
+                        scene.children.as_slice(),
+                        [Item::Repeat(
+                            _,
+                            Iteration::Query { .. } | Iteration::Array(_),
+                            _
+                        )]
+                    )
+                {
+                    self.issue(span, "VirtualList requires exactly one query group");
+                }
+            } else if count != 1 {
+                self.issue(span, "Scroll requires exactly one content child");
+            }
         }
         if self.ast.engine.is_some() && base.is_some_and(|b| self.is(b, "Window")) {
             let cameras: Vec<_> = entities[index + 1..].iter().filter(|e| {
@@ -1301,8 +1390,24 @@ impl<T: TokenStream> Parser<'_, T> {
                     let range_values;
                     let array_values;
                     let values = match iteration {
+                        Iteration::Query {
+                            query,
+                            bindings,
+                            key,
+                            order,
+                        } => {
+                            self.query_rows(
+                                expansion, scope, entities, *query, bindings, key, *order, children,
+                            );
+                            continue;
+                        }
                         Iteration::List(values) => values.as_slice(),
                         Iteration::Array(base) => {
+                            if let Expr::Name(query) = self.ast.expression(*base).kind
+                                && self.ast.declarations.iter().any(|d| matches!(d.kind, Decl::Query {name, ..} if name.symbol == query.symbol)) {
+                                self.query_rows(expansion, scope, entities, query, &[*var], &[], None, children);
+                                continue;
+                            }
                             let base = self.substitute(*base, &scope.bindings);
                             let Some(values) = self.scene_array_items(expansion, base) else {
                                 continue;

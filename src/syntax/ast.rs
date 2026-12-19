@@ -645,6 +645,8 @@ impl InstanceSet {
 #[derive(Default)]
 pub struct Ast<'source> {
     pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
+    pub(crate) ui_sites: Vec<Span>,
+    pub(crate) ui_sources: std::collections::HashSet<Symbol>,
     pub(crate) ui_bindings: Vec<(Symbol, Symbol, Symbol)>,
     pub(crate) instances: Vec<InstanceSet>,
     pub(crate) expanded_ranges: Vec<Span>,

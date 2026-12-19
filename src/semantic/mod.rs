@@ -993,6 +993,8 @@ impl Checker<'_, '_> {
                         "UiClip" => engine.ui_results[1] = Some(id),
                         "HoverEnter" => engine.ui_hover_events[0] = Some(id),
                         "HoverLeave" => engine.ui_hover_events[1] = Some(id),
+                        "UiRowSource" => engine.ui_row_source = Some(id),
+                        "UiScroll" => engine.ui_scroll = Some(id),
                         "UiControl" => engine.ui_control = Some(id),
                         "UiText" => engine.ui_text = Some(id),
                         "UiImage" => engine.ui_image = Some(id),
@@ -1065,6 +1067,16 @@ impl Checker<'_, '_> {
                         engine.parent = Some(id);
                     }
                     engine.resources.insert(id, Engine::TREE);
+                }
+            }
+        }
+        if let Some(engine) = self.hir.engine.as_mut() {
+            engine.ui_sites.clone_from(&ast.ui_sites);
+            for (id, node) in ast.declarations() {
+                if let Some(name) = decl_name(node.kind)
+                    && ast.ui_sources.contains(&name.symbol)
+                {
+                    *engine.resources.entry(id).or_default() |= Engine::UI_COLLECTION;
                 }
             }
         }

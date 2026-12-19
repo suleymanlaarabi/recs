@@ -278,6 +278,29 @@ impl C<'_, '_> {
             self.indent += 1;
         }
         self.store_signals(place, address, span);
+        let mut dirty = dirty;
+        if dirty & crate::ir::Engine::UI_COLLECTION != 0 {
+            use crate::native::low::Address;
+            let mut root = place;
+            while let Address::Field(parent, _) | Address::Index(parent, _) =
+                self.module.places[root].address
+            {
+                root = parent.0;
+            }
+            if let Type::Record(resource) = self.module.places[root].ty
+                && self
+                    .module
+                    .host
+                    .row_address_resources
+                    .contains(&resource.index())
+            {
+                self.line(format_args!(
+                    "ui_rows_touch(recs_row_write_owner_{}(&{address}).entity);",
+                    resource.index()
+                ));
+                dirty &= !crate::ir::Engine::UI_COLLECTION;
+            }
+        }
         if dirty != 0 {
             self.line(format_args!("eng_dirty |= {dirty}u;"));
         }

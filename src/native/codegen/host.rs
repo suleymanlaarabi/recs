@@ -189,6 +189,23 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
         }
+        // Resolve the outer viewport before the first collection pass and
+        // after a resize. No input, accessibility or paint is committed here.
+        if self.module.engine_graphics
+            && self.module.engine.is_some_and(|engine| {
+                engine.functions.iter().any(|(id, name)| {
+                    *name == "__engine_rows_begin" && self.module.functions[id.index()].is_some()
+                })
+            })
+        {
+            self.line(format_args!("if (eng_dirty & 1024u) {{"));
+            self.indent += 1;
+            self.line(format_args!("ui_begin();"));
+            self.engine_invoke(Engine::UI);
+            self.line(format_args!("ui_finish(true);"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         self.tick_phases();
         if self.module.engine_graphics {
             self.line(format_args!("if (eng_any_close) {{"));

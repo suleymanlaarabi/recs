@@ -38,6 +38,9 @@ impl C<'_, '_> {
         self.line(format_args!(
             "static uint64_t recs_projection_structure = 1;"
         ));
+        if !self.module.host.ui_isolated_fields.is_empty() {
+            self.line(format_args!("static uint64_t recs_ui_model_structure = 1;"));
+        }
         let versions: BTreeSet<_> = self
             .module
             .host
@@ -587,7 +590,12 @@ impl C<'_, '_> {
         } else {
             format!("row->version_{field}")
         };
-        let mut versions = vec!["recs_projection_structure".to_owned()];
+        let structure = if plan.ui_isolated_fields.contains(&field) {
+            "recs_ui_model_structure"
+        } else {
+            "recs_projection_structure"
+        };
+        let mut versions = vec![structure.to_owned()];
         if let Some(version) = plan.projection_fixed_routes.get(&field) {
             versions.push(format!("recs_projection_version_{version}"));
         }

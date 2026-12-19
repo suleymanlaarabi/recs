@@ -3,6 +3,7 @@ typedef struct ui_view ui_view;
 static void ui_release(ui_view *);
 static void ui_shutdown(void);
 static void ui_collect(SDL_Event *);
+static void ui_inspect(SDL_WindowID);
 #if UI_ATK
 static void ui_access_update(eng_window *);
 static void ui_access_drop(eng_window *);
@@ -487,6 +488,10 @@ ENG_API void eng_poll(void)
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         eng_window *window;
+#if ENG_UI
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F12)
+            ui_inspect(event.key.windowID);
+#endif
 #if UI_CONTROL
         ui_collect(&event);
 #endif

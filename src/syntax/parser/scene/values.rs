@@ -229,6 +229,34 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             };
             let Some(alias) = aliases.iter().find(|alias| alias.name.symbol == key.symbol) else {
+                if self.ast.ui.is_some()
+                    && key.span.file == self.file
+                    && let Some(text) = self.source.get(key.span.range())
+                    && text.starts_with(char::is_lowercase)
+                    && !self.ast.declarations.iter().any(|d| {
+                        matches!(d.kind,
+                        Decl::Struct {name, ..} | Decl::Tag {name} if name.symbol == key.symbol)
+                    })
+                {
+                    let nearest = aliases
+                        .iter()
+                        .filter_map(|alias| {
+                            let name = self
+                                .symbols
+                                .iter()
+                                .find(|(_, id)| **id == alias.name.symbol)?
+                                .0;
+                            Some((property_distance(text.as_bytes(), name.as_bytes()), name))
+                        })
+                        .min();
+                    if let Some((_, name)) = nearest {
+                        self.diagnostics.push(Diagnostic::new(
+                            "E209",
+                            key.span,
+                            format!("unknown property `{text}`, did you mean `{name}`?"),
+                        ));
+                    }
+                }
                 result.push(entry);
                 continue;
             };
@@ -363,4 +391,17 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         result
     }
+}
+
+fn property_distance(a: &[u8], b: &[u8]) -> usize {
+    let mut row: Vec<_> = (0..=b.len()).collect();
+    for (i, &x) in a.iter().enumerate() {
+        let mut diagonal = i;
+        row[0] = i + 1;
+        for (j, &y) in b.iter().enumerate() {
+            let cost = (diagonal + usize::from(x != y)).min(row[j].min(row[j + 1]) + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], cost);
+        }
+    }
+    row[b.len()]
 }

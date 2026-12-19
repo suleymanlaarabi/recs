@@ -49,6 +49,9 @@ impl C<'_, '_> {
                 "recs_grow_projections(recs_slot_count, \"projection storage\");"
             ));
         }
+        if !self.module.host.ui_isolated_fields.is_empty() {
+            self.line(format_args!("bool ui_model_changed = false;"));
+        }
         let cursor = if plan.owns_payloads() {
             "recs_command_next"
         } else {
@@ -88,6 +91,11 @@ impl C<'_, '_> {
         }
         if !self.module.projections.is_empty() {
             self.line(format_args!("recs_invalidate_projections();"));
+            if !self.module.host.ui_isolated_fields.is_empty() {
+                self.line(format_args!(
+                    "if (ui_model_changed) recs_ui_model_structure = recs_projection_structure;"
+                ));
+            }
         }
         if self.module.host.reconciles_projections() {
             self.line(format_args!("recs_reconcile_projections();"));
@@ -100,10 +108,33 @@ impl C<'_, '_> {
     }
 
     fn apply_command(&mut self, id: usize, command: &Command) {
+        if !self.module.host.ui_isolated_fields.is_empty() {
+            let link = self.module.engine.unwrap().ui_row_source.unwrap();
+            match &command.action {
+                Action::Spawn { table, .. } if self.module.world.tables[*table].contains(link) => {}
+                Action::Despawn { .. } => {
+                    let rows = self
+                        .module
+                        .world
+                        .tables
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, table)| table.contains(link))
+                        .map(|(i, _)| format!("s->table != {i}"))
+                        .collect::<Vec<_>>();
+                    self.line(format_args!("{{const recs_slot *s = recs_live_slot(cmd.entity); if (s && {}) ui_model_changed = true;}}", rows.join(" && ")));
+                }
+                _ => self.line(format_args!("ui_model_changed = true;")),
+            }
+        }
         let mut flags = self.engine_command_mask(command);
         if self.module.pose_tables.is_some() && flags & crate::ir::Engine::LOCAL != 0 {
             // Sticky bit. The precomputed pose table filter is no longer safe.
             flags |= 64;
+        }
+        if flags & crate::ir::Engine::UI_COLLECTION != 0 {
+            self.line(format_args!("ui_rows_touch(cmd.entity);"));
+            flags &= !crate::ir::Engine::UI_COLLECTION;
         }
         if flags != 0 {
             self.line(format_args!("eng_dirty |= {flags}u;"));
@@ -210,6 +241,29 @@ impl C<'_, '_> {
                     self.line(format_args!("}}"));
                 }
                 self.check_feedback_membership("true", "UINT32_MAX", "0");
+                if let Some(engine) = self.module.engine.filter(|_| self.module.engine_graphics) {
+                    let sources = self
+                        .module
+                        .world
+                        .tables
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, table)| {
+                            table.signature.iter().any(|id| {
+                                engine.resources.get(id).copied().unwrap_or(0)
+                                    & crate::ir::Engine::UI_COLLECTION
+                                    != 0
+                            })
+                        })
+                        .map(|(i, _)| format!("slot->table == {i}"))
+                        .collect::<Vec<_>>();
+                    if !sources.is_empty() {
+                        self.line(format_args!(
+                            "if ({}) ui_rows_touch(cmd.entity);",
+                            sources.join(" || ")
+                        ));
+                    }
+                }
                 self.clear_projection_rows("(uint32_t)cmd.entity");
                 if !self.module.relations.is_empty() {
                     self.line(format_args!("recs_unlink_entity(cmd.entity);"));

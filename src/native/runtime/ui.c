@@ -16,15 +16,34 @@ typedef struct {
     ui_extent result;
     bool valid;
 } ui_measurement;
+#if UI_EDIT
 typedef struct {
+    char *value, *preedit;
+    PangoLayout *preview;
+    int anchor, cursor, composing;
+    float pan;
+    bool active;
+    GQueue undo, redo;
+} ui_editor;
+#endif
+typedef struct {
+#if UI_EDIT
+    ui_editor *editor;
+#endif
     uint64_t id, parent, order;
     ui_style style, previous;
+    const char *cause;
     ui_font font;
     ui_paint color;
     char *strings[4];
     size_t lengths[4];
     float screen_x, screen_y;
-    bool disabled, hover, pressed, focused, interactive;
+    double offset[2];
+#if UI_ROWS
+    double row_height;
+    size_t logical_count, rank, group;
+#endif
+    bool disabled, hover, pressed, focused, interactive, state_dirty;
     ui_paint outline, base_fg, base_bg;
     ui_shadow base_shadow;
     float base_opacity;
@@ -58,7 +77,8 @@ static size_t ui_slot_capacity, ui_used;
 static uint32_t *ui_children, *ui_order;
 static size_t ui_capacity, ui_count, ui_order_capacity, ui_child_capacity;
 static uint64_t ui_sequence, ui_revision;
-static bool ui_snapshot, ui_fixed;
+static bool ui_snapshot, ui_fixed, ui_topology_changed, ui_state_only;
+static size_t ui_previous_nodes;
 static uint32_t ui_end;
 typedef struct {
     uint64_t child;
@@ -97,6 +117,16 @@ static void ui_free_node(ui_node *n)
     for (int i = 0; i < 4; i++)
         free(n->strings[i]);
 #if UI_TEXT
+#if UI_EDIT
+    if (n->editor) {
+        g_clear_object(&n->editor->preview);
+        g_free(n->editor->value);
+        g_free(n->editor->preedit);
+        g_queue_clear_full(&n->editor->undo, g_free);
+        g_queue_clear_full(&n->editor->redo, g_free);
+        g_free(n->editor);
+    }
+#endif
     if (n->natural)
         g_object_unref(n->natural);
     for (int i = 0; i < 2; i++)
@@ -111,9 +141,20 @@ static void ui_free_node(ui_node *n)
 }
 static void ui_input_shutdown(void);
 static bool ui_pending, ui_paint_dirty;
+#if UI_ROWS
+static void ui_rows_shutdown(void);
+static void ui_rows_index(void);
+static void ui_rows_order(void);
+static void ui_rows_viewport(ui_node *);
+#endif
+static void ui_scratch_release(void);
 static void ui_shutdown(void)
 {
     ui_input_shutdown();
+    ui_scratch_release();
+#if UI_ROWS
+    ui_rows_shutdown();
+#endif
     for (size_t i = 0; i < ui_used; i++)
         if (ui_nodes[i].live)
             ui_free_node(ui_nodes + i);
@@ -126,6 +167,8 @@ static void ui_shutdown(void)
 ENG_API void ui_begin(void)
 {
     ui_snapshot = true;
+    ui_previous_nodes = ui_count;
+    ui_topology_changed = ui_edit_count != 0;
     for (size_t i = 0; i < ui_count; i++)
         ui_nodes[ui_order[i]].seen = false;
     ui_count = 0;
@@ -161,6 +204,7 @@ ENG_API ui_style *ui_add(uint64_t id, uint64_t parent)
     if (n->seen)
         eng_error("a UI node cannot have multiple parents");
     if (!n->live || n->parent != parent) {
+        ui_topology_changed = true;
         n->order = n->live || ui_revision ? ++ui_sequence : slot;
         if (n->order > ui_sequence)
             ui_sequence = n->order;
@@ -355,11 +399,22 @@ static ui_node *ui_child(ui_node *n, unsigned i)
 {
     return ui_nodes + ui_children[n->first + i];
 }
+static double ui_translation(ui_node *n, unsigned axis)
+{
+#if UI_ROWS
+    if (axis && n->row_height > 0)
+        return 0;
+#endif
+    return n->offset[axis];
+}
 static ui_extent ui_measure(ui_node *, float, float, float);
 static void ui_place(ui_node *, float, float, float, float, uint32_t);
 static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
 {
     ui_style *s = &n->style;
+    if (ui_state_only && !n->state_dirty)
+        return false;
+    n->state_dirty = false;
     if (ui_snapshot) {
         n->base_shadow = s->shadow;
         n->base_fg = s->fg;
@@ -426,6 +481,12 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
     __builtin_clear_padding(old);
     __builtin_clear_padding(&font);
     __builtin_clear_padding(&n->font);
+    if (memcmp(&s->scroll, &old->scroll, sizeof(s->scroll))) {
+        for (int a = 0; a < 2; a++)
+            if (!old->scroll.active || s->scroll.requested[a] != old->scroll.requested[a])
+                n->offset[a] = ui_nn(s->scroll.requested[a]);
+        n->changed = true;
+    }
     bool parent_changed = n->relinked || !n->placed || memcmp(&s->dim, &old->dim, sizeof(s->dim)) ||
                           memcmp(&s->item, &old->item, sizeof(s->item)) ||
                           memcmp(&s->space.margin, &old->space.margin, sizeof(ui_edges)) ||
@@ -461,12 +522,22 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
     ui_paint_dirty |= n->changed || parent_changed || memcmp(s, old, sizeof(*s)) ||
                       memcmp(&prior_outline, &n->outline, sizeof(ui_paint)) ||
                       memcmp(&prior_color, &n->color, sizeof(ui_paint));
+    if (n->relinked)
+        n->cause = "hierarchy";
+    else if (parent_changed)
+        n->cause = "size or placement";
+    else if (n->changed)
+        n->cause = "content or layout";
+    else if (memcmp(s, old, sizeof(*s)) || memcmp(&prior_color, &n->color, sizeof(ui_paint)))
+        n->cause = "paint";
     n->previous = *s;
     n->dirty = n->changed;
     n->changed = n->relinked = false;
     for (unsigned i = 0; i < n->count; i++) {
         ui_node *child = ui_child(n, i);
-        n->dirty |= ui_prepare(child, font, n->color,n->disabled);
+        if (ui_state_only && memcmp(&prior_color, &n->color, sizeof(ui_paint)) && !child->base_has_color)
+            child->state_dirty = true;
+        n->dirty |= ui_prepare(child, font, n->color, n->disabled);
     }
     if (!n->dirty)
         return false;
@@ -549,6 +620,23 @@ typedef struct {
     unsigned first, end;
     float main, cross, ascent, descent;
 } ui_line;
+// Active recursive lines cannot share storage. Keep one arena per depth
+// and reuse it across siblings, measurements and subsequent frames.
+typedef struct {
+    ui_line *lines;
+    ui_cell *cells;
+    size_t line_capacity, cell_capacity;
+} ui_scratch;
+static ui_scratch *ui_arenas;
+static size_t ui_arena_depth, ui_arena_capacity;
+static void ui_scratch_release(void)
+{
+    for (size_t i = 0; i < ui_arena_capacity; i++) {
+        free(ui_arenas[i].lines);
+        free(ui_arenas[i].cells);
+    }
+    free(ui_arenas);
+}
 static void ui_flex_line(ui_cell *cells, ui_line *line, int a, float limit)
 {
     float space = limit - line->main;
@@ -589,16 +677,60 @@ static void ui_flex_line(ui_cell *cells, ui_line *line, int a, float limit)
 static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
 {
     ui_style *s = &n->style;
+#if UI_ROWS
+    if (n->row_height > 0) {
+        ui_extent result = {{width, n->row_height * n->logical_count}, 0};
+        if (place) {
+            for (unsigned i = 0; i < n->count; i++) {
+                ui_node *row = ui_child(n, i);
+                ui_place(row, n->box.cx, n->box.cy + (row->rank * n->row_height - n->offset[1]),
+                         width, n->row_height, (uint32_t)(n - ui_nodes) + 1);
+            }
+        }
+        return result;
+    }
+#endif
+    if (s->scroll.active) {
+        ui_extent extent = {0};
+        if (n->count > 1)
+            eng_error("Scroll requires a single content child");
+        if (!n->count)
+            return extent;
+        ui_node *child = ui_child(n, 0);
+        ui_style *t = &child->style;
+        if (t->appearance.visibility == 2) {
+            child->box = (ui_layout){0};
+            child->placed = false;
+            return extent;
+        }
+        float w = s->scroll.enabled[0] ? -1 : width;
+        float h = s->scroll.enabled[1] ? -1 : height;
+        ui_edges margin = t->space.margin;
+        float forced = w >= 0 && ui_size_for(t, 0, w) < 0
+            ? ui_clamp(t, 0, w - ui_sum(0, margin), w) : -1;
+        extent = ui_measure(child, w, h, forced);
+        if (place)
+            ui_place(child, n->box.cx + ui_lead(0, margin), n->box.cy + ui_lead(1, margin),
+                     extent.v[0], extent.v[1], (uint32_t)(n - ui_nodes) + 1);
+        for (int a = 0; a < 2; a++)
+            extent.v[a] += ui_sum(a, margin);
+        return extent;
+    }
     bool stack = UI_STACK && s->flex.axis == 2, rtl = n->font.direction == 2;
     int a = s->flex.axis == 1 ? 0 : 1, b = 1 - a;
     float limit[] = {width, height}, gap = ui_nn(s->flex.gap[1 - a]), between = ui_nn(s->flex.gap[a]);
     ui_extent result = {0};
     if (!n->count)
         return result;
-    ui_cell *cells = calloc(n->count, sizeof(*cells));
-    ui_line *lines = calloc(n->count, sizeof(*lines));
-    if (!cells || !lines)
-        eng_error("cannot allocate UI lines");
+    size_t old_capacity = ui_arena_capacity;
+    ui_arenas = eng_reserve(ui_arenas, &ui_arena_capacity, ui_arena_depth + 1, sizeof(*ui_arenas));
+    if (ui_arena_capacity > old_capacity)
+        memset(ui_arenas + old_capacity, 0, (ui_arena_capacity - old_capacity) * sizeof(*ui_arenas));
+    ui_scratch *arena = ui_arenas + ui_arena_depth++;
+    ui_cell *cells = arena->cells = eng_reserve(arena->cells, &arena->cell_capacity, n->count, sizeof(*cells));
+    ui_line *lines = arena->lines = eng_reserve(arena->lines, &arena->line_capacity, n->count, sizeof(*lines));
+    memset(cells, 0, n->count * sizeof(*cells));
+    memset(lines, 0, n->count * sizeof(*lines));
     unsigned count = 0, num = 0;
     uint32_t clip = s->appearance.overflow ? (uint32_t)(n - ui_nodes) + 1 : n->box.clip;
     for (unsigned i = 0; i < n->count; i++) {
@@ -712,8 +844,7 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
             cross += l->cross + between;
         }
     }
-    free(lines);
-    free(cells);
+    --ui_arena_depth;
     if (UI_ABSOLUTE && place)
         for (unsigned i = 0; i < n->count; i++) {
             ui_node *child = ui_child(n, i);
@@ -767,11 +898,37 @@ static ui_extent ui_measure(ui_node *n, float width, float height, float forced)
     else
 #endif
         m = ui_flow(n, cw, ch, false);
+    if (s->scroll.active) {
+        if (w < 0 && width >= 0 && s->scroll.enabled[0])
+            w = fminf(width, m.v[0] + dx);
+        if (h < 0 && height >= 0 && s->scroll.enabled[1])
+            h = fminf(height, m.v[1] + dy);
+    }
     m.v[0] = ui_clamp(s, 0, w < 0 ? m.v[0] + dx : w, width);
     m.v[1] = ui_clamp(s, 1, h < 0 ? m.v[1] + dy : h, height);
     m.baseline = s->text ? m.baseline + ui_start(s, 1) : m.v[1];
     n->cache[n->next++ % 3] = (ui_measurement){width, height, forced, m, true};
     return m;
+}
+static double ui_scroll_by(ui_node *n, int axis, double delta)
+{
+    ui_layout b = n->box;
+    double limit = axis ? b.eh - b.ch : b.ew - b.cw;
+#if UI_ROWS
+    if (axis && n->row_height > 0)
+        limit = n->row_height * n->logical_count - b.ch;
+#endif
+    double old = n->offset[axis];
+    double next = n->style.scroll.enabled[axis] ? fmax(0, fmin(limit, old + delta)) : 0;
+    n->offset[axis] = next;
+    if (old != next)
+        n->cause = "scroll";
+#if UI_ROWS
+    if (axis && n->row_height > 0 && old != next)
+        ui_rows_viewport(n);
+#endif
+    ui_paint_dirty |= old != next;
+    return next - old;
 }
 static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t clip)
 {
@@ -806,6 +963,8 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
         m = ui_flow(n, r->cw, r->ch, true);
     r->ew = m.v[0];
     r->eh = m.v[1];
+    ui_scroll_by(n, 0, 0);
+    ui_scroll_by(n, 1, 0);
 }
 
 static int ui_compare(const void *l, const void *r)
@@ -902,6 +1061,11 @@ static void ui_dynamic_ranges(void)
         }
     }
     ui_edit_count = kept;
+#if UI_ROWS
+    ui_rows_index();
+#endif
+    if (!ui_topology_changed && ui_count == ui_previous_nodes)
+        return;
     if (ui_count)
         qsort(ui_order, ui_count, sizeof(*ui_order), ui_compare);
     ui_reorder();
@@ -940,17 +1104,22 @@ static void ui_dynamic_ranges(void)
             ui_children[p->first + p->count++] = ui_order[i];
     }
     ui_end = end;
+#if UI_ROWS
+    ui_rows_order();
+#endif
 }
 static void ui_commit(eng_window *, uint32_t *, size_t);
 static uint64_t ui_paint_order;
 static void ui_rehit(eng_window *);
-ENG_API void ui_finish(void)
+ENG_API void ui_finish(bool measure_only)
 {
     bool interaction = ui_pending;
-    ui_pending = false;
+    ui_state_only = interaction && !ui_snapshot && !(eng_dirty & 1024u);
+    if (!measure_only)
+        ui_pending = false;
     ui_paint_order = 0;
     static size_t previous_count;
-    ui_paint_dirty = previous_count != ui_count || (eng_dirty & 1024u) || ui_edit_count;
+    ui_paint_dirty = interaction || previous_count != ui_count || (eng_dirty & 1024u) || ui_edit_count;
     previous_count = ui_count;
     ++ui_revision;
     bool prepare = ui_snapshot || interaction || !(eng_dirty & 1024u);
@@ -970,6 +1139,8 @@ ENG_API void ui_finish(void)
             ui_place(n, 0, 0, window->size.pixel_width / scale, window->size.pixel_height / scale, 0);
             ui_children[end + roots++] = ui_order[j];
         }
+        if (measure_only)
+            continue;
         ui_commit(window, roots ? ui_children + end : NULL, roots);
 #if UI_ATK
         ui_access_update(window);

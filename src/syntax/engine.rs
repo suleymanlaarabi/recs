@@ -25,6 +25,15 @@ pub(crate) fn literal_text<'a>(source: &Source<'a>, span: Span) -> Option<&'a st
 
 pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     [
+        "__engine_rows_begin",
+        "__engine_rows_add",
+        "__engine_rows_number",
+        "__engine_rows_next",
+        "__engine_rows_attach",
+        "__engine_ui_site",
+        "__engine_ui_default",
+        "__engine_ui_edit",
+        "__engine_ui_scroll",
         "__engine_ui_prevent",
         "__engine_ui_step",
         "__engine_ui_action",

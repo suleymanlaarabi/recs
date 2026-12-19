@@ -42,7 +42,11 @@ impl Linked {
     /// The files after the buffer and their offsets in the linked text.
     fn imports(&self) -> Vec<(&Path, u32)> {
         self.0.as_ref().map_or_else(Vec::new, |program| {
-            program.files().skip(1).map(|(path, start)| (path, start as u32)).collect()
+            program
+                .files()
+                .skip(1)
+                .map(|(path, start)| (path, start as u32))
+                .collect()
         })
     }
 }
@@ -112,7 +116,10 @@ fn externalize(ix: &mut Index, text: &str, limit: u32, imports: &[(&Path, u32)])
         if def.library || !outside(def.full) && !outside(def.name_span) {
             continue;
         }
-        let file = imports.partition_point(|&(_, start)| start <= def.name_span.start).max(1) - 1;
+        let file = imports
+            .partition_point(|&(_, start)| start <= def.name_span.start)
+            .max(1)
+            - 1;
         let start = imports[file].1;
         def.origin = Some(Origin {
             file: file as u32,
@@ -1335,6 +1342,28 @@ impl<'a, 's> Walk<'a, 's> {
                 }
                 SceneItem::Repeat(var, iteration, children) => {
                     let ty = match iteration {
+                        SceneIteration::Query { query, bindings, key, order } => {
+                            let mark = self.scope.len();
+                            let target = self.global(*query, Want::Query, |_| Role::Query);
+                            let types = match target {
+                                Target::Def(def) => self.query_binding_types(def),
+                                _ => Vec::new(),
+                            };
+                            for (i, &name) in bindings.iter().enumerate() {
+                                self.declare_local(name, LocalKind::SceneIteration,
+                                    model::Span::new(name.span.end, end),
+                                    types.get(i).copied().unwrap_or(Type::Error));
+                            }
+                            for &name in key {
+                                self.value_name(name, &Ctx::value(Type::Entity));
+                            }
+                            if let Some(value) = order {
+                                self.expr(*value, Ctx::value(Type::Error));
+                            }
+                            self.scene_items(children, end);
+                            self.scope.truncate(mark);
+                            continue;
+                        }
                         SceneIteration::Range(from, to) => {
                             let ty = Type::Int {
                                 signed: false,
@@ -1364,10 +1393,17 @@ impl<'a, 's> Walk<'a, 's> {
                             ty
                         }
                         SceneIteration::Array(value) => {
-                            self.expr(*value, Ctx::value(Type::Error));
-                            match self.type_of(*value) {
-                                Type::Array(id) => self.ix.arrays[id.index()].element,
-                                _ => Type::Error,
+                            if let Expr::Name(query) = self.ast.expression(*value).kind
+                                && self.ast.declarations().any(|(_, d)| matches!(d.kind, Decl::Query { name, .. } if name.symbol == query.symbol))
+                            {
+                                self.global(query, Want::Query, |_| Role::Query);
+                                Type::Entity
+                            } else {
+                                self.expr(*value, Ctx::value(Type::Error));
+                                match self.type_of(*value) {
+                                    Type::Array(id) => self.ix.arrays[id.index()].element,
+                                    _ => Type::Error,
+                                }
                             }
                         }
                     };

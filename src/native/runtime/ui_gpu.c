@@ -45,6 +45,8 @@ static int ui_equal(const void *a, const void *b)
 #endif
 struct ui_view {
     ui_quad *items, *previous;
+    uint32_t *overlays;
+    size_t overlay_count, overlay_capacity;
     ui_batch *batches;
     ui_page *pages;
     SDL_GPUTexture **groups;
@@ -124,6 +126,7 @@ static void ui_release(ui_view *v)
         SDL_ReleaseGPUBuffer(eng_device, v->buffer);
     if (v->sampler)
         SDL_ReleaseGPUSampler(eng_device, v->sampler);
+    free(v->overlays);
     free(v->items);
     free(v->previous);
     free(v->batches);
@@ -266,7 +269,11 @@ static ui_region *ui_glyph(ui_view *v, PangoFont *font, uint32_t glyph)
 }
 static void ui_label(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
 {
+    #if UI_EDIT
+    PangoLayoutIter *it = pango_layout_get_iter(ui_display_layout(n));
+#else
     PangoLayoutIter *it = pango_layout_get_iter(n->paragraph);
+#endif
     float scale = v->scale / PANGO_SCALE;
     unsigned line = 0;
     do {
@@ -427,8 +434,39 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         }
     }
 #if UI_TEXT
-    if (s->text)
-        ui_label(v, n, x + b.cx * k, y + b.cy * k, clip);
+    if (s->text) {
+        float tx = x + b.cx * k, ty = y + b.cy * k;
+#if UI_EDIT
+        ui_editor *e = n->editor;
+        if (e && e->active) {
+            tx -= e->pan * k;
+            PangoRectangle pos = ui_caret(n);
+            float scale = k / PANGO_SCALE;
+            int lo = MIN(e->cursor, e->anchor), hi = MAX(e->cursor, e->anchor);
+            if (e->preedit)
+                hi = lo + strlen(e->preedit);
+            if (lo < hi) {
+                int *ranges, count;
+                PangoLayoutLine *line = pango_layout_get_line_readonly(ui_display_layout(n), 0);
+                pango_layout_line_get_x_ranges(line, lo, hi, &ranges, &count);
+                for (int i = 0; i < count; i++) {
+                    float top = ty + pos.y * scale, height = pos.height * scale;
+                    ui_quad sel = {.rect = {tx + ranges[2*i] * scale,
+                        e->preedit ? top + height - k : top,
+                        (ranges[2*i+1] - ranges[2*i]) * scale, e->preedit ? k : height}, .clip = clip};
+                    ui_rgba(sel.fill, e->preedit ? n->color : (ui_paint){62, 120, 224, 180});
+                    ui_emit(v, sel, 0, true);
+                }
+                g_free(ranges);
+            }
+            ui_quad caret = {.rect = {tx + pos.x * scale, ty + pos.y * scale,
+                                     fmaxf(1, k), pos.height * scale}, .clip = clip};
+            ui_rgba(caret.fill, n->color);
+            ui_emit(v, caret, 0, true);
+        }
+#endif
+        ui_label(v, n, tx, ty, clip);
+    }
 #endif
 #if UI_IMAGE
     if (s->image)
@@ -449,8 +487,15 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         memcpy(order, ui_children + n->first, n->count * sizeof(*order));
         qsort(order, n->count, sizeof(*order), ui_z);
     }
-    for (unsigned i = 0; i < n->count; i++)
-        ui_paint_node(v, sort ? ui_nodes + order[i] : ui_child(n, i), x, y, clip);
+    for (unsigned i = 0; i < n->count; i++) {
+        ui_node *child = sort ? ui_nodes + order[i] : ui_child(n, i);
+        if (child->style.control.overlay) {
+            v->overlays = eng_reserve(v->overlays, &v->overlay_capacity,
+                                      v->overlay_count + 1, sizeof(*v->overlays));
+            v->overlays[v->overlay_count++] = child - ui_nodes;
+        } else
+            ui_paint_node(v, child, x - n->offset[0] * k, y - ui_translation(n, 1) * k, clip);
+    }
     free(order);
     if (group) {
         v->depth--;
@@ -495,9 +540,15 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
     if (scale != v->scale || v->page_count > 16)
         ui_drop_pages(v);
     v->scale = scale;
-    v->count = v->batch_count = 0;
+    v->overlay_count = v->count = v->batch_count = 0;
     for (size_t i = 0; i < count; i++)
         ui_paint_node(v, ui_nodes + roots[i], 0, 0, 0);
+    if (v->overlay_count > 1)
+        qsort(v->overlays, v->overlay_count, sizeof(*v->overlays), ui_z);
+    for (size_t i = 0; i < v->overlay_count; i++) {
+        ui_node *n = ui_nodes + v->overlays[i];
+        ui_paint_node(v, n, (n->screen_x - n->box.x) * scale, (n->screen_y - n->box.y) * scale, 0);
+    }
     if (v->batch_count && !v->page_count)
         ui_page_new(v, 1, 1);
     v->pending = true;

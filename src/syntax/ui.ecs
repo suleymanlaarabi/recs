@@ -1,5 +1,27 @@
 
-phase UiBindings after Update
+phase UiCollectionInputs after Update
+phase UiCollections after UiCollectionInputs
+phase UiBindings after UiCollections
+
+struct UiVirtual(row_height: f32 = 0, overscan: u32 = 2, filter: string = "", descending: bool = false)
+struct UiRowSource(source: entity, target: entity)
+struct UiRowTask(done: bool, remove: bool, row: entity, source: entity, target: entity, refresh: bool)
+fn __engine_rows_begin(parent: entity, group: u32, config: &UiVirtual, pairs: bool, preceding: u32) -> bool { return false; }
+fn __engine_rows_open(parent: entity, group: u32, pairs: bool, preceding: u32) -> bool {
+    if let node = parent[UiNode] {
+        if let config = parent[UiVirtual] {
+            return __engine_rows_begin(parent, group, &config, pairs, preceding);
+        }
+        let plain = UiVirtual {};
+        return __engine_rows_begin(parent, group, &plain, pairs, preceding);
+    }
+    let removed = UiVirtual {row_height: -1};
+    return __engine_rows_begin(parent, group, &removed, pairs, preceding);
+}
+fn __engine_rows_add(source: entity, target: entity, value: &string) {}
+fn __engine_rows_number(source: entity, target: entity, number: f64) {}
+fn __engine_rows_next(parent: entity) -> UiRowTask { return UiRowTask {true, false, parent, parent, parent, false}; }
+fn __engine_rows_attach(row: entity) {}
 
 enum UiUnit { Auto, Pixels, Percent }
 enum UiDirection { Column, Row, Stack }
@@ -31,6 +53,9 @@ inline const fn __engine_corners(v: f32) -> UiCorners { return UiCorners {v, v, 
 inline const fn __engine_gaps(v: f32) -> UiGap { return UiGap {v, v}; }
 
 tag UiNode()
+struct __engine_UiSite(index: u32)
+query __engine_ui_sites(id: entity, data: __engine_UiSite)
+fn __engine_ui_site(id: entity, data: &__engine_UiSite) {}
 tag UiRoot()
 struct UiSize(width: UiLength = UiLength {}, height: UiLength = UiLength {},
     min_width: UiLength = UiLength {0, UiUnit.Pixels}, min_height: UiLength = UiLength {0, UiUnit.Pixels},
@@ -55,11 +80,14 @@ struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
     baseline: f32 = 0, extent_width: f32 = 0, extent_height: f32 = 0)
 struct UiClip(chain: u32 = 0)
 
-enum UiRole { Decorative, Button, Checkbox, Slider }
+struct UiScroll(offset_x: f32 = 0, offset_y: f32 = 0, horizontal: bool = false, vertical: bool = true)
+enum UiRole { Decorative, Button, Checkbox, Slider, TextInput }
 enum UiHit { Auto, SelfOnly, Children, None, Both }
 struct UiControl(role: UiRole = UiRole.Decorative, disabled: bool = false,
     checked: bool = false, value: f32 = 0, min: f32 = 0, max: f32 = 100, step: f32 = 1,
-    hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false)
+    hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false, overlay: bool = false)
+event Dropped(target: entity, destination: entity)
+event EditRequested(target: entity, value: string)
 event HoverEnter(target: entity)
 event HoverLeave(target: entity)
 event Click(target: entity, position: Vec2, button: u16)
@@ -93,6 +121,7 @@ prefab Node {
     expose optional UiControl.hit
     expose optional UiControl.accessible_name
     expose optional UiControl.modal
+    expose optional UiControl.overlay
     UiNode
     UiSize: {}
     UiSpacing: {}
@@ -146,6 +175,25 @@ prefab Root : Node { UiRoot overflow: Hidden }
 prefab Row : Node { direction: Row }
 prefab Column : Node { direction: Column }
 prefab Stack : Node { direction: Stack }
+prefab Scroll : Node {
+    UiScroll: {}
+    overflow: Scroll
+    expose UiScroll.offset_x
+    expose UiScroll.offset_y
+    expose UiScroll.horizontal
+    expose UiScroll.vertical
+}
+prefab VirtualList : Scroll {
+    UiVirtual: {}
+    expose UiVirtual.row_height
+    expose UiVirtual.overscan
+    expose UiVirtual.filter
+    expose UiVirtual.descending
+}
+prefab Table : VirtualList { row_height: 40 overscan: 3 }
+prefab Tabs : Row { gap: 6 }
+prefab TreeView : Column { gap: 4 }
+prefab SplitPane : Row { gap: 8 }
 prefab Panel : Column { background: #191b20 radius: 16 padding: 20 gap: 12 }
 prefab Text : Node {
     UiText: {}
@@ -162,6 +210,19 @@ prefab Image : Node {
     expose UiImage.tint
 }
 
+prefab TextInput : Text {
+    UiControl: {role: UiRole.TextInput}
+    wrap: NoWrap max_lines: 1 overflow: Hidden
+    background: #101629 radius: 8 padding: {10, 12}
+    focus_visible { outline: #79dfc4 }
+}
+prefab Modal : Panel {
+    modal: true overlay: true position: Absolute z_index: 1000
+}
+prefab Tooltip : Text {
+    hit: None overlay: true position: Absolute z_index: 1100
+    background: #101629 padding: 8 radius: 6
+}
 prefab Button : Text {
     UiControl: {role: UiRole.Button}
     expose UiText.value as label
@@ -195,10 +256,12 @@ fn __engine_route_default(record: &UiDispatch) -> UiResponse { return UiResponse
 fn __engine_ui_step(id: entity, index: u32) -> UiDispatch {
     return UiDispatch {id, id, UiStage.Target, UiInputKind.Assistive, Vec2 {}, 0, 0, Vec2 {}, ""};
 }
-struct UiAction(target: entity, click: bool, activate: bool, position: Vec2, button: u16, value: f32, steps: u32, request: bool, hover: u32)
+struct UiAction(target: entity, click: bool, activate: bool, position: Vec2, button: u16, value: f32, steps: u32, request: bool, hover: u32, dropped: bool, destination: entity)
+fn __engine_ui_default() -> bool { return false; }
+fn __engine_ui_edit() -> string { return ""; }
 fn __engine_ui_prevent() {}
 fn __engine_ui_action(fallback: entity) -> UiAction {
-    return UiAction {fallback, false, false, Vec2 {}, 0, 0, 0, false, 0};
+    return UiAction {fallback, false, false, Vec2 {}, 0, 0, 0, false, 0, false, fallback};
 }
 system __engine_ui_dispatch in __engine_frame {
     for id, window in __engine_windows {
@@ -220,6 +283,14 @@ system __engine_ui_dispatch in __engine_frame {
             index += 1;
         }
         if prevent { __engine_ui_prevent(); break; }
+        if __engine_ui_default() {
+            emit EditRequested(action.target, __engine_ui_edit());
+        }
+        if action.dropped {
+            if let destination = action.destination[UiNode] {
+                emit Dropped(action.target, action.destination);
+            }
+        }
         if !action.request { break; }
         if let control = action.target[UiControl] {
             if !control.disabled {
@@ -274,6 +345,8 @@ fn __engine_ui_pressed(id: entity, data: &UiPressed) {}
 query __engine_ui_pressed_rows(id: entity, data: UiPressed)
 fn __engine_ui_disabled(id: entity, data: &UiDisabled) {}
 query __engine_ui_disabled_rows(id: entity, data: UiDisabled)
+fn __engine_ui_scroll(id: entity, data: &UiScroll) {}
+query __engine_ui_scroll_rows(id: entity, data: UiScroll)
 fn __engine_ui_control(id: entity, data: &UiControl) {}
 query __engine_ui_control_rows(id: entity, data: UiControl)
 fn __engine_ui_focus_left(id: entity, data: &UiFocusLeft) {}
@@ -288,10 +361,12 @@ system __engine_ui in __engine_frame {
     for id, parent, dim, space, flex, item, pos, appearance in __engine_ui_nodes {
         __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
     }
+    for id, data in __engine_ui_sites { __engine_ui_site(id, &data); }
     for id, data in __engine_ui_hover_rows { __engine_ui_hover(id, &data); }
     for id, data in __engine_ui_focusvisible_rows { __engine_ui_focusvisible(id, &data); }
     for id, data in __engine_ui_pressed_rows { __engine_ui_pressed(id, &data); }
     for id, data in __engine_ui_disabled_rows { __engine_ui_disabled(id, &data); }
+    for id, data in __engine_ui_scroll_rows { __engine_ui_scroll(id, &data); }
     for id, data in __engine_ui_control_rows { __engine_ui_control(id, &data); }
     for id, data in __engine_ui_focus_left_rows { __engine_ui_focus_left(id, &data); }
     for id, data in __engine_ui_focus_right_rows { __engine_ui_focus_right(id, &data); }

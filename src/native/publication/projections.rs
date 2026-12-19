@@ -204,6 +204,59 @@ impl Plan {
             inputs.push((source, owner, fixed));
         }
 
+        // A private binding can keep its cache across row recycling when
+        // neither it nor its transitive inputs observe the affected tables.
+        // Query scans and pair reads conservatively depend on topology.
+        if let Some(engine) = module.engine
+            && let Some(link) = engine.ui_row_source
+            && module.world.tables.iter().any(|t| t.contains(link))
+        {
+            let row_data: HashSet<_> = module
+                .world
+                .tables
+                .iter()
+                .filter(|t| t.contains(link))
+                .flat_map(|t| t.signature.iter().copied())
+                .collect();
+            let mut sensitive = scans.clone();
+            for dep in &hir.analysis.dependencies {
+                let access = match hir.analysis.effects[dep.effect.index()].kind {
+                    EffectKind::Access(id, _) | EffectKind::Acquire(id, _, _) => id,
+                    _ => continue,
+                };
+                if let AccessRoot::Data { data, .. } = hir.analysis.accesses[access.index()].root
+                    && data != link
+                    && (row_data.contains(&data)
+                        || module.relations.contains_key(&data.index())
+                        || module.projections.contains_key(&data.index()))
+                {
+                    sensitive.insert(dep.calculation);
+                }
+            }
+            let mut work: Vec<_> = sensitive.iter().copied().collect();
+            while let Some(node) = work.pop() {
+                for reader in readers.get(&node).into_iter().flatten() {
+                    if sensitive.insert(reader.calculation) {
+                        work.push(reader.calculation);
+                    }
+                }
+            }
+            let tags: HashSet<_> = engine.bindings.iter().map(|b| b.tag).collect();
+            for projection in module.projections.values() {
+                if projection
+                    .components
+                    .iter()
+                    .any(|(id, _)| tags.contains(id))
+                {
+                    for &(field, _) in &projection.fields {
+                        if !sensitive.contains(&Calculation::Field(field)) {
+                            self.ui_isolated_fields.insert(field.index());
+                        }
+                    }
+                }
+            }
+        }
+
         let mut pending = Vec::new();
         let mut visited = HashSet::new();
         let mut fields = BTreeMap::<usize, (BTreeSet<Source>, BTreeSet<Source>)>::new();

@@ -181,7 +181,16 @@ impl<T: TokenStream> Parser<'_, T> {
             return self.call_scene(span, helper, args);
         }
         if args.len() != count {
-            self.issue(span, "invalid number of values for UI shorthand");
+            self.issue(
+                span,
+                match ty {
+                    "UiEdges" => {
+                        "expected 1 edge, 2 (vertical, horizontal), or 4 (top, right, bottom, left)"
+                    }
+                    "UiCorners" => "expected 1 radius or 4 radii clockwise from the top left",
+                    _ => "expected 1 gap or 2 gaps (row, column)",
+                },
+            );
             return value;
         }
         self.ui_record(span, ty, &args)
@@ -230,6 +239,14 @@ impl<T: TokenStream> Parser<'_, T> {
             || self.is(component, "UiPosition") && !is("position") && !is("z_index")
             || self.is(component, "UiFlexItem") && is("basis")
         {
+            if matches!(kind, Expr::Record { ty: Some(n), .. } if self.is(n, "Color") || self.is(n, "UiPaint"))
+            {
+                self.issue(
+                    span,
+                    "expected a UI length (pixels, percent or Auto), found a color",
+                );
+                return value;
+            }
             if let Expr::Name(name) = kind
                 && (self.is(name, "Auto") || self.is(name, "None"))
             {

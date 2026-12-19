@@ -595,6 +595,9 @@ pub(crate) struct Engine {
     pub paint: Option<DeclId>,
     pub ui_results: [Option<DeclId>; 2],
     pub ui_hover_events: [Option<DeclId>; 2],
+    pub ui_sites: Vec<Span>,
+    pub ui_row_source: Option<DeclId>,
+    pub ui_scroll: Option<DeclId>,
     pub ui_control: Option<DeclId>,
     pub ui_text: Option<DeclId>,
     pub ui_image: Option<DeclId>,
@@ -642,6 +645,7 @@ impl Engine {
     pub const UI: usize = 12;
     pub const UI_DISPATCH: usize = 14;
     pub const UI_RESULTS: usize = 13;
+    pub const UI_COLLECTION: u16 = 2048;
     pub const UI_DIRTY: u16 = 512;
     /// A store into Color or Bloom: patch the instance's style in place.
     pub const STYLE: u16 = 128;
@@ -653,6 +657,7 @@ impl Engine {
     pub fn snapshot(&self, id: DeclId) -> bool {
         self.window_input == Some(id)
             || self.window_size == Some(id)
+            || self.ui_row_source == Some(id)
             || self.ui_results.contains(&Some(id))
     }
 

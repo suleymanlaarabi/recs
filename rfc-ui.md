@@ -1,6 +1,6 @@
 # RFC 0002 — Retained user interfaces in RECS
 
-**Status — Draft proposal.** This document specifies a target for the compiler, the standard library and the native renderer. The examples use proposed syntax. They are design examples, not programs accepted by the current compiler.
+**Status — Draft proposal.** This document specifies a target for the compiler, the standard library and the native renderer. The examples use proposed syntax. See the [implemented contract](docs/rfc.md#scrolling-and-query-children), [runnable editor](examples/ui/03-editor/example.ecs) and [validation record](roadmap.md#phase-3-evidence) for current support.
 
 The [language RFC](docs/rfc.md) defines entity identity, publication, queries, derived values, events and scheduling. Those rules continue to apply. This draft proposes additions to that contract. Accepted language changes must be incorporated into the language RFC when implemented.
 
@@ -376,6 +376,7 @@ Process a publication against its final membership. Reuse across distinct public
 
 ```ecs
 VirtualList {
+    height: 384
     row_height: 48
     overscan: 4
 

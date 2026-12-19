@@ -1,0 +1,210 @@
+use engine;
+use ui;
+
+struct Item(name: string, count: u32)
+tag InInventory()
+tag Divider()
+query Inventory(id: entity, item: Item, InInventory)
+none {}
+for i in 0..50000 {
+    _ { Item: {"Gear {i}", i} InInventory }
+    _ { Item: {"Supply {i}", i} InInventory }
+}
+
+mut selected = none;
+mut filter_text = "";
+mut descending = false;
+tag RenameDialog()
+query Dialogs(id: entity, RenameDialog)
+mut draft = "";
+mut expanded = true;
+mut details = true;
+mut sidebar: f32 = 190;
+mut resizing = false;
+mut serial: u32 = 0;
+
+fn route_ui(record: &UiDispatch) -> UiResponse {
+    if record.stage == UiStage.Target {
+        if record.kind == UiInputKind.Up || record.kind == UiInputKind.Cancel || record.kind == UiInputKind.Blur {
+            resizing = false;
+        }
+        if let divider = record.target[Divider] {
+            if record.kind == UiInputKind.Down { resizing = true; }
+            if resizing && record.kind == UiInputKind.Move {
+                sidebar = clamp(sidebar + record.local.x - 4, 140, 320);
+            }
+        }
+    }
+    return UiResponse {};
+}
+
+fn selected_name() {
+    if let item = selected[Item] { return copy(item.name); }
+    return "Select an item";
+}
+fn selected_count() {
+    if let item = selected[Item] { return "{item.count} units"; }
+    return "Choose a row in the table.";
+}
+derive name_text = selected_name();
+derive stock_text = selected_count();
+fn no_selection() { if let item = selected[Item] { return false; } return true; }
+derive empty = no_selection();
+
+prefab Nav : Button {
+    text_align: Start padding: {10, 12}
+    background: #222f46 size: 15
+}
+prefab Accent : Button {
+    background: #197568
+    hover { background: #258f7f }
+}
+
+app : Window {
+    size: {1220, 800}
+    title: "Inventory editor"
+    screen : Root {
+        background: #101725 color: #eef2ff
+        padding: 24 gap: 18
+        Row {
+            gap: 12 align: Center
+            Text { value: "Inventory" size: 30 weight: Bold grow: 1 }
+            Text { value: "Filter" color: #a7b9d1 }
+            TextInput {
+                width: 280 background: #24334d accessible_name: "Filter by name"
+                value: bind filter_text
+                on EditRequested(action) { filter_text = copy(action.value); }
+            }
+            Accent {
+                label: "+ Add item"
+                on Activate {
+                    serial += 1;
+                    selected = spawn { Item: {"Added item {serial}", 1} InInventory };
+                    filter_text = "";
+                }
+            }
+        }
+        SplitPane {
+            grow: 1 basis: 0
+            TreeView {
+                width: bind sidebar
+                shrink: 0
+                Nav {
+                    label: bind if expanded { "−  Categories" } else { "+  Categories" }
+                    on Activate { expanded = !expanded; }
+                }
+                Column {
+                    visibility: bind if expanded { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                    padding: {6, 8} gap: 6
+                    Nav { label: "All items" on Activate { filter_text = ""; } }
+                    Nav { label: "Gear" on Activate { filter_text = "Gear"; } }
+                    Nav { label: "Supplies" on Activate { filter_text = "Supply"; } }
+                }
+            }
+            Node {
+                Divider width: 8 hit: Both radius: 4 background: #29364d
+                hover { background: #69d7be }
+            }
+            Column {
+                grow: 1 basis: 0 gap: 8 overflow: Hidden radius: 10
+                Row {
+                    gap: 8 align: Center
+                    Nav {
+                        grow: 1 label: bind if descending { "Name    ↓" } else { "Name    ↑" }
+                        on Activate { descending = !descending; }
+                    }
+                    Text { value: "Quantity" width: 96 color: #a7b9d1 }
+                }
+                Table {
+                    height: percent(100) grow: 1 basis: 0
+                    accessible_name: "Inventory items"
+                    background: #172237 radius: 10
+                    filter: bind filter_text descending: bind descending
+                    for id, item in Inventory order by item.name {
+                        Row {
+                            align: Center gap: 8
+                            Nav {
+                                grow: 1 basis: 0 height: 38
+                                label: bind item.name
+                                background: bind if selected == id { #197568 } else { #1b2940 }
+                                on Dropped(action) {
+                                    if let from = action.target[UiRowSource] {
+                                        if let to = action.destination[UiRowSource] {
+                                            if from.source != to.source {
+                                                if let a = from.source[Item] {
+                                                    if let b = to.source[Item] {
+                                                        b.count += a.count;
+                                                        a.count = 0;
+                                                        selected = to.source;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                on Activate { selected = id; }
+                            }
+                            Text { value: bind "{item.count}" width: 96 }
+                        }
+                    }
+                }
+            }
+            Panel {
+                width: 280 background: #19253b
+                Tabs {
+                    Nav { label: "Details" on Activate { details = true; } }
+                    Nav { label: "Stock" on Activate { details = false; } }
+                }
+                Text { value: bind name_text weight: Bold size: 23 }
+                Text { value: bind stock_text color: #a7b9d1 }
+                Text { value: "Drag a name onto another to transfer its stock." size: 14 color: #91a5bd }
+                Column {
+                    visibility: bind if details { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                    gap: 10
+                    Accent {
+                        label: "Rename" disabled: bind empty
+                        on Activate { draft = copy(name_text); spawn { RenameDialog }; }
+                    }
+                    Button {
+                        label: "Delete" background: #803e54 disabled: bind empty
+                        on Activate {
+                            if let item = selected[Item] { despawn selected; }
+                            selected = none;
+                        }
+                    }
+                }
+                Row {
+                    visibility: bind if details { UiVisibility.Collapsed } else { UiVisibility.Visible }
+                    gap: 8
+                    Button { label: "− 1" disabled: bind empty
+                        on Activate { if let item = selected[Item] { if item.count > 0 { item.count -= 1; } } }
+                    }
+                    Button { label: "+ 1" disabled: bind empty
+                        on Activate { if let item = selected[Item] { item.count += 1; } }
+                    }
+                }
+            }
+        }
+        for dialog in Dialogs {
+            Modal {
+                left: percent(25) right: percent(25) top: percent(30)
+                padding: 28 gap: 18 background: #31405b
+                Text { value: "Rename item" size: 22 weight: Bold }
+                TextInput { value: bind draft accessible_name: "Item name"
+                    on EditRequested(action) { draft = copy(action.value); }
+                }
+                Row {
+                    justify: End gap: 12
+                    Button { label: "Cancel" on Activate { despawn dialog; } }
+                    Accent {
+                        label: "Save"
+                        on Activate {
+                            if let item = selected[Item] { item.name = copy(draft); }
+                            despawn dialog;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

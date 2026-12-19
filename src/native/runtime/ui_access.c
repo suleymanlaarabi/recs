@@ -9,6 +9,7 @@ typedef struct {
     uint64_t window, token;
     AtkRectangle bounds;
     int index;
+    size_t position, total;
     bool enabled, checked, focused;
     double value, minimum, maximum, step;
 } RecsAccessible;
@@ -77,8 +78,27 @@ static AtkStateSet *ui_atk_states(AtkObject *obj)
         atk_state_set_add_state(set, ATK_STATE_CHECKED);
     return set;
 }
+static AtkAttributeSet *ui_atk_attributes(AtkObject *obj)
+{
+    RecsAccessible *a = (RecsAccessible *)obj;
+    AtkAttributeSet *attrs = NULL;
+    if (a->total) {
+        AtkAttribute *size = g_new0(AtkAttribute, 1);
+        size->name = g_strdup("setsize");
+        size->value = g_strdup_printf("%zu", a->total);
+        attrs = g_slist_prepend(attrs, size);
+        if (a->position) {
+            AtkAttribute *pos = g_new0(AtkAttribute, 1);
+            pos->name = g_strdup("posinset");
+            pos->value = g_strdup_printf("%zu", a->position);
+            attrs = g_slist_prepend(attrs, pos);
+        }
+    }
+    return attrs;
+}
 static void recs_accessible_class_init(RecsAccessibleClass *c)
 {
+    c->get_attributes = ui_atk_attributes;
     c->get_n_children = ui_atk_count;
     c->ref_child = ui_atk_child;
     c->get_index_in_parent = ui_atk_index;
@@ -157,6 +177,16 @@ static gdouble ui_atk_step(AtkValue *obj)
 static void ui_atk_set(AtkValue *obj, gdouble value)
 {
     RecsAccessible *a = (RecsAccessible *)obj;
+#if UI_ROWS
+    if (atk_object_get_role(ATK_OBJECT(a)) == ATK_ROLE_LIST) {
+        eng_window *w = eng_find_window(a->window);
+        ui_node *n = ui_owner(a->token);
+        if (w && w->routing && n && isfinite(value) && value >= 0 && value < n->logical_count &&
+            atk_object_get_parent(ATK_OBJECT(a)))
+            ui_seek(w->routing, n, (size_t)value);
+        return;
+    }
+#endif
     if (!isfinite(value) || !ui_atk_focus(ATK_COMPONENT(obj)))
         return;
     ui_request(ui_owner(a->token), false, true, 0, 0, 0);
@@ -210,7 +240,7 @@ static RecsAccessible *ui_atk_item(RecsAccessible *parent, unsigned i, uint64_t 
         }
     }
     if (!a) {
-        a = g_object_new(role == ATK_ROLE_SLIDER ? recs_range_get_type() : recs_accessible_get_type(), NULL);
+        a = g_object_new((role == ATK_ROLE_SLIDER || role == ATK_ROLE_LIST) ? recs_range_get_type() : recs_accessible_get_type(), NULL);
         a->window = window;
         a->token = token;
         a->index = i;
@@ -257,13 +287,35 @@ static void ui_access_update(eng_window *w)
     for (size_t i = 0; i < in->count; i++) {
         ui_node *n = ui_owner(in->order[i]);
         ui_control c = n->style.control;
+        size_t position = 0, total = 0;
+#if UI_ROWS
+        if (n->row_height > 0) {
+            total = n->logical_count;
+            c.role = 5;
+            c.min = 0;
+            c.max = total ? total - 1 : 0;
+            c.step = 1;
+            c.value = floor(n->offset[1] / n->row_height);
+        } else {
+            size_t rank;
+            ui_node *list = ui_list_parent(n, &rank);
+            if (list) {
+                total = list->logical_count;
+                position = rank + 1;
+            }
+        }
+#endif
         if (!c.role)
             continue;
         const char *name = c.name && *c.name ? c.name : n->style.text ? n->strings[0] : "";
         AtkRole role = c.role == 1   ? ATK_ROLE_PUSH_BUTTON
+                       : c.role == 5 ? ATK_ROLE_LIST
+                       : c.role == 4 ? ATK_ROLE_ENTRY
                        : c.role == 2 ? ATK_ROLE_CHECK_BOX
                                      : ATK_ROLE_SLIDER;
         RecsAccessible *a = ui_atk_item(frame, k++, w->id, n->id + 1, role, name);
+        a->position = position;
+        a->total = total;
         ui_atk_state(a, &a->enabled, ui_eligible(in, n), ATK_STATE_ENABLED);
         ui_atk_state(a, &a->focused, in->focus == n->id + 1, ATK_STATE_FOCUSED);
         ui_atk_state(a, &a->checked, c.checked, ATK_STATE_CHECKED);

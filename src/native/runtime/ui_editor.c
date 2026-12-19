@@ -1,0 +1,255 @@
+#if UI_EDIT
+// Committed offsets are byte indices. Only Pango cursor stops are valid.
+static int ui_stop(PangoLayout *layout, int at, int direction)
+{
+    const char *s = pango_layout_get_text(layout);
+    int count;
+    const PangoLogAttr *attrs = pango_layout_get_log_attrs_readonly(layout, &count);
+    at = CLAMP(at, 0, (int)strlen(s));
+    while (at && ((s[at] & 0xc0) == 0x80))
+        --at;
+    int i = g_utf8_pointer_to_offset(s, s + at);
+    if (direction)
+        i = CLAMP(i + direction, 0, count - 1);
+    while (i > 0 && i < count - 1 && !attrs[i].is_cursor_position)
+        i += direction > 0 ? 1 : -1;
+    return g_utf8_offset_to_pointer(s, i) - s;
+}
+static int ui_cluster(PangoLayout *layout, int at, int trailing)
+{
+    const char *s = pango_layout_get_text(layout);
+    if (at < 0)
+        return 0;
+    if (at == G_MAXINT)
+        return strlen(s);
+    return ui_stop(layout, g_utf8_offset_to_pointer(s + at, trailing) - s, 0);
+}
+static PangoLayout *ui_display_layout(ui_node *n)
+{
+    return n->editor && n->editor->active && n->editor->preedit ? n->editor->preview : n->paragraph;
+}
+static PangoRectangle ui_caret(ui_node *n)
+{
+    ui_editor *e = n->editor;
+    PangoRectangle rect;
+    int at = e->preedit ? MIN(e->anchor, e->cursor) + e->composing : e->cursor;
+    pango_layout_get_cursor_pos(ui_display_layout(n), at, &rect, NULL);
+    return rect;
+}
+static void ui_editor_commit(eng_window *w, ui_input *in)
+{
+    ui_node *n = ui_owner(in->focus);
+    uint64_t token = n && n->style.control.role == 4 && n->style.text ? in->focus : 0;
+    if (token != in->editor) {
+        ui_node *old = ui_owner(in->editor);
+        if (old && old->editor) {
+            old->editor->active = false;
+            g_clear_pointer(&old->editor->preedit, g_free);
+            ui_pending = true;
+        }
+        if (in->editor && w->native) {
+            SDL_ClearComposition(w->native);
+            SDL_StopTextInput(w->native);
+        }
+        in->editor = token;
+        if (w->native && token)
+            SDL_StartTextInput(w->native);
+        ui_paint_dirty = true;
+    }
+    if (!token)
+        return;
+    if (!n->editor)
+        n->editor = g_new0(ui_editor, 1);
+    ui_editor *e = n->editor;
+    e->active = true;
+    if (g_strcmp0(e->value, n->strings[0])) {
+        g_queue_clear_full(&e->undo, g_free);
+        g_queue_clear_full(&e->redo, g_free);
+        g_clear_pointer(&e->preedit, g_free);
+        g_free(e->value);
+        e->value = g_strdup(n->strings[0]);
+        e->anchor = e->cursor = strlen(e->value);
+    }
+    if (e->preedit) {
+        int lo = MIN(e->cursor, e->anchor), hi = MAX(e->cursor, e->anchor);
+        char *display = g_strdup_printf("%.*s%s%s", lo, e->value, e->preedit, e->value + hi);
+        g_clear_object(&e->preview);
+        e->preview = pango_layout_copy(n->paragraph);
+        pango_layout_set_text(e->preview, display, -1);
+        g_free(display);
+    }
+    PangoRectangle caret = ui_caret(n);
+    float x = caret.x / (float)PANGO_SCALE, scale = w->ui_input_scale;
+    e->pan = MAX(0, MIN(x, MAX(e->pan, x + 2 - n->box.cw)));
+    if (w->native && scale > 0) {
+        SDL_Rect area = {(int)((n->screen_x + n->box.cx + x - e->pan) / scale),
+                         (int)((n->screen_y + n->box.cy + caret.y / (float)PANGO_SCALE) / scale), 1,
+                         (int)ceilf(caret.height / (PANGO_SCALE * scale))};
+        SDL_SetTextInputArea(w->native, &area, 0);
+    }
+}
+typedef struct {
+    int cursor, anchor;
+    char text[];
+} ui_history;
+static void ui_checkpoint(GQueue *q, ui_editor *e)
+{
+    size_t bytes = strlen(e->value) + 1;
+    ui_history *h = g_malloc(sizeof(*h) + bytes);
+    h->cursor = e->cursor;
+    h->anchor = e->anchor;
+    memcpy(h->text, e->value, bytes);
+    g_queue_push_head(q, h);
+    if (q->length > 128)
+        g_free(g_queue_pop_tail(q));
+}
+static bool ui_editor_input(ui_node *n, ui_action a)
+{
+    ui_editor *e = n->editor;
+    if (!e) {
+        n->editor = e = g_new0(ui_editor, 1);
+        e->value = g_strdup(n->strings[0]);
+        e->cursor = e->anchor = strlen(e->value);
+    }
+    int lo = MIN(e->anchor, e->cursor), hi = MAX(e->anchor, e->cursor);
+    bool shift = a.modifiers & SDL_KMOD_SHIFT, ctrl = a.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_GUI);
+    // Shortcuts follow the active keyboard layout, unlike game controls.
+    if (ctrl && a.keycode >= SDLK_A && a.keycode <= SDLK_Z)
+        a.code = SDL_SCANCODE_A + (a.keycode - SDLK_A);
+    const char *insert = NULL;
+    char *paste = NULL;
+    if (a.kind == 9) {
+        g_free(e->preedit);
+        e->preedit = a.text && *a.text ? g_strdup(a.text) : NULL;
+        if (e->preedit) {
+            int index = CLAMP(a.preedit_start, 0, g_utf8_strlen(e->preedit, -1));
+            e->composing = g_utf8_offset_to_pointer(e->preedit, index) - e->preedit;
+        }
+        ui_pending = true;
+        return false;
+    }
+    if (a.kind == 5 && e->preedit && a.code != SDL_SCANCODE_ESCAPE)
+        return false;
+    if (a.kind != 1 && !(a.kind == 2 && a.button) && a.kind != 5 && a.kind != 8 && a.kind != 11)
+        return false;
+    ui_pending = true;
+    if (e->preedit && a.kind != 8) {
+        eng_window *w = eng_find_window(n->window);
+        if (w && w->native)
+            SDL_ClearComposition(w->native);
+    }
+    g_clear_pointer(&e->preedit, g_free);
+    if (!e->preview)
+        e->preview = pango_layout_copy(n->natural);
+    PangoLayout *layout = e->preview;
+    if (strcmp(pango_layout_get_text(layout), e->value))
+        pango_layout_set_text(layout, e->value, -1);
+    if (a.kind == 1 || a.kind == 2) {
+        int index, trailing;
+        pango_layout_xy_to_index(layout, (a.x - n->screen_x - n->box.cx + e->pan) * PANGO_SCALE,
+                                 (a.y - n->screen_y - n->box.cy) * PANGO_SCALE, &index, &trailing);
+        e->cursor = ui_cluster(layout, index, trailing);
+        if (a.kind == 1)
+            e->anchor = e->cursor;
+    } else if (a.kind == 8)
+        insert = a.text;
+    else if (a.kind == 5) {
+        if (ctrl && a.code == SDL_SCANCODE_A) {
+            e->anchor = 0;
+            e->cursor = strlen(e->value);
+        } else if (ctrl && (a.code == SDL_SCANCODE_C || a.code == SDL_SCANCODE_X)) {
+            if (hi > lo) {
+                char *selection = g_strndup(e->value + lo, hi - lo);
+                SDL_SetClipboardText(selection);
+                g_free(selection);
+                if (a.code == SDL_SCANCODE_X)
+                    insert = "";
+            }
+        } else if (ctrl && a.code == SDL_SCANCODE_V)
+            insert = paste = SDL_GetClipboardText();
+        else if (ctrl && (a.code == SDL_SCANCODE_Z || a.code == SDL_SCANCODE_Y)) {
+            bool redo = shift || a.code == SDL_SCANCODE_Y;
+            ui_history *h = g_queue_pop_head(redo ? &e->redo : &e->undo);
+            if (!h)
+                return false;
+            ui_checkpoint(redo ? &e->undo : &e->redo, e);
+            g_free(e->value);
+            e->value = g_strdup(h->text);
+            e->cursor = h->cursor;
+            e->anchor = h->anchor;
+            g_free(h);
+            return true;
+        } else if (a.code == SDL_SCANCODE_BACKSPACE || a.code == SDL_SCANCODE_DELETE) {
+            if (lo == hi) {
+                if (a.code == SDL_SCANCODE_BACKSPACE)
+                    lo = ui_stop(layout, lo, -1);
+                else
+                    hi = ui_stop(layout, hi, 1);
+            }
+            if (hi != lo)
+                insert = "";
+        } else if (a.code == SDL_SCANCODE_LEFT || a.code == SDL_SCANCODE_RIGHT ||
+                   a.code == SDL_SCANCODE_HOME || a.code == SDL_SCANCODE_END) {
+            if (a.code == SDL_SCANCODE_HOME || a.code == SDL_SCANCODE_END)
+                e->cursor = a.code == SDL_SCANCODE_HOME ? 0 : (int)strlen(e->value);
+            else {
+                int index, trailing;
+                pango_layout_move_cursor_visually(layout, TRUE, e->cursor, 0,
+                                                  a.code == SDL_SCANCODE_LEFT ? -1 : 1, &index, &trailing);
+                e->cursor = ui_cluster(layout, index, trailing);
+            }
+            if (!shift)
+                e->anchor = e->cursor;
+        }
+    }
+    if (!insert)
+        return false;
+    ui_checkpoint(&e->undo, e);
+    g_queue_clear_full(&e->redo, g_free);
+    int len = strcspn(insert, "\r\n");
+    char *value = g_strdup_printf("%.*s%.*s%s", lo, e->value, len, insert, e->value + hi);
+    SDL_free(paste);
+    g_free(e->value);
+    e->value = value;
+    pango_layout_set_text(layout, value, -1);
+    e->anchor = e->cursor = ui_stop(layout, lo + len, 0);
+    return true;
+}
+#endif
+ENG_API bool ui_default(void)
+{
+    ui_action a = ui_current();
+    ui_node *n = ui_lookup(a.target);
+#if UI_ROWS
+    if (a.kind == 5 && ui_dispatch_window && ui_list_key(ui_dispatch_window, n, a.code, true))
+        return false;
+#endif
+    if (a.kind == 7) {
+        double step = a.flipped ? 40 : -40;
+        double delta[] = {a.dx * step, a.dy * step};
+        for (; n && (delta[0] || delta[1]); n = ui_parent(n)) {
+            if (!n->style.scroll.active)
+                continue;
+            for (int i = 0; i < 2; i++) {
+                double moved = ui_scroll_by(n, i, delta[i]);
+                delta[i] -= moved;
+                ui_pending |= moved != 0;
+            }
+        }
+        return false;
+    }
+#if UI_EDIT
+    if (n && !n->disabled && n->style.control.role == 4 && n->natural)
+        return ui_editor_input(n, a);
+#endif
+    return false;
+}
+ENG_API const char *ui_edit_value(void)
+{
+#if UI_EDIT
+    ui_node *n = ui_lookup(ui_current().target);
+    if (n && n->editor)
+        return n->editor->value;
+#endif
+    return "";
+}
