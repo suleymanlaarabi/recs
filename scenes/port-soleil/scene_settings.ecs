@@ -18,10 +18,16 @@ prefab HudButton : Button {
 
 prefab TrafficSwitch : Switch {
     height: 28 size: 13 weight: 500 radius: 5
+    direction: Row align: Center gap: 7
     background: HUD_CLEAR color: HUD_INK accent: #268477
     hover { background: #243d49 }
     pressed { background: #1d3440 }
     focus_visible { outline: #8be1ce }
+}
+
+prefab LightingButton : HudButton {
+    direction: Row align: Center justify: Center gap: 4
+    padding: {5, 6}
 }
 
 prefab HudDivider : Node { height: 1 background: #304652 }
@@ -36,10 +42,11 @@ prefab SceneSettings : Column {
             gap: 8 align: Center
             Text { value: bind "{fps} FPS · {entity_count} entities" grow: 1 size: 12 color: HUD_MUTED padding: {0, 4} }
             HudButton {
-                width: 30 shrink: 0 size: 17 padding: {1, 0}
-                label: "⚙"
+                width: 30 shrink: 0 padding: {1, 0}
+                align: Center justify: Center
                 accessible_name: bind if settings_open { "Close settings" } else { "Open settings" }
                 background: bind if settings_open { #315260 } else { #243d49 }
+                Icon { name: IconName.Settings size: 18 }
                 on Activate { settings_open = !settings_open; }
             }
         }
@@ -51,17 +58,23 @@ prefab SceneSettings : Column {
             Column {
                 gap: 1
                 TrafficSwitch {
-                    label: "Cars"
+                    accessible_name: "Cars"
+                    Icon { name: IconName.CarFront size: 16 color: HUD_MUTED }
+                    Text { value: "Cars" }
                     checked: bind cars_enabled
                     on ToggleRequested(action) { cars_enabled = action.checked; }
                 }
                 TrafficSwitch {
-                    label: "Buses"
+                    accessible_name: "Buses"
+                    Icon { name: IconName.BusFront size: 16 color: HUD_MUTED }
+                    Text { value: "Buses" }
                     checked: bind buses_enabled
                     on ToggleRequested(action) { buses_enabled = action.checked; }
                 }
                 TrafficSwitch {
-                    label: "Pedestrians"
+                    accessible_name: "Pedestrians"
+                    Icon { name: IconName.Footprints size: 16 color: HUD_MUTED }
+                    Text { value: "Pedestrians" }
                     checked: bind pedestrians_enabled
                     on ToggleRequested(action) { pedestrians_enabled = action.checked; }
                 }
@@ -72,13 +85,17 @@ prefab SceneSettings : Column {
                 Text { value: "Lighting" grow: 1 size: 13 }
                 Row {
                     gap: 2
-                    HudButton {
-                        width: 44 label: "Day"
+                    LightingButton {
+                        width: 58 accessible_name: "Day"
+                        Icon { name: IconName.Sun size: 16 }
+                        Text { value: "Day" }
                         background: bind if !night { HUD_ACCENT } else { #243d49 }
                         on Activate { if night { night = false; } }
                     }
-                    HudButton {
-                        width: 48 label: "Night"
+                    LightingButton {
+                        width: 66 accessible_name: "Night"
+                        Icon { name: IconName.Moon size: 16 }
+                        Text { value: "Night" }
                         background: bind if night { HUD_ACCENT } else { #243d49 }
                         on Activate { if !night { night = true; } }
                     }

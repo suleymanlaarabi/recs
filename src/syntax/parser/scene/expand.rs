@@ -991,7 +991,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     kind = ParentKind::Window;
                     break;
                 }
-                if self.is(b, "Text") || self.is(b, "Image") {
+                if self.is(b, "Button") || self.is(b, "Checkbox") {
+                    kind = ParentKind::Container;
+                    break;
+                }
+                if self.is(b, "Text") || self.is(b, "Image") || self.is(b, "Icon") {
                     kind = ParentKind::Leaf;
                     break;
                 }
@@ -1005,7 +1009,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 cursor = expansion.prefabs.get(&b.symbol).and_then(|p| p.base);
             }
             if scope.kind == ParentKind::Leaf {
-                self.issue(span, "Text and Image cannot contain children");
+                self.issue(span, "Text, Image and Icon cannot contain children");
             }
             if matches!(kind, ParentKind::Container | ParentKind::Leaf) {
                 if span.file == self.file {

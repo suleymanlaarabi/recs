@@ -601,6 +601,7 @@ pub(crate) struct Engine {
     pub ui_control: Option<DeclId>,
     pub ui_text: Option<DeclId>,
     pub ui_image: Option<DeclId>,
+    pub ui_icon: Option<DeclId>,
     pub window_input: Option<DeclId>,
     pub window_size: Option<DeclId>,
     pub resources: std::collections::HashMap<DeclId, u16>,

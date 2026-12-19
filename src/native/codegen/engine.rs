@@ -137,6 +137,7 @@ impl C<'_, '_> {
             self.out.push_str(include_str!("../runtime/ui_rows.c"));
             self.out.push_str(include_str!("../runtime/ui_access.c"));
             self.out.push_str(include_str!("../runtime/ui_shaders.inc"));
+            self.ui_icons();
             self.out.push_str(include_str!("../runtime/ui_gpu.c"));
         }
         self.out.push_str(present);
@@ -721,6 +722,12 @@ impl C<'_, '_> {
                             paint(2)
                         )
                     }
+                    "__engine_ui_icon" => {
+                        if self.module.ui_icons.is_none() {
+                            return true;
+                        }
+                        format!("s->has_icon=true; s->icon={};", scalar(0))
+                    }
                     _ => unreachable!(),
                 };
                 format!("ui_style *s=ui_get({id}); if(s){{{set}}}")
@@ -981,6 +988,7 @@ impl C<'_, '_> {
             ("ATK", cfg!(target_os = "linux") && used(engine.ui_control)),
             ("TEXT", used(engine.ui_text)),
             ("IMAGE", used(engine.ui_image)),
+            ("ICON", self.module.ui_icons.is_some()),
             ("SHADOW", used(engine.ui_shadow)),
             ("STACK", variant(engine.ui_flex, 0, 2)),
             (
@@ -992,6 +1000,39 @@ impl C<'_, '_> {
             writeln!(interface, "#define UI_{name} {}", u8::from(enabled)).unwrap();
         }
         interface.push_str(include_str!("../runtime/ui_api.c"));
+    }
+
+    fn ui_icons(&mut self) {
+        let Some((names, used)) = &self.module.ui_icons else {
+            return;
+        };
+        let variants = self.module.enum_variants[names.index()].clone();
+        let variants = &self.module.variant_names[variants.start as usize..variants.end as usize];
+        let license = super::c::bytes(include_str!("../runtime/lucide.LICENSE"));
+        writeln!(
+            self.out,
+            "static const char ui_lucide_license[] __attribute__((used,retain))={license};"
+        )
+        .unwrap();
+        self.out.push_str(
+            "static void ui_icon_path(cairo_t *cr, uint8_t name) {\n    switch (name) {\n",
+        );
+        for icon in include_str!("../runtime/ui_icons.inc")
+            .split("/* icon ")
+            .skip(1)
+        {
+            let (name, path) = icon.split_once(" */\n").unwrap();
+            let tag = variants
+                .iter()
+                .position(|variant| variant.as_ref() == name)
+                .expect("catalog icon must have an IconName");
+            if used[tag] {
+                writeln!(self.out, "    case {tag}: /* {name} */").unwrap();
+                self.out.push_str(path);
+                self.out.push_str("        break;\n");
+            }
+        }
+        self.out.push_str("    }\n}\n");
     }
 
     // Bake packed child ranges when publication cannot change the tree.

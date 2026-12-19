@@ -998,6 +998,7 @@ impl Checker<'_, '_> {
                         "UiControl" => engine.ui_control = Some(id),
                         "UiText" => engine.ui_text = Some(id),
                         "UiImage" => engine.ui_image = Some(id),
+                        "UiIcon" => engine.ui_icon = Some(id),
                         "WindowInput" => engine.window_input = Some(id),
                         "WindowSize" => engine.window_size = Some(id),
                         _ => {}

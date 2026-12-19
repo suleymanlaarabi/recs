@@ -54,6 +54,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_ui_font",
         "__engine_ui_text",
         "__engine_ui_image",
+        "__engine_ui_icon",
         "__engine_ui_node",
         "__engine_ui_root",
         "__engine_ui_layout",

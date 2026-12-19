@@ -358,6 +358,7 @@ fn lower_bodies<'a, 'p>(
             engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
+            ui_icons: if engine_graphics { ui_icons(hir) } else { None },
             schedule: ecs.schedule.clone(),
             commands,
             mutations: Default::default(),
@@ -1396,6 +1397,34 @@ pub(super) fn storage(local: &crate::ir::Local) -> Storage {
         }
         _ => Storage::Value,
     }
+}
+
+fn ui_icons(hir: &Hir) -> Option<(DeclId, [bool; 256])> {
+    let component = hir.engine.as_ref()?.ui_icon?;
+    if !crate::ir::Engine::can_have_component(hir, component) {
+        return None;
+    }
+    let Type::Enum(names) =
+        hir.fields[hir.declarations[component.index()].fields.start as usize].ty
+    else {
+        unreachable!("UiIcon.name is an enum");
+    };
+    let mut used = [false; 256];
+    for value in hir
+        .values
+        .iter()
+        .filter(|value| value.ty == Type::Enum(names))
+    {
+        match value.operation {
+            Operation::Literal(Constant::Int(index)) => used[index as usize] = true,
+            // A cast can construct a name without mentioning an enum variant.
+            Operation::Cast(input) if hir.values[input.index()].ty != Type::Enum(names) => {
+                return Some((names, [true; 256]));
+            }
+            _ => {}
+        }
+    }
+    Some((names, used))
 }
 
 fn push(code: &mut Vec<Step>, span: Span, op: Op) {

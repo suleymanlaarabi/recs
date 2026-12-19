@@ -466,6 +466,8 @@ fn sdl_flags(mode: &str, source: &str) -> Result<Vec<String>, BuildError> {
     }
     if source.contains("#define UI_TEXT 1") {
         packages.push("pangocairo");
+    } else if source.contains("#define UI_ICON 1") {
+        packages.extend(["cairo", "glib-2.0"]);
     }
     if source.contains("#define UI_IMAGE 1") {
         packages.push("gdk-pixbuf-2.0");

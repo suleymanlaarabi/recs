@@ -75,6 +75,8 @@ struct UiFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0, family: stri
 struct UiForeground(color: UiPaint = UiPaint {}, inherited: bool = false)
 struct UiText(value: string = "", max_lines: u32 = 0, ellipsis: bool = false, text_align: UiTextAlign = UiTextAlign.Start)
 struct UiImage(source: string = "", fit: UiFit = UiFit.Contain, tint: UiPaint = UiPaint {})
+enum IconName { None, Settings, Sun, Moon, CarFront, BusFront, Footprints }
+struct UiIcon(name: IconName = IconName.None)
 struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
     content_x: f32 = 0, content_y: f32 = 0, content_width: f32 = 0, content_height: f32 = 0,
     baseline: f32 = 0, extent_width: f32 = 0, extent_height: f32 = 0)
@@ -211,6 +213,11 @@ prefab Image : Node {
     expose UiImage.fit
     expose UiImage.tint
 }
+prefab Icon : Node {
+    UiIcon: {}
+    size: 24
+    expose UiIcon.name
+}
 
 prefab TextInput : Text {
     UiControl: {role: UiRole.TextInput}
@@ -345,6 +352,8 @@ fn __engine_ui_text(id: entity, data: &UiText) {}
 query __engine_ui_texts(id: entity, data: UiText)
 fn __engine_ui_image(id: entity, data: &UiImage) {}
 query __engine_ui_images(id: entity, data: UiImage)
+fn __engine_ui_icon(id: entity, data: &UiIcon) {}
+query __engine_ui_icons(id: entity, data: UiIcon)
 
 fn __engine_ui_hover(id: entity, data: &UiHover) {}
 query __engine_ui_hover_rows(id: entity, data: UiHover)
@@ -390,6 +399,7 @@ system __engine_ui in __engine_frame {
     for id, data in __engine_ui_fonts { __engine_ui_font(id, &data); }
     for id, data in __engine_ui_texts { __engine_ui_text(id, &data); }
     for id, data in __engine_ui_images { __engine_ui_image(id, &data); }
+    for id, data in __engine_ui_icons { __engine_ui_icon(id, &data); }
 }
 
 system __engine_ui_results_work in __engine_frame {

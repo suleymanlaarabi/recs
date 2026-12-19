@@ -122,10 +122,17 @@ The library owns prefabs, property aliases, themes, control behavior and semanti
 | `Stack` | Overlapping children in one content rectangle |
 | `Text` | Intrinsically measured text leaf |
 | `Image` | Intrinsically measured image leaf |
+| `Icon` | Square leaf for a named, monochrome catalog symbol |
 | `Scroll` | Clipped viewport with one content child, vertical by default |
 | `VirtualList` | Scroll viewport that materializes a range of query rows |
 
 `Panel`, `Button`, `Checkbox`, `Slider`, `TextInput`, `Tooltip`, `Modal`, `Tabs`, `SplitPane`, `TreeView` and `Table` are library compositions. A user prefab has access to the same primitives and interaction APIs.
+
+`Button` and `Checkbox` lay out composed children as visible content. The
+label is the fallback accessible name for either form. An `Icon` takes an
+`IconName`, inherits the foreground color and defaults to 24 logical pixels.
+Its mask is cached at the physical drawing size and painted through the
+shared UI atlas.
 
 ### 3.2 Components and ownership
 

@@ -125,6 +125,10 @@ typedef struct {
     ui_border border;
     ui_shadow shadow;
     ui_font font;
+#if UI_ICON
+    bool has_icon;
+    uint8_t icon;
+#endif
     uint32_t lines;
     bool ellipsis;
     uint8_t align, fit;

@@ -2,6 +2,11 @@
 // only until the next publication. Layout and GPU storage survive row moves.
 #if UI_TEXT
 #include <pango/pangocairo.h>
+#elif UI_ICON
+#include <cairo.h>
+#endif
+#if UI_ICON
+#include <glib.h>
 #endif
 #if UI_IMAGE
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -98,6 +103,17 @@ static float ui_nn(float x)
 {
     return isfinite(x) && x > 0 ? x : 0;
 }
+static bool ui_text_content(const ui_node *n)
+{
+    unsigned role = n->style.control.role;
+    return n->style.text && (!n->count || (role != 1 && role != 2));
+}
+#if UI_ICON
+static float ui_icon_size(const ui_style *s)
+{
+    return s->has_icon ? ui_nn(s->font.size) : 0;
+}
+#endif
 static float ui_clean(float x)
 {
     return isfinite(x) ? x : 0;
@@ -497,6 +513,9 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
                   memcmp(&s->border.width, &old->border.width, sizeof(ui_edges)) ||
                   s->appearance.overflow != old->appearance.overflow || s->text != old->text ||
                   s->image != old->image || font.direction != n->font.direction;
+#if UI_ICON
+    n->changed |= ui_icon_size(s) != ui_icon_size(old);
+#endif
 #if UI_TEXT
     if (memcmp(&n->font, &font, sizeof(font)) || s->lines != old->lines || s->align != old->align ||
         s->ellipsis != old->ellipsis || s->flex.wrap != old->flex.wrap)
@@ -504,7 +523,7 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
 #endif
     n->font = font;
 #if UI_TEXT
-    if (s->text)
+    if (ui_text_content(n))
         ui_shape(n);
 #endif
 #if UI_IMAGE
@@ -888,13 +907,18 @@ static ui_extent ui_measure(ui_node *n, float width, float height, float forced)
     float ch = h < 0 ? -1 : fmaxf(0, ui_clamp(s, 1, h, height) - dy);
     ui_extent m = {0};
 #if UI_TEXT
-    if (s->text)
+    if (ui_text_content(n))
         m = ui_text_measure(n, cw);
     else
 #endif
 #if UI_IMAGE
         if (s->image && n->bitmap)
         m = (ui_extent){{gdk_pixbuf_get_width(n->bitmap), gdk_pixbuf_get_height(n->bitmap)}, 0};
+    else
+#endif
+#if UI_ICON
+    if (s->has_icon)
+        m = (ui_extent){{ui_icon_size(s), ui_icon_size(s)}, 0};
     else
 #endif
         m = ui_flow(n, cw, ch, false);
@@ -906,7 +930,7 @@ static ui_extent ui_measure(ui_node *n, float width, float height, float forced)
     }
     m.v[0] = ui_clamp(s, 0, w < 0 ? m.v[0] + dx : w, width);
     m.v[1] = ui_clamp(s, 1, h < 0 ? m.v[1] + dy : h, height);
-    m.baseline = s->text ? m.baseline + ui_start(s, 1) : m.v[1];
+    m.baseline = ui_text_content(n) ? m.baseline + ui_start(s, 1) : m.v[1];
     n->cache[n->next++ % 3] = (ui_measurement){width, height, forced, m, true};
     return m;
 }
@@ -937,7 +961,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     r->y = y;
     if (n->placed && !n->dirty && r->w == w && r->h == h && r->clip == clip) {
 #if UI_TEXT
-        if (n->style.text)
+        if (ui_text_content(n))
             ui_text_measure(n, r->cw);
 #endif
         return;
@@ -955,7 +979,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     r->baseline = h;
     ui_extent m = {0};
 #if UI_TEXT
-    if (s->text) {
+    if (ui_text_content(n)) {
         m = ui_text_measure(n, r->cw);
         r->baseline = r->cy + m.baseline;
     } else

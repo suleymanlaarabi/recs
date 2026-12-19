@@ -1457,8 +1457,9 @@ lamp : Spatial {
 `use ui;` imports the engine and the [UI declarations](../src/syntax/ui.ecs).
 An explicit `use engine;` is also allowed. A UI needs no camera or application
 system. A program that only imports the engine does not initialize the UI.
-The native build uses SDL3 GPU, PangoCairo for reachable text and GdkPixbuf
-for reachable images. See the [inventory dashboard](../examples/ui/01-dashboard/example.ecs).
+The native build uses SDL3 GPU, PangoCairo for reachable text, Cairo for
+reachable icons and GdkPixbuf for reachable images. See the
+[inventory dashboard](../examples/ui/01-dashboard/example.ecs).
 
 ```ecs
 use ui;
@@ -1477,7 +1478,7 @@ app : Window {
 
 - A `Root` is a direct child of a window and fills its logical viewport.
   `Node`, `Column`, `Row` and `Stack` are transparent containers. `Panel`
-  is a decorated column. `Text` and `Image` are leaves. A missing link to
+  is a decorated column. `Text`, `Image` and `Icon` are leaves. A missing link to
   the window makes the subtree inactive. Initial children follow expanded
   source order. New and reparented children append at publication.
   `reorder(child, index)` moves the existing handle to a zero-based sibling
@@ -1512,6 +1513,16 @@ app : Window {
   and baseline drive measurement and glyph placement. Image `source` paths
   resolve from the entry file directory. `fit` accepts `Contain`, `Cover`,
   `Fill` and `Native`. Missing images contribute zero intrinsic size.
+- `Icon` draws a built-in Lucide symbol selected by `name: IconName`. Its
+  `size` sets its intrinsic square in logical pixels and defaults to 24.
+  The symbol is centered and scaled to fit the content box and uses the
+  inherited foreground color. `IconName.None` leaves the square empty.
+  Generated native code retains the referenced paths, or the full catalog
+  when a numeric cast can select a name. The renderer caches masks in the
+  shared atlas by icon name and physical size.
+- A `Button` or `Checkbox` with children lays them out as its visible
+  content using the usual flow rules. The `label` still supplies the fallback
+  accessible name. An icon-only button should supply an `accessible_name`.
 - After publication the engine computes local `UiLayout` border and content
   rectangles, baseline and content extent, and a `UiClip.chain` reference
   (zero for no inherited clip). Queries read the last completed layout.

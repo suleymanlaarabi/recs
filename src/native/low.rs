@@ -285,6 +285,7 @@ pub(super) struct Module<'a> {
     pub engine_pose_sources: Option<Vec<DeclId>>,
     pub engine_snapshots: [bool; 2],
     pub engine_input: u8,
+    pub ui_icons: Option<(DeclId, [bool; 256])>,
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,
     pub mutations: super::commands::Mutations,

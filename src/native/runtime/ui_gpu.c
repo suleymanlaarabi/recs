@@ -66,6 +66,9 @@ struct ui_view {
 #if UI_IMAGE
     GHashTable *images;
 #endif
+#if UI_ICON
+    GHashTable *icons;
+#endif
 };
 #define UI_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 static SDL_GPUTexture *ui_texture(unsigned w, unsigned h, bool target)
@@ -98,6 +101,10 @@ static void ui_drop_pages(ui_view *v)
     if (v->images)
         g_hash_table_remove_all(v->images);
 #endif
+#if UI_ICON
+    if (v->icons)
+        g_hash_table_remove_all(v->icons);
+#endif
 }
 static void ui_drop_groups(ui_view *v)
 {
@@ -118,6 +125,10 @@ static void ui_release(ui_view *v)
 #if UI_IMAGE
     if (v->images)
         g_hash_table_destroy(v->images);
+#endif
+#if UI_ICON
+    if (v->icons)
+        g_hash_table_destroy(v->icons);
 #endif
     for (int i = 0; i < 2; i++)
         if (v->pipeline[i])
@@ -144,7 +155,7 @@ static ui_page *ui_page_new(ui_view *v, unsigned w, unsigned h)
         eng_error("UI atlas allocation failed");
     return p;
 }
-#if UI_TEXT || UI_IMAGE
+#if UI_TEXT || UI_IMAGE || UI_ICON
 static ui_region *ui_pack(ui_view *v, unsigned w, unsigned h)
 {
     ui_page *p = v->page_count ? v->pages + v->page_count - 1 : NULL;
@@ -212,7 +223,7 @@ static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
     }
     return ++v->count;
 }
-#if UI_TEXT || UI_IMAGE
+#if UI_TEXT || UI_IMAGE || UI_ICON
 static void ui_sprite(ui_view *v, ui_region *r, float x, float y, float w, float h, ui_paint tint,
                       uint32_t clip)
 {
@@ -223,6 +234,52 @@ static void ui_sprite(ui_view *v, ui_region *r, float x, float y, float w, float
                  .clip = clip};
     ui_rgba(q.fill, tint);
     ui_emit(v, q, r->page, true);
+}
+#endif
+#if UI_ICON
+static ui_region *ui_icon_region(ui_view *v, uint8_t name, unsigned pixels)
+{
+    if (!v->icons)
+        v->icons = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free);
+    gpointer key = GUINT_TO_POINTER((pixels << 8) | name);
+    ui_region *r = g_hash_table_lookup(v->icons, key);
+    if (r)
+        return r;
+
+    r = ui_pack(v, pixels, pixels);
+    ui_page *page = v->pages + r->page;
+    uint8_t *data = page->pixels + 4 * (r->y * page->w + r->x);
+    cairo_surface_t *surface =
+        cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, pixels, pixels, page->w * 4);
+    cairo_t *cr = cairo_create(surface);
+    cairo_scale(cr, pixels / 24.0, pixels / 24.0);
+    cairo_set_source_rgba(cr, 1, 1, 1, 1);
+    cairo_set_line_width(cr, 2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    ui_icon_path(cr, name);
+    cairo_stroke(cr);
+    if (cairo_status(cr) != CAIRO_STATUS_SUCCESS)
+        eng_error("UI icon rasterization failed");
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    cairo_surface_destroy(surface);
+    g_hash_table_insert(v->icons, key, r);
+    return r;
+}
+
+static void ui_icon(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
+{
+    ui_layout b = n->box;
+    float width = b.cw * v->scale, height = b.ch * v->scale;
+    float size = roundf(fminf(ui_icon_size(&n->style) * v->scale, fminf(width, height)));
+    if (size < 1)
+        return;
+    // Keep masks within a standard atlas page, even for oversized UI nodes.
+    unsigned pixels = (unsigned)fminf(size, 1022);
+    ui_region *r = ui_icon_region(v, n->style.icon, pixels);
+    ui_sprite(v, r, roundf(x + (width - size) / 2), roundf(y + (height - size) / 2), size, size,
+              n->color, clip);
 }
 #endif
 #if UI_TEXT
@@ -462,7 +519,7 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         }
     }
 #if UI_TEXT
-    if (s->text) {
+    if (ui_text_content(n)) {
         float tx = x + b.cx * k, ty = y + b.cy * k;
 #if UI_EDIT
         ui_editor *e = n->editor;
@@ -499,6 +556,10 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
 #if UI_IMAGE
     if (s->image)
         ui_image(v, n, x + b.cx * k, y + b.cy * k, clip);
+#endif
+#if UI_ICON
+    if (s->icon)
+        ui_icon(v, n, x + b.cx * k, y + b.cy * k, clip);
 #endif
     // A stacking change must never affect later flex line formation.
     bool sort = false;
