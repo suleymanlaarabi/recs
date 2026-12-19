@@ -137,22 +137,23 @@ const WALK_COUNTS: [u32; WalkRoute] = [SQUARE_COUNT, STATION_COUNT, MARKET_COUNT
                                        WHEEL_COUNT, HALL_COUNT, AVENUE_COUNT, CANAL_COUNT, MALL_COUNT,
                                        SHOP_COUNT, STADIUM_COUNT];
 const fn foot_stop(route: WalkRoute, i: u32) -> Waypoint {
-    match route {
-        Square => return SQUARE_WALK[i],
-        Station => return STATION_WALK[i],
-        Market => return MARKET_WALK[i],
-        Quay => return QUAY_WALK[i],
-        Wheel => return WHEEL_WALK[i],
-        Hall => return HALL_WALK[i],
-        Avenue => return AVENUE_WALK[i],
-        Canal => return CANAL_WALK[i],
-        Mall => return MALL_WALK[i],
-        Shop => return SHOP_WALK[i],
-        Stadium => return STADIUM_WALK[i],
-    }
+    return match route {
+        Square => SQUARE_WALK[i],
+        Station => STATION_WALK[i],
+        Market => MARKET_WALK[i],
+        Quay => QUAY_WALK[i],
+        Wheel => WHEEL_WALK[i],
+        Hall => HALL_WALK[i],
+        Avenue => AVENUE_WALK[i],
+        Canal => CANAL_WALK[i],
+        Mall => MALL_WALK[i],
+        Shop => SHOP_WALK[i],
+        Stadium => STADIUM_WALK[i],
+    };
 }
+inline const fn spot(p: Waypoint) -> Vec2 { return Vec2 {p.x, p.z}; }
 
-struct FootLeg(point: Waypoint = Waypoint {0,0}, dx: f32 = 0, dz: f32 = 0, dy: f32 = 0,
+struct FootLeg(point: Waypoint = Waypoint {0,0}, dir: Vec2 = Vec2 {}, dy: f32 = 0,
                yaw: f32 = 0, start: f32 = 0, length: f32 = 0)
 
 // Bake tangents, grade, heading, arc distances and usable spawn length once.
@@ -160,19 +161,15 @@ const fn plan_leg(route: WalkRoute, i: u32) -> FootLeg {
     if i >= WALK_COUNTS[route] { return FootLeg {}; }
     let a = foot_stop(route, i);
     let b = foot_stop(route, (i+1) % WALK_COUNTS[route]);
-    let x = b.x - a.x;
-    let z = b.z - a.z;
-    let distance = sqrt(x*x + z*z);
+    let d = spot(b) - spot(a);
+    let span = length(d);
     mut start: f32 = 0;
     mut k = 0u32;
     while k < i {
-        let p = foot_stop(route,k);
-        let q = foot_stop(route,k+1);
-        start += sqrt((p.x-q.x)*(p.x-q.x) + (p.z-q.z)*(p.z-q.z));
+        start += distance(spot(foot_stop(route,k)), spot(foot_stop(route,k+1)));
         k += 1;
     }
-    return FootLeg {a, x/distance, z/distance, (b.height-a.height)/distance,
-                    atan2(x,z), start, distance};
+    return FootLeg {a, Vec2 {d.x/span, d.y/span}, (b.height-a.height)/span, heading(d), start, span};
 }
 const ROUTE_COUNT = WalkRoute.Stadium as u32 + 1;
 const MAX_WALK_LEGS = 18u32;
@@ -180,6 +177,10 @@ const WALK_LEGS: [[FootLeg; MAX_WALK_LEGS]; WalkRoute] = [
     for r in 0..ROUTE_COUNT { [for i in 0..MAX_WALK_LEGS { plan_leg(r as WalkRoute, i) }] }
 ];
 
+// Crossings and rides leave the pavement, so nobody is placed on them.
+inline const fn on_pavement(visit: Visit) -> bool {
+    return visit != Visit.Cross && visit != Visit.Ride;
+}
 struct WalkLength(lap: f32, pavement: f32)
 const fn walk_length(route: WalkRoute) -> WalkLength {
     mut lap: f32 = 0;
@@ -188,9 +189,7 @@ const fn walk_length(route: WalkRoute) -> WalkLength {
     while i < WALK_COUNTS[route] {
         let leg = WALK_LEGS[route][i];
         lap += leg.length;
-        if leg.point.visit != Visit.Cross && leg.point.visit != Visit.Ride {
-            pavement += leg.length;
-        }
+        if on_pavement(leg.point.visit) { pavement += leg.length; }
         i += 1;
     }
     return WalkLength {lap, pavement};

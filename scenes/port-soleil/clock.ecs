@@ -38,4 +38,3 @@ prefab ClockHall : Spatial {
     Cone { position: {0, 15, 2} scale: {7, 6, 7} color: #1d827a }
     Sphere { position: {0, 18, 2} scale: 0.86 color: #ffbf24 }
 }
-

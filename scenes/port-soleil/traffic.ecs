@@ -9,7 +9,7 @@ struct Travel(road: entity, leader: entity, next: entity, lock: entity,
               spin: f32 = 0, entry: u8 = 0, delay: u8 = 0, committed: bool = false, crossing: bool = false)
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
-query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, (ChildOf, as pool))
+query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, region: District of ChildOf)
 query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service, trip: ?ParkingTrip)
 query Transfers(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service)
 
@@ -28,8 +28,8 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
         if line > 0 {
             if let p = lane.end[Crossing] { turn = bus_turn(line, p.x, p.z, d); }
         } else {
-            if v.seed % 100 < 24 { turn = 1; }
-            else if v.seed % 100 < 36 { turn = -1; }
+            let roll = v.seed % 100;
+            turn = if roll < 24 { 1 } else if roll < 36 { -1 } else { 0 };
         }
         mut target = outgoing(lane.end, turned(d, turn));
         if target == road_end {
@@ -63,54 +63,44 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
     }
 }
 
-query Bridges(id: entity, span: Span, (ChildOf, as group))
 system Dispatch in Startup after ConnectParking {
-    for station, s, group in Stations {
-        if let region = group[District] {
-            if let lane = road_at(region.city, s.x, s.z, s.dir)[RoadLane] {
-                lane.line = s.line;
-                lane.station = station;
-            }
+    for station: entity, s: Station, region: District of ChildOf {
+        if let lane = road_at(region.city, s.x, s.z, s.dir)[RoadLane] {
+            lane.line = s.line;
+            lane.station = station;
         }
     }
-    for id, span, group in Bridges {
-        if let region = group[District] {
-            let x = span.index as i32;
-            if let south = road_at(region.city, x, 5, Dir.South)[RoadLane] { south.bridge = id; }
-            if let north = road_at(region.city, x, 7, Dir.North)[RoadLane] { north.bridge = id; }
-        }
+    for id: entity, span: Span, region: District of ChildOf {
+        let x = span.index as i32;
+        if let south = road_at(region.city, x, 5, Dir.South)[RoadLane] { south.bridge = id; }
+        if let north = road_at(region.city, x, 7, Dir.North)[RoadLane] { north.bridge = id; }
     }
     mut serial: u32 = 0;
-    for id, &mut t, &mut v, &mut rear, service, start, pool in Departures {
-        if let region = pool[District] {
-            if let net = region.city[Network] {
-                mut line = 0;
-                if let b = service { line = b.line; }
-                v.seed = (serial * 193 + 17) % 65536;
-                serial += 1;
-                v.reaction = 4 + (v.seed % 6) as u8;
-                v.spacing = 0.7 + (v.seed % 7) as f32 * 0.06;
-                if let a = start {
-                    t.road = road_at(region.city, a.x, a.z, a.dir);
-                    t.s = 22;
-                } else {
-                    // A coprime stride distributes one car per lane before reusing lanes.
-                    t.road = net.roads[(net.cars * 197) % net.count];
-                    t.s = 15 + (v.seed % 5) as f32 * 0.32;
-                    if net.cars >= net.count { t.s = 8; }
-                    net.cars += 1;
-                    v.cruise += (v.seed % 13) as f32 * 0.16;
-                }
-                t.speed = 1.4 + (v.seed % 11) as f32 * 0.16;
-                if let lane = t.road[RoadLane] {
-                    t.leader = lane.tail;
-                    lane.tail = id;
-                }
-                choose(&mut t, &mut v, line);
-                rear.road = t.road;
-                rear.s = t.s - v.half;
-                rear.speed = t.speed;
+    for id, &mut t, &mut v, &mut rear, service, start, region in Departures {
+        if let net = region.city[Network] {
+            mut line = 0;
+            if let b = service { line = b.line; }
+            v.seed = (serial * 193 + 17) % 65536;
+            serial += 1;
+            v.reaction = 4 + (v.seed % 6) as u8;
+            v.spacing = 0.7 + (v.seed % 7) as f32 * 0.06;
+            if let a = start {
+                t.road = road_at(region.city, a.x, a.z, a.dir);
+                t.s = 22;
+            } else {
+                // A coprime stride distributes one car per lane before reusing lanes.
+                t.road = net.roads[(net.cars * 197) % net.count];
+                t.s = if net.cars >= net.count { 8 } else { 15 + (v.seed % 5) as f32 * 0.32 };
+                net.cars += 1;
+                v.cruise += (v.seed % 13) as f32 * 0.16;
             }
+            t.speed = 1.4 + (v.seed % 11) as f32 * 0.16;
+            if let lane = t.road[RoadLane] {
+                t.leader = lane.tail;
+                lane.tail = id;
+            }
+            choose(&mut t, &mut v, line);
+            rear = Rear {t.road, t.s - v.half, t.speed};
         }
     }
 }
@@ -118,15 +108,11 @@ system Dispatch in Startup after ConnectParking {
 // Publish approaching through traffic for the next step. A timestamp avoids
 // clearing every junction, and the bounded yield prevents starvation.
 fn announce(node: entity, d: Dir, now: f64) {
-    if let a = node[Approach] {
-        a.at[d] = now;
-    }
+    if let a = node[Approach] { a.at[d] = now; }
 }
 
 fn oncoming(node: entity, d: Dir, now: f64) -> bool {
-    if let a = node[Approach] {
-        return a.at[turned(d, 2)] > now - 0.06;
-    }
+    if let a = node[Approach] { return a.at[turned(d, 2)] > now - 0.06; }
     return false;
 }
 
@@ -163,9 +149,7 @@ fn claim_zebra(node: entity, arm: Dir, now: f64) -> bool {
 // Each zebra spans both lanes of one arm. A straight or turning vehicle
 // traverses one on entry and one on exit.
 fn zebras_clear(node: entity, d: Dir, turn: i32) -> bool {
-    if let j = node[Junction] {
-        return j.walkers[turned(d,2)] == 0 && j.walkers[turned(d,turn)] == 0;
-    }
+    if let j = node[Junction] { return j.walkers[turned(d,2)] == 0 && j.walkers[turned(d,turn)] == 0; }
     return false;
 }
 
@@ -191,8 +175,7 @@ fn release_crossing(node: entity, d: Dir) {
 
 // Quarter-circle distance measured from the incoming stop line.
 inline fn path_length(turn: i32) -> f32 {
-    if turn == 0 { return 10.72; }
-    return (5.36 - 1.2 * (turn as f32)) * 1.57079633;
+    return if turn == 0 { 10.72 } else { (5.36 - 1.2 * (turn as f32)) * 1.57079633 };
 }
 
 fn bridge_clear(bridge: entity) -> bool {
@@ -218,12 +201,11 @@ system TrafficPressure every 500ms {
     for &mut j: Junction { j.demand = [0; 2]; }
     for &mut lane: RoadLane { lane.load = 0; }
     for t: Travel {
-        if !t.committed {
-            if let lane, seg = t.road[RoadLane, Segment] {
-                lane.load += 1;
-                if t.speed < 2 {
-                    if let j = lane.end[Junction] { j.demand[(seg.dir as i32)%2] += 1; }
-                }
+        if t.committed { continue; }
+        if let lane, seg = t.road[RoadLane, Segment] {
+            lane.load += 1;
+            if t.speed < 2 {
+                if let j = lane.end[Junction] { j.demand[(seg.dir as i32)%2] += 1; }
             }
         }
     }
@@ -235,8 +217,7 @@ query Signals(lane: RoadLane, seg: Segment, signal: Signal)
 fn update_signals(now: f64) {
     for &mut j: Junction {
         let cycle = (now + j.offset as f64) % SIGNAL_CYCLE as f64;
-        mut axis = 0;
-        if cycle >= 12 { axis = 1; }
+        let axis = if cycle >= 12 { 1 } else { 0 };
         if cycle % 12 < 7 {
             j.extension = clamp(1 + (j.demand[axis] - j.demand[1-axis]) as f32, 0, 2);
         }
@@ -244,8 +225,7 @@ fn update_signals(now: f64) {
     for lane, seg, &mut signal in Signals {
         if let j = lane.end[Junction] {
             let aspect = signal_phase(now,j.offset,seg.dir);
-            signal.value = aspect;
-            if aspect < 12 { signal.value += 2 - j.extension; }
+            signal.value = if aspect < 12 { aspect + (2 - j.extension) } else { aspect };
         }
     }
 }
@@ -294,8 +274,7 @@ system Drive every DRIVE_PERIOD {
             if let visit = trip {
                 route = -1;
                 if !t.committed {
-                    t.turn = 1;
-                    if (seg.z == 12 && d == Dir.North) || (seg.z == 10 && d == Dir.South) { t.turn = 0; }
+                    t.turn = if (seg.z == 12 && d == Dir.North) || (seg.z == 10 && d == Dir.South) { 0 } else { 1 };
                     t.next = outgoing(lane.end,turned(d,t.turn));
                 }
                 if let lot = visit.shop[ParkingLot] {
@@ -325,9 +304,7 @@ system Drive every DRIVE_PERIOD {
                 }
             }
             if t.turn != 0 {
-                mut corner: f32 = 3.8;
-                if t.turn == 1 { corner = 2.95; }
-                if route > 0 { corner = 2.6; }
+                let corner: f32 = if route > 0 { 2.6 } else if t.turn == 1 { 2.95 } else { 3.8 };
                 limit = min(limit, sqrt(corner*corner + 3.6 * max(0, line - t.s)));
             }
             mut can_enter = false;
@@ -385,10 +362,7 @@ system Drive every DRIVE_PERIOD {
             t.s += t.speed * step;
             t.spin = (t.spin + t.speed*step/0.235) % 360deg;
             lamps.brake = t.accel < -0.45 || t.speed < 0.2;
-            lamps.blink = 0;
-            if remaining < 13 { lamps.blink = t.turn; }
-            if departing { lamps.blink = -1; }
-            if entering { lamps.blink = 1; }
+            lamps.blink = if entering { 1 } else if departing { -1 } else if remaining < 13 { t.turn } else { 0 };
             let end_s = line + path_length(t.turn);
             if t.s >= end_s {
                 t.lock = lane.end;
@@ -416,8 +390,6 @@ system Drive every DRIVE_PERIOD {
             if let b = service { line = b.line; }
             choose(&mut t, &mut v, line);
         }
-        rear.road = t.road;
-        rear.s = t.s - v.half;
-        rear.speed = t.speed;
+        rear = Rear {t.road, t.s - v.half, t.speed};
     }
 }

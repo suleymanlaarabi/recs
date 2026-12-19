@@ -1,56 +1,64 @@
 use engine;
 
-// Generic motion kit. A driver entity publishes a `Signal`; parts follow it
+// Generic motion kit. A driver entity publishes a `Signal`; parts read it
 // through `DrivenBy` and map it through their `Range`. Each component kind
-// has exactly one system. Parts remember the last applied amount and skip
-// the transform write while it holds, so parked machines cost one compare.
+// has exactly one system. Storing an unchanged pose is free, so parked
+// machines leave the renderer clean without caching their last amount.
 
 struct Signal(value: f32 = 0)
 relation DrivenBy() exclusive
 
 // A clock driver: the signal counts seconds within the period.
 struct Cycle(period: f32, offset: f32 = 0)
-query Cycles(s: Signal, c: Cycle)
 
 enum Curve { Linear, Smooth, Ease, Wave }
 // Maps a signal in [start, end] to an amount in [0, 1].
 struct Range(start: f32 = 0, end: f32 = 1, curve: Curve = Curve.Smooth)
 
 // Offsets from the authored pose. The pose is captured at startup.
-struct Slide(by: Vec3, base: Vec3 = Vec3 {}, at: f32 = -1)
-struct Grow(by: Vec3, base: Vec3 = Vec3 {}, at: f32 = -1)
-struct Turn(axis: Vec3, from: f32 = 0, to: f32, base: Quat = Quat {}, at: f32 = -1)
-// A free-running rotation. The angle stays in (-180deg, 180deg], so equal and
+struct Slide(by: Vec3, base: Vec3 = Vec3 {})
+struct Grow(by: Vec3, base: Vec3 = Vec3 {})
+struct Turn(axis: Vec3, from: f32 = 0, to: f32, base: Quat = Quat {})
+// A free-running rotation. The angle stays in [-180deg, 180deg), so equal and
 // opposite spins stay exact negatives and the quaternion keeps w >= 0.
 struct Spin(axis: Vec3, rate: f32, angle: f32 = 0)
 // Lit while the signal lies in [start, end).
-struct Lit(bright: Color, dim: Color, glow: f32, start: f32, end: f32 = 1e30, lit: bool = false)
-
-query Slides(p: Transform3d, m: Slide, r: Range, (DrivenBy, as driver))
-query Grows(p: Transform3d, m: Grow, r: Range, (DrivenBy, as driver))
-query Turns(p: Transform3d, m: Turn, r: Range, (DrivenBy, as driver))
-query Spins(p: Transform3d, m: Spin)
-query Lits(light: Bloom, tint: Color, m: Lit, (DrivenBy, as driver))
+struct Lit(bright: Color, dim: Color, glow: f32, start: f32, end: f32 = 1e30)
 
 // Accelerate over the first tenth, cruise, then brake over the last tenth.
 const EASE: f32 = 0.1;
 const CRUISE: f32 = 1 / (1 - EASE);
 
 inline const fn shape(curve: Curve, u: f32) -> f32 {
-    match curve {
-        Linear => return u,
-        Smooth => return u * u * (3 - 2 * u),
-        Ease => {
-            if u < EASE { return CRUISE * u * u / (2 * EASE); }
-            if u < 1 - EASE { return CRUISE * (u - EASE / 2); }
-            return 1 - CRUISE * (1 - u) * (1 - u) / (2 * EASE);
-        }
-        Wave => return 0.5 + 0.5 * sin(u * 360deg),
-    }
+    return match curve {
+        Linear => u,
+        Smooth => u * u * (3 - 2 * u),
+        Ease => if u < EASE { CRUISE * u * u / (2 * EASE) }
+                else if u < 1 - EASE { CRUISE * (u - EASE / 2) }
+                else { 1 - CRUISE * (1 - u) * (1 - u) / (2 * EASE) },
+        Wave => 0.5 + 0.5 * sin(u * 360deg),
+    };
 }
 
 inline const fn amount(r: Range, value: f32) -> f32 {
     return shape(r.curve, clamp((value - r.start) / (r.end - r.start), 0, 1));
+}
+
+// Rises over [a, b], holds, then falls over [c, d].
+inline fn pulse(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    return smoothstep(a, b, t) * (1 - smoothstep(c, d, t));
+}
+
+// Turn an angle toward a target by at most `rate`, along the shorter way.
+// The result stays in [-180deg, 180deg).
+inline fn turn_toward(angle: f32, target: f32, rate: f32) -> f32 {
+    return wrap_angle(angle + clamp(wrap_angle(target - angle), -rate, rate));
+}
+
+// A box between two corners, so adjoining parts share exact faces.
+prefab Box(from: Vec3, to: Vec3) : Cube {
+    position: (from + to) * 0.5
+    scale: to - from
 }
 
 system CapturePoses in Startup {
@@ -61,7 +69,7 @@ system CapturePoses in Startup {
 
 system DriveCycles {
     let now = time.elapsed.seconds();
-    for &mut s, c in Cycles {
+    for &mut s: Signal, c: Cycle {
         s.value = ((now + c.offset as f64) % c.period as f64) as f32;
     }
 }
@@ -69,60 +77,36 @@ system DriveCycles {
 phase Animate after Update
 
 system SlideParts in Animate {
-    for &mut p, &mut m, r, driver in Slides {
-        if let s = driver[Signal] {
-            let t = amount(r, s.value);
-            if t != m.at {
-                m.at = t;
-                p.position = m.base + m.by * t;
-            }
-        }
+    for &mut p: Transform3d, m: Slide, r: Range, s: Signal of DrivenBy {
+        p.position = m.base + m.by * amount(r, s.value);
     }
 }
 
 system GrowParts in Animate {
-    for &mut p, &mut m, r, driver in Grows {
-        if let s = driver[Signal] {
-            let t = amount(r, s.value);
-            if t != m.at {
-                m.at = t;
-                p.scale = m.base + m.by * t;
-            }
-        }
+    for &mut p: Transform3d, m: Grow, r: Range, s: Signal of DrivenBy {
+        p.scale = m.base + m.by * amount(r, s.value);
     }
 }
 
 system TurnParts in Animate {
-    for &mut p, &mut m, r, driver in Turns {
-        if let s = driver[Signal] {
-            let t = amount(r, s.value);
-            if t != m.at {
-                m.at = t;
-                p.rotation = m.base * axis_angle(m.axis, m.from + (m.to - m.from) * t);
-            }
-        }
+    for &mut p: Transform3d, m: Turn, r: Range, s: Signal of DrivenBy {
+        p.rotation = m.base * axis_angle(m.axis, lerp(m.from, m.to, amount(r, s.value)));
     }
 }
 
 system SpinParts in Animate {
     let dt = time.delta.seconds() as f32;
-    for &mut p, &mut m in Spins {
-        mut angle = m.angle + m.rate * dt;
-        if angle > 180deg { angle -= 360deg; } else if angle < -180deg { angle += 360deg; }
-        m.angle = angle;
-        p.rotation = axis_angle(m.axis, angle);
+    for &mut p: Transform3d, &mut m: Spin {
+        m.angle = wrap_angle(m.angle + m.rate * dt);
+        p.rotation = axis_angle(m.axis, m.angle);
     }
 }
 
 // Sample on the traffic clock so the lenses match the last driving step.
 system LightLits in Animate every DRIVE_PERIOD {
-    for &mut light, &mut tint, &mut m, driver in Lits {
-        if let s = driver[Signal] {
-            let lit = s.value >= m.start && s.value < m.end;
-            if lit != m.lit {
-                m.lit = lit;
-                if lit { light.intensity = m.glow; tint = m.bright; } else { light.intensity = 0; tint = m.dim; }
-            }
-        }
+    for &mut light: Bloom, &mut tint: Color, m: Lit, s: Signal of DrivenBy {
+        let lit = s.value >= m.start && s.value < m.end;
+        light.intensity = if lit { m.glow } else { 0 };
+        tint = if lit { m.bright } else { m.dim };
     }
 }

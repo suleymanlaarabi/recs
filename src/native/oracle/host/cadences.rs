@@ -100,6 +100,15 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// Simulation time since the last deadline of a periodic system.
+    pub(in crate::native::oracle) fn since(&self, system: DeclId) -> u64 {
+        let period = self.hir.analysis.cadences[system.index()].map_or(0, |c| c.period_ns);
+        match self.host.timers[system.index()].deadline {
+            Some(next) => (self.host.elapsed + period).saturating_sub(next),
+            None => 0,
+        }
+    }
+
     fn next_deadline(&self, id: DeclId, cadence: Cadence, origin: u64) -> Result<u64> {
         let source = self.hir.declarations[id.index()].period.unwrap();
         origin.checked_add(cadence.period_ns).ok_or(Fault {

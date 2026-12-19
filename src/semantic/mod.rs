@@ -128,6 +128,7 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     for index in checker.dependency_order() {
         checker.resolve(DeclId::from_index(index));
     }
+    checker.check_overloads();
     checker.check_calls();
     checker.check_record_types();
     checker.prepare();
@@ -169,6 +170,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         binary_stack: Vec::new(),
         cast_stack: Vec::new(),
         operators: HashMap::new(),
+        overloads: HashMap::new(),
         array_ids: HashMap::new(),
         array_indices: Vec::new(),
         array_items: 0,
@@ -215,6 +217,25 @@ impl SceneConstants {
             "expected a constant u32 range bound",
             |_, v| match v {
                 Constant::Int(number) => u32::try_from(*number).ok(),
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn condition(
+        &mut self,
+        source: &Source<'_>,
+        ast: &Ast<'_>,
+        expression: ExprId,
+    ) -> Result<bool, Vec<Diagnostic>> {
+        self.constant(
+            source,
+            ast,
+            expression,
+            Some(Type::Bool),
+            "expected a constant bool condition",
+            |_, v| match v {
+                Constant::Bool(value) => Some(*value),
                 _ => None,
             },
         )
@@ -435,6 +456,9 @@ checker! {
     /// Operator overloads by operator and operand types. Negation has no
     /// right operand.
     operators: HashMap<(Binary, Type, Option<Type>), DeclId>,
+    /// Functions sharing one name, in declaration order. Calls choose by
+    /// argument types.
+    overloads: HashMap<Symbol, Vec<DeclId>>,
     array_ids: HashMap<ArrayType, ArrayId>,
     array_indices: Vec<(LocalId, u32)>,
     array_items: usize,
@@ -458,6 +482,43 @@ impl Checker<'_, '_> {
             Diagnostic::new("E301", span, "duplicate name or entry")
                 .note(previous, "first declared here"),
         );
+    }
+
+    /// Parameter types and pass modes of a function.
+    fn signature(&self, id: DeclId) -> Vec<(Type, Origin)> {
+        self.hir.declarations[id.index()]
+            .parameters
+            .clone()
+            .map(|param| {
+                let local = &self.hir.locals[param as usize];
+                (local.ty, local.origin)
+            })
+            .collect()
+    }
+
+    /// Functions of one name need distinct parameter types.
+    fn check_overloads(&mut self) {
+        let mut sets: Vec<_> = self.overloads.values().cloned().collect();
+        sets.sort_by_key(|set| set[0].index());
+        for set in sets {
+            for (index, &id) in set.iter().enumerate() {
+                let types: Vec<_> = self.signature(id).into_iter().map(|(ty, _)| ty).collect();
+                if let Some(&first) = set[..index].iter().find(|&&other| {
+                    self.signature(other).into_iter().map(|(ty, _)| ty).eq(types.iter().copied())
+                }) {
+                    let span = self.hir.declarations[id.index()].name.unwrap();
+                    let previous = self.hir.declarations[first.index()].name.unwrap();
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E301",
+                            span,
+                            "a function of this name already takes these parameter types",
+                        )
+                        .note(previous, "first declared here"),
+                    );
+                }
+            }
+        }
     }
 
     fn spelling(&self, name: Name) -> &str {
@@ -788,6 +849,14 @@ impl Checker<'_, '_> {
                     )
                 {
                     self.error("E301", name.span, "name is reserved by the language");
+                } else if let Some(first) = self.find(name)
+                    && let Decl::Function { operator: None, .. } = node.kind
+                    && let Decl::Function { operator: None, .. } = ast.declaration(first).kind
+                {
+                    self.overloads
+                        .entry(name.symbol)
+                        .or_insert_with(|| vec![first])
+                        .push(id);
                 } else if let Some(first) = self.find(name) {
                     self.duplicate(
                         name.span,
@@ -1026,7 +1095,7 @@ impl Checker<'_, '_> {
 
     /// Chains a local into the current scope without making it visible by
     /// name, so it ends with its block like a `let`.
-    fn install_hidden(&mut self, symbol: Symbol, id: LocalId) {
+    pub(super) fn install_hidden(&mut self, symbol: Symbol, id: LocalId) {
         let index = self.scope.changes.len();
         self.hir.locals[id.index()].previous = self.scope.point(index);
         let visible = self.scope.names[symbol.index()];
@@ -1366,7 +1435,11 @@ impl Checker<'_, '_> {
         let index = id.index();
         if let Some(terms) = schedule.query {
             let (query, names) = self.query_with_names(terms, false);
-            let locals = self.bind_query(query, names);
+            let (locals, lookups) = self.bind_query(query, names);
+            if !lookups.is_empty() {
+                let span = self.hir.values[lookups[0].0.index()].span;
+                self.error("E314", span, "a per-entity system cannot read a pair target");
+            }
             self.hir.declarations[index].query = Some(query);
             self.hir.declarations[index].row_locals = locals;
         }

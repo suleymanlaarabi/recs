@@ -37,11 +37,11 @@ sun : DirectionalLight {
     shadow_distance: 160
 }
 
-// Port Soleil
+// One city of Port Soleil, placed at `origin`.
 prefab City(origin: Vec3) : RoadNetwork {
     position: origin
     scale: CITY_SCALE
-    _ : Streets { District: {self} }
+    Streets { District: {self} }
     BusStops { District: {self} }
     MotorPool(origin: origin) { District: {self} }
 
@@ -54,90 +54,85 @@ prefab City(origin: Vec3) : RoadNetwork {
     MarketCrowd(n: 7, offset: 15, route: WalkRoute.Hall, stalls: 38, origin: origin) {}
     Crowd(n: 12, offset: 4, route: WalkRoute.Quay, x: 0, z: 0, origin: origin) {}
     Crowd(n: 18, offset: 12, route: WalkRoute.Wheel, x: 32, z: 0, origin: origin) {}
-    for x in [-48,48] {
+    for x in [-48, 48] {
         Crowd(n: 10, offset: 1, route: WalkRoute.Avenue, x: x, z: -64, origin: origin) {}
         Crowd(n: 10, offset: 11, route: WalkRoute.Avenue, x: x, z: 96, origin: origin) {}
     }
     Crowd(n: 10, offset: 8, route: WalkRoute.Avenue, x: -16, z: -96, origin: origin) {}
     Crowd(n: 10, offset: 16, route: WalkRoute.Avenue, x: 48, z: 64, origin: origin) {}
 
-    Crowd(n: 9,offset: 5,route: WalkRoute.Stadium,x: 64,z: 32,origin: origin) {}
-    Crowd(n: 9,offset: 11,route: WalkRoute.Stadium,x: -64,z: 160,origin: origin) {}
+    Crowd(n: 9, offset: 5, route: WalkRoute.Stadium, x: 64, z: 32, origin: origin) {}
+    Crowd(n: 9, offset: 11, route: WalkRoute.Stadium, x: -64, z: 160, origin: origin) {}
 
     // Shipping basin and farms along the north shore.
     // Two staggered rows beyond the headland, clear of the shipping channel.
-    Offshore(offset: 7deg, gain: 8deg) { position: {162,-1.27,-273} }
-    Offshore(offset: 62deg, gain: 9deg) { position: {225,-1.27,-226} }
-    Offshore(offset: 96deg, gain: 8.5deg) { position: {287,-1.27,-178} }
-    Offshore(offset: 29deg, gain: 9.2deg) { position: {248,-1.27,-330} }
-    Offshore(offset: 79deg, gain: 8.2deg) { position: {311,-1.27,-283} }
-    CargoPier(paint: #d77736, offset: 7) { position: {-156,0,-190} rotation: {0,180deg,0} }
-    CargoPier(paint: #168d92, offset: 43) { position: {-190,0,-144} rotation: {0,-90deg,0} }
-    _ : Freighter { position: {-116, -1.27, -192} }
-    _ : Docks(paint: #d77736) { position: {-160, 0, -160} }
-    _ : Gantry { position: {-128, 0, -160} }
-    _ : Docks(paint: #168d92) { position: {-96, 0, -160} rotation: {0, 180deg, 0} }
-    _ : Foundry(brick: #b95037, steel: #2a5263) { position: {-64, 0, -160} }
-    _ : FireStation { position: {-32, 0, -160} }
-    _ : Observatory { position: {0, 0, -160} }
-    _ : SkyGardens(levels: 15, glass: #317b89) { position: {32, 0, -160} }
-    _ : Campus(tint: #526695, levels: 9) { position: {64, 0, -160} }
-    _ : Conservatory { position: {96, 0, -160} }
-    _ : Windmill(tile: #d34b32) {
+    Offshore(offset: 7deg, gain: 8deg) { position: {162, -1.27, -273} }
+    Offshore(offset: 62deg, gain: 9deg) { position: {225, -1.27, -226} }
+    Offshore(offset: 96deg, gain: 8.5deg) { position: {287, -1.27, -178} }
+    Offshore(offset: 29deg, gain: 9.2deg) { position: {248, -1.27, -330} }
+    Offshore(offset: 79deg, gain: 8.2deg) { position: {311, -1.27, -283} }
+    CargoPier(paint: #d77736, offset: 7) { position: {-156, 0, -190} rotation: {0, 180deg, 0} }
+    CargoPier(paint: #168d92, offset: 43) { position: {-190, 0, -144} rotation: {0, -90deg, 0} }
+    Freighter { position: {-116, -1.27, -192} }
+    Docks(paint: #d77736) { position: {-160, 0, -160} }
+    Gantry { position: {-128, 0, -160} }
+    Docks(paint: #168d92) { position: {-96, 0, -160} rotation: {0, 180deg, 0} }
+    Foundry(brick: #b95037, steel: #2a5263) { position: {-64, 0, -160} }
+    FireStation { position: {-32, 0, -160} }
+    Observatory { position: {0, 0, -160} }
+    SkyGardens(levels: 15, glass: #317b89) { position: {32, 0, -160} }
+    Campus(tint: #526695, levels: 9) { position: {64, 0, -160} }
+    Conservatory { position: {96, 0, -160} }
+    Windmill(tile: #d34b32) {
         position: {128, 0, -160}
         Sunflowers { position: {-7, 0.12, 5.95} }
         Vines { position: {5, 0.12, 5.95} }
     }
-    _ : Orchard { position: {160, 0, -160} rotation: {0, -90deg, 0} }
+    Orchard { position: {160, 0, -160} rotation: {0, -90deg, 0} }
 
     // West docks and the canal entrance.
-    _ : Freighter(shift: 133deg) { position: {-193, -1.27, -98} rotation: {0, 90deg, 0} }
-    _ : Gantry { position: {-160, 0, -128} rotation: {0, 90deg, 0} }
-    _ : Docks(paint: #4386aa) { position: {-160, 0, -96} rotation: {0, -90deg, 0} }
-    _ : BistroRow(canvas: #285d91) { position: {-160, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Grove { position: {-160, 0, -32} }
-    _ : Lookout(offset: 0deg) { position: {-160, 0, 0} rotation: {0, -90deg, 0} }
-    _ : Resort(canvas: #d84a46, floors: 5) { position: {-160, 0, 32} rotation: {0, -90deg, 0} }
-    _ : Conservatory { position: {-160, 0, 64} rotation: {0, 90deg, 0} }
-    _ : Windmill(tile: #167577) {
+    Freighter(shift: 133deg) { position: {-193, -1.27, -98} rotation: {0, 90deg, 0} }
+    Gantry { position: {-160, 0, -128} rotation: {0, 90deg, 0} }
+    Docks(paint: #4386aa) { position: {-160, 0, -96} rotation: {0, -90deg, 0} }
+    BistroRow(canvas: #285d91) { position: {-160, 0, -64} rotation: {0, 90deg, 0} }
+    Grove { position: {-160, 0, -32} }
+    Lookout(offset: 0deg) { position: {-160, 0, 0} rotation: {0, -90deg, 0} }
+    Resort(canvas: #d84a46, floors: 5) { position: {-160, 0, 32} rotation: {0, -90deg, 0} }
+    Conservatory { position: {-160, 0, 64} rotation: {0, 90deg, 0} }
+    Windmill(tile: #167577) {
         position: {-160, 0, 96} rotation: {0, 90deg, 0}
         Lavender { position: {-7, 0.12, 5.95} }
         PumpkinPatch { position: {5, 0.12, 5.95} }
     }
-    _ : Orchard { position: {-160, 0, 128} }
-    _ : Jetty(sail: #e85a45, paint: #f5a41d) { position: {-183, 0, 48} rotation: {0, -90deg, 0} }
+    Orchard { position: {-160, 0, 128} }
+    Jetty(sail: #e85a45, paint: #f5a41d) { position: {-183, 0, 48} rotation: {0, -90deg, 0} }
 
     // East beaches.
-    _ : Windmill(tile: #3c6094) {
+    Windmill(tile: #3c6094) {
         position: {160, 0, -128} rotation: {0, -90deg, 0}
         Vines { position: {-7, 0.12, 5.95} }
         Lavender { position: {5, 0.12, 5.95} }
     }
-    _ : BistroRow(canvas: #1c9a89) { position: {160, 0, -96} rotation: {0, 90deg, 0} }
-    _ : Resort(canvas: #fa7855, floors: 6) { position: {160, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Resort(canvas: #1995bb, floors: 9) { position: {160, 0, -32} rotation: {0, 90deg, 0} }
-    _ : Plaza { position: {160, 0, 0} }
-    _ : Lookout(offset: 120deg) { position: {160, 0, 32} rotation: {0, 90deg, 0} }
-    _ : Resort(canvas: #f9b425, floors: 4) { position: {160, 0, 64} rotation: {0, 90deg, 0} }
-    _ : PavilionGarden { position: {160, 0, 96} rotation: {0, -90deg, 0} }
-    _ : BistroRow(canvas: #e05834) { position: {160, 0, 128} rotation: {0, 90deg, 0} }
-    _ : LongBeach { position: {183, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Sandbank { position: {183, 0, 64} rotation: {0, 90deg, 0} scale: {1.11, 1, 0.84} }
-    _ : Outcrop { position: {187, -1.27, 47} scale: 1.29 }
-    _ : Outcrop { position: {190, -1.27, 80} scale: 1.42 }
-    _ : PalmGrove { position: {187, -0.49, 56} }
-    _ : PalmGrove { position: {186, -0.58, 74} scale: 1.27 }
-    _ : BeachPath { position: {183, 0, 64} rotation: {0, 90deg, 0} }
-    _ : Sunbeds(canvas: #ed5164) { position: {191, -0.56, 61} rotation: {0, 108deg, 0} }
-    _ : SurfCove { position: {183, 0, 144} rotation: {0, 90deg, 0} }
-    _ : Spatial {
-        position: {226, -1.27, -58}
-        Sailboat(sail: #ff641c, shift: 94deg, height: 0.15, tilt: 3deg) { Cruise: {18, 94, 0} scale: 1.4
-            Trail { position: {0, 0, 3} foam: true color: #acece6 lifetime: 5.2 spacing: 0.15 width: 1.78 end_width: 3.28 }
-        }
-    }
+    BistroRow(canvas: #1c9a89) { position: {160, 0, -96} rotation: {0, 90deg, 0} }
+    Resort(canvas: #fa7855, floors: 6) { position: {160, 0, -64} rotation: {0, 90deg, 0} }
+    Resort(canvas: #1995bb, floors: 9) { position: {160, 0, -32} rotation: {0, 90deg, 0} }
+    Plaza { position: {160, 0, 0} }
+    Lookout(offset: 120deg) { position: {160, 0, 32} rotation: {0, 90deg, 0} }
+    Resort(canvas: #f9b425, floors: 4) { position: {160, 0, 64} rotation: {0, 90deg, 0} }
+    PavilionGarden { position: {160, 0, 96} rotation: {0, -90deg, 0} }
+    BistroRow(canvas: #e05834) { position: {160, 0, 128} rotation: {0, 90deg, 0} }
+    LongBeach { position: {183, 0, -64} rotation: {0, 90deg, 0} }
+    Sandbank { position: {183, 0, 64} rotation: {0, 90deg, 0} scale: {1.11, 1, 0.84} }
+    Outcrop { position: {187, -1.27, 47} scale: 1.29 }
+    Outcrop { position: {190, -1.27, 80} scale: 1.42 }
+    PalmGrove { position: {187, -0.49, 56} }
+    PalmGrove { position: {186, -0.58, 74} scale: 1.27 }
+    BeachPath { position: {183, 0, 64} rotation: {0, 90deg, 0} }
+    Sunbeds(canvas: #ed5164) { position: {191, -0.56, 61} rotation: {0, 108deg, 0} }
+    SurfCove { position: {183, 0, 144} rotation: {0, 90deg, 0} }
+    Cruiser(sail: #ff641c, shift: 94deg, radius: 18, period: 94, size: 1.4) { position: {226, -1.27, -58} }
 
-    _ : Spatial {
+    Spatial {
         position: {69, -1.27, 296}
         rotation: {0, 90deg, 0}
         Spatial {
@@ -147,45 +142,45 @@ prefab City(origin: Vec3) : RoadNetwork {
         }
     }
 
-    // Two new rows behind the sailing club. The shopping centre and
+    // Two rows behind the sailing club. The shopping centre and
     // its car park share the entire frontage between z = 144 and 208.
-    _ : PavilionGarden { position: {-160,0,160} }
-    _ : Orchard { position: {-128,0,160} }
-    _ : OldTown(brick: #da7349,tile: #246996) { position: {-96,0,160} }
-    _ : FootballGround(offset: 7.3) { position: {-64,0,160} }
-    _ : Boutique(origin: origin,x: -32,z: 160,offset: 1,paint: #bc495b,goods: #f2b844) {}
-    _ : ShoppingCentre(city: self,origin: origin,x: 0,z: 176) {}
-    _ : Boutique(origin: origin,x: 32,z: 160,offset: 4,paint: #26866c,goods: #e06445) {}
-    _ : Grove(delay: 1.9) { position: {64,0,160} }
-    _ : Campus(tint: #24769b,levels: 6) { position: {96,0,160} }
-    _ : Terrace(height: 4,tint: #d9775b) { position: {128,0,160} }
-    _ : Resort(canvas: #17889f,floors: 5) { position: {160,0,160} rotation: {0,90deg,0} }
+    PavilionGarden { position: {-160, 0, 160} }
+    Orchard { position: {-128, 0, 160} }
+    OldTown(brick: #da7349, tile: #246996) { position: {-96, 0, 160} }
+    FootballGround(offset: 7.3) { position: {-64, 0, 160} }
+    Boutique(origin: origin, x: -32, z: 160, offset: 1, paint: #bc495b, goods: #f2b844) {}
+    ShoppingCentre(city: self, origin: origin, x: 0, z: 176) {}
+    Boutique(origin: origin, x: 32, z: 160, offset: 4, paint: #26866c, goods: #e06445) {}
+    Grove(delay: 1.9) { position: {64, 0, 160} }
+    Campus(tint: #24769b, levels: 6) { position: {96, 0, 160} }
+    Terrace(height: 4, tint: #d9775b) { position: {128, 0, 160} }
+    Resort(canvas: #17889f, floors: 5) { position: {160, 0, 160} rotation: {0, 90deg, 0} }
 
-    _ : Lookout(offset: 45deg) { position: {-160,0,192} rotation: {0,-90deg,0} }
-    _ : Lido(tile: #eb8241) { position: {-128,0,192} }
-    _ : Grove(delay: 0.9) { position: {-96,0,192} }
-    _ : BistroRow(canvas: #e96342) { position: {-64,0,192} }
-    _ : Terrace(height: 3,tint: #368a9a) { position: {-32,0,192} }
-    _ : Plaza { position: {32,0,192} }
-    _ : Boutique(origin: origin,x: 64,z: 192,offset: 12,paint: #3f639c,goods: #e5a667) {}
-    _ : OldTown(brick: #ecb866,tile: #be5151) { position: {96,0,192} }
-    _ : Gardens { position: {128,0,192} }
-    _ : Conservatory { position: {160,0,192} }
-    for x in [-16,16] {
-        Crowd(n: 9,offset: 6,route: WalkRoute.Avenue,x: x,z: 192,origin: origin) {}
+    Lookout(offset: 45deg) { position: {-160, 0, 192} rotation: {0, -90deg, 0} }
+    Lido(tile: #eb8241) { position: {-128, 0, 192} }
+    Grove(delay: 0.9) { position: {-96, 0, 192} }
+    BistroRow(canvas: #e96342) { position: {-64, 0, 192} }
+    Terrace(height: 3, tint: #368a9a) { position: {-32, 0, 192} }
+    Plaza { position: {32, 0, 192} }
+    Boutique(origin: origin, x: 64, z: 192, offset: 12, paint: #3f639c, goods: #e5a667) {}
+    OldTown(brick: #ecb866, tile: #be5151) { position: {96, 0, 192} }
+    Gardens { position: {128, 0, 192} }
+    Conservatory { position: {160, 0, 192} }
+    for x in [-16, 16] {
+        Crowd(n: 9, offset: 6, route: WalkRoute.Avenue, x: x, z: 192, origin: origin) {}
     }
-    Crowd(n: 10,offset: 14,route: WalkRoute.Station,x: 64,z: 192,origin: origin) {}
+    Crowd(n: 10, offset: 14, route: WalkRoute.Station, x: 64, z: 192, origin: origin) {}
 
     // South waterfront and sailing club.
-    _ : PavilionGarden { position: {-160, 0, 224} }
-    _ : Windmill(tile: #c64424) {
+    PavilionGarden { position: {-160, 0, 224} }
+    Windmill(tile: #c64424) {
         position: {-128, 0, 224}
         PumpkinPatch { position: {-7, 0.12, 5.95} }
         Sunflowers { position: {5, 0.12, 5.95} }
     }
-    _ : Conservatory { position: {-96, 0, 224} rotation: {0, 180deg, 0} }
-    _ : Resort(canvas: #3878bc, floors: 7) { position: {-64, 0, 224} }
-    _ : BistroRow(canvas: #fc8226) { position: {-32, 0, 224} }
+    Conservatory { position: {-96, 0, 224} rotation: {0, 180deg, 0} }
+    Resort(canvas: #3878bc, floors: 7) { position: {-64, 0, 224} }
+    BistroRow(canvas: #fc8226) { position: {-32, 0, 224} }
     sailingClub : Block {
         position: {0, 0, 224}
         ClockHall { position: {0, 0, -5} }
@@ -196,99 +191,94 @@ prefab City(origin: Vec3) : RoadNetwork {
         Kiosk(canvas: #ff582c) { position: {-5, 0, 5} }
         Kiosk(canvas: #2874a9, fruit: #ff8273) { position: {5, 0, 5} }
     }
-    _ : Resort(canvas: #15a088, floors: 6) { position: {32, 0, 224} }
-    _ : Lido(tile: #bd4d7f) { position: {64, 0, 224} }
-    _ : BistroRow(canvas: #2884a8) { position: {96, 0, 224} }
-    _ : Resort(canvas: #e47047, floors: 5) { position: {128, 0, 224} }
-    _ : Lookout(offset: 240deg) { position: {160, 0, 224} }
-    _ : Jetty(sail: #ffb31e, paint: #218393) { position: {-32, 0, 247} }
-    _ : FishingPier { position: {0, 0, 247} }
-    _ : Jetty(sail: #2775db, paint: #be384d) { position: {32, 0, 247} }
-    _ : VolleyBeach { position: {112, 0, 247} }
-    _ : Spatial {
-        position: {-60, -1.27, 299}
-        Sailboat(sail: #db4738, shift: 79deg, height: 0.15, tilt: 3deg) { Cruise: {16, 79, 0} scale: 1.3
-            Trail { position: {0, 0, 3} foam: true color: #acece6 lifetime: 5.2 spacing: 0.15 width: 1.78 end_width: 3.28 }
-        }
-    }
+    Resort(canvas: #15a088, floors: 6) { position: {32, 0, 224} }
+    Lido(tile: #bd4d7f) { position: {64, 0, 224} }
+    BistroRow(canvas: #2884a8) { position: {96, 0, 224} }
+    Resort(canvas: #e47047, floors: 5) { position: {128, 0, 224} }
+    Lookout(offset: 240deg) { position: {160, 0, 224} }
+    Jetty(sail: #ffb31e, paint: #218393) { position: {-32, 0, 247} }
+    FishingPier { position: {0, 0, 247} }
+    Jetty(sail: #2775db, paint: #be384d) { position: {32, 0, 247} }
+    VolleyBeach { position: {112, 0, 247} }
+    Cruiser(sail: #db4738, shift: 79deg, radius: 16, period: 79, size: 1.3) { position: {-60, -1.27, 299} }
 
     // Inner districts.
-    _ : Foundry(brick: #db7743, steel: #43526d) { position: {-128, 0, -128} rotation: {0, 90deg, 0} }
-    _ : Docks(paint: #32878b) { position: {-96, 0, -128} }
-    _ : Grove { position: {-64, 0, -128} }
-    _ : Museum(stone: #e6aa73) { position: {-32, 0, -128} }
-    _ : Campus(tint: #437abb, levels: 14) { position: {0, 0, -128} }
-    _ : Business(high: 11, tint: #227998) { position: {32, 0, -128} }
-    _ : Foundry(brick: #ad4935, steel: #196568) { position: {64, 0, -128} }
-    _ : Docks(paint: #e39b34) { position: {96, 0, -128} }
-    _ : Grove { position: {128, 0, -128} rotation: {0, -90deg, 0} }
-    _ : Docks(paint: #446fac) { position: {-128, 0, -96} rotation: {0, 90deg, 0} }
-    _ : Lido(tile: #ef4853) { position: {128, 0, -96} rotation: {0, -90deg, 0} }
-    _ : Foundry(brick: #d79052, steel: #414e61) { position: {-128, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Gardens { position: {128, 0, -64} rotation: {0, -90deg, 0} }
-    _ : Grove { position: {-128, 0, -32} rotation: {0, 90deg, 0} }
-    _ : Museum(stone: #eab890) { position: {128, 0, -32} rotation: {0, -90deg, 0} }
-    _ : OldTown(brick: #cd7561, tile: #227878) { position: {-128, 0, 0} rotation: {0, 90deg, 0} }
-    _ : OldTown(brick: #efa350, tile: #236494) { position: {128, 0, 0} rotation: {0, -90deg, 0} }
-    _ : Museum(stone: #ffd393) { position: {-128, 0, 32} rotation: {0, 90deg, 0} }
-    _ : Lido(tile: #008a95) { position: {128, 0, 32} rotation: {0, -90deg, 0} }
-    _ : Orchard { position: {-128, 0, 64} rotation: {0, 90deg, 0} }
-    _ : Terrace(height: 4, tint: #e58b39) { position: {128, 0, 64} rotation: {0, -90deg, 0} }
-    _ : Lido(tile: #ff9534) { position: {-128, 0, 96} rotation: {0, 90deg, 0} }
-    _ : Grove { position: {128, 0, 96} rotation: {0, -90deg, 0} }
-    _ : Gardens { position: {-128, 0, 128} rotation: {0, 90deg, 0} }
-    _ : Lido(tile: #307ec8) { position: {-96, 0, 128} rotation: {0, 180deg, 0} }
-    _ : OldTown(brick: #ca5153, tile: #318687) { position: {-64, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Museum(stone: #b7cacc) { position: {-32, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Plaza { position: {0, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Lido(tile: #e74b21) { position: {32, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Gardens { position: {64, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Campus(tint: #2764a4, levels: 8) { position: {96, 0, 128} rotation: {0, 180deg, 0} }
-    _ : Orchard { position: {128, 0, 128} rotation: {0, -90deg, 0} }
+    Foundry(brick: #db7743, steel: #43526d) { position: {-128, 0, -128} rotation: {0, 90deg, 0} }
+    Docks(paint: #32878b) { position: {-96, 0, -128} }
+    Grove { position: {-64, 0, -128} }
+    Museum(stone: #e6aa73) { position: {-32, 0, -128} }
+    Campus(tint: #437abb, levels: 14) { position: {0, 0, -128} }
+    Business(high: 11, tint: #227998) { position: {32, 0, -128} }
+    Foundry(brick: #ad4935, steel: #196568) { position: {64, 0, -128} }
+    Docks(paint: #e39b34) { position: {96, 0, -128} }
+    Grove { position: {128, 0, -128} rotation: {0, -90deg, 0} }
+    Docks(paint: #446fac) { position: {-128, 0, -96} rotation: {0, 90deg, 0} }
+    Lido(tile: #ef4853) { position: {128, 0, -96} rotation: {0, -90deg, 0} }
+    Foundry(brick: #d79052, steel: #414e61) { position: {-128, 0, -64} rotation: {0, 90deg, 0} }
+    Gardens { position: {128, 0, -64} rotation: {0, -90deg, 0} }
+    Grove { position: {-128, 0, -32} rotation: {0, 90deg, 0} }
+    Museum(stone: #eab890) { position: {128, 0, -32} rotation: {0, -90deg, 0} }
+    OldTown(brick: #cd7561, tile: #227878) { position: {-128, 0, 0} rotation: {0, 90deg, 0} }
+    OldTown(brick: #efa350, tile: #236494) { position: {128, 0, 0} rotation: {0, -90deg, 0} }
+    Museum(stone: #ffd393) { position: {-128, 0, 32} rotation: {0, 90deg, 0} }
+    Lido(tile: #008a95) { position: {128, 0, 32} rotation: {0, -90deg, 0} }
+    Orchard { position: {-128, 0, 64} rotation: {0, 90deg, 0} }
+    Terrace(height: 4, tint: #e58b39) { position: {128, 0, 64} rotation: {0, -90deg, 0} }
+    Lido(tile: #ff9534) { position: {-128, 0, 96} rotation: {0, 90deg, 0} }
+    Grove { position: {128, 0, 96} rotation: {0, -90deg, 0} }
+    Gardens { position: {-128, 0, 128} rotation: {0, 90deg, 0} }
+    Lido(tile: #307ec8) { position: {-96, 0, 128} rotation: {0, 180deg, 0} }
+    OldTown(brick: #ca5153, tile: #318687) { position: {-64, 0, 128} rotation: {0, 180deg, 0} }
+    Museum(stone: #b7cacc) { position: {-32, 0, 128} rotation: {0, 180deg, 0} }
+    Plaza { position: {0, 0, 128} rotation: {0, 180deg, 0} }
+    Lido(tile: #e74b21) { position: {32, 0, 128} rotation: {0, 180deg, 0} }
+    Gardens { position: {64, 0, 128} rotation: {0, 180deg, 0} }
+    Campus(tint: #2764a4, levels: 8) { position: {96, 0, 128} rotation: {0, 180deg, 0} }
+    Orchard { position: {128, 0, 128} rotation: {0, -90deg, 0} }
 
-    _ : Grove { position: {-96, 0, -96} rotation: {0, 90deg, 0} }
-    _ : OldTown(brick: #dd7541, tile: #285d78) { position: {-64, 0, -96} rotation: {0, 0deg, 0} }
-    _ : Campus(tint: #138592, levels: 10) { position: {-32, 0, -96} rotation: {0, 0deg, 0} }
-    _ : SkyGardens(levels: 21, glass: #29598d) { position: {0, 0, -96} rotation: {0, 0deg, 0} }
-    _ : Business(high: 16, tint: #217888) { position: {32, 0, -96} rotation: {0, 0deg, 0} }
-    _ : OldTown(brick: #f5bb68, tile: #b34525) { position: {64, 0, -96} rotation: {0, 0deg, 0} }
-    _ : Gardens { position: {96, 0, -96} rotation: {0, -90deg, 0} }
-    _ : FireStation { position: {-96, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Campus(tint: #be5134, levels: 6) { position: {96, 0, -64} rotation: {0, -90deg, 0} }
-    _ : OldTown(brick: #ebbd98, tile: #277777) { position: {-96, 0, -32} rotation: {0, 90deg, 0} }
-    _ : Grove { position: {96, 0, -32} rotation: {0, -90deg, 0} }
-    _ : Campus(tint: #6358a2, levels: 12) { position: {-96, 0, 0} rotation: {0, 90deg, 0} }
-    _ : Business(high: 10, tint: #377caa) { position: {96, 0, 0} rotation: {0, -90deg, 0} }
-    _ : Grove { position: {-96, 0, 32} rotation: {0, 90deg, 0} }
-    _ : OldTown(brick: #ce4839, tile: #364862) { position: {96, 0, 32} rotation: {0, -90deg, 0} }
-    _ : Terrace(height: 3, tint: #e99836) { position: {-96, 0, 64} rotation: {0, 90deg, 0} }
-    _ : Gardens { position: {96, 0, 64} rotation: {0, -90deg, 0} }
-    _ : Campus(tint: #3a8ba9, levels: 7) { position: {-96, 0, 96} rotation: {0, 90deg, 0} }
-    _ : Grove { position: {-64, 0, 96} rotation: {0, 180deg, 0} }
-    _ : OldTown(brick: #eb9752, tile: #8e3b29) { position: {-32, 0, 96} rotation: {0, 180deg, 0} }
-    _ : Gardens { position: {0, 0, 96} rotation: {0, 180deg, 0} }
-    _ : Campus(tint: #2a768d, levels: 5) { position: {32, 0, 96} rotation: {0, 180deg, 0} }
-    _ : Orchard { position: {64, 0, 96} rotation: {0, 180deg, 0} }
-    _ : Grove { position: {96, 0, 96} rotation: {0, -90deg, 0} }
+    Grove { position: {-96, 0, -96} rotation: {0, 90deg, 0} }
+    OldTown(brick: #dd7541, tile: #285d78) { position: {-64, 0, -96} }
+    Campus(tint: #138592, levels: 10) { position: {-32, 0, -96} }
+    SkyGardens(levels: 21, glass: #29598d) { position: {0, 0, -96} }
+    Business(high: 16, tint: #217888) { position: {32, 0, -96} }
+    OldTown(brick: #f5bb68, tile: #b34525) { position: {64, 0, -96} }
+    Gardens { position: {96, 0, -96} rotation: {0, -90deg, 0} }
+    FireStation { position: {-96, 0, -64} rotation: {0, 90deg, 0} }
+    Campus(tint: #be5134, levels: 6) { position: {96, 0, -64} rotation: {0, -90deg, 0} }
+    OldTown(brick: #ebbd98, tile: #277777) { position: {-96, 0, -32} rotation: {0, 90deg, 0} }
+    Grove { position: {96, 0, -32} rotation: {0, -90deg, 0} }
+    Campus(tint: #6358a2, levels: 12) { position: {-96, 0, 0} rotation: {0, 90deg, 0} }
+    Business(high: 10, tint: #377caa) { position: {96, 0, 0} rotation: {0, -90deg, 0} }
+    Grove { position: {-96, 0, 32} rotation: {0, 90deg, 0} }
+    OldTown(brick: #ce4839, tile: #364862) { position: {96, 0, 32} rotation: {0, -90deg, 0} }
+    Terrace(height: 3, tint: #e99836) { position: {-96, 0, 64} rotation: {0, 90deg, 0} }
+    Gardens { position: {96, 0, 64} rotation: {0, -90deg, 0} }
+    Campus(tint: #3a8ba9, levels: 7) { position: {-96, 0, 96} rotation: {0, 90deg, 0} }
+    Grove { position: {-64, 0, 96} rotation: {0, 180deg, 0} }
+    OldTown(brick: #eb9752, tile: #8e3b29) { position: {-32, 0, 96} rotation: {0, 180deg, 0} }
+    Gardens { position: {0, 0, 96} rotation: {0, 180deg, 0} }
+    Campus(tint: #2a768d, levels: 5) { position: {32, 0, 96} rotation: {0, 180deg, 0} }
+    Orchard { position: {64, 0, 96} rotation: {0, 180deg, 0} }
+    Grove { position: {96, 0, 96} rotation: {0, -90deg, 0} }
 
-    _ : Business(high: 12, tint: #314a8b) { position: {-64, 0, -64} }
-    _ : Terrace(height: 7, tint: #ef8355) { position: {-32, 0, -64} rotation: {0, 90deg, 0} }
-    _ : Business(high: 9, tint: #279fa7) { position: {0, 0, -64} rotation: {0, -90deg, 0} }
-    _ : Terrace(height: 5, tint: #ae4b69) { position: {32, 0, -64} }
-    _ : Business(high: 15, tint: #493695) { position: {64, 0, -64} rotation: {0, 180deg, 0} }
+    Business(high: 12, tint: #314a8b) { position: {-64, 0, -64} }
+    Terrace(height: 7, tint: #ef8355) { position: {-32, 0, -64} rotation: {0, 90deg, 0} }
+    Business(high: 9, tint: #279fa7) { position: {0, 0, -64} rotation: {0, -90deg, 0} }
+    Terrace(height: 5, tint: #ae4b69) { position: {32, 0, -64} }
+    Business(high: 15, tint: #493695) { position: {64, 0, -64} rotation: {0, 180deg, 0} }
 
-    _ : Terrace(height: 6, tint: #ba68b3) { position: {-64, 0, -32} }
-    _ : Observatory { position: {64, 0, -32} rotation: {0, 90deg, 0} }
-    _ : Business(high: 8, tint: #4087cb) { position: {-64, 0, 0} rotation: {0, 90deg, 0} }
-    _ : Terrace(height: 4, tint: #70bc56) { position: {64, 0, 0} rotation: {0, 180deg, 0} }
-    _ : BistroRow(canvas: #287caa) { position: {-64, 0, 32} }
-    _ : FootballGround { position: {64, 0, 32} }
+    Terrace(height: 6, tint: #ba68b3) { position: {-64, 0, -32} }
+    Observatory { position: {64, 0, -32} rotation: {0, 90deg, 0} }
+    Business(high: 8, tint: #4087cb) { position: {-64, 0, 0} rotation: {0, 90deg, 0} }
+    Terrace(height: 4, tint: #70bc56) { position: {64, 0, 0} rotation: {0, 180deg, 0} }
+    BistroRow(canvas: #287caa) { position: {-64, 0, 32} }
+    FootballGround { position: {64, 0, 32} }
 
-    _ : PavilionGarden { position: {-64, 0, 64} }
-    _ : Terrace(height: 2, tint: #e68795) { position: {-32, 0, 64} rotation: {0, -90deg, 0} }
-    _ : Conservatory { position: {0, 0, 64} }
-    _ : BistroRow(canvas: #25978e) { position: {32, 0, 64} }
-    _ : Terrace(height: 3, tint: #389d9c) { position: {64, 0, 64} }
+    PavilionGarden { position: {-64, 0, 64} }
+    Terrace(height: 2, tint: #e68795) { position: {-32, 0, 64} rotation: {0, -90deg, 0} }
+    Conservatory { position: {0, 0, 64} }
+    BistroRow(canvas: #25978e) { position: {32, 0, 64} }
+    Terrace(height: 3, tint: #389d9c) { position: {64, 0, 64} }
 
     station : Block {
         position: {-32, 0, -32}
@@ -304,7 +294,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     }
     campus : Block {
         position: {32, 0, -32}
-        Court(sideline: 1,offset: 5.2) { position: {6, 0, 0} }
+        Court(sideline: 1, offset: 5.2) { position: {6, 0, 0} }
         Flats(floors: 3, paint: #93c544) { position: {-6, 0, 6} }
         Tower(levels: 8, glass: #6259a9, frame: #f79b45) { position: {-6, 0, -6} }
     }
@@ -346,12 +336,11 @@ prefab City(origin: Vec3) : RoadNetwork {
     fair : Fairground { position: {32, 0, 32} }
 }
 
-
 const CITY_GRID_SIDE = 1u32;
 
 for x in 0..CITY_GRID_SIDE {
     for z in 0..CITY_GRID_SIDE {
-        _ : City(origin: Vec3 {x: x * 170, z: z * 170}) {}
+        City(origin: Vec3 {x: x * 170, z: z * 170}) {}
     }
 }
 
@@ -360,25 +349,27 @@ mut pitch: f32 = -36deg;
 
 mut night = false;
 
+inline fn key_held(key: u16) -> f32 {
+    return if key_down(key) { 1 } else { 0 };
+}
+
+inline fn shift_down() -> bool {
+    return key_down(Key.LeftShift) || key_down(Key.RightShift);
+}
+
 system DayNight {
-    if key_pressed(screen, Key.N) && !key_down(Key.LeftShift) && !key_down(Key.RightShift) {
+    if key_pressed(screen, Key.N) && !shift_down() {
         night = !night;
         for &mut light, &mut tint in Rooms {
-            if night { light.intensity = 0.48; tint = #ffcd89; }
-            else { light.intensity = 0; tint = #387699; }
+            light.intensity = if night { 0.48 } else { 0 };
+            tint = if night { #ffcd89 } else { #387699 };
         }
         if let source = sun[DirectionalLight] {
-            if night {
-                source.intensity = 0.0;
-                source.ambient = 0.065;
-            } else {
-                source.intensity = 1.12;
-                source.ambient = 0.25;
-            }
+            source.intensity = if night { 0 } else { 1.12 };
+            source.ambient = if night { 0.065 } else { 0.25 };
         }
         if let window = screen[Window] {
-            if night { window.clear = #1c233b; }
-            else { window.clear = #afdbea; }
+            window.clear = if night { #1c233b } else { #afdbea };
         }
     }
 }
@@ -393,33 +384,17 @@ system Fly {
                 pose.rotation = rotation_euler(pitch, yaw, 0);
             }
         }
-
-        mut forward: f32 = 0;
-        mut strafe: f32 = 0;
-        mut vertical: f32 = 0;
-        if key_down(Key.W) { forward += 1; }
-        if key_down(Key.S) { forward -= 1; }
-        if key_down(Key.A) { strafe -= 1; }
-        if key_down(Key.D) { strafe += 1; }
-        if key_down(Key.Space) { vertical += 1; }
-        if key_down(Key.LeftCtrl) || key_down(Key.RightCtrl) { vertical -= 1; }
-
-        let length_squared = forward * forward + strafe * strafe + vertical * vertical;
+        // Local motion: +X strafes right, +Y rises and -Z moves forward.
+        let motion = Vec3 {
+            key_held(Key.D) - key_held(Key.A),
+            key_held(Key.Space) - max(key_held(Key.LeftCtrl), key_held(Key.RightCtrl)),
+            key_held(Key.S) - key_held(Key.W),
+        };
+        let length_squared = dot(motion, motion);
         if length_squared > 0 {
+            let speed = 8 * dt * (if shift_down() { 3 } else { 1 }) / max(1, sqrt(length_squared));
             // Use the heading from this frame, even when looking straight down.
-            let heading = rotation_euler(0, yaw, 0);
-            let right_x = 1 - 2 * heading.y * heading.y;
-            let right_z = -2 * heading.y * heading.w;
-            mut speed = 8 * dt;
-            if key_down(Key.LeftShift) || key_down(Key.RightShift) {
-                speed *= 3;
-            }
-            if length_squared > 1 {
-                speed /= sqrt(length_squared);
-            }
-            pose.position.x += (right_z * forward + right_x * strafe) * speed;
-            pose.position.z += (-right_x * forward + right_z * strafe) * speed;
-            pose.position.y += vertical * speed;
+            pose.position += rotation_y(yaw) * motion * speed;
         }
     }
 }

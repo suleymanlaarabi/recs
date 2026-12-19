@@ -9,10 +9,8 @@ enum ParkingStage { Road, Enter, Shop, Ready, Reverse, Yield, Merge }
 struct ParkingLot(road: entity = road_end, busy: entity = road_end, cars: [entity;2] = [road_end;2])
 struct ParkingTrip(shop: entity, bay: u32, stage: ParkingStage = ParkingStage.Road, since: f64 = 0)
 struct Visitor(bay: u32)
-query ParkingCars(id: entity, trip: ParkingTrip, t: Travel, lamps: Lamps, door: Signal, trim: Fittings)
+query ParkingCars(id: entity, trip: ParkingTrip, t: Travel, lamps: Lamps, door: Signal)
 query ParkingStarts(id: entity, trip: ParkingTrip, t: Travel, v: Driver, rear: Rear)
-query ParkingPoses(trip: ParkingTrip, p: Transform3d)
-query Visitors(v: Visitor, p: Transform3d, g: Gesture, bag: Signal, (ChildOf, as shop))
 
 system ConnectParking in Startup after ConnectRoads {
     // Reserve the front of the southbound queue before general dispatch.
@@ -31,9 +29,7 @@ system ConnectParking in Startup after ConnectRoads {
                 t.road = road_at(district.city,6,11,Dir.South);
                 t.s = 22;
                 t.speed = 2.2;
-                rear.road = t.road;
-                rear.s = t.s-v.half;
-                rear.speed = t.speed;
+                rear = Rear {t.road, t.s-v.half, t.speed};
                 if let lane = t.road[RoadLane] { lane.tail = id; }
             }
         }
@@ -41,14 +37,12 @@ system ConnectParking in Startup after ConnectRoads {
 }
 
 const VISIT_TIME: f32 = 42;
-inline fn door_open(t: f32) -> f32 {
-    return smoothstep(0.25,1.04,t)*(1-smoothstep(2.36,3.01,t));
-}
+inline fn door_open(t: f32) -> f32 { return pulse(0.25,1.04,2.36,3.01,t); }
 
 // One manoeuvre at a time in the shared aisle. Each visitor owns a
 // separate bay and releases the aisle for the entire shopping trip.
 system ManageParking every DRIVE_PERIOD after Drive {
-    for id, &mut trip, &mut t, &mut lamps, &mut door, &mut trim in ParkingCars {
+    for id, &mut trip, &mut t, &mut lamps, &mut door in ParkingCars {
         if let lot = trip.shop[ParkingLot] {
             let age = (traffic_clock-trip.since) as f32;
             let stage = trip.stage;
@@ -115,17 +109,13 @@ system ManageParking every DRIVE_PERIOD after Drive {
                     }
                 }
             }
-            trim.blink = lamps.blink;
             if trip.stage != stage { trip.since = traffic_clock; }
         }
     }
 }
 
 struct DrivePose(x: f32, z: f32, yaw: f32)
-inline fn bay_side(bay: u32) -> f32 {
-    if bay == 0 { return -1; }
-    return 1;
-}
+inline fn bay_side(bay: u32) -> f32 { return if bay == 0 { -1 } else { 1 }; }
 
 // A lane change has zero lateral velocity at both ends. Follow its
 // tangent so the wheels and the nose turn together.
@@ -136,99 +126,97 @@ fn aisle(start: f32, end: f32, z: f32, length: f32, u: f32, yaw: f32) -> DrivePo
 }
 fn parking_pose(stage: ParkingStage, side: f32, t: f32) -> DrivePose {
     let nose = (1-side)*90deg;
-    if stage == ParkingStage.Enter {
-        if t < 2.3 {
-            let a = 90deg*t/2.3;
+    match stage {
+        Enter => {
+            if t < 2.3 {
+                let a = 90deg*t/2.3;
+                let sc = sin_cos(a);
+                return DrivePose {4.85-3.2*sc.s,27.6+3.2*sc.c,180deg-a};
+            }
+            if t < 6.4 {
+                let u = (t-2.3)/4.1;
+                return aisle(1.65,side*1.65,27.6,-9.35,u,90deg);
+            }
+            let left = 1-clamp((t-6.4)/3.6,0,1);
+            let d = 6.19*(1-left*left);
+            if d < 5.34 {
+                let a = d/3.4;
+                let sc = sin_cos(a);
+                return DrivePose {side*(5.05-3.4*sc.c),18.25-3.4*sc.s,90deg-side*a};
+            }
+            return DrivePose {side*(5.05+d-5.34),14.85,nose};
+        }
+        Reverse => {
+            if t < 4 {
+                let d = 6.19*shape(Curve.Smooth,t/4);
+                if d < 0.85 { return DrivePose {side*(5.9-d),14.85,nose}; }
+                let a = (d-0.85)/3.4;
+                let sc = sin_cos(a);
+                return DrivePose {side*(5.05-3.4*sc.s),11.45+3.4*sc.c,nose-side*a};
+            }
+            return aisle(side*1.65,-1.65,11.45,14.4,shape(Curve.Smooth,min(1,(t-4)/6)),-90deg);
+        }
+        Yield => return DrivePose {-1.65,25.85,-90deg},
+        Merge => {
+            let d = 6.777*shape(Curve.Ease,min(1,t/3.4));
+            if d < 1.75 { return DrivePose {-1.65,25.85+d,-90deg}; }
+            let a = (d-1.75)/3.2;
             let sc = sin_cos(a);
-            return DrivePose {4.85-3.2*sc.s,27.6+3.2*sc.c,180deg-a};
+            return DrivePose {-4.85+3.2*sc.c,27.6+3.2*sc.s,-90deg-a};
         }
-        if t < 6.4 {
-            let u = (t-2.3)/4.1;
-            return aisle(1.65,side*1.65,27.6,-9.35,u,90deg);
-        }
-        let left = 1-clamp((t-6.4)/3.6,0,1);
-        let d = 6.19*(1-left*left);
-        if d < 5.34 {
-            let a = d/3.4;
-            let sc = sin_cos(a);
-            return DrivePose {side*(5.05-3.4*sc.c),18.25-3.4*sc.s,90deg-side*a};
-        }
-        return DrivePose {side*(5.05+d-5.34),14.85,nose};
-    }
-    if stage == ParkingStage.Reverse {
-        if t < 4 {
-            let d = 6.19*shape(Curve.Smooth,t/4);
-            if d < 0.85 { return DrivePose {side*(5.9-d),14.85,nose}; }
-            let a = (d-0.85)/3.4;
-            let sc = sin_cos(a);
-            return DrivePose {side*(5.05-3.4*sc.s),11.45+3.4*sc.c,nose-side*a};
-        }
-        return aisle(side*1.65,-1.65,11.45,14.4,shape(Curve.Smooth,min(1,(t-4)/6)),-90deg);
-    }
-    if stage == ParkingStage.Yield { return DrivePose {-1.65,25.85,-90deg}; }
-    if stage == ParkingStage.Merge {
-        let d = 6.777*shape(Curve.Ease,min(1,t/3.4));
-        if d < 1.75 { return DrivePose {-1.65,25.85+d,-90deg}; }
-        let a = (d-1.75)/3.2;
-        let sc = sin_cos(a);
-        return DrivePose {-4.85+3.2*sc.c,27.6+3.2*sc.s,-90deg-a};
+        _ => {}
     }
     return DrivePose {side*5.9,14.85,nose};
 }
 
 system PlaceParking after PlaceVehicles {
-    for trip, &mut p in ParkingPoses {
+    for trip: ParkingTrip, &mut p: Transform3d {
         if trip.stage == ParkingStage.Road { continue; }
         let age = (time.elapsed.seconds()-trip.since) as f32;
         let pose = parking_pose(trip.stage,bay_side(trip.bay),age);
-        let y = 0.043-0.127*smoothstep(27.4,29.61,pose.z);
-        if p.position.x != pose.x || p.position.z != 176+pose.z {
-            p.position = Vec3 {pose.x,y,176+pose.z};
-            p.rotation = rotation_euler(0,pose.yaw,0);
-        }
+        p.position = Vec3 {pose.x,0.043-0.127*smoothstep(27.4,29.61,pose.z),176+pose.z};
+        p.rotation = rotation_y(pose.yaw);
     }
 }
 
 // Walk around the nose along the protected outer pavement. The reverse
 // trip retraces the same path after collecting the order at the counter.
 system PlaceVisitors after PlacePedestrians {
-    for v, &mut p, &mut g, &mut bag, shop in Visitors {
-        if let lot = shop[ParkingLot] {
-            if let trip = lot.cars[v.bay][ParkingTrip] {
-                let age = (time.elapsed.seconds()-trip.since) as f32;
-                let t = min(age,VISIT_TIME-age);
-                if trip.stage != ParkingStage.Shop || t < 0.94 {
-                    if p.scale.x != 0 { p.scale = Vec3 {}; }
-                    g.refresh = false;
-                    continue;
-                }
-                let side = bay_side(v.bay);
-                let rise = smoothstep(0.94,1.94,t);
-                let d = max(0,t-3.1)*1.36;
-                let start = 14.85-side*1.52;
-                let length = 3.08+start+1.95;
-                let s = min(length,d);
-                let z = 14.85-side*lerp(0.43,1.52,rise)-max(0,s-3.08);
-                let x = side*(5.53+min(3.08,s)-0.81*smoothstep(4,8,s));
-                let walk = smoothstep(0,0.42,d)*(1-smoothstep(length-0.49,length,d));
-                let beat = sin_cos(s*287deg);
-                g.refresh = true;
-                g.sit = 1-rise;
-                g.walk = walk;
-                g.swing = beat.s*walk;
-                if age > VISIT_TIME*0.5 { g.swing = -g.swing; }
-                g.lift = beat.c*walk;
-                bag.value = smoothstep(19.5,20.2,age)*smoothstep(1.95,2.38,t);
-                g.reach = max(bag.value*0.68,smoothstep(length,length+1,d)*(0.72+0.24*sin(3*age)));
-                g.nod = 12deg*g.reach;
-                g.glance = 13deg*sin(age*1.82);
-                let direction = side*(90deg+90deg*smoothstep(2.72,3.44,d));
-                let yaw = direction+180deg*smoothstep(VISIT_TIME*0.5,VISIT_TIME*0.5+0.68,age);
-                let size = 0.9+0.06*rise;
-                p.scale = Vec3 {size,size,size};
-                p.position = Vec3 {x,0.04-0.047*g.swing*g.swing-0.42*g.sit,z};
-                p.rotation = rotation_euler(4deg*walk,yaw,0);
+    for v: Visitor, &mut p: Transform3d, &mut g: Gesture, &mut bag: Signal, lot: ParkingLot of ChildOf {
+        if let trip = lot.cars[v.bay][ParkingTrip] {
+            let age = (time.elapsed.seconds()-trip.since) as f32;
+            let t = min(age,VISIT_TIME-age);
+            if trip.stage != ParkingStage.Shop || t < 0.94 {
+                p.scale = Vec3 {};
+                g.refresh = false;
+                continue;
             }
+            let side = bay_side(v.bay);
+            let rise = smoothstep(0.94,1.94,t);
+            let d = max(0,t-3.1)*1.36;
+            let start = 14.85-side*1.52;
+            let length = 3.08+start+1.95;
+            let s = min(length,d);
+            let z = 14.85-side*lerp(0.43,1.52,rise)-max(0,s-3.08);
+            let x = side*(5.53+min(3.08,s)-0.81*smoothstep(4,8,s));
+            let walk = pulse(0,0.42,length-0.49,length,d);
+            let beat = sin_cos(s*287deg);
+            g.refresh = true;
+            g.sit = 1-rise;
+            g.walk = walk;
+            // The swing reverses on the way back.
+            g.swing = if age > VISIT_TIME*0.5 { -(beat.s*walk) } else { beat.s*walk };
+            g.lift = beat.c*walk;
+            bag.value = smoothstep(19.5,20.2,age)*smoothstep(1.95,2.38,t);
+            g.reach = max(bag.value*0.68,smoothstep(length,length+1,d)*(0.72+0.24*sin(3*age)));
+            g.nod = 12deg*g.reach;
+            g.glance = 13deg*sin(age*1.82);
+            let direction = side*(90deg+90deg*smoothstep(2.72,3.44,d));
+            let yaw = direction+180deg*smoothstep(VISIT_TIME*0.5,VISIT_TIME*0.5+0.68,age);
+            let size = 0.9+0.06*rise;
+            p.scale = Vec3 {size,size,size};
+            p.position = Vec3 {x,0.04-0.047*g.swing*g.swing-0.42*g.sit,z};
+            p.rotation = rotation_euler(4deg*walk,yaw,0);
         }
     }
 }
@@ -254,7 +242,6 @@ prefab LotVisitor(const look: Look,bay: u32) : Person(look: look) {
 prefab VisitorCar(shop: entity,bay: u32,paint: Color) : Vehicle(size: 3.04,cruise: 6.1,power: 1.75) {
     ParkingTrip: {shop,bay}
     BodySize: {3.04,1.3}
-    Fittings: {}
     Signal
     Cube { position: {0,0.31,0} scale: {2.98,0.18,1.27} color: #293644 }
     Cube { position: {-1.04,0.52,0} scale: {0.96,0.29,1.3} color: paint }
@@ -274,12 +261,10 @@ prefab VisitorCar(shop: entity,bay: u32,paint: Color) : Vehicle(size: 3.04,cruis
     for side in [-1,1] {
         Cube { position: {-0.34,0.58,side*0.28} scale: {0.18,0.44,0.39} color: #34425a }
         Trim { position: {1.52,0.52,side*0.41} scale: {0.05,0.16,0.31} }
-        Cube { position: {-1.52,0.49,side*0.41} scale: {0.05,0.15,0.28} color: #8c1818
-               Brake Bloom: {color: #ff1805,intensity: 0} }
+        BrakeLamp { position: {-1.52,0.49,side*0.41} scale: {0.05,0.15,0.28} }
         Cylinder { position: {side*0.97,0.24,0} rotation: {90deg,0,0} scale: {0.48,1.32,0.48} color: #25283a }
         for end in [-1,1] {
-            Cube { position: {end*1.52,0.52,side*0.573} scale: {0.053,0.12,0.097} color: #ad511b
-                   Indicator: {side} Bloom: {color: #ff9800,intensity: 0} }
+            IndicatorLamp(side: side) { position: {end*1.52,0.52,side*0.573} scale: {0.053,0.12,0.097} }
             Cylinder { position: {side*0.97,0.24,end*0.67} rotation: {90deg,0,0} scale: {0.26,0.056,0.26} color: #a7b3b7 }
         }
     }

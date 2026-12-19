@@ -18,9 +18,79 @@ impl Checker<'_, '_> {
         let mut source = None;
         let mut fixed_exclusive = HashMap::new();
         let mut multiple_rows = false;
+        let lookups = self.hir.lookups.len() as u32;
+        // Names a loop binds: visible bindings and lookups.
+        let mut slots = 0u32;
         for term in self.ast.terms(list) {
             let mut target_name = None;
             let (selector, ty, mutable, key) = match term.selector {
+                Selector::Lookup {
+                    component,
+                    relation,
+                } => {
+                    let Some(name) = term.binding else {
+                        self.error("E314", term.span, "a lookup term needs a binding name");
+                        continue;
+                    };
+                    if projection {
+                        self.error("E314", term.span, "a projection cannot read a pair target");
+                        continue;
+                    }
+                    if term.filter != Filter::Required {
+                        self.error("E314", term.span, "a lookup term cannot be filtered");
+                    }
+                    let Some(relation) = self.expect_decl(relation, "a relation", |decl| {
+                        matches!(decl, Decl::Relation { .. })
+                    }) else {
+                        continue;
+                    };
+                    let Some(component) = self.expect_decl(component, "a component", |decl| {
+                        matches!(decl, Decl::Struct { .. })
+                    }) else {
+                        continue;
+                    };
+                    let Decl::Relation { exclusive, .. } = self.ast.declaration(relation).kind
+                    else {
+                        unreachable!()
+                    };
+                    multiple_rows |= !exclusive;
+                    let included: &mut (Option<Span>, Option<Span>) =
+                        filters.entry((relation, None)).or_default();
+                    included.0 = Some(term.span);
+                    let index = self.hir.terms.len() as u32;
+                    self.hir.terms.push(Term {
+                        filter: Filter::Required,
+                        selector: Match::Pair {
+                            relation,
+                            target: None,
+                        },
+                        span: term.span,
+                    });
+                    let mutable = self.binding_mutability(term.borrow, true, true, term.span);
+                    self.hir.lookups.push(crate::ir::Lookup {
+                        component,
+                        binding: self.hir.bindings.len() as u32,
+                        slot: slots,
+                        mutable,
+                        span: name.span,
+                    });
+                    self.hir.bindings.push(Binding {
+                        ty: Type::Entity,
+                        place: Place::Addressable {
+                            mutable: false,
+                            alias: false,
+                        },
+                        term: index,
+                        span: term.span,
+                        kind: BindingKind::Target,
+                    });
+                    if let Some(previous) = unique.insert(name.symbol, name.span) {
+                        self.duplicate(name.span, previous);
+                    }
+                    names.push(name);
+                    slots += 1;
+                    continue;
+                }
                 Selector::Name(name) if self.spelling(name) == "entity" => {
                     if let Some(previous) = source.replace(term.span) {
                         self.duplicate(term.span, previous);
@@ -223,6 +293,7 @@ impl Checker<'_, '_> {
                     self.duplicate(name.span, previous);
                 }
                 names.push(name);
+                slots += 1;
                 self.hir.bindings.push(binding);
             }
         }
@@ -259,6 +330,7 @@ impl Checker<'_, '_> {
         self.hir.queries.push(Query {
             terms: terms..end,
             bindings: bindings..self.hir.bindings.len() as u32,
+            lookups: lookups..self.hir.lookups.len() as u32,
             multiple_rows,
             changed: self.hir.terms[terms as usize..end as usize]
                 .iter()
@@ -271,18 +343,50 @@ impl Checker<'_, '_> {
         &mut self,
         query: QueryId,
         names: impl IntoIterator<Item = Name>,
-    ) -> std::ops::Range<u32> {
+    ) -> (std::ops::Range<u32>, Vec<(ValueId, LocalId)>) {
         self.bind_query_modes(query, names.into_iter().map(|name| (name, None)))
     }
 
+    /// Bind the names of a row. A hidden target local backs each lookup, and
+    /// the lookup alias is returned with its access for a presence check.
     pub(super) fn bind_query_modes(
         &mut self,
         query: QueryId,
         names: impl IntoIterator<Item = (Name, Option<PassMode>)>,
-    ) -> std::ops::Range<u32> {
+    ) -> (std::ops::Range<u32>, Vec<(ValueId, LocalId)>) {
         let descriptors = self.hir.queries[query.index()].bindings.clone();
+        let lookups: Vec<crate::ir::Lookup> = self.hir.queries[query.index()]
+            .lookups
+            .clone()
+            .map(|index| self.hir.lookups[index as usize])
+            .collect();
+        let mut names = names.into_iter();
         let mut locals = Vec::with_capacity(descriptors.len());
-        for ((name, borrow), binding) in names.into_iter().zip(descriptors) {
+        let mut pending = Vec::new();
+        for binding in descriptors {
+            if let Some(lookup) = lookups.iter().find(|lookup| lookup.binding == binding) {
+                let Some((name, borrow)) = names.next() else {
+                    break;
+                };
+                let target = LocalId(self.hir.locals.len() as u32);
+                self.hir.locals.push(Local {
+                    previous: None,
+                    ty: Type::Entity,
+                    place: Place::Addressable {
+                        mutable: false,
+                        alias: false,
+                    },
+                    span: lookup.span,
+                    origin: Origin::Query(query, binding),
+                });
+                self.install_hidden(name.symbol, target);
+                locals.push(target);
+                pending.push((*lookup, target, name, borrow));
+                continue;
+            }
+            let Some((name, borrow)) = names.next() else {
+                break;
+            };
             let info = self.hir.bindings[binding as usize];
             let data = matches!(info.kind, BindingKind::Data);
             let place = if borrow.is_none() {
@@ -297,7 +401,41 @@ impl Checker<'_, '_> {
             };
             locals.push(self.bind(name, info.ty, place, Origin::Query(query, binding)));
         }
-        self.local_list(locals)
+        // Aliases follow the row locals, in the order the checks bind them.
+        let mut checks = Vec::with_capacity(pending.len());
+        for (lookup, target, name, borrow) in pending {
+            let span = lookup.span;
+            let base = self.value(
+                span,
+                Type::Entity,
+                Place::Addressable {
+                    mutable: false,
+                    alias: false,
+                },
+                Operation::Local(target),
+            );
+            let ty = Type::Record(lookup.component);
+            let access = self.value(
+                span,
+                ty,
+                Place::Optional {
+                    mutable: lookup.mutable,
+                },
+                Operation::Access(base, Key::Component(lookup.component)),
+            );
+            let mutable = self.binding_mutability(borrow, lookup.mutable, true, name.span);
+            let alias = self.bind(
+                name,
+                ty,
+                Place::Addressable {
+                    mutable,
+                    alias: true,
+                },
+                Origin::Presence(access),
+            );
+            checks.push((access, alias));
+        }
+        (self.local_list(locals), checks)
     }
 
     pub(super) fn binding_mutability(

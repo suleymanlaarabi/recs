@@ -5,74 +5,72 @@ const DETAIL_COUNT = 96u32;
 struct PoolOrigin(position: Vec3)
 struct VehicleDetails(near: [NearVehicle; DETAIL_COUNT] = [NearVehicle {}; DETAIL_COUNT],
                       seen: u32 = 0)
-struct BodySize(len: f32, width: f32, road: entity = road_end, distance: f32 = 0, yaw: f32 = 0)
+struct BodySize(len: f32, width: f32)
 struct NearVehicle(pose: Transform3d = Transform3d {}, rig: Rig = Rig {})
 struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
-struct Fittings(blink: i32 = 0)
 struct Wheel(front: bool, side: f32)
 struct Indicator(side: i32)
 struct Door(panel: f32, base: f32)
 tag Brake()
+// Lamps read the `Lamps` of their parent: a vehicle, or the fittings of a detail rig.
+const BRAKE_DIM: Color = #8c1818;
+const INDICATOR_DIM: Color = #ad511b;
+prefab BrakeLamp : Cube {
+    Brake
+    color: BRAKE_DIM
+    Bloom: {color: #ff1805, intensity: 0}
+}
+prefab IndicatorLamp(side: i32) : Cube {
+    Indicator: {side}
+    color: INDICATOR_DIM
+    Bloom: {color: #ff9800, intensity: 0}
+}
+// Visitor cars have no detail pool but still need a pose, so the pool
+// is an optional lookup rather than a query term.
 query Poses(t: Travel, p: Transform3d, body: BodySize, lamps: Lamps, (ChildOf, as pool))
-query Details(r: Rig, p: Transform3d, (ChildOf, as pool))
-query Equipment(f: Fittings, p: Transform3d, (ChildOf, as rig))
-query Wheels(w: Wheel, p: Transform3d, (ChildOf, as car))
-query Doors(panel: Door, p: Transform3d, (ChildOf, as car))
-query Indicators(side: Indicator, glow: Bloom, tint: Color, (ChildOf, as car))
-query Brakes(glow: Bloom, tint: Color, Brake, (ChildOf, as car))
 
 // Both straights and circular arcs use distance as their parameter.
 // The tangent at each endpoint is exactly the adjoining lane direction.
 system PlaceVehicles after Drive {
     let step = DRIVE_PERIOD.seconds() as f32;
-    let fraction = clamp((time.elapsed.seconds() - traffic_clock) as f32, 0, step);
-    let lag = step - fraction;
+    // How far the drawn pose trails the last driving step.
+    let lag = max(0, step - time.since(Drive).seconds() as f32);
     mut eye = Vec3 {};
     if let view = camera[Transform3d] { eye = copy(view.position); }
     // A detail rig and its chassis must share the same local coordinate system.
     for &mut details: VehicleDetails { details.seen = 0; }
-    for t, &mut p, &mut body, lamps, pool in Poses {
+    for t, &mut p, body, lamps, pool in Poses {
         if let lane, seg = t.road[RoadLane, Segment] {
             let x = seg.x_step;
             let z = seg.z_step;
             let s = t.s - lag * t.speed;
-            // Publish the exact stop pose once. Camera proximity still changes while parked.
-            if body.road != t.road || body.distance != s {
-                body.road = t.road;
-                body.distance = s;
-                mut along = s;
-                mut across: f32 = 1.2;
-                mut yaw_angle = seg.yaw;
-                mut tangent = lane.length - 5.36;
-                mut turn = t.turn;
-                // During the transfer frame the interpolated distance can
-                // still belong to the last few degrees of the previous arc.
-                if s < 5.36 {
-                    tangent = 5.36;
-                    turn = (seg.dir as i32 + 5 - (t.entry as i32)) % 4 - 1;
-                }
-                let arc = s - tangent;
-                if (arc > 0 || s < 5.36) && turn != 0 {
-                    let sign = turn as f32;
-                    let radius = 5.36 - 1.2*sign;
-                    let angle = arc / radius;
-                    let sc = sin_cos(angle);
-                    along = tangent + radius*sc.s;
-                    across += sign*radius*(1-sc.c);
-                    yaw_angle += sign*angle;
-                }
-                p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
-                                  -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
-                if body.yaw != yaw_angle {
-                    body.yaw = yaw_angle;
-                    p.rotation = rotation_euler(0, -yaw_angle, 0);
-                }
+            mut along = s;
+            mut across: f32 = 1.2;
+            mut yaw = seg.yaw;
+            mut tangent = lane.length - 5.36;
+            mut turn = t.turn;
+            // During the transfer frame the interpolated distance can
+            // still belong to the last few degrees of the previous arc.
+            if s < 5.36 {
+                tangent = 5.36;
+                turn = (seg.dir as i32 + 5 - (t.entry as i32)) % 4 - 1;
             }
+            let arc = s - tangent;
+            if (arc > 0 || s < 5.36) && turn != 0 {
+                let sign = turn as f32;
+                let radius = 5.36 - 1.2*sign;
+                let angle = arc / radius;
+                let sc = sin_cos(angle);
+                along = tangent + radius*sc.s;
+                across += sign*radius*(1-sc.c);
+                yaw += sign*angle;
+            }
+            p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
+                              -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
+            p.rotation = rotation_y(-yaw);
             if let origin, details = pool[PoolOrigin, VehicleDetails] {
-                let ex = eye.x - origin.position.x - p.position.x*CITY_SCALE;
-                let ey = eye.y - origin.position.y;
-                let ez = eye.z - origin.position.z - p.position.z*CITY_SCALE;
-                if ex*ex + ez*ez + ey*ey < 324 {
+                let offset = eye - origin.position - Vec3 {p.position.x*CITY_SCALE, 0, p.position.z*CITY_SCALE};
+                if dot(offset, offset) < 324 {
                     if details.seen == DETAIL_COUNT { continue; }
                     let slot = details.seen;
                     details.near[slot] = NearVehicle {
@@ -86,69 +84,53 @@ system PlaceVehicles after Drive {
         }
     }
     // Only the nearby subset needs moving spokes and individual indicators.
-    for &mut r, &mut p, pool in Details {
-        if let details = pool[VehicleDetails] {
-            if details.seen == 0 {
-                if p.scale.x != 0 { p.scale = Vec3 {}; }
-                r.len = 0;
-            } else {
-                details.seen -= 1;
-                let item = details.near[details.seen];
-                p = item.pose;
-                r = item.rig;
-            }
+    for &mut r: Rig, &mut p: Transform3d, &mut details: VehicleDetails of ChildOf {
+        if details.seen == 0 {
+            p.scale = Vec3 {};
+            r.len = 0;
+        } else {
+            details.seen -= 1;
+            let item = details.near[details.seen];
+            p = item.pose;
+            r = item.rig;
         }
     }
-    for &mut f, &mut p, rig in Equipment {
-        if let r = rig[Rig] {
-            f.blink = r.blink;
-            if r.len > 0 { p.scale = Vec3 {r.len/3,1,r.width/1.2}; }
-        }
+    for &mut lamps: Lamps, &mut p: Transform3d, r: Rig of ChildOf {
+        lamps.blink = r.blink;
+        if r.len > 0 { p.scale = Vec3 {r.len/3,1,r.width/1.2}; }
     }
-    for panel, &mut p, car in Doors {
-        if let b = car[Service] {
-            p.position.x = panel.base + panel.panel*(0.19 + 0.39*b.doors);
-            p.position.z = 0.81 + 0.05*smoothstep(0,0.2,b.doors);
-        }
+    for panel: Door, &mut p: Transform3d, b: Service of ChildOf {
+        p.position.x = panel.base + panel.panel*(0.19 + 0.39*b.doors);
+        p.position.z = 0.81 + 0.05*smoothstep(0,0.2,b.doors);
     }
-    for wheel, &mut p, car in Wheels {
-        if let t = car[Rig] {
-            if t.len == 0 { continue; }
-            p.position.x = -t.len*0.32;
-            p.position.z = wheel.side*t.width*0.47;
-            mut steer: f32 = 0;
-            if wheel.front {
-                p.position.x = t.len*0.32;
-                if t.turn != 0 {
-                    let sign = t.turn as f32;
-                    let radius = 5.36 - sign*(1.2 + p.position.z);
-                    let end = path_length(t.turn);
-                    steer = sign*atan2(2*p.position.x, radius)*smoothstep(-1.1,1.1,t.arc)*(1-smoothstep(end-1.6,end,t.arc));
-                }
-            }
-            // Y steering, then Z rolling, then align the cylinder's Y axis to Z.
-            // Applying roll before alignment makes the axle wobble.
-            let roll = sin_cos(-0.5*t.spin);
-            let yaw_sc = sin_cos(-0.5*steer);
-            let c = yaw_sc.c*0.70710678;
-            let u = yaw_sc.s*0.70710678;
-            p.rotation = Quat {c*roll.c + u*roll.s, c*roll.s + u*roll.c,
-                               c*roll.s - u*roll.c, c*roll.c - u*roll.s};
+    for wheel: Wheel, &mut p: Transform3d, t: Rig of ChildOf {
+        if t.len == 0 { continue; }
+        p.position.x = if wheel.front { t.len*0.32 } else { -t.len*0.32 };
+        p.position.z = wheel.side*t.width*0.47;
+        mut steer: f32 = 0;
+        if wheel.front && t.turn != 0 {
+            let sign = t.turn as f32;
+            let radius = 5.36 - sign*(1.2 + p.position.z);
+            let end = path_length(t.turn);
+            steer = sign*atan2(2*p.position.x, radius)*pulse(-1.1, 1.1, end-1.6, end, t.arc);
         }
+        // Y steering, then Z rolling, then align the cylinder's Y axis to Z.
+        // Applying roll before alignment makes the axle wobble.
+        let roll = sin_cos(-0.5*t.spin);
+        let yaw_sc = sin_cos(-0.5*steer);
+        let c = yaw_sc.c*0.70710678;
+        let u = yaw_sc.s*0.70710678;
+        p.rotation = Quat {c*roll.c + u*roll.s, c*roll.s + u*roll.c,
+                           c*roll.s - u*roll.c, c*roll.c - u*roll.s};
     }
-    for &mut glow, &mut tint, car in Brakes {
-        if let lamps = car[Lamps] {
-            // Write only on change: an unchanged lamp leaves the renderer clean.
-            if lamps.brake && glow.intensity == 0 { glow.intensity = 0.85; tint = #ff2415; }
-            else if !lamps.brake && glow.intensity != 0 { glow.intensity = 0; tint = #8c1818; }
-        }
+    for &mut glow: Bloom, &mut tint: Color, Brake, lamps: Lamps of ChildOf {
+        glow.intensity = if lamps.brake { 0.85 } else { 0 };
+        tint = if lamps.brake { #ff2415 } else { BRAKE_DIM };
     }
     let flash = (traffic_clock % 0.76) < 0.38;
-    for side, &mut glow, &mut tint, car in Indicators {
-        if let lamps = car[Fittings] {
-            let lit = flash && lamps.blink == side.side;
-            if lit && glow.intensity == 0 { glow.intensity = 1.1; tint = #ffb408; }
-            else if !lit && glow.intensity != 0 { glow.intensity = 0; tint = #ad511b; }
-        }
+    for side: Indicator, &mut glow: Bloom, &mut tint: Color, lamps: Lamps of ChildOf {
+        let lit = flash && lamps.blink == side.side;
+        glow.intensity = if lit { 1.1 } else { 0 };
+        tint = if lit { #ffb408 } else { INDICATOR_DIM };
     }
 }

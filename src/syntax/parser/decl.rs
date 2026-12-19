@@ -349,7 +349,16 @@ impl<T: TokenStream> Parser<'_, T> {
             self.require(Kind::RParen, "expected ) after the relation target")?;
             Selector::Pair { relation, target }
         } else {
-            Selector::Name(self.name()?)
+            let name = self.name()?;
+            if self.word("of") {
+                self.bump();
+                Selector::Lookup {
+                    component: name,
+                    relation: self.name()?,
+                }
+            } else {
+                Selector::Name(name)
+            }
         };
         Ok(QueryTerm {
             span: self.span_from(start),

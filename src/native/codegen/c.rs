@@ -1144,11 +1144,8 @@ impl C<'_, '_> {
                         ty,
                         false,
                     );
-                    self.store_value(id, &place, *temp, step.span);
                     let dirty = self.store_dirty(PlaceId(id));
-                    if dirty != 0 {
-                        self.line(format_args!("eng_dirty |= {dirty}u;"));
-                    }
+                    self.store_value(id, &place, *temp, step.span, dirty);
                 }
                 Op::State(out, machine, variant, _) => {
                     let machine = machine.index();
@@ -1168,7 +1165,15 @@ impl C<'_, '_> {
                         self.line(format_args!("{} = {};", t(*out), *variant == 0));
                     }
                 }
-                Op::Time(out, elapsed, _) => {
+                Op::Time(out, _, Some(system), _) => {
+                    // The last deadline is one period before the next one.
+                    let id = system.index();
+                    self.line(format_args!(
+                        "{} = recs_timer_{id}.deadline <= recs_elapsed + recs_timer_{id}.period ? recs_elapsed + recs_timer_{id}.period - recs_timer_{id}.deadline : 0;",
+                        t(*out)
+                    ));
+                }
+                Op::Time(out, elapsed, None, _) => {
                     let field = if *elapsed { "elapsed" } else { "delta" };
                     self.line(format_args!("{} = recs_{field};", t(*out)));
                 }

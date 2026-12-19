@@ -2,21 +2,20 @@ use road_network;
 
 struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, doors: f32 = 0, served: bool = false)
 struct Station(x: i32, z: i32, dir: Dir, line: i32, last: f64 = -300)
-query Stations(id: entity, s: Station, (ChildOf, as group))
+// Lines are numbered from 1. Each has its own livery.
+const LINE_PAINT: [Color; 3] = [#ed4a39, #228edb, #10b288];
 
 // Hold an early bus for up to eight extra seconds. The cap keeps the
 // shared lane moving even if two buses arrive together after a bridge lift.
 fn board(b: &mut Service, station: entity, now: f64, seed: u32, step: f32) {
     if let s = station[Station] {
         if b.wait == 0 {
-            mut interval: f32 = 76;
-            if b.line == 2 { interval = 138; }
-            if b.line == 3 { interval = 64; }
+            let interval: f32 = match b.line { 2 => 138, 3 => 64, _ => 76 };
             let early = interval - ((now - s.last) as f32);
             b.dwell = 4.8 + ((seed % 60) as f32)*0.04 + clamp(early, 0, 8);
         }
         b.wait += step;
-        b.doors = smoothstep(0,0.7,b.wait)*(1-smoothstep(b.dwell-1.1,b.dwell-0.4,b.wait));
+        b.doors = pulse(0,0.7,b.dwell-1.1,b.dwell-0.4,b.wait);
         if b.wait >= b.dwell {
             b.served = true;
             b.wait = 0;
@@ -28,33 +27,23 @@ fn board(b: &mut Service, station: entity, now: f64, seed: u32, step: f32) {
 
 // Clockwise routes. A stays north of the canal, B follows the sea wall,
 // C shuttles between banks on the two central crossings.
+// Each line turns right at the edge of its loop: the column it heads east
+// or west to, and the row it heads south or north to.
+const ROUTE_EDGES: [[i32; Dir]; 3] = [[8, 5, 3, 2], [11, 13, 0, 0], [7, 8, 4, 4]];
 fn bus_turn(line: i32, x: i32, z: i32, d: Dir) -> i32 {
-    mut west = 3;
-    mut east = 8;
-    mut north = 2;
-    mut south = 5;
-    if line == 2 { west = 0; east = 11; north = 0; south = 13; }
-    if line == 3 { west = 4; east = 7; north = 4; south = 8; }
-    mut corner = false;
-    match d {
-        East => corner = x == east,
-        South => corner = z == south,
-        West => corner = x == west,
-        North => corner = z == north,
-    }
-    if corner { return 1; }
-    return 0;
+    let at = match d { East | West => x, South | North => z };
+    return if at == ROUTE_EDGES[line - 1][d] { 1 } else { 0 };
 }
 
 // A shelter faces the kerb of its lane.
 const SHELTER_YAW: [f32; Dir] = [0, -90deg, 180deg, 90deg];
-prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32, paint: Color) : Spatial {
+prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32) : Spatial {
     Station: {x, z, d, line}
     position: {-176 + (x as f32)*32, 0, -176 + (z as f32)*32}
     rotation: {0, SHELTER_YAW[d], 0}
     Spatial {
         position: {16, 0, 3.42}
-        Cube { position: {0, 2.04, 0} scale: {4.1, 0.15, 1.48} color: paint }
+        Cube { position: {0, 2.04, 0} scale: {4.1, 0.15, 1.48} color: LINE_PAINT[line - 1] }
         Pane { position: {0, 1.17, 0.58} scale: {3.65, 1.48, 0.06} }
         for side in [-1,1] {
             Trim { position: {side*1.83, 1, 0.55} scale: {0.1, 2, 0.1} }
@@ -62,7 +51,7 @@ prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32, paint: Color) : Spati
         }
         Cube { position: {0, 0.38, 0.21} scale: {2.7, 0.1, 0.46} color: #cb854f }
         Trim { position: {2.42, 0.92, -0.5} scale: {0.08, 1.84, 0.08} }
-        Cube { position: {2.42, 1.84, -0.5} scale: {0.61, 0.64, 0.1} color: paint }
+        Cube { position: {2.42, 1.84, -0.5} scale: {0.61, 0.64, 0.1} color: LINE_PAINT[line - 1] }
         for i in 0..3 {
             Trim { position: {2.26 + i*0.16, 1.84, -0.56} scale: {0.08, 0.29, 0.03} }
         }
@@ -70,41 +59,42 @@ prefab BusShelter(x: i32, z: i32, const d: Dir, line: i32, paint: Color) : Spati
     }
 }
 
-struct ShelterSpec(x: i32, z: i32, dir: Dir, line: i32, paint: Color)
+// A stop or a departure: an intersection, a heading and a line.
+struct Stop(x: i32, z: i32, dir: Dir, line: i32)
 const SHELTERS = [
-    ShelterSpec {3, 2, Dir.East, 1, #ed4a39},
-    ShelterSpec {5, 2, Dir.East, 1, #ed4a39},
-    ShelterSpec {7, 2, Dir.East, 1, #ed4a39},
-    ShelterSpec {8, 3, Dir.South, 1, #ed4a39},
-    ShelterSpec {8, 5, Dir.West, 1, #ed4a39},
-    ShelterSpec {6, 5, Dir.West, 1, #ed4a39},
-    ShelterSpec {4, 5, Dir.West, 1, #ed4a39},
-    ShelterSpec {3, 4, Dir.North, 1, #ed4a39},
-    ShelterSpec {1, 0, Dir.East, 2, #228edb},
-    ShelterSpec {5, 0, Dir.East, 2, #228edb},
-    ShelterSpec {9, 0, Dir.East, 2, #228edb},
-    ShelterSpec {11, 1, Dir.South, 2, #228edb},
-    ShelterSpec {11, 4, Dir.South, 2, #228edb},
-    ShelterSpec {11, 9, Dir.South, 2, #228edb},
-    ShelterSpec {11, 11, Dir.South, 2, #228edb},
-    ShelterSpec {10, 13, Dir.West, 2, #228edb},
-    ShelterSpec {6, 13, Dir.West, 2, #228edb},
-    ShelterSpec {2, 13, Dir.West, 2, #228edb},
-    ShelterSpec {0, 12, Dir.North, 2, #228edb},
-    ShelterSpec {0, 10, Dir.North, 2, #228edb},
-    ShelterSpec {0, 5, Dir.North, 2, #228edb},
-    ShelterSpec {0, 2, Dir.North, 2, #228edb},
-    ShelterSpec {4, 4, Dir.East, 3, #10b288},
-    ShelterSpec {6, 4, Dir.East, 3, #10b288},
-    ShelterSpec {7, 4, Dir.South, 3, #10b288},
-    ShelterSpec {7, 7, Dir.South, 3, #10b288},
-    ShelterSpec {7, 8, Dir.West, 3, #10b288},
-    ShelterSpec {6, 8, Dir.West, 3, #10b288},
-    ShelterSpec {5, 8, Dir.West, 3, #10b288},
-    ShelterSpec {4, 8, Dir.North, 3, #10b288},
+    Stop {3, 2, Dir.East, 1},
+    Stop {5, 2, Dir.East, 1},
+    Stop {7, 2, Dir.East, 1},
+    Stop {8, 3, Dir.South, 1},
+    Stop {8, 5, Dir.West, 1},
+    Stop {6, 5, Dir.West, 1},
+    Stop {4, 5, Dir.West, 1},
+    Stop {3, 4, Dir.North, 1},
+    Stop {1, 0, Dir.East, 2},
+    Stop {5, 0, Dir.East, 2},
+    Stop {9, 0, Dir.East, 2},
+    Stop {11, 1, Dir.South, 2},
+    Stop {11, 4, Dir.South, 2},
+    Stop {11, 9, Dir.South, 2},
+    Stop {11, 11, Dir.South, 2},
+    Stop {10, 13, Dir.West, 2},
+    Stop {6, 13, Dir.West, 2},
+    Stop {2, 13, Dir.West, 2},
+    Stop {0, 12, Dir.North, 2},
+    Stop {0, 10, Dir.North, 2},
+    Stop {0, 5, Dir.North, 2},
+    Stop {0, 2, Dir.North, 2},
+    Stop {4, 4, Dir.East, 3},
+    Stop {6, 4, Dir.East, 3},
+    Stop {7, 4, Dir.South, 3},
+    Stop {7, 7, Dir.South, 3},
+    Stop {7, 8, Dir.West, 3},
+    Stop {6, 8, Dir.West, 3},
+    Stop {5, 8, Dir.West, 3},
+    Stop {4, 8, Dir.North, 3},
 ];
 prefab BusStops : Spatial {
     for shelter in SHELTERS {
-        BusShelter(x: shelter.x, z: shelter.z, d: shelter.dir, line: shelter.line, paint: shelter.paint) {}
+        BusShelter(x: shelter.x, z: shelter.z, d: shelter.dir, line: shelter.line) {}
     }
 }

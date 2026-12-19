@@ -3,7 +3,6 @@ use floating;
 // Four cubic arcs form a rounded coastal circuit. Invert arc length with
 // a symmetric quarter-arc approximation baked for the common 2:1 ellipse.
 struct Cruise(radius: f32, period: f64, start: f32)
-query Cruises(p: Transform3d, route: Cruise)
 inline const fn arc_x(t: f32) -> f32 {
     return 1 - t * t * (1.343146 - 0.343146 * t);
 }
@@ -44,15 +43,12 @@ inline fn arc_parameter(s: f32) -> f32 {
 }
 
 system SailCoast {
-    for &mut p, route in Cruises {
+    for &mut p: Transform3d, route: Cruise {
         let u = (time_fraction(route.period) * 4 + route.start) % 4;
-        mut s = u % 1;
-        mut x: f32 = 1;
-        mut z: f32 = 1;
-        if u >= 1 && u < 3 { x = -1; }
-        if u >= 2 { z = -1; }
-        if x != z { s = 1 - s; }
-        let t = arc_parameter(s);
+        // Quadrant signs; the arc runs backward in the odd quadrants.
+        let x: f32 = if u >= 1 && u < 3 { -1 } else { 1 };
+        let z: f32 = if u >= 2 { -1 } else { 1 };
+        let t = arc_parameter(if x != z { 1 - u % 1 } else { u % 1 });
         p.position.x = x * route.radius * arc_x(t);
         p.position.z = z * route.radius * 2 * arc_x(1 - t);
         p.rotation = rotation_euler(0, atan2(z * arc_speed(t), -2 * x * arc_speed(1 - t)), -1deg - 2deg * t);

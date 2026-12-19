@@ -109,6 +109,17 @@ impl<T: TokenStream> Parser<'_, T> {
                         value: sub(value),
                         count: sub(count),
                     },
+                    Expr::Match { scrutinee, arms } => {
+                        let scrutinee = sub(scrutinee);
+                        let mut arms = self.ast.value_arms(arms).to_vec();
+                        for arm in &mut arms {
+                            arm.value = self.substitute(arm.value, bindings);
+                        }
+                        Expr::Match {
+                            scrutinee,
+                            arms: self.ast.value_arms.store(arms),
+                        }
+                    }
                     Expr::If {
                         condition,
                         then,

@@ -71,12 +71,106 @@ impl Checker<'_, '_> {
         result
     }
 
+    /// Lower a `match` expression to a chain of selections. Each test reads
+    /// the scrutinee again; it is a path without effects, so every read
+    /// observes the same value. The last reachable arm needs no test.
+    fn match_value(
+        &mut self,
+        span: Span,
+        scrutinee: ExprId,
+        arms: List<ValueArm>,
+        expected: Option<Type>,
+    ) -> ValueId {
+        if !self.pure_place(scrutinee) {
+            self.error(
+                "E346",
+                self.ast.expression(scrutinee).span,
+                "a match value needs a plain variable, field or global; bind it with let first",
+            );
+        }
+        let first = self.owned(scrutinee, None, false);
+        let ty = self.get(first).ty;
+        let arms = self.ast.value_arms(arms).to_vec();
+        if arms.is_empty() {
+            self.error("E346", span, "a match value needs at least one arm");
+            return self.bad(span);
+        }
+        let (tests, _, _) =
+            self.match_patterns(span, ty, arms.iter().map(|arm| (arm.span, arm.patterns)));
+        let cut = tests
+            .iter()
+            .position(|(_, unconditional)| *unconditional)
+            .unwrap_or(tests.len() - 1);
+        let mut result_type = expected;
+        let mut values = Vec::with_capacity(cut + 1);
+        for arm in &arms[..=cut] {
+            let value = self.owned(arm.value, result_type, true);
+            result_type = result_type.or(Some(self.get(value).ty));
+            values.push(value);
+        }
+        let result_type = result_type.unwrap_or(Type::Error);
+        let mut first = Some(first);
+        let mut conditions = Vec::with_capacity(cut);
+        for (patterns, _) in &tests[..cut] {
+            let mut condition = None;
+            for &pattern in patterns {
+                let read = match first.take() {
+                    Some(read) => read,
+                    None => self.owned(scrutinee, None, false),
+                };
+                let pattern_span = self.get(pattern).span;
+                let equal = self.value(
+                    pattern_span,
+                    Type::Bool,
+                    Place::Owned,
+                    Operation::Binary(Binary::Equal, read, pattern),
+                );
+                condition = Some(match condition {
+                    None => equal,
+                    Some(left) => self.value(
+                        pattern_span,
+                        Type::Bool,
+                        Place::Owned,
+                        Operation::ShortCircuit {
+                            left,
+                            right: equal,
+                            evaluate_right_on: false,
+                            otherwise: None,
+                        },
+                    ),
+                });
+            }
+            conditions.push(condition);
+        }
+        let mut result = values[cut];
+        for index in (0..cut).rev() {
+            let Some(condition) = conditions[index] else {
+                continue;
+            };
+            result = self.value(
+                arms[index].span,
+                result_type,
+                Place::Owned,
+                Operation::ShortCircuit {
+                    left: condition,
+                    right: values[index],
+                    evaluate_right_on: true,
+                    otherwise: Some(result),
+                },
+            );
+        }
+        result
+    }
+
     fn expression_inner(&mut self, node: Node<Expr>, expected: Option<Type>) -> ValueId {
         let span = node.span;
         let ast = self.ast;
         let (ty, place, op) = match node.kind {
             Expr::Name(name) => return self.name_value(name),
             Expr::Group(inner) => return self.expression(inner, expected),
+            Expr::Match { scrutinee, arms } => {
+                return self.match_value(span, scrutinee, arms, expected);
+            }
             Expr::If {
                 condition,
                 then,
@@ -959,6 +1053,7 @@ impl Checker<'_, '_> {
                     Place::Owned,
                     Operation::Time {
                         elapsed: self.spelling(field) == "elapsed",
+                        since: None,
                     },
                 );
             }
@@ -1070,7 +1165,9 @@ impl Checker<'_, '_> {
     fn scale_argument(&mut self, span: Span, function: DeclId, arg: ExprId) -> ValueId {
         let scalar = Type::Float { bits: 32 };
         let vector = self.result(function);
-        let value = self.expression(arg, Some(scalar));
+        // Only a number literal needs the scalar type as context.
+        let expected = self.contextual_number(arg).map(|_| scalar);
+        let value = self.expression(arg, expected);
         if self.get(value).ty == vector {
             return value;
         }
@@ -1093,6 +1190,135 @@ impl Checker<'_, '_> {
             Operation::Record(start..self.hir.record_fields.len() as u32)
         };
         self.value(span, vector, Place::Owned, op)
+    }
+
+    /// Lower an argument for a parameter of the given pass mode.
+    fn argument(&mut self, arg: ExprId, ty: Option<Type>, origin: Origin) -> ValueId {
+        match origin {
+            Origin::Parameter(PassMode::Value) => self.owned(arg, ty, true),
+            Origin::Parameter(mode) => {
+                let value = self.typed(arg, ty);
+                let actual = self.get(value);
+                if actual.ty != Type::Error
+                    && actual.place
+                        != (Place::Reference {
+                            mutable: matches!(mode, PassMode::Exclusive),
+                        })
+                {
+                    self.error(
+                        "E306",
+                        actual.span,
+                        "argument needs an explicit borrow matching the parameter",
+                    );
+                }
+                value
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Choose among functions of one name from the argument types. Other
+    /// arguments are typed first, left to right, by the parameter type their
+    /// remaining candidates share. Number literals follow: an expected result
+    /// type narrows the candidates, then a literal takes the only numeric type
+    /// left, or the type of the first declaration left.
+    fn overloaded(
+        &mut self,
+        span: Span,
+        name: Name,
+        args: &[ExprId],
+        result: Option<Type>,
+    ) -> Option<(DeclId, Vec<ValueId>)> {
+        let set = self.overloads[&name.symbol].clone();
+        let mut candidates: Vec<(DeclId, Vec<(Type, Origin)>)> = set
+            .iter()
+            .map(|&id| (id, self.signature(id)))
+            .filter(|(_, params)| params.len() == args.len())
+            .collect();
+        if candidates.is_empty() {
+            let spelling = self.spelling(name).to_owned();
+            self.error(
+                "E309",
+                span,
+                format!("no function {spelling} takes {} arguments", args.len()),
+            );
+            return None;
+        }
+        // Literals have no effects, so they are typed after the other
+        // arguments have narrowed the candidates.
+        let mut values = vec![None; args.len()];
+        let literal: Vec<bool> = args
+            .iter()
+            .map(|&arg| self.contextual_number(arg).is_some())
+            .collect();
+        for pass in [false, true] {
+            if pass
+                && let Some(result) = result
+                && candidates.iter().any(|(id, _)| self.result(*id) == result)
+            {
+                candidates.retain(|(id, _)| self.result(*id) == result);
+            }
+            for (index, &arg) in args.iter().enumerate() {
+                if literal[index] != pass {
+                    continue;
+                }
+                let first = candidates[0].1[index];
+                let shared = |candidates: &[(DeclId, Vec<(Type, Origin)>)],
+                              pick: fn(&(Type, Origin)) -> bool| {
+                    candidates
+                        .iter()
+                        .map(|(_, params)| params[index])
+                        .filter(pick)
+                        .try_fold(None::<Type>, |found, (ty, _)| match found {
+                            Some(other) if other != ty => Err(()),
+                            _ => Ok(Some(ty)),
+                        })
+                        .ok()
+                        .flatten()
+                };
+                let mut expected = shared(&candidates, |_| true);
+                if expected.is_none() && pass {
+                    // Otherwise the first declaration decides.
+                    expected = shared(&candidates, |(ty, _)| ty.is_numeric()).or(Some(first.0));
+                }
+                let mode = |origin: Origin| match origin {
+                    Origin::Parameter(PassMode::Value) => 0,
+                    Origin::Parameter(PassMode::Exclusive) => 2,
+                    _ => 1,
+                };
+                let same_mode = candidates
+                    .iter()
+                    .all(|(_, params)| mode(params[index].1) == mode(first.1));
+                let origin = if same_mode {
+                    first.1
+                } else {
+                    Origin::Parameter(PassMode::Value)
+                };
+                let value = self.argument(arg, expected, origin);
+                let actual = self.get(value).ty;
+                if actual == Type::Error {
+                    return None;
+                }
+                candidates.retain(|(_, params)| params[index].0 == actual);
+                if candidates.is_empty() {
+                    let spelling = self.spelling(name).to_owned();
+                    let label = self.type_label(actual).into_owned();
+                    self.error(
+                        "E309",
+                        self.get(value).span,
+                        format!("no function {spelling} takes {label} at this position"),
+                    );
+                    return None;
+                }
+                values[index] = Some(value);
+            }
+        }
+        let values: Vec<ValueId> = values.into_iter().map(Option::unwrap).collect();
+        if candidates.len() > 1 {
+            self.error("E309", span, "this call matches several functions");
+            return None;
+        }
+        Some((candidates[0].0, values))
     }
 
     fn call(
@@ -1142,9 +1368,19 @@ impl Checker<'_, '_> {
                 if let Some(builtin) = builtin {
                     return self.builtin_call(span, builtin, args, expected);
                 }
-                if let Some(id) = self.expect_decl(name, "a function", |kind| {
-                    matches!(kind, Decl::Function { .. })
-                }) {
+                let mut chosen = None;
+                let id = if self.overloads.contains_key(&name.symbol) {
+                    let Some((id, values)) = self.overloaded(span, name, args, expected) else {
+                        return self.bad(span);
+                    };
+                    chosen = Some(values);
+                    Some(id)
+                } else {
+                    self.expect_decl(name, "a function", |kind| {
+                        matches!(kind, Decl::Function { .. })
+                    })
+                };
+                if let Some(id) = id {
                     if self.spelling(name) == "__engine_uniform"
                         && self.ast.engine == Some(name.span)
                         && let [arg] = args
@@ -1189,39 +1425,54 @@ impl Checker<'_, '_> {
                         self.calls.push((caller, id, span));
                     }
                     let ty = self.result(id);
-                    let params = self.hir.declarations[id.index()].parameters.clone();
-                    self.arity(span, args.len(), params.len());
-                    let mut values = Vec::with_capacity(args.len());
-                    for (arg, param) in args.iter().zip(params) {
-                        let param = self.hir.locals[param as usize];
-                        let value = match param.origin {
-                            Origin::Parameter(PassMode::Value) => {
-                                self.owned(*arg, Some(param.ty), true)
+                    let values = match chosen {
+                        Some(values) => values,
+                        None => {
+                            let params = self.hir.declarations[id.index()].parameters.clone();
+                            self.arity(span, args.len(), params.len());
+                            let mut values = Vec::with_capacity(args.len());
+                            for (arg, param) in args.iter().zip(params) {
+                                let param = self.hir.locals[param as usize];
+                                values.push(self.argument(*arg, Some(param.ty), param.origin));
                             }
-                            Origin::Parameter(mode) => {
-                                let value = self.typed(*arg, Some(param.ty));
-                                let actual = self.get(value);
-                                if actual.ty != Type::Error
-                                    && actual.place
-                                        != (Place::Reference {
-                                            mutable: matches!(mode, PassMode::Exclusive),
-                                        })
-                                {
-                                    self.error(
-                                        "E306",
-                                        actual.span,
-                                        "argument needs an explicit borrow matching the parameter",
-                                    );
-                                }
-                                value
-                            }
-                            _ => unreachable!(),
-                        };
-                        values.push(value);
-                    }
+                            values
+                        }
+                    };
                     let args = self.operands(values);
                     return self.value(span, ty, Place::Owned, Operation::Call(id, args));
                 }
+            }
+            Expr::Member { base, field }
+                if self.spelling(field) == "since"
+                    && let Expr::Name(clock) = self.ast.expression(base).kind
+                    && self.spelling(clock) == "time"
+                    && self.scope.get(clock.symbol).is_none() =>
+            {
+                self.arity(span, args.len(), 1);
+                let system = args.first().and_then(|&arg| match self.ast.expression(arg).kind {
+                    Expr::Name(name) => self.expect_decl(name, "a periodic system", |kind| {
+                        matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
+                    }),
+                    _ => {
+                        self.error("E305", span, "time.since takes a periodic system name");
+                        None
+                    }
+                });
+                let Some(system) = system else {
+                    return self.bad(span);
+                };
+                if self.initial != Initial::Runtime {
+                    self.world_read(span);
+                }
+                return self.value(
+                    span,
+                    Type::Duration,
+                    Place::Owned,
+                    Operation::Time {
+                        elapsed: true,
+                        since: Some(system),
+                    },
+                );
             }
             Expr::Member { base, field } => match self.spelling(field) {
                 "seconds" => {

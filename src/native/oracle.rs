@@ -224,7 +224,9 @@ impl<'a> Machine<'a> {
                         binary(assign_op(op), &old, &rhs, ty, node.span)?
                     };
                     self.check(Site::Value(target), AccessMode::Write, None, &place)?;
-                    self.record_write(&place, node.span)?;
+                    // Storing an equal value changes nothing.
+                    let changed = !host::equal(self.read(&place), &value);
+                    self.record_write(&place, node.span, changed)?;
                     *self.write(&place) = value;
                     next
                 }
@@ -372,7 +374,11 @@ impl<'a> Machine<'a> {
                 self.capture_state(*state, *index);
                 Value::Scalar(Constant::Bool(self.host.state(*state) == *index))
             }
-            Operation::Time { elapsed } => Value::Scalar(Constant::Duration(if *elapsed {
+            Operation::Time {
+                since: Some(system),
+                ..
+            } => Value::Scalar(Constant::Duration(self.since(*system))),
+            Operation::Time { elapsed, .. } => Value::Scalar(Constant::Duration(if *elapsed {
                 self.host.elapsed
             } else {
                 self.host.delta

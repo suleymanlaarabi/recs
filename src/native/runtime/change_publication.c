@@ -1,34 +1,12 @@
 // Fixed tables outside all readers still advance the publication clock.
 static bool recs_untracked_write;
 
-#ifdef RECS_WHOLE_CHANGES
-typedef struct recs_whole {
-    uint64_t latest;
-    struct recs_whole *next;
-    bool pending;
-} recs_whole;
-
-static recs_whole *recs_whole_head;
-
-static inline void recs_mark_whole(recs_whole *column)
-{
-    if (!column->pending) {
-        column->pending = true;
-        column->next = recs_whole_head;
-        recs_whole_head = column;
-    }
-}
-#endif
-
 static void recs_publish_changes(void)
 {
     size_t first = 0;
 #ifdef RECS_DYNAMIC_CHANGES
     while (first < recs_changes_count && !recs_changes[first].column)
         ++first;
-#endif
-#ifdef RECS_WHOLE_CHANGES
-    recs_untracked_write |= recs_whole_head != NULL;
 #endif
     if (first == recs_changes_count && !recs_untracked_write) {
         recs_changes_count = 0;
@@ -38,14 +16,6 @@ static void recs_publish_changes(void)
     if (recs_change_version == UINT64_MAX)
         recs_fail("R017", "change tracking", "change version overflow");
     const uint64_t version = ++recs_change_version;
-#ifdef RECS_WHOLE_CHANGES
-    while (recs_whole_head) {
-        recs_whole *column = recs_whole_head;
-        recs_whole_head = column->next;
-        column->latest = version;
-        column->pending = false;
-    }
-#endif
     for (size_t i = first; i < recs_changes_count; ++i) {
         recs_changed_column *column = recs_changes[i].column;
 #ifdef RECS_DYNAMIC_CHANGES

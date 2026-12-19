@@ -1,50 +1,29 @@
 use kit;
 
-const signal_red_on: Color = #ff2010;
-const signal_red_off: Color = #401922;
-const signal_amber_on: Color = #ff9800;
-const signal_amber_off: Color = #503119;
-const signal_green_on: Color = #00ff80;
-const signal_green_off: Color = #10312a;
-const signal_glow: f32 = 0.85;
-
-prefab SignalHousing : Spatial {
-    Cylinder { position: {0, 0.1, 0} scale: {0.18, 0.2, 0.18} color: #243444 }
-    Cylinder { position: {0, 0.87, 0} scale: {0.085, 1.74, 0.085} color: #465563 }
-    Cube { position: {0, 1.91, 0} scale: {0.28, 0.75, 0.18} color: #172539 }
-    for y in [1.68, 1.91, 2.14] {
-        Cube { position: {0, y + 0.095, 0.14} scale: {0.22, 0.025, 0.14} color: #253444 }
-    }
-}
-
 // Each incoming lane publishes its own phase to the three lenses.
 const SIGNAL_CYCLE: f32 = 24;
 const GREEN_END: f32 = 9;
 const RED_START: f32 = 11;
 
-prefab RedLamp(const driver: entity) : Sphere {
-    position: {0, 2.14, 0.09}
-    scale: {0.17, 0.17, 0.08}
-    Bloom: {color: signal_red_on, intensity: 0}
-    color: signal_red_off
-    Lit: {signal_red_on, signal_red_off, signal_glow, RED_START, SIGNAL_CYCLE}
-    (DrivenBy, driver)
-}
+// A lens is lit while the phase lies in [start, end).
+struct SignalLens(y: f32, bright: Color, dim: Color, start: f32, end: f32)
+const LENSES = [
+    SignalLens {2.14, #ff2010, #401922, RED_START, SIGNAL_CYCLE},
+    SignalLens {1.91, #ff9800, #503119, GREEN_END, RED_START},
+    SignalLens {1.68, #00ff80, #10312a, 0, GREEN_END},
+];
 
-prefab AmberLamp(const driver: entity) : Sphere {
-    position: {0, 1.91, 0.09}
-    scale: {0.17, 0.17, 0.08}
-    Bloom: {color: signal_amber_on, intensity: 0}
-    color: signal_amber_off
-    Lit: {signal_amber_on, signal_amber_off, signal_glow, GREEN_END, RED_START}
-    (DrivenBy, driver)
-}
-
-prefab GreenLamp(const driver: entity) : Sphere {
-    position: {0, 1.68, 0.09}
-    scale: {0.17, 0.17, 0.08}
-    Bloom: {color: signal_green_on, intensity: 0}
-    color: signal_green_off
-    Lit: {signal_green_on, signal_green_off, signal_glow, 0, GREEN_END}
-    (DrivenBy, driver)
+prefab TrafficSignal : Spatial {
+    Signal
+    Cylinder { position: {0, 0.1, 0} scale: {0.18, 0.2, 0.18} color: #243444 }
+    Cylinder { position: {0, 0.87, 0} scale: {0.085, 1.74, 0.085} color: #465563 }
+    Cube { position: {0, 1.91, 0} scale: {0.28, 0.75, 0.18} color: #172539 }
+    for lens in LENSES {
+        Cube { position: {0, lens.y + 0.095, 0.14} scale: {0.22, 0.025, 0.14} color: #253444 }
+        Sphere {
+            position: {0, lens.y, 0.09} scale: {0.17, 0.17, 0.08} color: lens.dim
+            Bloom: {color: lens.bright, intensity: 0}
+            Lit: {lens.bright, lens.dim, 0.85, lens.start, lens.end} (DrivenBy, self)
+        }
+    }
 }

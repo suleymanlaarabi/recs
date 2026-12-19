@@ -6,12 +6,14 @@ const CABIN_INTERVAL: f64 = 6;
 const BOARD_TIME: f32 = 1.6;
 const WHEEL_PERIOD: f64 = 12 * CABIN_INTERVAL;
 const RIM_RADIUS: f32 = 8.5;
+const STRUT: Color = #fff0cb;
+const RAMP: Color = #eeaa62;
 
 fn wheel_angle(now: f64) -> f32 {
     let cycle = now % WHEEL_PERIOD;
-    let dwell = (cycle % CABIN_INTERVAL) as f32;
-    let advance = clamp((dwell-BOARD_TIME) / (CABIN_INTERVAL as f32-BOARD_TIME), 0, 1);
-    return 30deg * ((cycle / CABIN_INTERVAL) as i32 as f32 + shape(Curve.Ease,advance));
+    // Hold while the cabin boards, then move on to the next stop.
+    let advance = amount(Range {BOARD_TIME, CABIN_INTERVAL as f32, Curve.Ease}, (cycle % CABIN_INTERVAL) as f32);
+    return 30deg * ((cycle / CABIN_INTERVAL) as i32 as f32 + advance);
 }
 struct WheelMotion(direction: f32)
 system TurnWheel in Animate {
@@ -42,10 +44,10 @@ prefab SuspendedCabin(const bearing: Quat) : Spatial {
         for end in [-1, 1] {
             Cube { position: {end * 0.24, -0.24, side * 0.59} rotation: {0, 0, end * 45deg} scale: {0.1, 0.69, 0.12} color: #28415b }
             Cube { position: {end * 0.48, -0.48, side * 0.59} scale: {0.24, 0.1, 0.19} color: #df7823 }
-            Cube { position: {end * 0.73, -0.91, side * 0.64} scale: {0.08, 1.26, 0.08} color: #fff0cb }
+            Cube { position: {end * 0.73, -0.91, side * 0.64} scale: {0.08, 1.26, 0.08} color: STRUT }
         }
         // Open ends for boarding and alighting, with rails along the sides.
-        Cube { position: {side * 0.73, -1.26, 0} scale: {0.09, 0.1, 1.35} color: #fff0cb }
+        Cube { position: {side * 0.73, -1.26, 0} scale: {0.09, 0.1, 1.35} color: STRUT }
         Cube { position: {side * 0.73, -1.69, 0} scale: {0.12, 0.4, 1.44} color: #00bcb8 }
     }
     Cube { position: {0, -0.3, 0} scale: {1.8, 0.14, 1.52} color: #ffb620 }
@@ -56,11 +58,11 @@ prefab SuspendedCabin(const bearing: Quat) : Spatial {
 prefab FerrisWheel : Spatial {
     Cube { position: {0, 0.15, 0} scale: {19, 0.3, 6.4} color: #aa5266 }
     for side in [-1, 1] {
-        Cube { position: {0, 0.45, side * 1.19} scale: {2.1, 0.3, 0.83} color: #eeaa62 }
-        Cube { position: {0, 0.38, side * 2.4} rotation: {side * 11deg,0,0} scale: {2.04, 0.13, 1.66} color: #eeaa62 }
-        Cube { position: {0, 0.115, side * 3.95} rotation: {side * 11deg,0,0} scale: {2.1, 0.07, 1.53} color: #eeaa62 }
+        Cube { position: {0, 0.45, side * 1.19} scale: {2.1, 0.3, 0.83} color: RAMP }
+        Cube { position: {0, 0.38, side * 2.4} rotation: {side * 11deg,0,0} scale: {2.04, 0.13, 1.66} color: RAMP }
+        Cube { position: {0, 0.115, side * 3.95} rotation: {side * 11deg,0,0} scale: {2.1, 0.07, 1.53} color: RAMP }
         for leg in [-1, 1] {
-            Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66 + leg * 0.03} color: #fff0cb }
+            Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66 + leg * 0.03} color: STRUT }
         }
         Cylinder { position: {0, 11, side * 2.4} rotation: {90deg, 0, 0} scale: {2.3, 0.5, 2.3} color: #ff9a19 }
         WheelBulb { position: {0, 11, side * 2.7} rotation: {0, 0, 45deg} scale: {1.15, 1.15, 0.15} }
@@ -81,7 +83,7 @@ prefab FerrisWheel : Spatial {
             Spatial {
                 rotation: {0, 0, i * 30deg + 15deg}
                 for side in [-1, 1] {
-                    Cube { position: {0, 4.45, side * 0.96} scale: {0.18, 7.9, 0.18} color: #fff0cb }
+                    Cube { position: {0, 4.45, side * 0.96} scale: {0.18, 7.9, 0.18} color: STRUT }
                     WheelBulb { position: {0, 8.5, side * 1.11} scale: {0.24, 0.24, 0.12} }
                 }
             }

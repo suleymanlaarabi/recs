@@ -7,7 +7,7 @@ impl Checker<'_, '_> {
             if let Decl::Projection { query, .. } = node.kind {
                 let (query, names) = self.query_with_names(query, true);
                 self.scope.enter();
-                let locals = self.bind_query(query, names.iter().copied());
+                let (locals, _) = self.bind_query(query, names.iter().copied());
                 self.scope.leave();
                 self.hir.declarations[id.index()].query = Some(query);
                 self.hir.declarations[id.index()].row_locals = locals;

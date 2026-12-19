@@ -4,20 +4,19 @@ use drawbridge;
 // Each direction has 12 crossings and a 12-second turn outside the seawall.
 // Four departures are staggered by a quarter of the 312-second round trip.
 struct Shuttle(offset: f32)
-query Shuttles(p: Transform3d, service: Shuttle)
 inline fn crossing_distance(t: f32) -> f32 {
-    if t < 3 { return t * (4 - t * (2.0 / 3.0)); }
-    if t < 4 { return 6; }
-    if t < 7 { return 6 + (t - 4) * (t - 4) * (2.0 / 3.0); }
-    return 12 + 4 * (t - 7);
+    return if t < 3 { t * (4 - t * (2.0 / 3.0)) }
+           else if t < 4 { 6 }
+           else if t < 7 { 6 + (t - 4) * (t - 4) * (2.0 / 3.0) }
+           else { 12 + 4 * (t - 7) };
 }
 
 system NavigateCanal {
     let now = (time.elapsed.seconds() % 312) as f32;
-    for &mut p, service in Shuttles {
+    for &mut p: Transform3d, service: Shuttle {
         let clock = (now + service.offset) % 312;
-        mut sign: f32 = 1;
-        if clock >= 156 { sign = -1; }
+        // The second half of the round trip mirrors the first.
+        let sign: f32 = if clock >= 156 { -1 } else { 1 };
         let t = clock % 156;
         mut x: f32 = 192;
         mut z: f32 = 1.14;
@@ -35,8 +34,7 @@ system NavigateCanal {
         }
         let edge = abs(x);
         p.position = Vec3 {sign * x, -0.55 - 0.72 * smoothstep(179, 187, edge), 16 + sign * z};
-        if sign < 0 { heading += 180deg; }
-        p.rotation = rotation_euler(0, heading, 0);
+        p.rotation = rotation_y(if sign < 0 { heading + 180deg } else { heading });
     }
 }
 

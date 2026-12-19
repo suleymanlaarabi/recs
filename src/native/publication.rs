@@ -751,7 +751,7 @@ impl Plan {
                     }
                 }
                 Op::Derived(_, id, _) => plan.derives.get_mut(&id.index()).unwrap().reads = true,
-                Op::Time(_, elapsed, _) => {
+                Op::Time(_, elapsed, _, _) => {
                     if elapsed {
                         plan.time_elapsed = true;
                     } else {

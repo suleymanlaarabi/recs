@@ -8,7 +8,7 @@ prefab Tire(side: f32, leading: bool) : Cylinder {
     scale: {0.47,0.18,0.47}
     color: #242637
     NoShadowCast
-    Cylinder { position: {0,0,0} scale: {0.58,1.08,0.58} color: #b6c8cd NoShadowCast }
+    Cylinder { scale: {0.58,1.08,0.58} color: #b6c8cd NoShadowCast }
     Cube { scale: {0.48,1.12,0.12} color: #485773 NoShadowCast }
 }
 prefab Chassis(len: f32, width: f32, height: f32, paint: Color, cruise: f32 = 6.1, power: f32 = 1.65) : Vehicle(size: len, cruise: cruise, power: power) {
@@ -17,8 +17,7 @@ prefab Chassis(len: f32, width: f32, height: f32, paint: Color, cruise: f32 = 6.
     for side in [-1,1] {
         // Small, recessed axle silhouettes remain visible in distant views.
         Cube { position: {side*len*0.32,0.15,0} scale: {0.32,0.28,width*0.82} color: #242637 NoShadowCast }
-        Cube { Brake position: {-len*0.5,0.49,side*width*0.3} scale: {0.05,0.14,0.24}
-               color: #8c1818 Bloom: {color: #ff1805, intensity: 0} NoShadowCast }
+        BrakeLamp { position: {-len*0.5,0.49,side*width*0.3} scale: {0.05,0.14,0.24} NoShadowCast }
     }
 }
 
@@ -30,12 +29,11 @@ prefab DetailRig : Spatial {
         Tire(side: side, leading: false) {}
     }
     Spatial {
-        Fittings: {}
+        Lamps: {}
         for side in [-1,1] {
             Cube { position: {1.5,0.51,side*0.372} scale: {0.05,0.13,0.22} color: #fff6cf NoShadowCast }
             for end in [-1,1] {
-                Cube { Indicator: {side} position: {end*1.5,0.51,side*0.54}
-                       scale: {0.06,0.13,0.105} color: #ad511b Bloom: {color: #ff9800, intensity: 0} NoShadowCast }
+                IndicatorLamp(side: side) { position: {end*1.5,0.51,side*0.54} scale: {0.06,0.13,0.105} NoShadowCast }
             }
             Cube { position: {side*1.5,0.315,0} scale: {0.08,0.11,1.068} color: #384254 NoShadowCast }
         }
@@ -96,7 +94,10 @@ prefab TaxiCar : Sedan(p: #ffc327) {
     Cube { position: {0,0.52,0} scale: {2.54,0.1,1.23} color: #243444 }
 }
 
-prefab Transit(len: f32, paint: Color) : Chassis(len: len,width: 1.58,height: 0.54,paint: paint,cruise: 5.8,power: 1.18) {
+// A bus starts at its first stop.
+prefab Transit(len: f32, start: Stop, paint: Color = LINE_PAINT[start.line - 1]) : Chassis(len: len,width: 1.58,height: 0.54,paint: paint,cruise: 5.8,power: 1.18) {
+    Service: {start.line}
+    Departure: {start.x, start.z, start.dir}
     Pane { position: {0,1.31,0} scale: {len-0.03,1.08,1.55} color: #1c364b }
     Cube { position: {0,1.91,0} scale: {len,0.18,1.58} color: paint }
     Trim { position: {-0.44,2.08,0} scale: {1.92,0.17,1.14} }
@@ -112,34 +113,30 @@ prefab PanelDoor(at: f32, side: f32) : Cube {
     color: #e8eeee
     Pane { position: {0,0.13,0.57} scale: {0.8,0.62,0.15} }
 }
-prefab CityBus(paint: Color) : Transit(len: 6.4, paint: paint) {
+prefab CityBus(start: Stop) : Transit(len: 6.4, start: start) {
     for side in [-1,1] {
         PanelDoor(at: 2.66,side: side) {}
         PanelDoor(at: -0.56,side: side) {}
     }
 }
-prefab MiniBus(paint: Color) : Transit(len: 4.65, paint: paint) {
+prefab MiniBus(start: Stop) : Transit(len: 4.65, start: start) {
     for side in [-1,1] { PanelDoor(at: 1.84,side: side) {} }
 }
 
+const BUS_STARTS = [
+    Stop {3, 2, Dir.East, 1}, Stop {7, 2, Dir.East, 1}, Stop {8, 5, Dir.West, 1}, Stop {4, 5, Dir.West, 1},
+    Stop {0, 0, Dir.East, 2}, Stop {7, 0, Dir.East, 2}, Stop {11, 3, Dir.South, 2},
+    Stop {11, 13, Dir.West, 2}, Stop {4, 13, Dir.West, 2}, Stop {0, 8, Dir.North, 2},
+    Stop {4, 4, Dir.East, 3}, Stop {7, 4, Dir.South, 3}, Stop {7, 8, Dir.West, 3}, Stop {4, 8, Dir.North, 3},
+];
 prefab MotorPool(origin: Vec3 = Vec3 {}) : Spatial {
     PoolOrigin: {origin}
     VehicleDetails: {}
     for i in 0..DETAIL_COUNT { DetailRig {} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {3, 2, Dir.East} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {7, 2, Dir.East} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {8, 5, Dir.West} }
-    CityBus(paint: #ed4a39) { Service: {1} Departure: {4, 5, Dir.West} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {0, 0, Dir.East} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {7, 0, Dir.East} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {11, 3, Dir.South} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {11, 13, Dir.West} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {4, 13, Dir.West} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {0, 8, Dir.North} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 4, Dir.East} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 4, Dir.South} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {7, 8, Dir.West} }
-    MiniBus(paint: #10b288) { Service: {3} Departure: {4, 8, Dir.North} }
+    // Line C runs minibuses.
+    for start in BUS_STARTS {
+        if start.line == 3 { MiniBus(start: start) {} } else { CityBus(start: start) {} }
+    }
     for i in 0..12 {
         for paint in [#ef5541,#f3ebd7,#4275ae,#2f9e89,#454e62] {
             CityCar(p: paint) {}

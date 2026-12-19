@@ -5,7 +5,6 @@ use kit;
 struct Span(index: f32)
 // Traffic may enter the span: no lift is due before a car can clear it.
 struct Barrier(clear: bool = true)
-query Spans(s: Signal, b: Barrier, span: Span)
 const DECK_RISE: f32 = 2.64;
 
 prefab Steel : Cube { color: #23465d }
@@ -123,12 +122,10 @@ system LiftBridges {
     if forced {
         warning_time += step;
         if warning_time > 7 { manual_lift = min(4, manual_lift + step); }
-    }
-    else { warning_time = 0; manual_lift = max(0, manual_lift - step); }
-    mut floor: f32 = manual_lift;
-    if forced { floor = max(floor, WARN); }
+    } else { warning_time = 0; manual_lift = max(0, manual_lift - step); }
+    let floor = if forced { max(manual_lift, WARN) } else { manual_lift };
     let now = (time.elapsed.seconds() % 312) as f32;
-    for &mut s, &mut b, span in Spans {
+    for &mut s: Signal, &mut b: Barrier, span: Span {
         let east = now - 12 * span.index;
         let west = now - 12 * (11 - span.index);
         s.value = max(floor, max(reservation(east), reservation(west)));

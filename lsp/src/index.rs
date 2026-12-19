@@ -972,6 +972,14 @@ impl<'a, 's> Walk<'a, 's> {
                     }
                     self.ix.type_name(self.name_text(relation))
                 }
+                Selector::Lookup {
+                    component,
+                    relation,
+                } => {
+                    self.global(component, Want::Component, |_| Role::Term);
+                    self.global(relation, Want::Relation, |_| Role::PairRelation);
+                    self.ix.type_name(self.name_text(component))
+                }
             };
             if let Some(binding) = term.binding {
                 self.note(binding, |_| Role::NewName);
@@ -1003,7 +1011,10 @@ impl<'a, 's> Walk<'a, 's> {
                     continue;
                 }
                 let selector_ty = match term.selector {
-                    Selector::Name(name) => self.ix.type_name(self.name_text(name)),
+                    Selector::Name(name)
+                    | Selector::Lookup {
+                        component: name, ..
+                    } => self.ix.type_name(self.name_text(name)),
                     Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
                 };
                 if let Some(binding) = term.binding {
@@ -1125,6 +1136,26 @@ impl<'a, 's> Walk<'a, 's> {
         listed
     }
 
+    fn patterns(&mut self, patterns: recs::syntax::ast::List<Pattern>, ty: Type) {
+        let owner = match ty {
+            Type::Enum(id) if id.index() < self.ix.defs.len() => Some(id.index() as DefId),
+            _ => None,
+        };
+        for pattern in self.ast.patterns(patterns).to_vec() {
+            match pattern {
+                Pattern::Variant(name) => {
+                    let text = self.name_text(name);
+                    let target = owner
+                        .and_then(|owner| self.ix.member(owner, text))
+                        .map_or(Target::Unresolved, Target::Def);
+                    self.push(sp(name.span), target, Access::Read, Want::Value);
+                }
+                Pattern::Value(expr) => self.expr(expr, Ctx::value(ty)),
+                Pattern::Wildcard(_) => {}
+            }
+        }
+    }
+
     fn scene_items(&mut self, items: &[SceneItem], end: u32) {
         for item in items {
             match item {
@@ -1182,6 +1213,11 @@ impl<'a, 's> Walk<'a, 's> {
                     );
                     self.scene_items(children, end);
                     self.scope.truncate(mark);
+                }
+                SceneItem::If(condition, then, otherwise) => {
+                    self.expr(*condition, Ctx::value(Type::Bool));
+                    self.scene_items(then, end);
+                    self.scene_items(otherwise, end);
                 }
             }
         }
@@ -1399,24 +1435,8 @@ impl<'a, 's> Walk<'a, 's> {
             } => {
                 self.expr(scrutinee, Ctx::value(Type::Error));
                 let ty = self.type_of(scrutinee);
-                let owner = match ty {
-                    Type::Enum(id) if id.index() < self.ix.defs.len() => Some(id.index() as DefId),
-                    _ => None,
-                };
                 for arm in self.ast.arms(arms).to_vec() {
-                    for pattern in self.ast.patterns(arm.patterns).to_vec() {
-                        match pattern {
-                            Pattern::Variant(name) => {
-                                let text = self.name_text(name);
-                                let target = owner
-                                    .and_then(|owner| self.ix.member(owner, text))
-                                    .map_or(Target::Unresolved, Target::Def);
-                                self.push(sp(name.span), target, Access::Read, Want::Value);
-                            }
-                            Pattern::Value(expr) => self.expr(expr, Ctx::value(ty)),
-                            Pattern::Wildcard(_) => {}
-                        }
-                    }
+                    self.patterns(arm.patterns, ty);
                     self.block(arm.body);
                 }
             }
@@ -1501,7 +1521,10 @@ impl<'a, 's> Walk<'a, 's> {
                 continue;
             }
             let selector_ty = match term.selector {
-                Selector::Name(name) => self.ix.type_name(self.name_text(name)),
+                Selector::Name(name)
+                | Selector::Lookup {
+                    component: name, ..
+                } => self.ix.type_name(self.name_text(name)),
                 Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
             };
             if term.binding.is_some() {
@@ -1666,6 +1689,14 @@ impl<'a, 's> Walk<'a, 's> {
                 self.expr(condition, Ctx::value(Type::Bool));
                 self.expr(then, Ctx::value(ctx.expect));
                 self.expr(otherwise, Ctx::value(ctx.expect));
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.expr(scrutinee, Ctx::value(Type::Error));
+                let ty = self.type_of(scrutinee);
+                for arm in self.ast.value_arms(arms).to_vec() {
+                    self.patterns(arm.patterns, ty);
+                    self.expr(arm.value, Ctx::value(ctx.expect));
+                }
             }
             Expr::ArrayFor {
                 index,
@@ -2032,6 +2063,7 @@ impl<'a, 's> Walk<'a, 's> {
                 "delta" => Target::Builtin(Builtin::Delta),
                 "elapsed" => Target::Builtin(Builtin::Elapsed),
                 "step" => Target::Builtin(Builtin::Step),
+                "since" => Target::Builtin(Builtin::Since),
                 _ => Target::Unresolved,
             }
         } else if let Some(record) = self.ix.record(base_ty) {

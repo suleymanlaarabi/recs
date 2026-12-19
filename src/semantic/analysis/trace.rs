@@ -425,7 +425,7 @@ impl Pass<'_> {
                 return;
             }
             Operation::Variant { state, .. } => EffectKind::State(state),
-            Operation::Time { elapsed } => EffectKind::Time { elapsed },
+            Operation::Time { elapsed, .. } => EffectKind::Time { elapsed },
             Operation::QueryRows { query, .. } => {
                 self.scan(owner, query, site);
                 if let Some(check) = value.runtime_check() {

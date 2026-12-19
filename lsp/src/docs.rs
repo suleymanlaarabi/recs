@@ -202,6 +202,10 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "time.step: duration",
             "The constant cadence period of a periodic system, handler or enclosing phase.",
         ),
+        Builtin::Since => (
+            "fn time.since(System) -> duration",
+            "The simulation time since the last deadline of a periodic system. Interpolate state stepped by that system with it.",
+        ),
         Builtin::Seconds => (
             "fn seconds(self: duration) -> f64",
             "The duration in seconds as `f64`. Convert explicitly with `as f32` when needed.",

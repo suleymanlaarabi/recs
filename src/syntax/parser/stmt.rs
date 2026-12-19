@@ -205,7 +205,42 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    fn pattern(&mut self) -> Parsed<Pattern> {
+    /// `match value { A | B => x, _ => y }`. Commas separate the arms.
+    pub(super) fn match_expr(&mut self, start: u32) -> Parsed<ExprId> {
+        let scrutinee = self.header_expr(false)?;
+        self.require(Kind::LBrace, "expected { before the match arms")?;
+        let mark = self.ast.value_arms.mark();
+        while !self.eat(Kind::RBrace) {
+            if self.at(Kind::Eof) {
+                return self.expected("expected } to close the match");
+            }
+            let arm_start = self.current.start;
+            let patterns = self.ast.patterns.mark();
+            loop {
+                let pattern = self.pattern()?;
+                self.ast.patterns.push(pattern);
+                if !self.eat(Kind::Pipe) {
+                    break;
+                }
+            }
+            let patterns = self.ast.patterns.finish(patterns);
+            self.require(Kind::FatArrow, "expected => after the patterns")?;
+            let value = self.expr()?;
+            if !self.at(Kind::RBrace) {
+                self.require(Kind::Comma, "expected , after the arm")?;
+            }
+            let span = self.span_from(arm_start);
+            self.ast.value_arms.push(ValueArm {
+                span,
+                patterns,
+                value,
+            });
+        }
+        let arms = self.ast.value_arms.finish(mark);
+        Ok(self.expression_node(start, Expr::Match { scrutinee, arms }))
+    }
+
+    pub(super) fn pattern(&mut self) -> Parsed<Pattern> {
         if self.at(Kind::Name) && !matches!(self.next.kind, Kind::Dot | Kind::LParen) {
             let token = self.bump();
             let name = self.intern(token);

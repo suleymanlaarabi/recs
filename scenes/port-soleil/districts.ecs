@@ -54,7 +54,7 @@ prefab Backstop : Spatial {
 }
 
 prefab Court(sideline: f32 = -1, offset: f32 = 0) : Spatial {
-    StreetGame(offset: offset,sideline: sideline) {}
+    StreetGame(offset: offset, sideline: sideline) {}
     Cube { position: {0, 0.025, 0} scale: {10.64, 0.05, 20.7} color: #ab4434 }
     Pane { position: {0, 0.057, 0} scale: {10, 0.018, 18.66} color: #e67449 }
     Cylinder { position: {0, 0.071, 0} scale: {2.4, 0.016, 2.4} color: #167296 NoShadowCast }
@@ -90,8 +90,15 @@ prefab Court(sideline: f32 = -1, offset: f32 = 0) : Spatial {
     }
 }
 
+// A bus shelter on the corner sidewalk, facing the street.
+prefab CornerShelter : Shelter {
+    position: {-3.1, 0, -12.38}
+    rotation: {0, 180deg, 0}
+    scale: 0.67
+}
+
 prefab Plaza : Block {
-    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    CornerShelter {}
     for x in [-7, 7] {
         for z in [-7, 7] {
             Cube { position: {x, 0.09, z} scale: {7, 0.18, 7} color: #83b943 }
@@ -111,7 +118,7 @@ prefab Plaza : Block {
 }
 
 prefab Chimney : Spatial {
-    ParticleEmitter { position: {0,0.52,0} color: #ebf0ec WindDriven: {} }
+    ParticleEmitter { position: {0, 0.52, 0} color: #ebf0ec WindDriven: {} }
     Cube { position: {0, -1.08, 0} scale: {0.74, 2.16, 0.78} color: #aa4933 }
     for y in [-0.74, -0.46, -0.18] {
         Cube { position: {0, y, 0} scale: {0.76, 0.04, 0.8} color: #da8564 }
@@ -172,7 +179,7 @@ prefab Arcade : Spatial {
 }
 
 prefab Terrace(const height: u32, tint: Color) : Block {
-    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    CornerShelter {}
     Flats(floors: height, paint: tint) { position: {-6, 0, -6} rotation: {0, 180deg, 0} }
     Balcony(rows: 4, wall: #f48950) { position: {6, 0, -6} rotation: {0, 90deg, 0} }
     Flats(floors: 3, paint: #ffc465) { position: {-6, 0, 6} }
@@ -180,7 +187,7 @@ prefab Terrace(const height: u32, tint: Color) : Block {
 }
 
 prefab Business(const high: u32, tint: Color) : Block {
-    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    CornerShelter {}
     Tower(levels: high, glass: tint, frame: #364766) { position: {-6, 0, -6} }
     Tower(levels: 7, frame: #ffc756) { position: {6, 0, -6} }
     Flats(floors: 5, paint: #dc6442) { position: {-6, 0, 6} }
@@ -351,13 +358,6 @@ prefab CanalRail : Spatial {
     }
 }
 
-prefab BoulevardLight : Spatial {
-    Pane { position: {0, 2.1, 0} scale: {0.18, 4.2, 0.18} }
-    Pane { position: {0, 4.36, 0.68} rotation: {-16deg, 0, 0} scale: {0.14, 0.18, 1.58} }
-    Glow { position: {0, 4.48, 1.6} scale: {0.48, 0.2, 1.1} }
-    PointLight { position: {0, 4, 1.6} color: #ffe79d intensity: 1.4 range: 2.6 }
-}
-
 prefab MarketHall(tile: Color) : Spatial {
     for x in [-6, 0, 6] {
         GabledRoof(span: 6, depth: 9, rise: 2, fascia: 0.3, tile: tile) { position: {x, 3.85, 0} }
@@ -409,7 +409,7 @@ prefab OldTown(brick: Color, tile: Color) : Block {
 }
 
 prefab Campus(tint: Color, const levels: u32) : Block {
-    Shelter { position: {-3.1, 0, -12.38} scale: 0.67 rotation: {0, 180deg, 0} }
+    CornerShelter {}
     Tower(levels: levels, glass: tint) { position: {6, 0, -6} }
     Balcony(rows: 4, wall: tint) { position: {-6, 0, -6} }
     for x in [-6, 6] {
@@ -471,39 +471,39 @@ prefab Docks(paint: Color) : Block {
 }
 
 prefab Lido(tile: Color) : Block {
-    Cube { position: {-3,0.075,0} scale: {14,0.15,21} color: #3895ae }
-    PoolWater { position: {-3,0.25,0} scale: {12,1,19} }
-    for side in [-1,1] {
-        Trim { position: {-3,0.235,side*10} scale: {14,0.17,1} }
-        Trim { position: {-3+side*6.5,0.235,0} scale: {1,0.17,19} }
+    Cube { position: {-3, 0.075, 0} scale: {14, 0.15, 21} color: #3895ae }
+    PoolWater { position: {-3, 0.25, 0} scale: {12, 1, 19} }
+    for side in [-1, 1] {
+        Trim { position: {-3, 0.235, side * 10} scale: {14, 0.17, 1} }
+        Trim { position: {-3 + side * 6.5, 0.235, 0} scale: {1, 0.17, 19} }
         for i in 0..4 {
-            Cube { position: {-7.5+i*3,0.35,side*10} scale: {0.72,0.06,0.48} color: tile }
+            Cube { position: {-7.5 + i * 3, 0.35, side * 10} scale: {0.72, 0.06, 0.48} color: tile }
         }
     }
-    for x in [-6,-3,0] {
-        Pane { position: {x,0.27,0} scale: {0.034,0.034,19} }
+    for x in [-6, -3, 0] {
+        Pane { position: {x, 0.27, 0} scale: {0.034, 0.034, 19} }
         for i in 0..19 {
-            Sphere { position: {x,0.27,i-9.25} scale: {0.146,0.146,0.46} color: tile NoShadowCast }
-            Sphere { position: {x,0.27,i-8.75} scale: {0.146,0.146,0.46} color: #fff7dd NoShadowCast }
+            Sphere { position: {x, 0.27, i - 9.25} scale: {0.146, 0.146, 0.46} color: tile NoShadowCast }
+            Sphere { position: {x, 0.27, i - 8.75} scale: {0.146, 0.146, 0.46} color: #fff7dd NoShadowCast }
         }
     }
     for i in 0..3 {
         Spatial {
-            position: {-7.5+i*3,0,-9.5}
-            Lap(who: 1+i*4,length: 19,period: 24+i*2,offset: 2+i*7) {}
+            position: {-7.5 + i * 3, 0, -9.5}
+            Lap(who: 1 + i * 4, length: 19, period: 24 + i * 2, offset: 2 + i * 7) {}
         }
     }
     Spatial {
-        position: {1.5,0,9.5} rotation: {0,180deg,0}
-        Lap(who: 11,length: 19,period: 34,offset: 3,visitor: true) {}
+        position: {1.5, 0, 9.5} rotation: {0, 180deg, 0}
+        Lap(who: 11, length: 19, period: 34, offset: 3, visitor: true) {}
     }
     for z in [-7, -2, 3, 8] {
         Cylinder { position: {7, 1.11, z} scale: {0.1, 2.22, 0.1} color: #825535 }
         Cone { position: {7, 2.36, z} scale: {3.8, 0.79, 3.8} color: tile }
     }
     for i in 0..4 {
-        Lounger(canvas: tile,who: i*4+3) { position: {8.3,0,-7+i*5} }
-        Lounger(canvas: tile,who: [20u32,6u32,18u32,20u32][i]) { position: {5.7,0,-7+i*5} }
+        Lounger(canvas: tile, who: i * 4 + 3) { position: {8.3, 0, -7 + i * 5} }
+        Lounger(canvas: tile, who: [20u32, 6u32, 18u32, 20u32][i]) { position: {5.7, 0, -7 + i * 5} }
     }
 }
 
@@ -544,7 +544,7 @@ prefab LoadingBay : Spatial {
 }
 
 prefab Foundry(brick: Color, steel: Color) : Block {
-    ParticleEmitter { position: {8,14.32,-6} color: #b9c5cb lifetime: 6 rise: 1.54 size: 1.3 end_size: 4.9 spread: 0.92 opacity: 0.51 WindDriven: {} }
+    ParticleEmitter { position: {8, 14.32, -6} color: #b9c5cb lifetime: 6 rise: 1.54 size: 1.3 end_size: 4.9 spread: 0.92 opacity: 0.51 WindDriven: {} }
     for x in [-8, -3, 2] {
         Cylinder { position: {x, 4, -6} scale: {4.6, 8, 4.6} color: #d3ded7 }
         Cone { position: {x, 8.8, -6} scale: {4.8, 1.6, 4.8} color: steel }
@@ -632,7 +632,7 @@ prefab Fairground : Block {
         Bench { position: {x, 0, 2} }
         Kiosk(canvas: #e94367, fruit: #713e9b) { position: {x, 0, 7} }
     }
-    Carousel { position: {0,0,6} }
+    Carousel { position: {0, 0, 6} }
 }
 
 prefab NetCord : Cube { color: #e6f4f3 NoShadowCast }
@@ -673,9 +673,9 @@ prefab FootballGround(offset: f32 = 0) : Block {
         Football
         scale: 0.26
         color: #fffdf6
-        for side in [-1,1] {
-            Cube { position: {0,side*0.48,0} scale: {0.24,0.048,0.24} color: #243450 }
-            Cube { position: {side*0.48,0,0} scale: {0.048,0.24,0.24} color: #243450 }
+        for side in [-1, 1] {
+            Cube { position: {0, side * 0.48, 0} scale: {0.24, 0.048, 0.24} color: #243450 }
+            Cube { position: {side * 0.48, 0, 0} scale: {0.048, 0.24, 0.24} color: #243450 }
         }
     }
     for i in 0..5 {
@@ -697,8 +697,8 @@ prefab FootballGround(offset: f32 = 0) : Block {
             for i in 0..4 {
                 Cube { position: {0, 0.2 + i * 0.2, 7 + i} scale: {16, 0.4 + i * 0.4, 1} color: #566a87 }
                 for k in 0..6 {
-                    Supporter(look: PEOPLE[(i as u32*7+k as u32*3)%20],pitch: self) {
-                        position: {[-6.85,-5.43,-1.88,1.67,5.15,6.84][k] as f32,0.6+i*0.4,6.94+i}
+                    Supporter(look: PEOPLE[(i as u32 * 7 + k as u32 * 3) % 20], pitch: self) {
+                        position: {[-6.85, -5.43, -1.88, 1.67, 5.15, 6.84][k] as f32, 0.6 + i * 0.4, 6.94 + i}
                     }
                 }
                 for x in [-6, -2, 2, 6] {

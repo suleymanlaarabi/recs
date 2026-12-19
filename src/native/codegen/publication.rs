@@ -245,12 +245,52 @@ impl C<'_, '_> {
         }
     }
 
-    pub(super) fn store_value(&mut self, place: usize, address: &str, input: Temp, span: Span) {
+    /// Store a value and signal the change. Storing a value equal to the
+    /// current one signals nothing: observers and the renderer stay clean.
+    pub(super) fn store_value(
+        &mut self,
+        place: usize,
+        address: &str,
+        input: Temp,
+        span: Span,
+        dirty: u16,
+    ) {
+        let writes = self
+            .module
+            .host
+            .writes
+            .get(&place)
+            .map_or(&[][..], Vec::as_slice);
+        self.check_feedback_store(place, address, span);
+        let ty = self.module.ty(input);
+        let tracked = !writes.is_empty() || dirty != 0;
+        if tracked {
+            let same = self.derived_equal(ty, address, &t(input));
+            self.line(format_args!("{{"));
+            self.indent += 1;
+            self.line(format_args!("const bool recs_same = {same};"));
+        }
+        self.drop_value(ty, address);
+        self.line(format_args!("{address} = {};", t(input)));
+        if tracked {
+            self.line(format_args!("if (!recs_same) {{"));
+            self.indent += 1;
+        }
+        self.store_signals(place, address, span);
+        if dirty != 0 {
+            self.line(format_args!("eng_dirty |= {dirty}u;"));
+        }
+        if tracked {
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
+    }
+
+    fn store_signals(&mut self, place: usize, address: &str, span: Span) {
         let host = &self.module.host;
         let writes = host.writes.get(&place).map_or(&[][..], Vec::as_slice);
-        self.check_feedback_store(place, address, span);
-        self.drop_value(self.module.ty(input), address);
-        self.line(format_args!("{address} = {};", t(input)));
         use crate::native::publication::ProjectionWriteHandle;
         let handle = host.projection_write_handles.get(&place);
         let mut routes = 0;
@@ -433,6 +473,10 @@ impl C<'_, '_> {
                 Type::String => {
                     self.use_equal(ty);
                     format!("recs_equal_string({left}, {right})")
+                }
+                Type::Array(id) => {
+                    self.use_equal(ty);
+                    format!("recs_equal_a{}(&{left}, &{right})", id.index())
                 }
                 _ => format!("{left} == {right}"),
             };

@@ -14,7 +14,7 @@ prefab Condenser(const speed: u32 = 1) : Spatial {
 }
 
 // A motor cycle lasts 29 seconds: 22 seconds of run, then a rest. The run
-// ends on a whole revolution, so a parked fan skips its transform write.
+// ends on a whole revolution, so the next cycle starts from the parked pose.
 tag Fan()
 prefab Impeller(const speed: u32) : Spatial {
     Fan
@@ -39,13 +39,13 @@ prefab Impeller(const speed: u32) : Spatial {
     }
 }
 prefab Extractor : Spatial {
-    Cylinder { scale: {1.55,0.18,1.55} color: #3c5163 }
-    Cylinder { position: {0,0.1,0} scale: {1.34,0.04,1.34} color: #152938 }
-    Impeller(speed: 2) { position: {0,-0.87,0} }
+    Cylinder { scale: {1.55, 0.18, 1.55} color: #3c5163 }
+    Cylinder { position: {0, 0.1, 0} scale: {1.34, 0.04, 1.34} color: #152938 }
+    Impeller(speed: 2) { position: {0, -0.87, 0} }
 }
 query FanCycles(c: Cycle, Fan)
 system StaggerFans in Startup {
     for i, &mut c in FanCycles {
-        c.offset = ((i as f32)*7.13) % 29;
+        c.offset = (i as f32 * 7.13) % 29;
     }
 }

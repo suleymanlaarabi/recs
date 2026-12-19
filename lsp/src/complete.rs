@@ -1513,6 +1513,10 @@ impl Collector<'_> {
                 item.detail = Some(": duration".into());
                 item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
             }
+            let (signature, doc) = docs::builtin(Builtin::Since);
+            let item = self.add("since", CompletionItemKind::METHOD, 870);
+            item.detail = Some("(System) -> duration".into());
+            item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
             return;
         }
         if let Some(state) = state {

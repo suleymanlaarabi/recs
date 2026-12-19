@@ -181,15 +181,6 @@ impl Checker<'_, '_> {
     ) -> Flow {
         let value = self.owned(scrutinee, None, false);
         let ty = self.get(value).ty;
-        let variants = match ty {
-            Type::Enum(id) => Some((id, self.hir.declarations[id.index()].variants.len())),
-            Type::Int { .. } | Type::Bool | Type::Error => None,
-            _ => {
-                let label = self.type_label(ty).into_owned();
-                self.error("E346", span, format!("cannot match on {label}"));
-                None
-            }
-        };
         self.scope.enter();
         let local = self.bind(
             binding,
@@ -202,18 +193,90 @@ impl Checker<'_, '_> {
         );
         let exit = self.leaving(span, after, self.scope.marks.len() - 1);
         let arms = self.ast.arms(arms);
+        let (tests, exhaustive, wildcard) =
+            self.match_patterns(span, ty, arms.iter().map(|arm| (arm.span, arm.patterns)));
+        let tests: Vec<_> = arms
+            .iter()
+            .zip(tests)
+            .map(|(arm, (patterns, unconditional))| (arm, patterns, unconditional))
+            .collect();
+        // Without a wildcard, a failed last test leaves the match.
+        let last = tests.len().saturating_sub(1);
+        let mut next = self.flow(span, Flow::End);
+        let first = next;
+        for (index, (arm, patterns, unconditional)) in tests.into_iter().enumerate() {
+            let start = self.flow(arm.span, Flow::End);
+            self.block(arm.body, start, exit);
+            if unconditional || (exhaustive && index == last && wildcard.is_none()) {
+                self.patch(next, Flow::Jump(start));
+                next = self.flow(span, Flow::End);
+                break;
+            }
+            for pattern in patterns {
+                let read = self.value(
+                    self.get(pattern).span,
+                    ty,
+                    Place::Addressable {
+                        mutable: false,
+                        alias: false,
+                    },
+                    Operation::Local(local),
+                );
+                let span = self.get(pattern).span;
+                let condition = self.value(
+                    span,
+                    Type::Bool,
+                    Place::Owned,
+                    Operation::Binary(Binary::Equal, read, pattern),
+                );
+                let no = self.flow(span, Flow::End);
+                self.patch(
+                    next,
+                    Flow::Branch {
+                        condition,
+                        yes: start,
+                        no,
+                    },
+                );
+                next = no;
+            }
+        }
+        self.patch(next, Flow::Jump(exit));
+        self.scope.leave();
+        Flow::Bind(local, value, first)
+    }
+
+    /// Resolve the patterns of each arm against the scrutinee type. Report
+    /// unreachable arms, duplicates and missing variants. Returns the tested
+    /// values of each arm and whether it is unconditional, whether the enum
+    /// arms are exhaustive, and the first wildcard.
+    pub(super) fn match_patterns(
+        &mut self,
+        span: Span,
+        ty: Type,
+        arms: impl Iterator<Item = (Span, List<Pattern>)>,
+    ) -> (Vec<(Vec<ValueId>, bool)>, bool, Option<Span>) {
+        let variants = match ty {
+            Type::Enum(id) => Some((id, self.hir.declarations[id.index()].variants.len())),
+            Type::Int { .. } | Type::Bool | Type::Error => None,
+            _ => {
+                let label = self.type_label(ty).into_owned();
+                self.error("E346", span, format!("cannot match on {label}"));
+                None
+            }
+        };
         let mut covered = vec![false; variants.map_or(0, |(_, count)| count)];
         let mut wildcard = None;
-        let mut tests = Vec::with_capacity(arms.len());
-        for arm in arms {
+        let mut tests = Vec::new();
+        for (arm_span, arm_patterns) in arms {
             if let Some(previous) = wildcard {
                 self.diagnostics.push(
-                    Diagnostic::new("E346", arm.span, "this arm is unreachable")
+                    Diagnostic::new("E346", arm_span, "this arm is unreachable")
                         .note(previous, "the wildcard arm above matches every value"),
                 );
             }
             let mut patterns = Vec::new();
-            for &pattern in self.ast.patterns(arm.patterns) {
+            for &pattern in self.ast.patterns(arm_patterns) {
                 match pattern {
                     Pattern::Wildcard(span) => {
                         wildcard.get_or_insert(span);
@@ -265,7 +328,7 @@ impl Checker<'_, '_> {
                     }
                 }
             }
-            tests.push((arm, patterns, wildcard.is_some()));
+            tests.push((patterns, wildcard.is_some()));
         }
         let exhaustive = variants.is_some() && covered.iter().all(|&done| done);
         if wildcard.is_none() && !exhaustive && ty != Type::Error {
@@ -286,50 +349,7 @@ impl Checker<'_, '_> {
             };
             self.error("E346", span, message);
         }
-        // Without a wildcard, a failed last test leaves the match.
-        let last = tests.len().saturating_sub(1);
-        let mut next = self.flow(span, Flow::End);
-        let first = next;
-        for (index, (arm, patterns, unconditional)) in tests.into_iter().enumerate() {
-            let start = self.flow(arm.span, Flow::End);
-            self.block(arm.body, start, exit);
-            if unconditional || (exhaustive && index == last && wildcard.is_none()) {
-                self.patch(next, Flow::Jump(start));
-                next = self.flow(span, Flow::End);
-                break;
-            }
-            for pattern in patterns {
-                let read = self.value(
-                    self.get(pattern).span,
-                    ty,
-                    Place::Addressable {
-                        mutable: false,
-                        alias: false,
-                    },
-                    Operation::Local(local),
-                );
-                let span = self.get(pattern).span;
-                let condition = self.value(
-                    span,
-                    Type::Bool,
-                    Place::Owned,
-                    Operation::Binary(Binary::Equal, read, pattern),
-                );
-                let no = self.flow(span, Flow::End);
-                self.patch(
-                    next,
-                    Flow::Branch {
-                        condition,
-                        yes: start,
-                        no,
-                    },
-                );
-                next = no;
-            }
-        }
-        self.patch(next, Flow::Jump(exit));
-        self.scope.leave();
-        Flow::Bind(local, value, first)
+        (tests, exhaustive, wildcard)
     }
 
     /// `place += value` on a struct calls its `+` operator. The place is a
@@ -370,7 +390,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn pure_place(&self, id: ExprId) -> bool {
+    pub(super) fn pure_place(&self, id: ExprId) -> bool {
         match self.ast.expression(id).kind {
             Expr::Name(_) => true,
             Expr::Group(inner) | Expr::Member { base: inner, .. } => self.pure_place(inner),
@@ -539,7 +559,7 @@ impl Checker<'_, '_> {
                 self.scope.enter();
                 let mut ordinal = None;
                 let mut end = after;
-                let (query, locals) = match query {
+                let (query, locals, lookups) = match query {
                     Some(name) => {
                         let id = self.expect_decl(name, "a named query", |kind| {
                             matches!(kind, Decl::Query { .. })
@@ -584,11 +604,13 @@ impl Checker<'_, '_> {
                         } else {
                             self.arity(name.span, names.len(), bindings);
                         }
-                        (query, self.bind_query_modes(query, names))
+                        let (locals, lookups) = self.bind_query_modes(query, names);
+                        (query, locals, lookups)
                     }
                     None => {
                         let (query, names) = self.query_with_names(terms, false);
-                        (query, self.bind_query(query, names))
+                        let (locals, lookups) = self.bind_query(query, names);
+                        (query, locals, lookups)
                     }
                 };
                 let next = self.flow(span, Flow::End);
@@ -636,6 +658,34 @@ impl Checker<'_, '_> {
                 } else {
                     row
                 };
+                // A row whose pair target lacks a looked-up component is skipped.
+                // Skipping releases the row like `continue`.
+                let mut start = start;
+                let until = self.scope.point(self.scope.marks[scopes]);
+                for (value, alias) in lookups {
+                    let yes = self.flow(span, Flow::End);
+                    let no = match self.hir.locals[alias.index()].previous {
+                        Some(from) if Some(from) != until => self.flow(
+                            span,
+                            Flow::Leave {
+                                from,
+                                until,
+                                next,
+                            },
+                        ),
+                        _ => next,
+                    };
+                    self.patch(
+                        start,
+                        Flow::Present {
+                            value,
+                            alias,
+                            yes,
+                            no,
+                        },
+                    );
+                    start = yes;
+                }
                 self.block_in_scope(body, start, next);
                 self.scope.leave();
                 self.loops.pop();

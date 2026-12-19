@@ -1,30 +1,38 @@
-use animation;
+use engine;
 
-// Store the phase as a unit vector so each hull only needs dot products.
+// Hulls ride two swells. Each stores its phase as a unit vector, so its
+// heave (x) and roll (y) only need dot products with the swell phases.
 struct FloatMotion(wave: SinCos, height: f32, tilt: f32)
 query Bobbing(p: Transform3d, m: FloatMotion)
-system Swell {
-    let a = sin_cos(time_fraction(4.8) * 360deg);
-    let b = sin_cos(time_fraction(7.2) * 360deg);
-    for &mut p, m in Bobbing {
-        let heave = a.s * m.wave.c + a.c * m.wave.s;
-        let roll = b.c * m.wave.c - b.s * m.wave.s;
-        p.position.y = m.height * (0.72 * heave + 0.28 * roll);
-        p.rotation = rotation_euler(heave * m.tilt * 0.42, 0, roll * m.tilt);
-    }
-    for &mut p, rope in Lines {
-        let heave = a.s * rope.wave.c + a.c * rope.wave.s;
-        let roll = b.c * rope.wave.c - b.s * rope.wave.s;
-        let dy = rope.drop - rope.height * (0.72 * heave + 0.28 * roll);
-        p.rotation = rotation_euler(atan2(dy, rope.reach), 0, 0);
-        p.scale.z = sqrt(dy * dy + rope.reach * rope.reach);
-    }
-}
 
 // Keep the post end fixed while the far end follows the waterline.
 struct LineMotion(wave: SinCos, height: f32, reach: f32, drop: f32)
+query Lines(p: Transform3d, rope: LineMotion)
+
 prefab MooringLine(const shift: f32, height: f32, reach: f32, drop: f32) : Spatial {
     LineMotion: {sin_cos(shift), height, reach, drop}
     Pane { position: {0, 0, 0.5} scale: {0.07, 0.07, 1} }
 }
-query Lines(p: Transform3d, rope: LineMotion)
+
+inline fn swell_motion(a: SinCos, b: SinCos, w: SinCos) -> Vec2 {
+    return Vec2 {a.s * w.c + a.c * w.s, b.c * w.c - b.s * w.s};
+}
+
+inline fn swell_height(motion: Vec2) -> f32 {
+    return 0.72 * motion.x + 0.28 * motion.y;
+}
+
+system Swell {
+    let a = sin_cos(time_fraction(4.8) * 360deg);
+    let b = sin_cos(time_fraction(7.2) * 360deg);
+    for &mut p, m in Bobbing {
+        let s = swell_motion(a, b, m.wave);
+        p.position.y = m.height * swell_height(s);
+        p.rotation = rotation_euler(s.x * m.tilt * 0.42, 0, s.y * m.tilt);
+    }
+    for &mut p, rope in Lines {
+        let dy = rope.drop - rope.height * swell_height(swell_motion(a, b, rope.wave));
+        p.rotation = rotation_euler(atan2(dy, rope.reach), 0, 0);
+        p.scale.z = sqrt(dy * dy + rope.reach * rope.reach);
+    }
+}

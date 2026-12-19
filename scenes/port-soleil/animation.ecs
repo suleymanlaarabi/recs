@@ -1,7 +1,0 @@
-use engine;
-
-// Zero velocity at both endpoints, including the clamped holds.
-inline fn ease_span(t: f32, start: f32, duration: f32) -> f32 {
-    let u = clamp((t-start)/duration, 0, 1);
-    return u*u*(3-2*u);
-}

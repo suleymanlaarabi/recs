@@ -8,8 +8,8 @@ prefab Windmill(tile: Color) : Block {
     Cylinder { position: {-5, 7.4, -0.5} rotation: {90deg, 0, 0} scale: {1.32, 1.75, 1.32} color: #87472d }
     Spatial {
         position: {-5, 7.4, 0}
-        Rotor: {4deg,0.32}
-        Spin: {{0,0,1},22deg,13deg}
+        Rotor: {4deg, 0.32}
+        Spin: {{0, 0, 1}, 22deg, 13deg}
         for i in 0..4 {
             Spatial {
                 rotation: {0, 0, 24deg + i * 90deg}

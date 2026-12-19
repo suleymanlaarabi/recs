@@ -2,6 +2,8 @@ use engine;
 use road_network;
 
 // Road paint, signalized lanes and the street grid with its canal.
+const SEAWALL: Color = #d3c4a8;
+
 prefab RoadPaint : Trim { NoShadowCast }
 
 prefab Lane : Spatial {
@@ -23,10 +25,10 @@ prefab Streets : Spatial {
     }
     // Leave the two canal mouths open between the ends of the seawall.
     for side in [-1, 1] {
-        Cube { position: {0, -0.75, 32 + side * 212.7} scale: {366, 1.5, 4.6} color: #d3c4a8 }
+        Cube { position: {0, -0.75, 32 + side * 212.7} scale: {366, 1.5, 4.6} color: SEAWALL }
         Trim { position: {0, 0.16, 32 + side * 214.8} scale: {366, 0.32, 0.4} }
-        Cube { position: {side * 180.7, -0.75, -82.6} scale: {4.6, 1.5, 191.6} color: #d3c4a8 }
-        Cube { position: {side * 180.7, -0.75, 130.6} scale: {4.6, 1.5, 223.6} color: #d3c4a8 }
+        Cube { position: {side * 180.7, -0.75, -82.6} scale: {4.6, 1.5, 191.6} color: SEAWALL }
+        Cube { position: {side * 180.7, -0.75, 130.6} scale: {4.6, 1.5, 223.6} color: SEAWALL }
         Trim { position: {side * 182.8, 0.16, -82.6} scale: {0.4, 0.32, 191.6} }
         Trim { position: {side * 182.8, 0.16, 130.6} scale: {0.4, 0.32, 223.6} }
         CanalWater { position: {side * 183, -0.91, 16} rotation: {0, 0, side * -5.14deg} scale: {8.04, 1, 4.66} }
@@ -50,9 +52,9 @@ prefab Streets : Spatial {
             CanalRail { position: {-160 + i * 32, 0, bank} }
         }
     }
-    for row in [0,1,2,3,4,5,7,8,9,10,11,12,13] {
+    for row in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13] {
         for i in 0..street_count(row) {
-            Lane { position: {-160 + street_column(row,i as i32) as f32 * 32, 0, -176 + row * 32} rotation: {0,90deg,0} }
+            Lane { position: {-160 + street_column(row, i as i32) as f32 * 32, 0, -176 + row * 32} rotation: {0, 90deg, 0} }
         }
     }
 }

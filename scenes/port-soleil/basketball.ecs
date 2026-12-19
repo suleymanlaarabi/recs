@@ -3,42 +3,36 @@ use leisure;
 struct Possession(offset: f32, index: u32 = 0, t: f32 = 0, direction: f32 = 1, ball: Vec3 = Vec3 {0,0,0})
 struct Hooper(team: f32, lane: u32, stride: f32 = 0, control: f32 = 0, push: f32 = 0, shoot: f32 = 0, block: f32 = 0)
 tag Basketball()
-query Courts(play: Possession, cheer: Signal)
-query HoopPlayers(h: Hooper, p: Transform3d, g: Gesture, (ChildOf, as court))
-query Basketballs(p: Transform3d, Basketball, (ChildOf, as court))
 
 // Alternate ends every possession. A give-and-go, a cross-court skip
 // pass and a pump fake each put a different player in shooting position.
 struct SetPlay(receiver: u32, shooter: u32, marker: u32)
 const SETS = [SetPlay {1,0,0},SetPlay {2,1,2},SetPlay {2,2,1}];
-struct Spot(x: f32,z: f32)
-const TIP_OFF = [Spot {-0.75,-7.9},Spot {2,-4},Spot {-3.45,-5},
-                                Spot {0.75,-3},Spot {-2,-5},Spot {3.45,-6}];
+const TIP_OFF = [Vec2 {-0.75,-7.9},Vec2 {2,-4},Vec2 {-3.45,-5},
+                 Vec2 {0.75,-3},Vec2 {-2,-5},Vec2 {3.45,-6}];
 const OUTLET = [
-    [Spot {-1.35,-1.7},Spot {3.25,0.3},Spot {-3.9,1.3},Spot {-0.5,0.15},Spot {-2.9,2.1},Spot {2.6,1.65}],
-    [Spot {0.4,-1.4},Spot {3.8,1.2},Spot {-2.8,0.6},Spot {0.9,0.4},Spot {-2.1,2},Spot {2.65,2.3}],
-    [Spot {-1.6,-1.2},Spot {2.5,1.6},Spot {-3.9,0.4},Spot {-0.6,0.55},Spot {-3,1.8},Spot {2.8,3}]
+    [Vec2 {-1.35,-1.7},Vec2 {3.25,0.3},Vec2 {-3.9,1.3},Vec2 {-0.5,0.15},Vec2 {-2.9,2.1},Vec2 {2.6,1.65}],
+    [Vec2 {0.4,-1.4},Vec2 {3.8,1.2},Vec2 {-2.8,0.6},Vec2 {0.9,0.4},Vec2 {-2.1,2},Vec2 {2.65,2.3}],
+    [Vec2 {-1.6,-1.2},Vec2 {2.5,1.6},Vec2 {-3.9,0.4},Vec2 {-0.6,0.55},Vec2 {-3,1.8},Vec2 {2.8,3}]
 ];
 const CUT = [
-    [Spot {-0.6,2.35},Spot {2.1,3.8},Spot {-3.3,4.7},Spot {0.05,4.1},Spot {-2.1,5.5},Spot {1.8,5.2}],
-    [Spot {0.3,1.2},Spot {3.6,3.6},Spot {-2.1,3.9},Spot {0.6,3},Spot {-1.45,5},Spot {2.6,5.1}],
-    [Spot {0.2,2.9},Spot {3.85,4.4},Spot {-3.3,4.3},Spot {0.6,4.3},Spot {-2.8,5.4},Spot {2.7,5.5}]
+    [Vec2 {-0.6,2.35},Vec2 {2.1,3.8},Vec2 {-3.3,4.7},Vec2 {0.05,4.1},Vec2 {-2.1,5.5},Vec2 {1.8,5.2}],
+    [Vec2 {0.3,1.2},Vec2 {3.6,3.6},Vec2 {-2.1,3.9},Vec2 {0.6,3},Vec2 {-1.45,5},Vec2 {2.6,5.1}],
+    [Vec2 {0.2,2.9},Vec2 {3.85,4.4},Vec2 {-3.3,4.3},Vec2 {0.6,4.3},Vec2 {-2.8,5.4},Vec2 {2.7,5.5}]
 ];
 const FINISH = [
-    [Spot {-0.8,6.35},Spot {3.35,5.3},Spot {-3.8,6.6},Spot {0.24,6.95},Spot {-2.55,7},Spot {2.1,6.3}],
-    [Spot {-0.6,4.8},Spot {3.85,3.1},Spot {-3.4,6.8},Spot {0.75,6.4},Spot {-2,6.35},Spot {3.05,4.05}],
-    [Spot {-0.45,4.6},Spot {3.4,6.2},Spot {-1.85,5.6},Spot {0.8,6.9},Spot {-2.55,6.55},Spot {2.25,6.8}]
+    [Vec2 {-0.8,6.35},Vec2 {3.35,5.3},Vec2 {-3.8,6.6},Vec2 {0.24,6.95},Vec2 {-2.55,7},Vec2 {2.1,6.3}],
+    [Vec2 {-0.6,4.8},Vec2 {3.85,3.1},Vec2 {-3.4,6.8},Vec2 {0.75,6.4},Vec2 {-2,6.35},Vec2 {3.05,4.05}],
+    [Vec2 {-0.45,4.6},Vec2 {3.4,6.2},Vec2 {-1.85,5.6},Vec2 {0.8,6.9},Vec2 {-2.55,6.55},Vec2 {2.25,6.8}]
 ];
 
-fn between(a: Spot,b: Spot,u: f32) -> Spot {
-    return Spot {lerp(a.x,b.x,u),lerp(a.z,b.z,u)};
-}
-fn court_spot(k: u32,i: u32,t: f32) -> Spot {
-    if t < 2.5 { return between(TIP_OFF[i],OUTLET[k][i],smoothstep(0,2.5,t)); }
-    if t < 4.6 { return between(OUTLET[k][i],CUT[k][i],smoothstep(2.5,4.6,t)); }
-    if t < 6.2 { return between(CUT[k][i],FINISH[k][i],smoothstep(4.6,6.2,t)); }
-    let next = TIP_OFF[(i+3)%6];
-    return between(FINISH[k][i],Spot {-next.x,-next.z},smoothstep(6.88,8.48,t));
+// Court positions in attacking coordinates: the target hoop is at +Z.
+fn court_spot(k: u32,i: u32,t: f32) -> Vec2 {
+    if t < 2.5 { return lerp(TIP_OFF[i],OUTLET[k][i],smoothstep(0,2.5,t)); }
+    if t < 4.6 { return lerp(OUTLET[k][i],CUT[k][i],smoothstep(2.5,4.6,t)); }
+    if t < 6.2 { return lerp(CUT[k][i],FINISH[k][i],smoothstep(4.6,6.2,t)); }
+    // Jog back to the mirrored tip-off spot of the opposite team.
+    return lerp(FINISH[k][i],-TIP_OFF[(i+3)%6],smoothstep(6.88,8.48,t));
 }
 
 fn bounce(t: f32) -> f32 {
@@ -47,23 +41,20 @@ fn bounce(t: f32) -> f32 {
 }
 
 fn gather(k: u32,t: f32) -> f32 {
-    if k == 2 && t < 5.2 {
-        return 0.74*smoothstep(4.6,4.86,t)*(1-smoothstep(4.86,5.2,t));
-    }
-    return smoothstep(6.2,6.6,t);
+    return if k == 2 && t < 5.2 { 0.74*pulse(4.6,4.86,4.86,5.2,t) } else { smoothstep(6.2,6.6,t) };
 }
 
 // Rotate the ball with the shooting shoulder as the player squares up.
 fn hand(k: u32,i: u32,t: f32,push: f32,lift: f32) -> Vec3 {
     let spot = court_spot(k,i,t);
-    let facing = sin_cos(atan2(-spot.x,8.25-spot.z));
+    let facing = sin_cos(atan2(-spot.x,8.25-spot.y));
     let forward = 0.46-0.18*lift;
     return Vec3 {spot.x+0.253*facing.c+forward*facing.s,1.12-0.9*push+1.01*lift,
-                 spot.z+forward*facing.c-0.253*facing.s};
+                 spot.y+forward*facing.c-0.253*facing.s};
 }
 
 fn flight(a: Vec3,b: Vec3,u: f32,height: f32) -> Vec3 {
-    return Vec3 {lerp(a.x,b.x,u),lerp(a.y,b.y,u)+4*height*u*(1-u),lerp(a.z,b.z,u)};
+    return lerp(a,b,u) + Vec3 {0,4*height*u*(1-u),0};
 }
 
 fn ball_path(k: u32,t: f32) -> Vec3 {
@@ -74,6 +65,7 @@ fn ball_path(k: u32,t: f32) -> Vec3 {
         let b = hand(k,set.receiver,3.1,0,0);
         let u = (t-2.5)/0.6;
         if k == 0 {
+            // A bounce pass.
             let middle = Vec3 {(a.x+b.x)*0.5,0.22,(a.z+b.z)*0.5};
             if u < 0.5 { return flight(a,middle,u*2,0.12); }
             return flight(middle,b,u*2-1,0.12);
@@ -86,8 +78,7 @@ fn ball_path(k: u32,t: f32) -> Vec3 {
         return flight(hand(k,set.receiver,4.6,0,0),hand(k,set.shooter,5.2,0,0),(t-4.6)/0.6,0.86);
     }
     if t < 6.6 { return hand(k,set.shooter,t,bounce(min(t-5.2,1)),gather(k,t)); }
-    mut rim = Vec3 {0,3.129,8.25};
-    if k == 2 { rim = Vec3 {-0.15,3.27,8.06}; }
+    let rim = if k == 2 { Vec3 {-0.15,3.27,8.06} } else { Vec3 {0,3.129,8.25} };
     if t < 7.8 {
         return flight(hand(k,set.shooter,6.6,0,1),rim,(t-6.6)/1.2,1.76);
     }
@@ -102,86 +93,80 @@ fn ball_path(k: u32,t: f32) -> Vec3 {
 
 system PlayBasketball {
     let clock = (time.elapsed.seconds()%51) as f32;
-    for &mut play, &mut cheer in Courts {
-        let phase_time = (clock+play.offset)%51;
-        let possession = phase_time/8.5;
-        play.index = (possession as u32)%3;
-        play.direction = 1;
-        if (possession as u32)%2 == 1 { play.direction = -1; }
-        play.t = phase_time%8.5;
+    for &mut play: Possession, &mut cheer: Signal {
+        let elapsed = (clock+play.offset)%51;
+        let possession = (elapsed/8.5) as u32;
+        play.index = possession%3;
+        play.direction = if possession%2 == 1 { -1 } else { 1 };
+        play.t = elapsed%8.5;
         let ball = ball_path(play.index,play.t);
         play.ball = Vec3 {ball.x*play.direction,ball.y,ball.z*play.direction};
         let reaction = (play.t+1.25)%8.5;
-        cheer.value = smoothstep(0,0.6,reaction)*(1-smoothstep(0.65,1.55,reaction));
+        cheer.value = pulse(0,0.6,0.65,1.55,reaction);
         if play.index == 2 && play.t > 7 { cheer.value *= 0.37; }
         if play.index == 0 && play.t < 1 { cheer.value = 0; }
     }
-    for &mut p, court in Basketballs {
-        if let play = court[Possession] {
-            p.position = play.ball;
-            p.rotation = rotation_euler(play.direction*play.t*360deg,play.t*360deg,0);
+    for &mut p: Transform3d, Basketball, play: Possession of ChildOf {
+        p.position = play.ball;
+        p.rotation = rotation_euler(play.direction*play.t*360deg,play.t*360deg,0);
+    }
+}
+
+// Set the hands for the player's part in the set play and return its jump.
+fn play_role(h: &mut Hooper, k: u32, i: u32, t: f32, attack: bool) -> f32 {
+    let set = SETS[k];
+    h.control = 0;
+    h.shoot = 0;
+    h.block = 0;
+    h.push = 0;
+    mut jump: f32 = 0;
+    if attack {
+        if i == 0 {
+            h.control = 1-smoothstep(2.5,2.81,t);
+            h.push = bounce(min(t,2.5));
+        }
+        if i == set.receiver {
+            h.control = pulse(2.8,3.1,4.6,4.94,t);
+            h.push = bounce(clamp(t-3.1,0,1.5));
+        }
+        if i == set.shooter {
+            h.control = max(h.control,pulse(4.85,5.2,6.84,7.18,t));
+            if k == 2 && t >= 4.6 && t < 5.2 { h.control = 1; }
+            if t >= 5.2 { h.push = bounce(clamp(t-5.2,0,1)); }
+            h.shoot = gather(k,t);
+            jump = pulse(6.24,6.6,6.6,6.99,t);
+        }
+    } else {
+        if h.lane == 0 { h.control = smoothstep(8.06,8.5,t); }
+        if h.lane == set.marker {
+            let contest = t - if k == 2 { 4.68 } else { 6.18 };
+            h.block = pulse(0,0.38,0.4,0.87,contest);
+            jump = h.block;
         }
     }
-    for &mut h, &mut p, &mut g, court in HoopPlayers {
-        if let play = court[Possession] {
-            let t = play.t;
-            let k = play.index;
-            let set = SETS[k];
-            let d = play.direction;
-            let attack = d == h.team;
-            mut i = h.lane;
-            if !attack { i += 3; }
-            let spot = court_spot(k,i,t);
-            let next = court_spot(k,i,t+0.04);
-            let dx = next.x-spot.x;
-            let dz = next.z-spot.z;
-            let speed = sqrt(dx*dx+dz*dz)*25;
-            h.stride = (h.stride+speed*time.delta.seconds() as f32*255deg)%360deg;
-            let stride = sin_cos(h.stride);
-            g.walk = min(1,speed*0.52);
-            g.swing = g.walk*stride.s;
-            g.lift = g.walk*stride.c;
-            h.control = 0;
-            h.shoot = 0;
-            h.block = 0;
-            h.push = 0;
-            mut jump: f32 = 0;
-            if attack {
-                if i == 0 {
-                    h.control = 1-smoothstep(2.5,2.81,t);
-                    h.push = bounce(min(t,2.5));
-                }
-                if i == set.receiver {
-                    h.control = smoothstep(2.8,3.1,t)*(1-smoothstep(4.6,4.94,t));
-                    h.push = bounce(clamp(t-3.1,0,1.5));
-                }
-                if i == set.shooter {
-                    let receive = smoothstep(4.85,5.2,t);
-                    h.control = max(h.control,receive*(1-smoothstep(6.84,7.18,t)));
-                    if k == 2 && t >= 4.6 && t < 5.2 { h.control = 1; }
-                    if t >= 5.2 { h.push = bounce(clamp(t-5.2,0,1)); }
-                    h.shoot = gather(k,t);
-                    jump = smoothstep(6.24,6.6,t)*(1-smoothstep(6.6,6.99,t));
-                }
-            } else {
-                if h.lane == 0 { h.control = smoothstep(8.06,8.5,t); }
-                if h.lane == set.marker {
-                    mut contest = t-6.18;
-                    if k == 2 { contest = t-4.68; }
-                    h.block = smoothstep(0,0.38,contest)*(1-smoothstep(0.4,0.87,contest));
-                    jump = h.block;
-                }
-            }
-            p.position = Vec3 {spot.x*d,0.09+0.35*jump-0.045*g.swing*g.swing,spot.z*d};
-            mut aim = atan2(play.ball.x-p.position.x,play.ball.z-p.position.z);
-            if attack && h.control > 0 { aim = atan2(-spot.x*d,(8.25-spot.z)*d); }
-            if !attack && h.control > 0 { aim = atan2(-spot.x*d,(-8.25-spot.z)*d); }
-            let rate = time.delta.seconds() as f32*540deg;
-            g.facing += clamp((aim-g.facing+900deg)%360deg-180deg,-rate,rate);
-            g.facing = (g.facing+540deg)%360deg-180deg;
-            g.nod = -19deg*smoothstep(1.5,4,play.ball.y);
-            p.rotation = rotation_euler(0,g.facing,0);
-        }
+    return jump;
+}
+
+system MoveHoopers after PlayBasketball {
+    let dt = time.delta.seconds() as f32;
+    for &mut h: Hooper, &mut p: Transform3d, &mut g: Gesture, play: Possession of ChildOf {
+        let t = play.t;
+        let d = play.direction;
+        let attack = d == h.team;
+        let i = if attack { h.lane } else { h.lane+3 };
+        let spot = court_spot(play.index,i,t);
+        let speed = distance(spot,court_spot(play.index,i,t+0.04))*25;
+        h.stride = (h.stride+speed*dt*255deg)%360deg;
+        gait(&mut g,min(1,speed*0.52),h.stride);
+        let jump = play_role(&mut h,play.index,i,t,attack);
+        let at = spot*d;
+        p.position = from_xz(at,0.09+0.35*jump-0.045*g.swing*g.swing);
+        // The ball carrier faces the hoop it attacks, the others follow the ball.
+        let hoop = Vec2 {0,if attack { 8.25 } else { -8.25 }};
+        let aim = if h.control > 0 { heading((hoop-spot)*d) } else { heading(to_xz(play.ball)-at) };
+        g.facing = turn_toward(g.facing,aim,dt*540deg);
+        g.nod = -19deg*smoothstep(1.5,4,play.ball.y);
+        p.rotation = rotation_y(g.facing);
     }
 }
 

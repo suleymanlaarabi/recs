@@ -185,6 +185,7 @@ pub enum Builtin {
     Delta,
     Elapsed,
     Step,
+    Since,
     Seconds,
     Add,
     Remove,

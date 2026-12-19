@@ -17,6 +17,7 @@ struct Expansion {
     exhausted: bool,
     records: HashMap<Symbol, List<Field>>,
     bounds: HashMap<ExprId, Option<u32>>,
+    conditions: HashMap<ExprId, Option<bool>>,
     constants: crate::semantic::SceneConstants,
     arrays: HashMap<ExprId, Rc<[ExprId]>>,
     ranges: HashMap<(ExprId, ExprId, u32, u32), Rc<[ExprId]>>,
@@ -791,6 +792,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     pending.extend(items);
                 }
                 Item::Repeat(_, _, items) => pending.extend(items),
+                Item::If(condition, then, otherwise) => {
+                    exprs.push(*condition);
+                    pending.extend(then);
+                    pending.extend(otherwise);
+                }
             }
         }
         let found = exprs.into_iter().any(|expr| self.mentions(expr, symbol));
@@ -825,6 +831,10 @@ impl<T: TokenStream> Parser<'_, T> {
                     then,
                     otherwise,
                 } => pending.extend([condition, then, otherwise]),
+                Expr::Match { scrutinee, arms } => {
+                    pending.push(scrutinee);
+                    pending.extend(self.ast.value_arms(arms).iter().map(|arm| arm.value));
+                }
                 Expr::ArrayFor {
                     index,
                     start,
@@ -885,6 +895,14 @@ impl<T: TokenStream> Parser<'_, T> {
                             bindings: scope.bindings.clone(),
                         },
                     );
+                }
+                Item::If(condition, then, otherwise) => {
+                    let Some(value) = self.scene_condition(expansion, *condition, &scope.bindings)
+                    else {
+                        continue;
+                    };
+                    let chosen = if value { then } else { otherwise };
+                    self.items(expansion, entities, chosen, scope);
                 }
                 Item::Repeat(var, ..)
                     if self.compact
@@ -1104,6 +1122,9 @@ impl<T: TokenStream> Parser<'_, T> {
             Item::With(_, children) | Item::Repeat(_, _, children) => {
                 self.anonymous(expansion, children)
             }
+            Item::If(_, then, otherwise) => {
+                self.anonymous(expansion, then) && self.anonymous(expansion, otherwise)
+            }
         })
     }
 
@@ -1182,6 +1203,36 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => expansion.bounds.get(&expr).copied().flatten(),
         }
+    }
+
+    fn scene_condition(
+        &mut self,
+        expansion: &mut Expansion,
+        expr: ExprId,
+        bindings: &Bindings,
+    ) -> Option<bool> {
+        let expr = self.substitute(expr, bindings);
+        if expansion.in_set && self.varies(expr, &expansion.varying) {
+            // Instances choose different items.
+            expansion.varying_shape = true;
+            return None;
+        }
+        if let Some(value) = expansion.conditions.get(&expr) {
+            return *value;
+        }
+        let source =
+            Source::new(self.file, "", self.source).expect("source length already checked");
+        let value = match expansion.constants.condition(&source, &self.ast, expr) {
+            Ok(value) => Some(value),
+            Err(diagnostics) => {
+                for diagnostic in diagnostics {
+                    self.diagnostics.push(diagnostic);
+                }
+                None
+            }
+        };
+        expansion.conditions.insert(expr, value);
+        value
     }
 
     fn range_bound(

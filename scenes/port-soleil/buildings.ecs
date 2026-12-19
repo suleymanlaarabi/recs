@@ -124,20 +124,15 @@ prefab Tower(const levels: u32, glass: Color = #187397, frame: Color = #f6e8cd) 
             for x in [-2.85, -0.95, 0.95, 2.85] {
                 Cube { position: {x, levels as f32, 4.09} scale: {0.064, (levels as f32) * 2, 0.095} color: frame }
             }
+            for x in [-3.8, -1.9, 0, 1.9, 3.8] {
+                Cube { position: {x, levels as f32, 4.08} scale: {0.17, (levels as f32) * 2, 0.28} color: frame }
+            }
         }
     }
     for i in 0..levels {
         Cube { position: {0, 1.42 + i * 2, 0} scale: {8.19, 0.075, 8.19} color: frame }
         Cube { position: {0, 0.21 + i * 2, 0} scale: {8.15, 0.32, 8.15} color: #26465d }
         Cube { position: {0, 1.92 + i * 2, 0} scale: {8.4, 0.32, 8.4} color: frame }
-    }
-    for turn in [0deg, 90deg, 180deg, 270deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            for x in [-3.8, -1.9, 0, 1.9, 3.8] {
-                Cube { position: {x, levels as f32, 4.08} scale: {0.17, (levels as f32) * 2, 0.28} color: frame }
-            }
-        }
     }
     Cube { position: {-1, 1 + (levels as f32) * 2, 0} scale: {5, 2, 6} color: frame }
     Pane { position: {-1, 1.38 + (levels as f32) * 2, 0} scale: {5.1, 0.62, 6.1} }
@@ -201,26 +196,28 @@ prefab StreetBed : Spatial {
     }
 }
 
+const PAVING: Color = #cdc5ad;
+
 // A 32-unit grid leaves two 3.6 m lanes between the raised sidewalks.
 // The sidewalk extends past the road slab on both canal banks.
 prefab Pavement(const extra: f32 = 0, const opening: f32 = 0) : Spatial {
     // The curb and the inside lane share a center, 5.36 from the junction.
     // The 2.96 radius leaves 1.20 to the vehicle center even at the apex.
-    Cube { position: {0,-0.35,-1} scale: {21.28,0.7,24.84+extra} color: #cdc5ad }
-    Trim { position: {0,-0.353,-13.51-extra*0.5} scale: {21.28,0.694,0.18} }
-    for side in [-1,1] {
-        Trim { position: {side*13.51,-0.353,0} scale: {0.18,0.694,21.28+extra} }
-        Cube { position: {side*(5.32+opening*0.5),-0.35,12.42+extra*0.5} scale: {10.64-opening,0.7,2} color: #cdc5ad }
-        Trim { position: {side*(5.32+opening*0.5),-0.353,13.51+extra*0.5} scale: {10.64-opening,0.694,0.18} }
-        Cube { position: {side*12.03,-0.35,0} scale: {2.78,0.7,21.28+extra} color: #cdc5ad }
+    Cube { position: {0, -0.35, -1} scale: {21.28, 0.7, 24.84 + extra} color: PAVING }
+    Trim { position: {0, -0.353, -13.51 - extra * 0.5} scale: {21.28, 0.694, 0.18} }
+    for side in [-1, 1] {
+        Trim { position: {side * 13.51, -0.353, 0} scale: {0.18, 0.694, 21.28 + extra} }
+        Cube { position: {side * (5.32 + opening * 0.5), -0.35, 12.42 + extra * 0.5} scale: {10.64 - opening, 0.7, 2} color: PAVING }
+        Trim { position: {side * (5.32 + opening * 0.5), -0.353, 13.51 + extra * 0.5} scale: {10.64 - opening, 0.694, 0.18} }
+        Cube { position: {side * 12.03, -0.35, 0} scale: {2.78, 0.7, 21.28 + extra} color: PAVING }
     }
     for i in 0..4 {
         Spatial {
-            position: {0,0,[1,-1,-1,1][i] as f32 * extra*0.5}
-            rotation: {0,i*90deg,0}
+            position: {0, 0, [1, -1, -1, 1][i] as f32 * extra * 0.5}
+            rotation: {0, i * 90deg, 0}
             Lamp { position: {11.7, 0, 11.7} }
-            Cylinder { position: {10.64,-0.365,10.64} scale: {5.92,0.67,5.92} color: #fff0cb }
-            Cylinder { position: {10.64,-0.357,10.64} scale: {5.56,0.686,5.56} color: #cdc5ad }
+            Cylinder { position: {10.64, -0.365, 10.64} scale: {5.92, 0.67, 5.92} color: #fff0cb }
+            Cylinder { position: {10.64, -0.357, 10.64} scale: {5.56, 0.686, 5.56} color: PAVING }
         }
     }
 }

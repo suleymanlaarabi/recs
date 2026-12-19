@@ -107,6 +107,15 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
             Kind::Hex => return self.hex_color(),
+            Kind::Match => {
+                self.bump();
+                return self.nested(|p| {
+                    p.pending(
+                        |ast| &mut ast.value_arms,
+                        |p| p.pending(|ast| &mut ast.patterns, |p| p.match_expr(start)),
+                    )
+                });
+            }
             Kind::If => {
                 self.bump();
                 let condition = self.header_expr(false)?;

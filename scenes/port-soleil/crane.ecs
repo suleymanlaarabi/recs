@@ -1,4 +1,3 @@
-use animation;
 
 // Two loads share one berth. The boom moves empty between the two quay
 // pads. Signed stops -1, 0, 1 are port pad, barge and starboard pad.
@@ -8,65 +7,49 @@ tag Carriage()
 tag Ropes()
 tag Latch()
 struct Payload(inbound: bool)
-query Arms(p: Transform3d, h: Hoist)
-query Trucks(p: Transform3d, Carriage, (ChildOf, as arm))
-query HoistCables(p: Transform3d, Ropes, (ChildOf, as arm))
-query Spreaders(p: Transform3d, Latch, (ChildOf, as arm))
-query Loads(p: Transform3d, load: Payload, (ChildOf, as arm))
 
 system TransferCargo {
     let clock = (time.elapsed.seconds()%100) as f32;
-    for &mut p, &mut h in Arms {
+    for &mut p: Transform3d, &mut h: Hoist {
         let local = (clock+h.offset)%100;
         let t = local%50;
-        let unload = ease_span(t,5,7);
-        let empty = ease_span(t,19,10);
-        let reload = ease_span(t,36,7);
-        h.pad = -unload+2*empty-reload;
-        h.inbound = -unload;
-        h.outbound = 1-reload;
-        if local >= 50 {
-            h.pad = -h.pad;
-            h.inbound = -1+reload;
-            h.outbound = unload;
-        }
+        let unload = smoothstep(5, 12, t);
+        let empty = smoothstep(19, 29, t);
+        let reload = smoothstep(36, 43, t);
+        // The second half of the cycle mirrors the first between the pads.
+        let back = local >= 50;
+        let pad = -unload+2*empty-reload;
+        h.pad = if back { -pad } else { pad };
+        h.inbound = if back { -1+reload } else { -unload };
+        h.outbound = if back { unload } else { 1-reload };
         let travel = (unload+reload)%1;
-        p.rotation = rotation_euler(0,h.pad*90deg,0);
+        p.rotation = rotation_y(h.pad*90deg);
         h.reach = 9-2*abs(h.pad);
-        h.lift = 5.2*(ease_span(t,1,3.8)-ease_span(t,12.4,3.8)
-                      +ease_span(t,32.6,3.2)-ease_span(t,43.2,3.8));
-        h.hook = h.lift+4*(ease_span(t,16.7,2.2)-ease_span(t,29.3,2.8));
+        h.lift = 5.2*(smoothstep(1, 4.8, t)-smoothstep(12.4, 16.2, t)
+                      +smoothstep(32.6, 35.8, t)-smoothstep(43.2, 47, t));
+        h.hook = h.lift+4*(smoothstep(16.7, 18.9, t)-smoothstep(29.3, 32.1, t));
         let swing = sin_cos(travel*720deg);
         h.sway = 0.19*swing.s*4*travel*(1-travel);
     }
-    for &mut p, arm in Trucks {
-        if let h = arm[Hoist] { p.position.z = h.reach; }
+    for &mut p: Transform3d, Carriage, h: Hoist of ChildOf { p.position.z = h.reach; }
+    for &mut p: Transform3d, Ropes, h: Hoist of ChildOf {
+        let drop = 9.5-h.hook;
+        p.position.z = h.reach;
+        p.rotation = rotation_euler(0,0,atan2(h.sway,drop));
+        p.scale.y = sqrt(drop*drop+h.sway*h.sway);
     }
-    for &mut p, arm in HoistCables {
-        if let h = arm[Hoist] {
-            p.position.z = h.reach;
-            let drop = 9.5-h.hook;
-            p.rotation = rotation_euler(0,0,atan2(h.sway,drop));
-            p.scale.y = sqrt(drop*drop+h.sway*h.sway);
+    for &mut p: Transform3d, Latch, h: Hoist of ChildOf { p.position = Vec3 {h.sway,2+h.hook,h.reach}; }
+    for &mut p: Transform3d, load: Payload, h: Hoist of ChildOf {
+        let pad = if load.inbound { h.inbound } else { h.outbound };
+        let angle = (pad-h.pad)*90deg;
+        if abs(angle) < 0.00001 {
+            p.position = Vec3 {h.sway,h.lift,h.reach};
+        } else {
+            let sc = sin_cos(angle);
+            let reach = 9-2*abs(pad);
+            p.position = Vec3 {sc.s*reach,0,sc.c*reach};
         }
-    }
-    for &mut p, arm in Spreaders {
-        if let h = arm[Hoist] { p.position = Vec3 {h.sway,2+h.hook,h.reach}; }
-    }
-    for &mut p, load, arm in Loads {
-        if let h = arm[Hoist] {
-            mut pad = h.outbound;
-            if load.inbound { pad = h.inbound; }
-            let angle = (pad-h.pad)*90deg;
-            if abs(angle) < 0.00001 {
-                p.position = Vec3 {h.sway,h.lift,h.reach};
-            } else {
-                let sc = sin_cos(angle);
-                let reach = 9-2*abs(pad);
-                p.position = Vec3 {sc.s*reach,0,sc.c*reach};
-            }
-            p.rotation = rotation_euler(0,angle,0);
-        }
+        p.rotation = rotation_y(angle);
     }
 }
 

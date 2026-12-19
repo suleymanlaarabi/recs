@@ -64,6 +64,11 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 - `if condition { value } else { other }` evaluates the condition once
   and produces the value of the selected branch. The branches must have
   one type. An `else if` can supply the alternative.
+- `match value { A | B => x, C => y, _ => z }` produces the value of the
+  first arm whose pattern equals the value. Patterns and coverage follow the
+  `match` statement. Commas separate the arms, and only the selected arm is
+  evaluated. The value is a plain variable, field or global, so each test
+  reads the same value.
 - Recursive functions: return annotated with `-> Type`. Other returns are inferred; without a returned value, the result is `unit`.
 - Parameter `T`: independent value; `&T`: read borrow; `&mut T`: exclusive write borrow. No borrow can be returned or stored beyond the call.
 - Queries and `entity[Component]` give aliases without copying. `copy(alias)` produces an independent value. Passing or storing an alias by value copies plain data implicitly. A value that owns a string needs an explicit `copy`, because copying it allocates.
@@ -365,6 +370,10 @@ system Inspect in Startup {
 - `with Tag, Component: { ... } { ... }` supplies defaults to the entities
   directly in its scope. Inner defaults and explicit entries take priority
   in that order. Defaults do not cross an entity boundary.
+- `if condition { ... } else { ... }` in a scene body keeps the entities of
+  one branch. The condition is a constant `bool`, evaluated per instance
+  and per loop iteration, so a prefab parameter declared `const` or a loop
+  value can choose the shape. `else if` chains are allowed.
 - Scene loops declare entities at compile time. `for i in 0..size` accepts
   constant `u32` bounds and excludes the upper bound. Equal or reversed
   bounds give an empty range. `for x in [-1, 1]` iterates a list in source
@@ -399,6 +408,15 @@ the entity at zero-based index `i: u32` in traversal order. An index at or
 beyond the count is a runtime error. Both operations require a named query
 without `changed`, relation or projection terms. They use the sizes of
 matching tables and membership changes only at publication.
+
+`name: Component of Relation` binds a component of the target of the
+source's `Relation` pair, as in `query Balls(p: Transform3d, game: Match of
+ChildOf)`. A row whose source has no such pair, or whose target lacks the
+component, is skipped. A non-exclusive relation produces a row per target.
+The binding takes its place in the loop like the other bindings, and `&` or
+`&mut` choose its access. The target itself stays hidden; add a
+`(Relation, as target)` term to bind it too. Lookup terms are allowed in
+loops, not in projections or per-entity systems.
 
 A named query loop can take an additional first binding, as in
 `for i, hp in Enemies { ... }`. The binding is the zero-based `u32` index
@@ -537,6 +555,10 @@ system Autosave every 30s {
 - `time.elapsed` gives the current position on the simulation timeline. Inside a periodic phase or a system with a cadence it is the current deadline. Elsewhere it is the simulation time at the start of the frame. It is available everywhere, so animations need no clock of their own.
 - `time.step` gives the constant cadence period inside a periodic system or
   handler body, including a body scheduled in a periodic phase.
+- `time.since(System)` gives the simulation time since the last deadline of
+  a periodic system, or since its activation before its first deadline. It
+  stays below one period unless the cadence falls behind. A system that
+  draws state stepped by `System` uses it to interpolate between steps.
 - Durations use `ns`, `us`, `ms` or `s`. `duration.seconds()` returns an `f64`. Convert explicitly to `f32` when needed. A fixed-step calculation uses the cadence period as its integration step.
 
 An ordinary system can read the frame duration directly. For example, `system LogFrame { println(time.delta.seconds()); }` logs the duration in seconds on every frame.
@@ -610,6 +632,14 @@ permits up to 256 active calls and one million evaluated expressions and flow
 steps in constant functions. An exceeded limit or an invalid calculation is
 diagnosed at the operation. Calls in executable bodies use ordinary function
 execution and its runtime checks.
+
+Several functions can share a name when their parameter types differ.
+A call chooses by argument types. Arguments other than number literals are
+typed first, from left to right, each with the parameter type its remaining
+candidates share. Number literals follow: an expected result type narrows
+the candidates, then a literal takes the only numeric parameter type left,
+or the type of the first declaration left. A call must end with one
+candidate. Two declarations with the same parameter types are an error.
 
 An `inline fn` requires native inlining at direct call sites, including in
 unoptimized builds. It can also be declared `inline const fn`. A function
@@ -803,7 +833,7 @@ system Sync {
 - Each system, handler or hook keeps one cursor per named query or local query declaration. Traversals through a function share the consumer's cursor. A `derive` rejects this filter, because it depends on a consumer's execution history.
 - An invocation freezes the change window until its publication. In a handler or a per-entity system, this window stays the same for the whole batch. Two traversals of `ChangedPositions` in this window select the same rows. Their values remain readable and up to date after a write.
 - When the invocation succeeds, each traversed query acknowledges the publications visible at entry, including when the traversal is empty or interrupted by `break`. A skipped query keeps its cursor. Writes published by the invocation remain eligible for the next pass.
-- On the first traversal, all rows that match the filters are eligible. An added component counts as changed; a removed component leaves the query. Any published write to the observed component counts, even if its value stays identical.
+- On the first traversal, all rows that match the filters are eligible. An added component counts as changed; a removed component leaves the query. A write counts only when it stores a value different from the current one; fields are compared one by one and floats by bits. A write of an equal value notifies no query, reaction or derivation and leaves the renderer clean, so a system can assign every frame without guarding its stores.
 - The index keeps the last published version per live entity and tracked component. Rewriting the component replaces this entry, however far behind the consumers are. A removal deletes the entry, a migration that keeps the component keeps its version, and an addition receives a new version.
 - After the first traversal, an up-to-date cursor gives an empty result directly. For a sparse window, the query starts from the entries newer than the cursor and applies its filters to these candidates. The first traversal and dense windows use a contiguous traversal.
 
@@ -1231,8 +1261,14 @@ model : Spatial {
 - The engine provides `sin_cos(angle)` returning `SinCos(s, c)`,
   `lerp(a, b, t)` returning `a + (b - a) * t`, and `smoothstep(a, b, x)`
   returning `t * t * (3 - 2 * t)` with `t = min(1, max(0, (x - a) / (b - a)))`.
-  These constant functions use `f32`. The `f64` versions are `sin_cos64`
-  (returning `SinCos64`), `lerp64` and `smoothstep64`.
+  These constant functions take `f32` or `f64`; `sin_cos` of an `f64`
+  returns `SinCos64`. `lerp` also blends `Vec2` and `Vec3` by an `f32`.
+- `Vec2(x, y)` is a plane vector with `+`, `-`, scaling, `dot`, `length`,
+  `normalize` and `distance`, like `Vec3`. `from_xz(p, y)` returns
+  `Vec3 {p.x, y, p.y}` and `to_xz(v)` returns `Vec2 {v.x, v.z}`.
+  `heading(d)` is `atan2(d.x, d.y)`, the yaw that turns local +Z toward a
+  plane direction. `rotation_y(angle)` is the rotation around +Y.
+  `distance(a, b)` is also defined for `Vec3`.
 - `time_fraction(period: f64) -> f32` gives the elapsed fraction of a
   positive period in seconds on the simulation timeline. `wrap_angle(angle:
   f32) -> f32` wraps an angle to [−π, π).

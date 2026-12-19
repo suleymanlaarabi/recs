@@ -190,7 +190,7 @@ impl Verify<'_, '_> {
                     }
                     EffectKind::Print => matches!(value.operation, Operation::Print { .. }),
                     EffectKind::Time { elapsed } => {
-                        matches!(value.operation, Operation::Time { elapsed: flag } if elapsed == flag)
+                        matches!(value.operation, Operation::Time { elapsed: flag, .. } if elapsed == flag)
                     }
                     EffectKind::EngineInput => {
                         matches!(value.operation, Operation::Call(function, _) if hir.engine.as_ref()

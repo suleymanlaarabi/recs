@@ -123,8 +123,12 @@ impl Checker<'_, '_> {
                 _ => continue,
             }
             while let Some(item) = pending.pop() {
-                if let Some(name) = item.expand(self.ast, &mut pending)
-                    && let Some(other) = self.find(name)
+                let Some(name) = item.expand(self.ast, &mut pending) else {
+                    continue;
+                };
+                if let Some(set) = self.overloads.get(&name.symbol) {
+                    targets.extend(set.iter().map(|id| id.index()));
+                } else if let Some(other) = self.find(name)
                     && matches!(
                         self.ast.declaration(other).kind,
                         Decl::Function { .. }
@@ -259,7 +263,10 @@ impl Item {
                     ast.terms(terms)
                         .iter()
                         .filter_map(|term| match term.selector {
-                            Selector::Name(name) => Some(Self::Name(name)),
+                            Selector::Name(name)
+                            | Selector::Lookup {
+                                component: name, ..
+                            } => Some(Self::Name(name)),
                             Selector::Pair { .. } => None,
                         }),
                 )
@@ -354,6 +361,17 @@ impl Item {
                 Expr::ArrayFor {
                     start, end, item, ..
                 } => pending.extend([Self::Expr(start), Self::Expr(end), Self::Expr(item)]),
+                Expr::Match { scrutinee, arms } => {
+                    pending.push(Self::Expr(scrutinee));
+                    for arm in ast.value_arms(arms) {
+                        pending.push(Self::Expr(arm.value));
+                        for pattern in ast.patterns(arm.patterns) {
+                            if let Pattern::Value(value) = pattern {
+                                pending.push(Self::Expr(*value));
+                            }
+                        }
+                    }
+                }
                 Expr::Array(items) => {
                     pending.extend(ast.args(items).iter().copied().map(Self::Expr))
                 }

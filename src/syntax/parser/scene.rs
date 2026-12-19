@@ -36,6 +36,8 @@ pub enum Item {
     Entity(Rc<Scene>),
     With(Vec<Entry>, Vec<Item>),
     Repeat(Name, Iteration, Vec<Item>),
+    /// A constant condition chooses the items at expansion.
+    If(ExprId, Vec<Item>, Vec<Item>),
 }
 
 pub enum Iteration {
@@ -60,7 +62,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 .any(|(_, scene)| !scene.children.is_empty())
     }
 
-    fn word(&self, word: &str) -> bool {
+    pub(super) fn word(&self, word: &str) -> bool {
         self.at(Kind::Name) && &self.source[self.current.span(self.file).range()] == word
     }
 
@@ -263,10 +265,41 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     pub(super) fn scene_group_start(&self) -> bool {
-        self.at(Kind::For) || self.word("with") && self.next.kind == Kind::Name
+        self.at(Kind::For) || self.at(Kind::If) || self.word("with") && self.next.kind == Kind::Name
+    }
+
+    fn scene_items(&mut self) -> Parsed<Vec<Item>> {
+        self.require(Kind::LBrace, "expected { before grouped entities")?;
+        let mut children = Vec::new();
+        while !self.eat(Kind::RBrace) {
+            if self.scene_group_start() {
+                children.push(self.scene_group()?);
+            } else {
+                let name = self.name()?;
+                let base = self.prefab_base()?;
+                children.push(Item::Entity(self.scene(name, base, List::default(), false)?));
+            }
+        }
+        Ok(children)
     }
 
     pub(super) fn scene_group(&mut self) -> Parsed<Item> {
+        if self.eat(Kind::If) {
+            return self.nested(|p| {
+                let condition = p.header_expr(false)?;
+                let then = p.scene_items()?;
+                let otherwise = if p.eat(Kind::Else) {
+                    if p.at(Kind::If) {
+                        vec![p.scene_group()?]
+                    } else {
+                        p.scene_items()?
+                    }
+                } else {
+                    Vec::new()
+                };
+                Ok(Item::If(condition, then, otherwise))
+            });
+        }
         self.nested(|p| {
             let mut defaults = Vec::new();
             let repeat = if p.eat(Kind::For) {
@@ -302,17 +335,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 None
             };
-            p.require(Kind::LBrace, "expected { before grouped entities")?;
-            let mut children = Vec::new();
-            while !p.eat(Kind::RBrace) {
-                if p.scene_group_start() {
-                    children.push(p.scene_group()?);
-                } else {
-                    let name = p.name()?;
-                    let base = p.prefab_base()?;
-                    children.push(Item::Entity(p.scene(name, base, List::default(), false)?));
-                }
-            }
+            let children = p.scene_items()?;
             Ok(match repeat {
                 Some((var, values)) => Item::Repeat(var, values, children),
                 None => Item::With(defaults, children),

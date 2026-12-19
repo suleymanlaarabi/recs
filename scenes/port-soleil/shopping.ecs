@@ -7,35 +7,29 @@ struct Sensors(until: [f64;4] = [-1;4])
 struct StoreDoor(index: u32)
 tag Customer()
 struct CartLoad(items: u32 = 0, last: u32 = 0)
-struct Parcel(slot: u32, shown: bool = false)
-query Customers(p: Transform3d, Customer, (ChildOf, as shop))
-query ShopDoors(d: StoreDoor, s: Signal, (ChildOf, as shop))
-query Carts(w: Walker, load: CartLoad)
-query Parcels(part: Parcel, p: Transform3d, (DrivenBy, as buyer))
+struct Parcel(slot: u32)
 
 system OpenShops after PlaceVisitors {
     let now = time.elapsed.seconds();
-    for p, shop in Customers {
+    for p: Transform3d, Customer, &mut sensor: Sensors of ChildOf {
         if p.scale.x > 0 && abs(p.position.z-1) < 2.45 {
             mut lane = 0u32;
             if p.position.x > 0 { lane = 1; }
             if abs(p.position.x) > 5.2 { lane += 2; }
-            if let sensor = shop[Sensors] { sensor.until[lane] = now+0.67; }
+            sensor.until[lane] = now+0.67;
         }
     }
     let step = time.delta.seconds() as f32*2.35;
-    for d, &mut s, shop in ShopDoors {
-        if let sensor = shop[Sensors] {
-            if sensor.until[d.index] > now { s.value = min(1,s.value+step); }
-            else { s.value = max(0,s.value-step); }
-        }
+    for d: StoreDoor, &mut s: Signal, sensor: Sensors of ChildOf {
+        let delta = if sensor.until[d.index] > now { step } else { -step };
+        s.value = clamp(s.value+delta,0,1);
     }
 }
 
 // Trips start at different points around the loop. Seed the items
 // already collected by customers placed beyond the displays.
 system StockCarts in Startup after OpenFootpaths {
-    for w, &mut load in Carts {
+    for w: Walker, &mut load: CartLoad {
         mut i = 0u32;
         while i <= w.leg {
             let point = WALK_LEGS[WalkRoute.Mall][i].point;
@@ -47,7 +41,7 @@ system StockCarts in Startup after OpenFootpaths {
 }
 
 system FillCarts every DRIVE_PERIOD after WalkCity {
-    for w, &mut load in Carts {
+    for w: Walker, &mut load: CartLoad {
         if w.activity == Visit.Pick && w.leg != load.last && w.hold < 1.4 {
             load.items += 1;
             load.last = w.leg;
@@ -57,15 +51,8 @@ system FillCarts every DRIVE_PERIOD after WalkCity {
             load.last = 0;
         }
     }
-    for &mut part, &mut p, buyer in Parcels {
-        if let load = buyer[CartLoad] {
-            let visible = part.slot < load.items;
-            if visible != part.shown {
-                part.shown = visible;
-                if visible { p.scale = Vec3 {1,1,1}; }
-                else { p.scale = Vec3 {}; }
-            }
-        }
+    for part: Parcel, &mut p: Transform3d, load: CartLoad of DrivenBy {
+        p.scale = if part.slot < load.items { Vec3 {1,1,1} } else { Vec3 {} };
     }
 }
 
@@ -100,6 +87,7 @@ prefab SlidingDoors(index: u32, paint: Color) : Spatial {
     }
 }
 
+const WIRE: Color = #91b6be;
 prefab Trolley : Spatial {
     Trim { position: {0,0.99,0.39} scale: {0.64,0.059,0.058} color: #ec5943 }
     Pane { position: {0,0.16,0.91} scale: {0.54,0.06,0.73} color: #536579 }
@@ -108,11 +96,11 @@ prefab Trolley : Spatial {
         Trim { position: {side*0.272,0.57,0.5} rotation: {-14deg,0,0} scale: {0.043,0.87,0.043} color: #8ca4aa }
         Trim { position: {side*0.272,0.32,1.18} scale: {0.043,0.32,0.043} color: #8ca4aa }
         for y in [0.61,0.74,0.87] {
-            Trim { position: {side*0.3,y,0.92} scale: {0.03,0.042,0.76} color: #91b6be }
-            Trim { position: {0,y,0.92+side*0.38} scale: {0.56,0.042,0.03} color: #91b6be }
+            Trim { position: {side*0.3,y,0.92} scale: {0.03,0.042,0.76} color: WIRE }
+            Trim { position: {0,y,0.92+side*0.38} scale: {0.56,0.042,0.03} color: WIRE }
         }
         for z in [0.54,0.93,1.3] {
-            Trim { position: {side*0.3,0.7,z} scale: {0.063,0.406,0.064} color: #91b6be }
+            Trim { position: {side*0.3,0.7,z} scale: {0.063,0.406,0.064} color: WIRE }
         }
         for z in [0.6,1.22] {
             Cylinder { position: {side*0.23,0.082,z} rotation: {0,0,90deg} scale: {0.164,0.077,0.164} color: #273446 }
@@ -121,6 +109,7 @@ prefab Trolley : Spatial {
 }
 
 prefab CartShopper(const look: Look, seed: u32) : Pedestrian(look: look,seed: seed) {
+    pushing: true
     Customer
     CartLoad: {}
     Trolley {}
@@ -250,7 +239,7 @@ prefab ShopFront(const extra: f32, const depth: f32, paint: Color, const opening
 prefab Boutique(origin: Vec3, x: f32, z: f32, const offset: u32, paint: Color, goods: Color)
     : ShopFront(extra: 0,depth: 11,paint: paint) {
     position: {x,0,z}
-    Circuit: {WalkRoute.Shop,6,x,z}
+    Circuit: {WalkRoute.Shop,6,{x,z}}
     PoolOrigin: {origin}
     for i in 0..6 {
         Pedestrian(look: PEOPLE[(i as u32*7+offset)%20],seed: (i as u32+offset)*193+17) { Customer }
@@ -283,7 +272,7 @@ prefab Boutique(origin: Vec3, x: f32, z: f32, const offset: u32, paint: Color, g
 
 prefab ShoppingCentre(city: entity,origin: Vec3, x: f32, z: f32) : ShopFront(extra: 32,depth: 27,paint: #167f92,opening: 4.48) {
     position: {x,0,z}
-    Circuit: {WalkRoute.Mall,15,x,z}
+    Circuit: {WalkRoute.Mall,15,{x,z}}
     PoolOrigin: {origin}
     for i in 0..15 {
         CartShopper(look: PEOPLE[(i as u32*7+4)%20],seed: (i as u32+3)*193+17) {}

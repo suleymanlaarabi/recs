@@ -699,12 +699,12 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
                 }
-                Op::Time(out, elapsed, id) => {
+                Op::Time(out, elapsed, since, id) => {
                     let value = get(&self.ecs.hir.values, id.index())?;
                     require(
                         self.define(*out)? == Type::Duration
                             && value.span == step.span
-                            && matches!(value.operation, Operation::Time { elapsed: e } if e == *elapsed),
+                            && matches!(value.operation, Operation::Time { elapsed: e, since: s } if e == *elapsed && s == *since),
                         "time origin",
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;

@@ -314,6 +314,7 @@ impl Machine<'_> {
         &mut self,
         address: &Address,
         span: Span,
+        changed: bool,
     ) -> Result<()> {
         if let Some(consumer) = self.feedback_consumer()
             && (self
@@ -329,6 +330,9 @@ impl Machine<'_> {
                     .any(|reads| reads.values.iter().any(|source| address.overlaps(source))))
         {
             return Err(Fault { code: "R013", span });
+        }
+        if !changed {
+            return Ok(());
         }
         if matches!(address.root, Root::Data(..) | Root::Pair(_)) {
             self.host.touch(address.root);

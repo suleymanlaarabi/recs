@@ -209,7 +209,6 @@ pub(super) fn change_modes(
                 }
             }
         });
-        let whole = whole_writer(ecs.hir, module, resource);
         for (table, storage) in module.world.tables.iter().enumerate() {
             if !storage.contains(component) {
                 continue;
@@ -220,10 +219,6 @@ pub(super) fn change_modes(
                 ChangeMode::Untracked
             } else if writers.as_ref().is_some_and(|tables| !tables[table]) {
                 ChangeMode::Initial
-            } else if let Some((target, scan)) = whole
-                && target == table
-            {
-                ChangeMode::Whole(scan)
             } else {
                 ChangeMode::Rows
             };
@@ -235,78 +230,6 @@ pub(super) fn change_modes(
 
 // Accept just one direct store, in a straight-line loop over a single
 // nonempty table. No alias, filtered row, early exit or second writer.
-fn whole_writer(hir: &Hir, module: &Module<'_>, resource: usize) -> Option<(usize, usize)> {
-    use super::publication::Signal;
-    if module.world.dynamic
-        || module
-            .host
-            .changed_scans
-            .values()
-            .any(|types| types.contains(&resource) && types.len() != 1)
-    {
-        return None;
-    }
-    let mut writes = module
-        .host
-        .writes
-        .iter()
-        .filter(|(_, writes)| writes.iter().any(|w| w.signal == Signal::Version(resource)));
-    let (&place, _) = writes.next()?;
-    if writes.next().is_some() {
-        return None;
-    }
-    let mut base = place;
-    let local = loop {
-        match module.places[base].address {
-            Address::Field(parent, _) => base = parent.0,
-            Address::Local(local) => break local,
-            _ => return None,
-        }
-    };
-    for (next, block) in module.blocks.iter().enumerate() {
-        let Exit::ScanNext { scan, row, .. } = block.exit else {
-            continue;
-        };
-        let info = &module.scans[scan];
-        let &[table] = info.tables.as_ref() else {
-            continue;
-        };
-        if !info.bindings.iter().any(|&(id, binding)| {
-            id == local && matches!(binding, world::Binding::Column(c) if c.index() == resource)
-        }) {
-            continue;
-        }
-        if module.world.tables[table].entities.is_empty()
-            || module.host.row_reaction_scans.contains_key(&scan)
-            || !info.pairs.is_empty()
-            || !info.projections.is_empty()
-            || info.membership_filters.is_none()
-            || hir.queries[info.query.index()]
-                .terms
-                .clone()
-                .any(|i| hir.terms[i as usize].filter == crate::syntax::ast::Filter::Changed)
-        {
-            return None;
-        }
-        let mut current = row.0;
-        let mut stored = false;
-        for _ in 0..module.blocks.len() {
-            if current == next {
-                return stored.then_some((table, scan));
-            }
-            let body = &module.blocks[current];
-            stored |= module.steps[body.code.clone()]
-                .iter()
-                .any(|s| matches!(s.op, Op::Store(p, _) if p.0 == place));
-            let Exit::Jump(to) = body.exit else {
-                return None;
-            };
-            current = to.0;
-        }
-    }
-    None
-}
-
 fn written_tables(
     ecs: &ecs::Module<'_>,
     module: &Module<'_>,
@@ -1147,7 +1070,7 @@ impl Lower<'_, '_> {
                 Op::Derived(out, *global, id)
             }
             Operation::Variant { state, index } => Op::State(out, *state, *index, id),
-            Operation::Time { elapsed } => Op::Time(out, *elapsed, id),
+            Operation::Time { elapsed, since } => Op::Time(out, *elapsed, *since, id),
             Operation::Changed(args) => {
                 for arg in args.clone() {
                     let mut source = self.hir.operands[arg as usize];

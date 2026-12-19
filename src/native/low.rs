@@ -157,7 +157,7 @@ pub(super) enum Op {
     Drop(Temp),
     EndLocal(LocalId),
     State(Temp, DeclId, u32, ValueId),
-    Time(Temp, bool, ValueId),
+    Time(Temp, bool, Option<DeclId>, ValueId),
     Observe(Temp, ValueId),
     Derived(Temp, DeclId, ValueId),
     NoopCommand {
@@ -405,6 +405,5 @@ impl Module<'_> {
 pub(super) enum ChangeMode {
     Untracked,
     Initial,
-    Whole(usize),
     Rows,
 }

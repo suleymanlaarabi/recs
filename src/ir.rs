@@ -177,8 +177,11 @@ pub enum Operation {
         state: DeclId,
         index: u32,
     },
+    /// `time.delta`, `time.elapsed`, or with `since`, the simulation time
+    /// since the last deadline of a periodic system.
     Time {
         elapsed: bool,
+        since: Option<DeclId>,
     },
     Field(ValueId, FieldId),
     /// An array element. `checked` marks an integer index not proved in range.
@@ -286,6 +289,20 @@ pub enum BindingKind {
     Target,
 }
 
+/// A loop binding that reads a component of a pair target. The target is a
+/// hidden binding of the query. A row whose target lacks the component is
+/// skipped.
+#[derive(Clone, Copy, Debug)]
+pub struct Lookup {
+    pub component: DeclId,
+    /// The hidden target binding.
+    pub binding: u32,
+    /// The position among the bindings a loop names.
+    pub slot: u32,
+    pub mutable: bool,
+    pub span: Span,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Binding {
     pub ty: Type,
@@ -299,6 +316,8 @@ pub struct Binding {
 pub struct Query {
     pub terms: std::ops::Range<u32>,
     pub bindings: std::ops::Range<u32>,
+    /// Items in `lookups`.
+    pub lookups: std::ops::Range<u32>,
     pub multiple_rows: bool,
     pub changed: bool,
 }
@@ -520,6 +539,7 @@ pub struct Hir {
     pub flows: Vec<Node<Flow>>,
     pub terms: Vec<Term>,
     pub bindings: Vec<Binding>,
+    pub lookups: Vec<Lookup>,
     pub queries: Vec<Query>,
     pub entries: Vec<Entry>,
     pub initial_entries: Vec<InitialEntry>,

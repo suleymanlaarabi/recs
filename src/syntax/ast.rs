@@ -197,6 +197,9 @@ pub enum QueryTarget {
 pub enum Selector {
     Name(Name),
     Pair { relation: Name, target: QueryTarget },
+    /// `binding: Component of Relation` reads a component of the target of
+    /// the source's pair.
+    Lookup { component: Name, relation: Name },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -367,6 +370,14 @@ pub struct Arm {
     pub span: Span,
     pub patterns: List<Pattern>,
     pub body: BlockId,
+}
+
+/// An arm of a `match` expression.
+#[derive(Clone, Copy, Debug)]
+pub struct ValueArm {
+    pub span: Span,
+    pub patterns: List<Pattern>,
+    pub value: ExprId,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -586,6 +597,12 @@ pub enum Expr {
         end: ExprId,
         item: ExprId,
     },
+    /// `match value { A | B => x, _ => y }` produces the value of the first
+    /// matching arm. The scrutinee is a plain variable, field or global.
+    Match {
+        scrutinee: ExprId,
+        arms: List<ValueArm>,
+    },
 }
 
 macro_rules! list_accessors {
@@ -642,6 +659,7 @@ pub struct Ast<'source> {
     pub(crate) orders: Lists<Order>,
     pub(crate) patterns: Lists<Pattern>,
     pub(crate) arms: Lists<Arm>,
+    pub(crate) value_arms: Lists<ValueArm>,
 }
 
 impl Ast<'_> {
@@ -709,7 +727,7 @@ impl Ast<'_> {
     list_accessors! {
         groups: GroupBinding, fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
         args: ExprId, instructions: StmtId, parts: StringPart, orders: Order,
-        patterns: Pattern, arms: Arm,
+        patterns: Pattern, arms: Arm, value_arms: ValueArm,
     }
 
     /// Write flat tables to keep inspection linear even for long expression chains.
@@ -738,6 +756,7 @@ impl Ast<'_> {
         write_table(out, "parts", &self.parts.items)?;
         write_table(out, "orders", &self.orders.items)?;
         write_table(out, "patterns", &self.patterns.items)?;
-        write_table(out, "arms", &self.arms.items)
+        write_table(out, "arms", &self.arms.items)?;
+        write_table(out, "value_arms", &self.value_arms.items)
     }
 }

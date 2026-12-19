@@ -92,6 +92,20 @@ The [syntax](../tests/syntax.rs) and [semantic](../tests/semantic.rs) tests cove
 - [x] Check enums, `match` coverage, fixed arrays with constant bounds, struct operators with literal typing, and `self` in prefab descendants.
 - [x] Check the argument and result types of `print` and `println`, and propagate their immediate output effect through calls for initializer and purity checks.
 
+Scene ergonomics, driven by the Port Soleil rewrite:
+
+- [x] Choose scene items with a constant `if` in prefab bodies, per instance and loop iteration.
+- [x] Lower `match` expressions to selection chains over a pure scrutinee, with statement coverage rules.
+- [x] Overload functions by parameter types. Type literal arguments after the others and narrow by the expected result. Fold the `f64` engine helpers into overloads and add `Vec2`.
+- [x] Read pair-target components with `name: C of R` lookup terms in loops, skipping rows whose target lacks the component.
+- [x] Signal a store only when the value differs, field by field and floats by bits. Remove whole-table change marking, which assumed every written row changed.
+- [x] Give `time.since(System)` from the cadence timer of a periodic system.
+- [ ] Per-entity state machines with entry hooks and time in state.
+- [ ] Keyed index fields for lookups such as road and junction grids.
+- [ ] World pose and camera distance readable by systems, for level of detail.
+- [ ] Constant tables of rows with different lengths.
+- [ ] Mirrored and radial repetition in scene bodies.
+
 ### Exit criteria
 
 - [x] All RFC syntax has valid and invalid cases covered by tests.

@@ -2,7 +2,7 @@ use footpaths;
 use vehicle_motion;
 use ferris_wheel;
 
-struct Circuit(route: WalkRoute, count: u32, x: f32, z: f32, first: entity = road_end,
+struct Circuit(route: WalkRoute, count: u32, at: Vec2, first: entity = road_end,
                last: entity = road_end, placed: u32 = 0, nodes: [entity; Dir] = [road_end; 4])
 struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, speed: f32 = 0,
               activity: Visit = Visit.Walk, hold: f32 = 0, boarded: f64 = 0,
@@ -11,52 +11,44 @@ struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, spee
 struct Ahead(next: entity = road_end, distance: f32 = 0)
 // Only groups with staffed counters publish their customers' departure times.
 struct Sales(until: [f64; 3] = [0; 3])
-query FootCircuits(c: Circuit, (ChildOf, as city))
-query Residents(id: entity, w: Walker, (ChildOf, as path))
-query OnFoot(w: Walker, link: Ahead, (ChildOf, as path))
+query OnFoot(w: Walker, link: Ahead, c: Circuit of ChildOf, (ChildOf, as path))
 
 system OpenFootpaths in Startup after ConnectRoads {
-    for &mut c, city in FootCircuits {
-        if let net = city[Network] {
-            mut i = 0u32;
-            while i < WALK_COUNTS[c.route] {
-                let a = WALK_LEGS[c.route][i].point;
-                if a.visit == Visit.Cross {
-                    let x = ((c.x + a.x + 192)/32) as i32;
-                    let z = ((c.z + a.z + 192)/32) as i32;
-                    c.nodes[a.arm] = net.nodes[z*12+x];
-                }
-                i += 1;
+    for &mut c: Circuit, net: Network of ChildOf {
+        mut i = 0u32;
+        while i < WALK_COUNTS[c.route] {
+            let a = WALK_LEGS[c.route][i].point;
+            if a.visit == Visit.Cross {
+                let cell = (c.at + spot(a) + Vec2 {192, 192}) / 32;
+                c.nodes[a.arm] = net.nodes[cell.y as i32 * 12 + cell.x as i32];
             }
+            i += 1;
         }
     }
     // Link in spawn order. No sorting, neighbour search or dynamic allocation.
-    for id, &mut w, path in Residents {
-        if let c = path[Circuit] {
-            let route = c.route;
-            mut s = WALK_LENGTHS[route].pavement * (c.placed as f32 + 0.5) / c.count as f32;
-            mut i = 0u32;
-            while i < WALK_COUNTS[route] {
-                let leg = WALK_LEGS[route][i];
-                if leg.point.visit != Visit.Cross && leg.point.visit != Visit.Ride {
-                    if s < leg.length {
-                        w.leg = i;
-                        w.s = s;
-                        w.yaw = leg.yaw;
-                        if let here = id[Ahead] { here.distance = leg.start+s; }
-                        break;
-                    }
-                    s -= leg.length;
+    for id: entity, &mut w: Walker, &mut c: Circuit of ChildOf {
+        mut s = WALK_LENGTHS[c.route].pavement * (c.placed as f32 + 0.5) / c.count as f32;
+        mut i = 0u32;
+        while i < WALK_COUNTS[c.route] {
+            let leg = WALK_LEGS[c.route][i];
+            if on_pavement(leg.point.visit) {
+                if s < leg.length {
+                    w.leg = i;
+                    w.s = s;
+                    w.yaw = leg.yaw;
+                    if let here = id[Ahead] { here.distance = leg.start+s; }
+                    break;
                 }
-                i += 1;
+                s -= leg.length;
             }
-            if c.placed == 0 { c.first = id; }
-            if let prev = c.last[Ahead] { prev.next = id; }
-            c.last = id;
-            c.placed += 1;
-            if c.placed == c.count {
-                if let tail = id[Ahead] { tail.next = c.first; }
-            }
+            i += 1;
+        }
+        if c.placed == 0 { c.first = id; }
+        if let prev = c.last[Ahead] { prev.next = id; }
+        c.last = id;
+        c.placed += 1;
+        if c.placed == c.count {
+            if let tail = id[Ahead] { tail.next = c.first; }
         }
     }
 }
@@ -66,9 +58,11 @@ inline fn visit_seed(seed: u32) -> u32 {
 }
 
 inline fn will_stop(a: Waypoint, seed: u32) -> bool {
-    if a.required || a.visit == Visit.Pay || a.visit == Visit.Unload { return true; }
-    if a.visit == Visit.Pick { return seed%10 < 7; }
-    return a.duration > 0 && seed%10 < 4;
+    return a.required || match a.visit {
+        Pay | Unload => true,
+        Pick => seed%10 < 7,
+        _ => a.duration > 0 && seed%10 < 4,
+    };
 }
 
 fn arrive(w: &mut Walker, route: WalkRoute) {
@@ -87,9 +81,10 @@ fn arrive(w: &mut Walker, route: WalkRoute) {
     }
 }
 
+// Board along the first half of the leg, ride a full turn, then alight.
 fn ride_distance(elapsed: f32, length: f32) -> f32 {
-    return 0.5 * length * (shape(Curve.Ease, clamp(elapsed/BOARD_TIME,0,1))
-                 + shape(Curve.Ease, clamp((elapsed-WHEEL_PERIOD as f32)/BOARD_TIME,0,1)));
+    let board = Range {0, BOARD_TIME, Curve.Ease};
+    return 0.5*length*(amount(board,elapsed) + amount(board,elapsed-WHEEL_PERIOD as f32));
 }
 
 fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
@@ -98,8 +93,8 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
     let remaining = leg.length-w.s;
     mut target = leg.yaw;
     mut limit = w.pace;
-    mut clearance: f32 = 1.24;
-    if c.route == WalkRoute.Mall { clearance = 2.65; }
+    // Carts keep a longer gap.
+    let clearance: f32 = if c.route == WalkRoute.Mall { 2.65 } else { 1.24 };
     mut room = max(0, gap-clearance);
     if w.hold > 0 {
         if w.hold > 0.32 { target = a.face; }
@@ -124,16 +119,13 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
         room = 0;
     } else {
         let next = WALK_LEGS[c.route][(w.leg+1)%WALK_COUNTS[c.route]].point;
-        if next.visit == Visit.Cross || next.visit == Visit.Ride
-           || will_stop(next,visit_seed(w.seed)) {
+        if !on_pavement(next.visit) || will_stop(next,visit_seed(w.seed)) {
             limit = min(limit,sqrt(5*remaining));
         }
     }
-    let turn = (target - w.yaw + 540deg) % 360deg - 180deg;
-    w.turning = clamp(turn,-300deg*dt,300deg*dt);
-    w.yaw += w.turning;
-    if w.yaw > 180deg { w.yaw -= 360deg; }
-    if w.yaw < -180deg { w.yaw += 360deg; }
+    // Keep the unwrapped turn so that rendering can interpolate it.
+    w.turning = clamp(wrap_angle(target - w.yaw),-300deg*dt,300deg*dt);
+    w.yaw = wrap_angle(w.yaw + w.turning);
 
     mut travel: f32 = 0;
     if w.activity == Visit.Ride {
@@ -159,24 +151,23 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
 
 system WalkCity every DRIVE_PERIOD after Drive {
     let dt = time.step.seconds() as f32;
-    for &mut w, link, path in OnFoot {
-        if let c = path[Circuit] {
-            mut gap = WALK_LENGTHS[c.route].lap;
-            if let leader = link.next[Ahead] {
-                gap = leader.distance-link.distance;
-                if gap < 0 { gap += WALK_LENGTHS[c.route].lap; }
-            }
-            let previous = w.leg;
-            advance_walker(&mut w,&c,gap,traffic_clock,dt);
-            if previous != w.leg && (w.activity == Visit.Pay ||
-               (w.activity == Visit.Browse && c.route != WalkRoute.Shop)) {
-                if let sales = path[Sales] {
-                    sales.until[WALK_LEGS[c.route][w.leg].point.counter] = traffic_clock + w.hold as f64;
-                }
+    for &mut w, link, c, path in OnFoot {
+        let lap = WALK_LENGTHS[c.route].lap;
+        mut gap = lap;
+        if let leader = link.next[Ahead] {
+            gap = leader.distance-link.distance;
+            if gap < 0 { gap += lap; }
+        }
+        let previous = w.leg;
+        advance_walker(&mut w,&c,gap,traffic_clock,dt);
+        if previous != w.leg && (w.activity == Visit.Pay ||
+           (w.activity == Visit.Browse && c.route != WalkRoute.Shop)) {
+            if let sales = path[Sales] {
+                sales.until[WALK_LEGS[c.route][w.leg].point.counter] = traffic_clock + w.hold as f64;
             }
         }
     }
-    for w, &mut link, path in OnFoot {
-        if let c = path[Circuit] { link.distance = WALK_LEGS[c.route][w.leg].start+w.s; }
+    for w: Walker, &mut link: Ahead, c: Circuit of ChildOf {
+        link.distance = WALK_LEGS[c.route][w.leg].start+w.s;
     }
 }

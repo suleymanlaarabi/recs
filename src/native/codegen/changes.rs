@@ -36,14 +36,6 @@ impl C<'_, '_> {
         if self.migrating_changes() {
             self.out.push_str(include_str!("../runtime/change_heap.c"));
         }
-        if self
-            .module
-            .changes
-            .values()
-            .any(|mode| matches!(mode, ChangeMode::Whole(_)))
-        {
-            self.line(format_args!("#define RECS_WHOLE_CHANGES"));
-        }
         self.out
             .push_str(include_str!("../runtime/change_publication.c"));
         if self.change_addresses() {
@@ -118,10 +110,6 @@ impl C<'_, '_> {
                     continue;
                 }
                 match self.module.changes[&(table, resource)] {
-                    ChangeMode::Whole(_) => {
-                        self.line(format_args!("static recs_whole recs_whole_{resource};"));
-                        continue;
-                    }
                     ChangeMode::Initial => continue,
                     ChangeMode::Untracked => {
                         untracked = true;
@@ -151,7 +139,7 @@ impl C<'_, '_> {
                     .flatten()
                     .any(|write| write.signal == Signal::Version(resource))
             };
-            if !address_needed || self.whole_resource(resource) {
+            if !address_needed {
                 continue;
             }
             self.line(format_args!(
@@ -267,20 +255,6 @@ impl C<'_, '_> {
         }
     }
 
-    fn whole_resource(&self, resource: usize) -> bool {
-        self.module
-            .changes
-            .iter()
-            .any(|(&(_, key), mode)| key == resource && matches!(mode, ChangeMode::Whole(_)))
-    }
-
-    pub(super) fn whole_outputs(&self, scan: usize) -> impl Iterator<Item = usize> + '_ {
-        self.module
-            .changes
-            .iter()
-            .filter_map(move |(&(_, key), mode)| (*mode == ChangeMode::Whole(scan)).then_some(key))
-    }
-
     pub(super) fn touch_change(
         &mut self,
         place: usize,
@@ -288,9 +262,6 @@ impl C<'_, '_> {
         address: &str,
         span: Span,
     ) {
-        if self.whole_resource(resource) {
-            return;
-        }
         let site = location(self.source, &self.lines, span);
         use crate::native::publication::VersionWrite;
         match self
@@ -425,14 +396,6 @@ impl C<'_, '_> {
         let Some(types) = self.module.host.changed_scans.get(&id) else {
             return;
         };
-        if let [ty] = types.as_slice()
-            && matches!(self.module.changes[&(table, *ty)], ChangeMode::Whole(_))
-        {
-            self.line(format_args!(
-                "if (q{id}_seen && recs_whole_{ty}.latest <= q{id}_last) goto q{id}_advance;"
-            ));
-            return;
-        }
         // On first use the shared loop never reads the version pointers.
         // On subsequent uses a single immutable conjunct excludes the table.
         if types

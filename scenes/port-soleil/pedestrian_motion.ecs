@@ -1,189 +1,157 @@
 use basketball;
 use residents;
 
-query WalkPoses(w: Walker, g: Gesture, p: Transform3d, (ChildOf, as path))
+query WalkPoses(w: Walker, g: Gesture, p: Transform3d, c: Circuit of ChildOf, origin: PoolOrigin of ChildOf)
 
 // Blend a planted stance into the distance-driven stride. Both feet and
 // the opposite arms sample the same oscillator, including during braking.
 fn sample_gait(g: &mut Gesture, w: &Walker, stride: f32, t: f32, dt: f32, sitting: f32, waiting: bool) {
-    let beat = sin_cos(stride);
     let breath = sin_cos(t*1.74 + g.offset);
     let idle = sin(t*0.93 + g.offset);
     let blend = min(1,dt*9);
-    g.sit += (sitting-g.sit)*blend;
-    g.walk += (smoothstep(0,1.15,w.speed)*(1-g.sit)-g.walk)*blend;
-    g.swing = beat.s*g.walk;
-    g.lift = beat.c*g.walk;
+    g.sit = lerp(g.sit,sitting,blend);
+    let walk = lerp(g.walk,smoothstep(0,1.15,w.speed)*(1-g.sit),blend);
+    gait(&mut g,walk,stride);
     g.glance = 10deg*idle;
     g.nod = 2deg*breath.s;
     g.tilt = 1.8deg*idle*(1-g.walk)*(1-g.sit);
+    let hold = smoothstep(0,0.42,w.hold);
     mut reach: f32 = 0;
     mut wave: f32 = 0;
     if waiting {
         // Check both directions while waiting at the kerb.
         g.glance = 43deg*sin(t*2.35+g.offset);
         g.nod += 4deg*breath.c;
-    } else if w.activity == Visit.Pick || w.activity == Visit.Pay || w.activity == Visit.Unload {
-        reach = (0.77+0.23*breath.s)*smoothstep(0,0.42,w.hold);
-        g.nod += 16deg*reach;
-        g.glance += 53deg*reach;
-    } else if w.activity == Visit.Browse {
-        reach = (0.73+0.27*breath.s)*smoothstep(0,0.42,w.hold);
-        g.nod += 13deg*reach;
-    } else if w.activity == Visit.Wave {
-        wave = smoothstep(0,0.35,w.hold);
-    } else if w.activity == Visit.Watch || w.activity == Visit.Ride {
-        g.glance = 25deg*idle;
-        g.nod -= 7deg;
     }
-    g.reach += (reach-g.reach)*blend;
-    g.wave += (wave-g.wave)*blend;
+    match w.activity {
+        Pick | Pay | Unload => {
+            reach = (0.77+0.23*breath.s)*hold;
+            g.nod += 16deg*reach;
+            g.glance += 53deg*reach;
+        }
+        Browse => {
+            reach = (0.73+0.27*breath.s)*hold;
+            g.nod += 13deg*reach;
+        }
+        Wave => wave = smoothstep(0,0.35,w.hold),
+        Watch | Ride => {
+            g.glance = 25deg*idle;
+            g.nod -= 7deg;
+        }
+        _ => {}
+    }
+    g.reach = lerp(g.reach,reach,blend);
+    g.wave = lerp(g.wave,wave,blend);
 }
 
 system PlacePedestrians after WalkCity {
     let now = time.elapsed.seconds();
     let step = DRIVE_PERIOD.seconds() as f32;
-    let lag = step-clamp((now-traffic_clock) as f32,0,step);
+    let lag = max(0, step - time.since(Drive).seconds() as f32);
     let t = (now % 3600) as f32;
     let angle = wheel_angle(now);
     mut eye = Vec3 {};
     if let view = camera[Transform3d] { eye = copy(view.position); }
-    for w, &mut g, &mut p, path in WalkPoses {
-        if let c, origin = path[Circuit,PoolOrigin] {
-            let leg = WALK_LEGS[c.route][w.leg];
-            let a = leg.point;
-            let s = max(0,w.s-w.speed*lag);
-            mut x = a.x + leg.dx*s;
-            mut z = a.z + leg.dz*s;
-            mut y = a.height + leg.dy*s;
-            mut sitting: f32 = 0;
-            if w.activity == Visit.Cross {
-                y -= 0.088*smoothstep(0.45,1.18,min(s,leg.length-s));
-            } else if w.activity == Visit.Ride {
+    for w, &mut g, &mut p, c, origin in WalkPoses {
+        let leg = WALK_LEGS[c.route][w.leg];
+        let a = leg.point;
+        let s = max(0,w.s-w.speed*lag);
+        mut at = spot(a) + leg.dir*s;
+        mut y = a.height + leg.dy*s;
+        mut sitting: f32 = 0;
+        match w.activity {
+            Cross => y -= 0.088*smoothstep(0.45,1.18,min(s,leg.length-s)),
+            Ride => {
                 let elapsed = (now-w.boarded) as f32;
                 // The boarding cabin is at the nadir at w.boarded.
                 let rim = sin_cos(angle-wheel_angle(w.boarded));
-                x += RIM_RADIUS*rim.s;
+                at = Vec2 {at.x+RIM_RADIUS*rim.s, a.z-ride_distance(elapsed,leg.length)};
                 y += RIM_RADIUS*(1-rim.c);
-                z = a.z - ride_distance(elapsed,leg.length);
-                sitting = smoothstep(0.23,0.77,elapsed)
-                          * (1-smoothstep(0.77,1.38,elapsed-WHEEL_PERIOD as f32));
-            } else if w.activity == Visit.Sit {
-                sitting = smoothstep(0,0.55,w.hold);
+                let round = WHEEL_PERIOD as f32;
+                sitting = pulse(0.23,0.77,round+0.77,round+1.38,elapsed);
             }
-            let ex = eye.x-origin.position.x-(c.x+x)*CITY_SCALE;
-            let ey = eye.y-origin.position.y-y*CITY_SCALE;
-            let ez = eye.z-origin.position.z-(c.z+z)*CITY_SCALE;
-            let distance = ex*ex+ey*ey+ez*ez;
-            // Keep the full silhouette at every distance. Sample secondary
-            // motion at 10 Hz in the middle distance and park distant joints.
-            let far = distance > 3600;
-            g.refresh = far != g.distant || (sitting > 0.5) != (g.sit > 0.5)
-                        || (!far && (distance < 484 || now-g.sampled >= 0.1));
-            if g.refresh {
-                let dt = min(0.2,(now-g.sampled) as f32);
-                g.sampled = now;
-                g.distant = far;
-                if far {
-                    g.walk = 0;
-                    g.swing = 0;
-                    g.lift = 0;
-                    g.glance = 0;
-                    g.nod = 0;
-                    g.reach = 0;
-                    g.wave = 0;
-                    g.tilt = 0;
-                    g.sit = 0;
-                    if sitting > 0.5 { g.sit = 1; }
-                } else {
-                    let waiting = a.visit == Visit.Cross && w.activity != Visit.Cross;
-                    sample_gait(&mut g,&w,w.stride-w.speed*lag*w.cadence,t,dt,sitting,waiting);
-                }
-            }
-            if c.route == WalkRoute.Canal {
-                // Step onto the two raised lawns in front of the benches.
-                y += 0.18*smoothstep(3.35,3.7,abs(x))*(1-smoothstep(10.3,10.65,max(abs(x),z)));
-                z -= 0.59*g.sit;
-            }
-            let height = p.scale.y;
-            g.pushing = c.route == WalkRoute.Mall;
-            if !g.pushing { y += (0.006-0.058*g.swing*g.swing)*height; }
-            y += g.sit*(0.39-0.745*height);
-            if p.position.x != x || p.position.z != z || p.position.y != y {
-                p.position = Vec3 {x,y,z};
-            }
-            let yaw = w.yaw - w.turning*lag/step;
-            if g.refresh || g.facing != yaw {
-                g.facing = yaw;
-                if g.pushing { p.rotation = rotation_euler(0,yaw,0); }
-                else { p.rotation = rotation_euler(3deg*g.walk+4deg*g.reach,yaw+3deg*g.swing,g.tilt); }
-            }
+            Sit => sitting = smoothstep(0,0.55,w.hold),
+            _ => {}
         }
+        let offset = eye-origin.position-from_xz(c.at+at,y)*CITY_SCALE;
+        let distance = dot(offset,offset);
+        // Keep the full silhouette at every distance. Sample secondary
+        // motion at 10 Hz in the middle distance and park distant joints.
+        let far = distance > 3600;
+        g.refresh = far != g.distant || (sitting > 0.5) != (g.sit > 0.5)
+                    || (!far && (distance < 484 || now-g.sampled >= 0.1));
+        if g.refresh && far {
+            g = Gesture {offset: g.offset, sampled: now, sit: if sitting > 0.5 { 1 } else { 0 },
+                         pushing: g.pushing, distant: true};
+        } else if g.refresh {
+            let dt = min(0.2,(now-g.sampled) as f32);
+            g.sampled = now;
+            g.distant = false;
+            let waiting = a.visit == Visit.Cross && w.activity != Visit.Cross;
+            sample_gait(&mut g,&w,w.stride-w.speed*lag*w.cadence,t,dt,sitting,waiting);
+        }
+        if c.route == WalkRoute.Canal {
+            // Step onto the two raised lawns in front of the benches.
+            y += 0.18*smoothstep(3.35,3.7,abs(at.x))*(1-smoothstep(10.3,10.65,max(abs(at.x),at.y)));
+            at.y -= 0.59*g.sit;
+        }
+        let height = p.scale.y;
+        if !g.pushing { y += (0.006-0.058*g.swing*g.swing)*height; }
+        y += g.sit*(0.39-0.745*height);
+        p.position = from_xz(at,y);
+        let yaw = w.yaw - w.turning*lag/step;
+        p.rotation = if g.pushing { rotation_y(yaw) }
+                     else { rotation_euler(3deg*g.walk+4deg*g.reach,yaw+3deg*g.swing,g.tilt) };
     }
 }
 
 // Greet actual visitors and lean over the counter to serve them.
 system ServeShoppers after WalkCity {
     let now = time.elapsed.seconds();
-    for m, &mut g, group in Merchants {
-        if let sales = group[Sales] {
-            let left = (sales.until[m.counter]-now) as f32;
-            let t = (now%3600) as f32 + g.offset;
-            let blend = min(1, time.delta.seconds() as f32 * 6);
-            let serving = smoothstep(0,0.5,left);
-            g.reach += (serving*(0.75+0.25*sin(t*3))-g.reach)*blend;
-            g.wave += (serving*smoothstep(2.6,3.8,left)-g.wave)*blend;
-            g.glance = (1-serving)*sin(t)*26deg;
-            g.nod = 3deg*sin(t*2)+11deg*g.reach;
-        }
+    let blend = min(1, time.delta.seconds() as f32 * 6);
+    for m, &mut g, sales in Merchants {
+        let left = (sales.until[m.counter]-now) as f32;
+        let t = (now%3600) as f32 + g.offset;
+        let serving = smoothstep(0,0.5,left);
+        g.reach = lerp(g.reach,serving*(0.75+0.25*sin(t*3)),blend);
+        g.wave = lerp(g.wave,serving*smoothstep(2.6,3.8,left),blend);
+        g.glance = (1-serving)*sin(t)*26deg;
+        g.nod = 3deg*sin(t*2)+11deg*g.reach;
     }
 }
 
 system PosePedestrians in Animate {
     let t = (time.elapsed.seconds()%3600) as f32;
-    for b, &mut p, actor in Bones {
-        if let g = actor[Gesture] {
-            if !g.refresh { continue; }
-            let side = b.side;
-            let swing = side*g.swing;
-            let lift = max(0,side*g.lift);
-            match b.kind {
-                Head => p.rotation = rotation_euler(g.nod,g.glance-5deg*g.swing,-g.tilt),
-                Hip => p.rotation = rotation_euler(-27deg*swing-20deg*lift-88deg*g.sit-49deg*g.kick*max(0,side),0,0),
-                Knee => p.rotation = rotation_euler(4deg*g.walk+42deg*lift+88deg*g.sit,0,0),
-                Shoulder => {
-                    mut raise = 19deg*swing-27deg*g.sit;
-                    mut out = side*5deg;
-                    if side > 0 {
-                        raise -= max(63deg*g.reach,89deg*g.wave);
-                        out += 32deg*g.wave;
-                    }
-                    if g.pushing {
-                        raise = -39deg;
-                        out = 0;
-                        if side > 0 { out = 76deg*g.reach; }
-                    }
-                    if let h = actor[Hooper] {
-                        let grip = h.control*max(max(0,side),h.shoot);
-                        raise = lerp(raise,-48deg+32deg*h.push-91deg*h.shoot,grip);
-                        out *= 1-grip;
-                        raise = lerp(raise,-151deg,h.block);
-                    }
-                    p.rotation = rotation_euler(raise,0,out);
+    for b, &mut p, g, actor in Bones {
+        if !g.refresh { continue; }
+        let side = b.side;
+        let right = max(0,side);
+        let swing = side*g.swing;
+        let lift = max(0,side*g.lift);
+        match b.kind {
+            Head => p.rotation = rotation_euler(g.nod,g.glance-5deg*g.swing,-g.tilt),
+            Hip => p.rotation = rotation_euler(-27deg*swing-20deg*lift-88deg*g.sit-49deg*g.kick*right,0,0),
+            Knee => p.rotation = rotation_euler(4deg*g.walk+42deg*lift+88deg*g.sit,0,0),
+            Shoulder => {
+                // Cart pushers hold the handle and reach out with the right hand.
+                mut raise = if g.pushing { -39deg }
+                            else { 19deg*swing-27deg*g.sit-right*max(63deg*g.reach,89deg*g.wave) };
+                mut out = if g.pushing { right*76deg*g.reach } else { side*5deg+right*32deg*g.wave };
+                if let h = actor[Hooper] {
+                    let grip = h.control*max(right,h.shoot);
+                    raise = lerp(raise,-48deg+32deg*h.push-91deg*h.shoot,grip);
+                    out *= 1-grip;
+                    raise = lerp(raise,-151deg,h.block);
                 }
-                Elbow => {
-                    mut bend = -10deg-15deg*g.walk-43deg*g.sit;
-                    mut greet: f32 = 0;
-                    if side > 0 {
-                        bend -= max(29deg*g.reach,62deg*g.wave);
-                        greet = 23deg*g.wave*sin(t*10+g.offset);
-                    }
-                    if g.pushing { bend = -48deg; }
-                    if let h = actor[Hooper] {
-                        bend = lerp(bend,-64deg+42deg*h.shoot,h.control*max(max(0,side),h.shoot));
-                    }
-                    p.rotation = rotation_euler(bend,greet,0);
+                p.rotation = rotation_euler(raise,0,out);
+            }
+            Elbow => {
+                mut bend = if g.pushing { -48deg }
+                           else { -10deg-15deg*g.walk-43deg*g.sit-right*max(29deg*g.reach,62deg*g.wave) };
+                if let h = actor[Hooper] {
+                    bend = lerp(bend,-64deg+42deg*h.shoot,h.control*max(right,h.shoot));
                 }
+                p.rotation = rotation_euler(bend,right*23deg*g.wave*sin(t*10+g.offset),0);
             }
         }
     }

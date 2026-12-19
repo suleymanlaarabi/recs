@@ -1,11 +1,10 @@
 use kit;
-use animation;
 
 // World wind is sampled once, including the slow change of bearing.
 mut wind_speed: f32 = 6;
 mut wind_heading: f32 = 54deg;
-mut breeze_x: f32 = 0.6;
-mut breeze_z: f32 = 0.4;
+// Plume drift, filtered over the lifetime of a plume.
+mut breeze = Vec2 {0.6, 0.4};
 struct WindDriven(exposure: f32 = 1)
 query Plumes(source: ParticleEmitter, draft: WindDriven)
 
@@ -13,33 +12,31 @@ query Plumes(source: ParticleEmitter, draft: WindDriven)
 system PrimeChimneys in Startup {
     for i, &mut source, &mut draft in Plumes {
         let variant = rand01(i + 1);
-        let heat = fract(variant*7.37);
-        draft.exposure = 0.52+variant*0.81;
+        let heat = fract(variant * 7.37);
+        draft.exposure = 0.52 + variant * 0.81;
         if source.size < 1 {
-            source.lifetime = 2.85+variant*2.65;
-            source.rise = 0.5+heat*0.95;
-            source.spread = 0.15+variant*0.62;
-            source.end_size = 1.08+variant*1.72;
-            source.opacity = 0.34+heat*0.32;
-            source.duty = 0.39+((variant*3.1)%1)*0.49;
+            source.lifetime = 2.85 + variant * 2.65;
+            source.rise = 0.5 + heat * 0.95;
+            source.spread = 0.15 + variant * 0.62;
+            source.end_size = 1.08 + variant * 1.72;
+            source.opacity = 0.34 + heat * 0.32;
+            source.duty = 0.39 + fract(variant * 3.1) * 0.49;
         } else {
-            source.lifetime += (heat-0.5)*2;
-            source.duty = 0.76+variant*0.21;
+            source.lifetime += (heat - 0.5) * 2;
+            source.duty = 0.76 + variant * 0.21;
         }
     }
 }
 
 system SeaBreeze every 100ms {
-    wind_heading = 54deg + 32deg*sin_cos(time_fraction(137)*360deg).s;
-    wind_speed = 6 + 4.1*sin_cos(time_fraction(39)*360deg).s
-                   + 1.4*sin_cos(time_fraction(6.7)*360deg).s;
+    wind_heading = 54deg + 32deg * sin(time_fraction(137) * 360deg);
+    wind_speed = 6 + 4.1 * sin(time_fraction(39) * 360deg)
+                   + 1.4 * sin(time_fraction(6.7) * 360deg);
     let bearing = sin_cos(wind_heading);
-    // Filter gusts over the lifetime of the plume.
-    breeze_x += (bearing.s*wind_speed*0.13 - breeze_x)*0.043;
-    breeze_z += (bearing.c*wind_speed*0.13 - breeze_z)*0.043;
+    breeze += (Vec2 {bearing.s, bearing.c} * wind_speed * 0.13 - breeze) * 0.043;
     for &mut source, draft in Plumes {
-        source.drift_x = breeze_x*draft.exposure;
-        source.drift_z = breeze_z*draft.exposure;
+        source.drift_x = breeze.x * draft.exposure;
+        source.drift_z = breeze.y * draft.exposure;
     }
 }
 
@@ -51,53 +48,53 @@ query Nacelles(p: Transform3d, Nacelle)
 mut bearing_angle: f32 = 54deg;
 system SpinRotors after SeaBreeze {
     let dt = time.delta.seconds() as f32;
-    bearing_angle += (wind_heading-bearing_angle)*min(1,dt*0.4);
-    let yaw = rotation_euler(0,bearing_angle+180deg,0);
+    bearing_angle += (wind_heading - bearing_angle) * min(1, dt * 0.4);
+    let yaw = rotation_y(bearing_angle + 180deg);
     for &mut p in Nacelles { p.rotation = yaw; }
     for &mut spin, drive in Rotors {
-        let target = clamp(wind_speed-1.6, 0, 9)*drive.gain;
-        spin.rate += (target-spin.rate)*min(1,dt*drive.response);
+        let target = clamp(wind_speed - 1.6, 0, 9) * drive.gain;
+        spin.rate += (target - spin.rate) * min(1, dt * drive.response);
     }
 }
 
 prefab Offshore(const offset: f32, gain: f32) : Spatial {
-    Cylinder { position: {0,0,0} scale: {5,4,5} color: #3a5666 }
-    Cylinder { position: {0,2,0} scale: {3.8,3,3.8} color: #ffac23 }
-    Cylinder { position: {0,3.6,0} scale: {5.4,0.35,5.4} color: #283e52 }
+    Cylinder { scale: {5, 4, 5} color: #3a5666 }
+    Cylinder { position: {0, 2, 0} scale: {3.8, 3, 3.8} color: #ffac23 }
+    Cylinder { position: {0, 3.6, 0} scale: {5.4, 0.35, 5.4} color: #283e52 }
     // Maintenance landing and safety rail on the access side.
-    Cube { position: {0,0.58,2.4} scale: {2.1,0.24,2.2} color: #435d6b }
-    for side in [-1,1] {
-        Cube { position: {side*0.43,2.3,2.05} scale: {0.09,3.8,0.09} color: #344658 }
+    Cube { position: {0, 0.58, 2.4} scale: {2.1, 0.24, 2.2} color: #435d6b }
+    for side in [-1, 1] {
+        Cube { position: {side * 0.43, 2.3, 2.05} scale: {0.09, 3.8, 0.09} color: #344658 }
         for i in 0..5 {
             Spatial {
-                rotation: {0,side*(36deg+i*32deg),0}
-                Cube { position: {0,4.22,2.46} scale: {0.09,0.95,0.09} color: #e9a415 }
-                Cube { position: {0,4.74,2.46} scale: {1.44,0.09 + (i % 2)*0.024,0.09} color: #ffba26 }
+                rotation: {0, side * (36deg + i * 32deg), 0}
+                Cube { position: {0, 4.22, 2.46} scale: {0.09, 0.95, 0.09} color: #e9a415 }
+                Cube { position: {0, 4.74, 2.46} scale: {1.44, 0.09 + (i % 2) * 0.024, 0.09} color: #ffba26 }
             }
         }
     }
     for i in 0..8 {
-        Cube { position: {0,0.91+i*0.39,2.06} scale: {0.86,0.08,0.09} color: #435d6b }
+        Cube { position: {0, 0.91 + i * 0.39, 2.06} scale: {0.86, 0.08, 0.09} color: #435d6b }
     }
-    Cylinder { position: {0,10,0} scale: {2.1,13,2.1} color: #d3e2e4 }
-    Cylinder { position: {0,21,0} scale: {1.64,10,1.64} color: #f7f3e7 }
+    Cylinder { position: {0, 10, 0} scale: {2.1, 13, 2.1} color: #d3e2e4 }
+    Cylinder { position: {0, 21, 0} scale: {1.64, 10, 1.64} color: #f7f3e7 }
     Spatial {
-        position: {0,26,0}
+        position: {0, 26, 0}
         Nacelle
-        Trim { position: {0,0,-0.6} scale: {2.6,2.3,5} }
-        Cube { position: {0,0,-2.62} scale: {2.66,2.34,1} color: #1c8998 }
-        Glow { position: {0,1.28,-2.4} scale: 0.32 color: #fe4827 }
+        Trim { position: {0, 0, -0.6} scale: {2.6, 2.3, 5} }
+        Cube { position: {0, 0, -2.62} scale: {2.66, 2.34, 1} color: #1c8998 }
+        Glow { position: {0, 1.28, -2.4} scale: 0.32 color: #fe4827 }
         Spatial {
-            position: {0,0,2.45}
-            Rotor: {gain,0.48}
-            Spin: {{0,0,1},36deg,offset}
-            Sphere { scale: {2.5,2.5,3} color: #e6eff2 }
+            position: {0, 0, 2.45}
+            Rotor: {gain, 0.48}
+            Spin: {{0, 0, 1}, 36deg, offset}
+            Sphere { scale: {2.5, 2.5, 3} color: #e6eff2 }
             for i in 0..3 {
                 Spatial {
-                    rotation: {0,0,i*120deg}
-                    Trim { position: {0,3.7,0} rotation: {0,16deg,0} scale: {1.05,6,0.38} }
-                    Trim { position: {-0.17,9,0} rotation: {0,9deg,0} scale: {0.71,4.7,0.28} }
-                    Cube { position: {-0.21,11.86,0} scale: {0.62,1.1,0.25} color: #fa5734 }
+                    rotation: {0, 0, i * 120deg}
+                    Trim { position: {0, 3.7, 0} rotation: {0, 16deg, 0} scale: {1.05, 6, 0.38} }
+                    Trim { position: {-0.17, 9, 0} rotation: {0, 9deg, 0} scale: {0.71, 4.7, 0.28} }
+                    Cube { position: {-0.21, 11.86, 0} scale: {0.62, 1.1, 0.25} color: #fa5734 }
                 }
             }
         }
