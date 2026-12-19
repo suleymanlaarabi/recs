@@ -3,19 +3,16 @@ use traffic_light;
 use drawbridge;
 
 struct Departure(x: i32, z: i32, dir: Dir)
-struct Driver(half: f32, cruise: f32, power: f32, seed: u32 = 0)
+struct Driver(half: f32, cruise: f32, power: f32, seed: u32 = 0, reaction: u8 = 0, spacing: f32 = 0)
 struct Travel(road: entity, leader: entity, next: entity, lock: entity,
               s: f32 = 0, speed: f32 = 0, accel: f32 = 0, turn: i32 = 0,
               spin: f32 = 0, entry: u8 = 0, delay: u8 = 0, committed: bool = false, crossing: bool = false)
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
-query Drivers(id: entity, t: Travel, v: Driver, rear: Rear, lamps: Lamps, service: ?Service, start: ?Departure)
+query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, (ChildOf, as pool))
+query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service)
+query Transfers(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service)
 
-// The light phase, in seconds, seen by traffic heading in direction `d`.
-inline fn light_time(clock: f64, d: Dir) -> f32 {
-    let cycle = SIGNAL_CYCLE as f64;
-    return ((clock + cycle / 2 * (d as i32 % 2) as f64) % cycle) as f32;
-}
 prefab Vehicle(size: f32, cruise: f32, power: f32) : Spatial {
     Driver: {size * 0.5, cruise, power}
     Travel: {road_end, road_end, road_end, road_end}
@@ -32,7 +29,7 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
             if let p = lane.end[Crossing] { turn = bus_turn(line, p.x, p.z, d); }
         } else {
             if v.seed % 100 < 24 { turn = 1; }
-            else if v.seed % 100 < 46 { turn = -1; }
+            else if v.seed % 100 < 36 { turn = -1; }
         }
         mut target = outgoing(lane.end, turned(d, turn));
         if target == road_end {
@@ -41,40 +38,80 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
             if target == road_end { turn = -1; target = outgoing(lane.end, turned(d, -1)); }
             if target == road_end { turn = 0; target = outgoing(lane.end, d); }
         }
+        // Divert before joining a long queue. Keep bus routes fixed.
+        if line == 0 {
+            if let dest = target[RoadLane] {
+                if dest.load >= 2 {
+                    mut best = dest.load;
+                    mut alt = -1;
+                    while alt <= 1 {
+                        let other = outgoing(lane.end, turned(d, alt));
+                        if let option = other[RoadLane] {
+                            if option.load < best {
+                                best = option.load;
+                                turn = alt;
+                                target = other;
+                            }
+                        }
+                        alt += 1;
+                    }
+                }
+            }
+        }
         t.turn = turn;
         t.next = target;
     }
 }
 
+query Bridges(id: entity, span: Span, (ChildOf, as group))
 system Dispatch in Startup after ConnectRoads {
-    for station, s in Stations {
-        if let lane = road_at(s.x, s.z, s.dir)[RoadLane] {
-            lane.line = s.line;
-            lane.station = station;
-        }
-    }
-    let road_count = Roads.count;
-    mut count: u32 = 0;
-    for id, &mut t, &mut v, &mut rear, lamps, service, start in Drivers {
-        mut line = 0;
-        if let b = service { line = b.line; }
-        if let a = start { t.road = road_at(a.x, a.z, a.dir); }
-        else if road_count > 0 { t.road = Roads.nth((count * 197) % road_count); }
-        if let lane = t.road[RoadLane] {
-            t.leader = lane.tail;
-            lane.tail = id;
-            t.s = 21;
-            if line == 0 {
-                t.s = 14 + ((count % 5) as f32)*0.45;
-                if count >= road_count { t.s = 8; }
-                v.cruise += ((count % 13) as f32)*0.16;
+    for station, s, group in Stations {
+        if let region = group[District] {
+            if let lane = road_at(region.city, s.x, s.z, s.dir)[RoadLane] {
+                lane.line = s.line;
+                lane.station = station;
             }
         }
-        v.seed = (count * 193 + 17) % 65536;
-        if line == 0 { count += 1; }
-        choose(&mut t, &mut v, line);
-        rear.road = t.road;
-        rear.s = t.s - v.half;
+    }
+    for id, span, group in Bridges {
+        if let region = group[District] {
+            let x = span.index as i32;
+            if let south = road_at(region.city, x, 5, Dir.South)[RoadLane] { south.bridge = id; }
+            if let north = road_at(region.city, x, 7, Dir.North)[RoadLane] { north.bridge = id; }
+        }
+    }
+    mut serial: u32 = 0;
+    for id, &mut t, &mut v, &mut rear, service, start, pool in Departures {
+        if let region = pool[District] {
+            if let net = region.city[Network] {
+                mut line = 0;
+                if let b = service { line = b.line; }
+                v.seed = (serial * 193 + 17) % 65536;
+                serial += 1;
+                v.reaction = 4 + (v.seed % 6) as u8;
+                v.spacing = 0.7 + (v.seed % 7) as f32 * 0.06;
+                if let a = start {
+                    t.road = road_at(region.city, a.x, a.z, a.dir);
+                    t.s = 22;
+                } else {
+                    // A coprime stride distributes the first 482 cars one per lane.
+                    t.road = net.roads[(net.cars * 197) % net.count];
+                    t.s = 15 + (v.seed % 5) as f32 * 0.32;
+                    if net.cars >= net.count { t.s = 8; }
+                    net.cars += 1;
+                    v.cruise += (v.seed % 13) as f32 * 0.16;
+                }
+                t.speed = 1.4 + (v.seed % 11) as f32 * 0.16;
+                if let lane = t.road[RoadLane] {
+                    t.leader = lane.tail;
+                    lane.tail = id;
+                }
+                choose(&mut t, &mut v, line);
+                rear.road = t.road;
+                rear.s = t.s - v.half;
+                rear.speed = t.speed;
+            }
+        }
     }
 }
 
@@ -93,24 +130,28 @@ fn oncoming(node: entity, d: Dir, now: f64) -> bool {
     return false;
 }
 
-// A straight and a right turn fit alongside the opposite stream.
-// Left turns need the whole crossing. Hold the reservation until the rear exits.
+// Movement index = 3 * direction + turn + 1. Each row encodes the
+// compatible movements from the opposite approach (straight and right).
+// Same-path followers use the longitudinal gap, even inside the junction.
+const COMPATIBLE = [0, 384, 384, 0, 3072, 3072, 0, 6, 6, 0, 48, 48];
+const MOVEMENT_BIT = [1,2,4,8,16,32,64,128,256,512,1024,2048];
 fn reserve(node: entity, d: Dir, turn: i32) -> bool {
     if let j = node[Junction] {
-        mut key = d as i32;
-        if turn < 0 { key += 4; }
-        if j.first == -1 { j.first = key; return true; }
-        if turn >= 0 && j.second == -1 && j.first == turned(d, 2) as i32 {
-            j.second = key;
-            return true;
-        }
+        let movement = 3*(d as i32) + turn + 1;
+        if j.active[d] != -1 && j.active[d] != movement { return false; }
+        if j.users[turned(d, 1)] != 0 || j.users[turned(d, -1)] != 0 { return false; }
+        let opposite = j.active[turned(d, 2)];
+        if opposite >= 0 && (COMPATIBLE[movement] / MOVEMENT_BIT[opposite]) % 2 == 0 { return false; }
+        j.active[d] = movement;
+        j.users[d] += 1;
+        return true;
     }
     return false;
 }
-fn release_crossing(node: entity, d: i32) {
+fn release_crossing(node: entity, d: Dir) {
     if let j = node[Junction] {
-        if j.second == d { j.second = -1; }
-        else { j.first = j.second; j.second = -1; }
+        j.users[d] -= 1;
+        if j.users[d] == 0 { j.active[d] = -1; }
     }
 }
 
@@ -120,33 +161,74 @@ inline fn path_length(turn: i32) -> f32 {
     return (5.36 - 1.2 * (turn as f32)) * 1.57079633;
 }
 
-// The bridge over the canal at each column. Its barrier owns the timetable.
-mut bridges: [entity; 12] = [road_end; 12];
-system FindBridges in Startup {
-    for id: entity, span: Span { bridges[span.index as i32] = id; }
-}
-fn bridge_clear(x: i32) -> bool {
-    if let barrier = bridges[x][Barrier] { return barrier.clear; }
+fn bridge_clear(bridge: entity) -> bool {
+    if let barrier = bridge[Barrier] { return barrier.clear; }
     return false;
 }
 
 fn exit_clear(road: entity, size: f32) -> bool {
     if let lane = road[RoadLane] {
         if let rear = lane.tail[Rear] {
-            if rear.road == road && rear.s < 6.6 + size { return false; }
+            if rear.road == road && rear.s < 6.8 + size + lane.pending { return false; }
         }
-        return true;
+        return lane.pending + size < lane.length - 12;
     }
     return false;
 }
 
 mut traffic_clock: f64 = 0;
 const DRIVE_PERIOD = 40ms;
+// Sample pressure at 2 Hz. Keep the 12-second handover fixed so
+// extension never takes time from amber or the all-red interval.
+system TrafficPressure every 500ms {
+    for &mut j: Junction { j.demand = [0; 2]; }
+    for &mut lane: RoadLane { lane.load = 0; }
+    for t: Travel {
+        if !t.committed {
+            if let lane, seg = t.road[RoadLane, Segment] {
+                lane.load += 1;
+                if t.speed < 2 {
+                    if let j = lane.end[Junction] { j.demand[(seg.dir as i32)%2] += 1; }
+                }
+            }
+        }
+    }
+}
+
+query Signals(lane: RoadLane, seg: Segment, signal: Signal)
+// The wave, pressure extensions and lamp boundaries all use whole seconds.
+// Update once on the first driving step of each second, including during catch-up.
+fn update_signals(now: f64) {
+    for &mut j: Junction {
+        let cycle = (now + j.offset as f64) % SIGNAL_CYCLE as f64;
+        mut axis = 0;
+        if cycle >= 12 { axis = 1; }
+        if cycle % 12 < 7 {
+            j.extension = clamp(1 + (j.demand[axis] - j.demand[1-axis]) as f32, 0, 2);
+        }
+    }
+    for lane, seg, &mut signal in Signals {
+        if let j = lane.end[Junction] {
+            let offset = j.offset + 12 * ((seg.dir as i32)%2) as f32;
+            let aspect = ((now + offset as f64) % SIGNAL_CYCLE as f64) as f32;
+            signal.value = aspect;
+            if aspect < 12 { signal.value += 2 - j.extension; }
+        }
+    }
+}
+
+mut next_signal: f64 = 0;
 system Drive every DRIVE_PERIOD {
     let step = time.step.seconds() as f32;
     traffic_clock = time.elapsed.seconds();
-    for id, &mut t, &mut v, rear, &mut lamps, &mut service, start in Drivers {
-        if let lane, seg = t.road[RoadLane, Segment] {
+    let fraction = traffic_clock % 1;
+    if traffic_clock >= next_signal {
+        let second = traffic_clock - fraction;
+        update_signals(second);
+        next_signal = second + 1;
+    }
+    for &mut t, v, &mut lamps, &mut service in Drivers {
+        if let lane, seg, signal = t.road[RoadLane, Segment, Signal] {
             let d = seg.dir;
             let front = t.s + v.half;
             let line = lane.length - 5.36;
@@ -157,7 +239,7 @@ system Drive every DRIVE_PERIOD {
             mut route = 0;
             mut departing = false;
             if t.lock != road_end && t.s >= 5.36 + v.half {
-                release_crossing(t.lock, t.entry as i32);
+                release_crossing(t.lock, t.entry as Dir);
                 t.lock = road_end;
             }
             if let b = service {
@@ -174,12 +256,16 @@ system Drive every DRIVE_PERIOD {
             if let car = t.leader[Rear] {
                 if car.road == t.road {
                     leader_back = car.s;
-                    let space = car.s - front - 0.85 - ((v.seed % 7) as f32)*0.09;
+                    let space = car.s - front - v.spacing;
+                    if space < gap { gap = space; ahead = car.speed; }
+                } else if t.committed && car.road == t.next {
+                    // Follow the same leader across the lane boundary.
+                    let space = line + path_length(t.turn) + car.s - 5.36 - front - v.spacing;
                     if space < gap { gap = space; ahead = car.speed; }
                 } else { t.leader = road_end; }
             }
             if lane.length == 64 && !t.crossing {
-                let clear = leader_back >= 40 && bridge_clear(seg.x);
+                let clear = leader_back >= 40 && bridge_clear(lane.bridge);
                 if clear && front >= 24 {
                     t.crossing = true;
                 } else if !clear && 28.5 - front < gap {
@@ -193,9 +279,10 @@ system Drive every DRIVE_PERIOD {
                 if route > 0 { corner = 2.6; }
                 limit = min(limit, sqrt(corner*corner + 3.6 * max(0, line - t.s)));
             }
+            mut can_enter = false;
             if !t.committed && remaining < 24 {
-                let light_time = light_time(traffic_clock, d);
-                let green = light_time < 9 || (light_time < 11 && remaining < 0.25*t.speed*t.speed);
+                let aspect = signal.value + fraction as f32;
+                let green = aspect < GREEN_END || (aspect < RED_START && remaining < t.speed*t.speed / 7.6);
                 // Reroute cars when downstream queues fill the selected lane.
                 mut ready = leader_back > line && exit_clear(t.next, 2*v.half);
                 if route == 0 && leader_back > line && !ready {
@@ -213,26 +300,37 @@ system Drive every DRIVE_PERIOD {
                     }
                 }
                 if ready && t.turn >= 0 && remaining < 6 { announce(lane.end, d, traffic_clock); }
-                let yield_left = t.turn < 0 && light_time < 7 && oncoming(lane.end, d, traffic_clock);
-                let open = green && ready && !yield_left;
-                if open && t.delay == 0 && remaining < 3.2 && gap > remaining && reserve(lane.end, d, t.turn) {
-                    t.committed = true;
-                }
-                if !t.committed && (!open || (remaining < 3.2 && t.delay == 0)) && remaining < gap {
+                let yield_left = t.turn < 0 && aspect < GREEN_END - 2 && oncoming(lane.end, d, traffic_clock);
+                can_enter = green && ready && !yield_left;
+                if !can_enter && remaining < gap {
                     gap = remaining;
                     ahead = 0;
                 }
+                // Coast toward a known green instead of sprinting to a red.
+                if !green && gap > 0.4 && ahead < 0.2 {
+                    limit = min(limit, max(0.75, gap / max(0.1, SIGNAL_CYCLE - aspect)));
+                }
             }
-            if gap < 0.02 && t.speed < 0.1 { t.delay = 6 + ((v.seed % 14) as u8); }
+            if gap < 0.02 && t.speed < 0.1 { t.delay = v.reaction; }
             else if t.delay > 0 { t.delay -= 1; gap = 0; }
             let space = max(0, gap);
             let safe = sqrt(ahead*ahead + 3.7*space);
-            let follow = ahead + space / (1.05 + ((v.seed % 9) as f32)*0.065);
+            let follow = ahead + space / (0.85 + ((v.seed % 9) as f32)*0.04);
             if ahead > 0 { limit = min(limit, follow); }
             limit = min(limit, safe);
             let desired = clamp((limit - t.speed)*4, -3.8, v.power);
             t.accel += clamp(desired - t.accel, -0.26, 0.18);
-            t.speed = max(0, min(t.speed + t.accel * step, min(space*25, safe + 0.24)));
+            t.speed = max(0, min(t.speed + t.accel * step, min(space/step, safe + 0.24)));
+            // Reserve exactly when the front crosses. Count vehicles in transit
+            // against downstream storage until they join its published queue.
+            if !t.committed && t.speed*step > remaining && t.speed > 0 {
+                if can_enter && reserve(lane.end, d, t.turn) {
+                    t.committed = true;
+                    if let dest = t.next[RoadLane] { dest.pending += 2*v.half + 1.4; }
+                } else {
+                    t.speed = max(0, remaining/step);
+                }
+            }
             t.s += t.speed * step;
             t.spin = (t.spin + t.speed*step/0.235) % 360deg;
             lamps.brake = t.accel < -0.45 || t.speed < 0.2;
@@ -252,12 +350,13 @@ system Drive every DRIVE_PERIOD {
         }
     }
     // Publish transfers only after every driver has read the same rear positions.
-    for id, &mut t, &mut v, &mut rear, lamps, service, start in Drivers {
+    for id, &mut t, &mut v, &mut rear, service in Transfers {
         if t.road != rear.road {
             if let src = rear.road[RoadLane] {
                 if src.tail == id { src.tail = road_end; }
             }
             if let dst = t.road[RoadLane] {
+                dst.pending = max(0, dst.pending - (2*v.half + 1.4));
                 t.leader = dst.tail;
                 dst.tail = id;
             }

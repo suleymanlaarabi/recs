@@ -114,8 +114,8 @@ system SpinParts in Animate {
     }
 }
 
-// Indicators need no frame precision: sample them 20 times a second.
-system LightLits in Animate every 50ms {
+// Sample on the traffic clock so the lenses match the last driving step.
+system LightLits in Animate every DRIVE_PERIOD {
     for &mut light, &mut tint, &mut m, driver in Lits {
         if let s = driver[Signal] {
             let lit = s.value >= m.start && s.value < m.end;

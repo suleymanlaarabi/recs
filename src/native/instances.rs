@@ -7,6 +7,7 @@ use crate::ir::{
 use crate::syntax::ast::Filter;
 use std::collections::HashMap;
 mod branches;
+mod spatial;
 use branches::Index;
 
 #[derive(Clone, Copy)]
@@ -66,6 +67,7 @@ pub(super) fn radius(leaf: &Leaf) -> f32 {
 /// The meshes below one template root, in its local space.
 pub(super) struct Cells<T = Vec<Leaf>> {
     pub leaves: T,
+    pub anchors: Vec<crate::syntax::ast::DeclId>,
     pub lights: Vec<LocalLight>,
     pub count: u32,
     pub root: Pose,
@@ -111,6 +113,7 @@ pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source:
                 &set,
                 set.declarations.clone().map(|id| id as usize),
                 None,
+                None,
                 &mut scene.cells,
             )
             .is_some()
@@ -146,6 +149,13 @@ pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source:
             .is_some_and(|n| n <= u32::MAX as usize)
             && let Some(batch) = super::rows::Batch::prepare(hir, &set, next)
         {
+            for cells in &mut scene.cells[start..] {
+                if let Some(&root) = cells.anchors.first() {
+                    cells
+                        .anchors
+                        .extend((1..set.count as usize).map(|copy| batch.remap(root, copy)));
+                }
+            }
             scene.batches.push(batch);
             next += extra;
         } else {
@@ -243,6 +253,7 @@ fn plan(
     set: &InstanceSet,
     indices: impl Iterator<Item = usize>,
     detached: Option<usize>,
+    anchor: Option<usize>,
     output: &mut Vec<Cells>,
 ) -> Option<()> {
     let Some(engine) = &hir.engine else {
@@ -263,6 +274,9 @@ fn plan(
         let mut lights = Vec::new();
         let mut meshes = [false; Engine::PRIMITIVES.len()];
         for (entry, data) in entries(hir, index) {
+            if anchor == Some(index) {
+                break;
+            }
             let varying = set.varying.iter().any(|value| value.entry == entry);
             let id = match data.key {
                 StaticKey::Component(id) => id,
@@ -370,12 +384,20 @@ fn plan(
             None => {
                 let mut cells = Cells {
                     leaves: Vec::new(),
+                    anchors: anchor
+                        .map(crate::syntax::ast::DeclId::from_index)
+                        .into_iter()
+                        .collect(),
                     lights: Vec::new(),
                     count: set.count,
                     root: pose,
                     columns: Default::default(),
                     expressions: Default::default(),
-                    ranges: set.ranges.clone(),
+                    ranges: if anchor.is_some() {
+                        Vec::new()
+                    } else {
+                        set.ranges.clone()
+                    },
                 };
                 for (target, bits) in cells
                     .columns
@@ -476,6 +498,7 @@ fn plan(
 pub(super) struct RenderPlan {
     pub templates: Vec<Vec<Leaf>>,
     pub sets: Vec<Cells<usize>>,
+    pub trees: std::collections::BTreeMap<usize, spatial::Tree>,
 }
 
 // Hash and compare the same lossless representation. Placement, domain and
@@ -515,10 +538,12 @@ impl RenderPlan {
     pub fn new(cells: Vec<Cells>) -> Self {
         let mut plan = Self::default();
         let mut templates = HashMap::new();
+        let mut anchored = HashMap::<usize, usize>::new();
         let mut explicit = HashMap::<usize, usize>::new();
         for cells in cells {
             let Cells {
                 leaves,
+                anchors,
                 lights,
                 count,
                 root,
@@ -532,6 +557,7 @@ impl RenderPlan {
             });
             let set = Cells {
                 leaves: template,
+                anchors,
                 lights,
                 count,
                 root,
@@ -539,7 +565,16 @@ impl RenderPlan {
                 expressions,
                 ranges,
             };
-            if set.lights.is_empty()
+            if !set.anchors.is_empty() {
+                if let Some(&index) = anchored.get(&template)
+                    && let Some(count) = plan.sets[index].count.checked_add(set.count)
+                {
+                    plan.sets[index].anchors.extend(set.anchors);
+                    plan.sets[index].count = count;
+                    continue;
+                }
+                anchored.insert(template, plan.sets.len());
+            } else if set.lights.is_empty()
                 && (set.irregular() || set.count == 1)
                 && set.expressions.iter().all(Option::is_none)
             {
@@ -551,6 +586,11 @@ impl RenderPlan {
                 explicit.insert(template, plan.sets.len());
             }
             plan.sets.push(set);
+        }
+        for (i, set) in plan.sets.iter().enumerate() {
+            if let Some(tree) = spatial::Tree::build(set, &plan.templates[set.leaves]) {
+                plan.trees.insert(i, tree);
+            }
         }
         plan
     }

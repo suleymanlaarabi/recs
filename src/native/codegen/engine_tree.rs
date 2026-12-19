@@ -13,12 +13,71 @@ fn pose_values(pose: Pose) -> impl Iterator<Item = f32> {
 #[derive(Default, Clone)]
 struct Node {
     moving: bool,
+    writable: bool,
     motion: u32,
     local: Pose,
     world: Pose,
     parent: usize,
     child: usize,
     sibling: usize,
+}
+
+// The mask is part of the engine ABI. Zero is a writable full pose.
+// Immutable locals move only through an ancestor.
+#[derive(Clone, Copy)]
+struct LocalLayout(u8);
+
+impl LocalLayout {
+    const POSITION: u8 = 2;
+    const ROTATION: u8 = 4;
+    const UNIFORM: u8 = 8;
+    const SCALE: u8 = 16;
+
+    fn select(node: &Node) -> Self {
+        if node.writable {
+            return Self(0);
+        }
+        let p = node.local;
+        let mut mask = 1;
+        if p.position.map(f32::to_bits) != [0; 3] {
+            mask |= Self::POSITION;
+        }
+        if p.rotation.map(f32::to_bits) != Pose::default().rotation.map(f32::to_bits) {
+            mask |= Self::ROTATION;
+        }
+        if p.scale != [1.; 3] {
+            let [x, y, z] = p.scale.map(f32::to_bits);
+            mask |= if x == y && y == z {
+                Self::UNIFORM
+            } else {
+                Self::SCALE
+            };
+        }
+        Self(mask)
+    }
+
+    fn fields(self, pose: &Pose) -> [&[f32]; 3] {
+        let has = |bit| self.0 == 0 || self.0 & bit != 0;
+        [
+            if has(Self::POSITION) {
+                &pose.position
+            } else {
+                &[]
+            },
+            if has(Self::ROTATION) {
+                &pose.rotation
+            } else {
+                &[]
+            },
+            if has(Self::SCALE) {
+                &pose.scale
+            } else if has(Self::UNIFORM) {
+                &pose.scale[..1]
+            } else {
+                &[]
+            },
+        ]
+    }
 }
 
 pub(super) type MeshRuns = std::collections::BTreeMap<usize, Vec<Run>>;
@@ -101,7 +160,7 @@ pub(super) fn initial_tree(
     module: &Module<'_>,
     runs: &mut MeshRuns,
     images: &mut super::data::Images,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let engine = module.engine?;
     let parent = engine.parent?;
     let transform = engine.transform?;
@@ -119,6 +178,7 @@ pub(super) fn initial_tree(
     for (index, &id) in world.entities.iter().enumerate() {
         let location = world.location(id);
         nodes[index].moving = tables.is_none_or(|(_, mask)| mask[location.table]);
+        nodes[index].writable = nodes[index].moving;
         if let Some(column) = world.tables[location.table].column(transform) {
             nodes[index].local = Pose::read(
                 module.constants,
@@ -127,7 +187,12 @@ pub(super) fn initial_tree(
             );
         }
     }
-    for &(entity, entry) in &module.relations.get(&parent.index())?.initial {
+    for &(entity, entry) in module
+        .relations
+        .get(&parent.index())
+        .into_iter()
+        .flat_map(|r| &r.initial)
+    {
         let StaticKey::Pair(_, target) = entry.key else {
             unreachable!()
         };
@@ -157,22 +222,48 @@ pub(super) fn initial_tree(
             child = nodes[child - 1].sibling;
         }
     }
+    // A compact header adds four bytes to each fully variable record.
+    // Charge that overhead against the omitted immutable fields first.
+    let compact = nodes
+        .iter()
+        .filter(|n| n.moving)
+        .map(|n| {
+            36i64
+                - LocalLayout::select(n)
+                    .fields(&n.local)
+                    .iter()
+                    .map(|f| std::mem::size_of_val(*f) as i64)
+                    .sum::<i64>()
+        })
+        .sum::<i64>()
+        >= 64;
+    let stride = if compact { 16 } else { 52 };
+    let mut locals = Vec::new();
     let mut motion = Vec::new();
     for node in &mut nodes {
         if !pose_values(node.world).all(f32::is_finite) {
             return None;
         }
         if node.moving {
-            for value in pose_values(node.local) {
-                if !value.is_finite() {
-                    return None;
+            let pose = node.local;
+            if !pose_values(pose).all(f32::is_finite) {
+                return None;
+            }
+            let mut layout = 0u8;
+            if compact {
+                motion.extend(u32::try_from(locals.len()).ok()?.to_le_bytes());
+                let selected = LocalLayout::select(node);
+                layout = selected.0;
+                for field in selected.fields(&pose) {
+                    locals.extend(field.iter().flat_map(|v| v.to_le_bytes()));
                 }
-                motion.extend(value.to_le_bytes());
+            } else {
+                motion.extend(pose_values(pose).flat_map(f32::to_le_bytes));
             }
             motion.extend((node.child as u32).to_le_bytes());
             motion.extend((node.sibling as u32).to_le_bytes());
-            motion.extend([0, 0, 0, 0]);
-            node.motion = (motion.len() / 52) as u32;
+            motion.extend([0, 0, layout, 0]);
+            node.motion = (motion.len() / stride) as u32;
         }
     }
     mesh_runs(module, &nodes, runs);
@@ -198,6 +289,20 @@ pub(super) fn initial_tree(
             data
         },
     );
+    if compact {
+        if locals.is_empty() {
+            out.push_str("#define eng_fixed_locals NULL\n");
+        } else {
+            images.table(
+                &mut out,
+                "",
+                "unsigned char",
+                "eng_fixed_locals",
+                locals.len(),
+                locals,
+            );
+        }
+    }
     if motion.is_empty() {
         out.push_str("#define eng_fixed_motion NULL\n");
     } else {
@@ -206,9 +311,9 @@ pub(super) fn initial_tree(
             "",
             "eng_motion",
             "eng_fixed_motion",
-            motion.len() / 52,
+            motion.len() / stride,
             motion,
         );
     }
-    Some(out)
+    Some((out, compact))
 }

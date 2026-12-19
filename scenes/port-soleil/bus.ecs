@@ -2,7 +2,7 @@ use road_network;
 
 struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, doors: f32 = 0, served: bool = false)
 struct Station(x: i32, z: i32, dir: Dir, line: i32, last: f64 = -300)
-query Stations(id: entity, s: Station)
+query Stations(id: entity, s: Station, (ChildOf, as group))
 
 // Hold an early bus for up to eight extra seconds. The cap keeps the
 // shared lane moving even if two buses arrive together after a bridge lift.

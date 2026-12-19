@@ -5,7 +5,7 @@ const DETAIL_COUNT = 96u32;
 struct PoolOrigin(position: Vec3)
 struct VehicleDetails(near: [NearVehicle; DETAIL_COUNT] = [NearVehicle {}; DETAIL_COUNT],
                       seen: u32 = 0)
-struct BodySize(len: f32, width: f32)
+struct BodySize(len: f32, width: f32, road: entity = road_end, distance: f32 = 0, yaw: f32 = 0)
 struct NearVehicle(pose: Transform3d = Transform3d {}, rig: Rig = Rig {})
 struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
 struct Fittings(blink: i32 = 0)
@@ -31,41 +31,50 @@ system PlaceVehicles after Drive {
     if let view = camera[Transform3d] { eye = copy(view.position); }
     // A detail rig and its chassis must share the same local coordinate system.
     for &mut details: VehicleDetails { details.seen = 0; }
-    for t, &mut p, body, lamps, pool in Poses {
+    for t, &mut p, &mut body, lamps, pool in Poses {
         if let lane, seg = t.road[RoadLane, Segment] {
             let x = seg.x_step;
             let z = seg.z_step;
             let s = t.s - lag * t.speed;
-            mut along = s;
-            mut across: f32 = 1.2;
-            mut yaw_angle = seg.yaw;
-            mut tangent = lane.length - 5.36;
-            mut turn = t.turn;
-            // During the transfer frame the interpolated distance can
-            // still belong to the last few degrees of the previous arc.
-            if s < 5.36 {
-                tangent = 5.36;
-                turn = (seg.dir as i32 + 5 - (t.entry as i32)) % 4 - 1;
+            // Publish the exact stop pose once. Camera proximity still changes while parked.
+            if body.road != t.road || body.distance != s {
+                body.road = t.road;
+                body.distance = s;
+                mut along = s;
+                mut across: f32 = 1.2;
+                mut yaw_angle = seg.yaw;
+                mut tangent = lane.length - 5.36;
+                mut turn = t.turn;
+                // During the transfer frame the interpolated distance can
+                // still belong to the last few degrees of the previous arc.
+                if s < 5.36 {
+                    tangent = 5.36;
+                    turn = (seg.dir as i32 + 5 - (t.entry as i32)) % 4 - 1;
+                }
+                let arc = s - tangent;
+                if (arc > 0 || s < 5.36) && turn != 0 {
+                    let sign = turn as f32;
+                    let radius = 5.36 - 1.2*sign;
+                    let angle = arc / radius;
+                    let sc = sin_cos(angle);
+                    along = tangent + radius*sc.s;
+                    across += sign*radius*(1-sc.c);
+                    yaw_angle += sign*angle;
+                }
+                p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
+                                  -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
+                if body.yaw != yaw_angle {
+                    body.yaw = yaw_angle;
+                    p.rotation = rotation_euler(0, -yaw_angle, 0);
+                }
             }
-            let arc = s - tangent;
-            if (arc > 0 || s < 5.36) && turn != 0 {
-                let sign = turn as f32;
-                let radius = 5.36 - 1.2*sign;
-                let angle = arc / radius;
-                let sc = sin_cos(angle);
-                along = tangent + radius*sc.s;
-                across += sign*radius*(1-sc.c);
-                yaw_angle += sign*angle;
-            }
-            p.position = Vec3 {-176 + (seg.x as f32)*32 + along*x - across*z,
-                              -0.084, -176 + (seg.z as f32)*32 + along*z + across*x};
-            p.rotation = rotation_euler(0, -yaw_angle, 0);
             if let origin, details = pool[PoolOrigin, VehicleDetails] {
                 let ex = eye.x - origin.position.x - p.position.x*CITY_SCALE;
                 let ey = eye.y - origin.position.y;
                 let ez = eye.z - origin.position.z - p.position.z*CITY_SCALE;
                 if ex*ex + ez*ez + ey*ey < 324 {
-                    let slot = details.seen % DETAIL_COUNT;
+                    if details.seen == DETAIL_COUNT { continue; }
+                    let slot = details.seen;
                     details.near[slot] = NearVehicle {
                         copy(p),
                         Rig {body.len, body.width, t.spin - lag*t.speed/0.235,
@@ -80,11 +89,11 @@ system PlaceVehicles after Drive {
     for &mut r, &mut p, pool in Details {
         if let details = pool[VehicleDetails] {
             if details.seen == 0 {
-                p.scale = Vec3 {};
+                if p.scale.x != 0 { p.scale = Vec3 {}; }
                 r.len = 0;
             } else {
                 details.seen -= 1;
-                let item = details.near[details.seen % DETAIL_COUNT];
+                let item = details.near[details.seen];
                 p = item.pose;
                 r = item.rig;
             }
@@ -93,7 +102,7 @@ system PlaceVehicles after Drive {
     for &mut f, &mut p, rig in Equipment {
         if let r = rig[Rig] {
             f.blink = r.blink;
-            p.scale = Vec3 {r.len/3,1,r.width/1.2};
+            if r.len > 0 { p.scale = Vec3 {r.len/3,1,r.width/1.2}; }
         }
     }
     for panel, &mut p, car in Doors {

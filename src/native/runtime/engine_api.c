@@ -26,12 +26,23 @@ typedef struct {
     uint32_t parent, motion;
 } eng_node;
 typedef struct {
+#if ENG_COMPACT
+    uint32_t offset;
+#else
     eng_pose local;
+#endif
     uint32_t child, sibling;
     uint8_t consumers;
     bool queued;
+#if ENG_COMPACT
+    uint8_t layout;
+#endif
 } eng_motion;
-_Static_assert(sizeof(eng_node) == 48 && sizeof(eng_motion) == 52, "node layout");
+#if ENG_COMPACT
+_Static_assert(sizeof(eng_pose) == 40 && offsetof(eng_pose, scale) == 28 &&
+               offsetof(eng_motion, child) == 4 && offsetof(eng_motion, layout) == 14, "local layout");
+#endif
+_Static_assert(sizeof(eng_node) == 48 && sizeof(eng_motion) == (ENG_COMPACT ? 16 : 52), "node layout");
 
 // Frozen scene loops. A set repeats its template leaves at each root pose.
 // Templates and instances share a packed GPU layout. A leaf with zero
@@ -59,6 +70,14 @@ typedef struct {
 #endif
 typedef struct { uint32_t lo, hi; } eng_index_range;
 typedef struct { float lo, hi; } eng_interval;
+#if ENG_SCENE_INDEX
+typedef struct { eng_interval box[3]; float radius; } eng_volume;
+typedef struct { uint32_t slot, set, row; } eng_route;
+typedef struct { eng_volume volume; uint32_t skip, first, count; } eng_static_node;
+_Static_assert(sizeof(eng_static_node) == 40 && offsetof(eng_static_node, skip) == 28, "static tree layout");
+_Static_assert(sizeof(eng_route) == 12, "anchor route layout");
+_Static_assert(sizeof(eng_volume) == 28 && offsetof(eng_volume, radius) == 24, "volume layout");
+#endif
 typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; bool casts, bloom; } eng_group;
 typedef struct {
     uint32_t count, first_group, last_group;
@@ -67,6 +86,16 @@ typedef struct {
     eng_pose root;
     // Raw f32 columns for the pose fields that change between roots.
     const char *columns[10];
+#if ENG_SCENE_INDEX
+    const uint32_t *anchors;
+    uint32_t first_anchor;
+    uint64_t caster_layers;
+    const eng_static_node *tree;
+    const uint32_t *ordinals;
+    uint32_t base;
+    eng_volume *dynamic;
+    uint8_t *dirty;
+#endif
     uint8_t dimensions;
     const eng_index_range *domain;
     eng_pose (*pose)(const uint32_t *index);
@@ -96,6 +125,14 @@ typedef struct {
     uint32_t node_count;
     eng_node *nodes;
     eng_motion *motion;
+#if ENG_COMPACT
+    unsigned char *locals;
+#endif
+#if ENG_SCENE_INDEX
+    const uint32_t *anchor_slots;
+    const eng_route *routes;
+    uint32_t route_count;
+#endif
     volatile sig_atomic_t *stop;
 } eng_program;
 
@@ -147,7 +184,10 @@ ENG_API bool eng_patch_meshes(void);
 ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
 // A mesh instance follows its node: propagation records it for patching.
-enum { ENG_INSTANCE = 128 };
+enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
+#if ENG_HIERARCHY && ENG_ANCHORS
+ENG_API void eng_bind_anchors(void);
+#endif
 ENG_API void eng_finish_meshes(void);
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                            int32_t priority, uint64_t layers, bool shadows, float ambient,

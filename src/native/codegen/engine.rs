@@ -28,8 +28,53 @@ impl C<'_, '_> {
         }
         self.services.math = true;
         self.services.failure = true;
+        let mutable = self
+            .module
+            .commands
+            .commands
+            .iter()
+            .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
+        let tree = (!mutable)
+            .then(|| {
+                super::engine_tree::initial_tree(self.module, &mut self.mesh_runs, &mut self.images)
+            })
+            .flatten();
+        let compact = tree.as_ref().is_some_and(|(_, compact)| *compact);
+        let anchors = self
+            .module
+            .engine_cells
+            .sets
+            .iter()
+            .any(|set| !set.anchors.is_empty());
+        // A tree has no amortization opportunity for a small population
+        // whose entire mesh storage can be rewritten every publication.
+        let indexed = anchors
+            || !self.module.engine_cells.trees.is_empty()
+            || self.module.world.entities.len() >= 512
+            || self
+                .module
+                .world
+                .tables
+                .iter()
+                .enumerate()
+                .any(|(i, table)| {
+                    table.entities.len() >= 128
+                        && engine
+                            .meshes
+                            .iter()
+                            .flatten()
+                            .any(|&mesh| table.contains(mesh))
+                        && self
+                            .module
+                            .pose_tables
+                            .as_ref()
+                            .is_some_and(|(_, written)| !written[i])
+                });
         let interface = format!(
-            "#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n#define ENG_EFFECTS {}\n{}{}",
+            "#define ENG_COMPACT {}\n#define ENG_ANCHORS {}\n#define ENG_SCENE_INDEX {}\n#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n#define ENG_EFFECTS {}\n{}{}",
+            u8::from(compact),
+            u8::from(anchors),
+            u8::from(indexed),
             self.module.engine_input,
             u8::from(engine.hierarchy()),
             self.module.engine_effects,
@@ -73,23 +118,7 @@ impl C<'_, '_> {
         self.out.push_str(after);
         let end = self.out.len();
         super::engine_meshes::emit(&mut self.out, &mut self.images, self.module.engine_meshes);
-        super::engine_cells::emit(
-            &mut self.out,
-            &mut self.images,
-            &self.module.engine_cells,
-            self.module.engine_effects,
-        );
-        let mutable = self
-            .module
-            .commands
-            .commands
-            .iter()
-            .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
-        let tree = (!mutable)
-            .then(|| {
-                super::engine_tree::initial_tree(self.module, &mut self.mesh_runs, &mut self.images)
-            })
-            .flatten();
+        super::engine_cells::emit(&mut self.out, &mut self.images, self.module, indexed);
         let cells = &self.module.engine_cells.sets;
         let leaves: usize = self
             .module
@@ -98,7 +127,9 @@ impl C<'_, '_> {
             .iter()
             .map(Vec::len)
             .sum();
-        self.out.push_str(tree.as_deref().unwrap_or_default());
+        if let Some((code, _)) = &tree {
+            self.out.push_str(code);
+        }
         self.line(format_args!("ENG_API const eng_program eng_scene = {{"));
         self.indent += 1;
         self.line(format_args!(
@@ -107,6 +138,12 @@ impl C<'_, '_> {
         self.line(format_args!(
             ".vertex_bytes = sizeof(eng_vertices) - 1, .index_bytes = sizeof(eng_indices) - 1,"
         ));
+        let routes: usize = cells.iter().map(|c| c.anchors.len()).sum();
+        if routes != 0 {
+            self.line(format_args!(
+                ".anchor_slots = eng_anchors, .routes = eng_routes, .route_count = {routes},"
+            ));
+        }
         if !cells.is_empty() {
             if self.module.engine_effects & Engine::LOCAL_LIGHTS != 0 {
                 self.line(format_args!(".light_leaves = eng_light_leaves,"));
@@ -120,6 +157,9 @@ impl C<'_, '_> {
             ));
         }
         if tree.is_some() {
+            if compact {
+                self.line(format_args!(".locals = eng_fixed_locals,"));
+            }
             self.fixed_parent = engine.parent.map(DeclId::index);
             self.line(format_args!(
                 ".nodes = eng_fixed_nodes, .motion = eng_fixed_motion, .node_count = {},",
@@ -291,6 +331,15 @@ impl C<'_, '_> {
             self.line(format_args!("eng_propagate();"));
             self.indent -= 1;
             self.line(format_args!("}}"));
+        }
+        if self
+            .module
+            .engine_cells
+            .sets
+            .iter()
+            .any(|set| !set.anchors.is_empty())
+        {
+            self.line(format_args!("eng_bind_anchors();"));
         }
         for (flag, work, reset, finish) in [
             (

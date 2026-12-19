@@ -28,7 +28,7 @@ typedef struct { uint64_t layers; uint32_t count; uint8_t mesh; bool casts, bloo
 typedef struct {
     uint32_t first_leaf, leaf_count, first_visible, visible;
     uint8_t mesh, level;
-    bool cells;
+    enum { ENG_MESH_ROWS, ENG_CELL_ROWS, ENG_ANCHOR_ROWS } source;
 #if ENG_EFFECTS & 1
     uint64_t layers;
 #endif
@@ -42,7 +42,9 @@ typedef struct {
     SDL_GPUBuffer *visible, *cells;
     SDL_GPUTransferBuffer *transfer, *cell_transfer;
     uint32_t cell_capacity;
-    uint32_t visible_capacity, transfer_capacity;
+    uint32_t visible_capacity, visible_count;
+    uint32_t *visible_rows;
+    size_t row_capacity;
     eng_draw *draws;
     size_t draw_count, draw_capacity;
 #if ENG_EFFECTS & 4
@@ -101,6 +103,24 @@ static uint16_t *eng_instance_batches;
 static size_t eng_instance_count, eng_bounds_capacity, eng_batches_capacity;
 static eng_visibility *eng_visibilities;
 static size_t eng_visibility_count, eng_visibility_capacity;
+#if ENG_SCENE_INDEX
+static void eng_mark_branch(uint8_t *dirty, size_t i)
+{
+    while (i && !dirty[i]) {
+        dirty[i] = 1;
+        i /= 2;
+    }
+}
+
+static eng_volume *eng_tree;
+static size_t eng_base, eng_tree_capacity;
+static uint8_t *eng_refit;
+static size_t eng_refit_capacity;
+static uint32_t *eng_candidates;
+static size_t eng_candidate_capacity;
+static uint32_t *eng_survivors;
+static size_t eng_survivor_capacity;
+#endif
 static uint16_t *eng_marks;
 static size_t eng_mark_capacity;
 static eng_batch *eng_batches;
@@ -606,6 +626,18 @@ static void eng_unit_rotation_matrix(eng_quat q, float *matrix)
 #if ENG_HIERARCHY
 static eng_pose eng_compose(eng_pose parent, eng_pose local)
 {
+#if ENG_COMPACT
+    // Exact positive-zero quaternion components and unit scales. Retain
+    // the zero products to preserve signed zero in the reference sums.
+    const eng_pose identity = {{0,0,0}, {0,0,0,1}, {1,1,1}};
+    if (!memcmp(&parent.rotation, &identity.rotation, 28)
+        && !memcmp(&local.rotation, &identity.rotation, 28) && eng_finite_vec(local.position)) {
+        const eng_vec p = parent.position, v = local.position;
+        return (eng_pose){{p.x + v.x + 0*v.y + 0*v.z,
+                           p.y + 0*v.x + v.y + 0*v.z,
+                           p.z + 0*v.x + 0*v.y + v.z}, {0,0,0,1}, {1,1,1}};
+    }
+#endif
     float m[16];
     const eng_quat p = eng_unit_quat(parent.rotation), q = local.rotation;
     eng_unit_rotation_matrix(p, m);
@@ -638,6 +670,7 @@ static eng_motion *eng_motion_at(uint32_t slot)
 
 static eng_motion *eng_node_at(uint32_t slot)
 {
+#if !ENG_COMPACT
     if (!eng_scene.node_count && slot >= eng_node_capacity) {
         size_t old = eng_node_capacity;
         eng_nodes = eng_reserve(eng_nodes, &eng_node_capacity, (size_t)slot + 1, sizeof(*eng_nodes));
@@ -650,6 +683,7 @@ static eng_motion *eng_node_at(uint32_t slot)
         node->world = (eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}};
         eng_motions[slot] = (eng_motion){.local = node->world};
     }
+#endif
     return eng_motion_at(slot);
 }
 
@@ -667,21 +701,123 @@ ENG_API void eng_parent(uint64_t id, uint64_t parent)
     parent_node->child = slot + 1;
 }
 
+#if ENG_COMPACT
+static eng_pose eng_read_local(const eng_motion *node)
+{
+    eng_pose pose;
+    const unsigned mask = node->layout;
+    if (mask) {
+        pose = (eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}};
+        if (mask == 1) return pose;
+        const unsigned char *p = eng_scene.locals + node->offset;
+        if (mask & 2) { memcpy(&pose.position, p, 12); p += 12; }
+        if (mask & 4) { memcpy(&pose.rotation, p, 16); p += 16; }
+        if (mask & 8) {
+            memcpy(&pose.scale.x, p, 4);
+            pose.scale.y = pose.scale.z = pose.scale.x;
+        } else if (mask & 16) memcpy(&pose.scale, p, 12);
+        return pose;
+    }
+    memcpy(&pose, eng_scene.locals + node->offset, sizeof pose);
+    return pose;
+}
+#endif
+
 ENG_API void eng_local(uint64_t id, eng_pose pose)
 {
     const uint32_t slot = (uint32_t)id;
     eng_motion *node = eng_node_at(slot);
+#if ENG_COMPACT
+    if (!node || node->layout) return;
+    unsigned char *local = eng_scene.locals + node->offset;
+    if (!memcmp(local, &pose, sizeof pose)) return;
+    memcpy(local, &pose, sizeof pose);
+#else
     if (!node || !memcmp(&node->local, &pose, sizeof(pose)))
         return;
     node->local = pose;
+#endif
     if (node->queued) return;
     node->queued = true;
     eng_updates = eng_reserve(eng_updates, &eng_update_capacity, eng_update_count + 1, sizeof(*eng_updates));
     eng_updates[eng_update_count++] = slot;
 }
 
+#if ENG_ANCHORS
+static void eng_stale_views(void);
+static size_t eng_mirrored_anchors;
+static SDL_GPUBuffer *eng_anchor_gpu;
+static SDL_GPUTransferBuffer *eng_anchor_transfer;
+static eng_edit eng_anchor_edits = {UINT32_MAX, 0};
+
+#if ENG_EFFECTS & 2
+static void eng_record_anchor(const eng_set *set, eng_pose pose)
+{
+    const eng_vec p = pose.position, s = pose.scale;
+    if (!set->caster_layers || !s.x || !s.y || !s.z) return;
+    const float radius = set->radius * fmaxf(fabsf(s.x), fmaxf(fabsf(s.y), fabsf(s.z)));
+    eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
+        eng_caster_change_count + 1, sizeof(*eng_caster_changes));
+    eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
+        {p.x, p.y, p.z, radius}, set->caster_layers
+    };
+}
+#endif
+
+static bool eng_anchor_reversed(eng_vec s)
+{
+    return (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
+}
+
+static void eng_validate_anchor(const eng_set *set, eng_pose pose)
+{
+    (void)eng_unit_quat(pose.rotation);
+    if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
+        eng_error("Mesh position and scale must be finite");
+    const eng_vec p = pose.position, s = pose.scale;
+    eng_mirrored_anchors += eng_anchor_reversed(s);
+    if (fabsf(p.x) < 1e19f && fabsf(p.y) < 1e19f && fabsf(p.z) < 1e19f &&
+        fabsf(s.x) < 1e19f && fabsf(s.y) < 1e19f && fabsf(s.z) < 1e19f) return;
+    // A finite parent can still overflow a child. Check before culling,
+    // including headless frames and invisible placements.
+    for (uint32_t i = set->first_group; i < set->last_group; ++i) {
+        const eng_group g = eng_scene.groups[i];
+        for (uint32_t j = 0; j < g.count; ++j) {
+            const eng_item *item = &eng_scene.leaves[g.first - 1 + j];
+            eng_pose local;
+            memcpy(&local.position, item->position, sizeof local.position);
+            memcpy(&local.rotation, item->rotation, sizeof local.rotation);
+            memcpy(&local.scale, item->scale, sizeof local.scale);
+            eng_pose world = eng_compose(pose, local);
+            if (!eng_finite_vec(world.position) || !eng_finite_vec(world.scale))
+                eng_error("Mesh position and scale must be finite");
+        }
+    }
+}
+
+ENG_API void eng_bind_anchors(void)
+{
+    static bool bound;
+    if (bound) return;
+    for (size_t i = 0; i < eng_scene.set_count; ++i) {
+        const eng_set *set = &eng_scene.sets[i];
+        if (!set->anchors) continue;
+        if (set->dirty) memset(set->dirty, 1, 2 * (size_t)set->base);
+        for (uint32_t j = 0; j < set->count; ++j) {
+            uint32_t slot = set->anchors[j];
+            eng_validate_anchor(set, eng_world_pose(slot, ENG_ANCHOR));
+        }
+    }
+    eng_anchor_edits = (eng_edit){0, (uint32_t)eng_scene.route_count};
+    bound = true;
+}
+#endif
+
 ENG_API void eng_propagate(void)
 {
+#if ENG_ANCHORS
+    bool placements = false;
+#endif
     for (size_t i = 0; i < eng_update_count; ++i) {
         const uint32_t root = eng_updates[i];
         if (!eng_motion_at(root)->queued)
@@ -701,8 +837,42 @@ ENG_API void eng_propagate(void)
         for (;;) {
             eng_motion *node = eng_motion_at(slot);
             eng_node *pose = &eng_nodes[slot];
+#if ENG_ANCHORS
+            const eng_pose previous = pose->world;
+#endif
+#if ENG_COMPACT
+            const eng_pose local = eng_read_local(node);
+            pose->world = pose->parent ? eng_compose(eng_nodes[pose->parent - 1].world, local) : local;
+#else
             pose->world = pose->parent ? eng_compose(eng_nodes[pose->parent - 1].world, node->local) : node->local;
+#endif
             node->queued = false;
+#if ENG_ANCHORS
+            if ((node->consumers & ENG_ANCHOR) && memcmp(&previous, &pose->world, sizeof(previous))) {
+                eng_mirrored_anchors -= eng_anchor_reversed(previous.scale);
+                placements = true;
+                size_t lo = 0, hi = eng_scene.route_count;
+                while (lo < hi) {
+                    const size_t mid = lo + (hi - lo) / 2;
+                    const eng_route route = eng_scene.routes[mid];
+                    if (route.slot < slot) lo = mid + 1;
+                    else if (route.slot > slot) hi = mid;
+                    else {
+                        const eng_set *set = &eng_scene.sets[route.set];
+                        eng_validate_anchor(set, pose->world);
+                        const uint32_t index = set->first_anchor + route.row;
+                        if (index < eng_anchor_edits.first) eng_anchor_edits.first = index;
+                        if (index >= eng_anchor_edits.end) eng_anchor_edits.end = index + 1;
+#if ENG_EFFECTS & 2
+                        eng_record_anchor(set, previous);
+                        eng_record_anchor(set, pose->world);
+#endif
+                        if (set->dirty) eng_mark_branch(set->dirty, set->base + route.row / 8);
+                        break;
+                    }
+                }
+            }
+#endif
             if (node->consumers & ENG_INSTANCE) {
                 if (eng_moved_count == eng_moved_capacity)
                     eng_moved = eng_reserve(eng_moved, &eng_moved_capacity, eng_moved_count + 1, sizeof(*eng_moved));
@@ -722,6 +892,9 @@ ENG_API void eng_propagate(void)
         }
     }
     eng_update_count = 0;
+#if ENG_ANCHORS
+    if (placements) eng_stale_views();
+#endif
 }
 
 ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer)
@@ -838,7 +1011,6 @@ ENG_API void eng_begin_meshes(void)
     eng_mirrored = false;
 #if ENG_EFFECTS & 2
     eng_next_caster_count = 0;
-    eng_caster_change_count = 0;
 #endif
 #if ENG_HIERARCHY
     // A full pass places every instance again, so pending patches are moot.
@@ -1120,6 +1292,10 @@ static void eng_stale_views(void)
 
 ENG_API void eng_finish_meshes(void)
 {
+#if ENG_SCENE_INDEX
+    // A rebuild can change every packed row. Rebind lazily on the next view.
+    eng_base = 0;
+#endif
     if (eng_items) {
         SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
         eng_items = NULL;
@@ -1131,8 +1307,6 @@ ENG_API void eng_finish_meshes(void)
     for (size_t i = eng_next_caster_count; i < eng_caster_count; ++i)
         eng_record_caster(&eng_casters[i]);
     eng_caster_count = eng_next_caster_count;
-    if (eng_caster_change_count)
-        ++eng_caster_version;
 #endif
     eng_stale_views();
 }
@@ -1204,9 +1378,8 @@ ENG_API bool eng_patch_meshes(void)
     }
 #if ENG_EFFECTS & 2
     // Each moved caster records its old and new bounds.
-    eng_caster_change_count = 0;
     eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
-        2 * eng_moved_count, sizeof(*eng_caster_changes));
+        eng_caster_change_count + 2 * eng_moved_count, sizeof(*eng_caster_changes));
 #endif
     const size_t words = (eng_instance_count + 63) / 64;
     if (device)
@@ -1220,6 +1393,10 @@ ENG_API bool eng_patch_meshes(void)
         const uint32_t row = ref.instance - 1;
         const eng_vec s = pose.scale;
         eng_instance_bounds[row] = eng_pose_bounds(pose);
+#if ENG_SCENE_INDEX
+        if (eng_base)
+            eng_mark_branch(eng_refit, eng_base + row / 8);
+#endif
         eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
 #if ENG_EFFECTS & 2
         if (ref.caster) {
@@ -1275,10 +1452,6 @@ ENG_API bool eng_patch_meshes(void)
         eng_items = NULL;
         eng_upload = true;
     }
-#if ENG_EFFECTS & 2
-    if (eng_caster_change_count)
-        ++eng_caster_version;
-#endif
     eng_stale_views();
     return true;
 }
@@ -1552,6 +1725,32 @@ static void eng_upload_static(SDL_GPUCommandBuffer *commands)
     SDL_ReleaseGPUTransferBuffer(eng_device, transfer);
 }
 
+#if ENG_ANCHORS
+// All views and shadow cascades reference the same placement rows.
+static void eng_upload_anchors(SDL_GPUCommandBuffer *commands)
+{
+    if (eng_scene.route_count > UINT32_MAX / sizeof(eng_item))
+        eng_error("anchor poses exceed GPU buffer capacity");
+    const uint32_t bytes = (uint32_t)(eng_scene.route_count * sizeof(eng_item));
+    if (!eng_anchor_gpu) {
+        eng_anchor_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, bytes);
+        eng_anchor_transfer = eng_new_transfer(bytes);
+    }
+    const eng_edit edit = eng_anchor_edits;
+    eng_item *items = eng_map(eng_anchor_transfer);
+    for (uint32_t i = edit.first; i < edit.end; ++i)
+        items[i] = eng_pose_item(eng_nodes[eng_scene.anchor_slots[i]].world);
+    SDL_UnmapGPUTransferBuffer(eng_device, eng_anchor_transfer);
+    const uint32_t offset = edit.first * sizeof(eng_item);
+    const uint32_t size = (edit.end - edit.first) * sizeof(eng_item);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){eng_anchor_transfer, offset},
+        &(SDL_GPUBufferRegion){eng_anchor_gpu, offset, size}, size == bytes);
+    SDL_EndGPUCopyPass(pass);
+    eng_anchor_edits = (eng_edit){UINT32_MAX, 0};
+}
+#endif
+
 static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
 {
     const uint32_t size = (uint32_t)(eng_instance_count * sizeof(eng_item));
@@ -1666,7 +1865,7 @@ static float eng_slice_start(unsigned slice)
     return depth;
 }
 
-typedef struct { eng_pose pose; uint8_t slice; } eng_retained_cell;
+typedef struct { eng_pose pose; uint32_t row; uint8_t slice; } eng_retained_cell;
 static eng_retained_cell *eng_retained_cells;
 static size_t eng_retained_count, eng_retained_capacity;
 
@@ -1710,14 +1909,14 @@ static void eng_retain_cell(eng_cell_cull *cull, eng_pose pose, uint32_t row)
     ++cull->counts[slice];
     eng_retained_cells = eng_reserve(eng_retained_cells, &eng_retained_capacity,
                                      eng_retained_count + 1, sizeof(*eng_retained_cells));
-    eng_retained_cells[eng_retained_count++] = (eng_retained_cell){pose, (uint8_t)slice};
+    eng_retained_cells[eng_retained_count++] = (eng_retained_cell){pose, row, (uint8_t)slice};
 }
 
 // Bound the projection of the box onto the camera axes. Double precision
 // keeps the enclosure stable for large or narrow world-coordinate ranges.
-static bool eng_cell_range_visible(const eng_cell_cull *cull, const eng_interval *box)
+static bool eng_box_visible(const eng_frustum *f, const eng_interval *box, double bound,
+                            const eng_cell_cull *cull)
 {
-    const eng_frustum *f = cull->frustum;
     const float origin[] = {f->origin.x, f->origin.y, f->origin.z};
     double center[3], half[3], pad = 0;
     for (unsigned i = 0; i < 3; ++i) {
@@ -1732,11 +1931,8 @@ static bool eng_cell_range_visible(const eng_cell_cull *cull, const eng_interval
             position[i] += axis * center[j];
             extent[i] += fabs(axis) * half[j];
         }
-    double radius = (double)(cull->set->max_scale * cull->set->radius) + pad;
-#if ENG_EFFECTS & 1
-    if (cull->visit)
-        radius = (double)cull->set->max_scale * cull->radius + cull->light_range + pad;
-#endif
+    if (!cull && (pad > FLT_MAX * 0x1p-24 || !isfinite(bound))) return true;
+    const double radius = bound + pad;
     const double farthest = -position[2] + extent[2], nearest = -position[2] - extent[2];
     if (farthest + radius < f->near || nearest - radius > f->far)
         return false;
@@ -1749,9 +1945,10 @@ static bool eng_cell_range_visible(const eng_cell_cull *cull, const eng_interval
         || (fabs(position[1]) - extent[1]) * f->side_y - farthest * f->limit_y > radius)
         return false;
 #if ENG_EFFECTS & 1
-    if (cull->visit)
+    if (cull && cull->visit)
         return true;
 #endif
+    if (!cull) return true;
     const double depth = nearest - radius > f->near ? nearest - radius : f->near;
     const unsigned slice = eng_slice((float)(depth / cull->set->max_scale));
     return cull->radius * cull->focal / eng_slice_start(slice) >= 0.5f;
@@ -1769,7 +1966,12 @@ static void eng_cull_range(eng_cell_cull *cull, uint32_t *lo, uint32_t *hi)
         box[1] = (eng_interval){p.y, p.y};
         box[2] = (eng_interval){p.z, p.z};
     }
-    if (!eng_cell_range_visible(cull, box))
+    double bound = cull->set->max_scale * cull->set->radius;
+#if ENG_EFFECTS & 1
+    if (cull->visit)
+        bound = (double)cull->set->max_scale * cull->radius + cull->light_range;
+#endif
+    if (!eng_box_visible(cull->frustum, box, bound, cull))
         return;
 
     unsigned split = 0;
@@ -1800,9 +2002,127 @@ static void eng_cull_range(eng_cell_cull *cull, uint32_t *lo, uint32_t *hi)
     lo[split] = first;
 }
 
+#if ENG_SCENE_INDEX
+static void eng_refit_node(eng_volume *tree, uint8_t *dirty, size_t base, size_t i, const eng_set *set)
+{
+    if (!dirty[i]) return;
+    dirty[i] = 0;
+    eng_volume *v = &tree[i];
+    if (i >= base) {
+        const size_t first = (i - base) * 8;
+        const size_t count = set ? set->count : eng_instance_count;
+        *v = (eng_volume){0};
+        for (size_t row = first; row < first + 8 && row < count; ++row) {
+            eng_bounds b;
+#if ENG_HIERARCHY
+            if (set) {
+                const eng_pose pose = eng_nodes[set->anchors[row]].world;
+                const eng_vec p = pose.position, s = pose.scale;
+                const float scale = fmaxf(fabsf(s.x), fmaxf(fabsf(s.y), fabsf(s.z)));
+                b = (eng_bounds){p.x, p.y, p.z, scale * set->radius};
+            } else
+#endif
+                b = eng_instance_bounds[row];
+            const float p[] = {b.x, b.y, b.z};
+            for (unsigned j = 0; j < 3; ++j) {
+                if (row == first || p[j] < v->box[j].lo) v->box[j].lo = p[j];
+                if (row == first || p[j] > v->box[j].hi) v->box[j].hi = p[j];
+            }
+            v->radius = fmaxf(v->radius, b.radius);
+        }
+        return;
+    }
+    eng_refit_node(tree, dirty, base, 2*i, set);
+    eng_refit_node(tree, dirty, base, 2*i+1, set);
+    const eng_volume *a = &tree[2*i], *b = a+1;
+    for (unsigned j = 0; j < 3; ++j) {
+        v->box[j].lo = fminf(a->box[j].lo, b->box[j].lo);
+        v->box[j].hi = fmaxf(a->box[j].hi, b->box[j].hi);
+    }
+    v->radius = fmaxf(a->radius, b->radius);
+}
+
+static void eng_prepare_tree(void)
+{
+    if (eng_instance_count < 128) return;
+    if (!eng_base) {
+        eng_base = 1;
+        while (eng_base * 8 < eng_instance_count) eng_base *= 2;
+        eng_tree = eng_reserve(eng_tree, &eng_tree_capacity, 2*eng_base, sizeof(*eng_tree));
+        eng_refit = eng_reserve(eng_refit, &eng_refit_capacity, 2*eng_base, 1);
+        memset(eng_refit, 1, 2*eng_base);
+    }
+    eng_refit_node(eng_tree, eng_refit, eng_base, 1, NULL);
+}
+
+// At each block boundary visit the largest untested aligned subtree.
+// Rejecting it skips all its descendants. No stack or explicit links.
+static size_t eng_next_block(const eng_frustum *f, const eng_volume *tree,
+                             size_t base, size_t row, size_t count)
+{
+    size_t block = row / 8;
+    while (block * 8 < count) {
+        size_t width = block ? block & -block : base;
+        size_t i = (base + block) / width;
+        while (eng_box_visible(f, tree[i].box, tree[i].radius, NULL)) {
+            if (width == 1) return block * 8;
+            width /= 2;
+            i *= 2;
+        }
+        block += width;
+    }
+    return count;
+}
+#endif
+
+#if ENG_SCENE_INDEX
+static int eng_compare_row(const void *a, const void *b)
+{
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+// Preserve source order for depth ties. For a dense result it is cheaper
+// to run the exact test in column order than to sort the candidate list.
+static uint32_t eng_static_candidates(const eng_set *set, const eng_frustum *f)
+{
+    uint32_t count = 0;
+    eng_candidates = eng_reserve(eng_candidates, &eng_candidate_capacity, set->count, sizeof(*eng_candidates));
+    for (uint32_t i = 0; i < set->base;) {
+        const eng_static_node *node = &set->tree[i];
+        if (!eng_box_visible(f, node->volume.box, node->volume.radius, NULL)) {
+            i = node->skip;
+            continue;
+        }
+        ++i;
+        if (!node->count) continue;
+        if (count + node->count > set->count / 2) return set->count;
+        memcpy(eng_candidates + count, set->ordinals + node->first, node->count * sizeof(uint32_t));
+        count += node->count;
+    }
+    if (count > 1) qsort(eng_candidates, count, sizeof(uint32_t), eng_compare_row);
+    return count;
+}
+#endif
+
 static void eng_cull_cells(eng_cell_cull *cull)
 {
     const eng_set *set = cull->set;
+#if ENG_HIERARCHY && ENG_ANCHORS
+    if (set->anchors) {
+        if (set->base) eng_refit_node(set->dynamic, set->dirty, set->base, 1, set);
+        for (uint32_t row = 0; row < set->count; ++row) {
+            if (set->base && !(row & 7)) {
+                row = (uint32_t)eng_next_block(cull->frustum, set->dynamic, set->base, row, set->count);
+                if (row == set->count) break;
+            }
+            eng_pose pose = eng_nodes[set->anchors[row]].world;
+            if (pose.scale.x && pose.scale.y && pose.scale.z)
+                eng_retain_cell(cull, pose, row);
+        }
+        return;
+    }
+#endif
     if (set->dimensions) {
         // At most 31 dimensions can have two or more elements in a u32 count.
         uint32_t lo[32], hi[32];
@@ -1813,7 +2133,15 @@ static void eng_cull_cells(eng_cell_cull *cull)
         eng_cull_range(cull, lo, hi);
         return;
     }
-    for (uint32_t row = 0; row < set->count; ++row) {
+    uint32_t count = set->count;
+#if ENG_SCENE_INDEX
+    if (set->tree && set->base) count = eng_static_candidates(set, cull->frustum);
+#endif
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t row = i;
+#if ENG_SCENE_INDEX
+        if (count != set->count) row = eng_candidates[i];
+#endif
         float values[10];
         memcpy(values, &set->root, sizeof(values));
         for (unsigned axis = 0; axis < 10; ++axis)
@@ -1846,7 +2174,11 @@ static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t lay
                 const uint32_t limit = UINT32_MAX / group->count;
                 const uint32_t count = remaining < limit ? remaining : limit;
                 eng_push_draw(out, (eng_draw){group->first, group->count, row, count,
-                                             group->mesh, (uint8_t)level, true
+                                             group->mesh, (uint8_t)level,
+#if ENG_ANCHORS
+                                             set->anchors ? ENG_ANCHOR_ROWS :
+#endif
+                                             ENG_CELL_ROWS
 #if ENG_EFFECTS & 1
                                              , group->layers & layers
 #endif
@@ -1860,26 +2192,16 @@ static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t lay
     }
 }
 
-static uint32_t *eng_visible_rows(eng_visibility *out, uint32_t used, uint32_t added, uint32_t *rows)
+// Scatter into reusable CPU memory. Motion often leaves the entire draw order unchanged.
+static uint32_t *eng_row_scratch;
+static size_t eng_row_capacity;
+
+static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
 {
     if (added > UINT32_MAX / sizeof(uint32_t) - used)
         eng_error("visible rows exceed GPU buffer capacity");
-    const uint32_t required = used + added;
-    if (required > out->transfer_capacity) {
-        const uint32_t capacity = required > UINT32_MAX / 8 ? required : required + required / 2;
-        SDL_GPUTransferBuffer *buffer = eng_new_transfer(capacity * (uint32_t)sizeof(uint32_t));
-        uint32_t *grown = eng_map(buffer);
-        if (rows) {
-            memcpy(grown, rows, used * sizeof(*rows));
-            SDL_UnmapGPUTransferBuffer(eng_device, out->transfer);
-        }
-        if (out->transfer)
-            SDL_ReleaseGPUTransferBuffer(eng_device, out->transfer);
-        out->transfer = buffer;
-        out->transfer_capacity = capacity;
-        return grown;
-    }
-    return rows || !required ? rows : eng_map(out->transfer);
+    eng_row_scratch = eng_reserve(eng_row_scratch, &eng_row_capacity, used + added, sizeof(uint32_t));
+    return eng_row_scratch;
 }
 
 static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
@@ -1906,14 +2228,23 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
         const uint32_t total = (uint32_t)(eng_retained_count - first);
         if (total) {
             uint32_t starts[ENG_DEPTHS + 1], cursor[ENG_DEPTHS];
-            rows = eng_visible_rows(out, used, total, rows);
+            rows = eng_visible_rows(used, total);
             for (unsigned slice = 0; slice < ENG_DEPTHS; ++slice) {
                 starts[slice] = cursor[slice] = used;
                 used += cull.counts[slice];
             }
             starts[ENG_DEPTHS] = used;
-            for (size_t row = first; row < eng_retained_count; ++row)
-                rows[cursor[eng_retained_cells[row].slice]++] = (uint32_t)row;
+            for (size_t row = first; row < eng_retained_count; ++row) {
+                const eng_retained_cell *cell = &eng_retained_cells[row];
+                uint32_t index = (uint32_t)row;
+#if ENG_ANCHORS
+                if (set->anchors) index = set->first_anchor + cell->row;
+#endif
+                rows[cursor[cell->slice]++] = index;
+            }
+#if ENG_ANCHORS
+            if (set->anchors) eng_retained_count = first;
+#endif
             eng_draw_cells(out, set, layers, focal, starts, shadow);
         }
     }
@@ -1946,7 +2277,18 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
         counts = eng_reserve(counts, &count_capacity, keys, sizeof(*counts));
         memset(counts, 0, keys * sizeof(*counts));
         uint32_t total = 0;
+#if ENG_SCENE_INDEX
+        eng_prepare_tree();
+        if (eng_base)
+            eng_survivors = eng_reserve(eng_survivors, &eng_survivor_capacity, eng_instance_count, sizeof(*eng_survivors));
+#endif
         for (size_t i = 0; i < eng_instance_count; ++i) {
+#if ENG_SCENE_INDEX
+            if (eng_base && !(i & 7)) {
+                i = eng_next_block(frustum, eng_tree, eng_base, i, eng_instance_count);
+                if (i == eng_instance_count) break;
+            }
+#endif
             const eng_bounds bounds = eng_instance_bounds[i];
             const uint16_t batch = eng_instance_batches[i];
             const float depth = eng_visible_depth(frustum, bounds.x, bounds.y, bounds.z, bounds.radius);
@@ -1956,18 +2298,21 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
                 || (shadow && !eng_batches[batch].casts))
                 continue;
             eng_marks[i] = (uint16_t)(batch * ENG_LODS + eng_level(pixels));
+#if ENG_SCENE_INDEX
+            if (eng_base) eng_survivors[total] = (uint32_t)i;
+#endif
             ++counts[eng_marks[i]];
             ++total;
         }
         if (total) {
-            rows = eng_visible_rows(out, used, total, rows);
+            rows = eng_visible_rows(used, total);
             for (size_t key = 0; key < keys; ++key) {
                 const uint32_t count = counts[key];
                 counts[key] = used;
                 if (count) {
                     const eng_batch *batch = &eng_batches[key / ENG_LODS];
                     eng_push_draw(out, (eng_draw){0, 1, used, count, batch->mesh,
-                        (uint8_t)(key % ENG_LODS), false
+                        (uint8_t)(key % ENG_LODS), ENG_MESH_ROWS
 #if ENG_EFFECTS & 1
                         , batch->layers & layers
 #endif
@@ -1978,25 +2323,45 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
                 }
                 used += count;
             }
+#if ENG_SCENE_INDEX
+            if (eng_base) {
+                for (uint32_t j = 0; j < total; ++j) {
+                    const uint32_t i = eng_survivors[j];
+                    rows[counts[eng_marks[i]]++] = i;
+                }
+            } else
+#endif
             for (size_t i = 0; i < eng_instance_count; ++i)
                 if (eng_marks[i] != ENG_HIDDEN)
                     rows[counts[eng_marks[i]]++] = (uint32_t)i;
         }
     }
 
-    if (rows) {
-        SDL_UnmapGPUTransferBuffer(eng_device, out->transfer);
-        if (used > out->visible_capacity) {
-            if (out->visible)
-                SDL_ReleaseGPUBuffer(eng_device, out->visible);
-            out->visible = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
-                                          out->transfer_capacity * (uint32_t)sizeof(uint32_t));
-            out->visible_capacity = out->transfer_capacity;
+    const uint32_t bytes = used * (uint32_t)sizeof(uint32_t);
+    if (!used || (used == out->visible_count && !memcmp(rows, out->visible_rows, bytes)))
+        return;
+    if (used > out->visible_capacity) {
+        if (out->visible) {
+            SDL_ReleaseGPUBuffer(eng_device, out->visible);
+            SDL_ReleaseGPUTransferBuffer(eng_device, out->transfer);
         }
-        SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-        eng_copy(pass, out->transfer, 0, out->visible, used * (uint32_t)sizeof(uint32_t), true);
-        SDL_EndGPUCopyPass(pass);
+        const uint32_t capacity = bytes > UINT32_MAX / 2 ? bytes : bytes + bytes / 2;
+        out->visible = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, capacity);
+        out->transfer = eng_new_transfer(capacity);
+        out->visible_capacity = capacity / sizeof(uint32_t);
     }
+    memcpy(eng_map(out->transfer), rows, bytes);
+    SDL_UnmapGPUTransferBuffer(eng_device, out->transfer);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    eng_copy(pass, out->transfer, 0, out->visible, bytes, true);
+    SDL_EndGPUCopyPass(pass);
+    out->visible_count = used;
+    uint32_t *previous = out->visible_rows;
+    const size_t capacity = out->row_capacity;
+    out->visible_rows = rows;
+    out->row_capacity = eng_row_capacity;
+    eng_row_scratch = previous;
+    eng_row_capacity = capacity;
 }
 
 static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_visibility *out)
@@ -2011,10 +2376,15 @@ static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pas
 {
     for (size_t i = 0; i < visibility->draw_count; ++i) {
         const eng_draw draw = visibility->draws[i];
-        if (!i || draw.cells != visibility->draws[i - 1].cells)
+        if (!i || draw.source != visibility->draws[i - 1].source) {
+            SDL_GPUBuffer *items = draw.source == ENG_CELL_ROWS ? visibility->cells : eng_instances_gpu;
+#if ENG_ANCHORS
+            if (draw.source == ENG_ANCHOR_ROWS) items = eng_anchor_gpu;
+#endif
             SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){
-                eng_leaves_gpu, draw.cells ? visibility->cells : eng_instances_gpu, visibility->visible
+                eng_leaves_gpu, items, visibility->visible
             }, 3);
+        }
 #if ENG_EFFECTS & 1
         if (features & ENG_LOCAL_LIGHTS) {
             const uint32_t constants[8] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0,
@@ -2072,6 +2442,7 @@ static void eng_release_visibility(eng_visibility *visibility)
         SDL_ReleaseGPUTransferBuffer(eng_device, visibility->cell_transfer);
         SDL_ReleaseGPUBuffer(eng_device, visibility->cells);
     }
+    free(visibility->visible_rows);
     free(visibility->draws);
 }
 
@@ -2098,8 +2469,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         .store_op = SDL_GPU_STOREOP_STORE, .clear_color = encode
             ? (SDL_FColor){clear.r / 255.0f, clear.g / 255.0f, clear.b / 255.0f, 1}
             : (SDL_FColor){red, green, blue, 1}};
-    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, NULL));
-    target.load_op = SDL_GPU_LOADOP_LOAD;
+    // The first nonempty view clears the entire attachment, including uncovered pixels.
 
     size_t first = 0, end = eng_view_count;
     while (first < end) {
@@ -2110,6 +2480,9 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
             end = middle;
     }
     bool past_view = false, mirrored = eng_mirrored;
+#if ENG_ANCHORS
+    mirrored |= eng_mirrored_anchors != 0;
+#endif
     for (size_t i = 0; i < eng_scene.set_count; ++i)
         mirrored |= eng_scene.sets[i].mirrored;
     for (size_t i = first; i < eng_view_count && eng_views[i].window == window->id; ++i) {
@@ -2133,6 +2506,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         if (features & ENG_BLOOM) {
             eng_render_bloom_view(commands, &target, view, visibility, effects, features,
                                   x, y, w, h, red, green, blue, format, mirrored, encode);
+            target.load_op = SDL_GPU_LOADOP_LOAD;
             past_view = true;
             continue;
         }
@@ -2151,6 +2525,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
+        target.load_op = SDL_GPU_LOADOP_LOAD;
         SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, mirrored, features));
         eng_bind_geometry(pass);
         SDL_SetGPUViewport(pass, &(SDL_GPUViewport){(float)x, (float)y, (float)w, (float)h, 0, 1});
@@ -2176,10 +2551,12 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
 #endif
         past_view = true;
     }
+    if (!past_view)
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, NULL));
     return true;
 }
 
-ENG_API void eng_present(void)
+static void eng_render_frame(void)
 {
     if (eng_virtual || !eng_device)
         return;
@@ -2200,6 +2577,12 @@ ENG_API void eng_present(void)
         eng_upload_static(commands);
         submit = true;
     }
+#if ENG_ANCHORS
+    if (eng_anchor_edits.end) {
+        eng_upload_anchors(commands);
+        submit = true;
+    }
+#endif
     if (eng_upload) {
         eng_upload_instances(commands);
     } else if (eng_upload_buffer && ++eng_clean_frames == 120) {
@@ -2250,6 +2633,18 @@ ENG_API void eng_present(void)
         eng_sdl_error("cannot cancel an empty GPU command buffer");
 }
 
+// Publish ordinary and grouped caster bounds together, once per frame.
+ENG_API void eng_present(void)
+{
+#if ENG_EFFECTS & 2
+    if (eng_caster_change_count) ++eng_caster_version;
+#endif
+    eng_render_frame();
+#if ENG_EFFECTS & 2
+    eng_caster_change_count = 0;
+#endif
+}
+
 ENG_API void eng_shutdown(void)
 {
 #if ENG_EFFECTS & 56
@@ -2260,6 +2655,12 @@ ENG_API void eng_shutdown(void)
     if (eng_device) {
         for (size_t i = 0; i < eng_pipeline_count; ++i)
             SDL_ReleaseGPUGraphicsPipeline(eng_device, eng_pipelines[i].handle);
+#if ENG_ANCHORS
+        if (eng_anchor_gpu) {
+            SDL_ReleaseGPUBuffer(eng_device, eng_anchor_gpu);
+            SDL_ReleaseGPUTransferBuffer(eng_device, eng_anchor_transfer);
+        }
+#endif
         if (eng_instances_gpu)
             SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
         if (eng_upload_buffer)
@@ -2295,10 +2696,17 @@ ENG_API void eng_shutdown(void)
     free(eng_moved);
     free(eng_touched);
 #endif
+    free(eng_row_scratch);
     free(eng_retained_cells);
     free(eng_instance_bounds);
     free(eng_instance_batches);
     free(eng_visibilities);
+#if ENG_SCENE_INDEX
+    free(eng_tree);
+    free(eng_refit);
+    free(eng_survivors);
+    free(eng_candidates);
+#endif
     free(eng_marks);
     free(eng_batches);
     free(eng_lights);

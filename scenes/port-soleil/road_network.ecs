@@ -1,4 +1,4 @@
-use engine;
+use traffic_light;
 
 // Directions run clockwise from east. The canal replaces row 6.
 enum Dir { East, South, West, North }
@@ -10,21 +10,39 @@ inline const fn turned(d: Dir, turn: i32) -> Dir { return ((d as i32 + turn + 4)
 road_end {}
 struct Crossing(x: i32, z: i32)
 struct Exits(to: [entity; Dir] = [road_end; 4])
-struct Junction(first: i32 = -1, second: i32 = -1)
+// A city owns its startup directory. Only direct lane links survive in the driving loop.
+struct District(city: entity)
+struct Network(nodes: [entity; 144] = [road_end; 144], roads: [entity; 482] = [road_end; 482],
+               count: u32 = 0, cars: u32 = 0)
+struct Junction(offset: f32 = 0, extension: f32 = 0, demand: [i32; 2] = [0; 2],
+                active: [i32; Dir] = [-1; 4], users: [i32; Dir] = [0; 4])
 // When traffic last announced itself on each approach.
 struct Approach(at: [f64; Dir] = [-1; 4])
 struct Segment(x: i32, z: i32, dir: Dir, x_step: f32, z_step: f32, yaw: f32)
-struct RoadLane(end: entity, tail: entity, station: entity, length: f32 = 32, line: i32 = 0)
-query Roads(id: entity, road: Segment, lane: RoadLane)
+struct RoadLane(end: entity, tail: entity, station: entity, length: f32 = 32, line: i32 = 0, bridge: entity = road_end, load: i32 = 0, pending: f32 = 0)
+query Roads(id: entity, road: Segment, lane: RoadLane, (ChildOf, as city))
 
-prefab Road(x: i32, z: i32, const d: Dir) {
+prefab Road(x: i32, z: i32, const d: Dir) : SignalHousing {
+    // Local +Z faces the approaching driver, including on the long canal lanes.
+    position: {-176 + (x as f32)*32 + STEP_X[d] as f32*(road_length(z,d)-5.36) - STEP_Z[d] as f32*2.86,
+               0, -176 + (z as f32)*32 + STEP_Z[d] as f32*(road_length(z,d)-5.36) + STEP_X[d] as f32*2.86}
+    rotation: {0, -90deg - (d as i32 as f32)*90deg, 0}
+    Signal
+    RedLamp(driver: self) {}
+    AmberLamp(driver: self) {}
+    GreenLamp(driver: self) {}
+    RoadPaint { position: {-1.66, -0.097, 0} scale: {2.24, 0.016, 0.16} }
+    for i in 0..7 {
+        RoadPaint { position: {-4.78 + i * 0.64, -0.097, -1.46} scale: {0.33, 0.016, 2} }
+    }
     Segment: {x, z, d, STEP_X[d] as f32, STEP_Z[d] as f32, (d as i32 as f32)*90deg}
     RoadLane: {road_end, road_end, road_end, road_length(z, d)}
 }
-prefab RoadNetwork {
+prefab RoadNetwork : Spatial {
+    Network
     for z in [0,1,2,3,4,5,7,8,9,10,11] {
         for i in 0..12 {
-            _ {
+            _ : Spatial {
                 Crossing: {i as i32, z}
                 Exits
                 Junction: {}
@@ -41,7 +59,7 @@ prefab RoadNetwork {
         for z in [1,2,3,4,5,7,8,9,10,11] { Road(x: i as i32, z: z, d: Dir.North) {} }
     }
 }
-network : RoadNetwork {}
+
 
 fn outgoing(node: entity, d: Dir) -> entity {
     if let e = node[Exits] { return e.to[d]; }
@@ -53,25 +71,28 @@ const fn road_length(z: i32, d: Dir) -> f32 {
     return 32;
 }
 
-fn node_at(x: i32, z: i32) -> entity {
-    for id: entity, p: Crossing {
-        if p.x == x && p.z == z { return id; }
-    }
-    return road_end;
-}
+query Nodes(id: entity, point: Crossing, j: Junction, (ChildOf, as city))
 
-fn road_at(x: i32, z: i32, d: Dir) -> entity {
-    for id: entity, s: Segment {
-        if s.x == x && s.z == z && s.dir == d { return id; }
-    }
+fn road_at(city: entity, x: i32, z: i32, d: Dir) -> entity {
+    if let net = city[Network] { return outgoing(net.nodes[z*12+x], d); }
     return road_end;
 }
 
 system ConnectRoads in Startup {
-    for id, road, &mut lane in Roads {
-        if let e = node_at(road.x, road.z)[Exits] { e.to[road.dir] = id; }
-        mut z = road.z + STEP_Z[road.dir];
-        if z == 6 { z += STEP_Z[road.dir]; }
-        lane.end = node_at(road.x + STEP_X[road.dir], z);
+    for id, p, &mut j, city in Nodes {
+        if let net = city[Network] { net.nodes[p.z*12+p.x] = id; }
+        // Five seconds per block at cruising speed.
+        let shift = (p.x + p.z) * 5;
+        j.offset = (24 - shift % 24) as f32;
+    }
+    for id, road, &mut lane, city in Roads {
+        if let net = city[Network] {
+            net.roads[net.count] = id;
+            net.count += 1;
+            if let e = net.nodes[road.z*12+road.x][Exits] { e.to[road.dir] = id; }
+            mut z = road.z + STEP_Z[road.dir];
+            if z == 6 { z += STEP_Z[road.dir]; }
+            lane.end = net.nodes[z*12+road.x+STEP_X[road.dir]];
+        }
     }
 }

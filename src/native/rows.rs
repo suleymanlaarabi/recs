@@ -87,7 +87,7 @@ impl Batch {
         }
     }
 
-    fn remap(&self, id: DeclId, copy: usize) -> DeclId {
+    pub(super) fn remap(&self, id: DeclId, copy: usize) -> DeclId {
         if self.templates.contains(&id.index()) {
             DeclId::from_index(
                 self.first_copy

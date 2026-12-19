@@ -4,28 +4,9 @@ use engine;
 prefab RoadPaint : Trim { NoShadowCast }
 
 prefab Lane : Spatial {
-    for turn in [0deg, 180deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            RoadPaint { position: {1.2, -0.097, -10.64} scale: {2.24, 0.016, 0.16} }
-            for i in 0..7 {
-                RoadPaint { position: {-1.92 + i * 0.64, -0.097, -12.1} scale: {0.33, 0.016, 2} }
-            }
-        }
-    }
     for i in 0..6 {
         RoadPaint { position: {0, -0.097, -7.5 + i * 3} scale: {0.09, 0.016, 1.6} }
     }
-}
-
-prefab NorthSouthLane : Lane {
-    NorthSouthLight { position: {2.86, 0, -10.64} }
-    NorthSouthLight { position: {-2.86, 0, 10.64} rotation: {0, 180deg, 0} }
-}
-
-prefab EastWestLane : Lane {
-    EastWestLight { position: {2.86, 0, -10.64} }
-    EastWestLight { position: {-2.86, 0, 10.64} rotation: {0, 180deg, 0} }
 }
 
 prefab Streets : Spatial {
@@ -60,7 +41,7 @@ prefab Streets : Spatial {
     for i in 0..12 {
         Bridge(index: i as f32) { position: {-176 + i * 32, 0, 16} }
         for j in 0..11 {
-            NorthSouthLane { position: {-176 + i * 32, 0, -160 + j * 32} }
+            Lane { position: {-176 + i * 32, 0, -160 + j * 32} }
         }
     }
     for i in 0..11 {
@@ -68,7 +49,7 @@ prefab Streets : Spatial {
             CanalRail { position: {-160 + i * 32, 0, bank} }
         }
         for z in [-176, -144, -112, -80, -48, -16, 48, 80, 112, 144, 176] {
-            EastWestLane { position: {-160 + i * 32, 0, z} rotation: {0, 90deg, 0} }
+            Lane { position: {-160 + i * 32, 0, z} rotation: {0, 90deg, 0} }
         }
     }
 }

@@ -145,9 +145,11 @@ fn half_pair(first: f32, second: f32) -> u32 {
 pub(super) fn emit(
     output: &mut String,
     images: &mut super::data::Images,
-    plan: &crate::native::instances::RenderPlan,
-    effects: u8,
+    module: &super::super::low::Module<'_>,
+    indexed: bool,
 ) {
+    let effects = module.engine_effects;
+    let plan = &module.engine_cells;
     let sets = &plan.sets;
     if sets.is_empty() {
         return;
@@ -230,10 +232,17 @@ pub(super) fn emit(
             .any(|leaf| leaf.pose.scale.iter().product::<f32>() < 0.);
         ranges.push((first_group, group_count, bounds, mirrored));
     }
+    let mut routes = Vec::new();
     let mut axes = Vec::new();
     for (index, cells) in sets.iter().enumerate() {
         let (first_group, group_count, bounds, leaf_mirror) = ranges[cells.leaves];
-        let mirrored = leaf_mirror || cells.mirrored();
+        let bounds = if cells.anchors.is_empty() {
+            bounds
+        } else {
+            // Cover rounding of the rotated offset and the summed extent.
+            (bounds * (1. + 32. * f32::EPSILON)).next_up()
+        };
+        let mirrored = leaf_mirror || (cells.anchors.is_empty() && cells.mirrored());
         write!(
             table,
             "    {{{}, {first_group}, {group_count}, {bounds:?}f, {mirrored}, ",
@@ -251,6 +260,53 @@ pub(super) fn emit(
             }
         }
         table.push_str("}, ");
+        if indexed {
+            if cells.anchors.is_empty() {
+                table.push_str("NULL, ");
+            } else {
+                write!(table, "eng_anchors + {}, ", routes.len()).unwrap();
+            }
+            let caster_layers = plan.templates[cells.leaves]
+                .iter()
+                .filter(|leaf| leaf.casts)
+                .fold(0u64, |mask, leaf| mask | leaf.layers);
+            write!(table, "{}, UINT64_C({caster_layers}), ", routes.len()).unwrap();
+            if let Some(tree) = plan.trees.get(&index) {
+                let name = format!("eng_spatial{index}");
+                let data = tree.pack();
+                let count = data.len() / 40;
+                images.table(output, "const ", "eng_static_node", &name, count, data);
+                let refs = format!("eng_ordinals{index}");
+                let data = tree.rows.iter().flat_map(|v| v.to_le_bytes()).collect();
+                images.table(output, "const ", "uint32_t", &refs, tree.rows.len(), data);
+                write!(table, "{name}, {refs}, {count}, NULL, ").unwrap();
+            } else if cells.anchors.len() >= 128 {
+                let base = cells.anchors.len().div_ceil(8).next_power_of_two();
+                writeln!(
+                    output,
+                    "static eng_volume eng_dynamic{index}[{}];",
+                    2 * base
+                )
+                .unwrap();
+                writeln!(
+                    output,
+                    "static uint8_t eng_dirty_nodes{index}[{}];",
+                    2 * base
+                )
+                .unwrap();
+                write!(table, "NULL, NULL, {base}, eng_dynamic{index}, ").unwrap();
+            } else {
+                table.push_str("NULL, NULL, 0, NULL, ");
+            }
+            for (row, &id) in cells.anchors.iter().enumerate() {
+                routes.push((module.world.location(id).index, index as u32, row as u32));
+            }
+            if cells.anchors.len() >= 128 {
+                write!(table, "eng_dirty_nodes{index}, ").unwrap();
+            } else {
+                table.push_str("NULL, ");
+            }
+        }
         let mut light_radius = 0f32;
         let mut light_range = 0f32;
         let mut light_layers = 0;
@@ -328,6 +384,25 @@ pub(super) fn emit(
             )
             .unwrap();
         }
+    }
+    if !routes.is_empty() {
+        let slots = routes.iter().flat_map(|r| r.0.to_le_bytes()).collect();
+        images.table(
+            output,
+            "const ",
+            "uint32_t",
+            "eng_anchors",
+            routes.len(),
+            slots,
+        );
+        routes.sort_unstable_by_key(|r| r.0);
+        let count = routes.len();
+        let data = routes
+            .into_iter()
+            .flat_map(|(slot, set, row)| [slot, set, row])
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        images.table(output, "const ", "eng_route", "eng_routes", count, data);
     }
     if !axes.is_empty() {
         images.bytes(output, "eng_axes", axes);

@@ -27,6 +27,7 @@ When resuming work, look for the latest decisions and what remains.
 - Keep edits and formatting scoped to the task. Put temporary files in `target/scratch/`.
 - Write code, diagnostics, tests and docs in English. Update the RFC when the language contract changes and the roadmap when implementation status changes. Keep RFC examples valid.
 - Add scripts, benchmarks or new docs only when the task calls for them.
+- Keep one implementation for each behavior in development, tests and production. Do not add experimental modes, feature toggles or legacy compatibility paths. Replace superseded code and let the compiler select optimizations automatically from program data.
 
 ## Tests
 

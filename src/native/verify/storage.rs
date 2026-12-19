@@ -248,7 +248,36 @@ fn verify_cells(module: &Module<'_>) -> Result {
         "template buffer size",
     )?;
     let mut lights = 0usize;
+    for (&index, tree) in &plan.trees {
+        let set = get(&plan.sets, index)?;
+        require(
+            set.irregular()
+                && set.anchors.is_empty()
+                && set.lights.is_empty()
+                && tree.valid(set.count),
+            "static placement tree",
+        )?;
+    }
+    let mut anchors = std::collections::HashSet::new();
     for set in &plan.sets {
+        if !set.anchors.is_empty() {
+            require(
+                set.anchors.len() == set.count as usize
+                    && set.lights.is_empty()
+                    && set.ranges.is_empty()
+                    && set.columns.iter().all(Option::is_none)
+                    && module.engine.is_some_and(|e| e.hierarchy()),
+                "anchor set",
+            )?;
+            for &id in &set.anchors {
+                let slot = get(&module.world.locations, id.index())?.ok_or("missing anchor")?;
+                require(
+                    anchors.insert(id)
+                        && module.world.entities.get(slot.index as usize) == Some(&id),
+                    "anchor slot",
+                )?;
+            }
+        }
         let template = get(&plan.templates, set.leaves)?;
         require(
             set.count > 0

@@ -1353,6 +1353,76 @@ fn scene_loops_expand_when_instances_need_their_own_entities() {
 }
 
 #[test]
+fn indexed_placements_match_linear_visibility_after_motion() {
+    if !sdl_available() {
+        return;
+    }
+    let mut scene = String::from(
+        r#"
+        use engine;
+        screen : Window { camera : Camera3d {} }
+        tag Car()
+        tag Wheel()
+        prefab House : Spatial { Cube {} Cone { position: {1,0,0} } }
+        for i in 0..137 {
+            _ : Spatial { Car position: {i * 3, 0, -10}
+                Cube {} Cube { position: {1,0,0} } Cube {} Cube {}
+                Spatial { position: {2,0,0} Sphere { Wheel Cube {} Cube {} Cube {} Cube {} } }
+            }
+        }
+        system Move {
+            for &mut t: Transform3d, Wheel { t.position.y += 1; }
+            for &mut t: Transform3d, Car { t.position.x -= 9; }
+        }
+    "#,
+    );
+    for i in 0..137 {
+        writeln!(scene, "_ : House {{ position: {{{}, 0, -10}} }}", i * 2).unwrap();
+    }
+    let code = super::compile(&source(&scene)).unwrap().replace("eng_present();",r#"
+        static int tick;
+        ++tick;
+        if (!ENG_COMPACT || eng_scene.route_count != 274 || eng_scene.set_count != 3 || eng_instance_count != 137) eng_error("indexed visibility mismatch");
+        eng_prepare_tree();
+        for (int x = -50; x < 500; x += 17) {
+            const eng_frustum f = {.origin = {x,0,0}, .matrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
+                .near = 0.1f, .far = 24, .side_x = 0.707107f, .side_y = 0.707107f,
+                .limit_x = 0.707107f, .limit_y = 0.707107f};
+            for (size_t s = 0; s < eng_scene.set_count; ++s) {
+                eng_set set = eng_scene.sets[s];
+                if (!set.base || set.count != 137) eng_error("indexed visibility mismatch");
+                eng_retained_count = 0;
+                eng_cell_cull a = {.frustum = &f, .set = &set, .focal = 400, .radius = 3}, b = a;
+                eng_cull_cells(&a);
+                size_t n = eng_retained_count;
+                set.base = 0;
+                eng_cull_cells(&b);
+                if (eng_retained_count != n*2 || memcmp(a.counts,b.counts,sizeof a.counts)) eng_error("indexed visibility mismatch");
+                for (size_t i = 0; i < n; ++i)
+                    if (eng_retained_cells[i].slice != eng_retained_cells[n+i].slice ||
+                        memcmp(&eng_retained_cells[i].pose,&eng_retained_cells[n+i].pose,sizeof(eng_pose))) eng_error("indexed visibility mismatch");
+            }
+            size_t next = 0;
+            for (size_t i = 0; i < eng_instance_count; ++i) {
+                if (!(i & 7) && i >= next) next = eng_next_block(&f,eng_tree,eng_base,i,eng_instance_count);
+                const eng_bounds b = eng_instance_bounds[i];
+                if (b.x != 3*(int)i + 2 - 9*tick || b.y != tick) eng_error("indexed visibility mismatch");
+                if (i < next && eng_visible_depth(&f,b.x,b.y,b.z,b.radius) >= 0) eng_error("indexed visibility mismatch");
+            }
+        }
+        eng_present();
+    "#);
+    let scratch = Scratch::new();
+    let program = scratch.build(&code, Optimization::O3);
+    success(
+        Command::new(program)
+            .args(["--ticks", "4"])
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn billion_root_scenes_cull_only_local_poses() {
     if !sdl_available() {
         return;
@@ -1397,8 +1467,8 @@ fn billion_root_scenes_cull_only_local_poses() {
         let run = |code: &str| {
             let code = code
                 .replace(
-                    "typedef struct { eng_pose pose; uint8_t slice; }",
-                    "static uint32_t examined;\ntypedef struct { eng_pose pose; uint8_t slice; }",
+                    "static eng_retained_cell *eng_retained_cells;",
+                    "static uint32_t examined;\nstatic eng_retained_cell *eng_retained_cells;",
                 )
                 .replace(
                     "    if (!width) {",

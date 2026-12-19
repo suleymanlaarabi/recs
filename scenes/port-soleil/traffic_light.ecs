@@ -17,19 +17,17 @@ prefab SignalHousing : Spatial {
     }
 }
 
-// Each direction gets nine seconds of green and two of amber.
-// Both directions stay red for one second before the handover.
-// Two shared clocks drive every lens; north-south runs half a cycle behind.
+// Each incoming lane publishes its own phase to the three lenses.
 const SIGNAL_CYCLE: f32 = 24;
-east_west_signal { Signal  Cycle: {SIGNAL_CYCLE} }
-north_south_signal { Signal  Cycle: {SIGNAL_CYCLE, 12} }
+const GREEN_END: f32 = 9;
+const RED_START: f32 = 11;
 
 prefab RedLamp(const driver: entity) : Sphere {
     position: {0, 2.14, 0.09}
     scale: {0.17, 0.17, 0.08}
     Bloom: {color: signal_red_on, intensity: 0}
     color: signal_red_off
-    Lit: {signal_red_on, signal_red_off, signal_glow, 11, SIGNAL_CYCLE}
+    Lit: {signal_red_on, signal_red_off, signal_glow, RED_START, SIGNAL_CYCLE}
     (DrivenBy, driver)
 }
 
@@ -38,7 +36,7 @@ prefab AmberLamp(const driver: entity) : Sphere {
     scale: {0.17, 0.17, 0.08}
     Bloom: {color: signal_amber_on, intensity: 0}
     color: signal_amber_off
-    Lit: {signal_amber_on, signal_amber_off, signal_glow, 9, 11}
+    Lit: {signal_amber_on, signal_amber_off, signal_glow, GREEN_END, RED_START}
     (DrivenBy, driver)
 }
 
@@ -47,14 +45,6 @@ prefab GreenLamp(const driver: entity) : Sphere {
     scale: {0.17, 0.17, 0.08}
     Bloom: {color: signal_green_on, intensity: 0}
     color: signal_green_off
-    Lit: {signal_green_on, signal_green_off, signal_glow, 0, 9}
+    Lit: {signal_green_on, signal_green_off, signal_glow, 0, GREEN_END}
     (DrivenBy, driver)
 }
-
-prefab TrafficLight(const driver: entity) : SignalHousing {
-    RedLamp(driver: driver) {}
-    AmberLamp(driver: driver) {}
-    GreenLamp(driver: driver) {}
-}
-prefab NorthSouthLight : TrafficLight(driver: north_south_signal) {}
-prefab EastWestLight : TrafficLight(driver: east_west_signal) {}

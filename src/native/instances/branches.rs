@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 // Initial constants are stored in a flat arena, so this also sees handles
 // nested inside records and arrays, including prepared prefab arguments.
 pub(super) struct Index {
+    stable_links: bool,
     referenced: HashSet<usize>,
     observations: HashMap<Vec<(bool, usize)>, bool>,
 }
@@ -69,6 +70,16 @@ impl Index {
             }
         }
         Self {
+            stable_links: !hir.values.iter().any(|v| {
+                Some(v.span) != hir.engine.as_ref().and_then(|e| e.anchor)
+                    && matches!(
+                        v.operation,
+                        Operation::Spawn(..) | Operation::Add(..) | Operation::Remove(..)
+                    )
+            }) && !hir
+                .flows
+                .iter()
+                .any(|f| matches!(f.kind, crate::ir::Flow::Despawn(..))),
             referenced,
             observations: HashMap::new(),
         }
@@ -148,6 +159,7 @@ impl Index {
             nodes[i].local = local;
             nodes[i].variable = variable;
             nodes[i].blocked = blocked;
+            nodes[i].fixed_leaf = !blocked && !variable;
             if let Some(p) = parent {
                 nodes[i].sibling = nodes[p].child;
                 nodes[p].child = Some(i);
@@ -174,6 +186,61 @@ impl Index {
                 && let Some(p) = nodes[i].parent
             {
                 nodes[p].retain = true;
+            }
+        }
+        // Keep every intermediate as an anchor. Even an unobserved one
+        // can inherit nonuniform scale, so do not reassociate compositions.
+        if self.stable_links && engine.hierarchy() {
+            for &i in &order {
+                if !nodes[i].blocked {
+                    continue;
+                }
+                let mut children = Vec::new();
+                let mut child = nodes[i].child;
+                while let Some(c) = child {
+                    if nodes[c].fixed_leaf && nodes[c].child.is_none() {
+                        children.push(ids[c]);
+                    }
+                    child = nodes[c].sibling;
+                }
+                if !(4..=512).contains(&children.len()) {
+                    continue;
+                }
+                children.reverse();
+                let mut staged = Vec::new();
+                let root = ids[i];
+                if plan(
+                    hir,
+                    set,
+                    std::iter::once(root).chain(children.iter().copied()),
+                    None,
+                    Some(root),
+                    &mut staged,
+                )
+                .is_none()
+                {
+                    continue;
+                }
+                let [cells] = staged.as_slice() else { continue };
+                if !cells.lights.is_empty() || cells.leaves.len() < 4 || !local_group(&cells.leaves)
+                {
+                    continue;
+                }
+                // Bound products on the normal placement path. Extreme
+                // parent values are validated separately by the runtime.
+                if cells.leaves.iter().any(|leaf| {
+                    leaf.pose
+                        .position
+                        .iter()
+                        .chain(&leaf.pose.scale)
+                        .any(|v| v.abs() > 1e16)
+                }) {
+                    continue;
+                }
+                for id in children {
+                    hir.declaration_info[id].kind = DeclarationKind::Prefab;
+                }
+                output.extend(staged);
             }
         }
         let ordinary = set.declarations.is_empty();
@@ -251,6 +318,7 @@ impl Index {
                 set,
                 branch.iter().map(|&j| ids[j]),
                 Some(ids[i]),
+                None,
                 &mut staged,
             )
             .is_none()
@@ -361,6 +429,7 @@ struct Branch {
     sibling: Option<usize>,
     local: Pose,
     variable: bool,
+    fixed_leaf: bool,
     blocked: bool,
     retain: bool,
     descriptor: usize,
