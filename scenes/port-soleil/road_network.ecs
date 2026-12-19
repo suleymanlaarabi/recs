@@ -15,7 +15,8 @@ struct District(city: entity)
 struct Network(nodes: [entity; 144] = [road_end; 144], roads: [entity; 482] = [road_end; 482],
                count: u32 = 0, cars: u32 = 0)
 struct Junction(offset: f32 = 0, extension: f32 = 0, demand: [i32; 2] = [0; 2],
-                active: [i32; Dir] = [-1; 4], users: [i32; Dir] = [0; 4])
+                active: [i32; Dir] = [-1; 4], users: [i32; Dir] = [0; 4],
+                walkers: [i32; Dir] = [0; 4])
 // When traffic last announced itself on each approach.
 struct Approach(at: [f64; Dir] = [-1; 4])
 struct Segment(x: i32, z: i32, dir: Dir, x_step: f32, z_step: f32, yaw: f32)

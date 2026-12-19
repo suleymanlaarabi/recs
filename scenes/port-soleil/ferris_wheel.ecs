@@ -1,8 +1,25 @@
 use kit;
 
-// One turn a minute. Each cabin counter-spins at the same rate, so it
-// stays level without reading the rotor.
-const WHEEL_RATE: f32 = 6deg;
+// Twelve loading stops per revolution. Use the same absolute phase for
+// the rim, level cabins and passengers, including after a long frame.
+const CABIN_INTERVAL: f64 = 6;
+const BOARD_TIME: f32 = 1.6;
+const WHEEL_PERIOD: f64 = 12 * CABIN_INTERVAL;
+const RIM_RADIUS: f32 = 8.5;
+
+fn wheel_angle(now: f64) -> f32 {
+    let cycle = now % WHEEL_PERIOD;
+    let dwell = (cycle % CABIN_INTERVAL) as f32;
+    let advance = clamp((dwell-BOARD_TIME) / (CABIN_INTERVAL as f32-BOARD_TIME), 0, 1);
+    return 30deg * ((cycle / CABIN_INTERVAL) as i32 as f32 + shape(Curve.Ease,advance));
+}
+struct WheelMotion(direction: f32)
+system TurnWheel in Animate {
+    let angle = wheel_angle(time.elapsed.seconds());
+    for m: WheelMotion, &mut p: Transform3d {
+        p.rotation = rotation_euler(0,0,m.direction*angle);
+    }
+}
 
 prefab WheelBulb : Cube {
     color: #ffce75
@@ -13,8 +30,8 @@ prefab WheelBulb : Cube {
 // A Z quaternion stores sine and cosine of its half-angle. Bake each
 // attachment directly into the rotor's frame so every cabin starts level.
 prefab SuspendedCabin(const bearing: Quat) : Spatial {
-    Spin: {{0, 0, 1}, -WHEEL_RATE}
-    position: {-8.5 * bearing.z, 8.5 * bearing.w, 0}
+    WheelMotion: {-1}
+    position: {-RIM_RADIUS * bearing.z, RIM_RADIUS * bearing.w, 0}
     // The axle spans both rims. Each yoke hangs from a sleeve inside the rim.
     Cylinder { rotation: {90deg, 0, 0} scale: {0.14, 2.35, 0.14} color: #233750 }
     for side in [-1, 1] {
@@ -25,20 +42,23 @@ prefab SuspendedCabin(const bearing: Quat) : Spatial {
         for end in [-1, 1] {
             Cube { position: {end * 0.24, -0.24, side * 0.59} rotation: {0, 0, end * 45deg} scale: {0.1, 0.69, 0.12} color: #28415b }
             Cube { position: {end * 0.48, -0.48, side * 0.59} scale: {0.24, 0.1, 0.19} color: #df7823 }
-            Cube { position: {end * 0.73, -1.02, side * 0.64} scale: {0.08, 0.87, 0.08} color: #fff0cb }
+            Cube { position: {end * 0.73, -0.91, side * 0.64} scale: {0.08, 1.26, 0.08} color: #fff0cb }
         }
-        Cube { position: {0, -1.02, side * 0.66} scale: {0.055, 0.87, 0.05} color: #fff0cb }
+        // Open ends for boarding and alighting, with rails along the sides.
+        Cube { position: {side * 0.73, -1.26, 0} scale: {0.09, 0.1, 1.35} color: #fff0cb }
+        Cube { position: {side * 0.73, -1.69, 0} scale: {0.12, 0.4, 1.44} color: #00bcb8 }
     }
-    Cube { position: {0, -0.56, 0} scale: {1.8, 0.14, 1.52} color: #ffb620 }
-    Cube { position: {0, -1.03, 0} scale: {1.5, 0.84, 1.3} color: #236087 NoShadowCast }
-    Cube { position: {0, -1.45, 0} scale: {1.7, 0.09, 1.47} color: #fff0cb }
-    Cube { position: {0, -1.69, 0} scale: {1.67, 0.4, 1.44} color: #00bcb8 }
-    Cube { position: {0, -1.94, 0} scale: {1.51, 0.1, 1.3} color: #24536a }
+    Cube { position: {0, -0.3, 0} scale: {1.8, 0.14, 1.52} color: #ffb620 }
+    Cube { position: {0, -1.73, 0} scale: {1.34, 0.32, 0.43} color: #236087 }
+    Cube { position: {0, -1.94, 0} scale: {1.56, 0.1, 1.44} color: #24536a }
 }
 
 prefab FerrisWheel : Spatial {
-    Cube { position: {0, 0.15, 0} scale: {19, 0.3, 8} color: #aa5266 }
+    Cube { position: {0, 0.15, 0} scale: {19, 0.3, 6.4} color: #aa5266 }
     for side in [-1, 1] {
+        Cube { position: {0, 0.45, side * 1.19} scale: {2.1, 0.3, 0.83} color: #eeaa62 }
+        Cube { position: {0, 0.38, side * 2.4} rotation: {side * 11deg,0,0} scale: {2.1, 0.13, 1.66} color: #eeaa62 }
+        Cube { position: {0, 0.115, side * 3.95} rotation: {side * 11deg,0,0} scale: {2.1, 0.07, 1.53} color: #eeaa62 }
         for leg in [-1, 1] {
             Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66} color: #fff0cb }
         }
@@ -47,7 +67,7 @@ prefab FerrisWheel : Spatial {
     }
     Cylinder { position: {0, 11, 0} rotation: {90deg, 0, 0} scale: {1.4, 5, 1.4} color: #25415e }
     Spatial {
-        Spin: {{0, 0, 1}, WHEEL_RATE}
+        WheelMotion: {1}
         position: {0, 11, 0}
         for i in 0..24 {
             Spatial {

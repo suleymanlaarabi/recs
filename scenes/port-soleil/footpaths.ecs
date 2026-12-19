@@ -1,0 +1,158 @@
+use road_network;
+
+// Local +Z is forward. Each stop describes what to do before leaving it.
+// Circuits have separate pavements and no overtaking or intersecting paths.
+enum Visit { Walk, Cross, Browse, Watch, Wave, Sit, Ride }
+struct Waypoint(x: f32, z: f32, visit: Visit = Visit.Walk, face: f32 = 0, duration: f32 = 0,
+                arm: Dir = Dir.East, height: f32 = 0, counter: u32 = 0)
+enum WalkRoute { Square, Station, Market, Quay, Wheel, Hall, Avenue, Canal }
+
+const SQUARE_COUNT = 18u32;
+const SQUARE_WALK: [Waypoint; SQUARE_COUNT] = [
+    Waypoint {-12.5,-19.43,Visit.Cross,0,0,Dir.East},
+    Waypoint {-12.5,-12.57}, Waypoint {-11.12,-9}, Waypoint {-11.12,0},
+    Waypoint {-10,1.72}, Waypoint {-8,1.72,Visit.Browse,180deg,4},
+    Waypoint {-5.6,1.72}, Waypoint {-4.6,-1.7},
+    Waypoint {-2.6,-4.5,Visit.Watch,30deg,3}, Waypoint {0,-5.3},
+    Waypoint {2.35,-4.65,Visit.Wave,-30deg,2.4}, Waypoint {2.35,-10.9},
+    Waypoint {10,-11.15}, Waypoint {12.5,-12.57,Visit.Cross,180deg,0,Dir.West},
+    Waypoint {12.5,-19.43}, Waypoint {9.7,-20.71},
+    Waypoint {0,-20.71,Visit.Watch,180deg,3}, Waypoint {-9.7,-20.71}
+];
+
+// North sidewalk of a pair of blocks, returning along the opposite frontage.
+const STATION_COUNT = 12u32;
+const STATION_WALK: [Waypoint; STATION_COUNT] = [
+    Waypoint {-12.5,-19.43,Visit.Cross,0,0,Dir.East},
+    Waypoint {-12.5,-12.57}, Waypoint {-9.6,-11.15},
+    Waypoint {-5,-11.15,Visit.Wave,0,2.2}, Waypoint {2,-11.15,Visit.Watch,180deg,2.5},
+    Waypoint {9.6,-11.15}, Waypoint {12.5,-12.57,Visit.Cross,180deg,0,Dir.West},
+    Waypoint {12.5,-19.43}, Waypoint {9.5,-20.8},
+    Waypoint {5,-20.8,Visit.Watch,0,3}, Waypoint {0,-20.8,Visit.Wave,180deg,2},
+    Waypoint {-9.5,-20.8}
+];
+
+const fn stall(counter: u32, z: f32, duration: f32) -> Waypoint {
+    return Waypoint {x: 6*counter as f32-6, z: z, visit: Visit.Browse,
+                     face: 180deg, duration: duration, counter: counter};
+}
+const MARKET_COUNT = 13u32;
+const MARKET_WALK: [Waypoint; MARKET_COUNT] = [
+    Waypoint {-10,30.68}, stall(0,30.68,4.2),
+    stall(1,30.68,5), stall(2,30.68,3.8),
+    Waypoint {10.5,30.68}, Waypoint {11.16,42}, Waypoint {12.5,44.57,Visit.Cross,0,0,Dir.West},
+    Waypoint {12.5,51.43}, Waypoint {9.7,52.8}, Waypoint {0,52.8,Visit.Watch,180deg,3},
+    Waypoint {-9.7,52.8}, Waypoint {-12.5,51.43,Visit.Cross,180deg,0,Dir.East},
+    Waypoint {-12.5,44.57}
+];
+
+const QUAY_COUNT = 14u32;
+const QUAY_WALK: [Waypoint; QUAY_COUNT] = [
+    Waypoint {-12.5,51.43,Visit.Cross,180deg,0,Dir.East},
+    Waypoint {-12.5,44.57}, Waypoint {-11.1,41}, Waypoint {-11.1,22.2},
+    Waypoint {-9.6,20.78}, Waypoint {-5,20.78,Visit.Watch,180deg,5},
+    Waypoint {4,20.78,Visit.Wave,180deg,3}, Waypoint {11.3,20.78},
+    Waypoint {11.3,41}, Waypoint {12.5,44.57,Visit.Cross,0,0,Dir.West},
+    Waypoint {12.5,51.43}, Waypoint {9.7,52.75}, Waypoint {0,52.75,Visit.Watch,0,3.5},
+    Waypoint {-9.7,52.75}
+];
+
+// Two separate platforms. The cabin travels between the two middle points.
+const WHEEL_COUNT = 16u32;
+const WHEEL_WALK: [Waypoint; WHEEL_COUNT] = [
+    Waypoint {0,33.7}, Waypoint {x: 0,z: 32.2,height: 0.3},
+    Waypoint {0,30.55,Visit.Ride,180deg,0,Dir.East,0.61},
+    Waypoint {x: 0,z: 27.45,height: 0.61}, Waypoint {x: 0,z: 25.8,height: 0.3},
+    Waypoint {0,24.3}, Waypoint {3.8,22,Visit.Watch,180deg,4},
+    Waypoint {10.7,22}, Waypoint {11,38}, Waypoint {10.56,40.7},
+    Waypoint {8,40.7,Visit.Browse,180deg,3.5}, Waypoint {5.4,40.7},
+    Waypoint {5.2,36.5,Visit.Wave,-70deg,2.4}, Waypoint {4.7,34.4},
+    Waypoint {3,33.7}, Waypoint {1.6,33.7}
+];
+const HALL_COUNT = 8u32;
+const HALL_WALK: [Waypoint; HALL_COUNT] = [
+    Waypoint {-10.3,39.7}, stall(0,39.7,4),
+    stall(1,39.7,4.8), stall(2,39.7,3.8),
+    Waypoint {9.7,39.7}, Waypoint {9.96,43.04}, Waypoint {0,43.04,Visit.Wave,0,2},
+    Waypoint {-10.3,43.04}
+];
+
+// Reusable east-west crossings, in coordinates relative to the road centre.
+const AVENUE_COUNT = 12u32;
+const AVENUE_WALK: [Waypoint; AVENUE_COUNT] = [
+    Waypoint {-3.43,-12.5,Visit.Cross,90deg,0,Dir.South},
+    Waypoint {3.43,-12.5}, Waypoint {4.9,-9.6},
+    Waypoint {4.9,-5,Visit.Watch,90deg,3}, Waypoint {4.9,2,Visit.Wave,-90deg,2},
+    Waypoint {4.9,9.6}, Waypoint {3.43,12.5,Visit.Cross,-90deg,0,Dir.North},
+    Waypoint {-3.43,12.5}, Waypoint {-4.9,9.6}, Waypoint {-4.9,4,Visit.Watch,-90deg,3},
+    Waypoint {-4.9,-3,Visit.Wave,90deg,2.5}, Waypoint {-4.9,-9.6}
+];
+
+const CANAL_COUNT = 12u32;
+const CANAL_WALK: [Waypoint; CANAL_COUNT] = [
+    Waypoint {-10.65,9.72}, Waypoint {-7,9.62,Visit.Sit,0,8},
+    Waypoint {-1.72,9.36,Visit.Browse,90deg,4}, Waypoint {-1.35,10.32},
+    Waypoint {1.35,10.32}, Waypoint {7,9.62,Visit.Sit,0,7},
+    Waypoint {10.5,9.72}, Waypoint {10.5,11.27},
+    Waypoint {5,11.27,Visit.Watch,0,4}, Waypoint {-1,11.27,Visit.Wave,0,2},
+    Waypoint {-8,11.27,Visit.Watch,0,4}, Waypoint {-10.65,11.27}
+];
+
+const WALK_COUNTS: [u32; WalkRoute] = [SQUARE_COUNT, STATION_COUNT, MARKET_COUNT, QUAY_COUNT,
+                                       WHEEL_COUNT, HALL_COUNT, AVENUE_COUNT, CANAL_COUNT];
+const fn foot_stop(route: WalkRoute, i: u32) -> Waypoint {
+    match route {
+        Square => return SQUARE_WALK[i],
+        Station => return STATION_WALK[i],
+        Market => return MARKET_WALK[i],
+        Quay => return QUAY_WALK[i],
+        Wheel => return WHEEL_WALK[i],
+        Hall => return HALL_WALK[i],
+        Avenue => return AVENUE_WALK[i],
+        Canal => return CANAL_WALK[i],
+    }
+}
+
+struct FootLeg(point: Waypoint = Waypoint {0,0}, dx: f32 = 0, dz: f32 = 0, dy: f32 = 0,
+               yaw: f32 = 0, start: f32 = 0, length: f32 = 0)
+
+// Bake tangents, grade, heading, arc distances and usable spawn length once.
+const fn plan_leg(route: WalkRoute, i: u32) -> FootLeg {
+    if i >= WALK_COUNTS[route] { return FootLeg {}; }
+    let a = foot_stop(route, i);
+    let b = foot_stop(route, (i+1) % WALK_COUNTS[route]);
+    let x = b.x - a.x;
+    let z = b.z - a.z;
+    let distance = sqrt(x*x + z*z);
+    mut start: f32 = 0;
+    mut k = 0u32;
+    while k < i {
+        let p = foot_stop(route,k);
+        let q = foot_stop(route,k+1);
+        start += sqrt((p.x-q.x)*(p.x-q.x) + (p.z-q.z)*(p.z-q.z));
+        k += 1;
+    }
+    return FootLeg {a, x/distance, z/distance, (b.height-a.height)/distance,
+                    atan2(x,z), start, distance};
+}
+const MAX_WALK_LEGS = 18u32;
+const WALK_LEGS: [[FootLeg; MAX_WALK_LEGS]; WalkRoute] = [
+    for r in 0..8 { [for i in 0..MAX_WALK_LEGS { plan_leg(r as WalkRoute, i) }] }
+];
+
+struct WalkLength(lap: f32, pavement: f32)
+const fn walk_length(route: WalkRoute) -> WalkLength {
+    mut lap: f32 = 0;
+    mut pavement: f32 = 0;
+    mut i = 0u32;
+    while i < WALK_COUNTS[route] {
+        let leg = WALK_LEGS[route][i];
+        lap += leg.length;
+        if leg.point.visit != Visit.Cross && leg.point.visit != Visit.Ride {
+            pavement += leg.length;
+        }
+        i += 1;
+    }
+    return WalkLength {lap, pavement};
+}
+const WALK_LENGTHS: [WalkLength; WalkRoute] = [for r in 0..8 { walk_length(r as WalkRoute) }];

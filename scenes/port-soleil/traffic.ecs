@@ -135,6 +135,40 @@ fn oncoming(node: entity, d: Dir, now: f64) -> bool {
 // Same-path followers use the longitudinal gap, even inside the junction.
 const COMPATIBLE = [0, 384, 384, 0, 3072, 3072, 0, 6, 6, 0, 48, 48];
 const MOVEMENT_BIT = [1,2,4,8,16,32,64,128,256,512,1024,2048];
+
+inline fn signal_phase(now: f64, offset: f32, d: Dir) -> f32 {
+    let shift = offset + 12 * ((d as i32)%2) as f32;
+    return ((now + shift as f64) % SIGNAL_CYCLE as f64) as f32;
+}
+
+// Use the red half of the vehicle cycle on this arm. Leave six seconds
+// to clear both lanes, and wait for committed turns to clear their exit.
+fn claim_zebra(node: entity, arm: Dir, now: f64) -> bool {
+    if let j = node[Junction] {
+        let aspect = signal_phase(now,j.offset,arm);
+        if aspect < 12 || aspect > 18 || j.users[turned(arm,2)] > 0 { return false; }
+        mut i = 0;
+        while i < 4 {
+            let d = i as Dir;
+            let movement = j.active[d];
+            if movement >= 0 && turned(d,movement-3*i-1) == arm { return false; }
+            i += 1;
+        }
+        j.walkers[arm] += 1;
+        return true;
+    }
+    return false;
+}
+
+// Each zebra spans both lanes of one arm. A straight or turning vehicle
+// traverses one on entry and one on exit.
+fn zebras_clear(node: entity, d: Dir, turn: i32) -> bool {
+    if let j = node[Junction] {
+        return j.walkers[turned(d,2)] == 0 && j.walkers[turned(d,turn)] == 0;
+    }
+    return false;
+}
+
 fn reserve(node: entity, d: Dir, turn: i32) -> bool {
     if let j = node[Junction] {
         let movement = 3*(d as i32) + turn + 1;
@@ -209,8 +243,7 @@ fn update_signals(now: f64) {
     }
     for lane, seg, &mut signal in Signals {
         if let j = lane.end[Junction] {
-            let offset = j.offset + 12 * ((seg.dir as i32)%2) as f32;
-            let aspect = ((now + offset as f64) % SIGNAL_CYCLE as f64) as f32;
+            let aspect = signal_phase(now,j.offset,seg.dir);
             signal.value = aspect;
             if aspect < 12 { signal.value += 2 - j.extension; }
         }
@@ -301,7 +334,7 @@ system Drive every DRIVE_PERIOD {
                 }
                 if ready && t.turn >= 0 && remaining < 6 { announce(lane.end, d, traffic_clock); }
                 let yield_left = t.turn < 0 && aspect < GREEN_END - 2 && oncoming(lane.end, d, traffic_clock);
-                can_enter = green && ready && !yield_left;
+                can_enter = green && ready && !yield_left && zebras_clear(lane.end, d, t.turn);
                 if !can_enter && remaining < gap {
                     gap = remaining;
                     ahead = 0;

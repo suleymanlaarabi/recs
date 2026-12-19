@@ -1,3 +1,4 @@
+use pedestrian_motion;
 use vehicle_models;
 use canal;
 use navigation;
@@ -42,6 +43,22 @@ prefab City(origin: Vec3) : RoadNetwork {
     _ : Streets { District: {self} }
     BusStops { District: {self} }
     MotorPool(origin: origin) { District: {self} }
+
+    // Walking circuits use city coordinates, including the two canal banks.
+    Crowd(n: 14, offset: 0, route: WalkRoute.Square, x: 0, z: 0, origin: origin) {}
+    Crowd(n: 6, offset: 5, route: WalkRoute.Canal, x: 0, z: 0, origin: origin) {}
+    Crowd(n: 12, offset: 7, route: WalkRoute.Station, x: -32, z: 0, origin: origin) {}
+    Crowd(n: 12, offset: 3, route: WalkRoute.Station, x: 32, z: 0, origin: origin) {}
+    MarketCrowd(n: 14, offset: 9, route: WalkRoute.Market, stalls: 29, origin: origin) {}
+    MarketCrowd(n: 7, offset: 15, route: WalkRoute.Hall, stalls: 38, origin: origin) {}
+    Crowd(n: 12, offset: 4, route: WalkRoute.Quay, x: 0, z: 0, origin: origin) {}
+    Crowd(n: 18, offset: 12, route: WalkRoute.Wheel, x: 32, z: 0, origin: origin) {}
+    for x in [-48,48] {
+        Crowd(n: 10, offset: 1, route: WalkRoute.Avenue, x: x, z: -64, origin: origin) {}
+        Crowd(n: 10, offset: 11, route: WalkRoute.Avenue, x: x, z: 96, origin: origin) {}
+    }
+    Crowd(n: 10, offset: 8, route: WalkRoute.Avenue, x: -16, z: -96, origin: origin) {}
+    Crowd(n: 10, offset: 16, route: WalkRoute.Avenue, x: 48, z: 64, origin: origin) {}
 
     // Shipping basin and farms along the north shore.
     // Two staggered rows beyond the headland, clear of the shipping channel.

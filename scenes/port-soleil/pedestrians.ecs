@@ -1,0 +1,173 @@
+use footpaths;
+use vehicle_motion;
+use ferris_wheel;
+
+struct Circuit(route: WalkRoute, count: u32, x: f32, z: f32, first: entity = road_end,
+               last: entity = road_end, placed: u32 = 0, nodes: [entity; Dir] = [road_end; 4])
+struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, speed: f32 = 0,
+              activity: Visit = Visit.Walk, hold: f32 = 0, boarded: f64 = 0,
+              yaw: f32 = 0, turning: f32 = 0, stride: f32 = 0)
+// Double-buffer just the distance that the following walker needs.
+struct Ahead(next: entity = road_end, distance: f32 = 0)
+// Only groups with staffed counters publish their customers' departure times.
+struct Sales(until: [f64; 3] = [0; 3])
+query FootCircuits(c: Circuit, (ChildOf, as city))
+query Residents(id: entity, w: Walker, (ChildOf, as path))
+query OnFoot(w: Walker, link: Ahead, (ChildOf, as path))
+
+system OpenFootpaths in Startup after ConnectRoads {
+    for &mut c, city in FootCircuits {
+        if let net = city[Network] {
+            mut i = 0u32;
+            while i < WALK_COUNTS[c.route] {
+                let a = WALK_LEGS[c.route][i].point;
+                if a.visit == Visit.Cross {
+                    let x = ((c.x + a.x + 192)/32) as i32;
+                    let z = ((c.z + a.z + 192)/32) as i32;
+                    c.nodes[a.arm] = net.nodes[z*12+x];
+                }
+                i += 1;
+            }
+        }
+    }
+    // Link in spawn order. No sorting, neighbour search or dynamic allocation.
+    for id, &mut w, path in Residents {
+        if let c = path[Circuit] {
+            let route = c.route;
+            mut s = WALK_LENGTHS[route].pavement * (c.placed as f32 + 0.5) / c.count as f32;
+            mut i = 0u32;
+            while i < WALK_COUNTS[route] {
+                let leg = WALK_LEGS[route][i];
+                if leg.point.visit != Visit.Cross && leg.point.visit != Visit.Ride {
+                    if s < leg.length {
+                        w.leg = i;
+                        w.s = s;
+                        w.yaw = leg.yaw;
+                        if let here = id[Ahead] { here.distance = leg.start+s; }
+                        break;
+                    }
+                    s -= leg.length;
+                }
+                i += 1;
+            }
+            if c.placed == 0 { c.first = id; }
+            if let prev = c.last[Ahead] { prev.next = id; }
+            c.last = id;
+            c.placed += 1;
+            if c.placed == c.count {
+                if let tail = id[Ahead] { tail.next = c.first; }
+            }
+        }
+    }
+}
+
+inline fn visit_seed(seed: u32) -> u32 {
+    return (seed * 25173 + 13849) % 65536;
+}
+
+fn arrive(w: &mut Walker, route: WalkRoute) {
+    w.leg = (w.leg + 1) % WALK_COUNTS[route];
+    w.s = 0;
+    w.activity = Visit.Walk;
+    let a = WALK_LEGS[route][w.leg].point;
+    if a.duration > 0 {
+        // Reconsider optional stops on every circuit.
+        w.seed = visit_seed(w.seed);
+        if w.seed % 10 < 4 {
+            w.activity = a.visit;
+            w.hold = a.duration * (0.78 + (w.seed % 17) as f32 * 0.03);
+            w.speed = 0;
+        }
+    }
+}
+
+fn ride_distance(elapsed: f32, length: f32) -> f32 {
+    return 0.5 * length * (shape(Curve.Ease, clamp(elapsed/BOARD_TIME,0,1))
+                 + shape(Curve.Ease, clamp((elapsed-WHEEL_PERIOD as f32)/BOARD_TIME,0,1)));
+}
+
+fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
+    let leg = WALK_LEGS[c.route][w.leg];
+    let a = leg.point;
+    let remaining = leg.length-w.s;
+    mut target = leg.yaw;
+    mut limit = w.pace;
+    mut room = max(0, gap-1.24);
+    if w.hold > 0 {
+        if w.hold > 0.32 { target = a.face; }
+        w.hold = max(0,w.hold-dt);
+        if w.hold == 0 { w.activity = Visit.Walk; }
+        room = 0;
+    } else if a.visit == Visit.Cross {
+        if w.activity != Visit.Cross {
+            if room > 0.45 && claim_zebra(c.nodes[a.arm],a.arm,now) {
+                w.activity = Visit.Cross;
+            } else { room = 0; }
+        }
+        limit = 1.68;
+    } else if a.visit == Visit.Ride {
+        // Only the person at the gate can take this cabin. Riders already
+        // seated in other cabins share the same distance along this leg.
+        let loading = now % CABIN_INTERVAL;
+        if w.activity != Visit.Ride && loading < 0.06 && gap > 1.4 {
+            w.activity = Visit.Ride;
+            w.boarded = now-loading;
+        }
+        room = 0;
+    } else {
+        let next = WALK_LEGS[c.route][(w.leg+1)%WALK_COUNTS[c.route]].point;
+        if next.visit == Visit.Cross || next.visit == Visit.Ride
+           || (next.duration > 0 && visit_seed(w.seed) % 10 < 4) {
+            limit = min(limit,sqrt(5*remaining));
+        }
+    }
+    let turn = (target - w.yaw + 540deg) % 360deg - 180deg;
+    w.turning = clamp(turn,-300deg*dt,300deg*dt);
+    w.yaw += w.turning;
+    if w.yaw > 180deg { w.yaw -= 360deg; }
+    if w.yaw < -180deg { w.yaw += 360deg; }
+
+    mut travel: f32 = 0;
+    if w.activity == Visit.Ride {
+        let elapsed = (now-w.boarded) as f32;
+        travel = max(0,ride_distance(elapsed,leg.length)-w.s);
+        w.speed = travel/dt;
+        if elapsed >= WHEEL_PERIOD as f32 + BOARD_TIME { travel = remaining; }
+    } else {
+        limit = min(limit,sqrt(5*room));
+        w.speed = clamp(limit,w.speed-3*dt,w.speed+2.35*dt);
+        w.speed = min(w.speed,room/dt);
+        travel = min(remaining,w.speed*dt);
+    }
+    w.stride = (w.stride + travel * w.cadence) % 360deg;
+    w.s += travel;
+    if w.s >= leg.length {
+        if w.activity == Visit.Cross {
+            if let j = c.nodes[a.arm][Junction] { j.walkers[a.arm] -= 1; }
+        }
+        arrive(&mut w,c.route);
+    }
+}
+
+system WalkCity every DRIVE_PERIOD after Drive {
+    let dt = time.step.seconds() as f32;
+    for &mut w, link, path in OnFoot {
+        if let c = path[Circuit] {
+            mut gap = WALK_LENGTHS[c.route].lap;
+            if let leader = link.next[Ahead] {
+                gap = leader.distance-link.distance;
+                if gap < 0 { gap += WALK_LENGTHS[c.route].lap; }
+            }
+            let previous = w.leg;
+            advance_walker(&mut w,&c,gap,traffic_clock,dt);
+            if previous != w.leg && w.activity == Visit.Browse {
+                if let sales = path[Sales] {
+                    sales.until[WALK_LEGS[c.route][w.leg].point.counter] = traffic_clock + w.hold as f64;
+                }
+            }
+        }
+    }
+    for w, &mut link, path in OnFoot {
+        if let c = path[Circuit] { link.distance = WALK_LEGS[c.route][w.leg].start+w.s; }
+    }
+}
