@@ -15,6 +15,7 @@ mod events;
 mod feedback;
 mod fusion;
 mod gcc;
+mod shards;
 mod host;
 mod loans;
 mod migration;

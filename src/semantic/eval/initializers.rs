@@ -21,6 +21,11 @@ impl Initializers {
         }
     }
 
+    /// Covers values created after the evaluator.
+    pub fn extend(&mut self, values: usize) {
+        self.state.resize(values, State::New);
+    }
+
     pub fn cached(&self, value: ValueId) -> Option<ConstantId> {
         match self.state[value.index()] {
             State::Done(id) => id,

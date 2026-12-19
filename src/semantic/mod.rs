@@ -186,81 +186,139 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
     checker
 }
 
-pub(crate) fn scene_bound(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    expression: ExprId,
-) -> Result<u32, Vec<Diagnostic>> {
-    scene_constant(
-        source,
-        ast,
-        expression,
-        Some(U32),
-        "expected a constant u32 range bound",
-        |_, v| match v {
-            Constant::Int(number) => u32::try_from(*number).ok(),
-            _ => None,
-        },
-    )
+/// Evaluates the constants that shape a scene expansion: loop bounds and
+/// arrays. The program's constants are resolved once per expansion, so each
+/// request checks and evaluates only its own expression.
+#[derive(Default)]
+pub(crate) struct SceneConstants {
+    parked: Option<(Parked, eval::Evaluator)>,
+    /// Whether resolving the program's constants reported errors. Every
+    /// request then fails, as the errors were reported with the first one.
+    failed: bool,
+    /// Calls recorded while resolving the program. Calls in a requested
+    /// expression are not checked.
+    calls: usize,
 }
 
-pub(crate) fn scene_array(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    expression: ExprId,
-) -> Result<(u32, Option<DeclId>), Vec<Diagnostic>> {
-    scene_constant(
-        source,
-        ast,
-        expression,
-        None,
-        "expected a constant array",
-        |hir, value| {
-            let Constant::Array { ty, .. } = value else {
-                return None;
-            };
-            let array = hir.arrays[ty.index()];
-            Some((array.length, array.index))
-        },
-    )
+impl SceneConstants {
+    pub(crate) fn bound(
+        &mut self,
+        source: &Source<'_>,
+        ast: &Ast<'_>,
+        expression: ExprId,
+    ) -> Result<u32, Vec<Diagnostic>> {
+        self.constant(
+            source,
+            ast,
+            expression,
+            Some(U32),
+            "expected a constant u32 range bound",
+            |_, v| match v {
+                Constant::Int(number) => u32::try_from(*number).ok(),
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn array(
+        &mut self,
+        source: &Source<'_>,
+        ast: &Ast<'_>,
+        expression: ExprId,
+    ) -> Result<(u32, Option<DeclId>), Vec<Diagnostic>> {
+        self.constant(
+            source,
+            ast,
+            expression,
+            None,
+            "expected a constant array",
+            |hir, value| {
+                let Constant::Array { ty, .. } = value else {
+                    return None;
+                };
+                let array = hir.arrays[ty.index()];
+                Some((array.length, array.index))
+            },
+        )
+    }
+
+    fn constant<T>(
+        &mut self,
+        source: &Source<'_>,
+        ast: &Ast<'_>,
+        expression: ExprId,
+        expected: Option<Type>,
+        message: &'static str,
+        extract: impl FnOnce(&Hir, &Constant) -> Option<T>,
+    ) -> Result<T, Vec<Diagnostic>> {
+        let (mut checker, mut evaluator) = match self.parked.take() {
+            Some((parked, evaluator)) => {
+                let mut checker = Checker::resume(parked, source, ast);
+                checker.admit();
+                (checker, evaluator)
+            }
+            None => {
+                let mut checker = checker(source, ast);
+                checker.collect();
+                for index in checker.dependency_order() {
+                    let id = DeclId::from_index(index);
+                    if matches!(
+                        ast.declaration(id).kind,
+                        Decl::Global { mutable: false, .. } | Decl::Function { constant: true, .. }
+                    ) {
+                        checker.resolve(id);
+                    }
+                }
+                checker.check_calls();
+                checker.initial = Initial::Const;
+                checker.lower_defaults();
+                self.failed = !checker.diagnostics.is_empty();
+                self.calls = checker.calls.len();
+                let evaluator =
+                    eval::Evaluator::new(checker.hir.values.len(), checker.has_constant_functions);
+                (checker, evaluator)
+            }
+        };
+        let value = checker.owned(expression, expected, true);
+        checker.lower_defaults();
+        checker.calls.truncate(self.calls);
+        let mut result = None;
+        if !self.failed && checker.diagnostics.is_empty() {
+            evaluator.extend(checker.hir.values.len());
+            result = evaluator
+                .evaluate(&mut checker, value)
+                .and_then(|result| extract(&checker.hir, &checker.hir.constants[result.index()]));
+            if result.is_none() && checker.diagnostics.is_empty() {
+                checker.error("E209", ast.expression(expression).span, message);
+            }
+        }
+        let diagnostics = std::mem::take(&mut checker.diagnostics).finish();
+        self.parked = Some((checker.park(), evaluator));
+        result.ok_or(diagnostics)
+    }
 }
 
-fn scene_constant<T>(
-    source: &Source<'_>,
-    ast: &Ast<'_>,
-    expression: ExprId,
-    expected: Option<Type>,
-    message: &'static str,
-    extract: impl FnOnce(&Hir, &Constant) -> Option<T>,
-) -> Result<T, Vec<Diagnostic>> {
-    let mut checker = checker(source, ast);
-    checker.collect();
-    for index in checker.dependency_order() {
-        let id = DeclId::from_index(index);
-        if matches!(
-            ast.declaration(id).kind,
-            Decl::Global { mutable: false, .. } | Decl::Function { constant: true, .. }
-        ) {
-            checker.resolve(id);
-        }
+fn declaration_kind(decl: Decl) -> DeclarationKind {
+    match decl {
+        Decl::Struct { .. } => DeclarationKind::Component,
+        Decl::Tag { .. } => DeclarationKind::Tag,
+        Decl::Relation {
+            exclusive, acyclic, ..
+        } => DeclarationKind::Relation { exclusive, acyclic },
+        Decl::Event { .. } => DeclarationKind::Event,
+        Decl::Global { mutable, .. } => DeclarationKind::Global { mutable },
+        Decl::Entity { .. } => DeclarationKind::Entity,
+        Decl::Prefab { .. } => DeclarationKind::Prefab,
+        Decl::Function { .. } => DeclarationKind::Function,
+        Decl::Query { .. } => DeclarationKind::Query,
+        Decl::State { .. } => DeclarationKind::State,
+        Decl::Enum { .. } => DeclarationKind::Enum,
+        Decl::Phase { .. } => DeclarationKind::Phase,
+        Decl::System { .. } => DeclarationKind::System,
+        Decl::Handler { .. } => DeclarationKind::Handler,
+        Decl::Derive { .. } => DeclarationKind::Derive,
+        Decl::Projection { .. } => DeclarationKind::Projection,
     }
-    checker.check_calls();
-    checker.initial = Initial::Const;
-    let value = checker.owned(expression, expected, true);
-    checker.lower_defaults();
-    if checker.diagnostics.is_empty() {
-        let mut evaluator =
-            eval::Evaluator::new(checker.hir.values.len(), checker.has_constant_functions);
-        if let Some(result) = evaluator.evaluate(&mut checker, value)
-            && let Some(result) = extract(&checker.hir, &checker.hir.constants[result.index()])
-        {
-            return Ok(result);
-        }
-    }
-    if checker.diagnostics.is_empty() {
-        checker.error("E209", ast.expression(expression).span, message);
-    }
-    Err(checker.diagnostics.finish())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -317,9 +375,35 @@ impl Scope {
 
 type BinaryFrame = (Span, Binary, ExprId, Option<Type>, Option<ValueId>);
 
-struct Checker<'a, 's> {
-    ast: &'a Ast<'a>,
-    source: &'a Source<'s>,
+/// Declares the checker and the state it keeps between scene constants.
+macro_rules! checker {
+    ($($(#[$meta:meta])* $field:ident: $ty:ty,)*) => {
+        struct Checker<'a, 's> {
+            ast: &'a Ast<'a>,
+            source: &'a Source<'s>,
+            $($(#[$meta])* $field: $ty,)*
+        }
+
+        /// A checker without its borrow of the AST, which the scene
+        /// expansion keeps extending between two constants.
+        struct Parked {
+            $($field: $ty,)*
+        }
+
+        impl<'a, 's> Checker<'a, 's> {
+            fn park(self) -> Parked {
+                Parked { $($field: self.$field,)* }
+            }
+
+            fn resume(parked: Parked, source: &'a Source<'s>, ast: &'a Ast<'a>) -> Self {
+                let Parked { $($field,)* } = parked;
+                Self { ast, source, $($field,)* }
+            }
+        }
+    };
+}
+
+checker! {
     hir: Hir,
     diagnostics: Diagnostics,
     symbols: Vec<Option<DeclId>>,
@@ -559,29 +643,38 @@ impl Checker<'_, '_> {
         Type::Array(id)
     }
 
+    /// Admits the declarations that the scene expansion added since the
+    /// checker last saw the AST. They are generated constants, entities and
+    /// spawn functions, resolved on demand.
+    fn admit(&mut self) {
+        let ast = self.ast;
+        let symbols = ast.symbol_count();
+        self.symbols.resize(symbols, None);
+        self.scope.names.resize(symbols, None);
+        let start = self.visits.len();
+        let count = ast.declarations().len();
+        self.visits.resize(count, Visit::New);
+        self.hir.declarations.resize_with(count, Default::default);
+        for index in start..count {
+            let id = DeclId::from_index(index);
+            let node = ast.declaration(id);
+            self.hir.declaration_info.push(Node {
+                span: node.span,
+                kind: declaration_kind(node.kind),
+            });
+            if let Some(name) = decl_name(node.kind) {
+                self.hir.declarations[id.index()].name = Some(name.span);
+                if self.find(name).is_none() {
+                    self.symbols[name.symbol.index()] = Some(id);
+                }
+            }
+        }
+    }
+
     fn collect(&mut self) {
         let ast = self.ast;
         for (id, node) in ast.declarations() {
-            let kind = match node.kind {
-                Decl::Struct { .. } => DeclarationKind::Component,
-                Decl::Tag { .. } => DeclarationKind::Tag,
-                Decl::Relation {
-                    exclusive, acyclic, ..
-                } => DeclarationKind::Relation { exclusive, acyclic },
-                Decl::Event { .. } => DeclarationKind::Event,
-                Decl::Global { mutable, .. } => DeclarationKind::Global { mutable },
-                Decl::Entity { .. } => DeclarationKind::Entity,
-                Decl::Prefab { .. } => DeclarationKind::Prefab,
-                Decl::Function { .. } => DeclarationKind::Function,
-                Decl::Query { .. } => DeclarationKind::Query,
-                Decl::State { .. } => DeclarationKind::State,
-                Decl::Enum { .. } => DeclarationKind::Enum,
-                Decl::Phase { .. } => DeclarationKind::Phase,
-                Decl::System { .. } => DeclarationKind::System,
-                Decl::Handler { .. } => DeclarationKind::Handler,
-                Decl::Derive { .. } => DeclarationKind::Derive,
-                Decl::Projection { .. } => DeclarationKind::Projection,
-            };
+            let kind = declaration_kind(node.kind);
             self.hir.declaration_info.push(Node {
                 span: node.span,
                 kind,

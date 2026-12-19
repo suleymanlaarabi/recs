@@ -225,8 +225,7 @@ pub(super) fn compile_artifact(
     Ok(executable)
 }
 
-// Preserve the single optimized translation unit. Its extern arrays only
-// need to be ready when the linker starts.
+// The extern arrays of the code only need to be ready when the linker starts.
 fn compile_objects(
     stage: &Stage,
     optimization: Optimization,
@@ -236,24 +235,9 @@ fn compile_objects(
     isolated: bool,
     reuse: Option<&Objects<'_>>,
 ) -> Result<Vec<PathBuf>, BuildError> {
-    let compile = || {
-        let Some(objects) = reuse else {
-            return compile_object(stage, optimization, source, flags, isolated);
-        };
-        let key = cache::key(&[
-            objects.common[0],
-            objects.common[1],
-            optimization.flag().as_bytes(),
-            source.as_bytes(),
-        ]) + ".code.o";
-        if let Some(path) = objects.get(stage, &key) {
-            return Ok(path);
-        }
-        let staged = compile_object(stage, optimization, source, flags, isolated)?;
-        Ok(objects.insert(stage, &key, &staged)?)
-    };
+    let compile = || compile_code(stage, optimization, source, flags, isolated, reuse);
     if images.is_empty() {
-        return Ok(vec![compile()?]);
+        return compile();
     }
 
     std::thread::scope(|scope| {
@@ -272,36 +256,99 @@ fn compile_objects(
         if !group.is_empty() {
             tables.push(assemble(stage, group, isolated, reuse)?);
         }
-        tables.insert(0, code.join().unwrap()?);
-        Ok(tables)
+        let mut objects = code.join().unwrap()?;
+        objects.append(&mut tables);
+        Ok(objects)
     })
 }
 
-fn compile_object(
+/// Compile the code of a program. A large program is preprocessed once and
+/// split into units that compile concurrently; see `shards`.
+fn compile_code(
     stage: &Stage,
     optimization: Optimization,
-    c: &str,
+    source: &str,
     flags: &[String],
     isolated: bool,
-) -> Result<PathBuf, BuildError> {
+    reuse: Option<&Objects<'_>>,
+) -> Result<Vec<PathBuf>, BuildError> {
+    let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let units = super::shards::count(source, parallelism);
     let input = stage.0.join("unit.c");
-    let object = stage.0.join("unit.o");
-    fs::write(&input, c)?;
-    let output = gcc(
-        Command::new("gcc")
+    fs::write(&input, source)?;
+    let parts = if units == 1 {
+        vec![None]
+    } else {
+        let output = gcc(
+            Command::new("gcc")
+                .args(LINUX_X86_64.c_flags)
+                .args(flags)
+                .args(["-E", "-P"])
+                .arg(&input),
+            isolated,
+        )?;
+        if !output.status.success() {
+            return Err(BuildError::Compile(output));
+        }
+        let preprocessed = String::from_utf8_lossy(&output.stdout);
+        super::shards::split(&preprocessed, units)
+            .into_iter()
+            .map(Some)
+            .collect()
+    };
+    let mut objects = Vec::with_capacity(parts.len());
+    let mut running = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let text = part.as_deref().unwrap_or(source);
+        let key = reuse.map(|objects| {
+            cache::key(&[
+                objects.common[0],
+                objects.common[1],
+                optimization.flag().as_bytes(),
+                text.as_bytes(),
+            ]) + ".code.o"
+        });
+        if let (Some(objects_cache), Some(key)) = (reuse, &key)
+            && let Some(path) = objects_cache.get(stage, key)
+        {
+            objects.push(path);
+            continue;
+        }
+        let (input, object) = match part {
+            Some(part) => {
+                let input = stage.0.join(format!("unit{index}.i"));
+                fs::write(&input, part)?;
+                (input, stage.0.join(format!("unit{index}.o")))
+            }
+            None => (input.clone(), stage.0.join("unit.o")),
+        };
+        let mut command = Command::new("gcc");
+        command
             .args(LINUX_X86_64.c_flags)
-            .args(flags)
+            .args(if part.is_some() { &[][..] } else { flags })
             .arg(optimization.flag())
             .arg("-c")
             .arg(input)
             .arg("-o")
-            .arg(&object),
-        isolated,
-    )?;
-    if !output.status.success() {
-        return Err(BuildError::Compile(output));
+            .arg(&object);
+        running.push((start(&mut command, isolated)?, object, key));
     }
-    Ok(object)
+    let mut failure = None;
+    for (child, object, key) in running {
+        let output = child.wait_with_output().map_err(BuildError::StartGcc)?;
+        if !output.status.success() {
+            failure.get_or_insert(BuildError::Compile(output));
+            continue;
+        }
+        match (reuse, key) {
+            (Some(cached), Some(key)) => objects.push(cached.insert(stage, &key, &object)?),
+            _ => objects.push(object),
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(objects),
+    }
 }
 
 fn link(command: &mut Command, output: &Path, isolated: bool) -> Result<(), BuildError> {
@@ -574,18 +621,30 @@ fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
     }
 }
 
-fn gcc(command: &mut Command, isolated: bool) -> Result<Output, BuildError> {
+/// Start GCC with its output captured.
+fn start(command: &mut Command, isolated: bool) -> Result<std::process::Child, BuildError> {
     if isolated {
         // The run wrapper queues terminal stop requests during compilation.
         command.process_group(0);
     }
-    command.output().map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            BuildError::MissingGcc
-        } else {
-            BuildError::StartGcc(error)
-        }
-    })
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                BuildError::MissingGcc
+            } else {
+                BuildError::StartGcc(error)
+            }
+        })
+}
+
+fn gcc(command: &mut Command, isolated: bool) -> Result<Output, BuildError> {
+    start(command, isolated)?
+        .wait_with_output()
+        .map_err(BuildError::StartGcc)
 }
 
 pub(super) struct Stage(PathBuf);

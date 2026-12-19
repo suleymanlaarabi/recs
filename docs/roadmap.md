@@ -22,7 +22,7 @@ The four phases are sequential. Each phase is complete when its exit criteria pa
     → GCC driver links the native executable
 ```
 
-Rust implements the frontend, ECS analysis, lowering and test oracle. A private code generation interface takes a verified low-level RECS module and a target configuration. The C backend emits a standalone translation unit. The GCC driver compiles and links it. Clang is optional for LLVM IR inspection. RECS owns storage, checks, schedule, publication and specialization decisions.
+Rust implements the frontend, ECS analysis, lowering and test oracle. A private code generation interface takes a verified low-level RECS module and a target configuration. The C backend emits a standalone translation unit. The GCC driver preprocesses a large unit once, splits it into units that compile in parallel and links them. Clang is optional for LLVM IR inspection. RECS owns storage, checks, schedule, publication and specialization decisions.
 
 The existing Rust package contains the compiler. Its `codegen` module owns C emission and the toolchain driver. The `runtime` sources provide reusable C services. Include service fragments based on program effects, so a generated file carries the implementation it needs.
 

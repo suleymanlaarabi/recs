@@ -21,6 +21,15 @@ impl Evaluator {
         }
     }
 
+    /// Covers values created after the evaluator. Results stay valid, as a
+    /// value never changes once created.
+    pub fn extend(&mut self, values: usize) {
+        match &mut self.0 {
+            Mode::Initializers(evaluator) => evaluator.extend(values),
+            Mode::Calls(evaluator) => evaluator.extend(values),
+        }
+    }
+
     pub fn cached(&self, value: ValueId) -> Option<ConstantId> {
         match &self.0 {
             Mode::Initializers(evaluator) => evaluator.cached(value),

@@ -17,6 +17,7 @@ struct Expansion {
     exhausted: bool,
     records: HashMap<Symbol, List<Field>>,
     bounds: HashMap<ExprId, Option<u32>>,
+    constants: crate::semantic::SceneConstants,
     arrays: HashMap<ExprId, Rc<[ExprId]>>,
     ranges: HashMap<(ExprId, ExprId, u32, u32), Rc<[ExprId]>>,
     constructor: Option<Constructor>,
@@ -1143,7 +1144,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let source =
             Source::new(self.file, "", self.source).expect("source length already checked");
-        let (length, index) = match crate::semantic::scene_array(&source, &self.ast, base) {
+        let (length, index) = match expansion.constants.array(&source, &self.ast, base) {
             Ok(shape) => shape,
             Err(diagnostics) => {
                 for diagnostic in diagnostics {
@@ -1203,7 +1204,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let source =
             Source::new(self.file, "", self.source).expect("source length already checked");
-        let value = match crate::semantic::scene_bound(&source, &self.ast, expr) {
+        let value = match expansion.constants.bound(&source, &self.ast, expr) {
             Ok(value) => Some(value),
             Err(diagnostics) => {
                 for diagnostic in diagnostics {
