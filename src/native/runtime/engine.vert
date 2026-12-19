@@ -51,7 +51,7 @@ void main() {
 #if !DEPTH
     if (background.w > 0) {
         vec2 point = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-        gl_Position = vec4(point * 2 - 1, 1, 1);
+        gl_Position = vec4(point * 2 - 1, 0, 1);
         lit_color = background.rgb;
 #if LOCAL || SHADOW
         world_normal = vec3(0);

@@ -16,7 +16,7 @@ float noise(vec2 p) {
                mix(hash(cell+vec2(0,1)),hash(cell+1),f.x),f.y);
 }
 void main() {
-    if (gl_FragCoord.z > texelFetch(scene_depth, ivec2(gl_FragCoord.xy),0).r) discard;
+    if (gl_FragCoord.z < texelFetch(scene_depth, ivec2(gl_FragCoord.xy),0).r) discard;
     float x = abs(uv.x), age = uv.y;
     float a = 1-smoothstep(0.17,1,age);
     vec3 tint = color.rgb;

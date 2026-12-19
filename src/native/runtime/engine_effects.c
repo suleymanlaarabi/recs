@@ -522,7 +522,7 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
         };
         if (near <= 0)
             continue;
-        eng_view_matrix(&next, 512, 512);
+        eng_view_matrix(&next, 512, 512, false);
         const eng_frustum frustum = eng_view_frustum(&next);
         const unsigned slot = i + 2;
         memcpy(shadow->matrices[slot], next.uniforms.matrix, sizeof(next.uniforms.matrix));
@@ -767,7 +767,7 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
          .store_op = SDL_GPU_STOREOP_STORE, .cycle = true},
     };
     SDL_GPUDepthStencilTargetInfo depth = {
-        .texture = glow->depth, .clear_depth = 1, .load_op = SDL_GPU_LOADOP_CLEAR,
+        .texture = glow->depth, .clear_depth = 0, .load_op = SDL_GPU_LOADOP_CLEAR,
         .store_op = SDL_GPU_STOREOP_DONT_CARE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true,
     };

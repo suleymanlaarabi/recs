@@ -133,7 +133,7 @@ void main() {
 #if WATER
     float footprint = length(fwidth(world_position.xz))/sea.y;
     float depth = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
-    float behind = camera.w * shallow_color.w / mix(shallow_color.w, camera.w, depth);
+    float behind = camera.w * shallow_color.w / mix(camera.w, shallow_color.w, depth);
     vec3 v = normalize(camera.xyz-world_position);
     // Reject steep underwater faces (hulls, quay walls) from the beach gradient.
     vec3 bottom = camera.xyz+(world_position-camera.xyz)*(behind*gl_FragCoord.w);
@@ -144,7 +144,7 @@ void main() {
     float pixel_span = max(footprint*sea.y,0.0001);
     float discontinuity = fwidth(behind)/pixel_span;
     flatness *= 1-smoothstep(2.0,5.0,discontinuity);
-    if (gl_FragCoord.z > depth) discard;
+    if (gl_FragCoord.z < depth) discard;
     float gap = max(0,world_position.y-bottom.y);
     vec3 wave = waveField(world_position.xz,sea,wave_phase,footprint);
     vec2 gradient = wave.yz * (sea.x/sea.y);

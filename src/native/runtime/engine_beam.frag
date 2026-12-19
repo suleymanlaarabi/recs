@@ -9,7 +9,7 @@ void main() {
     vec3 ray = forward_axis.xyz + right_axis.xyz * (2*uv.x-1) + up_axis.xyz * (1-2*uv.y);
     float depth = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
     float near = right_axis.w, far = up_axis.w;
-    float end = near * far / mix(far, near, depth);
+    float end = near * far / mix(near, far, depth);
     vec3 v = normalize(ray), p = offset.xyz, n = axis.xyz;
     float h = dot(p,n), d = dot(v,n), r = offset.w;
     // Clip the viewing segment to the range sphere and positive half-cone.

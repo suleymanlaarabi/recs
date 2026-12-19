@@ -1490,7 +1490,10 @@ ENG_API void eng_update_lighting(void)
     }
 }
 
-static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height)
+// Scene views use reversed depth (near 1, far 0): float depth then keeps
+// nearly constant relative precision, so thin coplanar layers stay apart
+// at any distance. Spot shadow maps keep forward depth for their UNORM maps.
+static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height, bool reversed)
 {
     if (view->width == width && view->height == height)
         return;
@@ -1504,7 +1507,9 @@ static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height)
     const float b = a * (float)height / (float)width;
     view->focal_x = b;
     view->focal_y = a;
-    const float f = view->lens.far / (view->lens.near - view->lens.far);
+    const float near = view->lens.near, far = view->lens.far;
+    const float f = reversed ? near / (far - near) : far / (near - far);
+    const float offset = reversed ? f * far : f * near;
     float *matrix = view->uniforms.matrix;
     for (int i = 0; i < 3; ++i) {
         matrix[4*i] = b * rotation[i];
@@ -1514,7 +1519,7 @@ static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height)
     }
     matrix[12] = -(matrix[0]*p.x + matrix[4]*p.y + matrix[8]*p.z);
     matrix[13] = -(matrix[1]*p.x + matrix[5]*p.y + matrix[9]*p.z);
-    matrix[14] = -(matrix[2]*p.x + matrix[6]*p.y + matrix[10]*p.z) + f * view->lens.near;
+    matrix[14] = -(matrix[2]*p.x + matrix[6]*p.y + matrix[10]*p.z) + offset;
     matrix[15] = -(matrix[3]*p.x + matrix[7]*p.y + matrix[11]*p.z);
 }
 
@@ -1668,7 +1673,7 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
             .enable_depth_bias = depth_only, .depth_bias_constant_factor = 2.25f,
             .depth_bias_slope_factor = 2.5f},
         .depth_stencil_state = {.enable_depth_test = !post, .enable_depth_write = !post,
-            .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL},
+            .compare_op = depth_only ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_GREATER_OR_EQUAL},
         .target_info = {.color_target_descriptions = colors,
             .num_color_targets = depth_only ? 0 : glow ? 2 : 1,
             .has_depth_stencil_target = !post,
@@ -2494,7 +2499,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         const uint32_t h = (uint32_t)((double)(rect.y + rect.height) * height) - y;
         if (!w || !h)
             continue;
-        eng_view_matrix(view, w, h);
+        eng_view_matrix(view, w, h, true);
         eng_visibility *visibility = &eng_visibilities[i];
         if (view->stale)
             eng_cull_view(commands, view, visibility);
@@ -2513,7 +2518,7 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
 #endif
 #endif
         SDL_GPUDepthStencilTargetInfo depth = {
-            .texture = eng_depth(window, width, height), .clear_depth = 1,
+            .texture = eng_depth(window, width, height), .clear_depth = 0,
             .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_DONT_CARE,
             .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
             .cycle = !past_view
