@@ -1,6 +1,8 @@
+use swimming;
 use engine;
 use leisure;
 use football;
+use basketball;
 
 // Sports courts, plazas and the city districts.
 // Tangent segments keep the paint thin at every radius.
@@ -15,25 +17,25 @@ prefab CourtArc : Spatial {
 
 prefab Basket : Spatial {
     // Origin on the baseline. The rim faces local -Z, 3.05 m above the court.
-    Cube { position: {0, 1.14, 0.46} scale: {0.12, 2.28, 0.12} color: #2b4658 }
+    Cube { position: {0, 1.65, 0.46} scale: {0.12, 3.3, 0.12} color: #2b4658 }
     Cube { position: {0, 0.51, 0.46} scale: {0.24, 1.02, 0.24} color: #146290 }
-    Cube { position: {0, 2.24, -0.13} scale: {0.11, 0.11, 1.18} color: #2b4658 }
-    Cube { position: {0, 1.94, -0.13} rotation: {64deg, 0, 0} scale: {0.08, 1.31, 0.08} color: #2b4658 }
-    Pane { position: {0, 2.32, -0.76} scale: {1.24, 0.81, 0.08} color: #1c415a }
-    Trim { position: {0, 2.32, -0.81} scale: {1.17, 0.74, 0.03} }
-    Cube { position: {0, 2.19, -0.835} scale: {0.43, 0.33, 0.025} color: #dc4523 }
-    Trim { position: {0, 2.19, -0.85} scale: {0.36, 0.26, 0.018} }
-    Cube { position: {0, 2.02, -0.9} scale: {0.12, 0.05, 0.2} color: #f5551c }
+    Cube { position: {0, 3.26, -0.13} scale: {0.11, 0.11, 1.18} color: #2b4658 }
+    Cube { position: {0, 2.96, -0.13} rotation: {64deg, 0, 0} scale: {0.08, 1.31, 0.08} color: #2b4658 }
+    Pane { position: {0, 3.34, -0.64} scale: {1.24, 0.81, 0.08} color: #1c415a }
+    Trim { position: {0, 3.34, -0.69} scale: {1.17, 0.74, 0.03} }
+    Cube { position: {0, 3.21, -0.715} scale: {0.43, 0.33, 0.025} color: #dc4523 }
+    Trim { position: {0, 3.21, -0.737} scale: {0.36, 0.26, 0.018} }
+    Cube { position: {0, 3.04, -0.79} scale: {0.12, 0.05, 0.088} color: #f5551c }
     Spatial {
-        position: {0, 2.03, -1.08}
+        position: {0, 3.05, -1.08}
         for i in 0..12 {
             Spatial {
                 rotation: {0, i * 30deg, 0}
-                Cube { position: {0, 0, 0.16} scale: {0.094, 0.027, 0.026} color: #ff5515 }
-                Trim { position: {0, -0.137, 0.129} rotation: {12deg, 0, 0} scale: {0.012, 0.28, 0.012} NoShadowCast }
+                Cube { position: {0, 0, 0.24} scale: {0.132, 0.034, 0.034} color: #ff5515 }
+                Trim { position: {0, -0.19, 0.207} rotation: {10deg, 0, 0} scale: {0.016, 0.39, 0.016} NoShadowCast }
             }
         }
-        Torus { position: {0, -0.27, 0} scale: {0.25, 0.06, 0.25} color: #fff4de NoShadowCast }
+        Torus { position: {0, -0.38, 0} scale: {0.4, 0.06, 0.4} color: #fff4de NoShadowCast }
     }
 }
 
@@ -51,7 +53,8 @@ prefab Backstop : Spatial {
     }
 }
 
-prefab Court : Spatial {
+prefab Court(sideline: f32 = -1, offset: f32 = 0) : Spatial {
+    StreetGame(offset: offset,sideline: sideline) {}
     Cube { position: {0, 0.025, 0} scale: {10.64, 0.05, 20.7} color: #ab4434 }
     Pane { position: {0, 0.057, 0} scale: {10, 0.018, 18.66} color: #e67449 }
     Cylinder { position: {0, 0.071, 0} scale: {2.4, 0.016, 2.4} color: #167296 NoShadowCast }
@@ -101,9 +104,8 @@ prefab Plaza : Block {
             }
         }
     }
-    PointLight { position: {0, 3, 0} intensity: 4 range: 3.2 color: #37caff }
     Cylinder { position: {0, 0.32, 0} scale: {8, 0.64, 8} color: #fff4d8 }
-    Cylinder { position: {0, 0.65, 0} scale: {7.3, 0.1, 7.3} color: #2abbdb }
+    Cylinder { position: {0, 0.65, 0} scale: {7.3, 0.1, 7.3} color: #418b99 }
     Cylinder { position: {0, 1.55, 0} scale: {1.1, 2, 1.1} color: #ffefd0 }
     Torus { position: {0, 3.6, 0} rotation: {90deg, 0, 0} scale: 3.4 color: #ff9a16 }
 }
@@ -469,18 +471,39 @@ prefab Docks(paint: Color) : Block {
 }
 
 prefab Lido(tile: Color) : Block {
-    Cube { position: {-3, 0.06, 0} scale: {14, 0.12, 21} color: #fff3da }
-    Cube { position: {-3, 0.13, 0} scale: {12, 0.04, 19} color: #16c2db }
-    for x in [-6, -3, 0] {
-        Cube { position: {x, 0.16, 0} scale: {0.13, 0.04, 18.9} color: tile }
+    Cube { position: {-3,0.075,0} scale: {14,0.15,21} color: #3895ae }
+    PoolWater { position: {-3,0.25,0} scale: {12,1,19} }
+    for side in [-1,1] {
+        Trim { position: {-3,0.235,side*10} scale: {14,0.17,1} }
+        Trim { position: {-3+side*6.5,0.235,0} scale: {1,0.17,19} }
+        for i in 0..4 {
+            Cube { position: {-7.5+i*3,0.35,side*10} scale: {0.72,0.06,0.48} color: tile }
+        }
+    }
+    for x in [-6,-3,0] {
+        Pane { position: {x,0.27,0} scale: {0.034,0.034,19} }
+        for i in 0..19 {
+            Sphere { position: {x,0.27,i-9.25} scale: {0.146,0.146,0.46} color: tile NoShadowCast }
+            Sphere { position: {x,0.27,i-8.75} scale: {0.146,0.146,0.46} color: #fff7dd NoShadowCast }
+        }
+    }
+    for i in 0..3 {
+        Spatial {
+            position: {-7.5+i*3,0,-9.5}
+            Lap(who: 1+i*4,length: 19,period: 24+i*2,offset: 2+i*7) {}
+        }
+    }
+    Spatial {
+        position: {1.5,0,9.5} rotation: {0,180deg,0}
+        Lap(who: 11,length: 19,period: 34,offset: 3,visitor: true) {}
     }
     for z in [-7, -2, 3, 8] {
         Cylinder { position: {7, 1.11, z} scale: {0.1, 2.22, 0.1} color: #825535 }
         Cone { position: {7, 2.36, z} scale: {3.8, 0.79, 3.8} color: tile }
-        for x in [5.7, 8.3] {
-            Trim { position: {x, 0.21, z} scale: {0.88, 0.28, 2.5} }
-            Cube { position: {x, 0.54, z - 0.93} rotation: {32deg, 0, 0} scale: {0.86, 0.16, 0.94} color: tile }
-        }
+    }
+    for i in 0..4 {
+        Lounger(canvas: tile,who: i*4+3) { position: {8.3,0,-7+i*5} }
+        Lounger(canvas: tile,who: [20u32,6u32,18u32,20u32][i]) { position: {5.7,0,-7+i*5} }
     }
 }
 

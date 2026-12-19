@@ -1,3 +1,4 @@
+use basketball;
 use residents;
 
 query WalkPoses(w: Walker, g: Gesture, p: Transform3d, (ChildOf, as path))
@@ -162,6 +163,12 @@ system PosePedestrians in Animate {
                         out = 0;
                         if side > 0 { out = 76deg*g.reach; }
                     }
+                    if let h = actor[Hooper] {
+                        let grip = h.control*max(max(0,side),h.shoot);
+                        raise = lerp(raise,-48deg+32deg*h.push-91deg*h.shoot,grip);
+                        out *= 1-grip;
+                        raise = lerp(raise,-151deg,h.block);
+                    }
                     p.rotation = rotation_euler(raise,0,out);
                 }
                 Elbow => {
@@ -172,6 +179,9 @@ system PosePedestrians in Animate {
                         greet = 23deg*g.wave*sin(t*10+g.offset);
                     }
                     if g.pushing { bend = -48deg; }
+                    if let h = actor[Hooper] {
+                        bend = lerp(bend,-64deg+42deg*h.shoot,h.control*max(max(0,side),h.shoot));
+                    }
                     p.rotation = rotation_euler(bend,greet,0);
                 }
             }

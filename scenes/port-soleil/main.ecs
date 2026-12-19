@@ -304,7 +304,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     }
     campus : Block {
         position: {32, 0, -32}
-        Court { position: {6, 0, 0} }
+        Court(sideline: 1,offset: 5.2) { position: {6, 0, 0} }
         Flats(floors: 3, paint: #93c544) { position: {-6, 0, 6} }
         Tower(levels: 8, glass: #6259a9, frame: #f79b45) { position: {-6, 0, -6} }
     }

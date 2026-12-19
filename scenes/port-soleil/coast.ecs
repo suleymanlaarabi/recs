@@ -1,3 +1,4 @@
+use swimming;
 use engine;
 
 // Resort, beaches, boats, jetties and the freight harbor.
@@ -5,40 +6,33 @@ prefab Resort(canvas: Color, const floors: u32) : Block {
     Balcony(rows: floors, wall: canvas) { position: {-5.6, 0, -5.8} }
     Cafe(wall: #ffcb85, canvas: canvas) { position: {6, 0, -6.5} }
     ResortPool { position: {-4, 0, 6} }
+    Lounger(canvas: canvas,who: 15) { position: {4,0,9} rotation: {0,180deg,0} }
+    Lounger(canvas: canvas,who: 20) { position: {4,0,4.6} rotation: {0,180deg,0} }
     for z in [4.6, 9] {
         Palm { position: {9, 0, z} scale: 0.81 }
         Parasol(canvas: canvas) { position: {5.4, 0, z} }
-        for x in [4, 6.8] {
-            for leg in [-0.77, 0.77] {
-                Cube { position: {x, 0.16, z + leg} scale: {0.86, 0.32, 0.15} color: #995631 }
-            }
-            Trim { position: {x, 0.35, z} scale: {1.02, 0.14, 2.45} }
-            Cube { position: {x, 0.46, z - 0.38} scale: {0.96, 0.12, 1.65} color: canvas }
-            Cube { position: {x, 0.74, z + 0.85} rotation: {-34deg, 0, 0} scale: {0.91, 0.15, 1.07} color: canvas }
-            Trim { position: {x, 0.99, z + 1.06} rotation: {-34deg, 0, 0} scale: {0.84, 0.13, 0.31} }
-        }
+        Lounger(canvas: canvas,who: floors) { position: {6.8,0,z} rotation: {0,180deg,0} }
         Cylinder { position: {5.4, 0.52, z} scale: {0.94, 0.11, 0.94} color: #fff3da }
     }
 }
 
 prefab ResortPool : Spatial {
-    Cube { position: {0, 0.09, 0} scale: {13.48, 0.18, 8.68} color: #c79267 }
-    Water {
-        position: {0, 0.25, 0}
-        scale: {12.6, 1, 7.8}
-        shallow_color: #48e1e4
-        deep_color: #0ca6d4
-        wave_height: 0.005
-        wave_length: 0.62
-        wave_speed: 0.79
-        foam_width: 0
+    Cube { position: {0,0.08,0} scale: {13.6,0.16,8.8} color: #c79267 }
+    PoolWater { position: {0,0.25,0} scale: {12.6,1,7.8} }
+    Spatial {
+        position: {6.3,0,0.45} rotation: {0,-90deg,0}
+        Lap(who: 4,length: 12.6,period: 26,offset: 1,visitor: true) {}
+    }
+    Spatial {
+        position: {-6.3,0,-2.32} rotation: {0,90deg,0}
+        Lap(who: 2,length: 12.6,period: 17,offset: 6) {}
     }
     for side in [-1, 1] {
         for i in 0..16 {
-            Trim { position: {-6.375 + i * 0.85, 0.25, side * 4.15} scale: {0.83, 0.15, 0.5} }
+            Trim { position: {-6.375 + i * 0.85, 0.2425, side * 4.15} scale: {0.83, 0.165, 0.5} }
         }
         for i in 0..10 {
-            Trim { position: {side * 6.55, 0.25, -3.51 + i * 0.78} scale: {0.5, 0.15, 0.76} }
+            Trim { position: {side * 6.55, 0.2425, -3.51 + i * 0.78} scale: {0.5, 0.165, 0.76} }
         }
         for x in [-0.39, 0.39] {
             Spatial {
@@ -54,12 +48,24 @@ prefab ResortPool : Spatial {
         }
     }
     for i in 0..12 {
-        Sphere { position: {-5.75 + i, 0.27, -1.35} scale: {0.52, 0.19, 0.19} color: #ff5835 }
-        Sphere { position: {-5.25 + i, 0.27, -1.35} scale: {0.52, 0.19, 0.19} color: #fff6cf }
+        Sphere { position: {-5.75 + i, 0.27, -1.35} scale: {0.52, 0.19, 0.19} color: #ff5835 NoShadowCast }
+        Sphere { position: {-5.25 + i, 0.27, -1.35} scale: {0.52, 0.19, 0.19} color: #fff6cf NoShadowCast }
     }
     Pane { position: {0, 0.28, -1.35} scale: {12.66, 0.04, 0.04} color: #305970 }
-    Torus { position: {-2.83, 0.32, 1.29} scale: {1.76, 1.17, 1.76} color: #ff6686 }
-    Torus { position: {2.65, 0.32, 0.62} scale: {1.45, 1, 1.45} color: #ffb820 }
+    Spatial {
+        position: {-2.83,0.32,2.1}
+        Spatial {
+            FloatMotion: {sin_cos(0deg),0.027,3deg}
+            Torus { scale: {1.76, 1.17, 1.76} color: #ff6686 }
+        }
+    }
+    Spatial {
+        position: {2.65,0.32,2.1}
+        Spatial {
+            FloatMotion: {sin_cos(120deg),0.027,3deg}
+            Torus { scale: {1.45, 1, 1.45} color: #ffb820 }
+        }
+    }
     Sphere { position: {1, 0.48, 2.48} scale: 0.69 color: #f85832 }
     Cylinder { position: {1, 0.48, 2.48} rotation: {0, 0, 34deg} scale: {0.7, 0.15, 0.7} color: #fff2cc }
 }
