@@ -288,6 +288,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .iter()
             .any(|c| self.is(component, c))
             && (is("color") || is("tint"))
+            || self.is(component, "UiControl") && is("accent")
         {
             return self.ui_paint(value);
         }

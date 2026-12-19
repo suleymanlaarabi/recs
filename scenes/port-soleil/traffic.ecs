@@ -6,7 +6,8 @@ struct Departure(x: i32, z: i32, dir: Dir)
 struct Driver(half: f32, cruise: f32, power: f32, seed: u32 = 0, reaction: u8 = 0, spacing: f32 = 0)
 struct Travel(road: entity, leader: entity, next: entity, lock: entity,
               s: f32 = 0, speed: f32 = 0, accel: f32 = 0, turn: i32 = 0,
-              spin: f32 = 0, entry: u8 = 0, delay: u8 = 0, committed: bool = false, crossing: bool = false)
+              spin: f32 = 0, entry: u8 = 0, delay: u8 = 0, committed: bool = false, crossing: bool = false,
+              home: entity = road_end)
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
 query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, region: District of ChildOf)
@@ -95,6 +96,7 @@ system Dispatch in Startup after ConnectParking {
                 v.cruise += (v.seed % 13) as f32 * 0.16;
             }
             t.speed = 1.4 + (v.seed % 11) as f32 * 0.16;
+            t.home = t.road;
             if let lane = t.road[RoadLane] {
                 t.leader = lane.tail;
                 lane.tail = id;
@@ -195,6 +197,94 @@ fn exit_clear(road: entity, size: f32) -> bool {
 
 mut traffic_clock: f64 = 0;
 const DRIVE_PERIOD = 40ms;
+mut cars_enabled = true;
+mut buses_enabled = true;
+mut fleet_pending = false;
+
+query RoadFleet(id: entity, t: Travel, v: Driver, rear: Rear, lamps: Lamps,
+                pose: Transform3d, service: ?Service, !ParkingTrip)
+
+// Detached drivers keep their leader links until surviving queues have been repaired.
+fn detach_driver(t: &mut Travel, v: &Driver, rear: &mut Rear) {
+    if t.committed {
+        if let lane, seg = t.road[RoadLane, Segment] { release_crossing(lane.end, seg.dir); }
+        if let dest = t.next[RoadLane] { dest.pending = max(0, dest.pending - (2*v.half + 1.4)); }
+    }
+    if t.lock != road_end { release_crossing(t.lock, t.entry as Dir); }
+    t = Travel {road: road_end, leader: t.leader, next: road_end, lock: road_end, home: t.home};
+    rear = Rear {road_end};
+}
+
+fn live_leader(first: entity, limit: u32) -> entity {
+    mut id = first;
+    mut left = limit;
+    // Leader chains can wrap around a block in dense traffic.
+    while left > 0 {
+        if let t, rear = id[Travel, Rear] {
+            if rear.road != road_end { return id; }
+            id = t.leader;
+            left -= 1;
+        } else { break; }
+    }
+    return road_end;
+}
+
+system SwitchRoadFleet when changed (cars_enabled, buses_enabled) after SwitchParkingFleet before Drive {
+    for _, &mut t, v, &mut rear, &mut lamps, &mut pose, &mut service in RoadFleet {
+        if let bus = service {
+            if buses_enabled { continue; }
+            bus = Service {bus.line};
+        } else if cars_enabled { continue; }
+        if t.road == road_end { continue; }
+        detach_driver(&mut t, &v, &mut rear);
+        lamps = Lamps {};
+        pose.scale = Vec3 {};
+    }
+    let limit = Transfers.count;
+    for id: entity, &mut lane: RoadLane {
+        let tail = live_leader(lane.tail, limit);
+        mut last = road_end;
+        if let rear = tail[Rear] { if rear.road == id { last = tail; } }
+        if last != lane.tail { lane.tail = last; }
+    }
+    for id: entity, &mut t: Travel {
+        if t.road == road_end { continue; }
+        let next = live_leader(t.leader, limit);
+        let leader = if next == id { road_end } else { next };
+        if leader != t.leader { t.leader = leader; }
+    }
+    fleet_pending = cars_enabled || buses_enabled;
+}
+
+// Rejoin behind the current queue on the original lane, outside the junction.
+// A full lane is retried while the rest of the city keeps moving.
+system RejoinFleet every 500ms when fleet_pending after SwitchRoadFleet before Drive {
+    mut pending = false;
+    for id, &mut t, &mut v, &mut rear, lamps, &mut pose, service in RoadFleet {
+        if t.road != road_end { continue; }
+        mut line = 0;
+        if let bus = service {
+            if !buses_enabled { continue; }
+            line = bus.line;
+        } else if !cars_enabled { continue; }
+        if let lane = t.home[RoadLane] {
+            mut start: f32 = 15;
+            if let back = lane.tail[Rear] { start = min(start, back.s - v.half - v.spacing); }
+            if start < 9 + v.half || lane.pending > 0 {
+                pending = true;
+                continue;
+            }
+            t.road = t.home;
+            t.s = start;
+            t.leader = lane.tail;
+            lane.tail = id;
+            rear = Rear {t.road, start - v.half, 0};
+            choose(&mut t, &mut v, line);
+            pose.scale = Vec3 {1,1,1};
+        }
+    }
+    fleet_pending = pending;
+}
 // Sample pressure at 2 Hz. Keep the 12-second handover fixed so
 // extension never takes time from amber or the all-red interval.
 system TrafficPressure every 500ms {
@@ -241,6 +331,7 @@ system Drive every DRIVE_PERIOD {
         next_signal = second + 1;
     }
     for &mut t, v, &mut lamps, &mut service, trip in Drivers {
+        if t.road == road_end { continue; }
         if let visit = trip {
             if visit.stage != ParkingStage.Road { continue; }
         }
@@ -377,6 +468,7 @@ system Drive every DRIVE_PERIOD {
     }
     // Publish transfers only after every driver has read the same rear positions.
     for id, &mut t, &mut v, &mut rear, service in Transfers {
+        if t.road == road_end && rear.road == road_end { continue; }
         if t.road != rear.road {
             if let src = rear.road[RoadLane] {
                 if src.tail == id { src.tail = road_end; }

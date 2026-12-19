@@ -44,7 +44,7 @@ fn sample_gait(g: &mut Gesture, w: &Walker, stride: f32, t: f32, dt: f32, sittin
     g.wave = lerp(g.wave,wave,blend);
 }
 
-system PlacePedestrians after WalkCity {
+system PlacePedestrians when pedestrians_enabled after WalkCity {
     let now = time.elapsed.seconds();
     let step = DRIVE_PERIOD.seconds() as f32;
     let lag = max(0, step - time.since(Drive).seconds() as f32);

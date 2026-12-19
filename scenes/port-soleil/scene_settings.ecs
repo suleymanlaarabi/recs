@@ -1,0 +1,129 @@
+use ui;
+
+mut settings_open = false;
+
+const HUD_SURFACE = UiPaint {19, 38, 49};
+const HUD_INK = UiPaint {237, 246, 246};
+const HUD_MUTED = UiPaint {162, 185, 195};
+const HUD_ACCENT = UiPaint {38, 132, 119};
+const HUD_CLEAR = UiPaint {0, 0, 0, 0};
+
+prefab HudButton : Button {
+    height: 28 size: 12 weight: 600 padding: {5, 8} radius: 5
+    background: #243d49 color: HUD_INK
+    hover { background: #315260 }
+    pressed { background: #1d3440 }
+    focus_visible { outline: #8be1ce }
+}
+
+prefab TrafficSwitch : Switch {
+    height: 28 size: 13 weight: 500 radius: 5
+    background: HUD_CLEAR color: HUD_INK accent: #268477
+    hover { background: #243d49 }
+    pressed { background: #1d3440 }
+    focus_visible { outline: #8be1ce }
+}
+
+prefab HudDivider : Node { height: 1 background: #304652 }
+
+prefab SceneSettings : Column {
+    padding: 10 align: Start
+    settings_surface : Panel {
+        width: 246 max_width: percent(100)
+        padding: 8 gap: 6 radius: 9
+        background: HUD_SURFACE border: {1, #304652} color: HUD_INK
+        Row {
+            gap: 8 align: Center
+            Text { value: bind "{fps} FPS · {entity_count} entities" grow: 1 size: 12 color: HUD_MUTED padding: {0, 4} }
+            HudButton {
+                width: 30 shrink: 0 size: 17 padding: {1, 0}
+                label: "⚙"
+                accessible_name: bind if settings_open { "Close settings" } else { "Open settings" }
+                background: bind if settings_open { #315260 } else { #243d49 }
+                on Activate { settings_open = !settings_open; }
+            }
+        }
+        Column {
+            gap: 4
+            visibility: bind if settings_open { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            HudDivider {}
+            Text { value: "Traffic" size: 12 weight: 600 color: HUD_MUTED padding: {2, 10} }
+            Column {
+                gap: 1
+                TrafficSwitch {
+                    label: "Cars"
+                    checked: bind cars_enabled
+                    on ToggleRequested(action) { cars_enabled = action.checked; }
+                }
+                TrafficSwitch {
+                    label: "Buses"
+                    checked: bind buses_enabled
+                    on ToggleRequested(action) { buses_enabled = action.checked; }
+                }
+                TrafficSwitch {
+                    label: "Pedestrians"
+                    checked: bind pedestrians_enabled
+                    on ToggleRequested(action) { pedestrians_enabled = action.checked; }
+                }
+            }
+            HudDivider {}
+            Row {
+                padding: {2, 4} gap: 8 align: Center
+                Text { value: "Lighting" grow: 1 size: 13 }
+                Row {
+                    gap: 2
+                    HudButton {
+                        width: 44 label: "Day"
+                        background: bind if !night { HUD_ACCENT } else { #243d49 }
+                        on Activate { if night { night = false; } }
+                    }
+                    HudButton {
+                        width: 48 label: "Night"
+                        background: bind if night { HUD_ACCENT } else { #243d49 }
+                        on Activate { if !night { night = true; } }
+                    }
+                }
+            }
+            Row {
+                padding: {2, 4} gap: 8 align: Center
+                Column {
+                    grow: 1 gap: 2
+                    Text { value: "Bridges" size: 13 }
+                    Text {
+                        value: bind if forced {
+                            if warning_time <= 7 { "Warning" }
+                            else if manual_lift < 4 { "Raising…" } else { "Raised" }
+                        } else if manual_lift > 0 { "Lowering…" } else { "Automatic" }
+                        size: 12 color: HUD_MUTED
+                    }
+                }
+                HudButton {
+                    width: 94
+                    label: bind if forced { "Auto mode" } else { "Raise" }
+                    accessible_name: bind if forced { "Return bridges to automatic mode" } else { "Raise bridges" }
+                    on Activate { forced = !forced; }
+                }
+            }
+            HudDivider {}
+            HudButton {
+                align_self: End height: 24 size: 11 padding: {4, 5}
+                label: "Restore defaults"
+                background: HUD_CLEAR color: HUD_MUTED
+                on Activate {
+                    cars_enabled = true;
+                    buses_enabled = true;
+                    pedestrians_enabled = true;
+                    night = false;
+                    forced = false;
+                }
+            }
+        }
+    }
+}
+
+fn over_settings(x: f32, y: f32) -> bool {
+    if let box = screen.hud.settings.settings_surface[UiLayout] {
+        return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+    }
+    return false;
+}

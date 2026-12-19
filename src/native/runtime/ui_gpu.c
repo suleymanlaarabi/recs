@@ -346,6 +346,32 @@ static void ui_image(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
     ui_sprite(v, r, x + (cw - w) / 2, y + (ch - h) / 2, w, h, n->style.tint, clip);
 }
 #endif
+static void ui_paint_switch(ui_view *v, const ui_node *n, ui_quad box, uint32_t clip)
+{
+    const ui_control c = n->style.control;
+    const float k = v->scale, width = box.rect[2], height = box.rect[3];
+    const float inset = 10 * k;
+    const float size = fminf(16 * k, fminf(height, (width - 2 * inset) / 2));
+    if (size <= 6 * k)
+        return;
+    const float length = size * 2;
+    ui_quad track = {.rect = {box.rect[0] + width - inset - length,
+                             box.rect[1] + (height - size) / 2, length, size}, .clip = clip};
+    const float gap = 2 * k, diameter = size - 2 * gap;
+    ui_quad thumb = {.rect = {track.rect[0] + gap + (c.checked ? length - size : 0),
+                             track.rect[1] + gap, diameter, diameter}, .clip = clip};
+    for (int i = 0; i < 4; i++) {
+        track.radius[i] = size / 2;
+        thumb.radius[i] = diameter / 2;
+    }
+    ui_paint muted = n->color;
+    muted.a /= 3;
+    ui_rgba(track.fill, c.checked ? c.accent : muted);
+    ui_rgba(thumb.fill, n->color);
+    ui_emit(v, track, 0, true);
+    ui_emit(v, thumb, 0, true);
+}
+
 static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t clip)
 {
     ui_style *s = &n->style;
@@ -401,7 +427,9 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         if (s->appearance.overflow || s->image)
             clip = idx;
     }
-    if (s->control.role == 2 || s->control.role == 3) {
+    if (s->control.role == 2 && s->control.check_style == 1) {
+        ui_paint_switch(v, n, q, clip);
+    } else if (s->control.role == 2 || s->control.role == 3) {
         ui_control c = s->control;
         float size = fminf(18 * k, h), track = fmaxf(0, w - size);
         float t = c.max > c.min ? fminf(1, fmaxf(0, (c.value - c.min) / (c.max - c.min))) : 0;

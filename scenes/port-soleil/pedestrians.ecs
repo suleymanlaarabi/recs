@@ -11,6 +11,8 @@ struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, spee
 struct Ahead(next: entity = road_end, distance: f32 = 0)
 // Only groups with staffed counters publish their customers' departure times.
 struct Sales(until: [f64; 3] = [0; 3])
+struct WalkingSize(scale: Vec3)
+mut pedestrians_enabled = true;
 query OnFoot(w: Walker, link: Ahead, c: Circuit of ChildOf, (ChildOf, as path))
 
 system OpenFootpaths in Startup after ConnectRoads {
@@ -149,7 +151,25 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
     }
 }
 
-system WalkCity every DRIVE_PERIOD after Drive {
+system SwitchPedestrians when changed pedestrians_enabled before Drive {
+    for &mut w: Walker, &mut link: Ahead, size: WalkingSize, &mut p: Transform3d,
+        &mut g: Gesture, c: Circuit of ChildOf {
+        p.scale = if pedestrians_enabled { size.scale } else { Vec3 {} };
+        if pedestrians_enabled { continue; }
+        // Clear occupied crossings and cabins before pausing the walkers.
+        if w.activity == Visit.Cross {
+            let arm = WALK_LEGS[c.route][w.leg].point.arm;
+            if let j = c.nodes[arm][Junction] { j.walkers[arm] -= 1; }
+            arrive(&mut w, c.route);
+        } else if w.activity == Visit.Ride { arrive(&mut w, c.route); }
+        link.distance = WALK_LEGS[c.route][w.leg].start + w.s;
+        w.speed = 0;
+        w.turning = 0;
+        g.refresh = false;
+    }
+}
+
+system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
     let dt = time.step.seconds() as f32;
     for &mut w, link, c, path in OnFoot {
         let lap = WALK_LENGTHS[c.route].lap;

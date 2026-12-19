@@ -17,7 +17,7 @@ use districts;
 use gardens;
 use coast;
 use landmarks;
-use ui;
+use scene_settings;
 
 mut entity_count: u32 = 0;
 
@@ -53,13 +53,7 @@ screen : Window {
     size: {1280, 720}
     clear: #afdbea
 
-    _: Root {
-        Row {
-            padding: 8
-            gap: 8
-            Text { value: bind "entities: {entity_count} fps: {fps}" size: 22 weight: Bold }
-        }
-    }
+    hud : Root { settings : SceneSettings {} }
 
     (View, camera)
 }
@@ -382,6 +376,7 @@ for x in 0..CITY_GRID_SIDE {
 
 mut yaw: f32 = 30deg;
 mut pitch: f32 = -36deg;
+mut camera_drag = false;
 
 mut night = false;
 
@@ -393,28 +388,35 @@ inline fn shift_down() -> bool {
     return key_down(Key.LeftShift) || key_down(Key.RightShift);
 }
 
-system DayNight {
+system ToggleNight {
     if key_pressed(screen, Key.N) && !shift_down() {
         night = !night;
-        for &mut light, &mut tint in Rooms {
-            light.intensity = if night { 0.48 } else { 0 };
-            tint = if night { #ffcd89 } else { #387699 };
-        }
-        if let source = sun[DirectionalLight] {
-            source.intensity = if night { 0 } else { 1.12 };
-            source.ambient = if night { 0.065 } else { 0.25 };
-        }
-        if let window = screen[Window] {
-            window.clear = if night { #1c233b } else { #afdbea };
-        }
+    }
+}
+
+system DayNight when changed night after ToggleNight {
+    for &mut light, &mut tint in Rooms {
+        light.intensity = if night { 0.48 } else { 0 };
+        tint = if night { #ffcd89 } else { #387699 };
+    }
+    if let source = sun[DirectionalLight] {
+        source.intensity = if night { 0 } else { 1.12 };
+        source.ambient = if night { 0.065 } else { 0.25 };
+    }
+    if let window = screen[Window] {
+        window.clear = if night { #1c233b } else { #afdbea };
     }
 }
 
 system Fly {
     let dt = time.delta.seconds() as f32;
     if let pose = camera[Transform3d] {
-        if mouse_down(screen, MouseButton.Left) {
-            if let input = screen[WindowInput] {
+        if let input = screen[WindowInput] {
+            if !input.focused || !mouse_down(screen, MouseButton.Left) {
+                camera_drag = false;
+            } else if mouse_pressed(screen, MouseButton.Left) {
+                camera_drag = !over_settings(input.x, input.y);
+            } else if camera_drag {
                 yaw -= input.dx * 0.005;
                 pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);
                 pose.rotation = rotation_euler(pitch, yaw, 0);

@@ -40,7 +40,7 @@ system StockCarts in Startup after OpenFootpaths {
     }
 }
 
-system FillCarts every DRIVE_PERIOD after WalkCity {
+system FillCarts every DRIVE_PERIOD when pedestrians_enabled after WalkCity {
     for w: Walker, &mut load: CartLoad {
         if w.activity == Visit.Pick && w.leg != load.last && w.hold < 1.4 {
             load.items += 1;

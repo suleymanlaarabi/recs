@@ -55,6 +55,8 @@ typedef struct {
     uint8_t hit;
     const char *name;
     bool modal, overlay;
+    uint8_t check_style;
+    ui_paint accent;
 } ui_control;
 typedef struct {
     ui_paint background, color;

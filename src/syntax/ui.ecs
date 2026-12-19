@@ -83,9 +83,11 @@ struct UiClip(chain: u32 = 0)
 struct UiScroll(offset_x: f32 = 0, offset_y: f32 = 0, horizontal: bool = false, vertical: bool = true)
 enum UiRole { Decorative, Button, Checkbox, Slider, TextInput }
 enum UiHit { Auto, SelfOnly, Children, None, Both }
+enum UiCheckStyle { Box, Switch }
 struct UiControl(role: UiRole = UiRole.Decorative, disabled: bool = false,
     checked: bool = false, value: f32 = 0, min: f32 = 0, max: f32 = 100, step: f32 = 1,
-    hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false, overlay: bool = false)
+    hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false, overlay: bool = false,
+    check_style: UiCheckStyle = UiCheckStyle.Box, accent: UiPaint = UiPaint {38,132,119,255})
 event Dropped(target: entity, destination: entity)
 event EditRequested(target: entity, value: string)
 event HoverEnter(target: entity)
@@ -235,7 +237,14 @@ prefab Button : Text {
 prefab Checkbox : Button {
     UiControl: {role: UiRole.Checkbox}
     expose UiControl.checked
+    expose UiControl.check_style
+    expose UiControl.accent
     text_align: Start padding: {12, 44}
+}
+prefab Switch : Checkbox {
+    check_style: UiCheckStyle.Switch
+    padding: {6, 48, 6, 10}
+    focus_visible { outline: #79dfc4 }
 }
 prefab Slider : Node {
     UiControl: {role: UiRole.Slider}

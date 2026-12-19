@@ -124,6 +124,7 @@ prefab Person(const look: Look) : Spatial {
 
 prefab Pedestrian(const look: Look, seed: u32) : Person(look: look) {
     Walker: {look.pace, seed, 360deg/(1.25*look.height)}
+    WalkingSize: {{look.build,look.height,look.height}}
     Ahead: {}
 }
 

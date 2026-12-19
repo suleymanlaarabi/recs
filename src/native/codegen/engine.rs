@@ -646,7 +646,7 @@ impl C<'_, '_> {
                         scalar(3)
                     ),
                     "__engine_ui_control" => format!(
-                        "s->control=(ui_control){{{},{},{},{},{},{},{},{},{},{},{}}};",
+                        "s->control=(ui_control){{{},{},{},{},{},{},{},{},{},{},{},{},{}}};",
                         scalar(0),
                         scalar(1),
                         scalar(2),
@@ -657,7 +657,9 @@ impl C<'_, '_> {
                         scalar(7),
                         string(3, 8),
                         scalar(9),
-                        scalar(10)
+                        scalar(10),
+                        scalar(11),
+                        paint(12)
                     ),
                     "__engine_ui_hover"
                     | "__engine_ui_focusvisible"

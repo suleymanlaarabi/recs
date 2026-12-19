@@ -1593,6 +1593,11 @@ on Activate(action) {
   state in `ToggleRequested(target, checked)`. `Slider` sends
   `SliderRequested(target, value)` using `min`, `max` and `step`. The
   application commits controlled values in ordinary handlers.
+- `Switch` presents a checkbox as a track with a thumb on the right of its
+  label. It shares `checked`, `ToggleRequested` and checkbox accessibility.
+  `Checkbox` defaults to `UiCheckStyle.Box`. A custom prefab can set
+  `check_style: UiCheckStyle.Switch`, reserve at least 48 logical pixels of
+  right padding and set `accent` for the checked track.
 - Tab and Shift+Tab traverse enabled controls. Arrow keys and the controller
   D-pad use `focus_left`, `focus_right`, `focus_up` and `focus_down` links,
   then nearest centers. Left and right adjust a focused slider. Space,

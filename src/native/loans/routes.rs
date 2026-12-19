@@ -45,6 +45,11 @@ impl<'a> Calls<'a> {
                 owners[function.temps.clone()].fill(Some(DeclId::from_index(index)));
             }
         }
+        for (&index, projection) in &module.projections {
+            for (_, field) in &projection.fields {
+                owners[field.temps.clone()].fill(Some(DeclId::from_index(index)));
+            }
+        }
         let mut incoming = vec![Vec::new(); hir.declarations.len()];
         for step in &module.steps {
             if let Op::Call(out, callee, _, site) = step.op {
