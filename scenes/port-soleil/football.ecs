@@ -1,0 +1,140 @@
+use leisure;
+
+// Five-a-side. Each player owns a lane in the formation, including when
+// the two teams advance together. The keeper starts the next attack.
+struct Mark(x: f32, z: f32)
+const FORMATION = [Mark {-8.15,0},Mark {-5.6,1.9},Mark {-2.6,-3.65},Mark {0.4,1.6},Mark {4.1,-1.25}];
+const PASSES = [0u32,1u32,2u32,3u32,4u32,5u32,6u32,8u32,7u32,9u32];
+const PUSH: [f32;10] = [-1.0,-0.6,0.2,0.81,1.0,1.0,0.58,-0.2,-0.79,-1.0];
+const WIDTH: [f32;10] = [0.2,0.8,-0.8,0.4,-0.3,-0.9,-0.4,-0.82,0.8,0.5];
+const fn team_side(index: u32) -> f32 {
+    if index < 5 { return 1; }
+    return -1;
+}
+const fn field_mark(beat: u32, index: u32) -> Mark {
+    let spot = FORMATION[index%5];
+    let side = team_side(index);
+    if index%5 == 0 { return Mark {side*spot.x,WIDTH[beat]*0.79}; }
+    let run = sin((beat*3+index*7) as f32 * 37deg);
+    return Mark {side*spot.x+1.4*PUSH[beat]+run*0.52,side*spot.z+WIDTH[beat]*0.9+run*0.36};
+}
+const MARKS: [[Mark;10];10] = [for b in 0..10 { [for i in 0..10 { field_mark(b,i) }] }];
+const fn mark_distance(a: Mark, b: Mark) -> f32 {
+    return sqrt((b.x-a.x)*(b.x-a.x)+(b.z-a.z)*(b.z-a.z));
+}
+const RUNS: [[f32;10];10] = [for b in 0..10 {
+    [for i in 0..10 { mark_distance(MARKS[b][i], MARKS[(b+1)%10][i]) }]
+}];
+
+// Whole revolutions bring the ball to rest in the same orientation
+// before the next player changes its axis of rotation.
+struct Pass(start: Mark, end: Mark, axis: Vec3, roll: f32, arc: f32)
+const fn plan_pass(beat: u32) -> Pass {
+    let next = (beat+1)%10;
+    let from = PASSES[beat];
+    let to = PASSES[next];
+    let a = MARKS[beat][from];
+    let b = MARKS[next][to];
+    let start = Mark {a.x+team_side(from)*0.38,a.z};
+    let end = Mark {b.x+team_side(to)*0.38,b.z};
+    let distance = mark_distance(start,end);
+    let axis = Vec3 {(end.z-start.z)/distance,0,(start.x-end.x)/distance};
+    let turns = (distance/(0.13*360deg)+0.5) as u32;
+    mut arc: f32 = 0.17;
+    if from%5 == 2 || from%5 == 3 { arc = 1.83; }
+    if to%5 == 0 { arc = 0.73; }
+    return Pass {start,end,axis,turns as f32*360deg,arc};
+}
+const PLAYS: [Pass;10] = [for b in 0..10 { plan_pass(b) }];
+const PASS_TIME: f32 = 1.65;
+struct MatchClock(offset: f32, beat: u32 = 0, u: f32 = 0, ball: Mark = Mark {0,0}, flight: f32 = 0)
+struct Player(index: u32)
+tag Football()
+query Games(game: MatchClock, cheer: Signal)
+query Balls(p: Transform3d, Football, (ChildOf, as pitch))
+query Players(role: Player, p: Transform3d, g: Gesture, (ChildOf, as pitch))
+
+system PlayFootball {
+    let time_in_game = (time.elapsed.seconds()%16.5) as f32;
+    for &mut game, &mut cheer in Games {
+        let clock = (time_in_game+game.offset)%16.5 / PASS_TIME;
+        let beat = min(clock as u32,9u32);
+        let play = PLAYS[beat];
+        game.beat = beat;
+        game.u = clock-beat as f32;
+        game.flight = clamp((game.u-0.23)/0.77,0,1);
+        game.ball = Mark {lerp(play.start.x,play.end.x,game.flight),
+                          lerp(play.start.z,play.end.z,game.flight)};
+        let shot = (clock+1)%5;
+        cheer.value = smoothstep(0.52,0.98,shot)*(1-smoothstep(1.12,1.78,shot));
+    }
+    for &mut p, pitch in Balls {
+        if let game = pitch[MatchClock] {
+            let play = PLAYS[game.beat];
+            let y = 0.23 + 4*play.arc*game.flight*(1-game.flight);
+            p.position = Vec3 {game.ball.x,y,game.ball.z};
+            p.rotation = axis_angle(play.axis,play.roll*game.flight);
+        }
+    }
+    for role, &mut p, &mut g, pitch in Players {
+        if let game = pitch[MatchClock] {
+            let i = role.index;
+            let a = MARKS[game.beat][i];
+            let b = MARKS[(game.beat+1)%10][i];
+            let kicking = i == PASSES[game.beat];
+            let u = game.u;
+            mut run = u;
+            g.kick = 0;
+            if kicking {
+                run = max(0,(u-0.32)/0.68);
+                g.kick = smoothstep(0.12,0.25,u)*(1-smoothstep(0.25,0.46,u));
+            }
+            let blend = shape(Curve.Smooth,run);
+            let x = lerp(a.x,b.x,blend);
+            let z = lerp(a.z,b.z,blend);
+            let distance = RUNS[game.beat][i];
+            let stride = sin_cos(distance*blend*282deg);
+            g.walk = min(1,distance*run*(1-run)*3.5);
+            g.swing = g.walk*stride.s;
+            g.lift = g.walk*stride.c;
+            g.nod = 8deg;
+            g.wave = g.kick*0.42;
+            if i%5 == 0 { g.wave = keeper_reach(game.beat,u,i); }
+            p.position = Vec3 {x,0.09-0.05*g.swing*g.swing,z};
+            let aim = atan2(game.ball.x-x,game.ball.z-z);
+            let turn = (aim-g.facing+540deg)%360deg-180deg;
+            let rate = time.delta.seconds() as f32*360deg;
+            g.facing += clamp(turn,-rate,rate);
+            if g.facing > 180deg { g.facing -= 360deg; }
+            if g.facing < -180deg { g.facing += 360deg; }
+            p.rotation = rotation_euler(9deg*g.walk-6deg*g.kick,g.facing,0);
+        }
+    }
+}
+
+fn keeper_reach(beat: u32, u: f32, keeper: u32) -> f32 {
+    if PASSES[(beat+1)%10] == keeper { return smoothstep(0.48,0.95,u); }
+    if PASSES[beat] == keeper { return 1-smoothstep(0,0.23,u); }
+    return 0;
+}
+
+const fn kit_color(i: u32) -> Color {
+    if i == 0 { return #ffbe34; }
+    if i == 5 { return #13b483; }
+    if i < 5 { return #e63c42; }
+    return #2583dc;
+}
+const fn teammate(i: u32) -> Look {
+    let face = PEOPLE[(i*7)%20];
+    return Look {face.skin,face.hair,kit_color(i),#253653,#fff8d8,Outfit.Sailor,0.93,0.94,1.5};
+}
+
+prefab Supporter(const look: Look, pitch: entity) : Seated(look: look) {
+    rotation: {0,180deg,0}
+    scale: 0.93
+    Sleeves(look: look) {
+        Turn: {{1,0,0},-21deg,-92deg*look.pace}
+        Range: {0.14*look.pace,0.78*look.height}
+        (DrivenBy,pitch)
+    }
+}

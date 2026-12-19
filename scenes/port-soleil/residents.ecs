@@ -35,12 +35,10 @@ enum Joint { Head, Shoulder, Elbow, Hip, Knee }
 struct Bone(kind: Joint, side: f32 = 0)
 struct Gesture(offset: f32 = 0, sampled: f64 = -1, swing: f32 = 0, lift: f32 = 0, walk: f32 = 0, sit: f32 = 0,
                glance: f32 = 0, nod: f32 = 0, reach: f32 = 0, wave: f32 = 0,
-               tilt: f32 = 0, refresh: bool = true, distant: bool = false, facing: f32 = 0)
+               tilt: f32 = 0, kick: f32 = 0, pushing: bool = false, refresh: bool = true, distant: bool = false, facing: f32 = 0)
 query Bones(b: Bone, p: Transform3d, (DrivenBy, as actor))
 
-prefab Portrait(const look: Look) : Spatial {
-    position: {0,1.26,0}
-    Bone: {Joint.Head}
+prefab Face(const look: Look) : Spatial {
     Cube { position: {0,0.159,0.01} scale: {0.302,0.33,0.29} color: look.skin }
     Cube { position: {0,0.315,-0.018} scale: {0.34,0.128,0.342} color: look.hair }
     Cube { position: {0,0.19,-0.125} scale: {0.32,0.21,0.106} color: look.hair }
@@ -68,10 +66,10 @@ prefab Portrait(const look: Look) : Spatial {
 prefab Person(const look: Look) : Spatial {
     scale: {look.build,look.height,look.height}
     Gesture: {look.pace * 23}
-    Cube { position: {0,0.993,0} scale: {0.405,0.535,0.272} color: look.top }
-    Cube { position: {0,0.76,0} scale: {0.402,0.118,0.273} color: look.trousers }
+    Cube { position: {0,1.02,0} scale: {0.405,0.48,0.272} color: look.top }
+    Cube { position: {0,0.74,0} scale: {0.392,0.08,0.248} color: look.trousers }
     Cube { position: {0,1.237,0} scale: {0.248,0.084,0.249} color: look.accent }
-    Portrait(look: look) { (DrivenBy, self) }
+    Face(look: look) { position: {0,1.26,0} Bone: {Joint.Head} (DrivenBy, self) }
     for side in [-1,1] {
         Spatial {
             position: {side*0.253,1.186,0}
@@ -96,7 +94,7 @@ prefab Person(const look: Look) : Spatial {
                 Bone: {Joint.Knee,side}
                 (DrivenBy, self)
                 Cube { position: {0,-0.16,0} scale: {0.148,0.36,0.168} color: look.trousers }
-                Cube { position: {0,-0.362,0.045} scale: {0.17,0.11,0.267} color: #292838 }
+                Cube { position: {0,-0.343,0.045} scale: {0.17,0.072,0.267} color: #292838 }
                 Cube { position: {0,-0.398,0.048} scale: {0.176,0.038,0.276} color: #f7e6cc }
             }
         }
@@ -110,7 +108,7 @@ prefab Person(const look: Look) : Spatial {
     }
     for i in 0..wears(look.outfit,Outfit.Sailor) {
         for y in [0.915,1.035,1.155] {
-            Cube { position: {0,y,0} scale: {0.415,0.053,0.278} color: look.accent }
+            Cube { position: {0,y,0} scale: {0.427,0.053,0.296} color: look.accent }
         }
     }
     for i in 0..wears(look.outfit,Outfit.Courier) {

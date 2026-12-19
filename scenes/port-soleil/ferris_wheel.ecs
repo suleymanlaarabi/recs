@@ -57,10 +57,10 @@ prefab FerrisWheel : Spatial {
     Cube { position: {0, 0.15, 0} scale: {19, 0.3, 6.4} color: #aa5266 }
     for side in [-1, 1] {
         Cube { position: {0, 0.45, side * 1.19} scale: {2.1, 0.3, 0.83} color: #eeaa62 }
-        Cube { position: {0, 0.38, side * 2.4} rotation: {side * 11deg,0,0} scale: {2.1, 0.13, 1.66} color: #eeaa62 }
+        Cube { position: {0, 0.38, side * 2.4} rotation: {side * 11deg,0,0} scale: {2.04, 0.13, 1.66} color: #eeaa62 }
         Cube { position: {0, 0.115, side * 3.95} rotation: {side * 11deg,0,0} scale: {2.1, 0.07, 1.53} color: #eeaa62 }
         for leg in [-1, 1] {
-            Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66} color: #fff0cb }
+            Cube { position: {leg * 3, 5.6, side * 2} rotation: {0, 0, leg * 29deg} scale: {0.64, 12.35, 0.66 + leg * 0.03} color: #fff0cb }
         }
         Cylinder { position: {0, 11, side * 2.4} rotation: {90deg, 0, 0} scale: {2.3, 0.5, 2.3} color: #ff9a19 }
         WheelBulb { position: {0, 11, side * 2.7} rotation: {0, 0, 45deg} scale: {1.15, 1.15, 0.15} }
@@ -73,7 +73,7 @@ prefab FerrisWheel : Spatial {
             Spatial {
                 rotation: {0, 0, i * 15deg + 7.5deg}
                 for side in [-1, 1] {
-                    Cube { position: {0, 8.43, side * 0.96} scale: {2.28, 0.26, 0.24} color: #f94259 }
+                    Cube { position: {0, 8.43, side * 0.96} scale: {2.28, 0.26, 0.22 + (i % 2) * 0.04} color: #f94259 }
                 }
             }
         }
@@ -81,7 +81,7 @@ prefab FerrisWheel : Spatial {
             Spatial {
                 rotation: {0, 0, i * 30deg + 15deg}
                 for side in [-1, 1] {
-                    Cube { position: {0, 4.2, side * 0.96} scale: {0.18, 8.4, 0.18} color: #fff0cb }
+                    Cube { position: {0, 4.45, side * 0.96} scale: {0.18, 7.9, 0.18} color: #fff0cb }
                     WheelBulb { position: {0, 8.5, side * 1.11} scale: {0.24, 0.24, 0.12} }
                 }
             }

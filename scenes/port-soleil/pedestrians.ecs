@@ -65,6 +65,12 @@ inline fn visit_seed(seed: u32) -> u32 {
     return (seed * 25173 + 13849) % 65536;
 }
 
+inline fn will_stop(a: Waypoint, seed: u32) -> bool {
+    if a.required || a.visit == Visit.Pay || a.visit == Visit.Unload { return true; }
+    if a.visit == Visit.Pick { return seed%10 < 7; }
+    return a.duration > 0 && seed%10 < 4;
+}
+
 fn arrive(w: &mut Walker, route: WalkRoute) {
     w.leg = (w.leg + 1) % WALK_COUNTS[route];
     w.s = 0;
@@ -73,7 +79,7 @@ fn arrive(w: &mut Walker, route: WalkRoute) {
     if a.duration > 0 {
         // Reconsider optional stops on every circuit.
         w.seed = visit_seed(w.seed);
-        if w.seed % 10 < 4 {
+        if will_stop(a,w.seed) {
             w.activity = a.visit;
             w.hold = a.duration * (0.78 + (w.seed % 17) as f32 * 0.03);
             w.speed = 0;
@@ -92,7 +98,9 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
     let remaining = leg.length-w.s;
     mut target = leg.yaw;
     mut limit = w.pace;
-    mut room = max(0, gap-1.24);
+    mut clearance: f32 = 1.24;
+    if c.route == WalkRoute.Mall { clearance = 2.65; }
+    mut room = max(0, gap-clearance);
     if w.hold > 0 {
         if w.hold > 0.32 { target = a.face; }
         w.hold = max(0,w.hold-dt);
@@ -117,7 +125,7 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
     } else {
         let next = WALK_LEGS[c.route][(w.leg+1)%WALK_COUNTS[c.route]].point;
         if next.visit == Visit.Cross || next.visit == Visit.Ride
-           || (next.duration > 0 && visit_seed(w.seed) % 10 < 4) {
+           || will_stop(next,visit_seed(w.seed)) {
             limit = min(limit,sqrt(5*remaining));
         }
     }
@@ -160,7 +168,8 @@ system WalkCity every DRIVE_PERIOD after Drive {
             }
             let previous = w.leg;
             advance_walker(&mut w,&c,gap,traffic_clock,dt);
-            if previous != w.leg && w.activity == Visit.Browse {
+            if previous != w.leg && (w.activity == Visit.Pay ||
+               (w.activity == Visit.Browse && c.route != WalkRoute.Shop)) {
                 if let sales = path[Sales] {
                     sales.until[WALK_LEGS[c.route][w.leg].point.counter] = traffic_clock + w.hold as f64;
                 }

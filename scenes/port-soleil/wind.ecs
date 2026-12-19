@@ -71,8 +71,8 @@ prefab Offshore(const offset: f32, gain: f32) : Spatial {
         for i in 0..5 {
             Spatial {
                 rotation: {0,side*(36deg+i*32deg),0}
-                Cube { position: {0,4.24,2.46} scale: {0.09,1,0.09} color: #e9a415 }
-                Cube { position: {0,4.74,2.46} scale: {1.44,0.09,0.09} color: #ffba26 }
+                Cube { position: {0,4.22,2.46} scale: {0.09,0.95,0.09} color: #e9a415 }
+                Cube { position: {0,4.74,2.46} scale: {1.44,0.09 + (i % 2)*0.024,0.09} color: #ffba26 }
             }
         }
     }

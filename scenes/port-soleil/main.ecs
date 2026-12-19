@@ -1,3 +1,4 @@
+use shopping;
 use pedestrian_motion;
 use vehicle_models;
 use canal;
@@ -59,6 +60,9 @@ prefab City(origin: Vec3) : RoadNetwork {
     }
     Crowd(n: 10, offset: 8, route: WalkRoute.Avenue, x: -16, z: -96, origin: origin) {}
     Crowd(n: 10, offset: 16, route: WalkRoute.Avenue, x: 48, z: 64, origin: origin) {}
+
+    Crowd(n: 9,offset: 5,route: WalkRoute.Stadium,x: 64,z: 32,origin: origin) {}
+    Crowd(n: 9,offset: 11,route: WalkRoute.Stadium,x: -64,z: 160,origin: origin) {}
 
     // Shipping basin and farms along the north shore.
     // Two staggered rows beyond the headland, clear of the shipping channel.
@@ -134,7 +138,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     }
 
     _ : Spatial {
-        position: {69, -1.27, 232}
+        position: {69, -1.27, 296}
         rotation: {0, 90deg, 0}
         Spatial {
             Cruise: {22, 38, 1}
@@ -143,18 +147,47 @@ prefab City(origin: Vec3) : RoadNetwork {
         }
     }
 
+    // Two new rows behind the sailing club. The shopping centre and
+    // its car park share the entire frontage between z = 144 and 208.
+    _ : PavilionGarden { position: {-160,0,160} }
+    _ : Orchard { position: {-128,0,160} }
+    _ : OldTown(brick: #da7349,tile: #246996) { position: {-96,0,160} }
+    _ : FootballGround(offset: 7.3) { position: {-64,0,160} }
+    _ : Boutique(origin: origin,x: -32,z: 160,offset: 1,paint: #bc495b,goods: #f2b844) {}
+    _ : ShoppingCentre(city: self,origin: origin,x: 0,z: 176) {}
+    _ : Boutique(origin: origin,x: 32,z: 160,offset: 4,paint: #26866c,goods: #e06445) {}
+    _ : Grove(delay: 1.9) { position: {64,0,160} }
+    _ : Campus(tint: #24769b,levels: 6) { position: {96,0,160} }
+    _ : Terrace(height: 4,tint: #d9775b) { position: {128,0,160} }
+    _ : Resort(canvas: #17889f,floors: 5) { position: {160,0,160} rotation: {0,90deg,0} }
+
+    _ : Lookout(offset: 45deg) { position: {-160,0,192} rotation: {0,-90deg,0} }
+    _ : Lido(tile: #eb8241) { position: {-128,0,192} }
+    _ : Grove(delay: 0.9) { position: {-96,0,192} }
+    _ : BistroRow(canvas: #e96342) { position: {-64,0,192} }
+    _ : Terrace(height: 3,tint: #368a9a) { position: {-32,0,192} }
+    _ : Plaza { position: {32,0,192} }
+    _ : Boutique(origin: origin,x: 64,z: 192,offset: 12,paint: #3f639c,goods: #e5a667) {}
+    _ : OldTown(brick: #ecb866,tile: #be5151) { position: {96,0,192} }
+    _ : Gardens { position: {128,0,192} }
+    _ : Conservatory { position: {160,0,192} }
+    for x in [-16,16] {
+        Crowd(n: 9,offset: 6,route: WalkRoute.Avenue,x: x,z: 192,origin: origin) {}
+    }
+    Crowd(n: 10,offset: 14,route: WalkRoute.Station,x: 64,z: 192,origin: origin) {}
+
     // South waterfront and sailing club.
-    _ : PavilionGarden { position: {-160, 0, 160} }
+    _ : PavilionGarden { position: {-160, 0, 224} }
     _ : Windmill(tile: #c64424) {
-        position: {-128, 0, 160}
+        position: {-128, 0, 224}
         PumpkinPatch { position: {-7, 0.12, 5.95} }
         Sunflowers { position: {5, 0.12, 5.95} }
     }
-    _ : Conservatory { position: {-96, 0, 160} rotation: {0, 180deg, 0} }
-    _ : Resort(canvas: #3878bc, floors: 7) { position: {-64, 0, 160} }
-    _ : BistroRow(canvas: #fc8226) { position: {-32, 0, 160} }
+    _ : Conservatory { position: {-96, 0, 224} rotation: {0, 180deg, 0} }
+    _ : Resort(canvas: #3878bc, floors: 7) { position: {-64, 0, 224} }
+    _ : BistroRow(canvas: #fc8226) { position: {-32, 0, 224} }
     sailingClub : Block {
-        position: {0, 0, 160}
+        position: {0, 0, 224}
         ClockHall { position: {0, 0, -5} }
         for x in [-9, 9] {
             Palm { position: {x, 0, 5} }
@@ -163,17 +196,17 @@ prefab City(origin: Vec3) : RoadNetwork {
         Kiosk(canvas: #ff582c) { position: {-5, 0, 5} }
         Kiosk(canvas: #2874a9, fruit: #ff8273) { position: {5, 0, 5} }
     }
-    _ : Resort(canvas: #15a088, floors: 6) { position: {32, 0, 160} }
-    _ : Lido(tile: #bd4d7f) { position: {64, 0, 160} }
-    _ : BistroRow(canvas: #2884a8) { position: {96, 0, 160} }
-    _ : Resort(canvas: #e47047, floors: 5) { position: {128, 0, 160} }
-    _ : Lookout(offset: 240deg) { position: {160, 0, 160} }
-    _ : Jetty(sail: #ffb31e, paint: #218393) { position: {-32, 0, 183} }
-    _ : FishingPier { position: {0, 0, 183} }
-    _ : Jetty(sail: #2775db, paint: #be384d) { position: {32, 0, 183} }
-    _ : VolleyBeach { position: {112, 0, 183} }
+    _ : Resort(canvas: #15a088, floors: 6) { position: {32, 0, 224} }
+    _ : Lido(tile: #bd4d7f) { position: {64, 0, 224} }
+    _ : BistroRow(canvas: #2884a8) { position: {96, 0, 224} }
+    _ : Resort(canvas: #e47047, floors: 5) { position: {128, 0, 224} }
+    _ : Lookout(offset: 240deg) { position: {160, 0, 224} }
+    _ : Jetty(sail: #ffb31e, paint: #218393) { position: {-32, 0, 247} }
+    _ : FishingPier { position: {0, 0, 247} }
+    _ : Jetty(sail: #2775db, paint: #be384d) { position: {32, 0, 247} }
+    _ : VolleyBeach { position: {112, 0, 247} }
     _ : Spatial {
-        position: {-60, -1.27, 235}
+        position: {-60, -1.27, 299}
         Sailboat(sail: #db4738, shift: 79deg, height: 0.15, tilt: 3deg) { Cruise: {16, 79, 0} scale: 1.3
             Trail { position: {0, 0, 3} foam: true color: #acece6 lifetime: 5.2 spacing: 0.15 width: 1.78 end_width: 3.28 }
         }

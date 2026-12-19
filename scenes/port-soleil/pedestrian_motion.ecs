@@ -22,6 +22,10 @@ fn sample_gait(g: &mut Gesture, w: &Walker, stride: f32, t: f32, dt: f32, sittin
         // Check both directions while waiting at the kerb.
         g.glance = 43deg*sin(t*2.35+g.offset);
         g.nod += 4deg*breath.c;
+    } else if w.activity == Visit.Pick || w.activity == Visit.Pay || w.activity == Visit.Unload {
+        reach = (0.77+0.23*breath.s)*smoothstep(0,0.42,w.hold);
+        g.nod += 16deg*reach;
+        g.glance += 53deg*reach;
     } else if w.activity == Visit.Browse {
         reach = (0.73+0.27*breath.s)*smoothstep(0,0.42,w.hold);
         g.nod += 13deg*reach;
@@ -101,7 +105,8 @@ system PlacePedestrians after WalkCity {
                 z -= 0.59*g.sit;
             }
             let height = p.scale.y;
-            y += (0.006-0.058*g.swing*g.swing)*height;
+            g.pushing = c.route == WalkRoute.Mall;
+            if !g.pushing { y += (0.006-0.058*g.swing*g.swing)*height; }
             y += g.sit*(0.39-0.745*height);
             if p.position.x != x || p.position.z != z || p.position.y != y {
                 p.position = Vec3 {x,y,z};
@@ -109,7 +114,8 @@ system PlacePedestrians after WalkCity {
             let yaw = w.yaw - w.turning*lag/step;
             if g.refresh || g.facing != yaw {
                 g.facing = yaw;
-                p.rotation = rotation_euler(3deg*g.walk+4deg*g.reach,yaw+3deg*g.swing,g.tilt);
+                if g.pushing { p.rotation = rotation_euler(0,yaw,0); }
+                else { p.rotation = rotation_euler(3deg*g.walk+4deg*g.reach,yaw+3deg*g.swing,g.tilt); }
             }
         }
     }
@@ -142,7 +148,7 @@ system PosePedestrians in Animate {
             let lift = max(0,side*g.lift);
             match b.kind {
                 Head => p.rotation = rotation_euler(g.nod,g.glance-5deg*g.swing,-g.tilt),
-                Hip => p.rotation = rotation_euler(-27deg*swing-20deg*lift-88deg*g.sit,0,0),
+                Hip => p.rotation = rotation_euler(-27deg*swing-20deg*lift-88deg*g.sit-49deg*g.kick*max(0,side),0,0),
                 Knee => p.rotation = rotation_euler(4deg*g.walk+42deg*lift+88deg*g.sit,0,0),
                 Shoulder => {
                     mut raise = 19deg*swing-27deg*g.sit;
@@ -150,6 +156,11 @@ system PosePedestrians in Animate {
                     if side > 0 {
                         raise -= max(63deg*g.reach,89deg*g.wave);
                         out += 32deg*g.wave;
+                    }
+                    if g.pushing {
+                        raise = -39deg;
+                        out = 0;
+                        if side > 0 { out = 76deg*g.reach; }
                     }
                     p.rotation = rotation_euler(raise,0,out);
                 }
@@ -160,6 +171,7 @@ system PosePedestrians in Animate {
                         bend -= max(29deg*g.reach,62deg*g.wave);
                         greet = 23deg*g.wave*sin(t*10+g.offset);
                     }
+                    if g.pushing { bend = -48deg; }
                     p.rotation = rotation_euler(bend,greet,0);
                 }
             }

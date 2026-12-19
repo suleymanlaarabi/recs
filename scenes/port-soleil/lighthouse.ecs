@@ -29,7 +29,7 @@ prefab Lighthouse(const offset: f32) : Spatial {
             rotation: {0, i * 45deg, 0}
             Pane { position: {0, 14.94, 2.11} scale: {0.12, 2.52, 0.12} }
             Pane { position: {0, 14, 3.28} scale: {0.11, 0.92, 0.11} }
-            Pane { position: {1.16, 14.44, 2.8} rotation: {0, 22.5deg, 0} scale: {2.54, 0.1, 0.1} }
+            Pane { position: {1.16, 14.44, 2.8} rotation: {0, 22.5deg, 0} scale: {2.46, 0.1, 0.1} }
         }
     }
     Cone { position: {0, 17.5, 0} scale: {5.8, 2.5, 5.8} color: #d33526 }

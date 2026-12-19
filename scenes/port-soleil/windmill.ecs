@@ -13,9 +13,9 @@ prefab Windmill(tile: Color) : Block {
         for i in 0..4 {
             Spatial {
                 rotation: {0, 0, 24deg + i * 90deg}
-                Cube { position: {0, 3.25, 0} scale: {0.23, 6.5, 0.26} color: #793f2c }
+                Cube { position: {0, 3.45, 0} scale: {0.23, 6.1, 0.26} color: #793f2c }
                 Trim { position: {0.77, 4.2, 0} scale: {1.34, 4.55, 0.14} }
-                for y in [2, 3.5, 5, 6.45] {
+                for y in [2, 3.5, 5, 6.37] {
                     Cube { position: {0.77, y, 0} scale: {1.53, 0.1, 0.18} color: #a25a28 }
                 }
             }

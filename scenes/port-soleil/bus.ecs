@@ -10,7 +10,7 @@ fn board(b: &mut Service, station: entity, now: f64, seed: u32, step: f32) {
     if let s = station[Station] {
         if b.wait == 0 {
             mut interval: f32 = 76;
-            if b.line == 2 { interval = 126; }
+            if b.line == 2 { interval = 138; }
             if b.line == 3 { interval = 64; }
             let early = interval - ((now - s.last) as f32);
             b.dwell = 4.8 + ((seed % 60) as f32)*0.04 + clamp(early, 0, 8);
@@ -33,7 +33,7 @@ fn bus_turn(line: i32, x: i32, z: i32, d: Dir) -> i32 {
     mut east = 8;
     mut north = 2;
     mut south = 5;
-    if line == 2 { west = 0; east = 11; north = 0; south = 11; }
+    if line == 2 { west = 0; east = 11; north = 0; south = 13; }
     if line == 3 { west = 4; east = 7; north = 4; south = 8; }
     mut corner = false;
     match d {
@@ -86,9 +86,11 @@ const SHELTERS = [
     ShelterSpec {11, 1, Dir.South, 2, #228edb},
     ShelterSpec {11, 4, Dir.South, 2, #228edb},
     ShelterSpec {11, 9, Dir.South, 2, #228edb},
-    ShelterSpec {10, 11, Dir.West, 2, #228edb},
-    ShelterSpec {6, 11, Dir.West, 2, #228edb},
-    ShelterSpec {2, 11, Dir.West, 2, #228edb},
+    ShelterSpec {11, 11, Dir.South, 2, #228edb},
+    ShelterSpec {10, 13, Dir.West, 2, #228edb},
+    ShelterSpec {6, 13, Dir.West, 2, #228edb},
+    ShelterSpec {2, 13, Dir.West, 2, #228edb},
+    ShelterSpec {0, 12, Dir.North, 2, #228edb},
     ShelterSpec {0, 10, Dir.North, 2, #228edb},
     ShelterSpec {0, 5, Dir.North, 2, #228edb},
     ShelterSpec {0, 2, Dir.North, 2, #228edb},

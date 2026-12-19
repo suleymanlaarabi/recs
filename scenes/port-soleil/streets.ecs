@@ -1,4 +1,5 @@
 use engine;
+use road_network;
 
 // Road paint, signalized lanes and the street grid with its canal.
 prefab RoadPaint : Trim { NoShadowCast }
@@ -22,17 +23,17 @@ prefab Streets : Spatial {
     }
     // Leave the two canal mouths open between the ends of the seawall.
     for side in [-1, 1] {
-        Cube { position: {0, -0.75, side * 180.7} scale: {366, 1.5, 4.6} color: #d3c4a8 }
-        Trim { position: {0, 0.16, side * 182.8} scale: {366, 0.32, 0.4} }
+        Cube { position: {0, -0.75, 32 + side * 212.7} scale: {366, 1.5, 4.6} color: #d3c4a8 }
+        Trim { position: {0, 0.16, 32 + side * 214.8} scale: {366, 0.32, 0.4} }
         Cube { position: {side * 180.7, -0.75, -82.6} scale: {4.6, 1.5, 191.6} color: #d3c4a8 }
-        Cube { position: {side * 180.7, -0.75, 98.6} scale: {4.6, 1.5, 159.6} color: #d3c4a8 }
+        Cube { position: {side * 180.7, -0.75, 130.6} scale: {4.6, 1.5, 223.6} color: #d3c4a8 }
         Trim { position: {side * 182.8, 0.16, -82.6} scale: {0.4, 0.32, 191.6} }
-        Trim { position: {side * 182.8, 0.16, 98.6} scale: {0.4, 0.32, 159.6} }
+        Trim { position: {side * 182.8, 0.16, 130.6} scale: {0.4, 0.32, 223.6} }
         CanalWater { position: {side * 183, -0.91, 16} rotation: {0, 0, side * -5.14deg} scale: {8.04, 1, 4.66} }
     }
     // Recess the road faces behind the sidewalk faces at z = 13.6 and 18.4.
     Cube { position: {0, -0.6, -82.72} scale: {358, 1, 192.56} color: #495463 }
-    Cube { position: {0, -0.6, 98.72} scale: {358, 1, 160.56} color: #495463 }
+    Cube { position: {0, -0.6, 130.72} scale: {358, 1, 224.56} color: #495463 }
     CanalWater { position: {0, -0.55, 16} scale: {358, 1, 6} }
     WaterTaxi(hull: #ffc327, shift: 0deg) { Shuttle: {0} scale: 0.82 }
     WaterTaxi(hull: #e64934, shift: 78deg) { Shuttle: {78} scale: 0.82 }
@@ -40,7 +41,7 @@ prefab Streets : Spatial {
     WaterTaxi(hull: #13a383, shift: 234deg) { Shuttle: {234} scale: 0.82 }
     for i in 0..12 {
         Bridge(index: i as f32) { position: {-176 + i * 32, 0, 16} }
-        for j in 0..11 {
+        for j in 0..13 {
             Lane { position: {-176 + i * 32, 0, -160 + j * 32} }
         }
     }
@@ -48,8 +49,10 @@ prefab Streets : Spatial {
         for bank in [13.38, 18.62] {
             CanalRail { position: {-160 + i * 32, 0, bank} }
         }
-        for z in [-176, -144, -112, -80, -48, -16, 48, 80, 112, 144, 176] {
-            Lane { position: {-160 + i * 32, 0, z} rotation: {0, 90deg, 0} }
+    }
+    for row in [0,1,2,3,4,5,7,8,9,10,11,12,13] {
+        for i in 0..street_count(row) {
+            Lane { position: {-160 + street_column(row,i as i32) as f32 * 32, 0, -176 + row * 32} rotation: {0,90deg,0} }
         }
     }
 }

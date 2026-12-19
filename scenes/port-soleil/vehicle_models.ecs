@@ -17,7 +17,7 @@ prefab Chassis(len: f32, width: f32, height: f32, paint: Color, cruise: f32 = 6.
     for side in [-1,1] {
         // Small, recessed axle silhouettes remain visible in distant views.
         Cube { position: {side*len*0.32,0.15,0} scale: {0.32,0.28,width*0.82} color: #242637 NoShadowCast }
-        Cube { Brake position: {-len*0.5,0.51,side*width*0.3} scale: {0.05,0.14,0.24}
+        Cube { Brake position: {-len*0.5,0.49,side*width*0.3} scale: {0.05,0.14,0.24}
                color: #8c1818 Bloom: {color: #ff1805, intensity: 0} NoShadowCast }
     }
 }
@@ -32,7 +32,7 @@ prefab DetailRig : Spatial {
     Spatial {
         Fittings: {}
         for side in [-1,1] {
-            Cube { position: {1.5,0.51,side*0.372} scale: {0.05,0.13,0.28} color: #fff6cf NoShadowCast }
+            Cube { position: {1.5,0.51,side*0.372} scale: {0.05,0.13,0.22} color: #fff6cf NoShadowCast }
             for end in [-1,1] {
                 Cube { Indicator: {side} position: {end*1.5,0.51,side*0.54}
                        scale: {0.06,0.13,0.105} color: #ad511b Bloom: {color: #ff9800, intensity: 0} NoShadowCast }
@@ -47,7 +47,7 @@ prefab Cabin(len: f32, h: f32, w: f32, roof: Color) : Spatial {
     Pane { position: {0,h*0.5,0} scale: {len,h,w} color: #23415d }
     Pane { position: {len*0.5,h*0.45,0} rotation: {0,0,29deg} scale: {0.29,h*0.96,w*0.98} color: #427798 }
     Cube { position: {0,h,0} scale: {len+0.12,0.095,w+0.045} color: roof }
-    Cube { position: {-len*0.12,h*0.5,0} scale: {0.095,h,w+0.025} color: roof NoShadowCast }
+    Cube { position: {-len*0.12,h*0.5,0} scale: {0.095,h-0.04,w+0.025} color: roof NoShadowCast }
     for side in [-1,1] {
         Cube { position: {len*0.48,0.1,side*(w*0.5+0.1)} scale: {0.15,0.1,0.16} color: #334455 NoShadowCast }
     }
@@ -83,12 +83,12 @@ prefab Roadster(p: Color) : Chassis(len: 2.68,width: 1.16,height: 0.35,paint: p,
 }
 prefab Pickup(p: Color) : Chassis(len: 3.46,width: 1.33,height: 0.52,paint: p,power: 1.34) {
     Cabin(len: 1.15,h: 0.43,w: 1.22,roof: p) { position: {0.22,0.75,0} }
-    Cube { position: {-1.02,0.76,0} scale: {1.21,0.03,1.14} color: #36445a }
-    for side in [-1,1] { Cube { position: {-1.04,0.84,side*0.61} scale: {1.38,0.19,0.1} color: p } }
+    Cube { position: {-1.02,0.76,0} scale: {1.21,0.03,1.12} color: #36445a }
+    for side in [-1,1] { Cube { position: {-1.04,0.845,side*0.61} scale: {1.38,0.19,0.1} color: p } }
 }
 prefab DeliveryVan(p: Color) : Chassis(len: 3.55,width: 1.36,height: 0.52,paint: p,power: 1.15,cruise: 5.6) {
     Cabin(len: 0.79,h: 0.57,w: 1.23,roof: p) { position: {0.91,0.75,0} }
-    Cube { position: {-0.62,1.11,0} scale: {2.31,0.8,1.36} color: p }
+    Cube { position: {-0.62,1.13,0} scale: {2.31,0.76,1.36} color: p }
     for side in [-1,1] { Pane { position: {-1.78,1.15,side*0.32} scale: {0.035,0.4,0.54} } }
 }
 prefab TaxiCar : Sedan(p: #ffc327) {
@@ -102,7 +102,7 @@ prefab Transit(len: f32, paint: Color) : Chassis(len: len,width: 1.58,height: 0.
     Trim { position: {-0.44,2.08,0} scale: {1.92,0.17,1.14} }
     Cube { position: {len*0.5,1.68,0} scale: {0.04,0.14,0.73} color: #ffbf36 }
     for i in 0..5 {
-        Cube { position: {len*(i*0.17-0.39),1.31,0} scale: {0.085,1.08,1.57} color: paint }
+        Cube { position: {len*(i*0.17-0.39),1.31,0} scale: {0.085,1.04,1.57} color: paint }
     }
 }
 prefab PanelDoor(at: f32, side: f32) : Cube {
@@ -133,8 +133,8 @@ prefab MotorPool(origin: Vec3 = Vec3 {}) : Spatial {
     CityBus(paint: #228edb) { Service: {2} Departure: {0, 0, Dir.East} }
     CityBus(paint: #228edb) { Service: {2} Departure: {7, 0, Dir.East} }
     CityBus(paint: #228edb) { Service: {2} Departure: {11, 3, Dir.South} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {11, 11, Dir.West} }
-    CityBus(paint: #228edb) { Service: {2} Departure: {4, 11, Dir.West} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {11, 13, Dir.West} }
+    CityBus(paint: #228edb) { Service: {2} Departure: {4, 13, Dir.West} }
     CityBus(paint: #228edb) { Service: {2} Departure: {0, 8, Dir.North} }
     MiniBus(paint: #10b288) { Service: {3} Departure: {4, 4, Dir.East} }
     MiniBus(paint: #10b288) { Service: {3} Departure: {7, 4, Dir.South} }

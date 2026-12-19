@@ -1,4 +1,6 @@
 use engine;
+use leisure;
+use football;
 
 // Sports courts, plazas and the city districts.
 // Tangent segments keep the paint thin at every radius.
@@ -120,12 +122,11 @@ prefab Chimney : Spatial {
 
 prefab Villa(roof: Color = #e84d29) : Spatial {
     Cube { position: {0, 0.05, 0} scale: {10, 0.1, 10} color: #91bf47 }
-    Cube { position: {0, 0.11, 4} scale: {1.38, 0.08, 2} color: #dec8ac }
-    Cube { position: {0, 1.36, 0} scale: {7, 2.72, 6} color: #efd4a8 }
+    Cube { position: {0, 0.125, 4} scale: {1.38, 0.05, 2} color: #dec8ac }
+    Cube { position: {0, 1.33, 0} scale: {7, 2.46, 6} color: #efd4a8 }
     Trim { position: {0, 0.23, 0} scale: {7.14, 0.31, 6.14} }
-    TriangularPrism { position: {0, 3.91, 0} rotation: {-90deg, 0, 0} scale: {8, 7, 2.5} color: roof }
-    Trim { position: {0, 2.63, 0} scale: {8, 0.14, 7} }
-    Cylinder { position: {0, 5.14, 0} rotation: {90deg, 0, 0} scale: {0.19, 7.08, 0.19} color: roof }
+    GabledRoof(span: 8, depth: 7, rise: 2.5, fascia: 0.16, tile: roof) { position: {0, 2.72, 0} }
+    Cylinder { position: {0, 5.21, 0} rotation: {90deg, 0, 0} scale: {0.19, 7.08, 0.19} color: roof }
     Chimney { position: {2, 5.18, -1.6} scale: 0.92 }
     for side in [-1, 1] {
         for z in [-1.52, 1.52] {
@@ -155,11 +156,11 @@ prefab Arcade : Spatial {
     Entrance { position: {0.5, 0, 4.12} }
     Pane { position: {0, 2.2, 0} scale: {20, 4.4, 8} }
     for i in 0..8 {
-        Trim { position: {-8.75 + i * 2.5, 2.2, 4.26} scale: {0.34, 4.4, 0.6} }
+        Trim { position: {-8.75 + i * 2.5, 2, 4.26} scale: {0.34, 4, 0.6} }
     }
     Cube { position: {0, 4.5, 0} scale: {21, 1, 9.5} color: #ef2772 }
     for i in 0..7 {
-        Cube { position: {-9 + i * 3, 5.85, 0} rotation: {0, 0, 19deg} scale: {3.45, 1.25, 10} color: #ffb700 }
+        Cube { position: {-9 + i * 3, 5.85, 0} rotation: {0, 0, 19deg} scale: {3.45, 1.25, 10 + (i % 2) * 0.12} color: #ffb700 }
     }
     for x in [-7, -2, 3, 8] {
         Cube { position: {x, 2, 4.52} scale: {2.3, 3.9, 0.72} color: #892592 }
@@ -221,7 +222,7 @@ prefab Clinic : Spatial {
         Cube { position: {2, 7, 5} scale: {0.82, 2.4, 0.18} }
     }
     Cylinder { position: {0, 8.26, 0} scale: {7, 0.42, 7} color: #349e95 }
-    Trim { position: {0, 8.5, 0} scale: {3, 0.1, 0.7} }
+    Trim { position: {0, 8.5, 0} scale: {2.1, 0.1, 0.7} }
     for x in [-1.4, 1.4] {
         Trim { position: {x, 8.5, 0} scale: {0.7, 0.1, 4} }
     }
@@ -235,7 +236,7 @@ prefab Balcony(const rows: u32, wall: Color) : Spatial {
         Trim { position: {0, 1.9 + i * 2, 0} scale: {9.8, 0.24, 9.8} }
         for side in [-1, 1] {
             Cube { position: {0, 2.26 + i * 2, side * 4.8} scale: {9.7, 0.54, 0.16} color: wall }
-            Cube { position: {side * 3, 2.32 + i * 2, side * 4.45} scale: {1.8, 0.6, 0.58} color: #78ae34 }
+            Cube { position: {side * 3, 2.32 + i * 2, side * 4.45} scale: {1.6, 0.6, 0.54} color: #78ae34 }
         }
     }
     for turn in [0deg, 90deg, 180deg, 270deg] {
@@ -298,13 +299,13 @@ prefab Kiosk(canvas: Color, fruit: Color = #ffad19) : Spatial {
     ProduceCrate(fruit: #8bc838) { position: {1.14, 1.14, 0.49} }
     for x in [-1.66, 1.66] {
         Trim { position: {x, 2, -0.55} scale: {0.12, 1.88, 0.12} }
-        Cube { position: {x, 2.81, 0} rotation: {10deg, 0, 0} scale: {0.12, 0.12, 2.93} color: #814827 }
+        Cube { position: {x, 2.81, 0} rotation: {10deg, 0, 0} scale: {0.17, 0.12, 2.93} color: #814827 }
     }
     for i in 0..4 {
         Cube { position: {-1.75 + i, 2.93, 0} rotation: {10deg, 0, 0} scale: {0.5, 0.14, 3} color: canvas }
         Trim { position: {-1.25 + i, 2.93, 0} rotation: {10deg, 0, 0} scale: {0.5, 0.14, 3} }
-        Cube { position: {-1.75 + i, 2.5, 1.45} scale: {0.5, 0.3, 0.08} color: canvas }
-        Trim { position: {-1.25 + i, 2.5, 1.45} scale: {0.5, 0.3, 0.08} }
+        Cube { position: {-1.75 + i, 2.5, 1.45} scale: {0.47, 0.3, 0.08} color: canvas }
+        Trim { position: {-1.25 + i, 2.5, 1.45} scale: {0.47, 0.3, 0.08} }
     }
     for x in [-1, 0, 1] {
         Glow { position: {x, 2.64, 0.94} scale: {0.18, 0.19, 0.18} }
@@ -329,10 +330,10 @@ prefab Promenade : Spatial {
 prefab Bench : Spatial {
     scale: 0.63
     for x in [-1, 1] {
-        Pane { position: {x, 0.28, 0} scale: {0.2, 0.56, 0.8} }
+        Pane { position: {x, 0.215, 0} scale: {0.2, 0.43, 0.8} }
     }
-    for y in [0.6, 0.98] {
-        Cube { position: {0, y, -0.32} scale: {3, 0.28, 0.16} color: #b05927 }
+    for y in [0.71, 0.98] {
+        Cube { position: {0, y, -0.32} scale: {3, 0.24, 0.16} color: #b05927 }
     }
     Cube { position: {0, 0.5, 0} scale: {3, 0.14, 0.78} color: #e48635 }
 }
@@ -341,7 +342,7 @@ prefab CanalRail : Spatial {
     // Cover the shared slab and sidewalk edge below the coping.
     Cube { position: {0, -0.36, 0} scale: {24.42, 0.62, 0.54} color: #637584 }
     for i in 0..13 {
-        Pane { position: {-12 + i * 2, 0.39, 0} scale: {0.08, 0.78, 0.08} }
+        Pane { position: {-12 + i * 2, 0.36, 0} scale: {0.08, 0.72, 0.08} }
     }
     for y in [0.39, 0.75] {
         Pane { position: {0, y, 0} scale: {24.7, 0.06, 0.07} }
@@ -350,15 +351,14 @@ prefab CanalRail : Spatial {
 
 prefab BoulevardLight : Spatial {
     Pane { position: {0, 2.1, 0} scale: {0.18, 4.2, 0.18} }
-    Pane { position: {0, 4.36, 0.68} rotation: {-16deg, 0, 0} scale: {0.18, 0.18, 1.58} }
+    Pane { position: {0, 4.36, 0.68} rotation: {-16deg, 0, 0} scale: {0.14, 0.18, 1.58} }
     Glow { position: {0, 4.48, 1.6} scale: {0.48, 0.2, 1.1} }
     PointLight { position: {0, 4, 1.6} color: #ffe79d intensity: 1.4 range: 2.6 }
 }
 
 prefab MarketHall(tile: Color) : Spatial {
     for x in [-6, 0, 6] {
-        TriangularPrism { position: {x, 4.7, 0} rotation: {-90deg, 0, 0} scale: {6, 9, 2} color: tile }
-        Trim { position: {x, 3.7, 0} scale: {6, 0.3, 9} }
+        GabledRoof(span: 6, depth: 9, rise: 2, fascia: 0.3, tile: tile) { position: {x, 3.85, 0} }
         Glow { position: {x, 3.48, 0} scale: {0.35, 0.18, 7} }
     }
     Kiosk(canvas: tile) { position: {-6, 0, 0} }
@@ -366,7 +366,7 @@ prefab MarketHall(tile: Color) : Spatial {
     Kiosk(canvas: #dea128, fruit: #ff7554) { position: {6, 0, 0} }
     for x in [-8.8, -3, 3, 8.8] {
         for z in [-4, 4] {
-            Cube { position: {x, 1.8, z} scale: {0.4, 3.6, 0.4} color: #355361 }
+            Cube { position: {x, 1.775, z} scale: {0.4, 3.55, 0.4} color: #355361 }
         }
     }
 }
@@ -385,8 +385,7 @@ prefab OldTown(brick: Color, tile: Color) : Block {
         Spatial {
             position: {x, 0, 5}
             Cube { position: {0, 3.4, 0} scale: {6.72, 6.8, 8} color: brick }
-            TriangularPrism { position: {0, 8, 0} rotation: {-90deg, 0, 0} scale: {7, 8.6, 2.5} color: tile }
-            Trim { position: {0, 6.76, 0} scale: {6.98, 0.23, 8.44} }
+            GabledRoof(span: 7, depth: 8.6, rise: 2.5, fascia: 0.23, tile: tile) { position: {0, 6.875, 0} }
             Chimney { position: {-1.9, 9.35, -2} scale: 1.1 }
             Casement { position: {0, 7.72, 4.3} scale: 0.78 }
             for y in [3.4, 5.55] {
@@ -399,7 +398,7 @@ prefab OldTown(brick: Color, tile: Color) : Block {
             Pane { position: {0, 1.06, 4} scale: {5.8, 2.12, 0.16} }
             Entrance { position: {0, 0, 4.12} }
             for post in [-1, 1] {
-                Trim { position: {post, 1.06, 4.12} scale: {0.16, 2.12, 0.2} }
+                Trim { position: {post, 1.09, 4.12} scale: {0.16, 2.18, 0.2} }
             }
             Cube { position: {0, 2.18, 4.5} scale: {6.1, 0.2, 1.28} color: tile }
         }
@@ -425,7 +424,8 @@ prefab Campus(tint: Color, const levels: u32) : Block {
     }
 }
 
-prefab Grove : Block {
+prefab Grove(delay: f32 = 0) : Block {
+    Playground(delay: delay) {}
     for x in [-9, -5, 5, 9] {
         for z in [-9, -4, 4, 9] {
             Pine { position: {x, 0, z} scale: 1.32 }
@@ -493,8 +493,7 @@ prefab Museum(stone: Color) : Block {
         Cylinder { position: {x, 3.1, 6.7} scale: {0.74, 5.8, 0.74} color: stone }
         Trim { position: {x, 0.42, 6.7} scale: {1.14, 0.4, 1.14} }
     }
-    Trim { position: {0, 6, 0} scale: {20, 0.48, 16} }
-    TriangularPrism { position: {0, 7.6, 0} rotation: {-90deg, 0, 0} scale: {20, 16, 2.8} color: stone }
+    GabledRoof(span: 20, depth: 16, rise: 2.8, fascia: 0.48, tile: stone) { position: {0, 6.24, 0} }
     TriangularPrism { position: {0, 7.5, 8} rotation: {-90deg, 0, 0} scale: {15, 0.15, 1.83} color: #346679 }
     Trim { position: {0, 0.06, 8.3} scale: {7, 0.12, 0.6} }
     for x in [-7, 7] {
@@ -564,7 +563,7 @@ prefab Foundry(brick: Color, steel: Color) : Block {
         TriangularPrism { position: {x, 6.31, 9.27} rotation: {-90deg, 0, 0} scale: {4.88, 0.12, 1.44} color: #2b6383 }
         Trim { position: {x, 6.26, 9.36} scale: {0.14, 1.47, 0.12} }
         for side in [-1, 1] {
-            Cube { position: {x + side * 1.61, 6.5, 4} rotation: {0, 0, side * -17deg} scale: {3.43, 0.22, 11.1} color: steel }
+            Cube { position: {x + side * 1.61, 6.5, 4} rotation: {0, 0, side * -17deg} scale: {3.43, 0.22, 11.1 + side * 0.06} color: steel }
             Pane { position: {x + side * 1.61, 6.63, 2} rotation: {0, 0, side * -17deg} scale: {2.54, 0.08, 4.6} color: #599cb0 }
         }
         Trim { position: {x, 4.52, 4} scale: {5.47, 1.45, 10.1} }
@@ -610,19 +609,7 @@ prefab Fairground : Block {
         Bench { position: {x, 0, 2} }
         Kiosk(canvas: #e94367, fruit: #713e9b) { position: {x, 0, 7} }
     }
-    Cylinder { position: {0, 0.22, 6} scale: {8, 0.44, 8} color: #ea4341 }
-    Cylinder { position: {0, 2, 6} scale: {1.5, 3.2, 1.5} color: #ffb419 }
-    Cone { position: {0, 4.6, 6} scale: {9, 2.4, 9} color: #e93758 }
-    Sphere { position: {0, 5.86, 6} scale: 0.8 color: #ffd44a }
-    for i in 0..8 {
-        Spatial {
-            position: {0, 0, 6}
-            rotation: {0, i * 45deg, 0}
-            Trim { position: {0, 2, 2.7} scale: {0.11, 3.4, 0.11} }
-            Cube { position: {0, 1, 2.7} scale: {1.46, 0.44, 0.78} color: #20bace }
-            Glow { position: {0, 3.44, 4.06} scale: {0.56, 0.25, 0.56} }
-        }
-    }
+    Carousel { position: {0,0,6} }
 }
 
 prefab NetCord : Cube { color: #e6f4f3 NoShadowCast }
@@ -630,15 +617,15 @@ prefab NetCord : Cube { color: #e6f4f3 NoShadowCast }
 prefab Goal : Spatial {
     Trim { position: {0, 1.68, 0} scale: {0.12, 0.12, 2.92} }
     for z in [-1.4, 1.4] {
-        Cylinder { position: {0, 0.84, z} scale: {0.12, 1.68, 0.12} color: #fff0cb }
-        Trim { position: {0.45, 0.04, z} scale: {0.9, 0.08, 0.08} }
+        Cylinder { position: {0, 0.85, z} scale: {0.12, 1.54, 0.12} color: #fff0cb }
+        Trim { position: {0.48, 0.04, z} scale: {0.84, 0.08, 0.08} }
         Trim { position: {0.45, 1.68, z} scale: {0.9, 0.07, 0.07} }
-        Trim { position: {0.9, 0.84, z} scale: {0.07, 1.68, 0.07} }
+        Trim { position: {0.9, 0.86, z} scale: {0.07, 1.56, 0.09} }
         for x in [0.225, 0.45, 0.675] {
-            NetCord { position: {x, 0.84, z} scale: {0.018, 1.68, 0.018} }
+            NetCord { position: {x, 0.865, z} scale: {0.018, 1.57, 0.018} }
         }
         for i in 1..8 {
-            NetCord { position: {0.45, i * 0.21, z} scale: {0.9, 0.018, 0.018} }
+            NetCord { position: {0.45, i * 0.21, z} scale: {0.9, 0.018, 0.028} }
         }
     }
     for i in 0..9 {
@@ -646,32 +633,51 @@ prefab Goal : Spatial {
     }
     for i in 1..14 {
         NetCord { position: {0.9, 0.84, -1.4 + i * 0.2} scale: {0.018, 1.68, 0.018} }
-        NetCord { position: {0.45, 1.68, -1.4 + i * 0.2} scale: {0.9, 0.018, 0.018} }
+        NetCord { position: {0.45, 1.68, -1.4 + i * 0.2} scale: {0.9, 0.018, 0.028} }
     }
     for x in [0.225, 0.45, 0.675] {
         NetCord { position: {x, 1.68, 0} scale: {0.02, 0.02, 2.8} }
     }
 }
 
-prefab FootballGround : Block {
+prefab FootballGround(offset: f32 = 0) : Block {
+    Signal
+    MatchClock: {offset}
+    for i in 0..10 {
+        Person(look: teammate(i)) { Player: {i} }
+    }
+    Sphere {
+        Football
+        scale: 0.26
+        color: #fffdf6
+        for side in [-1,1] {
+            Cube { position: {0,side*0.48,0} scale: {0.24,0.048,0.24} color: #243450 }
+            Cube { position: {side*0.48,0,0} scale: {0.048,0.24,0.24} color: #243450 }
+        }
+    }
     for i in 0..5 {
         Cube { position: {-9 + i * 4, 0.04, 0} scale: {2, 0.08, 12} color: #429c57 }
         Cube { position: {-7 + i * 4, 0.04, 0} scale: {2, 0.08, 12} color: #5fb653 }
     }
-    RoadPaint { position: {0, 0.09, 0} scale: {0.1, 0.018, 11} }
+    RoadPaint { position: {0, 0.09, 0} scale: {0.1, 0.018, 10.9} }
     for turn in [0deg, 180deg] {
         Spatial {
             rotation: {0, turn, 0}
             CourtArc { position: {0, 0.1, 0} scale: {1.5, 1, 1.5} }
-            RoadPaint { position: {0, 0.09, 5.5} scale: {18, 0.018, 0.1} }
-            RoadPaint { position: {9, 0.09, 0} scale: {0.1, 0.018, 11} }
-            RoadPaint { position: {6, 0.09, 0} scale: {0.1, 0.018, 6} }
+            RoadPaint { position: {0, 0.09, 5.5} scale: {18.1, 0.018, 0.1} }
+            RoadPaint { position: {9, 0.09, 0} scale: {0.1, 0.018, 10.9} }
+            RoadPaint { position: {6, 0.09, 0} scale: {0.1, 0.018, 6.1} }
             for z in [-3, 3] {
-                RoadPaint { position: {7.5, 0.09, z} scale: {3, 0.018, 0.1} }
+                RoadPaint { position: {7.5, 0.09, z} scale: {2.9, 0.018, 0.1} }
             }
             Goal { position: {9, 0.08, 0} }
             for i in 0..4 {
                 Cube { position: {0, 0.2 + i * 0.2, 7 + i} scale: {16, 0.4 + i * 0.4, 1} color: #566a87 }
+                for k in 0..6 {
+                    Supporter(look: PEOPLE[(i as u32*7+k as u32*3)%20],pitch: self) {
+                        position: {[-6.85,-5.43,-1.88,1.67,5.15,6.84][k] as f32,0.6+i*0.4,6.94+i}
+                    }
+                }
                 for x in [-6, -2, 2, 6] {
                     Cube { position: {x, 0.5 + i * 0.4, 7 + i} scale: {3.4, 0.2, 0.68} color: #fa5c36 }
                 }
@@ -683,5 +689,4 @@ prefab FootballGround : Block {
             Trim { position: {0, 4.1, 9} rotation: {9deg, 0, 0} scale: {18.5, 0.26, 4.48} }
         }
     }
-    Sphere { position: {0.26, 0.2, 0} scale: 0.24 color: #ffffff }
 }

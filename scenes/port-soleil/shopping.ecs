@@ -1,0 +1,379 @@
+use pedestrian_motion;
+use parking;
+
+// Every store has its own pair of beams. A trailing hold covers the cart
+// and keeps the leaves apart when the next shopper is close behind.
+struct Sensors(until: [f64;4] = [-1;4])
+struct StoreDoor(index: u32)
+tag Customer()
+struct CartLoad(items: u32 = 0, last: u32 = 0)
+struct Parcel(slot: u32, shown: bool = false)
+query Customers(p: Transform3d, Customer, (ChildOf, as shop))
+query ShopDoors(d: StoreDoor, s: Signal, (ChildOf, as shop))
+query Carts(w: Walker, load: CartLoad)
+query Parcels(part: Parcel, p: Transform3d, (DrivenBy, as buyer))
+
+system OpenShops after PlaceVisitors {
+    let now = time.elapsed.seconds();
+    for p, shop in Customers {
+        if p.scale.x > 0 && abs(p.position.z-1) < 2.45 {
+            mut lane = 0u32;
+            if p.position.x > 0 { lane = 1; }
+            if abs(p.position.x) > 5.2 { lane += 2; }
+            if let sensor = shop[Sensors] { sensor.until[lane] = now+0.67; }
+        }
+    }
+    let step = time.delta.seconds() as f32*2.35;
+    for d, &mut s, shop in ShopDoors {
+        if let sensor = shop[Sensors] {
+            if sensor.until[d.index] > now { s.value = min(1,s.value+step); }
+            else { s.value = max(0,s.value-step); }
+        }
+    }
+}
+
+// Trips start at different points around the loop. Seed the items
+// already collected by customers placed beyond the displays.
+system StockCarts in Startup after OpenFootpaths {
+    for w, &mut load in Carts {
+        mut i = 0u32;
+        while i <= w.leg {
+            let point = WALK_LEGS[WalkRoute.Mall][i].point;
+            if point.visit == Visit.Pick && will_stop(point,w.seed+i) { load.items += 1; }
+            if point.visit == Visit.Unload { load.items = 0; }
+            i += 1;
+        }
+    }
+}
+
+system FillCarts every DRIVE_PERIOD after WalkCity {
+    for w, &mut load in Carts {
+        if w.activity == Visit.Pick && w.leg != load.last && w.hold < 1.4 {
+            load.items += 1;
+            load.last = w.leg;
+        }
+        if w.activity == Visit.Unload && w.hold < 1.5 {
+            load.items = 0;
+            load.last = 0;
+        }
+    }
+    for &mut part, &mut p, buyer in Parcels {
+        if let load = buyer[CartLoad] {
+            let visible = part.slot < load.items;
+            if visible != part.shown {
+                part.shown = visible;
+                if visible { p.scale = Vec3 {1,1,1}; }
+                else { p.scale = Vec3 {}; }
+            }
+        }
+    }
+}
+
+// A module spans 5.2 m. The posts belong to the facade, so neighbouring
+// frames never draw over one another. The moving track sits in front of
+// the sidelights, with a continuous seal behind the meeting edges.
+prefab SlidingDoors(index: u32, paint: Color) : Spatial {
+    StoreDoor: {index}
+    Signal: {1}
+    Cube { position: {0,2.52,0} scale: {4.99,0.28,0.45} color: paint }
+    Pane { position: {0,2.48,0.26} scale: {0.34,0.16,0.12} }
+    Glow { position: {0,2.47,0.33} scale: {0.11,0.055,0.04} }
+    for side in [-1,1] {
+        Pane { position: {side*1.82,1.19,-0.05} scale: {1.38,2.38,0.1} color: #215476 }
+        Trim { position: {side*1.18,1.2,-0.056} scale: {0.142,2.4,0.15} }
+        Spatial {
+            position: {side*0.59,1.2,0.125}
+            Slide: {{side*1.2,0,0}} Range: {} (DrivenBy,self)
+            Pane { position: {side*0.034,0.11,0} scale: {1.112,2.18,0.082} color: #4194ac }
+            Trim { position: {-side*0.556,0.11,0} scale: {0.068,2.18,0.13} }
+            Trim { position: {0,-1.09,0} scale: {1.18,0.22,0.15} }
+            Trim { position: {side*0.034,-0.08,0} scale: {1.074,0.085,0.137} }
+            Cube { position: {side*0.034,-0.2,0} scale: {1.074,0.065,0.137} color: paint }
+            for i in 0..3 {
+                Trim { position: {side*(-0.19+i*0.22),0.17,0.058} scale: {0.087,0.087,0.034} }
+            }
+        }
+    }
+    Spatial {
+        Slide: {{-1.2,0,0}} Range: {} (DrivenBy,self)
+        Cube { position: {0,1.2,0.041} scale: {0.055,2.38,0.03} color: #153247 }
+    }
+}
+
+prefab Trolley : Spatial {
+    Trim { position: {0,0.99,0.39} scale: {0.64,0.059,0.058} color: #ec5943 }
+    Pane { position: {0,0.16,0.91} scale: {0.54,0.06,0.73} color: #536579 }
+    Trim { position: {0,0.51,0.92} scale: {0.61,0.052,0.78} color: #b7cfd2 }
+    for side in [-1,1] {
+        Trim { position: {side*0.272,0.57,0.5} rotation: {-14deg,0,0} scale: {0.043,0.87,0.043} color: #8ca4aa }
+        Trim { position: {side*0.272,0.32,1.18} scale: {0.043,0.32,0.043} color: #8ca4aa }
+        for y in [0.61,0.74,0.87] {
+            Trim { position: {side*0.3,y,0.92} scale: {0.03,0.042,0.76} color: #91b6be }
+            Trim { position: {0,y,0.92+side*0.38} scale: {0.56,0.042,0.03} color: #91b6be }
+        }
+        for z in [0.54,0.93,1.3] {
+            Trim { position: {side*0.3,0.7,z} scale: {0.063,0.406,0.064} color: #91b6be }
+        }
+        for z in [0.6,1.22] {
+            Cylinder { position: {side*0.23,0.082,z} rotation: {0,0,90deg} scale: {0.164,0.077,0.164} color: #273446 }
+        }
+    }
+}
+
+prefab CartShopper(const look: Look, seed: u32) : Pedestrian(look: look,seed: seed) {
+    Customer
+    CartLoad: {}
+    Trolley {}
+    for i in 0..4 {
+        Spatial {
+            position: {-0.135+(i%2)*0.27,0.54,0.74+(i as u32/2) as f32*0.35}
+            Parcel: {i}
+            (DrivenBy,self)
+            scale: 0
+            Cube { position: {0,0.19,0} scale: {0.24,0.38,0.29} color: [#ee6941,#6cae49,#e6a848,#3a77c5][i] }
+            Trim { position: {0,0.27,0} scale: {0.25,0.067,0.3} }
+        }
+    }
+}
+
+// The back panel owns the entire rear face. Everything between the
+// uprights starts at its inside face, including the plinth and shelves.
+const RACK_INSIDE: f32 = -0.28;
+const RACK_FRONT: f32 = 0.36;
+prefab Display(tint: Color, goods: Color) : Spatial {
+    Cube { position: {0,0.81,RACK_INSIDE-0.05} scale: {3.8,1.62,0.1} color: #526371 }
+    Cube { position: {0,0.085,0.02} scale: {3.8,0.17,0.6} color: #755442 }
+    for x in [-1.94,1.94] {
+        Cube { position: {x,0.81,0} scale: {0.08,1.62,0.82} color: tint }
+    }
+    for y in [0.2,0.67,1.14] {
+        Trim { position: {0,y,(RACK_INSIDE+RACK_FRONT)/2} scale: {3.8,0.06,RACK_FRONT-RACK_INSIDE} }
+        Cube { position: {0,y,RACK_FRONT+0.025} scale: {3.8,0.092,0.05} color: tint }
+        for k in 0..4 {
+            Trim { position: {-1.41+k*0.94,y,RACK_FRONT+0.065} scale: {0.26,0.063,0.03} }
+        }
+    }
+    for i in 0..8 {
+        Spatial {
+            position: {-1.645+i*0.47,0,0.085}
+            Cube { position: {0,0.41,0} scale: {0.4,0.36,0.41} color: [goods,tint,#edb541][i%3] }
+            Trim { position: {0,0.43,0.22} scale: {0.26,0.15,0.03} }
+            Cylinder { position: {0,0.85,0} scale: {0.34,0.3,0.34} color: [#c24548,#639752,tint][i%3] }
+            Trim { position: {0,1.014,0} scale: {0.31,0.028,0.31} }
+            Cylinder { position: {0,1.32,0} scale: {0.274,0.3,0.274} color: [tint,goods,#e59733][i%3] }
+            Cylinder { position: {0,1.51,0} scale: {0.146,0.08,0.146} color: #f9edd8 }
+        }
+    }
+    Cube { position: {0,1.69,0} scale: {3.98,0.14,0.84} color: tint }
+}
+
+prefab ShopLights : Spatial {
+    for x in [-7,0,7] {
+        Cube { position: {x,3.55,0} scale: {4.6,0.12,0.49} color: #283f55 }
+        Glow { position: {x,3.47,0} scale: {4.37,0.06,0.33} color: #fff4cd }
+        for side in [-1,1] {
+            Trim { position: {x+side*1.8,3.71,0} scale: {0.045,0.22,0.045} }
+        }
+    }
+    PointLight { position: {0,3.17,0} color: #ffe4ba intensity: 1.35 range: 3.7 }
+}
+
+prefab Checkout(paint: Color) : Spatial {
+    Cube { position: {0,0.43,0} scale: {0.76,0.86,2.35} color: paint }
+    Trim { position: {0,0.87,0} scale: {0.84,0.074,2.39} }
+    Pane { position: {0,0.93,-0.33} scale: {0.7,0.06,1.61} color: #293448 }
+    for z in [-1.02,-0.35,0.33] {
+        Trim { position: {0,0.972,z} scale: {0.69,0.024,0.035} }
+    }
+    Cube { position: {0,0.97,0.77} scale: {0.61,0.13,0.49} color: #405669 }
+    Glow { position: {0,1.044,0.77} scale: {0.42,0.024,0.055} color: #f84731 }
+    Pane { position: {0.24,1.19,0.21} scale: {0.075,0.52,0.08} }
+    Spatial {
+        position: {0.24,1.43,0.21}
+        rotation: {0,0,12deg}
+        Pane { scale: {0.085,0.38,0.53} color: #24354b }
+        Cube { position: {0.06,0,0} scale: {0.035,0.31,0.46} color: #6bc8c2 }
+        for y in [-0.08,0,0.08] {
+            Trim { position: {0.09,y,0} scale: {0.025,0.036,0.33} }
+        }
+    }
+    Pane { position: {-0.33,1.035,0.13} rotation: {0,0,-36deg} scale: {0.125,0.25,0.23} }
+    Trim { position: {0.32,1.59,1.06} scale: {0.053,1.41,0.056} }
+    Cube { position: {0.32,2.35,1.06} scale: {0.55,0.52,0.15} color: #198260 }
+    Trim { position: {0.32,2.35,1.15} scale: {0.1,0.31,0.048} }
+}
+
+prefab ShopFront(const extra: f32, const depth: f32, paint: Color, const opening: f32 = 0) : Pavement(extra: extra,opening: opening) {
+    Sensors: {}
+    Sales: {}
+    SlidingDoors(index: 0,paint: #23956d) { position: {-2.6,0,1} }
+    SlidingDoors(index: 1,paint: #e65a39) { position: {2.6,0,1} }
+    for x in [-10.4,-5.2,0,5.2,10.4] {
+        Cube { position: {x,1.34,1} scale: {0.26,2.68,0.53} color: #253d53 }
+        Trim { position: {x,1.33,1.285} scale: {0.13,2.66,0.065} }
+    }
+    Cube { position: {0,1.91,1-depth} scale: {21.71,3.82,0.39} color: paint }
+    Cube { position: {0,0.013,1.08-depth*0.5} scale: {20.96,0.026,depth+0.16} color: #f2e6cf }
+    Trim { position: {0,3.25,1} scale: {21.89,1.2,0.55} }
+    Cube { position: {0,3.92,1-depth*0.5} scale: {22.08,0.24,depth+0.74} color: #e8dfc7 }
+    for x in [-10.88,10.88] {
+        Cube { position: {x,4.16,1-depth*0.5} scale: {0.27,0.26,depth+0.7} color: paint }
+    }
+    for z in [1.22,0.78-depth] {
+        Cube { position: {0,4.16,z} scale: {21.49,0.26,0.26} color: paint }
+    }
+    for z in [-2.4,-7.65] { ShopLights { position: {0,0,z} } }
+    for x in [-5.2,0,5.2] {
+        Cube { position: {x,2.27,1.19-depth} scale: {4.94,0.93,0.16} color: #263f56 }
+        Cube { position: {x,2.28,1.29-depth} scale: {4.7,0.68,0.08} color: paint }
+        for i in 0..4 {
+            Trim { position: {x-1.32+i*0.88,2.28,1.34-depth} scale: {0.57,0.29,0.04} }
+        }
+    }
+    Cube { position: {0,2.76,1.82} scale: {21.98,0.235,2.18} color: paint }
+    for side in [-1,1] {
+        Cube { position: {side*10.64,1.91,1-depth*0.5} scale: {0.32,3.82,depth} color: paint }
+        Cube { position: {side*10.64,1.35,1.08} scale: {0.35,2.7,0.27} color: paint }
+        Cube { position: {side*10.37,2.04,1-depth*0.5} scale: {0.25,0.28,depth-0.8} color: #edac48 }
+        for x in [5.2,10.4] {
+            Cube { position: {side*x,2.16,1.63} rotation: {36deg,0,0} scale: {0.09,1.22,0.11} color: #33475b }
+        }
+        for x in [1.71,2.3,2.89,3.48] {
+            Glow { position: {side*x,2.62,2.56} scale: {0.36,0.08,0.23} }
+        }
+    }
+    // Checkout belt, scanner, and cashier facing the outgoing lane.
+    Checkout(paint: paint) { position: {3.48,0.03,-1.98} }
+    Person(look: PEOPLE[11]) { Merchant: {0} position: {4.39,0.03,-1.98} rotation: {0,-90deg,0} }
+}
+
+prefab Boutique(origin: Vec3, x: f32, z: f32, const offset: u32, paint: Color, goods: Color)
+    : ShopFront(extra: 0,depth: 11,paint: paint) {
+    position: {x,0,z}
+    Circuit: {WalkRoute.Shop,6,x,z}
+    PoolOrigin: {origin}
+    for i in 0..6 {
+        Pedestrian(look: PEOPLE[(i as u32*7+offset)%20],seed: (i as u32+offset)*193+17) { Customer }
+    }
+    for side in [-1,1] {
+        Display(tint: paint,goods: goods) { position: {side*6.74,0.03,-4.88} rotation: {0,-side*90deg,0} }
+        Palm { position: {side*8.5,0,5.6} }
+        Bench { position: {side*7.7,0,8.35} }
+        Pane { position: {side*7.8,1.33,1} scale: {5.01,2.66,0.17} color: #326e8a }
+        Trim { position: {side*7.8,1.34,1.11} scale: {0.09,2.68,0.095} }
+        Cube { position: {side*7.8,0.32,1.13} scale: {4.94,0.64,0.19} color: paint }
+        Display(tint: goods,goods: paint) { position: {side*5.12,0.03,-8.34} }
+        Display(tint: paint,goods: goods) { position: {side*9.25,0.03,-4.88} rotation: {0,-side*90deg,0} }
+        for i in 0..3 {
+            Spatial {
+                position: {side*4.83,4.25,-1.55-i*3.1}
+                Trim { scale: {7.87,0.35,2.84} }
+                Pane { position: {0,0.19,0} scale: {7.62,0.09,2.56} color: #4989a1 }
+                for k in 0..5 { Trim { position: {-3.04+k*1.52,0.26,0} scale: {0.096,0.066,2.59} } }
+            }
+        }
+    }
+    Display(tint: goods,goods: paint) { position: {0,0.03,-8.32} }
+    Display(tint: paint,goods: goods) { position: {0,0.03,-4.85} }
+    Cube { position: {0,3.54,1.39} scale: {6.22,1.08,0.38} color: paint }
+    for i in 0..5 {
+        Trim { position: {-2+i,3.56,1.61} rotation: {0,0,25deg} scale: {0.58,0.64,0.08} }
+    }
+}
+
+prefab ShoppingCentre(city: entity,origin: Vec3, x: f32, z: f32) : ShopFront(extra: 32,depth: 27,paint: #167f92,opening: 4.48) {
+    position: {x,0,z}
+    Circuit: {WalkRoute.Mall,15,x,z}
+    PoolOrigin: {origin}
+    for i in 0..15 {
+        CartShopper(look: PEOPLE[(i as u32*7+4)%20],seed: (i as u32+3)*193+17) {}
+    }
+    ParkingLot: {}
+    District: {city}
+    CarPark {}
+    // Collection shelves beside the cart return, clear of the turn.
+    for x in [-4.96,3.96] {
+        Cube { position: {x,0.48,5.91} scale: {0.82,0.91,2.34} color: #216880 }
+        Trim { position: {x,0.96,5.91} scale: {0.93,0.11,2.43} }
+        for z in [5.26,5.93,6.6] {
+            Cube { position: {x,1.23,z} scale: {0.47,0.44,0.51} color: #ce9657 }
+            Trim { position: {x,1.46,z} scale: {0.11,0.025,0.53} }
+        }
+    }
+    ParkingFleet(shop: self) { position: {-x,0,-z} }
+    LotVisitor(look: PEOPLE[13],bay: 0) {}
+    LotVisitor(look: PEOPLE[2],bay: 1) {}
+    SlidingDoors(index: 2,paint: #b27629) { position: {-7.8,0,1} }
+    SlidingDoors(index: 3,paint: #b27629) { position: {7.8,0,1} }
+    for z in [-12.9,-18.15,-23.4] { ShopLights { position: {0,0,z} } }
+    // Raised skylight with a continuous curb, ridge and glazing bars.
+    Cube { position: {0,4.51,-12.5} scale: {13.64,0.94,21.94} color: #1d5e75 }
+    for side in [-1,1] {
+        Spatial {
+            position: {side*3.54,5.54,-12.5}
+            rotation: {0,0,-side*11deg}
+            Pane { scale: {7.14,0.25,22.26} color: #58aabd }
+            for z in [-11,-8.25,-5.5,-2.75,0,2.75,5.5,8.25,11] {
+                Trim { position: {0,0.15,z} scale: {7.12,0.14,0.16} }
+            }
+            for x in [-2.4,0,2.4] {
+                Cube { position: {x,0.135,0} scale: {0.1,0.056,22.17} color: #d3ecdf }
+            }
+        }
+    }
+    Trim { position: {0,6.21,-12.5} scale: {0.4,0.44,22.55} }
+    for z in [-23.53,-1.47] {
+        TriangularPrism { position: {0,5.58,z} rotation: {-90deg,0,0} scale: {14.2,0.27,1.42} color: #23657b }
+    }
+    // The two galleries flank the raised roof.
+    for side in [-1,1] {
+        Cube { position: {side*9.15,5.42,-12.5} scale: {3.4,2.76,22.5} color: #e6b678 }
+        Trim { position: {side*9.15,6.94,-12.5} scale: {3.83,0.28,22.66} }
+        for z in [-5,-12.5,-20] {
+            Pane { position: {side*10.86,5.32,z} scale: {0.11,1.75,6.83} }
+        }
+        Display(tint: #ffb638,goods: #cb4e44) { position: {side*7.8,0.03,-2.94} }
+        for z in [-5.7,-9.74,-13.78,-17.82] {
+            Display(tint: #3a96ae,goods: #ff9557) { position: {side*9.04,0.03,z} rotation: {0,-side*90deg,0} }
+        }
+        for z in [-9,-16] {
+            Display(tint: #ef9346,goods: #874976) { position: {side*5.92,0.03,z} rotation: {0,side*90deg,0} }
+        }
+        for z in [-4,-11,-18,-25] {
+            Trim { position: {side*10.89,3.44,z} scale: {0.36,6.88,0.47} }
+        }
+        for x in [2.28,5.4] {
+            Tree { position: {side*x,0.03,-19.35} scale: 0.67 }
+        }
+        Palm { position: {side*10.3,0,3.28} }
+    }
+    for x in [-6,-2,2,6] {
+        Display(tint: #cf5159,goods: #f5ad32) { position: {x,0.03,-23.05} }
+    }
+    for k in 0..3 {
+        Spatial {
+            position: {0,0.03,-8.42-k*3.79}
+            Cube { position: {0,0.37,0} scale: {7,0.74,1.78} color: #ab6646 }
+            for z in [-0.86,0.86] { Trim { position: {0,0.91,z} scale: {7,0.32,0.09} } }
+            for i in 0..7 {
+                Cube { position: {-2.94+i*0.98,0.83,0} scale: {0.9,0.28,1.51} color: #704336 }
+                for z in [-0.47,0,0.47] {
+                    Sphere { position: {-3.14+i*0.98,1.014,z} scale: 0.38 color: [#eb6a37,#b6ce59,#fecc39,#a14d68][(i+k)%4] }
+                    Sphere { position: {-2.73+i*0.98,1.04,z} scale: 0.36 color: [#ff8745,#77a852,#ffac27,#733780][(i+k)%4] }
+                }
+            }
+        }
+    }
+    Trim { position: {0,4.32,-25} scale: {21.44,0.52,2.64} }
+    Cube { position: {0,4.27,0.62} scale: {22.51,1.02,3.71} color: #175470 }
+    Trim { position: {0,4.87,0.62} scale: {22.86,0.22,3.98} }
+    // Sunburst over the entrance.
+    Cylinder { position: {0,4.62,2.67} rotation: {90deg,0,0} scale: {2.13,0.33,2.13} color: #ffb738 }
+    for i in 0..12 {
+        Spatial {
+            position: {0,4.62,2.67}
+            rotation: {0,0,i*30deg}
+            Glow { position: {0,1.34,0} scale: {0.14,0.43,0.13} }
+        }
+    }
+}

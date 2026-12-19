@@ -60,7 +60,7 @@ prefab Bridge(index: f32) : Spatial {
             }
             for i in 0..6 {
                 for side in [-1, 1] {
-                    Girder { position: {-2.9 + i * 1.16 + side * 0.29, 4.695, 2.67} rotation: {0, 0, side * 47.6deg} scale: {0.1, 0.79, 0.15} }
+                    Girder { position: {-2.9 + i * 1.16 + side * 0.29, 4.695, 2.67} rotation: {0, 0, side * 47.6deg} scale: {0.1, 0.79, 0.15 + side * 0.02} }
                 }
             }
             Cube { position: {-2.6, 0.46, 2.66} scale: {0.3, 0.92, 0.32} color: #344356 }
@@ -95,7 +95,7 @@ prefab MovingSpan(const driver: entity) : Spatial {
             }
             for i in [-1, 1] {
                 Girder { position: {0, 0.63, i * 1.65} rotation: {i * 46.6deg, 0, 0} scale: {0.13, 1.51, 0.13} }
-                Girder { position: {0, 0.63, i * 0.55} rotation: {i * -46.6deg, 0, 0} scale: {0.13, 1.51, 0.13} }
+                Girder { position: {0, 0.63, i * 0.55} rotation: {i * -46.6deg, 0, 0} scale: {0.13 + i * 0.02, 1.51, 0.13} }
             }
         }
     }

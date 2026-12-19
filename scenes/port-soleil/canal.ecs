@@ -63,17 +63,17 @@ prefab WaterTaxi(hull: Color, const shift: f32 = 0, height: f32 = 0.025, tilt: f
             }
         }
         for side in [-1, 1] {
-            Trim { position: {0.4, 1.29, side * 0.9} scale: {4, 0.05, 0.06} }
+            Trim { position: {0.4, 1.29, side * 0.9} scale: {3.88, 0.05, 0.09} }
             Pane { position: {0, 0.21, side * 1.01} scale: {6.04, 0.11, 0.09} color: #263545 }
             for x in [-2.9, -1.74] {
-                Trim { position: {x, 0.74, side * 0.92} scale: {0.06, 0.6, 0.06} }
+                Trim { position: {x, 0.715, side * 0.92} scale: {0.06, 0.55, 0.06} }
             }
             Trim { position: {-2.32, 1.02, side * 0.92} scale: {1.23, 0.06, 0.06} }
             Torus { position: {-2.32, 0.81, side * 0.99} rotation: {90deg, 0, 0} scale: 0.61 color: #ff671d }
             for x in [-1.05, 1.84] {
                 Cylinder { position: {x, 0.35, side * 1.09} scale: {0.21, 0.51, 0.21} color: #fff3d8 }
             }
-            Trim { position: {side * 2 + 0.4, 0.99, 0} scale: {0.08, 1.1, 0.07} }
+            Trim { position: {side * 2 + 0.4, 0.99, 0} scale: {0.08, 1.04, 0.07} }
         }
         for x in [-0.85, 0.41] {
             Trim { position: {x, 1.73, 0} scale: {1.07, 0.09, 1.26} }

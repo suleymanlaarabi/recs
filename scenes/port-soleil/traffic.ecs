@@ -10,7 +10,7 @@ struct Travel(road: entity, leader: entity, next: entity, lock: entity,
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
 query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, (ChildOf, as pool))
-query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service)
+query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service, trip: ?ParkingTrip)
 query Transfers(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service)
 
 prefab Vehicle(size: f32, cruise: f32, power: f32) : Spatial {
@@ -64,7 +64,7 @@ fn choose(t: &mut Travel, v: &mut Driver, line: i32) {
 }
 
 query Bridges(id: entity, span: Span, (ChildOf, as group))
-system Dispatch in Startup after ConnectRoads {
+system Dispatch in Startup after ConnectParking {
     for station, s, group in Stations {
         if let region = group[District] {
             if let lane = road_at(region.city, s.x, s.z, s.dir)[RoadLane] {
@@ -94,7 +94,7 @@ system Dispatch in Startup after ConnectRoads {
                     t.road = road_at(region.city, a.x, a.z, a.dir);
                     t.s = 22;
                 } else {
-                    // A coprime stride distributes the first 482 cars one per lane.
+                    // A coprime stride distributes one car per lane before reusing lanes.
                     t.road = net.roads[(net.cars * 197) % net.count];
                     t.s = 15 + (v.seed % 5) as f32 * 0.32;
                     if net.cars >= net.count { t.s = 8; }
@@ -260,7 +260,10 @@ system Drive every DRIVE_PERIOD {
         update_signals(second);
         next_signal = second + 1;
     }
-    for &mut t, v, &mut lamps, &mut service in Drivers {
+    for &mut t, v, &mut lamps, &mut service, trip in Drivers {
+        if let visit = trip {
+            if visit.stage != ParkingStage.Road { continue; }
+        }
         if let lane, seg, signal = t.road[RoadLane, Segment, Signal] {
             let d = seg.dir;
             let front = t.s + v.half;
@@ -283,6 +286,21 @@ system Drive every DRIVE_PERIOD {
                         board(&mut b, lane.station, traffic_clock, v.seed, step);
                         departing = b.wait > b.dwell - 0.9 || b.served;
                     }
+                }
+            }
+            // Visitors circulate clockwise around the two-block centre.
+            // Keep the lane leader and signal checks on the whole approach.
+            mut entering = false;
+            if let visit = trip {
+                route = -1;
+                if !t.committed {
+                    t.turn = 1;
+                    if (seg.z == 12 && d == Dir.North) || (seg.z == 10 && d == Dir.South) { t.turn = 0; }
+                    t.next = outgoing(lane.end,turned(d,t.turn));
+                }
+                if let lot = visit.shop[ParkingLot] {
+                    entering = t.road == lot.road && t.s < DRIVE_IN && lot.busy == road_end;
+                    if entering { limit = min(limit,2.4); }
                 }
             }
             mut leader_back: f32 = 200;
@@ -370,6 +388,7 @@ system Drive every DRIVE_PERIOD {
             lamps.blink = 0;
             if remaining < 13 { lamps.blink = t.turn; }
             if departing { lamps.blink = -1; }
+            if entering { lamps.blink = 1; }
             let end_s = line + path_length(t.turn);
             if t.s >= end_s {
                 t.lock = lane.end;

@@ -2,10 +2,10 @@ use road_network;
 
 // Local +Z is forward. Each stop describes what to do before leaving it.
 // Circuits have separate pavements and no overtaking or intersecting paths.
-enum Visit { Walk, Cross, Browse, Watch, Wave, Sit, Ride }
+enum Visit { Walk, Cross, Browse, Watch, Wave, Sit, Ride, Pick, Pay, Unload }
 struct Waypoint(x: f32, z: f32, visit: Visit = Visit.Walk, face: f32 = 0, duration: f32 = 0,
-                arm: Dir = Dir.East, height: f32 = 0, counter: u32 = 0)
-enum WalkRoute { Square, Station, Market, Quay, Wheel, Hall, Avenue, Canal }
+                arm: Dir = Dir.East, height: f32 = 0, counter: u32 = 0, required: bool = false)
+enum WalkRoute { Square, Station, Market, Quay, Wheel, Hall, Avenue, Canal, Mall, Shop, Stadium }
 
 const SQUARE_COUNT = 18u32;
 const SQUARE_WALK: [Waypoint; SQUARE_COUNT] = [
@@ -98,8 +98,44 @@ const CANAL_WALK: [Waypoint; CANAL_COUNT] = [
     Waypoint {-8,11.27,Visit.Watch,0,4}, Waypoint {-10.65,11.27}
 ];
 
+// Carts always pass the till and unload at the collection point. Pick stops
+// keep the cart pointed down the aisle with the shelf on the same side.
+const MALL_COUNT = 17u32;
+const MALL_WALK: [Waypoint; MALL_COUNT] = [
+    Waypoint {-2.6,6.1}, Waypoint {-2.6,-3.3}, Waypoint {-3.7,-4.4},
+    Waypoint {-7,-4.4}, Waypoint {-8,-5.4},
+    Waypoint {-8,-9,Visit.Pick,180deg,3}, Waypoint {-8,-16,Visit.Pick,180deg,3.8},
+    Waypoint {-8,-21}, Waypoint {-7,-22}, Waypoint {x: 0,z: -22,visit: Visit.Pick,face: 90deg,duration: 3.3,required: true},
+    Waypoint {7,-22}, Waypoint {8,-21}, Waypoint {8,-12,Visit.Pick,0,3.6},
+    Waypoint {8,-6}, Waypoint {2.6,-4.4}, Waypoint {2.6,-2.3,Visit.Pay,0,3.2},
+    Waypoint {2.6,6.1,Visit.Unload,0,3.4}
+];
+const SHOP_COUNT = 11u32;
+const SHOP_WALK: [Waypoint; SHOP_COUNT] = [
+    Waypoint {-2.6,8}, Waypoint {-2.6,-3}, Waypoint {-5.6,-3},
+    Waypoint {-5.6,-5,Visit.Browse,-90deg,3}, Waypoint {-5.6,-7.2},
+    Waypoint {0,-7.2,Visit.Browse,180deg,4}, Waypoint {5.6,-7.2},
+    Waypoint {5.6,-4,Visit.Browse,90deg,2.7}, Waypoint {2.6,-4}, Waypoint {2.6,-2,Visit.Pay,0,2.4},
+    Waypoint {2.6,8}
+];
+
+// Round the outside of the stands, stepping in beside the first row
+// for a clear view of play. The goal nets end at |x| = 9.9.
+const STADIUM_COUNT = 16u32;
+const STADIUM_WALK: [Waypoint; STADIUM_COUNT] = [
+    Waypoint {-10.65,-11.14}, Waypoint {-10.65,-8.2},
+    Waypoint {-8.66,-6.18,Visit.Watch,55deg,6}, Waypoint {-10.8,-3.8},
+    Waypoint {-10.8,3.8}, Waypoint {-8.66,6.18,Visit.Wave,124deg,3},
+    Waypoint {-10.65,8.2}, Waypoint {-10.65,11.14},
+    Waypoint {10.65,11.14}, Waypoint {10.65,8.2},
+    Waypoint {8.66,6.18,Visit.Watch,-124deg,7}, Waypoint {10.8,3.8},
+    Waypoint {10.8,-3.8}, Waypoint {8.66,-6.18,Visit.Wave,-55deg,3},
+    Waypoint {10.65,-8.2}, Waypoint {10.65,-11.14}
+];
+
 const WALK_COUNTS: [u32; WalkRoute] = [SQUARE_COUNT, STATION_COUNT, MARKET_COUNT, QUAY_COUNT,
-                                       WHEEL_COUNT, HALL_COUNT, AVENUE_COUNT, CANAL_COUNT];
+                                       WHEEL_COUNT, HALL_COUNT, AVENUE_COUNT, CANAL_COUNT, MALL_COUNT,
+                                       SHOP_COUNT, STADIUM_COUNT];
 const fn foot_stop(route: WalkRoute, i: u32) -> Waypoint {
     match route {
         Square => return SQUARE_WALK[i],
@@ -110,6 +146,9 @@ const fn foot_stop(route: WalkRoute, i: u32) -> Waypoint {
         Hall => return HALL_WALK[i],
         Avenue => return AVENUE_WALK[i],
         Canal => return CANAL_WALK[i],
+        Mall => return MALL_WALK[i],
+        Shop => return SHOP_WALK[i],
+        Stadium => return STADIUM_WALK[i],
     }
 }
 
@@ -135,9 +174,10 @@ const fn plan_leg(route: WalkRoute, i: u32) -> FootLeg {
     return FootLeg {a, x/distance, z/distance, (b.height-a.height)/distance,
                     atan2(x,z), start, distance};
 }
+const ROUTE_COUNT = WalkRoute.Stadium as u32 + 1;
 const MAX_WALK_LEGS = 18u32;
 const WALK_LEGS: [[FootLeg; MAX_WALK_LEGS]; WalkRoute] = [
-    for r in 0..8 { [for i in 0..MAX_WALK_LEGS { plan_leg(r as WalkRoute, i) }] }
+    for r in 0..ROUTE_COUNT { [for i in 0..MAX_WALK_LEGS { plan_leg(r as WalkRoute, i) }] }
 ];
 
 struct WalkLength(lap: f32, pavement: f32)
@@ -155,4 +195,4 @@ const fn walk_length(route: WalkRoute) -> WalkLength {
     }
     return WalkLength {lap, pavement};
 }
-const WALK_LENGTHS: [WalkLength; WalkRoute] = [for r in 0..8 { walk_length(r as WalkRoute) }];
+const WALK_LENGTHS: [WalkLength; WalkRoute] = [for r in 0..ROUTE_COUNT { walk_length(r as WalkRoute) }];

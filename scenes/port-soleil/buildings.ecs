@@ -5,6 +5,13 @@ prefab Pane : Cube { color: #236087 NoShadowCast }
 prefab Trim : Cube { color: #fff0cb }
 prefab Glow : Cube { color: #ffce75 Bloom: {color: #ffb74c, intensity: 0.62} NoShadowCast }
 
+// The origin is the eave. The gable starts where the fascia ends,
+// with a projecting lip at both ends, even in a row of joined bays.
+prefab GabledRoof(span: f32, depth: f32, rise: f32, fascia: f32, tile: Color) : Spatial {
+    Trim { position: {0, -fascia * 0.5, 0} scale: {span, fascia, depth + 0.16} }
+    TriangularPrism { position: {0, rise * 0.5, 0} rotation: {-90deg, 0, 0} scale: {span, depth, rise} color: tile }
+}
+
 // One floor spans two local units, about three metres.
 tag Occupied()
 query Rooms(light: Bloom, tint: Color, Occupied)
@@ -18,14 +25,14 @@ prefab Room : Cube {
 
 // Origin at the threshold. The door opens toward local +Z.
 prefab Entrance : Spatial {
-    Cube { position: {0, 0.81, 0.07} scale: {1.72, 1.62, 0.17} color: #203348 }
+    Cube { position: {0, 0.84, 0.07} scale: {1.72, 1.54, 0.17} color: #203348 }
     for side in [-1, 1] {
         Pane { position: {side * 0.39, 0.87, 0.17} scale: {0.7, 1.27, 0.05} color: #478aaa }
         Trim { position: {side * 0.11, 0.72, 0.23} scale: {0.047, 0.42, 0.08} }
-        Trim { position: {side * 0.88, 0.83, 0.11} scale: {0.1, 1.66, 0.3} }
+        Trim { position: {side * 0.88, 0.84, 0.11} scale: {0.1, 1.54, 0.3} }
     }
-    Trim { position: {0, 1.66, 0.18} scale: {1.96, 0.1, 0.5} }
-    Cube { position: {0, 0.035, 0.39} scale: {1.96, 0.07, 0.81} color: #897b70 }
+    Trim { position: {0, 1.66, 0.2} scale: {1.96, 0.1, 0.5} }
+    Cube { position: {0, 0.035, 0.43} scale: {1.96, 0.07, 0.86} color: #897b70 }
 }
 
 prefab Solar : Spatial {
@@ -39,20 +46,20 @@ prefab Solar : Spatial {
         Cube { scale: {3.68, 0.14, 1.87} color: #abbac8 }
         Pane { position: {0, 0.08, 0} scale: {3.54, 0.04, 1.74} color: #164277 }
         for i in 0..7 {
-            Pane { position: {-1.32 + i * 0.44, 0.11, 0} scale: {0.023, 0.026, 1.74} color: #7797b7 }
+            Pane { position: {-1.32 + i * 0.44, 0.11, 0} scale: {0.023, 0.026, 1.7} color: #7797b7 }
         }
         for z in [-0.43, 0, 0.43] {
-            Pane { position: {0, 0.11, z} scale: {3.54, 0.026, 0.024} color: #7797b7 }
+            Pane { position: {0, 0.123, z} scale: {3.51, 0.048, 0.024} color: #7797b7 }
         }
     }
 }
 
 // Mount on a wall facing local +Z, centered on the opening.
 prefab Casement : Spatial {
-    Trim { position: {0, 0.32, 0.18} scale: {1.42, 0.065, 0.08} NoShadowCast }
+    Trim { position: {0, 0.32, 0.17} scale: {1.42, 0.065, 0.086} NoShadowCast }
     Trim { position: {0, 0, 0.035} scale: {1.58, 1.43, 0.1} }
     Pane { position: {0, 0, 0.09} scale: {1.36, 1.22, 0.08} }
-    Trim { position: {0, 0, 0.18} scale: {0.085, 1.26, 0.08} NoShadowCast }
+    Trim { position: {0, 0, 0.19} scale: {0.085, 1.26, 0.16} NoShadowCast }
     Trim { position: {0, -0.69, 0.14} scale: {1.73, 0.13, 0.45} }
 }
 
@@ -80,7 +87,7 @@ prefab Flats(const floors: u32, paint: Color, awning: Color = #ec4940) : Spatial
                 for x in [-3, -1, 1, 3] {
                     Casement { position: {x, 3 + i * 2, 4.5} }
                 }
-                Trim { position: {0, 2.26 + i * 2, 4.58} scale: {9.25, 0.16, 0.24} }
+                Trim { position: {-0.12, 2.26 + i * 2, 4.58} scale: {9.16, 0.16, 0.24} }
             }
         }
     }
@@ -196,7 +203,29 @@ prefab StreetBed : Spatial {
 
 // A 32-unit grid leaves two 3.6 m lanes between the raised sidewalks.
 // The sidewalk extends past the road slab on both canal banks.
-prefab Block : Spatial {
+prefab Pavement(const extra: f32 = 0, const opening: f32 = 0) : Spatial {
+    // The curb and the inside lane share a center, 5.36 from the junction.
+    // The 2.96 radius leaves 1.20 to the vehicle center even at the apex.
+    Cube { position: {0,-0.35,-1} scale: {21.28,0.7,24.84+extra} color: #cdc5ad }
+    Trim { position: {0,-0.353,-13.51-extra*0.5} scale: {21.28,0.694,0.18} }
+    for side in [-1,1] {
+        Trim { position: {side*13.51,-0.353,0} scale: {0.18,0.694,21.28+extra} }
+        Cube { position: {side*(5.32+opening*0.5),-0.35,12.42+extra*0.5} scale: {10.64-opening,0.7,2} color: #cdc5ad }
+        Trim { position: {side*(5.32+opening*0.5),-0.353,13.51+extra*0.5} scale: {10.64-opening,0.694,0.18} }
+        Cube { position: {side*12.03,-0.35,0} scale: {2.78,0.7,21.28+extra} color: #cdc5ad }
+    }
+    for i in 0..4 {
+        Spatial {
+            position: {0,0,[1,-1,-1,1][i] as f32 * extra*0.5}
+            rotation: {0,i*90deg,0}
+            Lamp { position: {11.7, 0, 11.7} }
+            Cylinder { position: {10.64,-0.365,10.64} scale: {5.92,0.67,5.92} color: #fff0cb }
+            Cylinder { position: {10.64,-0.357,10.64} scale: {5.56,0.686,5.56} color: #cdc5ad }
+        }
+    }
+}
+
+prefab Block : Pavement {
     StreetBed { position: {3, 0, 12.48} }
     Tree(leaf: #b4cf43) { position: {3, 0.06, 12.48} scale: 0.86 }
     StreetBed { position: {-12.48, 0, -4} rotation: {0, 90deg, 0} }
@@ -204,19 +233,4 @@ prefab Block : Spatial {
     StreetBed { position: {-2, 0, -12.48} }
     Tree { position: {-2, 0.06, -12.48} scale: 0.83 }
     Hydrant { position: {-8.8, 0, 12.86} scale: 0.59 }
-    // The curb and the inside lane share a center, 5.36 from the junction.
-    // The 2.96 radius leaves 1.20 to the vehicle center even at the apex.
-    Cube { position: {0,-0.35,0} scale: {21.28,0.7,26.84} color: #cdc5ad }
-    for side in [-1,1] {
-        Cube { position: {side*12.03,-0.35,0} scale: {2.78,0.7,21.28} color: #cdc5ad }
-    }
-    for turn in [0deg, 90deg, 180deg, 270deg] {
-        Spatial {
-            rotation: {0, turn, 0}
-            Lamp { position: {11.7, 0, 11.7} }
-            Trim { position: {0,-0.353,13.51} scale: {21.28,0.694,0.18} }
-            Cylinder { position: {10.64,-0.354,10.64} scale: {5.92,0.692,5.92} color: #fff0cb }
-            Cylinder { position: {10.64,-0.352,10.64} scale: {5.56,0.7,5.56} color: #cdc5ad }
-        }
-    }
 }
