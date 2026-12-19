@@ -60,8 +60,18 @@ struct Instance {
     base: Option<Name>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ParentKind {
+    #[default]
+    Other,
+    Window,
+    Container,
+    Leaf,
+}
+
 #[derive(Default)]
 struct Scope {
+    kind: ParentKind,
     parent: Option<Name>,
     caller: bool,
     defaults: Vec<Entry>,
@@ -702,6 +712,54 @@ impl<T: TokenStream> Parser<'_, T> {
             scene.name
         };
         let mut instance = self.instance(expansion, scene, base, scope, name);
+        let mut kind = ParentKind::Other;
+        if self.ast.ui.is_some() {
+            let mut cursor = base;
+            let mut root = false;
+            for _ in 0..=expansion.prefabs.len() {
+                let Some(b) = cursor else { break };
+                if self.is(b, "Window") {
+                    kind = ParentKind::Window;
+                    break;
+                }
+                if self.is(b, "Text") || self.is(b, "Image") {
+                    kind = ParentKind::Leaf;
+                    break;
+                }
+                if self.is(b, "Root") {
+                    root = true;
+                }
+                if self.is(b, "Node") {
+                    kind = ParentKind::Container;
+                    break;
+                }
+                cursor = expansion.prefabs.get(&b.symbol).and_then(|p| p.base);
+            }
+            if scope.kind == ParentKind::Leaf {
+                self.issue(span, "Text and Image cannot contain children");
+            }
+            if matches!(kind, ParentKind::Container | ParentKind::Leaf) {
+                let explicit_parent = instance.entries.iter().any(
+                    |e| matches!(e.key,WorldKey::Pair{relation,..} if self.is(relation,"ChildOf")),
+                );
+                if root
+                    && scope.kind != ParentKind::Window
+                    && !(scope.parent.is_none()
+                        && (expansion.constructor.is_some() || explicit_parent))
+                {
+                    self.issue(span, "a UI root must be a direct child of a Window");
+                } else if !root
+                    && scope.parent.is_some()
+                    && scope.kind != ParentKind::Container
+                    && scope.kind != ParentKind::Leaf
+                {
+                    self.issue(
+                        span,
+                        "a UI node needs a UI parent; place a Root under the Window",
+                    );
+                }
+            }
+        }
         if let Some(parent) = scope.parent {
             if !anonymous
                 && !self.is(scene.name, "_")
@@ -735,6 +793,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             expansion.active.push(prefab.name.symbol);
             let children = Scope {
+                kind,
                 parent: Some(name),
                 caller: false,
                 bindings,
@@ -745,6 +804,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         if !scene.children.is_empty() {
             let children = Scope {
+                kind,
                 parent: Some(name),
                 caller: scope.caller,
                 bindings: scope.bindings.clone(),
@@ -889,6 +949,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         entities,
                         children,
                         &Scope {
+                            kind: scope.kind,
                             parent: scope.parent,
                             caller: scope.caller,
                             defaults: entries,
@@ -962,6 +1023,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         }
                     };
                     let mut inner = Scope {
+                        kind: scope.kind,
                         parent: scope.parent,
                         caller: scope.caller,
                         defaults: scope.defaults.clone(),
@@ -1072,6 +1134,7 @@ impl<T: TokenStream> Parser<'_, T> {
             loop_bindings.insert(var, number);
         }
         let inner = Scope {
+            kind: scope.kind,
             parent: None,
             caller: scope.caller,
             defaults: scope.defaults.clone(),

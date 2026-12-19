@@ -60,6 +60,7 @@ pub enum BuildError {
     Io(io::Error),
     MissingGcc,
     MissingSdl,
+    MissingUi(String),
     StartGcc(io::Error),
     Compile(Output),
     Link(Output),
@@ -72,6 +73,10 @@ impl fmt::Display for BuildError {
             Self::AliasesInput => write!(out, "error[N020] — output aliases the source file"),
             Self::Io(error) => write!(out, "error[N021] — cannot stage or publish output: {error}"),
             Self::MissingGcc => write!(out, "error[N022] — GCC was not found on PATH"),
+            Self::MissingUi(packages) => write!(
+                out,
+                "error[N028] — missing UI development files (pkg-config {packages})"
+            ),
             Self::MissingSdl => write!(
                 out,
                 "error[N028] — the engine requires SDL3 development files (pkg-config sdl3 >= 3.2)"
@@ -185,7 +190,7 @@ pub(super) fn compile_artifact(
     }
     let graphics = c.lines().nth(1) == Some("#define RECS_ENGINE_SDL3 1");
     let flags = if graphics {
-        sdl_flags("--cflags")?
+        sdl_flags("--cflags", c)?
     } else {
         Vec::new()
     };
@@ -204,7 +209,7 @@ pub(super) fn compile_artifact(
     }
     let executable = stage.0.join("program");
     let libraries = if graphics {
-        sdl_flags("--libs")?
+        sdl_flags("--libs", c)?
     } else {
         Vec::new()
     };
@@ -454,12 +459,22 @@ fn assemble(
     }
 }
 
-fn sdl_flags(mode: &str) -> Result<Vec<String>, BuildError> {
+fn sdl_flags(mode: &str, source: &str) -> Result<Vec<String>, BuildError> {
+    let mut packages = vec![mode, "sdl3 >= 3.2"];
+    if source.contains("#define UI_TEXT 1") {
+        packages.push("pangocairo");
+    }
+    if source.contains("#define UI_IMAGE 1") {
+        packages.push("gdk-pixbuf-2.0");
+    }
     let result = Command::new("pkg-config")
-        .args([mode, "sdl3 >= 3.2"])
+        .args(&packages)
         .output()
         .map_err(|_| BuildError::MissingSdl)?;
     if !result.status.success() {
+        if packages.len() > 2 {
+            return Err(BuildError::MissingUi(packages[1..].join(" ")));
+        }
         return Err(BuildError::MissingSdl);
     }
     Ok(String::from_utf8_lossy(&result.stdout)
@@ -538,7 +553,7 @@ fn prepare_engine(
         let libraries = fs::read_to_string(libraries)?;
         return Ok((object, libraries.lines().map(str::to_owned).collect()));
     }
-    let flags = sdl_flags("--libs")?;
+    let flags = sdl_flags("--libs", source)?;
     let staged = stage.0.join("libs");
     fs::write(&staged, flags.join("\n"))?;
     objects.cache.insert(&libraries, &staged)?;
@@ -547,7 +562,7 @@ fn prepare_engine(
     let result = gcc(
         Command::new("gcc")
             .args(LINUX_X86_64.c_flags)
-            .args(sdl_flags("--cflags")?)
+            .args(sdl_flags("--cflags", source)?)
             .args(["-O3", "-ffunction-sections", "-c"])
             .arg(&input)
             .arg("-o")

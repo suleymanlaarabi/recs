@@ -1,0 +1,182 @@
+
+enum UiUnit { Auto, Pixels, Percent }
+enum UiDirection { Column, Row, Stack }
+enum UiWrap { NoWrap, Wrap, Word }
+enum UiJustify { Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly }
+enum UiAlign { Start, End, Center, Stretch, Baseline }
+enum UiAlignContent { Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly, Stretch }
+enum UiAlignSelf { Start, End, Center, Stretch, Baseline, Auto }
+enum UiPositionMode { Flow, Absolute }
+enum UiVisibility { Visible, Hidden, Collapsed }
+enum UiOverflow { Visible, Hidden, Scroll }
+enum UiFit { Contain, Cover, Fill, Native }
+enum UiTextAlign { Start, End, Center }
+enum UiTextDirection { Auto, Ltr, Rtl }
+
+struct UiLength(value: f32 = 0, unit: UiUnit = UiUnit.Auto)
+const fn percent(points: f32) -> UiLength { return UiLength {points, UiUnit.Percent}; }
+inline const fn __engine_pixels(value: f32) -> UiLength { return UiLength {value, UiUnit.Pixels}; }
+struct UiPaint(r: u8 = 255, g: u8 = 255, b: u8 = 255, a: u8 = 255)
+inline const fn __engine_paint(rgb: Color) -> UiPaint { return UiPaint {rgb.r, rgb.g, rgb.b, 255}; }
+struct UiEdges(top: f32 = 0, right: f32 = 0, bottom: f32 = 0, left: f32 = 0)
+struct UiCorners(top_left: f32 = 0, top_right: f32 = 0, bottom_right: f32 = 0, bottom_left: f32 = 0)
+struct UiGap(row: f32 = 0, column: f32 = 0)
+inline const fn __engine_edges(vertical: f32, horizontal: f32) -> UiEdges {
+    return UiEdges {vertical, horizontal, vertical, horizontal};
+}
+inline const fn __engine_all_edges(v: f32) -> UiEdges { return __engine_edges(v, v); }
+inline const fn __engine_corners(v: f32) -> UiCorners { return UiCorners {v, v, v, v}; }
+inline const fn __engine_gaps(v: f32) -> UiGap { return UiGap {v, v}; }
+
+tag UiNode()
+tag UiRoot()
+struct UiSize(width: UiLength = UiLength {}, height: UiLength = UiLength {},
+    min_width: UiLength = UiLength {0, UiUnit.Pixels}, min_height: UiLength = UiLength {0, UiUnit.Pixels},
+    max_width: UiLength = UiLength {}, max_height: UiLength = UiLength {}, aspect_ratio: f32 = 0)
+struct UiSpacing(margin: UiEdges = UiEdges {}, padding: UiEdges = UiEdges {})
+struct UiFlex(direction: UiDirection = UiDirection.Column, wrap: UiWrap = UiWrap.NoWrap, gap: UiGap = UiGap {}, justify: UiJustify = UiJustify.Start,
+    align: UiAlign = UiAlign.Stretch, align_content: UiAlignContent = UiAlignContent.Stretch)
+struct UiFlexItem(basis: UiLength = UiLength {}, grow: f32 = 0, shrink: f32 = 1, align_self: UiAlignSelf = UiAlignSelf.Auto)
+struct UiPosition(position: UiPositionMode = UiPositionMode.Flow, top: UiLength = UiLength {}, right: UiLength = UiLength {},
+    bottom: UiLength = UiLength {}, left: UiLength = UiLength {}, z_index: i32 = 0)
+struct UiAppearance(visibility: UiVisibility = UiVisibility.Visible, opacity: f32 = 1, overflow: UiOverflow = UiOverflow.Visible)
+struct UiBackground(color: UiPaint)
+struct UiBorder(width: UiEdges, color: UiPaint)
+struct UiRadius(corners: UiCorners)
+struct UiShadow(x: f32, y: f32, blur: f32, color: UiPaint)
+struct UiFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0, family: string = "", language: string = "", text_direction: UiTextDirection = UiTextDirection.Auto)
+struct UiForeground(color: UiPaint)
+struct UiText(value: string = "", max_lines: u32 = 0, ellipsis: bool = false, text_align: UiTextAlign = UiTextAlign.Start)
+struct UiImage(source: string = "", fit: UiFit = UiFit.Contain, tint: UiPaint = UiPaint {})
+struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
+    content_x: f32 = 0, content_y: f32 = 0, content_width: f32 = 0, content_height: f32 = 0,
+    baseline: f32 = 0, extent_width: f32 = 0, extent_height: f32 = 0)
+struct UiClip(chain: u32 = 0)
+
+prefab Node {
+    UiNode
+    UiSize: {}
+    UiSpacing: {}
+    UiFlex: {}
+    UiFlexItem: {}
+    UiPosition: {}
+    UiAppearance: {}
+    UiLayout: {}
+    UiClip: {}
+    expose UiSize.width
+    expose UiSize.height
+    expose UiSize.min_width
+    expose UiSize.min_height
+    expose UiSize.max_width
+    expose UiSize.max_height
+    expose UiSize.aspect_ratio
+    expose UiSpacing.margin
+    expose UiSpacing.padding
+    expose UiFlex.direction
+    expose UiFlex.wrap
+    expose UiFlex.gap
+    expose UiFlex.justify
+    expose UiFlex.align
+    expose UiFlex.align_content
+    expose UiFlexItem.basis
+    expose UiFlexItem.grow
+    expose UiFlexItem.shrink
+    expose UiFlexItem.align_self
+    expose UiPosition.position
+    expose UiPosition.top
+    expose UiPosition.right
+    expose UiPosition.bottom
+    expose UiPosition.left
+    expose UiPosition.z_index
+    expose UiAppearance.visibility
+    expose UiAppearance.opacity
+    expose UiAppearance.overflow
+    expose optional UiBackground.color as background
+    expose optional UiForeground.color as color
+    expose optional UiRadius.corners as radius
+    expose optional UiShadow as shadow
+    expose optional UiBorder as border
+    expose optional UiFont.size
+    expose optional UiFont.weight
+    expose optional UiFont.family
+    expose optional UiFont.language
+    expose optional UiFont.line_height
+    expose optional UiFont.text_direction
+}
+prefab Root : Node { UiRoot overflow: Hidden }
+prefab Row : Node { direction: Row }
+prefab Column : Node { direction: Column }
+prefab Stack : Node { direction: Stack }
+prefab Panel : Column { background: #191b20 radius: 16 padding: 20 gap: 12 }
+prefab Text : Node {
+    UiText: {}
+    wrap: Word
+    expose UiText.value
+    expose UiText.max_lines
+    expose UiText.ellipsis
+    expose UiText.text_align
+}
+prefab Image : Node {
+    UiImage: {}
+    expose UiImage.source
+    expose UiImage.fit
+    expose UiImage.tint
+}
+
+fn __engine_ui_node(id: entity, parent: entity, dim: &UiSize, space: &UiSpacing, flex: &UiFlex,
+    item: &UiFlexItem, pos: &UiPosition, appearance: &UiAppearance) {}
+fn __engine_ui_root(id: entity) {}
+fn reorder(child: entity, index: u32) {}
+fn __engine_ui_layout(id: entity) -> UiLayout { return UiLayout {}; }
+fn __engine_ui_clip(id: entity) -> UiClip { return UiClip {}; }
+query __engine_ui_nodes(id: entity, (ChildOf, as parent), UiNode, dim: UiSize, space: UiSpacing,
+    flex: UiFlex, item: UiFlexItem, pos: UiPosition, appearance: UiAppearance)
+query __engine_ui_roots(id: entity, UiRoot)
+query __engine_ui_results(id: entity, box_result: UiLayout, clip_result: UiClip)
+fn __engine_ui_background(id: entity, data: &UiBackground) {}
+query __engine_ui_backgrounds(id: entity, data: UiBackground)
+fn __engine_ui_foreground(id: entity, data: &UiForeground) {}
+query __engine_ui_foregrounds(id: entity, data: UiForeground)
+fn __engine_ui_border(id: entity, data: &UiBorder) {}
+query __engine_ui_borders(id: entity, data: UiBorder)
+fn __engine_ui_radius(id: entity, data: &UiRadius) {}
+query __engine_ui_radii(id: entity, data: UiRadius)
+fn __engine_ui_shadow(id: entity, data: &UiShadow) {}
+query __engine_ui_shadows(id: entity, data: UiShadow)
+fn __engine_ui_font(id: entity, data: &UiFont) {}
+query __engine_ui_fonts(id: entity, data: UiFont)
+fn __engine_ui_text(id: entity, data: &UiText) {}
+query __engine_ui_texts(id: entity, data: UiText)
+fn __engine_ui_image(id: entity, data: &UiImage) {}
+query __engine_ui_images(id: entity, data: UiImage)
+
+system __engine_ui in __engine_frame {
+    for id, parent, dim, space, flex, item, pos, appearance in __engine_ui_nodes {
+        __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
+    }
+    for id in __engine_ui_roots { __engine_ui_root(id); }
+    for id, data in __engine_ui_backgrounds { __engine_ui_background(id, &data); }
+    for id, data in __engine_ui_foregrounds { __engine_ui_foreground(id, &data); }
+    for id, data in __engine_ui_borders { __engine_ui_border(id, &data); }
+    for id, data in __engine_ui_radii { __engine_ui_radius(id, &data); }
+    for id, data in __engine_ui_shadows { __engine_ui_shadow(id, &data); }
+    for id, data in __engine_ui_fonts { __engine_ui_font(id, &data); }
+    for id, data in __engine_ui_texts { __engine_ui_text(id, &data); }
+    for id, data in __engine_ui_images { __engine_ui_image(id, &data); }
+}
+
+system __engine_ui_results_work in __engine_frame {
+    for id, box_result, clip_result in __engine_ui_results {
+        let geometry = __engine_ui_layout(id);
+        let clip = __engine_ui_clip(id);
+        if copy(box_result) != geometry { box_result = geometry; }
+        if copy(clip_result) != clip { clip_result = clip; }
+    }
+}
+
+fn despawn_tree(root: entity) -> unit {
+    for child, parent in __engine_links {
+        if parent == root { despawn_tree(child); }
+    }
+    despawn root;
+}

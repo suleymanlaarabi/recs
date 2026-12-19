@@ -70,17 +70,21 @@ impl C<'_, '_> {
                             .as_ref()
                             .is_some_and(|(_, written)| !written[i])
                 });
-        let interface = format!(
+        let ui = engine.host_work[Engine::UI].is_some();
+        let mut interface = format!(
             "#define ENG_COMPACT {}\n#define ENG_ANCHORS {}\n#define ENG_SCENE_INDEX {}\n#define ENG_INPUT {}\n#define ENG_HIERARCHY {}\n#define ENG_EFFECTS {}\n{}{}",
             u8::from(compact),
             u8::from(anchors),
             u8::from(indexed),
-            self.module.engine_input,
+            self.module.engine_input | if ui { 8 } else { 0 },
             u8::from(engine.hierarchy()),
             self.module.engine_effects,
             include_str!("../runtime/engine_math.c"),
             include_str!("../runtime/engine_api.c"),
         );
+        if ui {
+            self.ui_interface(engine, &mut interface);
+        }
         self.out.push_str(&interface);
         let start = self.out.len();
         self.out
@@ -115,7 +119,14 @@ impl C<'_, '_> {
             }
             self.out.push_str(bloom);
         }
-        self.out.push_str(after);
+        let (scene, present) = after.split_once("/* UI overlay */").unwrap();
+        self.out.push_str(scene);
+        if ui {
+            self.out.push_str(include_str!("../runtime/ui.c"));
+            self.out.push_str(include_str!("../runtime/ui_shaders.inc"));
+            self.out.push_str(include_str!("../runtime/ui_gpu.c"));
+        }
+        self.out.push_str(present);
         let end = self.out.len();
         super::engine_meshes::emit(&mut self.out, &mut self.images, self.module.engine_meshes);
         super::engine_cells::emit(&mut self.out, &mut self.images, self.module, indexed);
@@ -204,7 +215,7 @@ impl C<'_, '_> {
             return 0;
         };
         let mask = |id: &DeclId| engine.resources.get(id).copied().unwrap_or(0);
-        match &command.action {
+        let flags = match &command.action {
             Action::Spawn { table, pairs, .. } => {
                 let components = self.module.world.tables[*table].signature.iter().map(mask);
                 let relations = pairs.iter().map(|pair| match pair {
@@ -229,6 +240,11 @@ impl C<'_, '_> {
                 }
             }
             Action::MutationNoop => 0,
+        };
+        if engine.host_work[Engine::UI].is_some() && flags & 33 != 0 {
+            flags | Engine::UI_DIRTY
+        } else {
+            flags
         }
     }
 
@@ -397,6 +413,22 @@ impl C<'_, '_> {
         if self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0 {
             self.line(format_args!("eng_sample_surfaces(simulation);"));
         }
+        if self.module.engine.unwrap().host_work[Engine::UI].is_some() {
+            self.line(format_args!("if ((eng_dirty & 1536u) || ui_poll()) {{"));
+            self.indent += 1;
+            self.line(format_args!("if (eng_dirty & 512u) {{"));
+            self.indent += 1;
+            self.line(format_args!("ui_begin();"));
+            self.engine_invoke(Engine::UI);
+            self.ui_ranges();
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+            self.line(format_args!("ui_finish();"));
+            self.engine_invoke(Engine::UI_RESULTS);
+            self.line(format_args!("eng_dirty &= ~1536u;"));
+            self.indent -= 1;
+            self.line(format_args!("}}"));
+        }
         self.line(format_args!("eng_present();"));
         self.indent -= 1;
         self.line(format_args!("}}"));
@@ -457,6 +489,116 @@ impl C<'_, '_> {
             }
         };
         let call = match name {
+            "despawn_tree" => {
+                // Use the deferred queue as the traversal frontier. Reverse just
+                // this suffix so every child is published before its parent.
+                let Some(command) = self.module.commands.commands.iter().position(|c| {
+                    matches!(
+                        c.action,
+                        crate::native::commands::Action::Despawn { table: None }
+                    )
+                }) else {
+                    return false;
+                };
+                let parent = self.module.engine.unwrap().parent.unwrap().index();
+                let root = &args[0].0;
+                format!(
+                    r#"const size_t start = recs_command_count;
+    recs_append({command}, {root}, 0, "despawn_tree");
+    for (size_t i = start; i < recs_command_count; ++i) {{
+        uint64_t target = recs_commands[i].entity;
+        for (uint32_t row = recs_pair_first(&r{parent}, 1, target); row;
+             row = recs_pair_next(&r{parent}, 1, target, r{parent}.rows[row - 1].link[1].next))
+            recs_append({command}, r{parent}.rows[row - 1].endpoint[0], 0, "despawn_tree");
+    }}
+    for (size_t i = start, j = recs_command_count - 1; i < j; ++i, --j) {{
+        recs_command swap = recs_commands[i];
+        recs_commands[i] = recs_commands[j];
+        recs_commands[j] = swap;
+    }}"#
+                )
+            }
+            "reorder" => format!("ui_move({},{});", args[0].0, args[1].0),
+            "__engine_ui_layout" => format!(
+                "ui_layout v=ui_result({}); return ({}){{v.x,v.y,v.w,v.h,v.cx,v.cy,v.cw,v.ch,v.baseline,v.ew,v.eh}};",
+                args[0].0,
+                c_type(function.result)
+            ),
+            "__engine_ui_clip" => format!(
+                "return ({}){{ui_result({}).clip}};",
+                c_type(function.result),
+                args[0].0
+            ),
+            "__engine_ui_node" => {
+                let mut init = vec![];
+                for (i, key) in ["dim", "space", "flex", "item", "pos", "appearance"]
+                    .iter()
+                    .enumerate()
+                {
+                    let (expr, ty, indirect) = &args[i + 2];
+                    init.push(format!(".{key}={}", self.ui_init(*ty, expr, *indirect)));
+                }
+                format!(
+                    "*ui_add({}, {})=(ui_style){{{}}};",
+                    args[0].0,
+                    args[1].0,
+                    init.join(",")
+                )
+            }
+            n if n.starts_with("__engine_ui_") => {
+                let id = &args[0].0;
+                let scalar = |i| member(1, i).0;
+                let paint = |i| component(1, i, "ui_paint", 4);
+                let string =
+                    |slot, i| format!("ui_string({id},{slot},{0}.data,{0}.length)", scalar(i));
+                let set = match n {
+                    "__engine_ui_root" => "s->root=true;".into(),
+                    "__engine_ui_background" => format!("s->bg={};", paint(0)),
+                    "__engine_ui_foreground" => format!("s->has_color=true; s->fg={};", paint(0)),
+                    "__engine_ui_border" => format!(
+                        "s->border=(ui_border){};",
+                        self.ui_init(args[1].1, &args[1].0, args[1].2)
+                    ),
+                    "__engine_ui_shadow" => format!(
+                        "s->shadow=(ui_shadow){};",
+                        self.ui_init(args[1].1, &args[1].0, args[1].2)
+                    ),
+                    "__engine_ui_radius" => {
+                        format!("s->radius={};", component(1, 0, "ui_edges", 4))
+                    }
+                    "__engine_ui_font" => format!(
+                        "s->font=(ui_font){{{},{},{},{},{},{}}};",
+                        scalar(0),
+                        scalar(1),
+                        scalar(2),
+                        string(1, 3),
+                        string(2, 4),
+                        scalar(5)
+                    ),
+                    "__engine_ui_text" => format!(
+                        "s->text=true; {}; s->lines={}; s->ellipsis={}; s->align={};",
+                        string(0, 0),
+                        scalar(1),
+                        scalar(2),
+                        scalar(3)
+                    ),
+                    "__engine_ui_image" => {
+                        let directory = std::path::Path::new(self.source.name())
+                            .parent()
+                            .and_then(|p| p.to_str())
+                            .unwrap_or("");
+                        let source = scalar(0);
+                        format!(
+                            "s->image=true; ui_source({id},{},{source}.data,{source}.length); s->fit={}; s->tint={};",
+                            super::c::bytes(directory),
+                            scalar(1),
+                            paint(2)
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                format!("ui_style *s=ui_get({id}); if(s){{{set}}}")
+            }
             "__engine_local" => format!("eng_local({}, {});", args[0].0, pose(1)),
             "__engine_tint" => format!(
                 "eng_restyle_color({}, {});",
@@ -652,6 +794,144 @@ impl C<'_, '_> {
         };
         self.line(format_args!("{call}"));
         true
+    }
+
+    fn ui_interface(&self, engine: &Engine, interface: &mut String) {
+        use crate::ir::Constant;
+        use crate::native::commands::Action;
+        use std::fmt::Write;
+
+        let commands = &self.module.commands.commands;
+        let tables = &self.module.world.tables;
+        let used = |component: Option<DeclId>| {
+            component.is_some_and(|id| {
+                tables.iter().any(|table| table.contains(id))
+                    || commands.iter().any(|cmd| {
+                        matches!(cmd.action, Action::Mutate { component, add: true } if component == id)
+                    })
+            })
+        };
+        // Immutable enum columns determine which layout paths can run.
+        // Keep all paths when a reachable write can change the selection.
+        let mutable = commands.iter().any(|cmd| {
+            matches!(cmd.action, Action::Spawn { .. } | Action::Mutate { add: true, .. } | Action::Replace { .. })
+                && self.engine_command_mask(cmd) & Engine::UI_DIRTY != 0
+        }) || self.module.engine_changes.iter().any(|mask| mask & Engine::UI_DIRTY != 0);
+        let variant = |component: Option<DeclId>, field: usize, tag: i128| {
+            let Some(id) = component else { return false };
+            mutable || tables.iter()
+                .filter_map(|table| table.column(id))
+                .flat_map(|column| &column.values)
+                .any(|value| {
+                    let Constant::Record { fields, .. } = &self.module.constants[value.index()] else {
+                        return true;
+                    };
+                    let key = self.module.constant_fields[fields.start as usize + field];
+                    matches!(self.module.constants[key.index()], Constant::Int(v) if v == tag)
+                })
+        };
+        interface.push_str("#define ENG_UI 1\n");
+        for (name, enabled) in [
+            ("TEXT", used(engine.ui_text)),
+            ("IMAGE", used(engine.ui_image)),
+            ("SHADOW", used(engine.ui_shadow)),
+            ("STACK", variant(engine.ui_flex, 0, 2)),
+            ("WRAP", variant(engine.ui_flex, 1, 1) || variant(engine.ui_flex, 1, 2)),
+            ("ABSOLUTE", variant(engine.ui_position, 0, 1)),
+        ] {
+            writeln!(interface, "#define UI_{name} {}", u8::from(enabled)).unwrap();
+        }
+        interface.push_str(include_str!("../runtime/ui_api.c"));
+    }
+
+    // Bake packed child ranges when publication cannot change the tree.
+    fn ui_ranges(&mut self) {
+        use crate::ir::StaticKey;
+        let engine = self.module.engine.unwrap();
+        let world = &self.module.world;
+        let node = engine.ui_node.unwrap();
+        if self.module.commands.has_spawn()
+            || !self.module.commands.fixed_membership(node)
+            || !self
+                .module
+                .commands
+                .fixed_membership(engine.ui_root.unwrap())
+            || self
+                .module
+                .commands
+                .commands
+                .iter()
+                .any(|cmd| self.engine_command_mask(cmd) & 32 != 0)
+            || engine
+                .functions
+                .iter()
+                .any(|(id, name)| *name == "reorder" && self.module.functions[id.index()].is_some())
+        {
+            return;
+        }
+        let Some(rel) = engine
+            .parent
+            .and_then(|id| self.module.relations.get(&id.index()))
+        else {
+            return;
+        };
+        let mut children = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+        for &(src, entry) in &rel.initial {
+            let StaticKey::Pair(_, target) = entry.key else {
+                continue;
+            };
+            let child = world.location(src);
+            let parent = world.location(target);
+            if world.tables[child.table].contains(node) && world.tables[parent.table].contains(node)
+            {
+                children.entry(parent.index).or_default().push(child.index);
+            }
+        }
+        let mut slots = Vec::new();
+        let mut ranges = Vec::new();
+        for (parent, mut list) in children {
+            list.sort_unstable();
+            ranges.extend([parent, slots.len() as u32, list.len() as u32]);
+            slots.extend(list);
+        }
+        if slots.is_empty() {
+            return;
+        }
+        let (nr, ns) = (ranges.len() / 3, slots.len());
+        let bytes = |data: Vec<u32>| data.into_iter().flat_map(u32::to_le_bytes).collect();
+        self.images.table(
+            &mut self.out,
+            "const ",
+            "ui_range",
+            "ui_fixed_ranges",
+            nr,
+            bytes(ranges),
+        );
+        self.images.table(
+            &mut self.out,
+            "const ",
+            "uint32_t",
+            "ui_fixed_slots",
+            ns,
+            bytes(slots),
+        );
+        self.line(format_args!(
+            "ui_ranges(ui_fixed_ranges,{nr},ui_fixed_slots,{ns});"
+        ));
+    }
+
+    fn ui_init(&self, ty: Type, expr: &str, indirect: bool) -> String {
+        let Type::Record(owner) = ty else {
+            return expr.to_owned();
+        };
+        let fields = (0..self.module.records[owner.index()].len())
+            .map(|i| {
+                let (field, ty) = self.engine_member(ty, expr, indirect, i);
+                self.ui_init(ty, &field, false)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{{{fields}}}")
     }
 
     fn engine_record(&self, ty: Type, expr: &str, name: &str, count: usize) -> String {

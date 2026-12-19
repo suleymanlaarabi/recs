@@ -6,11 +6,17 @@ impl<T: TokenStream> Parser<'_, T> {
     pub(in crate::syntax::parser) fn hex_color(&mut self) -> Parsed<ExprId> {
         let span = self.bump().span(self.file);
         let rgb = u32::from_str_radix(&self.source[span.range()][1..], 16).unwrap();
-        let fields = [16, 8, 0].map(|shift| ValueField {
-            name: None,
-            value: self.node(span, Expr::Number(Number::Generated((rgb >> shift) & 255))),
-        });
-        let ty = Some(self.known_name("Color", span));
+        let alpha = span.end - span.start == 9;
+        let span = self.synthetic.unwrap_or(span);
+        let shifts: &[u32] = if alpha { &[24, 16, 8, 0] } else { &[16, 8, 0] };
+        let fields: Vec<_> = shifts
+            .iter()
+            .map(|shift| ValueField {
+                name: None,
+                value: self.node(span, Expr::Number(Number::Generated((rgb >> shift) & 255))),
+            })
+            .collect();
+        let ty = Some(self.known_name(if alpha { "UiPaint" } else { "Color" }, span));
         let fields = self.ast.values.store(fields);
         Ok(self.node(span, Expr::Record { ty, fields }))
     }
@@ -193,8 +199,13 @@ impl<T: TokenStream> Parser<'_, T> {
         result
     }
 
-    fn call_scene(&mut self, span: Span, function: &'static str, args: Vec<ExprId>) -> ExprId {
-        let anchor = if function == "__engine_uniform" {
+    pub(in crate::syntax::parser) fn call_scene(
+        &mut self,
+        span: Span,
+        function: &'static str,
+        args: Vec<ExprId>,
+    ) -> ExprId {
+        let anchor = if function.starts_with("__engine_") {
             self.ast.engine.unwrap()
         } else {
             span
@@ -229,6 +240,10 @@ impl<T: TokenStream> Parser<'_, T> {
                 span: key.span,
                 ..alias.component
             };
+            if self.ast.ui.is_some() {
+                value = self.ui_value(component, alias.field, value);
+                entry.value = Some(value);
+            }
             let Some(field) = alias.field else {
                 entry.key = WorldKey::Component(component);
                 result.push(entry);

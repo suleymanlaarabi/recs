@@ -3,8 +3,47 @@ use super::*;
 
 impl Checker<'_, '_> {
     pub(super) fn typed(&mut self, id: ExprId, expected: Option<Type>) -> ValueId {
-        let result = self.expression(id, expected);
+        let length = matches!(expected, Some(Type::Record(owner)) if self.hir.engine.as_ref().is_some_and(|e|e.ui_length==Some(owner)));
+        let scalar = Type::Float { bits: 32 };
+        let hint = if length && self.contextual_number(id).is_some() {
+            Some(scalar)
+        } else {
+            expected
+        };
+        let result = self.expression(id, hint);
         let value = self.get(result);
+        if let Some(Type::Record(owner)) = expected
+            && let Some(engine) = self.hir.engine.as_ref()
+        {
+            let convert = if length && value.ty.is_numeric() {
+                engine.pixels
+            } else if Some(owner) == engine.ui_paint
+                && engine.color.map(Type::Record) == Some(value.ty)
+            {
+                engine.paint
+            } else {
+                None
+            };
+            if let Some(function) = convert {
+                let (span, ty) = (value.span, value.ty);
+                self.readable(result);
+                let arg = if length && ty != scalar {
+                    self.value(span, scalar, Place::Owned, Operation::Cast(result))
+                } else {
+                    self.pass_value(result)
+                };
+                if let Some(caller) = self.function {
+                    self.calls.push((caller, function, span));
+                }
+                let args = self.operands([arg]);
+                return self.value(
+                    span,
+                    Type::Record(owner),
+                    Place::Owned,
+                    Operation::Call(function, args),
+                );
+            }
+        }
         if let Some(ty) = expected {
             self.require(value.span, value.ty, ty);
         }
@@ -166,7 +205,21 @@ impl Checker<'_, '_> {
         let span = node.span;
         let ast = self.ast;
         let (ty, place, op) = match node.kind {
-            Expr::Name(name) => return self.name_value(name),
+            Expr::Name(name) => {
+                if let Some(Type::Enum(owner)) = expected
+                    && self.ast.ui.is_some()
+                    && owner.index() >= self.ast.engine_start
+                    && let Some(&index) = self.members.get(&(owner, name.symbol))
+                {
+                    return self.value(
+                        span,
+                        Type::Enum(owner),
+                        Place::Owned,
+                        Operation::Literal(Constant::Int(index.into())),
+                    );
+                }
+                return self.name_value(name);
+            }
             Expr::Group(inner) => return self.expression(inner, expected),
             Expr::Match { scrutinee, arms } => {
                 return self.match_value(span, scrutinee, arms, expected);
@@ -1433,7 +1486,27 @@ impl Checker<'_, '_> {
                             let mut values = Vec::with_capacity(args.len());
                             for (arg, param) in args.iter().zip(params) {
                                 let param = self.hir.locals[param as usize];
-                                values.push(self.argument(*arg, Some(param.ty), param.origin));
+                                if self.ast.ui.is_some()
+                                    && self.spelling(name) == "percent"
+                                    && id.index() >= self.ast.engine_start
+                                {
+                                    let hint = self.contextual_number(*arg).map(|_| param.ty);
+                                    let value = self.owned(*arg, hint, true);
+                                    let actual = self.get(value).ty;
+                                    if actual.is_numeric() && actual != param.ty {
+                                        values.push(self.value(
+                                            span,
+                                            param.ty,
+                                            Place::Owned,
+                                            Operation::Cast(value),
+                                        ));
+                                    } else {
+                                        self.require(span, actual, param.ty);
+                                        values.push(value);
+                                    }
+                                } else {
+                                    values.push(self.argument(*arg, Some(param.ty), param.origin));
+                                }
                             }
                             values
                         }
@@ -1449,7 +1522,8 @@ impl Checker<'_, '_> {
                     && self.scope.get(clock.symbol).is_none() =>
             {
                 self.arity(span, args.len(), 1);
-                let system = args.first().and_then(|&arg| match self.ast.expression(arg).kind {
+                let system = args.first().and_then(|&arg| {
+                    match self.ast.expression(arg).kind {
                     Expr::Name(name) => self.expect_decl(name, "a periodic system", |kind| {
                         matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
                     }),
@@ -1457,6 +1531,7 @@ impl Checker<'_, '_> {
                         self.error("E305", span, "time.since takes a periodic system name");
                         None
                     }
+                }
                 });
                 let Some(system) = system else {
                     return self.bad(span);

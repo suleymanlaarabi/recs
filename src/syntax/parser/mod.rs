@@ -167,6 +167,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
 
     fn declarations(&mut self) {
         let mut local_engine = None;
+        let mut local_ui = None;
         while !self.at(Kind::Eof) {
             let start = self.current.start;
             if self.at(Kind::Name)
@@ -174,7 +175,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 && &self.source[self.current.span(self.file).range()] == "use"
             {
                 self.bump();
-                if self.use_directive(start, &mut local_engine).is_err() {
+                if self
+                    .use_directive(start, &mut local_engine, &mut local_ui)
+                    .is_err()
+                {
                     self.recover_declaration();
                 }
             } else if self.scene_group_start() {
@@ -191,11 +195,26 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         }
     }
 
-    fn use_directive(&mut self, start: u32, local_engine: &mut Option<Span>) -> Parsed<()> {
+    fn use_directive(
+        &mut self,
+        start: u32,
+        local_engine: &mut Option<Span>,
+        local_ui: &mut Option<Span>,
+    ) -> Parsed<()> {
         let name = self.bump();
         self.require(Kind::Semicolon, "write ; after the module name")?;
         let span = self.span_from(start);
-        if &self.source[name.span(self.file).range()] != "engine" {
+        if &self.source[name.span(self.file).range()] == "ui" {
+            if let Some(first) = *local_ui {
+                self.diagnostics.push(
+                    Diagnostic::new("E208", span, "ui is already in scope")
+                        .note(first, "first imported here"),
+                );
+            }
+            *local_ui = Some(span);
+            self.ast.ui.get_or_insert(span);
+            self.ast.engine.get_or_insert(span);
+        } else if &self.source[name.span(self.file).range()] != "engine" {
             if name.end as usize > self.imports_end {
                 self.diagnostics.push(
                     Diagnostic::new("E208", name.span(self.file), "unresolved local module").help(
@@ -219,8 +238,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         let Some(anchor) = self.ast.engine else {
             return;
         };
-        let source = if self.needs_hierarchy() {
+        let source = if self.ast.ui.is_some() {
             super::engine::SOURCE
+        } else if self.needs_hierarchy() {
+            super::engine::TREE
         } else {
             super::engine::BASE
         };

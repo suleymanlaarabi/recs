@@ -4,6 +4,7 @@ use super::*;
 use std::rc::Rc;
 
 mod expand;
+mod ui;
 mod values;
 
 #[derive(Default)]
@@ -175,6 +176,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     children.push(p.scene_group()?);
                 } else if prefab && p.word("expose") && p.next.kind == Kind::Name {
                     p.bump();
+                    // An alias contributes no entry until assigned. The same
+                    // field merge handles required and optional exposures.
+                    if p.word("optional") && p.next.kind == Kind::Name {
+                        p.bump();
+                    }
                     let component = p.name()?;
                     let field = if p.eat(Kind::Dot) {
                         Some(p.name()?)

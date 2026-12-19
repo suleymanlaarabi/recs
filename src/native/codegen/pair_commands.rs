@@ -19,6 +19,13 @@ impl C<'_, '_> {
         let plan = &self.module.relations[&relation];
         self.payload_pointer(id);
         if add {
+            if self.module.engine_graphics
+                && self.module.engine.is_some_and(|e| {
+                    e.ui_node.is_some() && e.parent.map(DeclId::index) == Some(relation)
+                })
+            {
+                self.line(format_args!("if (!recs_pair_find(&r{relation}, cmd.entity, payload->t0, true)) ui_move(cmd.entity, UINT32_MAX);"));
+            }
             let declared = location(self.source, &self.lines, plan.declaration);
             if check_source {
                 self.line(format_args!("if (!recs_live_slot(cmd.entity)) recs_relation_error(\"N106\", cmd.site, \"relation addition has a stale source handle\", {declared});"));
@@ -191,6 +198,14 @@ impl C<'_, '_> {
             } else {
                 String::new()
             };
+            if self.module.engine_graphics
+                && self
+                    .module
+                    .engine
+                    .is_some_and(|e| e.ui_node.is_some() && e.parent.map(DeclId::index) == Some(id))
+            {
+                self.line(format_args!("ui_move(cmd.entity, UINT32_MAX);"));
+            }
             match pair {
                 SpawnPair::Prepared(..) => self.line(format_args!(
                     "recs_insert_pair_{id}(cmd.entity, {target}{value}, cmd.site);"

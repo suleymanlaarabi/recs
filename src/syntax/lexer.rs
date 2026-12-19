@@ -181,7 +181,7 @@ impl<'a> Lexer<'a> {
                 b'#' => {
                     self.take_while(is_name_byte);
                     let digits = &bytes[start + 1..self.pos];
-                    if digits.len() == 6 && digits.iter().all(u8::is_ascii_hexdigit) {
+                    if matches!(digits.len(), 6 | 8) && digits.iter().all(u8::is_ascii_hexdigit) {
                         Kind::Hex
                     } else {
                         self.error(
@@ -189,7 +189,7 @@ impl<'a> Lexer<'a> {
                             start,
                             "E104",
                             "invalid RGB color",
-                            "write six hex digits after #",
+                            "write six or eight hex digits after #",
                         );
                         Kind::Invalid
                     }
@@ -583,7 +583,7 @@ pub fn imports(source: &Source<'_>) -> Vec<Span> {
             break;
         }
         let span = name.span(source.id());
-        if &source.text()[span.range()] != "engine" {
+        if !matches!(&source.text()[span.range()], "engine" | "ui") {
             names.push(span);
         }
     }

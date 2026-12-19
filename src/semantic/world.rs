@@ -17,7 +17,7 @@ impl Checker<'_, '_> {
                         self.error(
                             "E338",
                             name.span,
-                            "window snapshots are managed by the engine",
+                            "computed components are managed by the engine",
                         );
                     }
                     Key::Component(id)
@@ -284,6 +284,15 @@ impl Checker<'_, '_> {
                 let value = entry
                     .value
                     .and_then(|value| evaluator.evaluate(self, value));
+                if self.ast.ui.is_some()
+                    && let StaticKey::Component(owner) = key
+                    && owner.index() >= self.ast.engine_start
+                    && let Some(value) = value
+                    && let Decl::Struct { name, .. } = self.ast.declaration(owner).kind
+                    && !valid_ui_constant(&self.hir, self.spelling(name), value)
+                {
+                    self.error("E339",entry.span,"invalid UI constant: lengths and weights must be nonnegative and opacity must be in 0..1");
+                }
                 let prepared = InitialEntry {
                     key,
                     value,
@@ -419,5 +428,35 @@ impl Checker<'_, '_> {
                 }
             }
         }
+    }
+}
+
+// Check folded values too, including prefab parameters and arithmetic. Offsets,
+// shadow displacement and margins are signed. Color channels are already u8.
+fn valid_ui_constant(hir: &Hir, component: &str, value: ConstantId) -> bool {
+    fn fields(hir: &Hir, id: ConstantId) -> &[ConstantId] {
+        let Constant::Record { fields, .. } = &hir.constants[id.index()] else {
+            return &[];
+        };
+        &hir.constant_fields[fields.start as usize..fields.end as usize]
+    }
+    fn nonnegative(hir: &Hir, id: ConstantId) -> bool {
+        match hir.constants[id.index()] {
+            Constant::F32(x) => x.is_finite() && x >= 0.0,
+            Constant::Record { .. } => fields(hir, id).iter().all(|&v| nonnegative(hir, v)),
+            _ => true,
+        }
+    }
+    let data = fields(hir, value);
+    let valid = |i: usize| data.get(i).is_none_or(|&field| nonnegative(hir, field));
+    match component {
+        "UiSize" | "UiFlexItem" | "UiRadius" | "UiFont" => nonnegative(hir, value),
+        "UiSpacing" => valid(1),
+        "UiFlex" | "UiShadow" => valid(2),
+        "UiBorder" => valid(0),
+        "UiAppearance" => data.get(1).is_none_or(
+            |v| matches!(hir.constants[v.index()], Constant::F32(x) if (0.0..=1.0).contains(&x)),
+        ),
+        _ => true,
     }
 }

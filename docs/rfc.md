@@ -1429,6 +1429,73 @@ lamp : Spatial {
   range. A spot angle is strictly between zero and 180 degrees. Bloom
   intensity must be between zero and sixteen, inclusive.
 
+### Retained window UI
+
+`use ui;` imports the engine and the [UI declarations](../src/syntax/ui.ecs).
+An explicit `use engine;` is also allowed. A UI needs no camera or application
+system. A program that only imports the engine does not initialize the UI.
+The native build uses SDL3 GPU, PangoCairo for reachable text and GdkPixbuf
+for reachable images. See the [inventory dashboard](../examples/ui/01-dashboard/example.ecs).
+
+```ecs
+use ui;
+
+app : Window {
+    size: {500, 300}
+    screen : Root {
+        Row {
+            padding: {0, 20} gap: 12
+            Node { width: 160 shrink: 0 }
+            content : Panel { grow: 1 basis: 0 }
+        }
+    }
+}
+```
+
+- A `Root` is a direct child of a window and fills its logical viewport.
+  `Node`, `Column`, `Row` and `Stack` are transparent containers. `Panel`
+  is a decorated column. `Text` and `Image` are leaves. A missing link to
+  the window makes the subtree inactive. Initial children follow expanded
+  source order. New and reparented children append at publication.
+  `reorder(child, index)` moves the existing handle to a zero-based sibling
+  position, clamped to the end. `despawn_tree(root)` queues the published
+  descendants before their parent. Ordinary despawn still detaches children.
+- `expose optional Component.field as alias` and
+  `expose optional Component as alias` add no component by themselves.
+  Assigning a property materializes its record, applying inherited values
+  and field defaults. Missing required fields and overlapping assignments
+  are errors. An explicitly transparent fill still matches `UiBackground`.
+- `UiLength` accepts a numeric pixel count, an adjacent percentage suffix
+  such as `50%`, or `percent(points)`. Binary `%` remains remainder.
+  `Auto` selects intrinsic sizing or an unspecified offset. `None` removes
+  a maximum or aspect ratio. Engine `Color` remains RGB. In a `UiPaint`
+  context RGB implies alpha 255 and `#RRGGBBAA` supplies alpha last.
+  Enum properties accept an unqualified variant of the expected UI type.
+- Sizes constrain the border box. Margins are outside it. One edge value
+  applies everywhere, two mean vertical and horizontal, four run clockwise
+  from the top. Corner radii run clockwise from the top left. Gaps are
+  uniform or `{row, column}`. A border is `{widths, paint}`, a shadow is
+  `{x, y, blur, paint}`. Padding and borders cannot produce negative content
+  sizes. Minimums take precedence over maximums. Negative margins and offsets
+  are allowed. Nonnegative inputs clamp at runtime and opacity clamps to 0–1.
+- The [box and layout rules](../rfc-ui.md#5-values-and-box-model) apply to
+  flow, wrapping, baseline alignment, flexible sizing, stacking and absolute
+  children. Percentages on indefinite axes measure as automatic. Hidden
+  subtrees keep layout. Collapsed children contribute no size or gap.
+  Overflow clips at the rounded inner border. Scrolling controls are separate.
+- `UiFont` and `UiForeground` inherit down the tree. Text defaults to 16
+  logical pixels, normal weight and word wrapping. `family`, `language`
+  and `text_direction` select the shaping context. The same shaped advances
+  and baseline drive measurement and glyph placement. Image `source` paths
+  resolve from the entry file directory. `fit` accepts `Contain`, `Cover`,
+  `Fill` and `Native`. Missing images contribute zero intrinsic size.
+- After publication the engine computes local `UiLayout` border and content
+  rectangles, baseline and content extent, and a `UiClip.chain` reference
+  (zero for no inherited clip). Queries read the last completed layout.
+  Applications cannot write these results. UI draws after all camera views,
+  ordered by increasing `z_index` then sibling order. Each subtree composites
+  as a group. DPI conversion and shared-edge snapping happen at paint time.
+
 ### Input and host boundaries
 
 - `WindowInput` provides `focused`, `x`, `y`, `dx` and `dy` per window.

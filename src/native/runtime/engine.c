@@ -1,4 +1,13 @@
+#if ENG_UI
+typedef struct ui_view ui_view;
+static void ui_release(ui_view *);
+static void ui_shutdown(void);
+#endif
 struct eng_window {
+#if ENG_UI
+    ui_view *ui;
+    float ui_scale, ui_input_scale;
+#endif
     uint64_t id;
     SDL_Window *native;
     SDL_WindowID native_id;
@@ -255,6 +264,9 @@ static eng_window *eng_find_native(SDL_WindowID id)
 ENG_API void eng_start(bool finite)
 {
     eng_virtual = finite;
+#if ENG_UI
+    eng_dirty |= 512u;
+#endif
     eng_dirty |= (ENG_HIERARCHY && !eng_scene.node_count ? 63u : 15u) | 256u;
 #if ENG_HIERARCHY
     if (eng_scene.node_count) {
@@ -292,9 +304,30 @@ static void eng_update_size(eng_window *window)
     if (!SDL_GetWindowSize(window->native, &width, &height)
         || !SDL_GetWindowSizeInPixels(window->native, &pixels_x, &pixels_y))
         eng_sdl_error("cannot read Window size");
+#if ENG_UI
+    window->ui_scale = SDL_GetWindowDisplayScale(window->native);
+    if (!(window->ui_scale > 0))
+        window->ui_scale = width && pixels_x ? (float)pixels_x / width : 1;
+    window->ui_input_scale = SDL_GetWindowPixelDensity(window->native) / window->ui_scale;
+    width = (int)roundf(pixels_x / window->ui_scale);
+    height = (int)roundf(pixels_y / window->ui_scale);
+    eng_dirty |= 1024u;
+#endif
     window->size = (eng_size){(uint32_t)width, (uint32_t)height, (uint32_t)pixels_x, (uint32_t)pixels_y};
 }
 #endif
+
+static void eng_claim_window(eng_window *window)
+{
+    if (!SDL_ClaimWindowForGPUDevice(eng_device, window->native))
+        eng_sdl_error("cannot create Window swapchain");
+#if ENG_UI
+    if (SDL_WindowSupportsGPUSwapchainComposition(eng_device, window->native, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)
+        && !SDL_SetGPUSwapchainParameters(eng_device, window->native,
+            SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR, SDL_GPU_PRESENTMODE_VSYNC))
+        eng_sdl_error("cannot select a linear Window swapchain");
+#endif
+}
 
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
                            uint32_t height, eng_color clear)
@@ -328,14 +361,25 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
         window->title[length] = 0;
         window->title_size = length;
     }
-    if (!window->native) {
+    if (!window->native)
         eng_open_video();
-        window->native = SDL_CreateWindow(window->title, (int)width, (int)height,
+    int native_width = (int)width, native_height = (int)height;
+#if ENG_UI
+    // Some platforms use physical window units even with a high-DPI surface.
+    float density = window->native ? SDL_GetWindowPixelDensity(window->native) : 1;
+    float scale = window->native ? SDL_GetWindowDisplayScale(window->native)
+                                 : SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    if (scale > 0 && density > 0) {
+        native_width = (int)fmin(INT_MAX, fmax(1, round(width * (double)scale / density)));
+        native_height = (int)fmin(INT_MAX, fmax(1, round(height * (double)scale / density)));
+    }
+#endif
+    if (!window->native) {
+        window->native = SDL_CreateWindow(window->title, native_width, native_height,
             SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!window->native)
             eng_sdl_error("cannot create Window");
-        if (!SDL_ClaimWindowForGPUDevice(eng_device, window->native))
-            eng_sdl_error("cannot create Window swapchain");
+        eng_claim_window(window);
         window->native_id = SDL_GetWindowID(window->native);
         #if ENG_INPUT & 4
         window->input.focused = (SDL_GetWindowFlags(window->native) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -347,7 +391,7 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
         if (title_changed && !SDL_SetWindowTitle(window->native, window->title))
             eng_sdl_error("cannot update Window title");
         if ((width != window->width || height != window->height)
-            && !SDL_SetWindowSize(window->native, (int)width, (int)height))
+            && !SDL_SetWindowSize(window->native, native_width, native_height))
             eng_sdl_error("cannot update Window size");
     }
     window->width = width;
@@ -356,6 +400,9 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
 
 static void eng_destroy_window(eng_window *window)
 {
+#if ENG_UI
+    ui_release(window->ui);
+#endif
     if (window->depth)
         SDL_ReleaseGPUTexture(eng_device, window->depth);
     if (window->native) {
@@ -434,6 +481,9 @@ ENG_API void eng_poll(void)
         #if ENG_INPUT & 8
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        #if ENG_UI
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        #endif
             window = eng_find_native(event.window.windowID);
             if (window)
                 eng_update_size(window);
@@ -484,10 +534,15 @@ ENG_API void eng_poll(void)
         case SDL_EVENT_MOUSE_MOTION:
             window = eng_find_native(event.motion.windowID);
             if (window) {
-                window->input.x = event.motion.x;
-                window->input.y = event.motion.y;
-                window->input.dx += event.motion.xrel;
-                window->input.dy += event.motion.yrel;
+                #if ENG_UI
+                const float scale = window->ui_input_scale;
+                #else
+                const float scale = 1;
+                #endif
+                window->input.x = event.motion.x * scale;
+                window->input.y = event.motion.y * scale;
+                window->input.dx += event.motion.xrel * scale;
+                window->input.dy += event.motion.yrel * scale;
             }
             break;
         #endif
@@ -2453,14 +2508,24 @@ static void eng_release_visibility(eng_visibility *visibility)
 
 /* Engine lighting and bloom implementation. */
 
+/* UI overlay */
+#if ENG_UI
+static bool eng_swapchain_lost;
+#endif
 static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window)
 {
     if (SDL_GetWindowFlags(window->native) & SDL_WINDOW_MINIMIZED)
         return false;
     SDL_GPUTexture *surface;
     uint32_t width, height;
-    if (!SDL_AcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height))
+    if (!SDL_AcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height)) {
+#if ENG_UI
+        eng_swapchain_lost = true;
+        return false;
+#else
         eng_sdl_error("cannot acquire Window swapchain texture");
+#endif
+    }
     if (!surface)
         return false;
     if (!width || !height)
@@ -2558,8 +2623,101 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
     }
     if (!past_view)
         SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, NULL));
+#if ENG_UI
+    ui_draw(commands,window,surface,format,width,height);
+#endif
     return true;
 }
+
+static void eng_release_device(void)
+{
+    if (eng_device) {
+        for (size_t i = 0; i < eng_pipeline_count; ++i)
+            SDL_ReleaseGPUGraphicsPipeline(eng_device, eng_pipelines[i].handle);
+#if ENG_ANCHORS
+        if (eng_anchor_gpu) {
+            SDL_ReleaseGPUBuffer(eng_device, eng_anchor_gpu);
+            SDL_ReleaseGPUTransferBuffer(eng_device, eng_anchor_transfer);
+        }
+#endif
+        if (eng_instances_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
+        if (eng_upload_buffer)
+            SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
+        if (eng_vertices_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_vertices_gpu);
+        if (eng_indices_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_indices_gpu);
+        if (eng_leaves_gpu)
+            SDL_ReleaseGPUBuffer(eng_device, eng_leaves_gpu);
+        for (size_t i = 0; i < eng_visibility_count; ++i) {
+#if ENG_EFFECTS
+            eng_release_effects(eng_visibilities[i].effects);
+#endif
+            eng_release_visibility(&eng_visibilities[i]);
+        }
+#if ENG_EFFECTS
+        eng_release_effect_resources();
+#endif
+        SDL_DestroyGPUDevice(eng_device);
+    }
+}
+
+#if ENG_UI
+// A failed submission loses the entire command buffer, including uploads.
+// Rebuild graphics state from the ECS snapshot without replacing any window
+// or entity. Allow another recovery only after a successful frame.
+static bool eng_retrying;
+static void eng_recreate_device(void)
+{
+    if (eng_retrying)
+        eng_sdl_error("cannot recover the Vulkan GPU device");
+    eng_swapchain_lost = false;
+    eng_retrying = true;
+    for (size_t i = 0; i < eng_window_count; ++i) {
+        eng_window *window = &eng_windows[i];
+        ui_release(window->ui);
+        window->ui = NULL;
+        if (window->depth)
+            SDL_ReleaseGPUTexture(eng_device, window->depth);
+        window->depth = NULL;
+        SDL_ReleaseWindowFromGPUDevice(eng_device, window->native);
+    }
+#if ENG_EFFECTS & 56
+    if (eng_surface_sampler) SDL_ReleaseGPUSampler(eng_device, eng_surface_sampler);
+    eng_surface_sampler = NULL;
+#endif
+    eng_release_device();
+    eng_visibility_count = eng_pipeline_count = 0;
+    eng_gpu_capacity = eng_upload_capacity = eng_previous_count = 0;
+    eng_vertices_gpu = eng_indices_gpu = eng_instances_gpu = eng_leaves_gpu = NULL;
+    eng_upload_buffer = NULL;
+    eng_items = NULL;
+    eng_upload = eng_partial = false;
+#if ENG_ANCHORS
+    eng_anchor_gpu = NULL;
+    eng_anchor_transfer = NULL;
+    eng_anchor_edits = (eng_edit){0, (uint32_t)eng_scene.route_count};
+#endif
+#if ENG_EFFECTS & 1
+    eng_beam_sampler = NULL;
+    eng_tile_scratch = NULL;
+    eng_tile_scratch_capacity = 0;
+#endif
+#if ENG_EFFECTS & 2
+    eng_shadow_sampler = NULL;
+#endif
+#if ENG_EFFECTS & 4
+    eng_glow_sampler = NULL;
+#endif
+    eng_device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+    if (!eng_device)
+        eng_sdl_error("cannot recreate the Vulkan GPU device");
+    for (size_t i = 0; i < eng_window_count; ++i)
+        eng_claim_window(&eng_windows[i]);
+    eng_dirty |= 14u | 256u | 1024u;
+}
+#endif
 
 static void eng_render_frame(void)
 {
@@ -2575,8 +2733,14 @@ static void eng_render_frame(void)
     const uint64_t stats_begin = recs_now();
     #endif
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(eng_device);
-    if (!commands)
+    if (!commands) {
+#if ENG_UI
+        eng_recreate_device();
+        return;
+#else
         eng_sdl_error("cannot acquire GPU command buffer");
+#endif
+    }
     bool submit = eng_upload;
     if (!eng_vertices_gpu) {
         eng_upload_static(commands);
@@ -2632,8 +2796,22 @@ static void eng_render_frame(void)
         }
     }
     #endif
-    if (submit && !SDL_SubmitGPUCommandBuffer(commands))
+    if (submit && !SDL_SubmitGPUCommandBuffer(commands)) {
+#if ENG_UI
+        eng_recreate_device();
+        return;
+#else
         eng_sdl_error("cannot submit Window render passes");
+#endif
+    }
+#if ENG_UI
+    if (eng_swapchain_lost) {
+        if (!submit) SDL_CancelGPUCommandBuffer(commands);
+        eng_recreate_device();
+        return;
+    }
+    if (submit) eng_retrying = false;
+#endif
     if (!submit && !SDL_CancelGPUCommandBuffer(commands))
         eng_sdl_error("cannot cancel an empty GPU command buffer");
 }
@@ -2652,41 +2830,15 @@ ENG_API void eng_present(void)
 
 ENG_API void eng_shutdown(void)
 {
+#if ENG_UI
+    ui_shutdown();
+#endif
 #if ENG_EFFECTS & 56
     eng_free_surfaces();
 #endif
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);
-    if (eng_device) {
-        for (size_t i = 0; i < eng_pipeline_count; ++i)
-            SDL_ReleaseGPUGraphicsPipeline(eng_device, eng_pipelines[i].handle);
-#if ENG_ANCHORS
-        if (eng_anchor_gpu) {
-            SDL_ReleaseGPUBuffer(eng_device, eng_anchor_gpu);
-            SDL_ReleaseGPUTransferBuffer(eng_device, eng_anchor_transfer);
-        }
-#endif
-        if (eng_instances_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
-        if (eng_upload_buffer)
-            SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
-        if (eng_vertices_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_vertices_gpu);
-        if (eng_indices_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_indices_gpu);
-        if (eng_leaves_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_leaves_gpu);
-        for (size_t i = 0; i < eng_visibility_count; ++i) {
-#if ENG_EFFECTS
-            eng_release_effects(eng_visibilities[i].effects);
-#endif
-            eng_release_visibility(&eng_visibilities[i]);
-        }
-#if ENG_EFFECTS
-        eng_release_effect_resources();
-#endif
-        SDL_DestroyGPUDevice(eng_device);
-    }
+    eng_release_device();
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(eng_previous);

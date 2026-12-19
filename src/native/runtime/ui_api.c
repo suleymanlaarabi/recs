@@ -1,0 +1,84 @@
+typedef struct {
+    float value;
+    uint8_t unit;
+} ui_length;
+typedef struct {
+    uint8_t r, g, b, a;
+} ui_paint;
+typedef struct {
+    float v[4];
+} ui_edges;
+typedef struct {
+    ui_length width, height, min_width, min_height, max_width, max_height;
+    float ratio;
+} ui_size;
+typedef struct {
+    ui_edges margin, padding;
+} ui_spacing;
+typedef struct {
+    uint8_t axis, wrap;
+    float gap[2];
+    uint8_t justify, align, content;
+} ui_flex;
+typedef struct {
+    ui_length basis;
+    float grow, shrink;
+    uint8_t align;
+} ui_item;
+typedef struct {
+    uint8_t absolute;
+    ui_length top, right, bottom, left;
+    int32_t z;
+} ui_position;
+typedef struct {
+    uint8_t visibility;
+    float opacity;
+    uint8_t overflow;
+} ui_appearance;
+typedef struct {
+    ui_edges width;
+    ui_paint color;
+} ui_border;
+typedef struct {
+    float x, y, blur;
+    ui_paint color;
+} ui_shadow;
+typedef struct {
+    float size, weight, height;
+    const char *family, *language;
+    uint8_t direction;
+} ui_font;
+typedef struct {
+    ui_size dim;
+    ui_spacing space;
+    ui_flex flex;
+    ui_item item;
+    ui_position pos;
+    ui_appearance appearance;
+    bool root, has_color, text, image;
+    ui_paint bg, fg, tint;
+    ui_edges radius;
+    ui_border border;
+    ui_shadow shadow;
+    ui_font font;
+    uint32_t lines;
+    bool ellipsis;
+    uint8_t align, fit;
+} ui_style;
+typedef struct {
+    float x, y, w, h, cx, cy, cw, ch, baseline, ew, eh;
+    uint32_t clip;
+} ui_layout;
+typedef struct {
+    uint32_t slot, first, count;
+} ui_range;
+ENG_API void ui_begin(void);
+ENG_API void ui_move(uint64_t, uint32_t);
+ENG_API void ui_ranges(const ui_range *, size_t, const uint32_t *, size_t);
+ENG_API ui_style *ui_add(uint64_t, uint64_t);
+ENG_API ui_style *ui_get(uint64_t);
+ENG_API const char *ui_string(uint64_t, unsigned, const char *, size_t);
+ENG_API void ui_source(uint64_t, const char *, const char *, size_t);
+ENG_API void ui_finish(void);
+ENG_API ui_layout ui_result(uint64_t);
+ENG_API bool ui_poll(void);

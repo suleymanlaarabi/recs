@@ -115,6 +115,16 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
             _ => {}
         }
     }
+    if let Some(engine) = module.engine
+        && module.engine_graphics
+        && let Some(parent) = engine.parent
+        && engine
+            .functions
+            .iter()
+            .any(|(id, name)| *name == "despawn_tree" && module.functions[id.index()].is_some())
+    {
+        use_relation(&mut used, hir, parent).indexes |= TARGET;
+    }
     if used.is_empty() {
         return used;
     }

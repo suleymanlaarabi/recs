@@ -40,6 +40,22 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut left = self.prefix(context)?;
         loop {
             let kind = self.current.kind;
+            if kind == Kind::Percent
+                && min < PREFIX
+                && self.ast.ui.is_some()
+                && self.current.start == self.previous_end
+                && (matches!(
+                    self.next.kind,
+                    Kind::RBrace | Kind::Comma | Kind::Semicolon | Kind::RParen
+                ) || context.record
+                    && self.next.kind == Kind::Name
+                    && matches!(self.ahead(2), Kind::Colon | Kind::LBrace))
+            {
+                self.bump();
+                let span = self.span_from(start);
+                left = self.call_scene(span, "percent", vec![left]);
+                continue;
+            }
             if kind == Kind::As && CAST >= min {
                 self.bump();
                 let ty = self.name()?;

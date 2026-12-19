@@ -573,7 +573,19 @@ pub(crate) struct Engine {
     pub color: Option<DeclId>,
     pub layers: Option<DeclId>,
     pub anchor: Option<Span>,
-    pub host_work: [Option<DeclId>; 12],
+    pub host_work: [Option<DeclId>; 14],
+    pub ui_flex: Option<DeclId>,
+    pub ui_position: Option<DeclId>,
+    pub ui_shadow: Option<DeclId>,
+    pub ui_node: Option<DeclId>,
+    pub ui_root: Option<DeclId>,
+    pub ui_length: Option<DeclId>,
+    pub ui_paint: Option<DeclId>,
+    pub pixels: Option<DeclId>,
+    pub paint: Option<DeclId>,
+    pub ui_results: [Option<DeclId>; 2],
+    pub ui_text: Option<DeclId>,
+    pub ui_image: Option<DeclId>,
     pub window_input: Option<DeclId>,
     pub window_size: Option<DeclId>,
     pub resources: std::collections::HashMap<DeclId, u16>,
@@ -615,6 +627,9 @@ impl Engine {
     pub const TRANSFORMS: usize = 9;
     pub const RESTYLE: usize = 10;
     pub const SURFACES: usize = 11;
+    pub const UI: usize = 12;
+    pub const UI_RESULTS: usize = 13;
+    pub const UI_DIRTY: u16 = 512;
     /// A store into Color or Bloom: patch the instance's style in place.
     pub const STYLE: u16 = 128;
 
@@ -623,7 +638,9 @@ impl Engine {
     }
 
     pub fn snapshot(&self, id: DeclId) -> bool {
-        self.window_input == Some(id) || self.window_size == Some(id)
+        self.window_input == Some(id)
+            || self.window_size == Some(id)
+            || self.ui_results.contains(&Some(id))
     }
 
     pub fn snapshot_observed(&self, hir: &Hir, work: usize) -> bool {

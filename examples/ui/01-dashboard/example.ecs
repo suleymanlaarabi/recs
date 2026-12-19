@@ -1,0 +1,100 @@
+use engine;
+use ui;
+
+prefab Heading : Text { weight: Bold size: 22 max_lines: 1 ellipsis: true }
+prefab Caption : Text { color: #a4a6bf size: 14 }
+prefab Eyebrow : Text { size: 12 weight: Bold color: #a4a6bf }
+prefab Card : Panel {
+    background: #1b1b2b border: {1, #323248} radius: 18
+    padding: 20 gap: 16 overflow: Hidden
+}
+prefab Filter(label: string, total: string) : Row {
+    align: Center gap: 10 padding: {12, 9} radius: 10 color: #b6b7cd
+    Text { value: label grow: 1 max_lines: 1 ellipsis: true }
+    Text { value: total size: 14 shrink: 0 }
+}
+prefab Loot(asset: string, label: string, amount: string, kind: string) : Column {
+    width: 145 min_width: 120 grow: 1 gap: 10
+    Stack {
+        height: 166 background: #26263b radius: 14 overflow: Hidden
+        Image { source: asset fit: Contain }
+        Row {
+            position: Absolute right: 12 bottom: 12 z_index: 1
+            background: #0e0e1ecc radius: 8 padding: {5, 10}
+            Text { value: amount size: 14 weight: Bold }
+        }
+    }
+    Text { value: label weight: Bold size: 17 max_lines: 1 ellipsis: true }
+    Caption { value: kind }
+}
+
+app : Window {
+    size: {1160, 740}
+    title: "Inventory"
+    screen : Root {
+        background: #10101b padding: {26, 32} gap: 24
+        Row {
+            align: Center justify: SpaceBetween gap: 12
+            Heading { value: "Inventory" size: 32 }
+            Row {
+                align: Center padding: {10, 16} gap: 10 shrink: 0
+                background: #30283a radius: 24 border: {1, #594241}
+                Node { width: 16 height: 16 radius: 8 background: #ffce68 border: {3, #da9135} }
+                Text { value: "1,250 gold" weight: Bold color: #ffd67e }
+            }
+        }
+        Row {
+            grow: 1 gap: 20
+            sidebar : Card {
+                width: 20% min_width: 160 max_width: 218 shrink: 0
+                Eyebrow { value: "FILTERS" }
+                Column {
+                    gap: 4
+                    Filter(label: "All items", total: "24") { background: #494072 color: #f0eaff weight: Bold }
+                    Filter(label: "Potions", total: "8") {}
+                    Filter(label: "Materials", total: "13") {}
+                    Filter(label: "Relics", total: "3") {}
+                }
+                Node { grow: 1 }
+                Eyebrow { value: "BAG CAPACITY" }
+                Stack {
+                    height: 8 radius: 4 background: #343349 overflow: Hidden
+                    Node { width: 60% radius: 4 background: #ac94ff }
+                }
+                Caption { value: "24 of 40 slots" }
+            }
+            Column {
+                grow: 1 basis: 0 gap: 18 overflow: Hidden
+                Card {
+                    gap: 20 shrink: 0
+                    Row {
+                        align: Baseline gap: 12
+                        Heading { value: "Items" }
+                        Caption { value: "3 stacks" }
+                    }
+                    Row {
+                        gap: {18, 16} wrap: Wrap
+                        Loot(asset: "elixir.png", label: "Elixir · إكسير", amount: "×8", kind: "Potion") {}
+                        Loot(asset: "crystal.png", label: "Moonstone · 月光石", amount: "×13", kind: "Material") {}
+                        Loot(asset: "compass.png", label: "Compass of the Forgotten Northern Isles", amount: "×3", kind: "Relic") {}
+                    }
+                }
+                Card {
+                    grow: 1 gap: 14 shadow: {0, 6, 12, #00000040}
+                    Eyebrow { value: "SELECTED ITEM" color: #bca9ff }
+                    Heading { value: "Elixir of the Midnight Garden" }
+                    Caption {
+                        value: "Brewed under a crescent moon from silverleaf and wild berries. A single sip restores 60 health and grants a short burst of speed. The glass stays cool even in the heat of the desert."
+                        size: 16 line_height: 24 max_lines: 3 ellipsis: true
+                    }
+                    Node { grow: 1 }
+                    Row {
+                        gap: 8 align: Center
+                        Node { width: 8 height: 8 radius: 4 background: #8fe2c9 }
+                        Text { value: "Rare potion" size: 14 color: #8fe2c9 weight: Bold }
+                    }
+                }
+            }
+        }
+    }
+}

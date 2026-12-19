@@ -84,7 +84,7 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
                     diagnostics.push(Diagnostic::new(
                         "E338",
                         effect.span,
-                        "window snapshots are read-only",
+                        "computed engine components are read-only",
                     ));
                 }
             }
@@ -763,6 +763,8 @@ impl Checker<'_, '_> {
                 if self.ast.engine.is_some() && id.index() >= self.ast.engine_start {
                     let function = crate::syntax::engine::native_function(builtin);
                     let work = match builtin {
+                        "__engine_ui" => Some(Engine::UI),
+                        "__engine_ui_results_work" => Some(Engine::UI_RESULTS),
                         "__engine_sync" => Some(Engine::SYNC),
                         "__engine_topology" => Some(Engine::TOPOLOGY),
                         "__engine_transforms" => Some(Engine::TRANSFORMS),
@@ -812,12 +814,27 @@ impl Checker<'_, '_> {
                         "NoShadowCast" => engine.no_shadow_cast = Some(id),
                         "Color" => engine.color = Some(id),
                         "RenderLayers" => engine.layers = Some(id),
+                        "UiFlex" => engine.ui_flex = Some(id),
+                        "UiPosition" => engine.ui_position = Some(id),
+                        "UiShadow" => engine.ui_shadow = Some(id),
+                        "UiNode" => engine.ui_node = Some(id),
+                        "UiRoot" => engine.ui_root = Some(id),
+                        "UiLength" => engine.ui_length = Some(id),
+                        "UiPaint" => engine.ui_paint = Some(id),
+                        "__engine_pixels" => engine.pixels = Some(id),
+                        "__engine_paint" => engine.paint = Some(id),
+                        "UiLayout" => engine.ui_results[0] = Some(id),
+                        "UiClip" => engine.ui_results[1] = Some(id),
+                        "UiText" => engine.ui_text = Some(id),
+                        "UiImage" => engine.ui_image = Some(id),
                         "WindowInput" => engine.window_input = Some(id),
                         "WindowSize" => engine.window_size = Some(id),
                         _ => {}
                     }
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
+                        "UiLayout" | "UiClip" => 0,
+                        name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" => 2,
                         "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,

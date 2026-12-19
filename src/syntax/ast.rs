@@ -641,6 +641,7 @@ pub struct Ast<'source> {
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
     pub(crate) engine: Option<Span>,
+    pub(crate) ui: Option<Span>,
     pub(crate) engine_start: usize,
     pub(crate) editor_scenes: Option<Box<(usize, super::Scenes)>>,
     pub(crate) declarations: Vec<Node<Decl>>,
