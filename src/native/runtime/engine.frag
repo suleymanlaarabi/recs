@@ -3,14 +3,31 @@
 #extension GL_GOOGLE_include_directive : require
 #include "engine_waves.glsl"
 #endif
+#ifndef RELIGHT
+#define RELIGHT 0
+#endif
 #ifndef WATER
 #define WATER 0
 #endif
 #if DEPTH
 void main() {}
 #else
-layout(location = 0) in vec3 lit_color;
 layout(location = 0) out vec4 pixel;
+#if GLOW
+layout(location = 1) out vec3 glow_pixel;
+#endif
+#if RELIGHT
+layout(set=2,binding=4*SHADOW) uniform usampler2D surfaces;
+layout(set=2,binding=4*SHADOW+1) uniform sampler2D depths;
+layout(set=2,binding=4*SHADOW+2+2*LOCAL,std430) readonly buffer Materials { uvec4 data[]; };
+layout(set=3,binding=1+SHADOW,std140) uniform Camera {
+    vec4 right, up, back, origin;
+    uvec4 mask;
+};
+vec3 world_position;
+#else
+layout(location = 0) in vec3 lit_color;
+
 #if LOCAL || SHADOW || WATER
 layout(location = 1) in vec3 world_position;
 layout(location = 2) in vec3 world_normal;
@@ -20,9 +37,10 @@ layout(location = 3) flat in uvec2 mesh_layers;
 #endif
 #if GLOW
 layout(location = 4) flat in vec4 emission;
-layout(location = 1) out vec3 glow_pixel;
+
 #endif
 
+#endif
 #if SHADOW
 layout(set = 2, binding = 0) uniform sampler2DShadow near_shadow;
 layout(set = 2, binding = 1) uniform sampler2DShadow far_shadow;
@@ -45,13 +63,13 @@ struct Light {
     float blend_scale;
     uint unused;
 };
-layout(set = 2, binding = 4 * SHADOW + WATER, std430) readonly buffer Tiles { uint tiles[]; };
-layout(set = 2, binding = 4 * SHADOW + WATER + 1, std430) readonly buffer Lights { Light lights[]; };
+layout(set = 2, binding = 4 * SHADOW + WATER + 2 * RELIGHT, std430) readonly buffer Tiles { uint tiles[]; };
+layout(set = 2, binding = 4 * SHADOW + WATER + 2 * RELIGHT + 1, std430) readonly buffer Lights { Light lights[]; };
 #endif
 
 layout(set = 3, binding = 0, std140) uniform Output {
     vec4 output_options; // Encode, tile columns, pixel origin x/y.
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || RELIGHT
     vec4 light_direction;
     vec4 light_color;
 #endif
@@ -129,6 +147,24 @@ layout(location=7) flat in vec4 wave_phase;
 #endif
 
 void main() {
+#if RELIGHT
+    ivec2 coord = ivec2(gl_FragCoord.xy);
+    uvec2 hit = texelFetch(surfaces, coord, 0).rg;
+    if (hit.x == 0) discard;
+    float depth = texelFetch(depths, coord, 0).r;
+    gl_FragDepth = depth;
+    vec2 ndc = gl_FragCoord.xy * vec2(right.w, up.w) + vec2(-1,1);
+    world_position = origin.xyz + (right.xyz*ndc.x + up.xyz*ndc.y - back.xyz) * (origin.w/(depth+back.w));
+    vec2 xy = unpackSnorm2x16(hit.y);
+    vec3 world_normal = vec3(xy, 1-abs(xy.x)-abs(xy.y));
+    world_normal.xy -= clamp(-world_normal.z,0,1)*mix(vec2(-1),vec2(1),greaterThanEqual(xy,vec2(0)));
+    uint base = (hit.x-1)*4;
+    vec3 lit_color = vec3(unpackHalf2x16(data[base].w),unpackHalf2x16(data[base+2].w).x);
+    uvec4 glow = data[base+3];
+    vec2 bi = unpackHalf2x16(glow.y);
+    vec4 emission = vec4(vec3(unpackHalf2x16(glow.x),bi.x)*bi.y,bi.y);
+    uvec2 mesh_layers = glow.zw & mask.xy;
+#endif
     vec3 color = lit_color;
 #if WATER
     float footprint = length(fwidth(world_position.xz))/sea.y;
@@ -216,6 +252,10 @@ void main() {
     float sparkle = smoothstep(0.954,1.05,wave.x+0.26*slope+0.025*wave.y);
     color += sunlight * (0.2*sparkle + (1-smoothstep(0.025,0.23,footprint))*
         (0.075*smoothstep(0.93,0.994,glint)+0.27*smoothstep(0.996,0.9999,glint)));
+#endif
+#if RELIGHT && !LOCAL && !SHADOW
+    float diffuse = max(dot(normalize(world_normal),light_direction.xyz),0);
+    color = max(lit_color*(vec3(light_direction.w)+light_color.rgb*diffuse),lit_color*min(emission.w,1));
 #endif
 #if GLOW
     glow_pixel = emission.rgb;

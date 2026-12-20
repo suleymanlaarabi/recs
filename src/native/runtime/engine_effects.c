@@ -67,7 +67,27 @@ typedef struct {
 static SDL_GPUSampler *eng_glow_sampler;
 #endif
 
+#if ENG_PERSISTENT
+typedef struct {
+    SDL_GPUTexture *surface, *depth;
+    SDL_GPUSampler *nearest;
+    uint64_t partition, layers;
+    uint32_t width, height;
+    float matrix[16];
+    bool ready, active, mirrored, indirect_view;
+    SDL_GPUComputePipeline *reduce, *cull;
+    SDL_GPUBuffer *pyramid, *rows, *visible, *indirect;
+    SDL_GPUTransferBuffer *reset;
+    eng_draw *draws;
+    uint32_t draw_count, count, moving, occluders;
+} eng_static_view;
+static void eng_release_static_view(eng_static_view *f);
+#endif
+
 typedef struct eng_effect_view {
+#if ENG_PERSISTENT
+    eng_static_view fixed;
+#endif
     uint64_t window, camera;
 #if ENG_EFFECTS & 1
     eng_view_lights local;
@@ -477,6 +497,58 @@ static void eng_shadow_pass(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *targ
     SDL_EndGPURenderPass(pass);
 }
 
+#if ENG_HIERARCHY
+// Restore the union of old and new caster footprints before drawing movers.
+// Adjacent tiles share a copy. A changed projection or missed revision needs
+// the whole base image, as do dense changes where splitting loses bandwidth.
+static void eng_restore_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map,
+                               uint32_t size, float focal, bool incremental)
+{
+    enum { grid = 16 };
+    const unsigned tile = size / grid;
+    uint32_t rows[grid] = {0};
+    if (incremental) {
+        const float *m = map->matrix;
+        for (size_t i = 0; i < eng_caster_change_count; ++i) {
+            const eng_caster_change change = eng_caster_changes[i];
+            if (!(change.layers & map->layers)) continue;
+            const eng_bounds b = change.bounds;
+            const float x = (1 + m[0]*b.x + m[4]*b.y + m[8]*b.z + m[12]) * (grid / 2);
+            const float y = (1 - m[1]*b.x - m[5]*b.y - m[9]*b.z - m[13]) * (grid / 2);
+            const float r = (b.radius * focal + 2) / tile;
+            if (x+r < 0 || y+r < 0 || x-r >= grid || y-r >= grid) continue;
+            const unsigned lo = (unsigned)fmaxf(0, x-r), hi = (unsigned)fminf(grid-1, x+r);
+            const uint32_t mask = (2u << hi) - (1u << lo);
+            for (unsigned j = (unsigned)fmaxf(0, y-r); j < grid && j <= y+r; ++j)
+                rows[j] |= mask;
+        }
+        unsigned touched = 0;
+        for (unsigned j = 0; j < grid; ++j) touched += __builtin_popcount(rows[j]);
+        if (touched > grid * grid / 2) incremental = false;
+    }
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    if (!incremental) {
+        SDL_CopyGPUTextureToTexture(copy, &(SDL_GPUTextureLocation){.texture = map->stationary},
+            &(SDL_GPUTextureLocation){.texture = map->texture}, size, size, 1, true);
+    } else {
+        for (unsigned j = 0; j < grid; ++j) {
+            while (rows[j]) {
+                const unsigned start = __builtin_ctz(rows[j]);
+                const unsigned width = __builtin_ctz(~(rows[j] >> start));
+                const uint32_t mask = ((1u << width) - 1) << start;
+                unsigned end = j;
+                while (end < grid && (rows[end] & mask) == mask) rows[end++] &= ~mask;
+                SDL_GPUTextureLocation src = {.texture = map->stationary, .x = start*tile, .y = j*tile};
+                SDL_GPUTextureLocation dst = src;
+                dst.texture = map->texture;
+                SDL_CopyGPUTextureToTexture(copy, &src, &dst, width*tile, (end-j)*tile, 1, false);
+            }
+        }
+    }
+    SDL_EndGPUCopyPass(copy);
+}
+#endif
+
 static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map, const eng_frustum *frustum,
     const float *matrix, float focal, uint64_t layers, uint32_t size, bool mirrored)
 {
@@ -491,6 +563,10 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
             SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
     memcpy(map->matrix, matrix, sizeof(map->matrix));
     map->layers = layers;
+#if ENG_HIERARCHY
+    const bool incremental = aligned && map->stationary && map->stationary_version == eng_stationary_version
+        && map->geometry + 1 == eng_caster_version && eng_caster_change_count;
+#endif
     map->geometry = eng_caster_version;
     map->mirrored = mirrored;
     eng_selection selection = ENG_SHADOW_ALL;
@@ -506,10 +582,7 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
             eng_shadow_pass(commands, map->stationary, &map->visibility, matrix, mirrored, false);
             map->stationary_version = eng_stationary_version;
         }
-        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
-        SDL_CopyGPUTextureToTexture(copy, &(SDL_GPUTextureLocation){.texture = map->stationary},
-            &(SDL_GPUTextureLocation){.texture = map->texture}, size, size, 1, true);
-        SDL_EndGPUCopyPass(copy);
+        eng_restore_shadow(commands, map, size, focal, incremental);
         selection = ENG_MOBILE;
     } else {
         map->stationary_version = 0;
@@ -678,6 +751,9 @@ static void eng_release_effects(eng_effect_view *effects)
 #endif
 #if ENG_EFFECTS & 4
     eng_release_glow(&effects->glow);
+#if ENG_PERSISTENT
+    eng_release_static_view(&effects->fixed);
+#endif
 #endif
     free(effects);
 }
@@ -767,6 +843,8 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
     }
 }
 
+/* Persistent geometry. */
+
 /* Surface rendering. */
 #if ENG_EFFECTS & 4
 static void eng_post(SDL_GPUCommandBuffer *commands, const SDL_GPUColorTargetInfo *target,
@@ -820,11 +898,20 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
     if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
 #endif
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, targets, 2, &depth);
+#if ENG_PERSISTENT
+    if (effects->fixed.active)
+        eng_relight(commands, pass, view, effects, features);
+#endif
     SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, mirrored, features));
     eng_bind_geometry(pass);
     eng_bind_effects(commands, pass, view, effects, features, 0, 0, false);
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-    eng_draw_view(commands, pass, visibility, features, !mirrored);
+#if ENG_PERSISTENT
+    if (effects->fixed.indirect_view)
+        eng_draw_indirect(commands, pass, &effects->fixed);
+    else
+#endif
+        eng_draw_view(commands, pass, visibility, features, !mirrored);
     SDL_EndGPURenderPass(pass);
 #if ENG_EFFECTS & 56
     eng_surfaces(commands, targets[0], glow->depth, view, effects, features, 0, 0, false,

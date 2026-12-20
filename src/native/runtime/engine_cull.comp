@@ -1,0 +1,58 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Items { vec4 items[]; };
+layout(set=0,binding=1,std430) readonly buffer Rows { uvec4 rows[]; };
+layout(set=0,binding=2,std430) readonly buffer Pyramid { float levels[]; };
+layout(set=1,binding=0,std430) writeonly buffer Visible { uint visible[]; };
+layout(set=1,binding=1,std430) buffer Draws { uint commands[]; };
+layout(set=2,binding=0,std140) uniform Camera {
+    mat4 projection;
+    vec4 extent; // width, height, focal x and y in pixels
+    vec4 lens;   // near, far, reversed depth scale and bias
+    uvec4 limits;
+};
+
+bool hidden(vec2 pixel, vec2 radius, float nearest) {
+    uvec2 size = (uvec2(extent.xy)+31)/32;
+    uint shift = max(radius.x,radius.y) <= 6 ? 2 : 5;
+    uint base = shift == 2 ? 0 : size.x*size.y*64;
+    uint pitch = shift == 2 ? size.x*8 : size.x;
+    uvec2 lo = uvec2(clamp(pixel-radius,vec2(0),extent.xy-1)) >> shift;
+    uvec2 hi = uvec2(clamp(pixel+radius,vec2(0),extent.xy-1)) >> shift;
+    if (any(greaterThan(hi-lo,uvec2(3)))) return false;
+    float test = lens.z/nearest-lens.w;
+    for (uint y=lo.y; y<=hi.y; ++y)
+        for (uint x=lo.x; x<=hi.x; ++x)
+            if (levels[base+y*pitch+x] <= test + 1e-6) return false;
+    return true;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i>=limits.x) return;
+    uvec4 row = rows[i];
+    vec3 scale = items[4*row.x+2].xyz;
+    if (any(equal(scale,vec3(0)))) return;
+    // Match eng_pose_bounds, including the vertex quantization margin.
+    uint mesh = row.y >> 16;
+    float radial = max(abs(scale.x),abs(scale.z));
+    float r = mesh == 2 ? 0.50003 * max(radial,abs(scale.y))
+            : (mesh == 1 || mesh == 4) ? 0.50003 * length(vec2(radial,scale.y))
+            : length(scale)*0.5;
+    vec4 center = projection*vec4(items[4*row.x].xyz,1);
+    float z = center.w;
+    if (z+r<lens.x || z-r>lens.y) return;
+    float nearest = max(z-r,lens.x);
+    float pixels = extent.w*r/nearest;
+    if (pixels<0.5) return;
+    if (z>r) {
+        vec2 delta = center.xy*vec2(0.5,-0.5)*extent.xy/z;
+        // Conservative bounds account for variation of the perspective divisor.
+        vec2 radius = (extent.zw+abs(delta))*r/nearest + 1;
+        if (any(greaterThan(abs(delta),extent.xy*0.5+radius))) return;
+        if (hidden(delta+extent.xy*0.5,radius,nearest)) return;
+    }
+    uint lod = row.w==0 ? 0 : uint(pixels<=26)+uint(pixels<=6.56)+uint(pixels<=3.73);
+    uint index = atomicAdd(commands[((row.y&65535u)+lod)*5+1],1);
+    visible[row.z+row.w*lod+index] = row.x;
+}

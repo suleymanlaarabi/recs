@@ -13,6 +13,7 @@ fn pose_values(pose: Pose) -> impl Iterator<Item = f32> {
 #[derive(Default, Clone)]
 struct Node {
     moving: bool,
+    baked: bool,
     writable: bool,
     motion: u32,
     local: Pose,
@@ -137,7 +138,10 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
             for row in 0..=storage.entities.len() {
                 if let Some(&id) = storage.entities.get(row) {
                     let node = &nodes[module.world.location(id).index as usize];
-                    if !node.moving && node.world.scale.iter().all(|&scale| scale > 0.) {
+                    if !node.baked
+                        && !node.moving
+                        && node.world.scale.iter().all(|&scale| scale > 0.)
+                    {
                         continue;
                     }
                 }
@@ -154,6 +158,130 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
             }
         }
     }
+}
+
+// Merge exact rectangular unions only. The render overrides never alter ECS
+// transforms, child placement, entity identity, or individual material writers.
+fn bake_boxes(module: &Module<'_>, nodes: &mut [Node], out: &mut String) {
+    use crate::ir::Constant;
+    use std::fmt::Write;
+
+    let engine = module.engine.unwrap();
+    let mut overrides = Vec::new();
+    if let (Some(cube), Some(tint), Some(written)) =
+        (engine.meshes[0], engine.color, &module.tint_tables)
+        && module.fixed_meshes
+    {
+        for (index, table) in module.world.tables.iter().enumerate() {
+            if written[index]
+                || engine.window.is_some_and(|id| table.contains(id))
+                || !table.contains(cube)
+                || engine.meshes[1..]
+                    .iter()
+                    .flatten()
+                    .any(|&id| table.contains(id))
+                || [engine.layers, engine.bloom, engine.water, engine.trail]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| table.contains(id))
+            {
+                continue;
+            }
+            let Some(colors) = table.column(tint) else {
+                continue;
+            };
+            let mut boxes = Vec::new();
+            for (&id, &color) in table.entities.iter().zip(&colors.values) {
+                let slot = module.world.location(id).index;
+                let node = &nodes[slot as usize];
+                let pose = node.world;
+                if node.moving
+                    || pose.rotation != [0., 0., 0., 1.]
+                    || !pose.scale.iter().all(|&s| s > 0.)
+                {
+                    continue;
+                }
+                let Constant::Record { fields, .. } = &module.constants[color.index()] else {
+                    continue;
+                };
+                let rgb: [u8; 3] = std::array::from_fn(|i| {
+                    let field = module.constant_fields[fields.start as usize + i];
+                    let Constant::Int(byte) = module.constants[field.index()] else {
+                        unreachable!()
+                    };
+                    byte as u8
+                });
+                boxes.push((slot, rgb, pose));
+            }
+            for axis in 0..3 {
+                let a = (axis + 1) % 3;
+                let b = (axis + 2) % 3;
+                let key = |(_, color, p): &(_, [u8; 3], Pose)| {
+                    (
+                        *color,
+                        [p.position[a], p.position[b], p.scale[a], p.scale[b]].map(f32::to_bits),
+                    )
+                };
+                boxes.sort_unstable_by(|l, r| {
+                    key(l)
+                        .cmp(&key(r))
+                        .then_with(|| l.2.position[axis].total_cmp(&r.2.position[axis]))
+                });
+                let mut last = 0;
+                for i in 1..boxes.len() {
+                    let (_, _, p) = boxes[last];
+                    let (slot, _, q) = boxes[i];
+                    let lo = p.position[axis] - p.scale[axis] * 0.5;
+                    let hi = q.position[axis] + q.scale[axis] * 0.5;
+                    let center = (lo + hi) * 0.5;
+                    let extent = hi - lo;
+                    if key(&boxes[last]) == key(&boxes[i])
+                        && p.position[axis] + p.scale[axis] * 0.5
+                            == q.position[axis] - q.scale[axis] * 0.5
+                        && extent.is_normal()
+                        && center - extent * 0.5 == lo
+                        && center + extent * 0.5 == hi
+                    {
+                        boxes[last].2.position[axis] = center;
+                        boxes[last].2.scale[axis] = extent;
+                        boxes[i].2.scale = [0.; 3];
+                        overrides.push((slot, None));
+                    } else {
+                        last = i;
+                    }
+                }
+                boxes.retain(|b| b.2.scale[0] != 0.);
+            }
+            for (slot, _, p) in boxes {
+                let original = nodes[slot as usize].world;
+                if p.scale != original.scale || p.position != original.position {
+                    overrides.push((slot, Some(p)));
+                }
+            }
+        }
+    }
+    overrides.sort_unstable_by_key(|x| x.0);
+    if overrides.is_empty() {
+        out.push_str("#define eng_box_edits NULL\n#define ENG_BOX_COUNT 0\n");
+        return;
+    }
+    writeln!(out, "#define ENG_BOX_COUNT {}", overrides.len()).unwrap();
+    out.push_str("static const eng_box_edit eng_box_edits[] = {\n");
+    for (slot, pose) in overrides {
+        nodes[slot as usize].baked = true;
+        if let Some(p) = pose {
+            let [x, y, z] = p.position;
+            let [u, v, w] = p.scale;
+            writeln!(
+                out,
+                "{{{slot}, {{{x:?}f,{y:?}f,{z:?}f}}, {{{u:?}f,{v:?}f,{w:?}f}}}},"
+            )
+            .unwrap();
+        } else {
+            writeln!(out, "{{.slot={slot}}},").unwrap();
+        }
+    }
+    out.push_str("};\n");
 }
 
 pub(super) fn initial_tree(
@@ -266,8 +394,9 @@ pub(super) fn initial_tree(
             node.motion = (motion.len() / stride) as u32;
         }
     }
-    mesh_runs(module, &nodes, runs);
     let mut out = String::new();
+    bake_boxes(module, &mut nodes, &mut out);
+    mesh_runs(module, &nodes, runs);
     let size = nodes.len() * 48;
     images.generate(
         &mut out,

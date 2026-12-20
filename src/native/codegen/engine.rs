@@ -91,6 +91,8 @@ impl C<'_, '_> {
         self.out
             .push_str("#include <SDL3/SDL.h>\n#include <float.h>\n");
         let effects = self.module.engine_effects;
+        let persistent = compact
+            && effects & (Engine::SHADOWS | Engine::BLOOM) == (Engine::SHADOWS | Engine::BLOOM);
         for section in include_str!("../runtime/engine_shaders.inc")
             .split("/* shader ")
             .skip(1)
@@ -98,6 +100,10 @@ impl C<'_, '_> {
             let (flags, code) = section.split_once(" */\n").unwrap();
             let (required, stride) = flags.split_once(' ').unwrap();
             let required: u8 = required.parse().unwrap();
+            let (stride, scope) = stride.split_once(' ').unwrap_or((stride, ""));
+            if (scope == "cache" && !persistent) || (scope == "patch" && !engine.hierarchy()) {
+                continue;
+            }
             let stride: u8 = stride.parse().unwrap();
             if effects & required == required
                 && (stride == 2 || u8::from(effects & Engine::BLOOM != 0) == stride)
@@ -113,7 +119,12 @@ impl C<'_, '_> {
             let (lighting, bloom) = include_str!("../runtime/engine_effects.c")
                 .split_once("/* Surface rendering. */")
                 .unwrap();
-            self.out.push_str(lighting);
+            let (before, after) = lighting.split_once("/* Persistent geometry. */").unwrap();
+            self.out.push_str(before);
+            if persistent {
+                self.out.push_str(include_str!("../runtime/engine_cache.c"));
+            }
+            self.out.push_str(after);
             if effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0 {
                 self.out
                     .push_str(include_str!("../runtime/engine_surfaces.c"));
@@ -189,7 +200,7 @@ impl C<'_, '_> {
             }
             self.fixed_parent = engine.parent.map(DeclId::index);
             self.line(format_args!(
-                ".nodes = eng_fixed_nodes, .motion = eng_fixed_motion, .node_count = {},",
+                ".boxes = eng_box_edits, .box_count = ENG_BOX_COUNT, .nodes = eng_fixed_nodes, .motion = eng_fixed_motion, .node_count = {},",
                 self.module.world.entities.len()
             ));
         }

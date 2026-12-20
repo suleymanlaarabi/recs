@@ -18,6 +18,7 @@ typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } en
 typedef struct { bool focused; float x, y, dx, dy; } eng_input;
 typedef struct { uint32_t width, height, pixel_width, pixel_height; } eng_size;
 typedef struct eng_window eng_window;
+typedef struct { uint32_t slot; eng_vec position, scale; } eng_box_edit;
 
 // Entity slots are stable between structural publications. Rebuild links
 // only after a structural change, then reuse them for local pose updates.
@@ -122,7 +123,8 @@ typedef struct {
     const eng_set *sets;
     uint32_t leaf_count, set_count;
     // The whole tree, when no work can change its links.
-    uint32_t node_count;
+    const eng_box_edit *boxes;
+    uint32_t box_count, node_count;
     eng_node *nodes;
     eng_motion *motion;
 #if ENG_COMPACT
@@ -180,6 +182,7 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
 // Patch the instances whose world pose changed since the last mesh pass.
 // False when only a full pass can apply the changes.
 ENG_API bool eng_patch_meshes(void);
+ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress);
 // Restyle one instance in place. A stale instance needs a full pass.
 ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);

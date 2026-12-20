@@ -56,6 +56,9 @@ impl C<'_, '_> {
             let name = c_type(ty);
             let track = &self.tracks()[i];
             let cache = match (track.custom, track.kind) {
+                _ if Some(track.start) == self.module.visual_color => {
+                    "double linear[3], delta[3], sample; bool deferred;"
+                }
                 (false, "Quat") => "double angle, inverse_sine, sign;",
                 (false, "Color" | "UiPaint") => "double linear[3], delta[3];",
                 _ => "",
@@ -112,6 +115,8 @@ impl C<'_, '_> {
         }
         let kind = track.kind;
         let custom = track.custom;
+        let visual = Some(track.start) == self.module.visual_color;
+        let component = track.component.index();
         let arg = |offset: u32| format!("l{}", f.parameters.start + offset);
         self.line(format_args!("recs_channel *c = &channel_{id};"));
         match op {
@@ -127,6 +132,33 @@ impl C<'_, '_> {
                             "recs_track_cancel(&channel_{conflict}, {entity});"
                         ));
                     }
+                }
+                if visual {
+                    // Materialize the last published sample before replacing a
+                    // track. Appending instead captures the preceding endpoint.
+                    let outputs = if self
+                        .module
+                        .host
+                        .point_version_components
+                        .contains(&component)
+                    {
+                        ", NULL, NULL"
+                    } else {
+                        ""
+                    };
+                    let first = self.module.records[component].start;
+                    let ty = c_type(Type::Record(self.module.engine.unwrap().color.unwrap()));
+                    self.line(format_args!("if (!{append} && c->capacity) {{"));
+                    self.line(format_args!("size_t old = *recs_track_link(c, {entity});"));
+                    self.line(format_args!(
+                        "if (old) {{ tween_values_{id} *prev = (void *)(c->values + old*c->stride);"
+                    ));
+                    self.line(format_args!("if (prev->deferred) {{ {ty} *dst = recs_find_{component}({entity}{outputs});"));
+                    for j in 0..3 {
+                        self.line(format_args!("dst->m{} = recs_tint(prev->linear[{j}] + prev->sample*prev->delta[{j}]);",first+j));
+                    }
+                    self.line(format_args!("eng_restyle_color({entity}, (eng_color){{dst->m{first},dst->m{},dst->m{}}});", first+1,first+2));
+                    self.line(format_args!("}} }} }}"));
                 }
                 self.line(format_args!("recs_track track = {{.entity={entity}, .start={delay}, .duration={length}, .curve={curve}, .cycles={cycles}, .reverse={reverse}}};"));
                 self.line(format_args!(
@@ -159,6 +191,22 @@ impl C<'_, '_> {
                     self.prepare_tween(kind, self.module.records[owner.index()].start);
                 }
                 self.line(format_args!("}}"));
+                if visual {
+                    let first = self.module.records[component].start;
+                    let rgb = |v: &str| {
+                        format!(
+                            "(eng_color){{v->{v}.m{first},v->{v}.m{},v->{v}.m{}}}",
+                            first + 1,
+                            first + 2
+                        )
+                    };
+                    self.line(format_args!("if (!c->finished && c->progress >= 0 && c->progress <= 1 && eng_tween_color(track->entity, {}, {}, c->progress)) {{",rgb("from"),rgb("to")));
+                    self.line(format_args!(
+                        "v->sample = c->progress; v->deferred = true; return *{}; }}",
+                        arg(0)
+                    ));
+                    self.line(format_args!("if (v->deferred) {{ eng_restyle_color(track->entity, {}); v->deferred = false; }}",format_args!("(eng_color){{{}->m{first},{}->m{},{}->m{}}}",arg(0),arg(0),first+1,arg(0),first+2)));
+                }
                 if custom {
                     let name = c_type(ty);
                     self.line(format_args!(

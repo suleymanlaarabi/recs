@@ -46,6 +46,9 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     bind_views(&mut module);
     module.loans = super::loans::Plan::bind(hir, &module);
     module.world_use = world::WorldUse::plan(hir, &module);
+    if let Some(color) = module.engine.and_then(|e| e.color) {
+        module.visual_color = visual_color(ecs, &module, color);
+    }
     module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
     module.relations = super::relations::plan(ecs, &module);
     module.changes = change_modes(ecs, &module);
@@ -241,19 +244,63 @@ fn tween_tables(hir: &Hir, module: &Module<'_>, tick: DeclId, tables: &mut [bool
     else {
         return false;
     };
+    tween_arguments(hir, module, track.start, 0, true, tables)
+}
+
+fn tween_arguments(
+    hir: &Hir,
+    module: &Module<'_>,
+    function: DeclId,
+    argument: u32,
+    follow: bool,
+    tables: &mut [bool],
+) -> bool {
     let mut found = false;
     for value in &hir.values {
         let Operation::Call(id, args) = &value.operation else {
             continue;
         };
-        if *id != track.start || args.is_empty() {
+        if *id != function {
             continue;
         }
-        let target = hir.operands[args.start as usize];
-        let Operation::Local(local) = hir.values[target.index()].operation else {
+        if argument >= args.end - args.start {
+            return false;
+        }
+        let target = hir.operands[(args.start + argument) as usize];
+        let Operation::Local(slot) = hir.values[target.index()].operation else {
             return false;
         };
-        let local = &hir.locals[local.index()];
+        let local = &hir.locals[slot.index()];
+        // Follow a single immutable by-value helper argument. Every call site
+        // must independently prove a fixed source, including unused branches.
+        if follow
+            && matches!(local.origin, Origin::Parameter(PassMode::Value))
+            && matches!(
+                local.place,
+                crate::ir::Place::Addressable { mutable: false, .. }
+            )
+        {
+            let Some((owner, decl)) = hir
+                .declarations
+                .iter()
+                .enumerate()
+                .find(|(_, d)| d.parameters.contains(&slot.0))
+            else {
+                return false;
+            };
+            if !tween_arguments(
+                hir,
+                module,
+                DeclId::from_index(owner),
+                slot.0 - decl.parameters.start,
+                false,
+                tables,
+            ) {
+                return false;
+            }
+            found = true;
+            continue;
+        }
         let Origin::Query(query, binding) = local.origin else {
             return false;
         };
@@ -279,6 +326,99 @@ fn tween_tables(hir: &Hir, module: &Module<'_>, tick: DeclId, tables: &mut [bool
         found = true;
     }
     found
+}
+
+// Intermediate colors may stay on the GPU only when no simulation
+// consumer observes them, and all other writers target disjoint tables.
+fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Option<DeclId> {
+    use crate::ir::{AccessMode, AccessRoot, EffectKind, Engine};
+    let engine = module.engine?;
+    let mut tracks = engine.tweens.iter().filter(|t| t.component == color);
+    let track = tracks.next()?;
+    let hir = ecs.hir;
+    let mut targets = vec![false; module.world.tables.len()];
+    if !module.fixed_meshes
+        || track.custom
+        || track.kind != "Color"
+        || tracks.next().is_some()
+        || !tween_tables(hir, module, track.tick, &mut targets)
+        || module
+            .projections
+            .values()
+            .any(|p| p.components.iter().any(|(id, _)| *id == color))
+        || !module.commands.migrates()
+        || !module.commands.fixed_membership(color)
+        || engine.host_work[Engine::RESTYLE].is_none()
+        || !matches!(
+            module.world_use.routes.get(color.index()),
+            Some(Some((_, true)))
+        )
+    {
+        return None;
+    }
+    for body in &hir.analysis.projection_bodies {
+        for effect in hir.effects(body.effects.clone()) {
+            if let EffectKind::Access(path, _)
+            | EffectKind::Acquire(path, _, _)
+            | EffectKind::Observe(path) = effect.kind
+                && hir.analysis.accesses[path.index()].root.resource() == Some(color)
+            {
+                return None;
+            }
+        }
+    }
+    for (index, body) in hir.analysis.bodies.iter().enumerate() {
+        let id = DeclId::from_index(index);
+        if body.boundary.is_none()
+            || id == track.tick
+            || [
+                engine.host_work[Engine::MESHES],
+                engine.host_work[Engine::RESTYLE],
+            ]
+            .contains(&Some(id))
+        {
+            continue;
+        }
+        for effect in ecs.effects(id) {
+            let path = match effect {
+                EffectKind::Access(path, mode) | EffectKind::Acquire(path, mode, _)
+                    if mode != AccessMode::Presence =>
+                {
+                    path
+                }
+                EffectKind::Observe(path) => path,
+                EffectKind::ChangedQuery(q) => {
+                    let terms = hir.queries[q.index()].terms.clone();
+                    if hir.terms[terms.start as usize..terms.end as usize]
+                        .iter()
+                        .any(|t| matches!(t.selector,crate::ir::Match::Component(c) if c==color))
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if let AccessRoot::Data { data, query, .. } = hir.analysis.accesses[path.index()].root
+                && data == color
+                && (!matches!(
+                    hir.analysis.accesses[path.index()].root,
+                    AccessRoot::Data {
+                        source: crate::ir::EntityIdentity::Row(_)
+                            | crate::ir::EntityIdentity::AnyRow,
+                        ..
+                    }
+                ) || module
+                    .world
+                    .matches(hir, query?)
+                    .into_iter()
+                    .any(|t| targets[t]))
+            {
+                return None;
+            }
+        }
+    }
+    Some(track.start)
 }
 
 fn written_tables(
@@ -416,6 +556,8 @@ fn lower_bodies<'a, 'p>(
             engine_changes,
             pose_tables: None,
             tint_tables: None,
+            visual_color: None,
+            fixed_meshes: false,
             engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
@@ -488,6 +630,9 @@ fn lower_bodies<'a, 'p>(
         && let Some(color) = lower.module.engine.and_then(|e| e.color)
     {
         lower.module.tint_tables = written_tables(ecs, &lower.module, color);
+        lower.module.fixed_meshes = lower.module.commands.sites.keys().all(|site| {
+            matches!(site, Site::Value(value) if Some(hir.values[value.index()].span) == hir.engine.as_ref().unwrap().anchor)
+        });
     }
     Ok(lower.module)
 }

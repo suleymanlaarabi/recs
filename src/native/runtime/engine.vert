@@ -28,7 +28,10 @@ layout(set = 1, binding = 1, std140) uniform Draw {
 #endif
 };
 
-#if !DEPTH
+#if CACHE
+layout(location=0) flat out uint row;
+layout(location=1) out vec3 face_normal;
+#elif !DEPTH
 layout(location = 0) out vec3 lit_color;
 #if LOCAL || SHADOW
 layout(location = 1) out vec3 world_position;
@@ -48,7 +51,7 @@ vec3 rotate(vec4 q, vec3 v) {
 }
 
 void main() {
-#if !DEPTH
+#if !DEPTH && !CACHE
     if (eye_or_clear.w > 0) {
         vec2 point = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
         gl_Position = vec4(point * 2 - 1, 0, 1);
@@ -99,7 +102,10 @@ void main() {
 #endif
     vec3 world = center + rotate(rotation, scale * (vertex * 0.5));
     gl_Position = projection_view * vec4(world, 1);
-#if !DEPTH
+#if CACHE
+    row = visible[first_visible + instance];
+    face_normal = normal;
+#elif !DEPTH
     vec3 color = vec3(unpackHalf2x16(item.color_rg), unpackHalf2x16(item.color_ba).x);
 #if LOCAL || SHADOW
     world_position = world;

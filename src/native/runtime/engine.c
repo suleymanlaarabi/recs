@@ -43,6 +43,8 @@ struct eng_window {
 #endif
 };
 
+#define ENG_PERSISTENT (ENG_HIERARCHY && ENG_COMPACT && (ENG_EFFECTS & 6) == 6)
+
 typedef struct { float x, y, z, radius; } eng_bounds;
 typedef struct { uint64_t layers; uint32_t count; uint8_t mesh; bool casts, bloom; } eng_batch;
 typedef struct {
@@ -178,6 +180,11 @@ typedef struct { uint32_t first, end; } eng_edit;
 enum { ENG_MAX_EDITS = 512 };
 static eng_edit eng_edits[ENG_MAX_EDITS];
 static unsigned eng_edit_count;
+#if ENG_HIERARCHY
+static SDL_GPUComputePipeline *eng_patch_pipeline;
+static SDL_GPUBuffer *eng_patch_gpu;
+static uint32_t eng_patch_capacity, eng_patch_count;
+#endif
 static eng_item *eng_previous;
 static size_t eng_previous_count, eng_previous_capacity;
 static bool eng_partial;
@@ -1087,14 +1094,24 @@ static void eng_item_bloom(eng_item *item, eng_bloom bloom)
 }
 #endif
 
-static eng_bounds eng_pose_bounds(eng_pose pose)
+static eng_bounds eng_pose_bounds(eng_pose pose, uint8_t mesh)
 {
     const eng_vec p = pose.position, s = pose.scale;
     // Keep hidden animated meshes in their packed slots. Zero projected
     // radius excludes them from both camera and shadow draws.
     if (!s.x || !s.y || !s.z)
         return (eng_bounds){p.x, p.y, p.z, 0};
-    return (eng_bounds){p.x, p.y, p.z, 0.5f * sqrtf(s.x*s.x + s.y*s.y + s.z*s.z)};
+    // A sphere cannot reach a corner of its box. Cylinders and cones
+    // are circular in XZ. Cover SNORM vertex rounding conservatively.
+    const float radial = fmaxf(fabsf(s.x), fabsf(s.z));
+    float radius;
+    if (mesh == 2)
+        radius = 0.50003f * fmaxf(radial, fabsf(s.y));
+    else if (mesh == 1 || mesh == 4)
+        radius = 0.50003f * sqrtf(radial*radial + s.y*s.y);
+    else
+        radius = 0.5f * sqrtf(s.x*s.x + s.y*s.y + s.z*s.z);
+    return (eng_bounds){p.x, p.y, p.z, radius};
 }
 
 #if ENG_EFFECTS & 2
@@ -1103,7 +1120,7 @@ static void eng_record_caster(const eng_caster *caster)
     eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
                                    eng_caster_change_count + 1, sizeof(*eng_caster_changes));
     eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
-        eng_pose_bounds(caster->pose), caster->layers
+        eng_pose_bounds(caster->pose, caster->mesh), caster->layers
     };
 }
 
@@ -1125,7 +1142,7 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 ENG_API void eng_begin_meshes(void)
 {
     eng_edit_count = 0;
-    eng_partial = eng_previous_count && eng_previous_count == eng_instance_count;
+    eng_partial = !eng_upload && eng_previous_count && eng_previous_count == eng_instance_count;
     if (eng_device && eng_gpu_capacity && eng_instance_count >= 4096) {
         eng_previous = eng_reserve(eng_previous, &eng_previous_capacity,
             eng_instance_count, sizeof(*eng_previous));
@@ -1137,6 +1154,7 @@ ENG_API void eng_begin_meshes(void)
     eng_next_caster_count = 0;
 #endif
 #if ENG_HIERARCHY
+    eng_patch_count = 0;
     // A full pass places every instance again, so pending patches are moot.
     if (++eng_mesh_pass == 0) {
         if (eng_ref_capacity)
@@ -1155,12 +1173,13 @@ ENG_API void eng_begin_meshes(void)
 // Poses go straight to the upload buffer. Only bounds stay on the CPU.
 static void eng_grow_items(void)
 {
-    const uint32_t limit = UINT32_MAX / sizeof(eng_item);
+    const uint32_t stride = sizeof(eng_item) + ENG_HIERARCHY * sizeof(uint32_t);
+    const uint32_t limit = UINT32_MAX / stride;
     if (eng_upload_capacity == limit)
         eng_error("too many mesh instances");
     const uint32_t capacity = eng_upload_capacity > limit / 2 ? limit
         : eng_upload_capacity ? eng_upload_capacity * 2 : 256;
-    SDL_GPUTransferBuffer *buffer = eng_new_transfer(capacity * (uint32_t)sizeof(eng_item));
+    SDL_GPUTransferBuffer *buffer = eng_new_transfer(capacity * stride);
     eng_item *items = eng_map(buffer);
     if (eng_upload_buffer) {
         memcpy(items, eng_items, eng_instance_count * sizeof(*items));
@@ -1223,6 +1242,20 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
 {
     if (!layers)
         return;
+    if (!mesh && eng_scene.box_count) {
+        uint32_t lo = 0, hi = eng_scene.box_count;
+        while (lo < hi) {
+            const uint32_t mid = lo + (hi-lo)/2;
+            if (eng_scene.boxes[mid].slot < (uint32_t)id) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < eng_scene.box_count && eng_scene.boxes[lo].slot == (uint32_t)id) {
+            const eng_box_edit edit = eng_scene.boxes[lo];
+            if (!edit.scale.x) return;
+            pose.position = edit.position;
+            pose.scale = edit.scale;
+        }
+    }
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
         eng_error("Mesh position and scale must be finite");
     const eng_vec s = pose.scale;
@@ -1236,6 +1269,10 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
     if (!(bloom.intensity >= 0 && bloom.intensity <= 16))
         eng_error("Bloom intensity must be between zero and sixteen");
     eng_item_bloom(&item, bloom);
+#if ENG_PERSISTENT
+    item.padding[0] = (uint32_t)layers;
+    item.padding[1] = (uint32_t)(layers >> 32);
+#endif
 #endif
 #if ENG_HIERARCHY
     const uint32_t slot = (uint32_t)id;
@@ -1265,7 +1302,7 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
     const uint16_t batch = eng_batch_of(mesh, layers, (ENG_EFFECTS & 2) && casts, (ENG_EFFECTS & 4) && bloom.intensity > 0);
     ++eng_batches[batch].count;
     eng_instance_batches[eng_instance_count] = batch;
-    eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);
+    eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);
     eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
     if (eng_device) {
         if (eng_instance_count == eng_upload_capacity)
@@ -1491,6 +1528,19 @@ static eng_item *eng_styled_item(uint64_t id)
     return &eng_previous[row];
 }
 
+// In the two existing color words, use the spare alpha sign bit to
+// identify two sRGB endpoints and a 15-bit normalized timeline sample.
+ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress)
+{
+    if (!eng_device || !eng_patchable() || (eng_dirty & 2u)) return false;
+    eng_item *item = eng_styled_item(id);
+    if (!item) return false;
+    const uint32_t t = (uint32_t)(progress*32767 + 0.5);
+    item->color_rg = from.r | (from.g << 8) | (from.b << 16) | (t << 24);
+    item->color_ba = to.r | (to.g << 8) | (to.b << 16) | ((t >> 8) << 24) | 0x80000000u;
+    return true;
+}
+
 ENG_API void eng_restyle_color(uint64_t id, eng_color color)
 {
     eng_item *item = eng_styled_item(id);
@@ -1543,7 +1593,7 @@ ENG_API bool eng_patch_meshes(void)
             eng_error("Mesh position and scale must be finite");
         const uint32_t row = ref.instance - 1;
         const eng_vec s = pose.scale;
-        eng_instance_bounds[row] = eng_pose_bounds(pose);
+        eng_instance_bounds[row] = eng_pose_bounds(pose, eng_batches[eng_instance_batches[row]].mesh);
 #if ENG_SCENE_INDEX
         if (eng_base)
             eng_mark_branch(eng_refit, eng_base + row / 8);
@@ -1558,7 +1608,7 @@ ENG_API bool eng_patch_meshes(void)
             eng_caster *caster = &eng_casters[ref.caster - 1];
             if (memcmp(&caster->pose, &pose, sizeof(pose))) {
                 eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
-                    eng_pose_bounds(caster->pose), caster->layers};
+                    eng_pose_bounds(caster->pose, caster->mesh), caster->layers};
                 caster->pose = pose;
                 eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
                     eng_instance_bounds[row], caster->layers};
@@ -1577,35 +1627,31 @@ ENG_API bool eng_patch_meshes(void)
     eng_moved_count = 0;
     eng_restyled = false;
     if (device) {
-        // Coalesce touched rows into ascending ranges. The staging buffer is
-        // cycled when mapped, so each uploaded range is copied in full.
-        eng_items = eng_map(eng_upload_buffer);
-        eng_partial = true;
-        eng_edit_count = 0;
-        for (size_t word = 0; word < words && eng_partial; ++word) {
+        // A single dense transfer and scatter dispatch replaces hundreds of
+        // small DMA commands. Each set bit owns exactly one destination row.
+        unsigned char *data = eng_map(eng_upload_buffer);
+        const size_t stride = sizeof(eng_item) + sizeof(uint32_t);
+        // A second publication before submission supersedes the pending
+        // staging image. Include every row in that case.
+        if (eng_upload && words) {
+            memset(eng_touched, 0xff, words * sizeof(*eng_touched));
+            if (eng_instance_count % 64)
+                eng_touched[words-1] = (UINT64_C(1) << (eng_instance_count % 64)) - 1;
+        }
+        eng_partial = false;
+        eng_patch_count = 0;
+        for (size_t word = 0; word < words; ++word) {
             for (uint64_t bits = eng_touched[word]; bits; bits &= bits - 1) {
                 const uint32_t row = (uint32_t)(word * 64 + (size_t)__builtin_ctzll(bits));
-                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 32)
-                    eng_edits[eng_edit_count-1].end = row + 1;
-                else if (eng_edit_count < ENG_MAX_EDITS)
-                    eng_edits[eng_edit_count++] = (eng_edit){row, row + 1};
-                else {
-                    eng_partial = false;
-                    break;
-                }
+                unsigned char *dst = data + stride * eng_patch_count++;
+                memcpy(dst, &row, sizeof(row));
+                memcpy(dst + sizeof(row), &eng_previous[row], sizeof(eng_item));
             }
         }
         memset(eng_touched, 0, words * sizeof(*eng_touched));
-        if (eng_partial) {
-            for (unsigned i = 0; i < eng_edit_count; ++i)
-                memcpy(eng_items + eng_edits[i].first, eng_previous + eng_edits[i].first,
-                    (eng_edits[i].end - eng_edits[i].first) * sizeof(*eng_items));
-        } else {
-            memcpy(eng_items, eng_previous, eng_instance_count * sizeof(*eng_items));
-        }
         SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
         eng_items = NULL;
-        eng_upload = true;
+        eng_upload = eng_patch_count != 0;
     }
     eng_stale_views();
     return true;
@@ -1694,7 +1740,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
     case mask: vertex_code = ENG_CODE(ENG_VERTEX(mask)); \
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
-enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16 };
+enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
 #if ENG_EFFECTS & 4
 static SDL_GPUTextureFormat eng_glow_format;
 #endif
@@ -1723,6 +1769,25 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
     eng_shader_code vertex_code, fragment_code = {0};
     switch (features) {
         ENG_FORWARD_CASE(0);
+#if ENG_PERSISTENT
+        case ENG_OCCLUDERS:
+            vertex_code = ENG_CODE(eng_shadow_vert);
+            fragment_code = ENG_CODE(eng_shadow_frag);
+            break;
+        case ENG_CACHE:
+            vertex_code = ENG_CODE(eng_cache_vert);
+            fragment_code = ENG_CODE(eng_cache_frag);
+            break;
+#define RELIGHT_CASE(mask) case ENG_RELIGHT + mask: vertex_code = ENG_CODE(eng_post_vert); \
+    fragment_code = ENG_CODE(eng_relight_##mask); break
+        RELIGHT_CASE(0);
+        RELIGHT_CASE(2);
+#if ENG_EFFECTS & 1
+        RELIGHT_CASE(1);
+        RELIGHT_CASE(3);
+#endif
+#undef RELIGHT_CASE
+#endif
 #if ENG_EFFECTS & 32
         case ENG_PARTICLES:
             vertex_code = ENG_CODE(eng_particle_vert);
@@ -1793,18 +1858,21 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
 #endif
         default: eng_error("unavailable engine pipeline");
     }
-    const bool depth_only = features == ENG_DEPTH_PASS;
-    const bool post = features > ENG_DEPTH_PASS;
-    const bool water = features >= ENG_WATER;
+    const bool depth_only = features == ENG_DEPTH_PASS || features == ENG_OCCLUDERS;
+    const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT;
+    const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only;
+    const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool shadow = (!post || water) && (features & ENG_SHADOWS);
-    const bool local = (!post || water) && (features & ENG_LOCAL_LIGHTS);
-    const bool glow = features < ENG_DEPTH_PASS && (features & ENG_BLOOM);
+    const bool shadow = (!post || water || relight) && (features & ENG_SHADOWS);
+    const bool local = !depth_only && (!post || water || relight) && (features & ENG_LOCAL_LIGHTS);
+    const bool glow = relight || (features < ENG_DEPTH_PASS && (features & ENG_BLOOM));
+    const bool depth = !post || relight;
     SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, vertex_code, 0,
                                          post && !water && !ribbon ? 0 : 2, post ? 0 : 3);
-    SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT,
-        fragment_code, water ? (shadow ? 5 : 1) : post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0),
-        depth_only ? 0 : shadow ? 2 : 1, local ? 2 : 0);
+    const unsigned samplers = relight ? (shadow ? 6 : 2) : water ? (shadow ? 5 : 1)
+        : post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0);
+    SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_code, samplers,
+        depth_only || cache ? 0 : 1 + shadow + relight, 2 * local + relight);
     const SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = 16, .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
     };
@@ -1828,13 +1896,13 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
         .vertex_input_state = {&buffer, post ? 0 : 1, attributes, post ? 0 : depth_only ? 1 : 2},
         .primitive_type = water ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {.cull_mode = mirrored || post ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK,
-            .enable_depth_bias = depth_only, .depth_bias_constant_factor = 2.25f,
+            .enable_depth_bias = features == ENG_DEPTH_PASS, .depth_bias_constant_factor = 2.25f,
             .depth_bias_slope_factor = 2.5f},
-        .depth_stencil_state = {.enable_depth_test = !post, .enable_depth_write = !post,
-            .compare_op = depth_only ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_GREATER_OR_EQUAL},
+        .depth_stencil_state = {.enable_depth_test = depth, .enable_depth_write = depth,
+            .compare_op = features == ENG_DEPTH_PASS ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_GREATER_OR_EQUAL},
         .target_info = {.color_target_descriptions = colors,
             .num_color_targets = depth_only ? 0 : glow ? 2 : 1,
-            .has_depth_stencil_target = !post,
+            .has_depth_stencil_target = depth,
             .depth_stencil_format = depth_only ? format : SDL_GPU_TEXTUREFORMAT_D32_FLOAT}
     };
     SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(eng_device, &info);
@@ -1923,9 +1991,46 @@ static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
         if (eng_instances_gpu)
             SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
         eng_gpu_capacity = grown > size ? grown : size;
-        eng_instances_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, eng_gpu_capacity);
+        eng_instances_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ
+#if ENG_HIERARCHY
+            | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ
+#endif
+            , eng_gpu_capacity);
     }
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+#if ENG_HIERARCHY
+    if (eng_patch_count) {
+        const uint32_t bytes = eng_patch_count * (sizeof(eng_item) + sizeof(uint32_t));
+        if (!eng_patch_pipeline) {
+            eng_patch_pipeline = SDL_CreateGPUComputePipeline(eng_device, &(SDL_GPUComputePipelineCreateInfo){
+                .code = (const unsigned char *)eng_patch_comp, .code_size = sizeof(eng_patch_comp),
+                .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV,
+                .num_readonly_storage_buffers = 1, .num_readwrite_storage_buffers = 1,
+                .num_uniform_buffers = 1, .threadcount_x = 64, .threadcount_y = 1, .threadcount_z = 1
+            });
+            if (!eng_patch_pipeline) eng_sdl_error("cannot create instance update pipeline");
+        }
+        if (eng_patch_capacity < bytes) {
+            if (eng_patch_gpu) SDL_ReleaseGPUBuffer(eng_device, eng_patch_gpu);
+            eng_patch_capacity = bytes > UINT32_MAX - bytes/2 ? bytes : bytes + bytes/2;
+            eng_patch_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, eng_patch_capacity);
+        }
+        eng_copy(pass, eng_upload_buffer, 0, eng_patch_gpu, bytes, true);
+        SDL_EndGPUCopyPass(pass);
+        SDL_GPUComputePass *compute = SDL_BeginGPUComputePass(commands, NULL, 0,
+            &(SDL_GPUStorageBufferReadWriteBinding){eng_instances_gpu, false}, 1);
+        SDL_BindGPUComputePipeline(compute, eng_patch_pipeline);
+        SDL_BindGPUComputeStorageBuffers(compute, 0, &eng_patch_gpu, 1);
+        SDL_PushGPUComputeUniformData(commands, 0, &eng_patch_count, sizeof(eng_patch_count));
+        const uint32_t groups = (eng_patch_count + 63) / 64;
+        SDL_DispatchGPUCompute(compute, groups < 65535 ? groups : 65535, (groups + 65534) / 65535, 1);
+        SDL_EndGPUComputePass(compute);
+        eng_patch_count = 0;
+        eng_upload = false;
+        eng_clean_frames = 0;
+        return;
+    }
+#endif
     if (eng_partial) {
         for (unsigned i = 0; i < eng_edit_count; ++i) {
             const eng_edit edit = eng_edits[i];
@@ -2358,12 +2463,12 @@ static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
     return eng_row_scratch;
 }
 
-typedef enum { ENG_CAMERA, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
+typedef enum { ENG_CAMERA, ENG_FIXED_VIEW, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
 
 static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
                               uint64_t layers, eng_visibility *out, eng_selection selection)
 {
-    const bool shadow = selection != ENG_CAMERA;
+    const bool shadow = selection >= ENG_SHADOW_ALL;
     const uint32_t *subset = NULL;
     size_t count = eng_instance_count;
 #if (ENG_EFFECTS & 2) && ENG_HIERARCHY
@@ -2448,7 +2553,7 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
         uint32_t total = 0;
 #if (ENG_EFFECTS & 2) && ENG_HIERARCHY
         bool reuse = false;
-        const bool cache = !shadow && eng_mobile_count && eng_mobile_count < count / 2;
+        const bool cache = selection == ENG_CAMERA && eng_mobile_count && eng_mobile_count < count / 2;
         if (cache) {
             reuse = out->partition == eng_stationary_version && out->layers == layers
                 && out->focal == focal && !memcmp(&out->frustum, frustum, sizeof(*frustum));
@@ -2489,7 +2594,7 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
                 }
                 continue;
             }
-            if (selection == ENG_STATIONARY && eng_mobile[i]) {
+            if ((selection == ENG_STATIONARY || selection == ENG_FIXED_VIEW) && eng_mobile[i]) {
                 eng_marks[i] = ENG_HIDDEN;
                 continue;
             }
@@ -2732,11 +2837,16 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
             continue;
         eng_view_matrix(view, w, h, true);
         eng_visibility *visibility = &eng_visibilities[i];
+#if ENG_EFFECTS
+        eng_effect_view *effects = eng_view_effects(visibility, view);
+#endif
+#if ENG_PERSISTENT
+        if (!eng_cached_view(commands, view, visibility, effects, mirrored))
+#endif
         if (view->stale)
             eng_cull_view(commands, view, visibility);
         unsigned features = 0;
 #if ENG_EFFECTS
-        eng_effect_view *effects = eng_view_effects(visibility, view);
         features = eng_prepare_effects(commands, view, visibility, effects, mirrored);
 #if ENG_EFFECTS & 4
         if (features & ENG_BLOOM) {
@@ -2808,6 +2918,13 @@ static void eng_release_device(void)
 #endif
         if (eng_instances_gpu)
             SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
+#if ENG_HIERARCHY
+        if (eng_patch_gpu) SDL_ReleaseGPUBuffer(eng_device, eng_patch_gpu);
+        if (eng_patch_pipeline) SDL_ReleaseGPUComputePipeline(eng_device, eng_patch_pipeline);
+        eng_patch_gpu = NULL;
+        eng_patch_pipeline = NULL;
+        eng_patch_capacity = eng_patch_count = 0;
+#endif
         if (eng_upload_buffer)
             SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
         if (eng_vertices_gpu)
@@ -2955,7 +3072,7 @@ static void eng_render_frame(void)
         if (stats_now - eng_stats.start >= UINT64_C(1000000000)) {
             const double frames = (double)(eng_stats.frames - 1);
             qsort(eng_stats.intervals, eng_stats.samples, sizeof(uint64_t), eng_interval_order);
-            printf("fps %.1f p99_ms %.2f worst_ms %.2f render_cpu_us %.0f triangles %.0f instances %.0f draws %.0f\n",
+            printf("fps %.1f p99_ms %.2f worst_ms %.2f render_cpu_us %.0f direct_triangles %.0f direct_instances %.0f draws %.0f\n",
                 frames * 1e9 / (double)(stats_now - eng_stats.start),
                 (double)eng_stats.intervals[eng_stats.samples * 99 / 100] / 1e6, (double)eng_stats.worst / 1e6,
                 (double)eng_stats.cpu / 1e3 / (frames + 1), (double)eng_stats.triangles / (frames + 1),
