@@ -1,6 +1,6 @@
 ---
 name: recs-game-dev
-description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, systems, events, states, relations, prefabs, scenes, 3D engine, animations, tweens, input, retained UI). Use for any .ecs gameplay, scene or HUD work.
+description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, systems, events, states, relations, prefabs, scenes, 3D engine, particles, trails, animations, tweens, input, retained UI). Use for any .ecs gameplay, scene or HUD work.
 ---
 
 # RECS game development
@@ -253,6 +253,52 @@ sun : DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true ambient: 0.3
 
 - Window state: `window_input(w)` returns `focused x y dx dy` in logical px. `window_size(w)` returns `width height pixel_width pixel_height`.
 - Not provided: audio, textures, custom meshes, physics, raycasts, world-pose reads (`Transform3d` is local, so keep gameplay bodies at the root) and dynamic lists. Build them from ECS data (P6, P7).
+
+### Particles and trails (`use engine;`)
+
+Use one `ParticleEmitter` per source. The GPU generates soft camera-facing puffs from the current world position, entity seed and scene clock. Moving the source moves the entire plume. Use `Trail` on a moving entity or child to leave a path behind it.
+
+- `lifetime` is a positive number of seconds (`f32`). `rise`, `drift_x` and `drift_z` are speeds along world Y, X and Z. Rotation does not steer the plume. Absolute world Y scale multiplies travel, lateral `spread` and particle sizes.
+- Keep `spread`, `size` and `end_size` nonnegative. Grow the diameter for smoke and shrink it for flames.
+- Keep `opacity` and `duty` in 0..1. Animate opacity for a predictable fade. Duty controls intermittent emission, with 1 continuous and 0 immediately hidden. Avoid overshooting curves on bounded fields.
+
+Layer a short flame under slower smoke. Attach a trail to a projectile driven by your movement system.
+
+```ecs
+use engine;
+
+prefab Campfire : Spatial {
+    ParticleEmitter { color: #ff8529 lifetime: 0.55 rise: 1.8 spread: 0.14 size: 0.52 end_size: 0.04 opacity: 0.9 }
+    ParticleEmitter { position: {0,0.65,0} color: #81848a lifetime: 3 rise: 0.85 drift_x: 0.4
+                      spread: 0.36 size: 0.18 end_size: 1.3 opacity: 0.32 }
+}
+prefab Comet : Sphere {
+    color: #ffda84
+    Trail { color: #ffa742 lifetime: 0.45 spacing: 0.06 width: 0.22 end_width: 0.01 }
+}
+```
+
+For an explosion puff, send `emit Impact(spark);` from the hit handler. This clip approximates a burst by revealing and expanding a continuous plume. Replaying resets the opacity and size without restarting the GPU clock. Use `Spatial` as the prefab base and attach the emitter component to it.
+
+```ecs
+use engine;
+
+event Impact(target: entity)
+animation Burst {
+    parallel {
+        keyframes ParticleEmitter.opacity { 0ms: 1, 80ms: 0.85, 420ms: 0 ease EaseOut }
+        keyframes ParticleEmitter.size { 0ms: 0.1, 320ms: 1.4 ease EaseOut }
+    }
+}
+prefab ImpactPuff : Spatial {
+    ParticleEmitter: {color: #ff9a42, lifetime: 0.48, rise: 0.6, spread: 0.55, opacity: 0}
+    on Impact { play(self, Burst); }
+}
+spark : ImpactPuff {}
+```
+
+- Reuse one source for repeated hits at one location. Use separate sources for overlapping hits at different positions. Zero opacity skips drawing. The ECS still visits each emitter, so keep pools bounded.
+- The renderer culls by layers, view and projected size, then batches visible sources by detail level. Limit large overlapping translucent effects. See `scenes/port-soleil/wind.ecs` for wind-driven chimneys and `scenes/port-soleil/canal.ecs` for a foam wake.
 
 ### Field animation and tweens (`use engine;` or `use ui;`)
 
