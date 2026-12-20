@@ -34,6 +34,9 @@ pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
 }
 
 pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
+    if let Number::GeneratedDuration(nanos) = number {
+        return (!negative && ty == Type::Duration).then_some(Constant::Duration(nanos));
+    }
     if let Number::Generated(value) | Number::Iteration { value, .. } = number {
         let signed = if negative {
             -i128::from(value)
@@ -44,6 +47,13 @@ pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> O
             Type::Float { bits: 32 } => Some(Constant::F32(signed as f32)),
             Type::Float { .. } => Some(Constant::F64(signed as f64)),
             _ => integer(signed, ty),
+        };
+    }
+    if ty == Type::Duration {
+        return if negative {
+            None
+        } else {
+            crate::syntax::duration_literal(text, number).map(Constant::Duration)
         };
     }
     let suffix = match number {
@@ -57,7 +67,7 @@ pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> O
     match ty {
         Type::Int { signed, .. } if signed || !negative => {
             let value = if number == Number::Decimal {
-                i128::from(duration(text, 0)?)
+                i128::from(crate::syntax::duration(text, 0)?)
             } else {
                 text.parse().ok()?
             };
@@ -76,50 +86,8 @@ pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> O
             let value: f64 = text.parse().ok()?;
             Some(Constant::F64(if negative { -value } else { value }))
         }
-        Type::Duration if !negative => {
-            let power = match number {
-                Number::Microseconds => 3,
-                Number::Milliseconds => 6,
-                Number::Seconds => 9,
-                _ => 0,
-            };
-            duration(text, power).map(Constant::Duration)
-        }
         _ => None,
     }
-}
-
-fn duration(text: &str, power: i64) -> Option<u64> {
-    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = whole.bytes().chain(fraction.bytes());
-    let first = digits.clone().position(|digit| digit != b'0');
-    let Some(first) = first else {
-        return Some(0);
-    };
-    let last = whole.len() + fraction.len()
-        - 1
-        - fraction
-            .bytes()
-            .rev()
-            .chain(whole.bytes().rev())
-            .position(|digit| digit != b'0')?;
-    let scale = exponent
-        .parse::<i64>()
-        .ok()?
-        .checked_add(power)?
-        .checked_sub(fraction.len() as i64)?
-        .checked_add((whole.len() + fraction.len() - 1 - last) as i64)?;
-    if !(0..=20).contains(&scale) || last - first + 1 > 20 - scale as usize {
-        return None;
-    }
-    let value = digits
-        .skip(first)
-        .take(last - first + 1)
-        .try_fold(0u64, |value, digit| {
-            value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
-        })?;
-    value.checked_mul(10u64.checked_pow(scale as u32)?)
 }
 
 /// Convert a constant. An enum target accepts an integer naming a variant.

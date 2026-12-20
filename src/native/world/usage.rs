@@ -434,19 +434,19 @@ impl WorldUse {
             }) {
                 result.entity_arrays[table] = true;
             }
+            // Presence-only point accesses include the zero-sized tags that
+            // select prefab event handlers. Only data columns have addresses.
+            for &component in &storage.signature {
+                if dynamic[component.index()].is_some()
+                    && (!storage.entities.is_empty() || !module.commands.fixed_membership(component))
+                {
+                    candidates[component.index()].push(table);
+                }
+            }
             for (index, col) in storage.columns.iter().enumerate() {
-                if let Some(address) = dynamic[col.component.index()] {
-                    // A seeded transition can describe a table which no
-                    // entity carrying this component can ever enter.
-                    if !storage.entities.is_empty()
-                        || !module.commands.fixed_membership(col.component)
-                    {
-                        candidates[col.component.index()].push(table);
-                    }
-                    if address {
-                        let used = &mut result.columns[table][index];
-                        *used = (*used).max(ColumnUse::Point);
-                    }
+                if dynamic[col.component.index()] == Some(true) {
+                    let used = &mut result.columns[table][index];
+                    *used = (*used).max(ColumnUse::Point);
                 }
             }
         }

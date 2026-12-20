@@ -40,7 +40,7 @@ const fn plan_pass(beat: u32) -> Pass {
 const PLAYS: [Pass;10] = [for b in 0..10 { plan_pass(b) }];
 const PASS_TIME: f32 = 1.65;
 struct MatchClock(offset: f32, beat: u32 = 0, u: f32 = 0, ball: Vec2 = Vec2 {}, flight: f32 = 0)
-struct Player(index: u32)
+struct Player(index: u32, receiving: bool = false)
 tag Football()
 
 system PlayFootball {
@@ -63,15 +63,14 @@ system PlayFootball {
     }
 }
 
-fn keeper_reach(beat: u32, u: f32, keeper: u32) -> f32 {
-    if PASSES[(beat+1)%10] == keeper { return smoothstep(0.48,0.95,u); }
-    if PASSES[beat] == keeper { return 1-smoothstep(0,0.23,u); }
-    return 0;
+animation CatchBall {
+    tween Gesture.wave to 1 over 775ms ease EaseInOut
+    tween Gesture.wave to 0 over 380ms ease EaseInOut
 }
 
 system MovePlayers after PlayFootball {
     let rate = time.delta.seconds() as f32*360deg;
-    for role: Player, &mut p: Transform3d, &mut g: Gesture, game: MatchClock of ChildOf {
+    for id: entity, &mut role: Player, &mut p: Transform3d, &mut g: Gesture, game: MatchClock of ChildOf {
         let i = role.index;
         let u = game.u;
         // The passer runs on after the kick.
@@ -83,7 +82,11 @@ system MovePlayers after PlayFootball {
         let distance = RUNS[game.beat][i];
         gait(&mut g,min(1,distance*run*(1-run)*3.5),distance*blend*282deg);
         g.nod = 8deg;
-        g.wave = if i%5 == 0 { keeper_reach(game.beat,u,i) } else { g.kick*0.42 };
+        if i%5 == 0 {
+            let receiving = PASSES[(game.beat+1)%10] == i && u >= 0.48;
+            if receiving && !role.receiving { play(id, CatchBall); }
+            role.receiving = receiving;
+        } else { g.wave = g.kick*0.42; }
         p.position = from_xz(at,0.09-0.05*g.swing*g.swing);
         g.facing = turn_toward(g.facing,heading(game.ball-at),rate);
         p.rotation = rotation_euler(9deg*g.walk-6deg*g.kick,g.facing,0);

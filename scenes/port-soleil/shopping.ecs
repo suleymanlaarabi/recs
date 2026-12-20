@@ -4,7 +4,7 @@ use parking;
 // Every store has its own pair of beams. A trailing hold covers the cart
 // and keeps the leaves apart when the next shopper is close behind.
 struct Sensors(until: [f64;4] = [-1;4])
-struct StoreDoor(index: u32)
+struct StoreDoor(index: u32, open: bool = true)
 tag Customer()
 struct CartLoad(items: u32 = 0, last: u32 = 0)
 struct Parcel(slot: u32)
@@ -19,10 +19,12 @@ system OpenShops after PlaceVisitors {
             sensor.until[lane] = now+0.67;
         }
     }
-    let step = time.delta.seconds() as f32*2.35;
-    for d: StoreDoor, &mut s: Signal, sensor: Sensors of ChildOf {
-        let delta = if sensor.until[d.index] > now { step } else { -step };
-        s.value = clamp(s.value+delta,0,1);
+    for id: entity, &mut d: StoreDoor, sensor: Sensors of ChildOf {
+        let open = sensor.until[d.index] > now;
+        if open == d.open { continue; }
+        d.open = open;
+        // The two leaves and the centre seal share one reversible track.
+        tween(id[Signal].value, to: if open { 1 } else { 0 }, over: if open { 360ms } else { 480ms });
     }
 }
 

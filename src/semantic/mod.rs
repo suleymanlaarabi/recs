@@ -69,6 +69,9 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
     let (mut hir, mut diagnostics) = build_hir(source, ast);
     if diagnostics.is_empty() {
         hir.analysis = analysis::run(&hir, &mut diagnostics);
+        if !ast.tweens.is_empty() {
+            resolve_tween_targets(ast, &mut hir, &mut diagnostics);
+        }
         if diagnostics.is_empty() && !ast.ui_bindings.is_empty() {
             check_ui_bindings(ast, &mut hir, &mut diagnostics);
         }
@@ -108,6 +111,71 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
         ));
     }
     (hir, diagnostics.finish())
+}
+
+// Follow the single entity argument of each clip through its play sites.
+// A dynamic caller makes the field dynamic, even when other calls are static.
+fn resolve_tween_targets(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics) {
+    let engine = hir.engine.as_mut().unwrap();
+    let mut calls = HashMap::<_, Vec<ValueId>>::new();
+    for value in &hir.values {
+        if let Operation::Call(id, ref args) = value.operation
+            && !args.is_empty()
+        {
+            calls
+                .entry(id)
+                .or_default()
+                .push(hir.operands[args.start as usize]);
+        }
+    }
+    let clips: HashMap<_, _> = ast
+        .animations
+        .iter()
+        .map(|&id| (hir.declarations[id.index()].parameters.start, id))
+        .collect();
+    for track in &engine.tweens {
+        if engine.snapshot(track.component) {
+            diagnostics.push(Diagnostic::new(
+                "E338",
+                track.span,
+                "computed engine components are read-only",
+            ));
+            continue;
+        }
+        let mut pending = calls.get(&track.start).cloned().unwrap_or_default();
+        let mut targets = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        while let Some(value) = pending.pop() {
+            match hir.values[value.index()].operation {
+                Operation::Literal(Constant::Entity(id)) => targets.push(id),
+                Operation::Global(id)
+                    if matches!(
+                        hir.declaration_info[id.index()].kind,
+                        DeclarationKind::Entity
+                    ) =>
+                {
+                    targets.push(id)
+                }
+                Operation::Local(local) if clips.contains_key(&local.0) => {
+                    let clip = clips[&local.0];
+                    if visited.insert(clip)
+                        && let Some(sites) = calls.get(&clip)
+                    {
+                        pending.extend(sites);
+                    }
+                }
+                _ => {
+                    targets.clear();
+                    break;
+                }
+            }
+        }
+        if !targets.is_empty() {
+            targets.sort_unstable_by_key(|id| id.index());
+            targets.dedup();
+            engine.tween_targets.insert(track.tick, targets);
+        }
+    }
 }
 
 fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics) {
@@ -899,6 +967,10 @@ impl Checker<'_, '_> {
 
     fn collect(&mut self) {
         let ast = self.ast;
+        if let Some(engine) = self.hir.engine.as_mut() {
+            engine.curves.clone_from(&ast.curves);
+            engine.tweens.clone_from(&ast.tweens);
+        }
         for (id, node) in ast.declarations() {
             let kind = declaration_kind(node.kind);
             self.hir.declaration_info.push(Node {

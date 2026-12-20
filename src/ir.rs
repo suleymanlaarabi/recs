@@ -565,6 +565,9 @@ pub(crate) struct UiBinding {
 
 #[derive(Default)]
 pub(crate) struct Engine {
+    pub tween_targets: std::collections::HashMap<DeclId, Vec<DeclId>>,
+    pub curves: Vec<[f64;3]>,
+    pub tweens: Vec<crate::syntax::ast::Tween>,
     pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
@@ -891,6 +894,10 @@ impl Flow {
 }
 
 impl Hir {
+    pub fn is_snapshot(&self, id: DeclId) -> bool {
+        self.engine.as_ref().is_some_and(|engine| engine.snapshot(id))
+    }
+
     /// The spelling of an enum variant.
     pub fn variant_name(&self, id: DeclId, index: i128) -> &str {
         let range = &self.declarations[id.index()].variants;

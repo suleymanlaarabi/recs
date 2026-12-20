@@ -97,11 +97,13 @@ pub struct Signature {
 
 pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> {
     // The innermost call whose delimiters surround the cursor.
-    let call = ix
+    let Some(call) = ix
         .calls
         .iter()
         .filter(|c| c.span.start < offset && offset < c.span.end.max(c.span.start + 1))
-        .min_by_key(|c| c.span.len())?;
+        .min_by_key(|c| c.span.len()) else {
+            return crate::complete::animation::signature(ix, text, offset);
+        };
     let (prefix, params, suffix, doc): (String, Vec<String>, String, Option<String>) = match &call.callee {
         Callee::Function { def, signature } => {
             let d = ix.def(*def);
@@ -147,6 +149,11 @@ pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> 
             Some(docs::builtin(Builtin::Remove).1.into()),
         ),
     };
+    let active = active_argument(text, call, offset, &params);
+    Some(make_signature(prefix, params, suffix, doc, active))
+}
+
+pub(crate) fn make_signature(prefix: String, params: Vec<String>, suffix: String, doc: Option<String>, active: u32) -> Signature {
     let mut label = prefix;
     let mut ranges = Vec::new();
     for (i, param) in params.iter().enumerate() {
@@ -158,14 +165,12 @@ pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> 
         ranges.push((start, label.len() as u32));
     }
     label.push_str(&suffix);
-    // Named initializers: the active parameter is the field being written.
-    let active = active_argument(text, call, offset, &params);
-    Some(Signature {
+    Signature {
         label,
         doc,
         params: ranges,
         active,
-    })
+    }
 }
 
 fn active_argument(text: &str, call: &CallSite, offset: u32, params: &[String]) -> u32 {

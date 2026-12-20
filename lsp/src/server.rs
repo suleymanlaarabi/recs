@@ -90,7 +90,7 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
             trigger_characters: Some(
                 (b'a'..=b'z')
                     .chain(b'A'..=b'Z')
-                    .chain(b"_.:([&!? ".iter().copied())
+                    .chain(b"_.:([&!? ,{".iter().copied())
                     .map(|byte| char::from(byte).to_string())
                     .collect(),
             ),
@@ -993,7 +993,7 @@ fn symbol_kind(kind: crate::model::DefKind) -> SymbolKind {
         D::Const => SymbolKind::CONSTANT,
         D::Mut | D::Derive => SymbolKind::VARIABLE,
         D::Entity => SymbolKind::OBJECT,
-        D::Function => SymbolKind::FUNCTION,
+        D::Animation | D::Function => SymbolKind::FUNCTION,
         D::Query => SymbolKind::KEY,
         D::State | D::Enum => SymbolKind::ENUM,
         D::Variant => SymbolKind::ENUM_MEMBER,

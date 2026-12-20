@@ -14,7 +14,8 @@ prefab GabledRoof(span: f32, depth: f32, rise: f32, fascia: f32, tile: Color) : 
 
 // One floor spans two local units, about three metres.
 tag Occupied()
-query Rooms(light: Bloom, tint: Color, Occupied)
+tag StreetLight()
+tag StreetBulb()
 
 prefab Room : Cube {
     Occupied
@@ -162,9 +163,12 @@ prefab Pine : Spatial {
 prefab Lamp : Spatial {
     Cylinder { position: {0, 0.19, 0} scale: {0.19, 0.38, 0.19} color: #233244 }
     Cylinder { position: {0, 1.65, 0} scale: {0.085, 3.3, 0.085} color: #354757 }
-    PointLight { position: {0, 3, 0} color: #ffa450 intensity: 1.25 range: 1.95 }
+    PointLight { StreetLight position: {0, 3, 0} color: #ffa450 intensity: 0 range: 1.95 }
     Cylinder { position: {0, 3.28, 0} scale: {0.23, 0.1, 0.23} color: #233244 }
-    Glow { position: {0, 3.49, 0} scale: {0.27, 0.33, 0.27} }
+    Glow {
+        StreetBulb position: {0, 3.49, 0} scale: {0.27, 0.33, 0.27}
+        color: #e4e6d9 Bloom: {color: #ffb74c, intensity: 0}
+    }
     Cube { position: {0, 3.69, 0} scale: {0.39, 0.08, 0.39} color: #28384a }
 }
 

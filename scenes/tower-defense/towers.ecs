@@ -1,0 +1,68 @@
+enum Kind { Archer, Venom, Frost, Thunder, Cannon }
+struct Weapon(price: u32, reach: f32, interval: u32, damage: u32, tint: Color)
+const GUNS: [Weapon; Kind] = [
+    Weapon {45, 3.4, 5, 11, #ffe1a3}, Weapon {55, 3, 10, 8, #adff34},
+    Weapon {55, 3, 9, 8, #49e1ff}, Weapon {70, 2.8, 21, 30, #ffca24},
+    Weapon {85, 3.2, 16, 29, #ff6544}
+];
+struct Tower(kind: Kind, pos: Vec2, cooldown: u32 = 0)
+relation Targets() exclusive
+animation Construct {
+    keyframes Transform3d.scale.y { 0ms: 0.02, 240ms: 1.12 ease EaseOut, 360ms: 1 ease EaseInOut }
+}
+animation Recoil {
+    tween Transform3d.scale.y to 0.78 over 55ms ease EaseOut
+    tween Transform3d.scale.y to 1 over 175ms ease EaseInOut
+}
+prefab Turret(kind: Kind, p: Vec2) : Spatial {
+    Tower: {kind, p} RoundPiece position: {p.x, 0, p.y}
+    Cylinder { RoundPiece position: {0, 0.38, 0} scale: {0.72, 0.76, 0.72} color: #384562 }
+    Cylinder { RoundPiece position: {0, 0.7, 0} scale: {0.84, 0.18, 0.84} color: #eee1bf }
+    Cube { RoundPiece position: {0, 1.02, 0} rotation: {0, 45deg, 45deg} scale: 0.38 color: GUNS[kind].tint }
+}
+query Locked(id: entity, t: Tower, (Targets, as victim))
+system AcquireTarget in Battle when Game.Playing after Regenerate {
+    for id: entity, &mut t: Tower {
+        if t.cooldown > 0 { t.cooldown -= 1; }
+        if t.cooldown == 0 {
+            mut best = nobody;
+            mut front: f32 = -1;
+            mut serial: u32 = 0;
+            for foe, &path in Foes {
+                if distance(t.pos, path.pos) <= GUNS[t.kind].reach {
+                    if path.progress > front || (path.progress == front && path.serial > serial) {
+                        best = foe;
+                        front = path.progress;
+                        serial = path.serial;
+                    }
+                }
+            }
+            if best != nobody { id.add((Targets, best)); }
+        }
+    }
+}
+system Attack in Battle when Game.Playing after AcquireTarget {
+    for id, &mut t, victim in Locked {
+        if let &path = victim[PathFollower] {
+            let gun = GUNS[t.kind];
+            t.cooldown = gun.interval;
+            play(id, Recoil);
+            emit Hit(victim, gun.damage, false);
+            trace(t.pos, path.pos, t.kind);
+            match t.kind {
+                Venom => { emit ApplyPoison(victim); },
+                Frost => { emit ApplySlow(victim); },
+                Thunder => { emit ApplyStun(victim); },
+                Cannon => {
+                    for other, &near in Foes {
+                        if other != victim && distance(path.pos, near.pos) <= 1.45 {
+                            emit Hit(other, gun.damage, false);
+                        }
+                    }
+                },
+                Archer => {}
+            }
+        }
+        id.remove((Targets, victim));
+    }
+}

@@ -88,7 +88,7 @@ impl<T: TokenStream> Parser<'_, T> {
         self.at(Kind::Name) && &self.source[self.current.span(self.file).range()] == word
     }
 
-    fn known_name(&mut self, text: &'static str, span: Span) -> Name {
+    pub(super) fn known_name(&mut self, text: &'static str, span: Span) -> Name {
         let symbol = *self.symbols.entry(text).or_insert_with(|| {
             let start = super::super::engine::SOURCE
                 .find(text)
@@ -104,7 +104,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Name { symbol, span }
     }
 
-    fn fresh(&mut self, span: Span) -> Name {
+    pub(super) fn fresh(&mut self, span: Span) -> Name {
         let placeholder = self.known_name("_", span);
         let source = self.ast.symbols[placeholder.symbol.index()];
         let symbol = Symbol::from_index(self.ast.symbols.len());

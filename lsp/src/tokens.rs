@@ -61,7 +61,7 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
             DefKind::Field => (9, 0),
             DefKind::Variant => (10, 0),
             DefKind::Event => (11, 0),
-            DefKind::Function => (12, 0),
+            DefKind::Animation | DefKind::Function => (12, 0),
             DefKind::System | DefKind::Handler => (13, 0),
         },
         Target::Local(local) => match ix.local(local).kind {

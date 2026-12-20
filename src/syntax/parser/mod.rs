@@ -4,6 +4,7 @@ mod scene;
 
 pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
+mod tween;
 
 use std::collections::HashMap;
 
@@ -131,6 +132,7 @@ struct Parser<'a, T> {
     compact: bool,
     expanded_ranges: Vec<Span>,
     synthetic: Option<Span>,
+    tracks: Vec<tween::Target>,
     scenes: scene::Scenes,
 }
 
@@ -159,6 +161,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             compact: false,
             expanded_ranges: Vec::new(),
             synthetic: None,
+            tracks: Vec::new(),
             scenes: scene::Scenes::default(),
         }
     }
@@ -237,7 +240,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             return;
         };
         let source = if self.ast.ui.is_some() {
-            super::engine::SOURCE
+            super::engine::UI
         } else if self.needs_hierarchy() {
             super::engine::TREE
         } else {
@@ -277,6 +280,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         self.ast = parser.ast;
         self.symbols = parser.symbols;
         self.scenes.roots.extend(parser.scenes.roots);
+        self.expand_tweens(anchor);
     }
 
     fn at(&self, kind: Kind) -> bool {

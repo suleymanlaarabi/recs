@@ -21,7 +21,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.node(span, Expr::Record { ty, fields }))
     }
 
-    pub(super) fn node(&mut self, span: Span, kind: Expr) -> ExprId {
+    pub(in crate::syntax::parser) fn node(&mut self, span: Span, kind: Expr) -> ExprId {
         let id = ExprId::from_index(self.ast.expressions.len());
         self.ast.expressions.push(Node { span, kind });
         id

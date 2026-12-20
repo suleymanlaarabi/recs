@@ -207,6 +207,9 @@ impl C<'_, '_> {
             Action::Mutate { component, add } => {
                 self.live_receiver();
                 self.guard_bound_command(*component);
+                if !add {
+                    self.cancel_tweens(Some(*component));
+                }
                 self.check_feedback_composition(
                     "true",
                     &format!(".source = cmd.entity, .table = slot->table, .component = {}, .relation = UINT32_MAX, .add_component = {add}", component.index()),
@@ -244,6 +247,7 @@ impl C<'_, '_> {
                 ));
                 self.line(format_args!("if (slot) {{"));
                 self.indent += 1;
+                self.cancel_tweens(None);
                 self.check_feedback_composition("true", ".source = cmd.entity, .table = slot->table, .component = UINT32_MAX, .relation = UINT32_MAX, .deleted = cmd.entity");
                 if self.has_pair_membership_feedback() {
                     self.line(format_args!(

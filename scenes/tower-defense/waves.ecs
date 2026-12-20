@@ -1,0 +1,30 @@
+mut delay: u32 = 0;
+system SpawnWave in Battle when Game.Playing {
+    if pending > 0 {
+        if delay > 0 { delay -= 1; }
+        else {
+            let n = pending;
+            pending -= 1;
+            delay = 9 - min(5u32, wave / 2);
+            let bonus = wave * wave * 2;
+            if n == 1 && wave % 5 == 0 {
+                spawn Brute(hp: STATS[Breed.Boss].hp + bonus * 4, serial: n) {};
+            } else if wave >= 4 && n % 5 == 0 {
+                spawn Mob(kind: Breed.Troll, hp: STATS[Breed.Troll].hp + bonus, serial: n) { Regeneration: {3} };
+            } else if wave >= 3 && n % 4 == 0 {
+                spawn Mob(kind: Breed.Tank, hp: STATS[Breed.Tank].hp + bonus, serial: n) { Armor: {4} };
+            } else if wave >= 2 && n % 3 == 0 {
+                spawn Mob(kind: Breed.Runner, hp: STATS[Breed.Runner].hp + bonus, serial: n) {};
+            } else {
+                spawn Mob(kind: Breed.Goblin, hp: STATS[Breed.Goblin].hp + bonus, serial: n) {};
+            }
+        }
+    }
+}
+system FinishWave in Movement when Game.Playing after Breach {
+    if lives == 0 { transition Game.Defeat; }
+    else if pending == 0 && Foes.count == 0u32 {
+        if wave == 10 { transition Game.Victory; }
+        else { gold += 20; transition Game.Building; }
+    }
+}

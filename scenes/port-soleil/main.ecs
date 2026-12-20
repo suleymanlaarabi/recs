@@ -391,18 +391,27 @@ system ToggleNight {
     }
 }
 
+fn light_room(id: entity, bright: Color, dim: Color, glow: f32, start: duration) {
+    tween(id[Bloom].intensity, to: if night { glow } else { 0 }, delay: start, over: 380ms, ease: EaseOut);
+    tween(id[Color], to: if night { bright } else { dim }, delay: start, over: 380ms, ease: EaseOut);
+}
 system DayNight when changed night after ToggleNight {
-    for &mut light, &mut tint in Rooms {
-        light.intensity = if night { 0.48 } else { 0 };
-        tint = if night { #ffcd89 } else { #387699 };
+    tween(sun[DirectionalLight].intensity, to: if night { 0 } else { 1.12 }, over: 2s, ease: EaseInOut);
+    tween(sun[DirectionalLight].ambient, to: if night { 0.065 } else { 0.25 }, over: 2200ms, ease: EaseInOut);
+    tween(screen[Window].clear, to: if night { #1c233b } else { #afdbea }, over: 2200ms, ease: EaseInOut);
+
+    // Stagger the windows without consuming simulation RNG.
+    mut offset = 0ms;
+    for id: entity, Occupied {
+        light_room(id, #ffcd89, #387699, 0.48, if night { 650ms + offset } else { offset });
+        offset += 431ms;
+        if offset >= 1300ms { offset -= 1300ms; }
     }
-    if let source = sun[DirectionalLight] {
-        source.intensity = if night { 0 } else { 1.12 };
-        source.ambient = if night { 0.065 } else { 0.25 };
+    let warmup = if night { 850ms } else { 250ms };
+    for id: entity, StreetLight {
+        tween(id[PointLight].intensity, to: if night { 1.25 } else { 0 }, delay: warmup, over: 640ms, ease: EaseInOut);
     }
-    if let window = screen[Window] {
-        window.clear = if night { #1c233b } else { #afdbea };
-    }
+    for id: entity, StreetBulb { light_room(id, #ffce75, #e4e6d9, 0.62, warmup); }
 }
 
 system Fly {

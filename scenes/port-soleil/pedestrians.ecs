@@ -9,11 +9,10 @@ struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, spee
               yaw: f32 = 0, turning: f32 = 0, stride: f32 = 0)
 // Double-buffer just the distance that the following walker needs.
 struct Ahead(next: entity = road_end, distance: f32 = 0)
-// Only groups with staffed counters publish their customers' departure times.
-struct Sales(until: [f64; 3] = [0; 3])
+struct Sales(staff: [entity; 3] = [road_end; 3])
 struct WalkingSize(scale: Vec3)
 mut pedestrians_enabled = true;
-query OnFoot(w: Walker, link: Ahead, c: Circuit of ChildOf, (ChildOf, as path))
+query OnFoot(id: entity, w: Walker, link: Ahead, c: Circuit of ChildOf, (ChildOf, as path))
 
 system OpenFootpaths in Startup after ConnectRoads {
     for &mut c: Circuit, net: Network of ChildOf {
@@ -171,20 +170,27 @@ system SwitchPedestrians when changed pedestrians_enabled before Drive {
 
 system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
     let dt = time.step.seconds() as f32;
-    for &mut w, link, c, path in OnFoot {
+    for id, &mut w, link, c, path in OnFoot {
         let lap = WALK_LENGTHS[c.route].lap;
         mut gap = lap;
         if let leader = link.next[Ahead] {
             gap = leader.distance-link.distance;
             if gap < 0 { gap += lap; }
         }
-        let previous = w.leg;
+        let previous = w.activity;
         advance_walker(&mut w,&c,gap,traffic_clock,dt);
-        if previous != w.leg && (w.activity == Visit.Pay ||
-           (w.activity == Visit.Browse && c.route != WalkRoute.Shop)) {
-            if let sales = path[Sales] {
-                sales.until[WALK_LEGS[c.route][w.leg].point.counter] = traffic_clock + w.hold as f64;
-            }
+        if previous == w.activity { continue; }
+        let act = w.activity;
+        let pose = if act == Visit.Walk { previous } else { act };
+        let weight: f32 = if act == Visit.Walk { 0 } else { 1 };
+        match pose {
+            Wave => { tween(id[Gesture].wave, to: weight, over: 340ms, ease: EaseInOut); }
+            Sit => { tween(id[Gesture].sit, to: weight, over: 520ms, ease: EaseInOut); }
+            Pick | Pay | Unload | Browse => { tween(id[Gesture].reach, to: 0.86*weight, over: 420ms, ease: EaseInOut); }
+            _ => {}
+        }
+        if act == Visit.Pay || (act == Visit.Browse && c.route != WalkRoute.Shop) {
+            if let sales = path[Sales] { play(sales.staff[WALK_LEGS[c.route][w.leg].point.counter], Serve); }
         }
     }
     for w: Walker, &mut link: Ahead, c: Circuit of ChildOf {

@@ -1,0 +1,110 @@
+// Grid coordinates are measured in tiles. The last waypoint is the keep.
+const END: u32 = 39;
+const fn route(i: u32) -> Vec2 {
+    let n = i as f32;
+    if i <= 12 { return Vec2 {n - 7.5, -4.5}; }
+    if i <= 16 { return Vec2 {4.5, n - 16.5}; }
+    if i <= 26 { return Vec2 {20.5 - n, -0.5}; }
+    if i <= 30 { return Vec2 {-5.5, n - 26.5}; }
+    return Vec2 {n - 35.5, 3.5};
+}
+const ROAD: [Vec2; 40] = [for i in 0..40 { route(i) }];
+const fn paved(p: Vec2) -> bool {
+    mut i: u32 = 0;
+    while i <= END {
+        if ROAD[i].x == p.x && ROAD[i].y == p.y { return true; }
+        i += 1;
+    }
+    return false;
+}
+const OPEN: [bool; 192] = [for i in 0..192 {
+    !paved(Vec2 {(i % 16) as f32 - 7.5, (i / 16) as f32 - 5.5})
+}];
+
+island : Spatial {
+    Cube { position: {0, -0.62, 0} scale: {16.1, 0.86, 12.1} color: #594353 }
+    Cube { position: {0, -0.23, 0} scale: {16.12, 0.18, 12.12} color: #426756 }
+    for i in 0..192 {
+        Cube {
+            position: {(i % 16) as f32 - 7.5, -0.1, (i / 16) as f32 - 5.5}
+            scale: {0.98, 0.2, 0.98}
+            color: if !OPEN[i] { #edc58b } else if (i + i / 16) % 2 == 0 { #69aa73 } else { #73b47a }
+        }
+    }
+    for i in 0..40 {
+        Cube { position: {ROAD[i].x, 0.012, ROAD[i].y} scale: {0.22, 0.025, 0.22} rotation: {0, 45deg, 0} color: #d29e69 }
+    }
+    Spatial { position: {-7.5, 0, -4.5}
+        Cylinder { scale: {1, 0.25, 1} color: #493253 }
+        Torus { position: {0, 0.75, 0} rotation: {90deg, 0, 0} color: #ff65ae Bloom: {#ff328e, 2} }
+        ParticleEmitter: {color: #ff77de, lifetime: 1.5, rise: 1}
+    }
+    Spatial { position: {3.5, 0, 3.5}
+        Cube { position: {0, 0.46, 0} scale: {0.85, 0.92, 0.8} color: #fff0cb }
+        Cube { position: {0, 0.27, 0.41} scale: {0.29, 0.54, 0.04} color: #513647 }
+        for side in [-1, 1] {
+            Cylinder { position: {side * 0.36, 0.58, 0} scale: {0.38, 1.16, 0.38} color: #fbdbaf }
+            Cone { position: {side * 0.36, 1.45, 0} scale: {0.56, 0.65, 0.56} color: #2471bd }
+        }
+        Cube { position: {0, 1.32, 0} scale: {0.045, 0.95, 0.045} color: #462f36 }
+        Cube { position: {0.17, 1.7, 0} scale: {0.34, 0.2, 0.04} color: #ffbd38 }
+    }
+}
+
+struct Pick(ok: bool, point: Vec2)
+fn pick(height: f32) -> Pick {
+    let input = window_input(screen);
+    let size = window_size(screen);
+    if size.width > 0 && size.height > 0 {
+        if let &pose, &lens = screen.cam[Transform3d, Camera3d] {
+            let half = lens.fov_y_degrees * 0.5deg;
+            let t = sin(half) / cos(half);
+            let x = (2 * input.x - size.width as f32) * t / size.height as f32;
+            let y = (1 - 2 * input.y / size.height as f32) * t;
+            let dir = pose.rotation * Vec3 {x, y, -1};
+            if dir.y < -0.001 {
+                return Pick {true, to_xz(pose.position + dir * ((height - pose.position.y) / dir.y))};
+            }
+        }
+    }
+    return Pick {false, Vec2 {}};
+}
+
+mut cursor = Vec2 {};
+mut buildable = false;
+system SelectTile after Controls {
+    if key_pressed(30u16) { choice = Kind.Archer; }
+    if key_pressed(31u16) { choice = Kind.Venom; }
+    if key_pressed(32u16) { choice = Kind.Frost; }
+    if key_pressed(33u16) { choice = Kind.Thunder; }
+    if key_pressed(34u16) { choice = Kind.Cannon; }
+    buildable = false;
+    let ground = pick(0);
+    if Game.Building && ground.ok {
+        let x = floor(ground.point.x + 8);
+        let z = floor(ground.point.y + 6);
+        if x >= 0 && x < 16 && z >= 0 && z < 12 {
+            cursor = Vec2 {x - 7.5, z - 5.5};
+            buildable = OPEN[z as u32 * 16 + x as u32];
+            for &t: Tower {
+                if distance(t.pos, cursor) < 0.5 { buildable = false; }
+            }
+        }
+    }
+    if mouse_pressed(screen, MouseButton.Left) {
+        if buildable && gold >= GUNS[choice].price {
+            gold -= GUNS[choice].price;
+            let tower = spawn Turret(kind: choice, p: cursor) {};
+            play(tower, Construct);
+            buildable = false;
+        } else if Game.Playing || Game.Paused {
+            let hit = pick(0.3);
+            mut nearest: f32 = 0.65;
+            selected = nobody;
+            for id, &p in Foes {
+                let d = distance(p.pos, hit.point);
+                if hit.ok && d < nearest { nearest = d; selected = id; }
+            }
+        }
+    }
+}

@@ -1,0 +1,83 @@
+fn instruction() -> string {
+    if Game.Victory { return "Victory!    Space to play again"; }
+    if Game.Defeat { return "The keep has fallen    /    Space to retry"; }
+    if Game.Paused { return "Paused    /    Click an enemy to inspect    /    Space to resume"; }
+    if Game.Playing { return "Click an enemy to inspect    /    Space to pause"; }
+    if gold < GUNS[choice].price { return "Not enough gold    /    Space to start wave"; }
+    return "Click grass to build    /    Space to start wave";
+}
+struct Inspection(visible: bool = false, name: string = "", health: string = "", armor: string = "",
+                  regen: string = "", immune: string = "", poison: string = "", slow: string = "", stun: string = "")
+fn inspect(id: entity) -> Inspection {
+    mut info = Inspection {};
+    if let &h, &s = id[Health, Species] {
+        info.visible = true;
+        info.name = match s.kind { Goblin => "Goblin", Runner => "Runner", Tank => "Tank", Troll => "Troll", Boss => "Boss" };
+        info.health = "Health   {h.value} / {h.max}";
+        if let &a = id[Armor] { info.armor = "Armor   {a.reduction}"; }
+        if let &r = id[Regeneration] { info.regen = "Regeneration   +{r.amount}/s"; }
+        if let immune = id[StunImmune] { info.immune = "StunImmune"; }
+        if let &p = id[Poisoned] { info.poison = "Poisoned   {p.left / 10}.{p.left % 10}s"; }
+        if let &v = id[Slowed] { info.slow = "Slowed   {v.left / 10}.{v.left % 10}s"; }
+        if let &v = id[Stunned] { info.stun = "Stunned   {v.left / 10}.{v.left % 10}s"; }
+    }
+    return info;
+}
+derive details = inspect(selected);
+
+prefab Offer(const kind: Kind, label: string) : Row {
+    padding: {8, 12} radius: 8
+    background: bind if choice == kind { #425773 } else { #17263c }
+    Text { value: label color: GUNS[kind].tint size: 16 weight: 700 }
+}
+animation Inspect {
+    keyframes UiPosition.right.value { 0ms: -194, 240ms: 16 ease EaseOut }
+}
+animation BreachFlash {
+    keyframes UiForeground.color { 0ms: #ff524aff, 110ms: #ff524aff, 550ms: #fff2caff ease EaseOut }
+}
+system InspectSelection when changed selected after SelectTile {
+    if selected != nobody { play(screen.hud.inspector, Inspect); }
+}
+
+prefab Dashboard : Root {
+    background: #00000000 padding: 18
+    header : Row { justify: SpaceBetween align: Center
+        Heading { value: "BRIAR KEEP" color: #fff2ca }
+        counters : Row { gap: 30
+            Text { value: bind "Wave {wave} / 10" color: #fff2ca size: 22 }
+            Text { value: bind "Gold {gold}" color: #fff2ca size: 22 }
+            life : Text { value: bind "Lives {lives}" color: #fff2ca size: 22 }
+        }
+    }
+    inspector : Column {
+        position: Absolute right: 16 top: 26% width: 194
+        background: #101a2df5 radius: 12 padding: 16 gap: 7
+        visibility: bind if details.visible { UiVisibility.Visible } else { UiVisibility.Collapsed }
+        Text { value: "ECS INSPECTOR" color: #99b4cf weight: 700 }
+        Text { value: bind details.name color: #fff2ca size: 22 weight: 700 }
+        Text { value: bind details.health color: #ffffff }
+        Text { value: "Enemy" color: #dee9fe }
+        Text { value: "PathFollower" color: #dee9fe }
+        Text { value: bind details.armor color: #dee9fe }
+        Text { value: bind details.regen color: #dee9fe }
+        Text { value: bind details.immune color: #dee9fe }
+        Text { value: bind details.poison color: #adff34 }
+        Text { value: bind details.slow color: #49e1ff }
+        Text { value: bind details.stun color: #ffca24 }
+    }
+    Column {
+        position: Absolute bottom: 14 left: 0 width: 100% align: Center gap: 8
+        Row { gap: 6
+            visibility: bind if Game.Building { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            Offer(kind: Kind.Archer, label: "1  Archer   45") {}
+            Offer(kind: Kind.Venom, label: "2  Venom   55") {}
+            Offer(kind: Kind.Frost, label: "3  Frost   55") {}
+            Offer(kind: Kind.Thunder, label: "4  Thunder   70") {}
+            Offer(kind: Kind.Cannon, label: "5  Cannon   85") {}
+        }
+        Row { background: #101a2df5 radius: 8 padding: {8, 16}
+            Text { value: bind instruction() color: #fff2ca weight: 700 size: 18 }
+        }
+    }
+}

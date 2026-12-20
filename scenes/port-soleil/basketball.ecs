@@ -93,7 +93,8 @@ fn ball_path(k: u32,t: f32) -> Vec3 {
 
 system PlayBasketball {
     let clock = (time.elapsed.seconds()%51) as f32;
-    for &mut play: Possession, &mut cheer: Signal {
+    for id: entity, &mut play: Possession {
+        let previous = play.t;
         let elapsed = (clock+play.offset)%51;
         let possession = (elapsed/8.5) as u32;
         play.index = possession%3;
@@ -101,10 +102,9 @@ system PlayBasketball {
         play.t = elapsed%8.5;
         let ball = ball_path(play.index,play.t);
         play.ball = Vec3 {ball.x*play.direction,ball.y,ball.z*play.direction};
-        let reaction = (play.t+1.25)%8.5;
-        cheer.value = pulse(0,0.6,0.65,1.55,reaction);
-        if play.index == 2 && play.t > 7 { cheer.value *= 0.37; }
-        if play.index == 0 && play.t < 1 { cheer.value = 0; }
+        if previous < 7.25 && play.t >= 7.25 {
+            tween(id[Signal].value, to: if play.index == 2 { 0.37 } else { 1 }, over: 720ms, ease: EaseInOut, ping_pong: true);
+        }
     }
     for &mut p: Transform3d, Basketball, play: Possession of ChildOf {
         p.position = play.ball;

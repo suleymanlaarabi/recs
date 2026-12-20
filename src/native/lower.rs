@@ -85,6 +85,10 @@ fn pose_sources(ecs: &ecs::Module<'_>) -> Option<Vec<DeclId>> {
                     ecs.hir.analysis.accesses[path.index()].root
                 && Some(data) == engine.transform
             {
+                if let Some(targets) = engine.tween_targets.get(&DeclId::from_index(index)) {
+                    sources.extend_from_slice(targets);
+                    continue;
+                }
                 let EntityIdentity::Static(entity) = source else {
                     return None;
                 };
@@ -252,6 +256,15 @@ fn written_tables(
                 } = ecs.hir.analysis.accesses[path.index()].root
                 && data == component
             {
+                if let Some(targets) = module
+                    .engine
+                    .and_then(|e| e.tween_targets.get(&DeclId::from_index(index)))
+                {
+                    for &target in targets {
+                        tables[module.world.location(target).table] = true;
+                    }
+                    continue;
+                }
                 match (source, query) {
                     (EntityIdentity::Static(entity), _) => {
                         tables[module.world.location(entity).table] = true

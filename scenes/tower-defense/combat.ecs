@@ -1,0 +1,35 @@
+event Hit(target: entity, amount: u32, piercing: bool)
+event EnemyKilled(target: entity)
+event EnemyEscaped(target: entity)
+
+system Regenerate in Battle when Game.Playing after Wake {
+    for &mut h: Health, &mut r: Regeneration {
+        r.ticks += 1;
+        if r.ticks == 10 {
+            r.ticks = 0;
+            if h.value > 0 { h.value = min(h.max, h.value + r.amount); }
+        }
+    }
+}
+on Hit(e) as Damage in Battle after Attack {
+    if let h = e.target[Health] {
+        if h.value > 0 {
+            mut amount = e.amount;
+            if !e.piercing {
+                if let &a = e.target[Armor] { amount -= min(a.reduction, amount - min(amount, 1u32)); }
+            }
+            h.value -= min(h.value, amount);
+            if h.value == 0 { emit EnemyKilled(e.target); }
+            else { play(e.target, HitFlash); }
+        }
+    }
+}
+on EnemyKilled(e) as Reward in Battle after Damage {
+    gold += 6;
+    despawn e.target;
+}
+on EnemyEscaped(e) as Breach in Movement after Advance {
+    play(screen.hud.header.counters.life, BreachFlash);
+    lives -= min(lives, 1u32);
+    despawn e.target;
+}

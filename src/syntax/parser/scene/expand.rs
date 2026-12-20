@@ -230,6 +230,13 @@ impl<T: TokenStream> Parser<'_, T> {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
             let moved = original - self.ast.engine_start;
+            for track in &mut self.ast.tweens {
+                track.start = DeclId::from_index(track.start.index() + extra);
+                track.tick = DeclId::from_index(track.tick.index() + extra);
+                if track.component.index() >= self.ast.engine_start {
+                    track.component = DeclId::from_index(track.component.index() + extra);
+                }
+            }
             for set in &mut self.ast.instances {
                 set.declarations.start -= moved;
                 set.declarations.end -= moved;

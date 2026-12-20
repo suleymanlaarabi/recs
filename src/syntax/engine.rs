@@ -3,10 +3,18 @@ use crate::source::{FileId, Source, Span};
 pub(super) const BASE: &str = include_str!("engine.ecs");
 pub(super) const TREE: &str = concat!(include_str!("engine.ecs"), include_str!("engine_tree.ecs"));
 
-pub(super) const SOURCE: &str = concat!(
+pub(super) const TWEEN: &str = include_str!("tween.ecs");
+pub(super) const UI: &str = concat!(
     include_str!("engine.ecs"),
     include_str!("engine_tree.ecs"),
     include_str!("ui.ecs")
+);
+
+pub(super) const SOURCE: &str = concat!(
+    include_str!("engine.ecs"),
+    include_str!("engine_tree.ecs"),
+    include_str!("ui.ecs"),
+    include_str!("tween.ecs")
 );
 
 pub(super) fn file(source: FileId) -> FileId {

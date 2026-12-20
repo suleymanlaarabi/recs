@@ -335,7 +335,23 @@ fn scoped_events_and_expanded_child_completions() {
 
 #[test]
 fn settings_completion_uses_concrete_slot_and_event_types() {
-    let settings = include_str!("../../examples/ui/02-settings/example.ecs");
+    // Keep named slot paths stable independently of the layout in the UI examples.
+    let settings = r#"use ui;
+        prefab Card : Column { footer : Row { slot actions } }
+        app : Window {
+            screen : Root {
+                body : Row {
+                    sidebar : Column {
+                        theme_switch : Switch { on ToggleRequested(action) { let checked = action.checked; } }
+                        Slider { on SliderRequested(action) { let volume = action.value; } }
+                    }
+                    main : Column {
+                        status : Card { actions { damage : Button { on Activate(action) {} } } }
+                        audio : Card { actions { apply : Button {} } }
+                    }
+                }
+            }
+        }"#;
     for (path, expected, excluded) in [
         ("app.screen.body.", "sidebar", "damage"),
         ("app.screen.body.sidebar.", "theme_switch", "main"),
@@ -347,6 +363,8 @@ fn settings_completion_uses_concrete_slot_and_event_types() {
         assert!(items.iter().any(|i| i.label == expected), "{path}");
         assert!(!items.iter().any(|i| i.label == excluded), "{path}");
     }
+    let tween = format!("{settings}\nsystem Flash {{ tween(app.screen.body.main.status.footer.damage[UiForeground].§); }}");
+    assert!(source_completions(&tween, true).iter().any(|i| i.label == "color"));
     for (fragment, replacement, expected) in [
         ("on Activate(action)", "on §(action)", "Activate"),
         ("on Activate(action)", "on §(action)", "HoverEnter"),
@@ -370,4 +388,94 @@ fn settings_completion_uses_concrete_slot_and_event_types() {
         panic!("missing child definition");
     };
     assert_eq!(span.start as usize, text.find("damage : Button").unwrap());
+}
+
+#[test]
+fn animation_completion_during_editing() {
+    for (case, expected, excluded) in [
+        ("ani§", "animation", ""),
+        ("system S { twe§ }", "tween", ""),
+        ("animation Fade { parallel { § } }","keyframes","system"),
+        ("animation Fade { tween § }","Stats","WindowInput"),
+        ("animation Fade { tween Stats.offset.§ }","x","offset"),
+        ("animation Fade { tween Stats.offset.x to 4 over 1s ease § }","Bounce","wait"),
+        ("animation Fade { keyframes Stats.offset.x { 0ms: 1 ease § } }","cubic","parallel"),
+        ("system S { tween(actor[§", "Stats","WindowSize"),
+        ("system S { tween(actor[Stats].offset.§", "x","offset"),
+        ("system S { tween(actor[Stats].offset, to: Vec3 {1,2,3}, §", "over","to"),
+        ("system S { tween(actor[Stats].offset, ease: §", "EaseOut","to"),
+        ("system S { tween(actor[Stats].offset.x, using: §", "mixValue","wrongMix"),
+        ("system S { play(actor, §); }","Pulse","Stats"),
+        ("system S { for id: entity, Stats { tween(§); } }","id","Pulse"),
+    ] {
+        let src = format!("use engine; struct Stats(offset: Vec3) actor {{ Stats: {{{{0,0,0}}}} }}
+            const fn mixValue(a: f32, b: f32, t: f32) -> f32 {{ return a; }}
+            const fn wrongMix(a: u32, b: u32, t: f32) -> u32 {{ return a; }}
+            animation Pulse {{ wait 1s }} {case}");
+        let names: Vec<_> = source_completions(&src,true).into_iter().map(|i|i.label).collect();
+        assert!(names.iter().any(|n| n==expected) && !names.iter().any(|n|n==excluded),"{case} expected {expected}, got {:?}", &names[..names.len().min(12)]);
+    }
+}
+
+#[test]
+fn animation_references_keep_the_source_paths() {
+    let source = "use engine; struct Stats(level: f32) actor { Stats: {1} }
+        animation Pulse { keyframes Stats.level { 0ms: 0, 100ms: 1 } }
+        system S { play(actor, Pulse); tween(actor[Stats].level, to: 4, over: 1s); }";
+    let ix = index::build(None,source,None);
+    for (word,count) in [("level",3),("Pulse",2)] {
+        let at = source.rfind(word).unwrap() as u32;
+        assert_eq!(nav::occurrences(&ix,at).len(),count,"{word}");
+        assert!(hover::hover(&ix,source,at).unwrap().markdown.contains(word));
+    }
+    let at = source.rfind("Pulse").unwrap() as u32;
+    assert!(hover::hover(&ix,source,at).unwrap().markdown.contains("animation Pulse"));
+}
+
+#[test]
+fn animation_signatures_follow_named_arguments() {
+    for (call, active, expected) in [
+        ("tween(actor[Transform3d].position, ease: ",3,"to: Vec3"),
+        ("tween(actor[Transform3d].position.y, delay: 10ms, ",1,"to: f32"),
+        ("play(actor, ",1,"clip: animation"),
+    ] {
+        let source = format!("use engine; actor : Cube {{}} system S {{ {call}");
+        let ix = index::build(None,&source,None);
+        let sig = hints::signature_help(&ix,&source,source.len() as u32).unwrap();
+        assert_eq!(sig.active,active);
+        assert!(sig.label.contains(expected),"{}",sig.label);
+    }
+}
+
+#[test]
+fn animation_edits_replace_partial_names_and_preserve_delimiters() {
+    for (tail, label, expected) in [
+        ("tween(actor[Tra§", "Transform3d", "Transform3d]"),
+        ("tween(actor[Tra§nsform3d].position, to: v, over: 1s);", "Transform3d", "Transform3d"),
+        ("tween(actor[Transform3d].position, ea§: Linear);", "ease", "ease"),
+        ("tween(actor[Color], to: §", "#ffffff", "#ffffff"),
+        ("tween(actor[Color], ease: cu§", "cubic", "cubic(${1:0.1}, ${2:0.9})"),
+    ] {
+        let case = format!("use engine; actor : Cube {{}} system Test {{ {tail}");
+        let items = source_completions(&case,true);
+        let item = items.iter().find(|i|i.label==label).expect(tail);
+        assert_eq!(edit(item,tail).new_text,expected,"{tail}");
+    }
+}
+
+#[test]
+fn play_completion_shows_compiled_timeline() {
+    let source = "use engine; actor : Cube {}
+        animation Pulse {
+            wait 50ms
+            parallel {
+                tween Transform3d.position.y to 1 over 100ms repeat 2 ping_pong
+                tween Transform3d.scale.x to 2 over 150ms
+            }
+        }
+        system S { play(actor, P§); }";
+    let items = source_completions(source,true);
+    let clip = items.iter().find(|i|i.label=="Pulse").unwrap();
+    let detail = clip.label_details.as_ref().unwrap().detail.as_ref().unwrap();
+    assert!(detail.contains("450ms · 2 tracks"),"{detail}");
 }

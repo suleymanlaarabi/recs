@@ -10,7 +10,7 @@ struct NearVehicle(pose: Transform3d = Transform3d {}, rig: Rig = Rig {})
 struct Rig(len: f32 = 0, width: f32 = 0, spin: f32 = 0, arc: f32 = 0, turn: i32 = 0, blink: i32 = 0)
 struct Wheel(front: bool, side: f32)
 struct Indicator(side: i32)
-struct Door(panel: f32, base: f32)
+struct Door(panel: f32, base: f32, open: bool = false)
 tag Brake()
 // Lamps read the `Lamps` of their parent: a vehicle, or the fittings of a detail rig.
 const BRAKE_DIM: Color = #8c1818;
@@ -99,9 +99,16 @@ system PlaceVehicles after Drive {
         lamps.blink = r.blink;
         if r.len > 0 { p.scale = Vec3 {r.len/3,1,r.width/1.2}; }
     }
-    for panel: Door, &mut p: Transform3d, b: Service of ChildOf {
-        p.position.x = panel.base + panel.panel*(0.19 + 0.39*b.doors);
-        p.position.z = 0.81 + 0.05*smoothstep(0,0.2,b.doors);
+    for id: entity, &mut panel: Door, b: Service of ChildOf {
+        let open = b.wait > 0 && b.wait < b.dwell - 1.1;
+        if open == panel.open { continue; }
+        panel.open = open;
+        // Plug doors clear the body before sliding and seat last on closing.
+        let x = panel.base + panel.panel * (if open { 0.58 } else { 0.19 });
+        tween(id[Transform3d].position.z, to: if open { 0.86 } else { 0.81 },
+              delay: if open { 0ms } else { 540ms }, over: 140ms, ease: EaseInOut);
+        tween(id[Transform3d].position.x, to: x,
+              delay: if open { 140ms } else { 0ms }, over: 540ms, ease: EaseInOut);
     }
     for wheel: Wheel, &mut p: Transform3d, t: Rig of ChildOf {
         if t.len == 0 { continue; }

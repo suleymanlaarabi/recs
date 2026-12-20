@@ -1452,6 +1452,84 @@ lamp : Spatial {
   range. A spot angle is strictly between zero and 180 degrees. Bloom
   intensity must be between zero and sixteen, inclusive.
 
+### Field animation
+
+With `use engine;` or `use ui;`, a tween targets a component or a nested
+field through an entity handle. The compiler checks the destination type
+and resolves the field path. The destination can be a user-defined component.
+
+```ecs
+use engine;
+
+struct Shield(strength: f32 = 1)
+door : Cube { Shield }
+
+animation DoorOpen {
+    wait 80ms
+    parallel {
+        tween Transform3d.position.y to 4 over 300ms ease EaseOut
+        tween Transform3d.rotation to rotation_y(90deg) over 300ms ease EaseInOut
+    }
+    keyframes Transform3d.scale {
+        0ms: Vec3 {1, 1, 1},
+        80ms: Vec3 {1.1, 1.1, 1.1} ease cubic(0.1, 0.9),
+        180ms: Vec3 {1, 1, 1}
+    }
+}
+
+system Open in Startup {
+    play(door, DoorOpen);
+    tween(door[Shield].strength, to: 0, over: 2s, ease: Bounce);
+    tween(door[Color], to: #ff8040, over: 250ms, delay: 50ms, repeat: 2, ping_pong: true);
+}
+```
+
+- A direct tween requires `to` and `over`. Its duration and optional `delay`
+  are duration expressions. The default delay is zero. A zero duration sets
+  the final value at the first eligible sample.
+- `play(entity, Clip)` evaluates the entity once and queues the clip's tracks.
+  Clip times are duration literals. Steps run in order. A `parallel` group
+  ends with its longest branch. Nest a `sequence` to chain steps in a branch.
+  `wait` advances the timeline. Key times increase relative to the start of
+  their block. An ease on a key applies to the interval leading to it.
+- A segment can end with `repeat 3 ping_pong`. The positive integer count
+  gives the total number of cycles, defaulting to one. Each ping-pong cycle
+  includes a return leg of the same duration. Direct tweens use named
+  options as in the example. Elapsed simulation time determines the cycle
+  and leg, including when a frame spans several cycles.
+- Easing defaults to `Linear`. `EaseIn`, `EaseOut` and `EaseInOut` use quadratic
+  curves. `Elastic` can overshoot, `Bounce` rebounds, and `Step` holds the start
+  until the end. `cubic(a, b)` is a scalar cubic Bézier with control values
+  0, a, b and 1. Its numeric control points are compiled to coefficients.
+- Numeric scalars and vectors interpolate componentwise. Integer and duration
+  results round to nearest with ties away from zero and saturate at the type
+  limits. Unit quaternions take the shortest arc. `Color` and `UiPaint`
+  interpolate sRGB channels in linear light and alpha linearly. `UiLength`
+  interpolates matching units. A unit change takes effect at the endpoint.
+  For example, `tween(panel[UiSize].width, to: 200, over: 150ms);` targets pixels.
+- Other values, including strings, enums, arrays and user records, switch
+  at completion. To interpolate a custom value, provide a `const fn` taking
+  two values of the field type and the eased `f32` progress, returning a value
+  of that type. Use `using: mix` on a direct tween or `using mix` on a clip
+  segment. All uses of a field path share one interpolator.
+- The engine evaluates destinations when requested and captures the starting
+  value when the segment first runs. A new request replaces active and queued
+  segments on overlapping paths of that entity, including ancestors and
+  descendants. Sibling fields run independently. Within a clip, intervals on
+  a single path must be disjoint. A clip cannot mix a path with its descendant.
+- The animation phase samples once per frame after `Update` and before UI
+  collection and rendering. Writes follow normal change tracking and binding
+  rules. Computed engine snapshots are read-only. For a bound UI property,
+  animate its source. Removing the component or despawning the entity cancels
+  its tracks. A missing target at sampling cancels its queue. Migration that
+  retains the component preserves playback.
+
+The compiler shares typed sampling loops by destination path and computes
+fixed start times during elaboration. Each loop visits active entries and
+wakes due heads from a deadline heap. Future segments stay queued behind
+their predecessor. The compiler omits the animation phase and its runtime
+when there are no tween targets.
+
 ### Retained window UI
 
 `use ui;` imports the engine and the [UI declarations](../src/syntax/ui.ecs).

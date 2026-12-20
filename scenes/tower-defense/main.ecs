@@ -1,0 +1,53 @@
+use ui;
+use board;
+use enemies;
+use towers;
+use effects;
+use combat;
+use waves;
+use visuals;
+use hud;
+
+state Game { Building, Playing, Paused, Victory, Defeat }
+phase Battle every 100ms after Update
+phase Movement every 16ms after Battle
+tag RoundPiece()
+nobody {}
+mut selected = nobody;
+mut gold: u32 = 180;
+mut lives: u32 = 10;
+mut wave: u32 = 0;
+mut pending: u32 = 0;
+mut choice = Kind.Archer;
+
+screen : Window {
+    title: "Briar Keep | Tower Defense"
+    size: {1440, 900}
+    clear: #16283a
+    cam : Camera3d { position: {5, 23, 16} look_at: {0, 0, 0} fov_y_degrees: 43 }
+    hud : Dashboard {}
+}
+sun : DirectionalLight { rotation: {-55deg, 35deg, 0} ambient: 0.55 shadows: true }
+
+system Controls {
+    if key_pressed(Key.Escape) { stop; }
+    if key_pressed(Key.Space) {
+        if Game.Building {
+            wave += 1;
+            delay = 0;
+            pending = 5 + wave * 2;
+            transition Game.Playing;
+        } else if Game.Playing { transition Game.Paused; }
+        else if Game.Paused { transition Game.Playing; }
+        else {
+            for id: entity, RoundPiece { despawn id; }
+            gold = 180;
+            lives = 10;
+            wave = 0;
+            pending = 0;
+            selected = nobody;
+            choice = Kind.Archer;
+            transition Game.Building;
+        }
+    }
+}

@@ -131,6 +131,9 @@ fn def_markdown(ix: &Index, text: &str, def: DefId) -> String {
     let d = ix.def(def);
     let mut out = code(&signature(ix, text, def));
     let mut facts: Vec<String> = Vec::new();
+    if let Some(summary) = ix.clips.get(&def) {
+        facts.push(format!("{summary}\n\n`play(entity, {});`", d.name));
+    }
     match d.kind {
         DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection if !d.members.is_empty() => {
             let fields: Vec<String> = d
@@ -260,7 +263,8 @@ fn token_hover(text: &str, offset: u32) -> Option<Hover> {
             format!("{}\n\n`Color` · RGB `({r}, {g}, {b})`", code(word))
         }
         K::Number(number) => number_markdown(word, number),
-        K::Name | K::Text | K::Quote | K::Eof | K::Invalid => return None,
+        K::Name => format!("{}\n\n{}", code(word), docs::animation(word)?),
+        K::Text | K::Quote | K::Eof | K::Invalid => return None,
         _ => format!("{}\n\n{}", code(word), docs::keyword(word)?),
     };
     Some(Hover { markdown, span })
@@ -281,7 +285,7 @@ fn number_markdown(word: &str, number: recs::syntax::ast::Number) -> String {
         N::U64 => "u64",
         N::Degrees | N::F32 => "f32",
         N::F64 => "f64",
-        N::Nanoseconds | N::Microseconds | N::Milliseconds | N::Seconds => "duration",
+        N::GeneratedDuration(_) | N::Nanoseconds | N::Microseconds | N::Milliseconds | N::Seconds => "duration",
     };
     let mut out = format!("{}\n\nType: `{ty}`", code(word));
     let scale = match number {

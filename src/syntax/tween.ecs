@@ -1,0 +1,20 @@
+phase __engine_animation after Update before __engine_frame
+__engine_animation_idle {}
+struct __engine_sample(id: entity = __engine_animation_idle, done: bool = true)
+
+fn __track_start(id: entity, goal: __Value, length: duration, delay: duration, curve: u32, cycles: u32, reverse: bool, append: bool) {}
+fn __track_next(now: duration) -> __engine_sample { return __engine_sample {}; }
+fn __track_value(current: &__Value, goal: bool) -> __Value { return copy(current); }
+fn __track_missing() {}
+fn __track_progress() -> f32 { return 0; }
+system __track_tick in __engine_animation {
+    while true {
+        let item = __track_next(time.elapsed);
+        if item.done { break; }
+        if let row = item.id[__Component] {
+            row.__field = __track_value(&row.__field, false);
+        } else {
+            __track_missing();
+        }
+    }
+}

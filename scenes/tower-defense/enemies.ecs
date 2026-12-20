@@ -1,0 +1,42 @@
+tag Enemy()
+tag StunImmune()
+struct Health(value: u32, max: u32)
+struct Armor(reduction: u32)
+struct Regeneration(amount: u32, ticks: u32 = 0)
+struct PathFollower(pos: Vec2, speed: f32, serial: u32, progress: f32 = 0)
+enum Breed { Goblin, Runner, Tank, Troll, Boss }
+struct Species(kind: Breed)
+struct Stats(speed: f32, hp: u32, tint: Color, size: f32)
+const STATS: [Stats; Breed] = [
+    Stats {1.65, 36, #dc4058, 0.53}, Stats {2.7, 26, #ff932c, 0.42},
+    Stats {1.15, 80, #58618f, 0.68}, Stats {1.38, 64, #903ec1, 0.6},
+    Stats {0.95, 360, #46284e, 0.83}
+];
+
+prefab Mob(const kind: Breed, hp: u32, serial: u32) : Cube {
+    Enemy RoundPiece
+    Species: {kind}
+    Health: {hp, hp}
+    PathFollower: {ROAD[0], STATS[kind].speed, serial}
+    position: {-7.5, STATS[kind].size * 0.5, -4.5}
+    color: STATS[kind].tint Bloom: {#fff2dc, 0}
+    scale: STATS[kind].size
+}
+prefab Brute(hp: u32, serial: u32) : Mob(kind: Breed.Boss, hp: hp, serial: serial) {
+    Armor: {4} Regeneration: {4} StunImmune
+}
+query Foes(id: entity, path: PathFollower, Enemy)
+query MovingEnemies(id: entity, path: PathFollower, Enemy, !Stunned, slow: ?Slowed)
+system Advance in Movement when Game.Playing {
+    for id, &mut path, slow in MovingEnemies {
+        mut speed = path.speed;
+        if let s = slow { speed *= s.factor; }
+        path.progress += speed * (time.step.seconds() as f32);
+        if path.progress >= END as f32 {
+            emit EnemyEscaped(id);
+        } else {
+            let i = path.progress as u32;
+            path.pos = lerp(ROAD[i], ROAD[i + 1], path.progress - i as f32);
+        }
+    }
+}

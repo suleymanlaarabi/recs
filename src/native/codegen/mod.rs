@@ -30,6 +30,7 @@ mod row_reactions;
 mod runner;
 mod scalar;
 mod state;
+mod tween;
 mod world;
 
 mod target;

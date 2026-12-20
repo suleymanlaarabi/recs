@@ -37,14 +37,16 @@ prefab Lighthouse(const offset: f32) : Spatial {
 }
 tag Lens()
 tag Beam()
-query Beams(l: SpotLight, Beam)
-query Lenses(b: Bloom, Lens)
-// Every lookout faces the sea along local +Z. Spots emit toward -Z.
+animation IgniteLens {
+    tween Bloom.intensity to 2.6 over 220ms ease EaseOut
+    tween Bloom.intensity to 2 over 480ms ease EaseInOut
+}
 system LightBeacons when changed night after DayNight {
-    for &mut l in Beams {
-        l.intensity = if night { 5 } else { 0 };
+    for id: entity, Beam {
+        tween(id[SpotLight].intensity, to: if night { 5 } else { 0 }, over: 920ms, ease: EaseInOut);
     }
-    for &mut b in Lenses {
-        b.intensity = if night { 2 } else { 0.25 };
+    for id: entity, Lens {
+        if night { play(id, IgniteLens); }
+        else { tween(id[Bloom].intensity, to: 0.25, over: 580ms, ease: EaseOut); }
     }
 }

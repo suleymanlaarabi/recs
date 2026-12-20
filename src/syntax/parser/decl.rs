@@ -18,6 +18,9 @@ enum ScheduleContext {
 
 impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn declaration(&mut self) -> Parsed<Decl> {
+        if self.word("animation") && self.next.kind == Kind::Name {
+            return self.animation();
+        }
         let token = self.bump();
         match token.kind {
             Kind::Name => {

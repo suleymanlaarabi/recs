@@ -106,6 +106,7 @@ impl C<'_, '_> {
         if self.module.engine_graphics {
             self.line(format_args!("eng_shutdown();"));
         }
+        self.drop_tweens();
         self.drop_events();
         if self.module.world.dynamic && !self.module.host.feedback.is_empty() {
             self.line(format_args!("recs_drop_reads(&recs_write_bindings);"));

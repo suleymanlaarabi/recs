@@ -1,0 +1,82 @@
+struct Flash(left: duration = 200ms)
+animation HitFlash {
+    keyframes Bloom.intensity { 0ms: 1.6, 160ms: 0 ease EaseOut }
+}
+animation Discharge {
+    keyframes Bloom.intensity { 0ms: 3, 60ms: 0.25, 85ms: 2, 190ms: 0 }
+}
+fn beam(a: Vec3, b: Vec3, tint: Color) {
+    let bolt = spawn Cube {
+        RoundPiece Flash NoShadowCast color: tint Bloom: {tint, 1.5}
+        position: (a+b)*0.5 rotation: look_at(a,b,Vec3 {0,1,0}) scale: {0.05,0.05,distance(a,b)}
+    };
+    play(bolt, Discharge);
+    tween(bolt[Transform3d].scale, to: Vec3 {0.001,0.001,0.001}, over: 190ms, ease: EaseIn);
+}
+fn trace(start: Vec2, end: Vec2, kind: Kind) {
+    let a = from_xz(start, 1.02);
+    let b = from_xz(end, 0.3);
+    let tint = GUNS[kind].tint;
+    match kind {
+        Archer => {
+            let arrow = spawn Cone {
+                RoundPiece Flash: {130ms} NoShadowCast position: a scale: {0.16,0.5,0.16} color: tint
+                rotation: look_at(a,b,Vec3 {0,1,0}) * axis_angle(Vec3 {1,0,0},-90deg)
+            };
+            tween(arrow[Transform3d].position, to: b, over: 120ms);
+        },
+        Venom => {
+            mut lag = 0ms;
+            while lag < 175ms {
+                let drop = spawn Sphere {
+                    RoundPiece Flash: {lag + 190ms} NoShadowCast position: a scale: 0.15 color: tint Bloom: {tint,1}
+                };
+                tween(drop[Transform3d].position, to: b, delay: lag, over: 180ms, ease: EaseIn);
+                lag += 35ms;
+            }
+        },
+        Frost => {
+            beam(a,b,tint);
+            let ice = spawn Cube { RoundPiece Flash position: b rotation: {45deg,0,45deg} scale: 0.04 color: tint };
+            tween(ice[Transform3d].scale, to: Vec3 {0.72,0.72,0.72}, over: 95ms, ping_pong: true);
+        },
+        Thunder => {
+            let one = lerp(a,b,0.33) + Vec3 {0.16,0.2,0};
+            let two = lerp(a,b,0.66) + Vec3 {-0.16,-0.1,0};
+            beam(a,one,tint);
+            beam(one,two,tint);
+            beam(two,b,tint);
+        },
+        Cannon => {
+            let ring = spawn Torus {
+                RoundPiece Flash NoShadowCast position: from_xz(end,0.12) scale: {0.18,0.5,0.18} color: tint Bloom: {tint,2}
+            };
+            tween(ring[Transform3d].scale, to: Vec3 {2.9,0.025,2.9}, over: 190ms, ease: EaseOut);
+        }
+    }
+}
+system Fade after Controls {
+    for id: entity, &mut f: Flash {
+        if f.left <= time.delta { despawn id; } else { f.left -= time.delta; }
+    }
+}
+preview : Cube { scale: {0.95, 0.06, 0.95} NoShadowCast }
+marker : Cylinder { scale: {0.92, 0.05, 0.92} color: #fff3ab NoShadowCast }
+system Draw after SelectTile {
+    let hidden = Vec3 {0, -5, 0};
+    if let t, c = preview[Transform3d, Color] {
+        t.position = if buildable { from_xz(cursor, 0.04) } else { hidden };
+        c = if gold >= GUNS[choice].price { GUNS[choice].tint } else { #eb4141 };
+    }
+    if let t = marker[Transform3d] {
+        if let &p = selected[PathFollower] { t.position = from_xz(p.pos, 0.05); }
+        else { t.position = hidden; }
+    }
+    for &p: PathFollower, &mut t: Transform3d, &mut c: Color, &s: Species, stun: ?Stunned, slow: ?Slowed, poison: ?Poisoned {
+        t.position = from_xz(p.pos, STATS[s.kind].size * 0.5);
+        c = STATS[s.kind].tint;
+        if let v = poison { c = #99e937; }
+        if let v = slow { c = #58dfff; }
+        if let v = stun { c = #ffce35; }
+    }
+}

@@ -1,6 +1,6 @@
 ---
 name: recs-game-dev
-description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, systems, events, states, relations, prefabs, scenes, 3D engine, input, retained UI). Use for any .ecs gameplay, scene or HUD work.
+description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, systems, events, states, relations, prefabs, scenes, 3D engine, animations, tweens, input, retained UI). Use for any .ecs gameplay, scene or HUD work.
 ---
 
 # RECS game development
@@ -253,6 +253,42 @@ sun : DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true ambient: 0.3
 
 - Window state: `window_input(w)` returns `focused x y dx dy` in logical px. `window_size(w)` returns `width height pixel_width pixel_height`.
 - Not provided: audio, textures, custom meshes, physics, raycasts, world-pose reads (`Transform3d` is local, so keep gameplay bodies at the root) and dynamic lists. Build them from ECS data (P6, P7).
+
+### Field animation and tweens (`use engine;` or `use ui;`)
+
+Schedule finite visual transitions on an event or a state change. Each new request replaces overlapping tracks on the same entity immediately, even during a delay. Issuing the same request every frame restarts it. Keep continuous drivers such as physics or traffic reservations in their simulation systems.
+
+```ecs
+struct Highlight(amount: f32 = 0)
+badge : Cube { Highlight }
+animation Reward {
+    parallel {
+        tween Transform3d.position.y to 1 over 180ms ease EaseOut ping_pong
+        sequence {
+            wait 40ms
+            tween Highlight.amount to 1 over 80ms repeat 2 ping_pong
+        }
+        keyframes Transform3d.scale {
+            0ms: Vec3 {1, 1, 1},
+            120ms: Vec3 {1.2, 1.2, 1.2} ease cubic(0.1, 0.9),
+            360ms: Vec3 {1, 1, 1} ease EaseInOut
+        }
+    }
+}
+system ShowReward in Startup {
+    play(badge, Reward);
+    tween(badge[Color], to: #ff8040, over: 180ms, delay: 40ms, ease: EaseOut, repeat: 2, ping_pong: true);
+}
+```
+
+- Target a whole component or a nested field. Direct calls require `to:` and `over:`. They accept duration expressions. Clip times are literals. Steps run in order, parallel branches join after the longest finishes, and key times increase from the start of their block. An ease on a key shapes the interval leading to it.
+- Curves are `Linear` (default), `EaseIn`, `EaseOut`, `EaseInOut`, `Bounce`, `Elastic` (overshoots), `Step`, and `cubic(a, b)` with scalar control values 0, a, b, 1. Repeat counts total cycles per segment. Ping-pong adds a full return leg to each cycle.
+- Destinations are evaluated on request. Start values are captured on activation. Sibling fields run independently. Within a clip, keep intervals on one field disjoint and avoid combining a field with its parent. Sampling runs after Update before rendering and UI collection. Removing the component or entity cancels playback.
+- Numbers and vectors interpolate directly, unit quaternions take the shortest arc, colors blend in linear light and UI lengths interpolate within matching units. Other records, arrays, enums and strings switch at completion. For a custom type use one `const fn mix(a: T, b: T, t: f32) -> T` per path via `using: mix` or `using mix` in a clip.
+- For UI use e.g. `tween(panel[UiSize].width, to: 200, over: 150ms);` or animate `UiForeground.color` with RGBA literals. Animate the source of a bound property. Computed snapshots are read-only.
+- When migrating existing motion, replace the timer, blend accumulator and per-frame writer together. Trigger once on an activity change. A new tween captures the current pose, so an interrupted gesture can reverse without a reset. Use a shared clip when several actors perform the same gesture.
+- For characters, animate pose weights such as `Gesture.sit` or `Gesture.reach` and let the skeleton combine them with distance-driven strides. Keep shared simulation clocks for contact with moving objects. See `WalkCity` in `scenes/port-soleil/pedestrians.ecs` and `Serve` in `pedestrian_motion.ecs`.
+- For construction and recoil place the prefab origin at the base and animate only `Transform3d.scale.y` (see `scenes/tower-defense/towers.ecs`). For a one-off UI flash, call `play` on the named widget from the event handler. In the editor, complete after `].`, `ease:` or the comma in `play(entity, …)`.
 
 ## 8. Retained UI (`use ui;`)
 

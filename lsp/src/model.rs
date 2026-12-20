@@ -42,6 +42,7 @@ pub enum DefKind {
     Mut,
     Entity,
     Prefab,
+    Animation,
     Function,
     Query,
     State,
@@ -66,6 +67,7 @@ impl DefKind {
             DefKind::Mut => "global",
             DefKind::Entity => "entity",
             DefKind::Prefab => "prefab",
+            DefKind::Animation => "animation",
             DefKind::Function => "function",
             DefKind::Query => "query",
             DefKind::State => "state",
@@ -472,6 +474,9 @@ pub struct Completion {
 
 #[derive(Default, Debug)]
 pub struct Index {
+    pub clips: HashMap<DefId, String>,
+    pub snapshots: std::collections::HashSet<DefId>,
+    pub const_functions: std::collections::HashSet<DefId>,
     pub defs: Vec<Def>,
     pub locals: Vec<Local>,
     pub refs: Vec<Ref>,

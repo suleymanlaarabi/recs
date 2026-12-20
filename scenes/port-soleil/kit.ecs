@@ -23,7 +23,7 @@ struct Turn(axis: Vec3, from: f32 = 0, to: f32, base: Quat = Quat {})
 // opposite spins stay exact negatives and the quaternion keeps w >= 0.
 struct Spin(axis: Vec3, rate: f32, angle: f32 = 0)
 // Lit while the signal lies in [start, end).
-struct Lit(bright: Color, dim: Color, glow: f32, start: f32, end: f32 = 1e30)
+struct Lit(bright: Color, dim: Color, glow: f32, start: f32, end: f32 = 1e30, active: bool = false)
 
 // Accelerate over the first tenth, cruise, then brake over the last tenth.
 const EASE: f32 = 0.1;
@@ -104,9 +104,11 @@ system SpinParts in Animate {
 
 // Sample on the traffic clock so the lenses match the last driving step.
 system LightLits in Animate every DRIVE_PERIOD {
-    for &mut light: Bloom, &mut tint: Color, m: Lit, s: Signal of DrivenBy {
+    for id: entity, &mut m: Lit, s: Signal of DrivenBy {
         let lit = s.value >= m.start && s.value < m.end;
-        light.intensity = if lit { m.glow } else { 0 };
-        tint = if lit { m.bright } else { m.dim };
+        if lit == m.active { continue; }
+        m.active = lit;
+        tween(id[Bloom].intensity, to: if lit { m.glow } else { 0 }, over: 90ms, ease: EaseOut);
+        tween(id[Color], to: if lit { m.bright } else { m.dim }, over: 90ms, ease: EaseOut);
     }
 }

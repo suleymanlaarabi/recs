@@ -458,6 +458,7 @@ pub enum Stmt {
 pub enum Number {
     Integer,
     Generated(u32),
+    GeneratedDuration(u64),
     /// A scene loop variable. Its value is that of the first instance.
     Iteration {
         slot: u16,
@@ -642,8 +643,26 @@ impl InstanceSet {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Tween {
+    pub start: DeclId,
+    pub tick: DeclId,
+    pub span: Span,
+    pub component: DeclId,
+    pub path: Vec<Symbol>,
+    pub kind: &'static str,
+    pub custom: bool,
+}
+
 #[derive(Default)]
 pub struct Ast<'source> {
+    /// Source targets keyed by the synthetic callee, retained only for editor parses.
+    pub editor_tracks: std::collections::HashMap<ExprId, (Vec<Name>, Option<Name>)>,
+    /// Compiled timeline length in nanoseconds and distinct destination count.
+    pub editor_clips: std::collections::HashMap<DeclId, (u64, usize)>,
+    pub(crate) animations: Vec<DeclId>,
+    pub(crate) tweens: Vec<Tween>,
+    pub(crate) curves: Vec<[f64;3]>,
     pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
     pub(crate) ui_sites: Vec<Span>,
     pub(crate) ui_sources: std::collections::HashSet<Symbol>,

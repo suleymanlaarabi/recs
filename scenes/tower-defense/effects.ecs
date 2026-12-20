@@ -1,0 +1,36 @@
+// One tick is 100 ms. Refreshing poison preserves its damage cadence.
+struct Poisoned(left: u32 = 30, ticks: u32 = 5, damage: u32 = 6)
+struct Slowed(left: u32 = 22, factor: f32 = 0.5)
+struct Stunned(left: u32 = 8)
+event ApplyPoison(target: entity)
+event ApplySlow(target: entity)
+event ApplyStun(target: entity)
+
+system TickPoison in Battle when Game.Playing after SpawnWave {
+    for id: entity, &mut p: Poisoned {
+        p.ticks -= 1;
+        if p.ticks == 0 { emit Hit(id, p.damage, true); p.ticks = 5; }
+        p.left -= 1;
+        if p.left == 0 { id.remove(Poisoned); }
+    }
+}
+system Thaw in Battle when Game.Playing after TickPoison {
+    for id: entity, &mut s: Slowed {
+        s.left -= 1;
+        if s.left == 0 { id.remove(Slowed); }
+    }
+}
+system Wake in Battle when Game.Playing after Thaw {
+    for id: entity, &mut s: Stunned {
+        s.left -= 1;
+        if s.left == 0 { id.remove(Stunned); }
+    }
+}
+on ApplyPoison(e) as Poison in Battle after Attack {
+    if let p = e.target[Poisoned] { p.left = 30; }
+    else { e.target.add(Poisoned, {}); }
+}
+on ApplySlow(e) as Chill in Battle after Attack { e.target.add(Slowed, {}); }
+on ApplyStun(e) as Stun in Battle after Attack {
+    if let immune = e.target[StunImmune] {} else { e.target.add(Stunned, {}); }
+}

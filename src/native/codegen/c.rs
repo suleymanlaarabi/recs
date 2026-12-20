@@ -371,7 +371,8 @@ impl C<'_, '_> {
 
     fn program(&mut self) -> Option<super::engine::EngineUnit> {
         let engine = self.engine_runtime();
-        if self.module.world.dynamic
+        if self.has_tweens()
+            || self.module.world.dynamic
             || self.module.relations.values().any(|r| r.graph())
             || !self.module.host.events.is_empty()
             || !self.module.host.cascading_hooks.is_empty()
@@ -392,6 +393,7 @@ impl C<'_, '_> {
                 self.line(format_args!("static uint32_t recs_projection_capture;"));
             }
         }
+        self.tween_storage();
         self.feedback_storage();
         if self.module.world.dynamic {
             self.dynamic_storage();
@@ -618,7 +620,7 @@ impl C<'_, '_> {
         let signature = self.signature(index, function);
         self.line(format_args!("{signature} {{"));
         self.indent += 1;
-        if self.engine_function(index, function) {
+        if self.tween_function(index, function) || self.engine_function(index, function) {
             self.indent -= 1;
             self.line(format_args!("}}"));
             return;

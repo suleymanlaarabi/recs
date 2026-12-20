@@ -442,6 +442,13 @@ impl<'a, 's> Walk<'a, 's> {
                     (DefKind::Entity, name)
                 }
                 Decl::Prefab { name, .. } => (DefKind::Prefab, Some(name)),
+                Decl::Function { name, .. } if self.ast.editor_clips.contains_key(&id) => {
+                    let (ns, count) = self.ast.editor_clips[&id];
+                    let time = std::time::Duration::from_nanos(ns);
+                    let unit = if count == 1 { "track" } else { "tracks" };
+                    self.ix.clips.insert(id.index() as DefId, format!("{time:?} · {count} {unit}"));
+                    (DefKind::Animation, Some(name))
+                }
                 Decl::Function { name, .. } => (DefKind::Function, Some(name)),
                 Decl::Query { name, .. } => (DefKind::Query, Some(name)),
                 Decl::State { name, .. } => (DefKind::State, Some(name)),
@@ -458,7 +465,9 @@ impl<'a, 's> Walk<'a, 's> {
             } else {
                 sp(node.span)
             };
-            let head = if library { full } else { self.head(node) };
+            let head = if kind == DefKind::Animation {
+                model::Span::new(full.start, name.unwrap().span.end)
+            } else if library { full } else { self.head(node) };
             let (name_text, name_span) = match name {
                 Some(name) => (
                     self.name_text(name).to_owned(),
@@ -493,6 +502,12 @@ impl<'a, 's> Walk<'a, 's> {
                 listed: Vec::new(),
                 origin: None,
             };
+            if matches!(node.kind, Decl::Function { constant: true, .. }) {
+                self.ix.const_functions.insert(id.index() as DefId);
+            }
+            if library && self.hir.is_some_and(|hir| hir.is_snapshot(id)) {
+                self.ix.snapshots.insert(id.index() as DefId);
+            }
             self.declare_def(def);
             let generated = self.ix.generated.contains(&id.index());
             // Operators are found by their operand types, never by name.
@@ -598,6 +613,7 @@ impl<'a, 's> Walk<'a, 's> {
             self.comment_folds();
             // Lookups binary-search references and folds in source order.
             self.ix.refs.sort_by_key(|r| (r.span.start, r.span.end));
+            self.ix.refs.dedup_by_key(|r| (r.span, r.target, r.access));
             self.ix.folds.sort_by_key(|s| s.start);
         }
     }
@@ -848,7 +864,9 @@ impl<'a, 's> Walk<'a, 's> {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.in_fn = true;
-                self.function_params(id, params, sp(self.ast.block(body).span));
+                if self.ix.def(id).kind != DefKind::Animation {
+                    self.function_params(id, params, sp(self.ast.block(body).span));
+                }
                 if let Some(result) = result {
                     self.type_ref(result, false);
                 }
@@ -2172,6 +2190,33 @@ impl<'a, 's> Walk<'a, 's> {
 
     fn call(&mut self, span: recs::source::Span, callee: ExprId, args: List<ExprId>, ctx: Ctx) {
         let args = self.ast.args(args).to_vec();
+        if let Some((path, mix)) = self.ast.editor_tracks.get(&callee) {
+            // Generated calls erase the target and repeat it for every key.
+            let mut ty = self.ix.type_name(self.name_text(path[0]));
+            let mut owner = self.ix.lookup(self.name_text(path[0]));
+            for (i, &part) in path.iter().enumerate() {
+                if i > 0 {
+                    owner = self.ix.record(ty).and_then(|d| self.ix.member(d, self.name_text(part)));
+                    ty = owner.map_or(Type::Error, |d| self.ix.def(d).ty);
+                }
+                let access = if i + 1 == path.len() { Access::Write } else { Access::Read };
+                self.push(sp(part.span), owner.map_or(Target::Unresolved, Target::Def), access,
+                    if i == 0 { Want::Component } else { Want::Member });
+            }
+            if let Some(mix) = mix {
+                self.resolve_value(*mix, Want::Function);
+            }
+            if self.def.is_none_or(|d| self.ix.def(d).kind != DefKind::Animation) {
+                self.expr(args[0], Ctx::value(Type::Entity));
+            }
+            self.expr(args[1], Ctx::value(ty));
+            for &arg in &args[2..4] {
+                if self.ast.expression(arg).span != span {
+                    self.expr(arg, Ctx::value(Type::Duration));
+                }
+            }
+            return;
+        }
         let callee_node = *self.ast.expression(callee);
         let mut expects: Vec<Type> = Vec::new();
         let mut command = false;

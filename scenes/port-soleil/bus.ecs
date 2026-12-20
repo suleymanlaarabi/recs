@@ -1,6 +1,6 @@
 use road_network;
 
-struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, doors: f32 = 0, served: bool = false)
+struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, served: bool = false)
 struct Station(x: i32, z: i32, dir: Dir, line: i32, last: f64 = -300)
 // Lines are numbered from 1. Each has its own livery.
 const LINE_PAINT: [Color; 3] = [#ed4a39, #228edb, #10b288];
@@ -15,11 +15,9 @@ fn board(b: &mut Service, station: entity, now: f64, seed: u32, step: f32) {
             b.dwell = 4.8 + ((seed % 60) as f32)*0.04 + clamp(early, 0, 8);
         }
         b.wait += step;
-        b.doors = pulse(0,0.7,b.dwell-1.1,b.dwell-0.4,b.wait);
         if b.wait >= b.dwell {
             b.served = true;
             b.wait = 0;
-            b.doors = 0;
             s.last = now;
         }
     }

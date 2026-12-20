@@ -2,6 +2,35 @@
 
 use crate::model::Builtin;
 
+/// Contextual names remain available as ordinary identifiers.
+pub fn animation(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "animation" => "Declare a reusable timeline. Steps run in order. Start it with `play(entity, Clip);`.",
+        "play" => "`play(entity, Clip);` schedules all tracks of a named animation on one entity.",
+        "tween" => "`tween(entity[Component].field, to: value, over: 250ms, ease: EaseOut);` replaces overlapping tracks. In a clip use `tween Component.field to value over 250ms`.",
+        "keyframes" => "Increasing times relative to the start of this block. An ease affects the interval leading to its key.",
+        "parallel" => "Start all branches together and resume after the longest finishes.",
+        "sequence" => "Run steps in order, for example within a parallel branch.",
+        "wait" => "Advance this branch by a duration literal.",
+        "to" => "Destination of the target field's type, evaluated when scheduled.",
+        "over" => "Duration of one leg. Use a duration literal inside a clip.",
+        "delay" => "Wait before capturing the starting value. Overlapping tracks are replaced immediately.",
+        "ease" => "Progress curve for this segment. Defaults to `Linear`.",
+        "repeat" => "Positive integer count of total cycles, including the first cycle.",
+        "ping_pong" => "Add a return leg of the same duration to each cycle.",
+        "using" => "Use one custom `const fn mix(a: T, b: T, t: f32) -> T` for this path.",
+        "Linear" => "Constant speed.",
+        "EaseIn" => "Quadratic acceleration from rest.",
+        "EaseOut" => "Quadratic deceleration to rest.",
+        "EaseInOut" => "Quadratic acceleration followed by deceleration.",
+        "Bounce" => "Rebound at the destination with diminishing amplitude.",
+        "Elastic" => "Spring motion that can overshoot the destination.",
+        "Step" => "Hold the initial value until the end.",
+        "cubic" => "`cubic(a, b)` uses scalar Bézier control values 0, a, b and 1.",
+        _ => return None,
+    })
+}
+
 pub fn keyword(word: &str) -> Option<&'static str> {
     Some(match word {
         "struct" => {
