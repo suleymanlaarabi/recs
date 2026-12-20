@@ -70,10 +70,10 @@ typedef struct {
 typedef struct { uint32_t lo, hi; } eng_index_range;
 typedef struct { float lo, hi; } eng_interval;
 typedef struct { eng_interval box[3]; float radius; } eng_volume;
-typedef struct { uint32_t slot, set, row; } eng_route;
+typedef struct { uint32_t set, row; } eng_route;
 typedef struct { eng_volume volume; uint32_t skip, first, count; } eng_static_node;
 _Static_assert(sizeof(eng_static_node) == 40 && offsetof(eng_static_node, skip) == 28, "static tree layout");
-_Static_assert(sizeof(eng_route) == 12, "anchor route layout");
+_Static_assert(sizeof(eng_route) == 8, "anchor route layout");
 _Static_assert(sizeof(eng_volume) == 28 && offsetof(eng_volume, radius) == 24, "volume layout");
 typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; bool casts, bloom; } eng_group;
 typedef struct {
@@ -85,7 +85,7 @@ typedef struct {
     const char *columns[10];
     const uint32_t *anchors;
     uint32_t first_anchor;
-    uint64_t caster_layers;
+    uint64_t layers, caster_layers;
     const eng_static_node *tree;
     const uint32_t *ordinals;
     uint32_t base;
@@ -132,8 +132,8 @@ typedef struct {
 // The program object builds these tables with the same layouts.
 _Static_assert(sizeof(eng_program) == 160 && offsetof(eng_program, stop) == 136
                && offsetof(eng_program, ui) == 152, "program layout");
-_Static_assert(sizeof(eng_set) == 272 && offsetof(eng_set, columns) == 64
-               && offsetof(eng_set, pose) == 224 && offsetof(eng_set, light_layers) == 264, "set layout");
+_Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
+               && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
 _Static_assert(sizeof(eng_group) == 24 && sizeof(eng_local_light) == 88, "group and light layout");
 ENG_SHARED const eng_program eng_scene;
 ENG_SHARED bool eng_keep_alive, eng_any_close;

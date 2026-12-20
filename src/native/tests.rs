@@ -1334,11 +1334,15 @@ fn indexed_placements_match_linear_visibility_after_motion() {
         screen : Window { camera : Camera3d {} }
         tag Car()
         tag Wheel()
+        query Entities()
+        system Count in Startup { println(Entities.count); }
         prefab House : Spatial { Cube {} Cone { position: {1,0,0} } }
         for i in 0..137 {
             _ : Spatial { Car position: {i * 3, 0, -10}
-                Cube {} Cube { position: {1,0,0} } Cube {} Cube {}
-                Spatial { position: {2,0,0} Sphere { Wheel Cube {} Cube {} Cube {} Cube {} } }
+                Spatial { position: {1,0,0}
+                    for j in 0..20 { Cube { position: {0,j * 0.1,0} } }
+                }
+                Spatial { position: {2,0,0} Sphere { Wheel Cube { NoShadowCast } Cube { NoShadowCast } } }
             }
         }
         system Move {
@@ -1350,11 +1354,14 @@ fn indexed_placements_match_linear_visibility_after_motion() {
     for i in 0..137 {
         writeln!(scene, "_ : House {{ position: {{{}, 0, -10}} }}", i * 2).unwrap();
     }
-    success(engine_probe(&scene, false, Optimization::O3, 4, |code| {
+    let output = success(engine_probe(&scene, false, Optimization::O3, 4, |code| {
         code.replace("/* probe */",r#"
         static int tick;
         ++tick;
         if (!ENG_COMPACT || eng_scene.route_count != 274 || eng_scene.set_count != 3 || eng_instance_count != 137) eng_error("indexed visibility mismatch");
+        if (eng_scene.leaf_count != 24 || !eng_scene.sets[0].caster_layers ||
+            eng_scene.sets[1].caster_layers || eng_scene.sets[1].layers != 1)
+            eng_error("rigid geometry or shadow mask mismatch");
         eng_prepare_tree();
         for (int x = -50; x < 500; x += 17) {
             const eng_frustum f = {.origin = {x,0,0}, .matrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
@@ -1385,6 +1392,8 @@ fn indexed_placements_match_linear_visibility_after_motion() {
 
     "#)
     }));
+    // Window, camera and 137 copies of a 26-entity car and a 3-entity house.
+    assert_eq!(output, b"3975\n");
 }
 
 #[test]

@@ -115,6 +115,7 @@ impl Gen<'_> {
                 ("columns", columns),
                 ("anchors", PVOID),
                 ("first_anchor", U32),
+                ("layers", U64),
                 ("caster_layers", U64),
                 ("tree", PVOID),
                 ("ordinals", PVOID),
@@ -167,7 +168,7 @@ impl Gen<'_> {
         );
         // engine_api.c asserts the same layouts.
         assert_eq!(self.size_of(program), 160, "eng_program layout");
-        assert_eq!(self.size_of(set), 272, "eng_set layout");
+        assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 32, "eng_mesh_run layout");
         self.ui_types();
     }
@@ -713,7 +714,7 @@ impl Gen<'_> {
             ui,
         });
         let (vertex_bytes, index_bytes) = self.engine_meshes();
-        self.engine_cells(plan.indexed);
+        self.engine_cells(plan.indexed, plan.tree.as_ref());
         if let Some(tree) = &plan.tree {
             self.engine_tree(tree);
         }

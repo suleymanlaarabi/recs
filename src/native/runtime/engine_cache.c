@@ -164,7 +164,7 @@ static bool eng_cached_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_
     if (fixed->partition != eng_stationary_version || fixed->layers != view->rect.layers
         || fixed->mirrored != mirrored || fixed->width != view->width || fixed->height != view->height) {
         eng_release_static_view(fixed);
-        if (!eng_mobile_count || eng_mobile_count >= eng_instance_count / 2 || eng_scene.set_count
+        if (!eng_mobile_count || eng_mobile_count >= eng_instance_count / 2
             || eng_instance_count > 65535*64) return false;
         bool bloom = false;
         for (size_t i = 0; i < eng_batch_count; ++i)
@@ -209,6 +209,10 @@ static bool eng_cached_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_
     fixed->active = fixed->ready;
     fixed->indirect_view = true;
     eng_dispatch_visibility(commands, view, fixed);
+    // Cached pixels reference ordinary rows. Grouped geometry has its own
+    // immutable leaf buffer and must be submitted separately after relighting.
+    if (eng_scene.set_count)
+        eng_cull_geometry(commands, &frustum, focal, fixed->layers, out, ENG_GROUPS);
 #if ENG_BLOOM_LAYOUT
     out->has_bloom = true;
 #endif

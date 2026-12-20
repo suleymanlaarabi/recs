@@ -9,13 +9,16 @@ use std::collections::{HashMap, HashSet};
 // nested inside records and arrays, including prepared prefab arguments.
 pub(super) struct Index {
     stable_links: bool,
+    writers: HashSet<crate::ir::QueryId>,
+    written: HashSet<usize>,
+    folded_counts: HashSet<usize>,
     referenced: HashSet<usize>,
     observations: HashMap<Vec<(bool, usize)>, bool>,
 }
 
 impl Index {
     pub(super) fn new(hir: &Hir) -> Self {
-        use crate::ir::Operation;
+        use crate::ir::{EffectKind, Operation};
         let mut referenced = HashSet::new();
         // Follow live payloads only. Evaluation also interns transient entity
         // constants while resolving Parent targets.
@@ -69,19 +72,90 @@ impl Index {
                 referenced.insert(target.index());
             }
         }
+        use crate::ir::{AccessMode, AccessRoot, EntityIdentity};
+        let mut stable_links = true;
+        let mut writers = HashSet::new();
+        let mut written = HashSet::new();
+        // Work summaries include transitive calls. Unused helpers (such
+        // as UI tree deletion) cannot invalidate a fixed hierarchy.
+        for effect in hir
+            .analysis
+            .bodies
+            .iter()
+            .filter(|body| body.boundary.is_some())
+            .flat_map(|body| hir.effects(body.effects.clone()))
+        {
+            if Some(effect.span) == hir.engine.as_ref().and_then(|e| e.anchor) {
+                continue;
+            }
+            if matches!(effect.kind, EffectKind::Structure(_)) {
+                stable_links = false;
+            }
+            if let EffectKind::Access(path, AccessMode::Write) = effect.kind
+                && let AccessRoot::Data {
+                    data,
+                    source,
+                    query,
+                    ..
+                } = hir.analysis.accesses[path.index()].root
+                && Some(data) == hir.engine.as_ref().and_then(|e| e.transform)
+            {
+                if let EntityIdentity::Static(entity) = source {
+                    written.insert(entity.index());
+                } else if let Some(q) = query {
+                    writers.insert(q);
+                }
+            }
+        }
         Self {
-            stable_links: !hir.values.iter().any(|v| {
-                Some(v.span) != hir.engine.as_ref().and_then(|e| e.anchor)
-                    && matches!(
-                        v.operation,
-                        Operation::Spawn(..) | Operation::Add(..) | Operation::Remove(..)
-                    )
-            }) && !hir
-                .flows
-                .iter()
-                .any(|f| matches!(f.kind, crate::ir::Flow::Despawn(..))),
+            stable_links,
+            writers,
+            written,
+            folded_counts: HashSet::new(),
             referenced,
             observations: HashMap::new(),
+        }
+    }
+
+    // A count of the complete, structurally fixed world observes cardinality
+    // but no handles. Include symbolic copies before removing render-only rows.
+    pub(super) fn fold_counts(&mut self, hir: &mut Hir) {
+        use crate::ir::{Flow, Operation};
+        if !self.stable_links || hir.engine.is_none() {
+            return;
+        }
+        let entities = hir
+            .declaration_info
+            .iter()
+            .filter(|d| matches!(d.kind, DeclarationKind::Entity))
+            .count() as u64;
+        let Some(count) = hir
+            .instances
+            .iter()
+            .try_fold(entities, |n, set| {
+                n.checked_add(u64::from(set.count - 1) * set.declarations.len() as u64)
+            })
+            .filter(|&n| n <= u32::MAX as u64)
+        else {
+            return;
+        };
+        for value in &mut hir.values {
+            if let Operation::QueryRows { query, index: None } = value.operation
+                && hir.queries[query.index()].terms.is_empty()
+            {
+                self.folded_counts.insert(query.index());
+                value.operation = Operation::Literal(Constant::Int(count.into()));
+            }
+        }
+        for flow in &hir.flows {
+            if let Flow::QueryStart { query, .. } = flow.kind {
+                self.folded_counts.remove(&query.index());
+            }
+        }
+        for value in &hir.values {
+            if let Operation::QueryRows { query, .. } = value.operation {
+                self.folded_counts.remove(&query.index());
+            }
         }
     }
 
@@ -98,7 +172,7 @@ impl Index {
         *self
             .observations
             .entry(signature)
-            .or_insert_with(|| observed(hir, id))
+            .or_insert_with(|| observed(hir, id, &self.folded_counts))
     }
 
     pub(super) fn extract(
@@ -159,7 +233,11 @@ impl Index {
             nodes[i].local = local;
             nodes[i].variable = variable;
             nodes[i].blocked = blocked;
-            nodes[i].fixed_leaf = !blocked && !variable;
+            nodes[i].fixed = !blocked && !variable;
+            // Keep stationary geometry in the ordinary cached mesh pass.
+            nodes[i].moving = blocked
+                && (self.written.contains(&id)
+                    || self.writers.iter().any(|&q| super::matches(hir, q, id)));
             if let Some(p) = parent {
                 nodes[i].sibling = nodes[p].child;
                 nodes[p].child = Some(i);
@@ -176,6 +254,7 @@ impl Index {
             let mut child = nodes[i].child;
             while let Some(c) = child {
                 nodes[c].blocked |= nodes[i].blocked;
+                nodes[c].moving |= nodes[i].moving;
                 order.push(c);
                 child = nodes[c].sibling;
             }
@@ -188,31 +267,52 @@ impl Index {
                 nodes[p].retain = true;
             }
         }
-        // Keep every intermediate as an anchor. Even an unobserved one
-        // can inherit nonuniform scale, so do not reassociate compositions.
+        // A fixed subtree may be baked only if no animated or observed
+        // descendant needs its parent. Keep rotated intermediates as anchors:
+        // a future nonuniform root scale need not commute with their rotation.
         if self.stable_links && engine.hierarchy() {
+            for &i in order.iter().rev() {
+                if !nodes[i].fixed
+                    || (nodes[i].child.is_some()
+                        && nodes[i].local.rotation != Pose::default().rotation)
+                {
+                    nodes[i].fixed = false;
+                    if let Some(p) = nodes[i].parent {
+                        nodes[p].fixed = false;
+                    }
+                }
+            }
             for &i in &order {
-                if !nodes[i].blocked {
+                if !nodes[i].moving || nodes[i].covered || nodes[i].child.is_none() {
                     continue;
                 }
                 let mut children = Vec::new();
-                let mut child = nodes[i].child;
-                while let Some(c) = child {
-                    if nodes[c].fixed_leaf && nodes[c].child.is_none() {
-                        children.push(ids[c]);
+                let mut cursor = i;
+                let mut next = 0;
+                loop {
+                    let mut child = nodes[cursor].child;
+                    while let Some(c) = child {
+                        if nodes[c].fixed {
+                            children.push(c);
+                        }
+                        child = nodes[c].sibling;
                     }
-                    child = nodes[c].sibling;
+                    if next == children.len() {
+                        break;
+                    }
+                    cursor = children[next];
+                    next += 1;
                 }
-                if !(4..=512).contains(&children.len()) {
+                if children.is_empty() {
                     continue;
                 }
-                children.reverse();
+                children.sort_unstable();
                 let mut staged = Vec::new();
                 let root = ids[i];
                 if plan(
                     hir,
                     set,
-                    std::iter::once(root).chain(children.iter().copied()),
+                    std::iter::once(root).chain(children.iter().map(|&c| ids[c])),
                     None,
                     Some(root),
                     &mut staged,
@@ -222,7 +322,9 @@ impl Index {
                     continue;
                 }
                 let [cells] = staged.as_slice() else { continue };
-                if !cells.lights.is_empty() || cells.leaves.len() < 4 || !local_group(&cells.leaves)
+                if !cells.lights.is_empty()
+                    || cells.leaves.len() < 2
+                    || !local_group(&cells.leaves)
                 {
                     continue;
                 }
@@ -237,8 +339,9 @@ impl Index {
                 }) {
                     continue;
                 }
-                for id in children {
-                    hir.declaration_info[id].kind = DeclarationKind::Prefab;
+                for c in children {
+                    nodes[c].covered = true;
+                    hir.declaration_info[ids[c]].kind = DeclarationKind::Prefab;
                 }
                 output.extend(staged);
             }
@@ -429,7 +532,8 @@ struct Branch {
     sibling: Option<usize>,
     local: Pose,
     variable: bool,
-    fixed_leaf: bool,
+    fixed: bool,
+    moving: bool,
     blocked: bool,
     retain: bool,
     descriptor: usize,

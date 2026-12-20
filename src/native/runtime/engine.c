@@ -938,26 +938,17 @@ ENG_API void eng_propagate(void)
             if (anchor && memcmp(&previous, &pose->world, sizeof(previous))) {
                 eng_mirrored_anchors -= eng_anchor_reversed(previous.scale);
                 placements = true;
-                size_t lo = 0, hi = eng_scene.route_count;
-                while (lo < hi) {
-                    const size_t mid = lo + (hi - lo) / 2;
-                    const eng_route route = eng_scene.routes[mid];
-                    if (route.slot < slot) lo = mid + 1;
-                    else if (route.slot > slot) hi = mid;
-                    else {
-                        const eng_set *set = &eng_scene.sets[route.set];
-                        eng_validate_anchor(set, pose->world);
-                        const uint32_t index = set->first_anchor + route.row;
-                        if (index < eng_anchor_edits.first) eng_anchor_edits.first = index;
-                        if (index >= eng_anchor_edits.end) eng_anchor_edits.end = index + 1;
-                        if (ENG_EFFECTS & 2) {
-                        eng_record_anchor(set, previous);
-                        eng_record_anchor(set, pose->world);
-                        }
-                        if (set->dirty) eng_mark_branch(set->dirty, set->base + route.row / 8);
-                        break;
-                    }
+                const eng_route route = eng_scene.routes[pose->motion - 1];
+                const eng_set *set = &eng_scene.sets[route.set];
+                eng_validate_anchor(set, pose->world);
+                const uint32_t index = set->first_anchor + route.row;
+                if (index < eng_anchor_edits.first) eng_anchor_edits.first = index;
+                if (index >= eng_anchor_edits.end) eng_anchor_edits.end = index + 1;
+                if (ENG_EFFECTS & 2) {
+                    eng_record_anchor(set, previous);
+                    eng_record_anchor(set, pose->world);
                 }
+                if (set->dirty) eng_mark_branch(set->dirty, set->base + route.row / 8);
             }
             if (node->consumers & ENG_INSTANCE) {
                 if (eng_moved_count == eng_moved_capacity)
@@ -2049,6 +2040,7 @@ typedef struct {
     float light_range;
     void (*visit)(void *context, eng_pose pose, uint32_t row);
     void *context;
+    uint64_t occupied;
     uint32_t counts[ENG_DEPTHS];
 } eng_cell_cull;
 
@@ -2074,6 +2066,7 @@ static void eng_retain_cell(eng_cell_cull *cull, eng_pose pose, uint32_t row)
         return;
     if (eng_retained_count >= UINT32_MAX / sizeof(eng_item))
         eng_error("visible cells exceed GPU buffer capacity");
+    cull->occupied |= UINT64_C(1) << slice;
     ++cull->counts[slice];
     eng_retained_cells = eng_reserve(eng_retained_cells, &eng_retained_capacity,
                                      eng_retained_count + 1, sizeof(*eng_retained_cells));
@@ -2321,20 +2314,25 @@ static void eng_cull_cells(eng_cell_cull *cull)
 }
 
 static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t layers, float focal,
-                           const uint32_t *starts, bool shadow)
+                           const uint32_t *starts, uint64_t occupied, bool shadow)
 {
     for (uint32_t i = set->first_group; i < set->last_group; ++i) {
         const eng_group *group = &eng_scene.groups[i];
         if (!(group->layers & layers) || (shadow && !group->casts))
             continue;
-        for (unsigned slice = 0; slice < ENG_DEPTHS;) {
+        // Shadow maps often occupy just one depth slice. Skip empty
+        // slices without paying a projected-size test per draw for each.
+        uint64_t remaining_slices = occupied;
+        unsigned slice = __builtin_ctzll(remaining_slices);
+        while (remaining_slices) {
             const float pixels = group->radius * focal / eng_slice_start(slice);
             if (pixels < 0.5f)
                 break;
             const unsigned level = eng_level(pixels), first = slice;
-            do
-                ++slice;
-            while (slice < ENG_DEPTHS && group->radius * focal / eng_slice_start(slice) >= 0.5f
+            do {
+                remaining_slices &= remaining_slices - 1;
+                slice = remaining_slices ? __builtin_ctzll(remaining_slices) : ENG_DEPTHS;
+            } while (remaining_slices && group->radius * focal / eng_slice_start(slice) >= 0.5f
                    && eng_level(group->radius * focal / eng_slice_start(slice)) == level);
             for (uint32_t row = starts[first]; row < starts[slice];) {
                 const uint32_t remaining = starts[slice] - row;
@@ -2366,14 +2364,14 @@ static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
     return eng_row_scratch;
 }
 
-typedef enum { ENG_CAMERA, ENG_FIXED_VIEW, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
+typedef enum { ENG_CAMERA, ENG_FIXED_VIEW, ENG_GROUPS, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
 
 static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
                               uint64_t layers, eng_visibility *out, eng_selection selection)
 {
     const bool shadow = selection >= ENG_SHADOW_ALL;
     const uint32_t *subset = NULL;
-    size_t count = eng_instance_count;
+    size_t count = selection == ENG_GROUPS ? 0 : eng_instance_count;
     if ((ENG_EFFECTS & 2) && ENG_HIERARCHY) {
     if (selection == ENG_MOBILE) {
         subset = eng_mobile_rows;
@@ -2388,21 +2386,22 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
     eng_marks = eng_reserve(eng_marks, &eng_mark_capacity, eng_instance_count, sizeof(*eng_marks));
 
     eng_retained_count = 0;
-    for (size_t i = 0; selection != ENG_STATIONARY && i < eng_scene.set_count; ++i) {
+    for (size_t i = 0; selection != ENG_FIXED_VIEW && i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
-        eng_cell_cull cull = {.frustum = frustum, .set = set, .focal = focal};
-        for (uint32_t group = set->first_group; group < set->last_group; ++group)
-            if ((eng_scene.groups[group].layers & layers) && (!shadow || eng_scene.groups[group].casts))
-                cull.radius = fmaxf(cull.radius, eng_scene.groups[group].radius);
-        if (!cull.radius)
-            continue;
+        // Reject entire templates before reading any per-draw descriptors.
+        // Only anchors can move after the stationary shadow image is built.
+        if ((selection == ENG_STATIONARY && set->anchors) ||
+            (selection == ENG_MOBILE && !set->anchors) ||
+            !((shadow ? set->caster_layers : set->layers) & layers)) continue;
+        eng_cell_cull cull = {.frustum = frustum, .set = set, .focal = focal, .radius = set->radius};
         const size_t first = eng_retained_count;
         eng_cull_cells(&cull);
         const uint32_t total = (uint32_t)(eng_retained_count - first);
         if (total) {
             uint32_t starts[ENG_DEPTHS + 1], cursor[ENG_DEPTHS];
             rows = eng_visible_rows(used, total);
-            for (unsigned slice = 0; slice < ENG_DEPTHS; ++slice) {
+            for (uint64_t bits = cull.occupied; bits; bits &= bits - 1) {
+                const unsigned slice = __builtin_ctzll(bits);
                 starts[slice] = cursor[slice] = used;
                 used += cull.counts[slice];
             }
@@ -2418,7 +2417,7 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
             if (ENG_ANCHORS) {
             if (set->anchors) eng_retained_count = first;
             }
-            eng_draw_cells(out, set, layers, focal, starts, shadow);
+            eng_draw_cells(out, set, layers, focal, starts, cull.occupied, shadow);
         }
     }
 

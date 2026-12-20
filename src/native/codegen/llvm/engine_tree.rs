@@ -277,6 +277,13 @@ pub(super) struct Tree {
     pub motion: Vec<u8>,
 }
 
+impl Tree {
+    pub(super) fn motion_index(&self, slot: u32) -> u32 {
+        let start = slot as usize * 48 + 44;
+        u32::from_le_bytes(self.nodes[start..start + 4].try_into().unwrap())
+    }
+}
+
 pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<Tree> {
     let engine = module.engine?;
     let parent = engine.parent?;

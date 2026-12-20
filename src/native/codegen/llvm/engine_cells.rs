@@ -206,7 +206,7 @@ impl Gen<'_> {
     }
 
     /// Define the template leaves, groups, local lights and sets.
-    pub(super) fn engine_cells(&mut self, indexed: bool) {
+    pub(super) fn engine_cells(&mut self, indexed: bool, tree: Option<&super::engine_tree::Tree>) {
         let module = self.module;
         let effects = module.engine_effects;
         let plan = &module.engine_cells;
@@ -297,16 +297,20 @@ impl Gen<'_> {
                 }
             }
             let mut anchors = None;
+            let layers = plan.templates[cells.leaves]
+                .iter()
+                .fold(0u64, |mask, leaf| mask | leaf.layers);
+            fields.push(("layers", self.u64(layers)));
+            let caster_layers = plan.templates[cells.leaves]
+                .iter()
+                .filter(|leaf| leaf.casts)
+                .fold(0u64, |mask, leaf| mask | leaf.layers);
+            fields.push(("caster_layers", self.u64(caster_layers)));
             if indexed {
                 if !cells.anchors.is_empty() {
                     anchors = Some(routes.len());
                 }
-                let caster_layers = plan.templates[cells.leaves]
-                    .iter()
-                    .filter(|leaf| leaf.casts)
-                    .fold(0u64, |mask, leaf| mask | leaf.layers);
                 fields.push(("first_anchor", self.u32(routes.len() as u64)));
-                fields.push(("caster_layers", self.u64(caster_layers)));
                 if let Some(tree) = plan.trees.get(&index) {
                     let data = tree.pack();
                     let count = data.len() / 40;
@@ -330,7 +334,7 @@ impl Gen<'_> {
                         },
                     ));
                     fields.push(("base", self.u32(count as u64)));
-                } else if cells.anchors.len() >= 128 {
+                } else if cells.anchors.len() >= 16 {
                     let base = cells.anchors.len().div_ceil(8).next_power_of_two() as u64;
                     let volume = self.array(U32, 7);
                     let volumes = self.array(volume, 2 * base);
@@ -439,12 +443,21 @@ impl Gen<'_> {
         if !routes.is_empty() {
             let slots: Vec<u8> = routes.iter().flat_map(|r| r.0.to_le_bytes()).collect();
             anchor_table = Some(self.table_global("eng_anchors", U32, &slots, true));
-            routes.sort_unstable_by_key(|r| r.0);
-            let data: Vec<u8> = routes
-                .iter()
-                .flat_map(|&(slot, set, row)| [slot, set, row])
-                .flat_map(u32::to_le_bytes)
-                .collect();
+            // Match eng_node.motion (one-based). Only movable nodes have
+            // a motion record in a baked tree. No per-update slot search.
+            let mut data = Vec::new();
+            for (slot, set, row) in routes {
+                let motion = tree.map_or_else(|| slot + 1, |tree| tree.motion_index(slot));
+                if motion == 0 {
+                    continue;
+                }
+                let end = motion as usize * 8;
+                if data.len() < end {
+                    data.resize(end, 0);
+                }
+                data[end - 8..end - 4].copy_from_slice(&set.to_le_bytes());
+                data[end - 4..end].copy_from_slice(&row.to_le_bytes());
+            }
             self.table_global("eng_routes", U32, &data, true);
         }
         let axes = (!axes.is_empty()).then(|| self.table_global("eng_axes", U8, &axes, true));

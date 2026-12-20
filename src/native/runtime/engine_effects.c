@@ -879,7 +879,7 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
     if ((ENG_PERSISTENT) && (effects->fixed.indirect_view))
         eng_draw_indirect(commands, pass, &effects->fixed);
-    else
+    if (!ENG_PERSISTENT || !effects->fixed.indirect_view || eng_scene.set_count)
         eng_draw_view(commands, pass, visibility, features, !mirrored);
     SDL_EndGPURenderPass(pass);
     if (ENG_EFFECTS & 56) {

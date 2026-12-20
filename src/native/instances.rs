@@ -100,6 +100,7 @@ pub(super) fn freeze_selected(hir: &mut Hir) -> Result<Scene, Vec<crate::source:
     let mut next = hir.declarations.len();
     let mut logical = next as u64;
     let mut index = Index::new(hir);
+    index.fold_counts(hir);
     let mut ordinary = vec![true; next];
     for set in std::mem::take(&mut hir.instances) {
         ordinary[set.declarations.start as usize..set.declarations.end as usize].fill(false);
@@ -195,7 +196,7 @@ fn entries(hir: &Hir, index: usize) -> impl Iterator<Item = (u32, crate::ir::Ini
 
 // Loop entities have no static name. A program can only obtain their handles
 // from a query row. Without a match, no access or command can reach them.
-fn observed(hir: &Hir, entity: usize) -> bool {
+fn observed(hir: &Hir, entity: usize, folded_counts: &std::collections::HashSet<usize>) -> bool {
     let engine = hir.engine.as_ref();
     let host_data = entries(hir, entity).any(|(_, entry)| match entry.key {
         StaticKey::Component(id) => engine.is_some_and(|engine| {
@@ -208,7 +209,10 @@ fn observed(hir: &Hir, entity: usize) -> bool {
         }),
         StaticKey::Pair(id, _) => engine.is_some_and(|engine| engine.view == Some(id)),
     });
-    host_data || (0..hir.queries.len()).any(|query| matches(hir, QueryId(query as u32), entity))
+    host_data
+        || (0..hir.queries.len()).any(|query| {
+            !folded_counts.contains(&query) && matches(hir, QueryId(query as u32), entity)
+        })
 }
 
 // Excluded pairs, projections and unknown selectors count as matches.
