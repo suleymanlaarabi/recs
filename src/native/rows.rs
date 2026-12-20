@@ -15,7 +15,8 @@ pub(super) struct Batch {
     first_copy: usize,
     count: usize,
     // Only entries with varying data or local handles need a value per copy.
-    patches: Vec<(u32, Vec<ConstantId>)>,
+    patches: Vec<(u32, Range<u32>)>,
+    patch_offsets: Vec<usize>,
 }
 
 impl Batch {
@@ -36,10 +37,10 @@ impl Batch {
             first_copy,
             count: set.count as usize,
             patches: Vec::new(),
+            patch_offsets: vec![0],
         };
-        let mut varying: Vec<_> = set.varying.iter().collect();
-        varying.sort_unstable_by_key(|value| value.entry);
-        let mut varying = varying.into_iter().peekable();
+        let mut varying = set.varying.iter().peekable();
+        let mut edits = Vec::new();
         for &index in &batch.retained {
             for entry in hir.declarations[index].initial_entries.clone() {
                 let initial = hir.initial_entries[entry as usize];
@@ -60,19 +61,19 @@ impl Batch {
                 {
                     return None;
                 }
-                let mut values = Vec::with_capacity(batch.count - 1);
-                for copy in 1..batch.count {
-                    let mut fields = Scalars {
-                        input,
-                        copy,
-                        ranges: &set.ranges,
-                        field: 0,
-                    };
-                    let constant = batch.constant(hir, value, Type::Record(owner), &mut fields)?;
-                    values.push(constant);
+                let mut fields = Scalars {
+                    input,
+                    copy: 0,
+                    ranges: &set.ranges,
+                    field: 0,
+                };
+                let values =
+                    batch.column(hir, value, Type::Record(owner), &mut fields, &mut edits)?;
+                if !values.is_empty() {
+                    batch.patches.push((entry, values));
                 }
-                batch.patches.push((entry, values));
             }
+            batch.patch_offsets.push(batch.patches.len());
         }
         Some(batch)
     }
@@ -99,55 +100,112 @@ impl Batch {
         }
     }
 
-    fn constant(
+    // Visit each field once. A changed field gets a contiguous interval of
+    // constants in copy order. An empty interval reuses the template field.
+    fn column(
         &self,
         hir: &mut Hir,
         id: ConstantId,
         ty: Type,
         fields: &mut Scalars<'_>,
-    ) -> Option<ConstantId> {
-        let value = match hir.constants[id.index()] {
-            Constant::Entity(target) => Constant::Entity(self.remap(target, fields.copy)),
+        edits: &mut Vec<(usize, u32)>,
+    ) -> Option<Range<u32>> {
+        let copies = self.count - 1;
+        let interval = |start: usize| {
+            Some(u32::try_from(start).ok()?..u32::try_from(start.checked_add(copies)?).ok()?)
+        };
+        match hir.constants[id.index()] {
+            Constant::Entity(target) => {
+                if !self.templates.contains(&target.index()) {
+                    return Some(0..0);
+                }
+                let output = interval(hir.constants.len())?;
+                let base = self.remap(target, 1).index();
+                hir.constants.extend(
+                    (0..copies).map(|i| {
+                        Constant::Entity(DeclId::from_index(base + i * self.retained.len()))
+                    }),
+                );
+                Some(output)
+            }
             Constant::Record {
-                owner,
-                fields: ref range,
+                fields: ref range, ..
+            }
+            | Constant::Array {
+                items: ref range, ..
             } => {
                 let range = range.clone();
-                let first = hir.declarations[owner.index()].fields.start;
+                let mark = edits.len();
+                for (offset, field) in range.clone().enumerate() {
+                    let child = hir.constant_fields[field as usize];
+                    let ty = match hir.constants[id.index()] {
+                        Constant::Record { owner, .. } => {
+                            hir.fields
+                                [hir.declarations[owner.index()].fields.start as usize + offset]
+                                .ty
+                        }
+                        Constant::Array { ty, .. } => hir.arrays[ty.index()].element,
+                        _ => unreachable!(),
+                    };
+                    let values = self.column(hir, child, ty, fields, edits)?;
+                    if !values.is_empty() {
+                        edits.push((offset, values.start));
+                    }
+                }
+                if mark == edits.len() {
+                    return Some(0..0);
+                }
+                let output = interval(hir.constants.len())?;
                 let start = hir.constant_fields.len();
-                let end = start.checked_add(range.len())?;
-                let output = u32::try_from(start).ok()?..u32::try_from(end).ok()?;
-                hir.constant_fields
-                    .extend_from_within(range.start as usize..range.end as usize);
-                for i in 0..range.len() {
-                    let ty = hir.fields[first as usize + i].ty;
-                    let old = hir.constant_fields[start + i];
-                    hir.constant_fields[start + i] = self.constant(hir, old, ty, fields)?;
+                let size = copies.checked_mul(range.len())?;
+                u32::try_from(start.checked_add(size)?).ok()?;
+                hir.constant_fields.reserve(size);
+                hir.constants.reserve(copies);
+                for i in 0..copies {
+                    let at = hir.constant_fields.len();
+                    hir.constant_fields
+                        .extend_from_within(range.start as usize..range.end as usize);
+                    for &(offset, base) in &edits[mark..] {
+                        hir.constant_fields[at + offset] = ConstantId(base + i as u32);
+                    }
+                    let fields = at as u32..hir.constant_fields.len() as u32;
+                    hir.constants.push(match hir.constants[id.index()] {
+                        Constant::Record { owner, .. } => Constant::Record { owner, fields },
+                        Constant::Array { ty, .. } => Constant::Array { ty, items: fields },
+                        _ => unreachable!(),
+                    });
                 }
-                Constant::Record {
-                    owner,
-                    fields: output,
-                }
+                edits.truncate(mark);
+                Some(output)
             }
-            Constant::Array { ty, ref items } => {
-                let range = items.start as usize..items.end as usize;
-                let start = hir.constant_fields.len();
-                let end = start.checked_add(range.len())?;
-                let items = u32::try_from(start).ok()?..u32::try_from(end).ok()?;
-                hir.constant_fields.extend_from_within(range);
-                for i in start..end {
-                    let old = hir.constant_fields[i];
-                    hir.constant_fields[i] =
-                        self.constant(hir, old, hir.arrays[ty.index()].element, fields)?;
+            _ => {
+                let Some(input) = fields.input else {
+                    return Some(0..0);
+                };
+                let index = fields.field;
+                fields.field += 1;
+                if let Some(expr) = input.expressions.get(index) {
+                    if matches!(expr.expression, SceneExpr::Constant(_)) {
+                        return Some(0..0);
+                    }
+                } else {
+                    let values = input.columns.get(index)?;
+                    if values.len() != self.count {
+                        return None;
+                    }
+                    if values.iter().all(|&bits| bits == values[0]) {
+                        return Some(0..0);
+                    }
                 }
-                Constant::Array { ty, items }
+                let output = interval(hir.constants.len())?;
+                hir.constants.reserve(copies);
+                for copy in 1..self.count {
+                    fields.copy = copy;
+                    hir.constants.push(fields.scalar(index, ty)?);
+                }
+                Some(output)
             }
-            _ if fields.input.is_none() => return Some(id),
-            _ => fields.next(ty)?,
-        };
-        let id = ConstantId(hir.constants.len().try_into().ok()?);
-        hir.constants.push(value);
-        Some(id)
+        }
     }
 }
 
@@ -169,10 +227,8 @@ pub(super) fn evaluate(expr: &SceneFloat, ranges: &[(u32, u32)], copy: usize) ->
 }
 
 impl Scalars<'_> {
-    fn next(&mut self, ty: Type) -> Option<Constant> {
+    fn scalar(&self, index: usize, ty: Type) -> Option<Constant> {
         let input = self.input?;
-        let index = self.field;
-        self.field += 1;
         if let Some(expr) = input.expressions.get(index) {
             return Some(Constant::F32(self.float(expr)));
         }
@@ -238,13 +294,18 @@ pub(super) struct Repeat {
 }
 
 impl Row<'_> {
+    pub fn copies(&self) -> usize {
+        self.batch.map_or(1, |batch| batch.count)
+    }
+
     pub fn patches(&self) -> impl Iterator<Item = (u32, ConstantId)> + '_ {
-        let changes = self.batch.map_or(&[][..], |batch| batch.patches.as_slice());
-        let start = changes.partition_point(|p| p.0 < self.entries.start);
-        changes[start..]
+        let changes = self.batch.map_or(&[][..], |batch| {
+            let rank = batch.ranks[self.template.index() - batch.templates.start].unwrap();
+            &batch.patches[batch.patch_offsets[rank]..batch.patch_offsets[rank + 1]]
+        });
+        changes
             .iter()
-            .take_while(|p| p.0 < self.entries.end)
-            .map(|(entry, values)| (*entry, values[self.copy - 1]))
+            .map(|(entry, values)| (*entry, ConstantId(values.start + (self.copy - 1) as u32)))
     }
 
     pub fn entry(&self, hir: &Hir, index: u32) -> InitialEntry {
@@ -254,7 +315,9 @@ impl Row<'_> {
                 *target = batch.remap(*target, self.copy);
             }
             if let Ok(i) = batch.patches.binary_search_by_key(&index, |p| p.0) {
-                entry.value = Some(batch.patches[i].1[self.copy - 1]);
+                entry.value = Some(ConstantId(
+                    batch.patches[i].1.start + (self.copy - 1) as u32,
+                ));
             }
         }
         entry
@@ -270,6 +333,16 @@ impl ecs::Module<'_> {
                 || b.first_copy != first
                 || b.retained.is_empty()
                 || b.count == 0
+                || b.patch_offsets.len() != b.retained.len() + 1
+                || b.patch_offsets.first() != Some(&0)
+                || b.patch_offsets.last() != Some(&b.patches.len())
+                || !b.patch_offsets.is_sorted()
+                || b.retained.iter().enumerate().any(|(rank, &i)| {
+                    let entries = self.hir.declarations[i].initial_entries.clone();
+                    b.patches[b.patch_offsets[rank]..b.patch_offsets[rank + 1]]
+                        .iter()
+                        .any(|(entry, _)| !entries.contains(entry))
+                })
                 || b.ranks.len() != b.templates.len()
                 || !b
                     .templates
@@ -282,9 +355,9 @@ impl ecs::Module<'_> {
                     .iter()
                     .enumerate()
                     .any(|(rank, &i)| b.ranks[i - b.templates.start] != Some(rank))
-                || b.patches
-                    .iter()
-                    .any(|(_, values)| values.len() != b.count - 1)
+                || b.patches.iter().any(|(_, values)| {
+                    values.len() != b.count - 1 || values.end as usize > self.hir.constants.len()
+                })
             {
                 return false;
             }

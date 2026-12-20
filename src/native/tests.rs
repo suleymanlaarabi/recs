@@ -1238,6 +1238,143 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
 }
 
 #[test]
+fn prefab_shape_uses_only_selected_fields_and_indices() {
+    let text = r#"
+        struct Style(line: u32, x: f32)
+        struct Position(x: f32)
+        struct Route(line: u32)
+        const STARTS = [Route {1}, Route {3}];
+        prefab House(const style: Style) {
+            Position: {style.x}
+            if style.line == 3 {
+                for j in 0..style.line { _ { Position: {j} } }
+            }
+        }
+        for i in 0..9 {
+            for start in STARTS {
+                House(style: Style {start.line, i}) {}
+            }
+        }
+    "#;
+    let hir = crate::lower_compact(&source(text)).unwrap();
+    let [set] = &hir.instances[..] else {
+        panic!("expected one grid")
+    };
+    assert_eq!(set.count, 9);
+    assert_eq!(set.declarations.len(), 5);
+}
+
+#[test]
+fn prefab_shape_splits_keep_grid_order_and_local_edges() {
+    let text = r#"
+        struct Position(x: f32)
+        struct Code(id: u32)
+        prefab Tile(const n: u32) {
+            Position: {n as f32}
+            if n < 3 { _ { Code: {n} } }
+        }
+        for i in 0..8 {
+            for j in 0..2 {
+                Tile(n: i) {}
+            }
+        }
+        system Visit { for p: Position { println(p.x); } }
+    "#;
+    let mut hir = crate::lower_compact(&source(text)).unwrap();
+    let [a, b] = &hir.instances[..] else {
+        panic!("expected two variants")
+    };
+    assert_eq!((a.count, b.count), (6, 10));
+    assert_eq!((a.declarations.len(), b.declarations.len()), (2, 1));
+    let scene = super::instances::freeze_selected(&mut hir).unwrap();
+    let mut ecs = super::ecs::Module::new(&hir).unwrap();
+    ecs.batches = scene.batches;
+    let rows = ecs.rows().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 22);
+    for pair in rows[..12].chunks_exact(2) {
+        assert!(
+            pair[1]
+                .entries
+                .clone()
+                .any(|e| matches!(pair[1].entry(&hir,e).key,
+            crate::ir::StaticKey::Pair(_, target) if target == pair[0].id))
+        );
+    }
+}
+
+#[test]
+fn repeated_nested_handles_and_data_match_the_expanded_world() {
+    let text = r#"
+        struct Code(id: u32)
+        struct Link(owners: [entity; 2])
+        struct Data(link: Link)
+        prefab Tile(const n: u32) {
+            Code: {n}
+            if n < 3 { _ { Data: {Link {[self, self]}} } }
+            _ { Data: {Link {[self, self]}} }
+        }
+        for i in 0..6 { Tile(n: i) {} }
+        system Visit {
+            for d: Data {
+                let owner = d.link.owners[1];
+                if let code = owner[Code] { println(code.id); }
+            }
+        }
+    "#;
+    check(text, 1, 1, "0\n0\n1\n1\n2\n2\n3\n4\n5\n");
+}
+
+#[test]
+fn inner_shape_keeps_an_independent_outer_range() {
+    let text = r#"
+        struct Position(x: f32)
+        for x in 0..100 {
+            for z in 0..4 {
+                if z % 2 == 0 { _ { Position: {x} } }
+            }
+        }
+    "#;
+    let hir = crate::lower_compact(&source(text)).unwrap();
+    let [set] = &hir.instances[..] else {
+        panic!("expected one outer range")
+    };
+    assert_eq!(set.count, 100);
+    assert_eq!(set.declarations.len(), 2);
+}
+
+#[test]
+fn unused_prefab_arguments_preserve_late_diagnostics() {
+    for text in [
+        "prefab Tile(n: u8) {} for i in 254..257 { Tile(n: i) {} }",
+        "prefab Tile(n: i32) {} for i in 0..4 { Tile(n: 1 / (2 - i)) {} }",
+    ] {
+        let input = source(text);
+        let full = crate::lower(&input).err().unwrap();
+        let compact = crate::lower_compact(&input).err().unwrap();
+        assert_eq!(full[0].code, compact[0].code);
+        assert_eq!(full[0].primary, compact[0].primary);
+    }
+}
+
+#[test]
+fn symbolic_positions_survive_individually_checked_indices() {
+    let text = r#"
+        struct Position(x: f32)
+        struct Code(id: u32)
+        prefab Tile(x: f32) { Position: {x} }
+        for i in 0..8 { Tile(x: i * 2) { Code: {i % 3} } }
+    "#;
+    let hir = crate::lower_compact(&source(text)).unwrap();
+    let set = &hir.instances[0];
+    assert!(set.varying.iter().any(|v| v.expressions.len() == 1));
+    assert!(
+        set.varying
+            .iter()
+            .any(|v| v.columns == [vec![0, 1, 2, 0, 1, 2, 0, 1]])
+    );
+}
+
+#[test]
 fn scene_loops_expand_when_instances_need_their_own_entities() {
     use super::instances;
     let frozen = |text: &str| {

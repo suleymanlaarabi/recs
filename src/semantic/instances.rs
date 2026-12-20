@@ -90,6 +90,18 @@ impl Checker<'_, '_> {
                     varying.push((entry, value));
                 }
             }
+            // Arguments that only select a branch (or are never read) still
+            // have to be valid on the whole domain. Walk users before inputs.
+            let mut checks = Vec::new();
+            for index in set.parameters.clone().rev() {
+                if let Some(value) = self.hir.declarations[index].value
+                    && dependents.slots[value.index()] == UNKNOWN
+                    && dependents.visit(self, evaluator, value)
+                {
+                    checks.push(value);
+                }
+            }
+            varying.sort_unstable_by_key(|&(entry, _)| entry);
             if dependents.unsupported
                 || varying
                     .iter()
@@ -101,6 +113,7 @@ impl Checker<'_, '_> {
                     first,
                     evaluator,
                     &varying,
+                    &checks,
                     &mut budget,
                 )
             {
@@ -133,6 +146,7 @@ impl Checker<'_, '_> {
         first: usize,
         evaluator: &eval::Evaluator,
         varying: &[(u32, ValueId)],
+        checks: &[ValueId],
         budget: &mut usize,
     ) -> bool {
         let count = set.count();
@@ -152,30 +166,76 @@ impl Checker<'_, '_> {
             evaluator,
             remaining: 4096,
         };
-        let compact: Option<Vec<_>> = varying
-            .iter()
-            .map(|&(entry, value)| {
-                let mut fields = Vec::new();
-                expressions.flatten(self, value, 48, &mut fields)?;
-                Some(Varying {
-                    entry,
-                    columns: Vec::new(),
-                    expressions: fields,
-                })
-            })
-            .collect();
-        if let Some(varying) = compact {
+        // A non-symbolic payload only needs its own dependency closure.
+        // Keep independent, proven transforms available to the render planner.
+        let mut columns = Vec::with_capacity(varying.len());
+        let mut pending = Vec::new();
+        for &(entry, value) in varying {
+            expressions.remaining = 4096;
+            let mut fields = Vec::new();
+            if expressions.flatten(self, value, 48, &mut fields).is_none() {
+                fields.clear();
+                pending.push((columns.len(), dependents.slots[value.index()] as usize));
+            }
+            columns.push(Varying {
+                entry,
+                columns: Vec::new(),
+                expressions: fields,
+            });
+        }
+
+        // Generated literals can also occur in unused typed prefab arguments.
+        // The numeric conversions are monotone, so checking the last value
+        // covers the rest (the template already checked the first).
+        for &(_, value, axis, negative) in &literals {
+            let last = Number::Generated(set.ranges[axis].1 - 1);
+            if numeric::literal("", last, self.get(value).ty, negative).is_none() {
+                return false;
+            }
+        }
+        let mut roots: Vec<_> = pending.iter().map(|&(_, slot)| slot).collect();
+        for &value in checks {
+            expressions.remaining = 4096;
+            if expressions
+                .flatten(self, value, 48, &mut Vec::new())
+                .is_none()
+            {
+                roots.push(dependents.slots[value.index()] as usize);
+            }
+        }
+        if roots.is_empty() {
             self.hir.instances.push(ir::InstanceSet {
                 span: set.span,
                 declarations: set.declarations.start as u32..set.declarations.end as u32,
                 count: count as u32,
                 ranges: set.ranges.clone(),
-                varying,
+                varying: columns,
             });
             return true;
         }
-
-        let cost = literals.len() + dependents.order.len() - first + varying.len();
+        let mut needed = vec![false; dependents.order.len()];
+        for index in roots {
+            needed[index] = true;
+        }
+        let mut order = Vec::new();
+        for index in (first..dependents.order.len()).rev() {
+            if !needed[index] {
+                continue;
+            }
+            order.push(index);
+            let mut operand = 0;
+            while let Some(child) = eval::dependency(self, dependents.order[index], operand, |id| {
+                evaluator.cached(id)
+            }) {
+                let slot = dependents.slots[child.index()];
+                if slot != UNCHANGED {
+                    needed[slot as usize] = true;
+                }
+                operand += 1;
+            }
+        }
+        let literals: Vec<_> = literals.into_iter().filter(|&(i, ..)| needed[i]).collect();
+        let cost = literals.len() + order.len() + pending.len();
         let Some(remaining) = count
             .checked_mul(cost)
             .and_then(|work| budget.checked_sub(work))
@@ -183,21 +243,12 @@ impl Checker<'_, '_> {
             return false;
         };
         *budget = remaining;
-        let mut columns: Vec<_> = varying
-            .iter()
-            .map(|&(entry, _)| Varying {
-                entry,
-                columns: Vec::new(),
-                expressions: Vec::new(),
-            })
-            .collect();
         let marks = (self.hir.constants.len(), self.hir.constant_fields.len());
-        let mut results = vec![None; dependents.order.len()];
+        let mut results = vec![None; needed.len()];
         let mut numbers: Vec<_> = set.ranges.iter().map(|&(start, _)| start).collect();
         let mut leaves = Vec::new();
         let mut valid = true;
-        let steps = if varying.is_empty() { 0 } else { count };
-        for _ in 0..steps {
+        for _ in 0..count {
             for &(index, value, axis, negative) in &literals {
                 let number = Number::Generated(numbers[axis]);
                 let ty = self.get(value).ty;
@@ -207,7 +258,7 @@ impl Checker<'_, '_> {
                 results[index] = Some(ConstantId(self.hir.constants.len() as u32));
                 self.hir.constants.push(literal);
             }
-            for index in first..dependents.order.len() {
+            for &index in order.iter().rev() {
                 results[index] = eval::compute(
                     self,
                     dependents.order[index],
@@ -221,9 +272,10 @@ impl Checker<'_, '_> {
                     return false;
                 }
             }
-            for (output, &(_, value)) in columns.iter_mut().zip(varying) {
+            for &(column, slot) in &pending {
+                let output = &mut columns[column];
                 leaves.clear();
-                let result = results[dependents.slots[value.index()] as usize];
+                let result = results[slot];
                 if !result.is_some_and(|id| self.scalars(id, &mut leaves)) {
                     return false;
                 }

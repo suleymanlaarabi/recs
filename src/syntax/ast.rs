@@ -631,6 +631,8 @@ pub(crate) struct InstanceSet {
     /// Bounds of each loop, outermost first. Slots are consecutive.
     pub ranges: Vec<(u32, u32)>,
     pub first_slot: u16,
+    /// Generated parameter declarations, including arguments used only by the shape.
+    pub parameters: std::ops::Range<usize>,
     pub declarations: std::ops::Range<usize>,
 }
 

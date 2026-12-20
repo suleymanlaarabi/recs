@@ -31,16 +31,22 @@ pub(crate) fn parse_selected<'a>(
     expanded: &[Span],
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut expanded = expanded.to_vec();
+    let mut splits = HashMap::new();
     loop {
         let mut parser = run_files(source, false);
         parser.compact = true;
+        parser.splits = splits;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
         parser.expand_scenes();
-        if parser.ast.expanded_ranges.is_empty() {
+        if parser.ast.expanded_ranges.is_empty() && parser.new_splits.is_empty() {
             return finish(parser);
         }
         expanded.append(&mut parser.ast.expanded_ranges);
+        splits = parser.splits;
+        for (span, cut) in parser.new_splits {
+            splits.entry(span).or_default().push(cut);
+        }
     }
 }
 
@@ -131,6 +137,8 @@ struct Parser<'a, T> {
     partial: bool,
     compact: bool,
     expanded_ranges: Vec<Span>,
+    splits: HashMap<Span, Vec<u32>>,
+    new_splits: Vec<(Span, u32)>,
     synthetic: Option<Span>,
     tracks: Vec<tween::Target>,
     scenes: scene::Scenes,
@@ -160,6 +168,8 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             partial: false,
             compact: false,
             expanded_ranges: Vec::new(),
+            splits: HashMap::new(),
+            new_splits: Vec::new(),
             synthetic: None,
             tracks: Vec::new(),
             scenes: scene::Scenes::default(),

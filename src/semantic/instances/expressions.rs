@@ -24,6 +24,10 @@ impl Expressions<'_> {
         if self.dependents.slots[id.index()] == UNCHANGED {
             return Self::constant(checker, self.evaluator.cached(id)?, depth, output);
         }
+        if let Operation::Global(decl) = value.operation {
+            let input = checker.hir.declarations[decl.index()].value?;
+            return self.flatten(checker, input, depth - 1, output);
+        }
         if let Operation::Record(ref fields) = value.operation {
             let Type::Record(owner) = value.ty else {
                 return None;
@@ -105,6 +109,11 @@ impl Expressions<'_> {
         }
         match checker.get(id).operation {
             Operation::Literal(_) => self.index(checker, id),
+            Operation::Global(decl) => self.scalar(
+                checker,
+                checker.hir.declarations[decl.index()].value?,
+                depth - 1,
+            ),
             Operation::Cast(input) if matches!(checker.get(input).ty, Type::Int { .. }) => {
                 self.index(checker, input)
             }

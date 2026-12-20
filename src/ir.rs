@@ -491,6 +491,7 @@ pub(crate) struct InstanceSet {
     pub declarations: std::ops::Range<u32>,
     pub count: u32,
     pub ranges: Vec<(u32, u32)>,
+    /// Sorted by initial entry for column and transform lookups.
     pub varying: Vec<Varying>,
 }
 

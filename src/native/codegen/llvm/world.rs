@@ -152,7 +152,7 @@ impl Gen<'_> {
             col.values.len(),
             read_only,
             initial,
-            |encoder, bytes| encoder.column(bytes, ty, &col.values, Some(offset as usize)),
+            |encoder, bytes| encoder.column(bytes, ty, col, Some(offset as usize)),
             |g, row| g.field_value(col, col.values[row], field),
         );
     }
@@ -171,7 +171,7 @@ impl Gen<'_> {
             col.values.len(),
             read_only,
             initial,
-            |encoder, bytes| encoder.column(bytes, ty, &col.values, None),
+            |encoder, bytes| encoder.column(bytes, ty, col, None),
             |g, row| g.prepared(col.values[row], ty),
         )
     }

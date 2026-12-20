@@ -36,6 +36,7 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
             "initial entity location",
         )?;
     }
+    let mut expected = Vec::new();
     for instance in ecs.rows() {
         let decl = instance.id;
         let at = world.locations[decl.index()].ok_or("missing initial entity")?;
@@ -66,6 +67,34 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
                     && s.row_of(u64::from(at.index)) == Some(u64::from(at.row)),
                 "static row identity",
             )?;
+        }
+        if instance.id != instance.template {
+            // The first row proved the signature and tag membership. Check
+            // only the table assignment and the copied or remapped payloads.
+            let template = world.location(instance.template);
+            require(template.table == at.table, "template table assignment")?;
+            expected.clear();
+            for col in &table.columns {
+                expected.push(*get(&col.values, template.row as usize)?);
+            }
+            for (entry, value) in instance.patches() {
+                if let StaticKey::Component(key) = hir.initial_entries[entry as usize].key {
+                    let index = table
+                        .columns
+                        .binary_search_by_key(&key.index(), |c| c.component.index())
+                        .map_err(|_| "missing patched column")?;
+                    expected[index] = value;
+                }
+            }
+            require(
+                table
+                    .columns
+                    .iter()
+                    .zip(&expected)
+                    .all(|(col, value)| col.values.get(at.row as usize) == Some(value)),
+                "column differs from repeated template",
+            )?;
+            continue;
         }
         let entries = instance.entries.clone();
         let mut components = 0;
@@ -135,6 +164,18 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
                                 <= i64::MAX as u64 / u64::from(rows.max(1)),
                         "invalid component column",
                     )?;
+                    let mut end = 0;
+                    for run in &col.copies {
+                        require(
+                            run.start >= end
+                                && run.start < run.end
+                                && run.end <= col.values.len()
+                                && run.width > 0
+                                && (run.end - run.start).is_multiple_of(run.width),
+                            "invalid repeated column range",
+                        )?;
+                        end = run.end;
+                    }
                 }
                 _ => return Err("invalid archetype key".into()),
             }

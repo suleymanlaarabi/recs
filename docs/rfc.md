@@ -386,9 +386,10 @@ system Inspect in Startup {
   The compiler may describe a regular group with one template, its ranges,
   and typed expressions. It may defer an expression only when it proves
   validity across its full range and preserves the language's numeric rules.
-  Check logical cardinality against the target's entity capacity. Bound
-  compile-time work that requires expansion or exhaustive evaluation and
-  diagnose a budget failure at its source.
+  Check logical cardinality against the target's entity capacity, counting
+  both individually expanded entities and entities represented by templates.
+  Bound compile-time loop expansion and exhaustive evaluation and diagnose a
+  budget failure at its source.
 
 
 ## Queries

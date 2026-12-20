@@ -6,8 +6,8 @@ mod handlers;
 mod rows;
 use handlers::HandlerOwner;
 
-const MAX_ENTITIES: usize = 1_000_000;
-const MAX_ITERATIONS: usize = 1_000_000;
+const MAX_ITERATIONS: usize = 4_000_000;
+const ITERATION_LIMIT_MESSAGE: &str = "scene expands to more than four million loop iterations";
 
 #[derive(Default)]
 struct Expansion {
@@ -33,11 +33,12 @@ struct Expansion {
     arrays: HashMap<ExprId, Rc<[ExprId]>>,
     ranges: HashMap<(ExprId, ExprId, u32, u32), Rc<[ExprId]>>,
     constructor: Option<Constructor>,
-    /// Constants whose value changes between instances of the current set.
-    varying: std::collections::HashSet<Symbol>,
+    // Keep typed bindings for field projections and direct loop aliases.
+    sources: HashMap<Symbol, (ExprId, TypeRef, u16)>,
+    domain: Option<(Span, u16, u32, u32)>,
     in_set: bool,
     expand_loop_depth: usize,
-    varying_shape: bool,
+    shape_axis: u16,
     slots: usize,
     sets: Vec<InstanceSet>,
     /// Whether a prefab's children mention `self`, by prefab name.
@@ -482,8 +483,13 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             let span = self.ast.expression(value).span;
             let name = self.fresh(span);
-            if expansion.in_set && self.varies(value, &expansion.varying) {
-                expansion.varying.insert(name.symbol);
+            if expansion.in_set {
+                let axis = self.shape_axis(expansion, value);
+                if axis != u16::MAX {
+                    expansion
+                        .sources
+                        .insert(name.symbol, (value, param.ty, axis));
+                }
             }
             if let Some(constructor) = &mut expansion.constructor
                 && !param.constant
@@ -1093,11 +1099,6 @@ impl<T: TokenStream> Parser<'_, T> {
             self.issue(span, "prefab nesting limit reached");
             return;
         }
-        if expansion.count == MAX_ENTITIES {
-            self.issue(span, "scene expands to more than one million entities");
-            expansion.exhausted = true;
-            return;
-        }
         expansion.count += 1;
         if expansion.compact_entities + expansion.count as u64 > u64::from(u32::MAX) {
             self.issue(span, "scene exceeds entity handle capacity");
@@ -1624,10 +1625,7 @@ impl<T: TokenStream> Parser<'_, T> {
                             if end.saturating_sub(start) as usize
                                 > MAX_ITERATIONS - expansion.iterations
                             {
-                                self.issue(
-                                    var.span,
-                                    "scene expands to more than one million loop iterations",
-                                );
+                                self.issue(var.span, ITERATION_LIMIT_MESSAGE);
                                 expansion.exhausted = true;
                                 return;
                             }
@@ -1667,10 +1665,7 @@ impl<T: TokenStream> Parser<'_, T> {
                             return;
                         }
                         if expansion.iterations > MAX_ITERATIONS {
-                            self.issue(
-                                var.span,
-                                "scene expands to more than one million loop iterations",
-                            );
+                            self.issue(var.span, ITERATION_LIMIT_MESSAGE);
                             expansion.exhausted = true;
                             return;
                         }
@@ -1680,9 +1675,11 @@ impl<T: TokenStream> Parser<'_, T> {
                         inner
                             .bindings
                             .insert(var.symbol, self.substitute(value, &scope.bindings));
-                        expansion.expand_loop_depth += 1;
+                        // A rejected outer range can still contain compact inner ranges.
+                        let depth = usize::from(!self.expanded_ranges.contains(&var.span));
+                        expansion.expand_loop_depth += depth;
                         self.items(expansion, entities, children, &inner);
-                        expansion.expand_loop_depth -= 1;
+                        expansion.expand_loop_depth -= depth;
                     }
                 }
             }
@@ -1702,13 +1699,16 @@ impl<T: TokenStream> Parser<'_, T> {
             unreachable!()
         };
         let span = var.span;
-        let mut vars: Vec<Symbol> = Vec::new();
+        let mut vars: Vec<Name> = Vec::new();
         let mut ranges = Vec::new();
         let mut nest = std::slice::from_ref(item);
-        let mut loop_bindings = scope.bindings.clone();
         while let [Item::Repeat(var, Iteration::Range(from, to), children)] = nest {
-            let outer = vars.iter().copied().collect();
-            if vars.contains(&var.symbol) || self.varies(*from, &outer) || self.varies(*to, &outer)
+            if self.expanded_ranges.contains(&var.span)
+                || vars.iter().any(|outer| {
+                    outer.symbol == var.symbol
+                        || self.mentions(*from, outer.symbol)
+                        || self.mentions(*to, outer.symbol)
+                })
             {
                 break;
             }
@@ -1720,7 +1720,7 @@ impl<T: TokenStream> Parser<'_, T> {
             if end <= start {
                 return true;
             }
-            vars.push(var.symbol);
+            vars.push(*var);
             ranges.push((start, end));
             nest = children;
         }
@@ -1740,6 +1740,42 @@ impl<T: TokenStream> Parser<'_, T> {
         if count == 1 {
             return false;
         }
+        // A cut on the leading axis preserves source order, including all
+        // inner iterations. Singleton slices become ordinary declarations.
+        let axis = ranges.iter().position(|&(lo, hi)| hi - lo > 1).unwrap();
+        let (mut lo, end) = ranges[axis];
+        let mut cuts = self.splits.get(&span).cloned().unwrap_or_default();
+        cuts.retain(|&cut| lo < cut && cut < end);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for hi in cuts.into_iter().chain([end]) {
+            ranges[axis] = (lo, hi);
+            self.instance_slice(
+                expansion,
+                entities,
+                nest,
+                scope,
+                (span, hi - lo > 1),
+                vars.clone(),
+                ranges.clone(),
+            );
+            lo = hi;
+        }
+        true
+    }
+
+    fn instance_slice(
+        &mut self,
+        expansion: &mut Expansion,
+        entities: &mut Vec<Entity>,
+        nest: &[Item],
+        scope: &Scope,
+        (span, leading): (Span, bool),
+        mut vars: Vec<Name>,
+        mut ranges: Vec<(u32, u32)>,
+    ) {
+        let mut loop_bindings = scope.bindings.clone();
+        let count = ranges.iter().map(|&(lo, hi)| hi - lo).product::<u32>();
         let mut axis = 0;
         vars.retain(|var| {
             let (start, end) = ranges[axis];
@@ -1747,9 +1783,9 @@ impl<T: TokenStream> Parser<'_, T> {
             if end - start != 1 {
                 return true;
             }
-            let span = self.ast.symbols[var.index()];
+            let span = self.ast.symbols[var.symbol.index()];
             let number = self.node(span, Expr::Number(Number::Generated(start)));
-            loop_bindings.insert(*var, number);
+            loop_bindings.insert(var.symbol, number);
             false
         });
         ranges.retain(|&(start, end)| end - start != 1);
@@ -1757,13 +1793,13 @@ impl<T: TokenStream> Parser<'_, T> {
         expansion.slots += vars.len();
         if expansion.slots > usize::from(u16::MAX) {
             self.ast.expanded_ranges.push(span);
-            return true;
+            return;
         }
         for (offset, (&var, &(value, _))) in vars.iter().zip(&ranges).enumerate() {
             let slot = (first_slot + offset) as u16;
-            let span = self.ast.symbols[var.index()];
+            let span = self.ast.symbols[var.symbol.index()];
             let number = self.node(span, Expr::Number(Number::Iteration { slot, value }));
-            loop_bindings.insert(var, number);
+            loop_bindings.insert(var.symbol, number);
         }
         let inner = Scope {
             kind: scope.kind,
@@ -1773,14 +1809,25 @@ impl<T: TokenStream> Parser<'_, T> {
             bindings: loop_bindings,
         };
         let start = entities.len();
+        let parameters = self.ast.declarations.len();
+        expansion.domain = ranges
+            .first()
+            .filter(|_| leading)
+            .map(|&(lo, hi)| (span, first_slot as u16, lo, hi));
         expansion.in_set = true;
-        expansion.varying_shape = false;
+        expansion.shape_axis = u16::MAX;
         self.items(expansion, entities, nest, &inner);
         expansion.in_set = false;
-        expansion.varying.clear();
-        if expansion.varying_shape {
-            self.ast.expanded_ranges.push(span);
-            return true;
+        expansion.sources.clear();
+        expansion.domain = None;
+        if expansion.shape_axis != u16::MAX {
+            // Peel only the dependent suffix. Its variants stay inside one
+            // template shared by the independent prefix, in iteration order.
+            let axis = usize::from(expansion.shape_axis).saturating_sub(first_slot);
+            self.ast
+                .expanded_ranges
+                .push(if axis == 0 { span } else { vars[axis].span });
+            return;
         }
         let nodes = entities.len() - start;
         // The template consumes the expansion budget once. Logical slots
@@ -1788,17 +1835,17 @@ impl<T: TokenStream> Parser<'_, T> {
         expansion.compact_entities += u64::from(count - 1) * nodes as u64;
         if expansion.compact_entities + expansion.count as u64 > u64::from(u32::MAX) {
             self.issue(span, "scene exceeds entity handle capacity");
-            return true;
+            return;
         }
-        if nodes != 0 {
+        if nodes != 0 && count > 1 {
             expansion.sets.push(InstanceSet {
                 span,
                 ranges,
                 first_slot: first_slot as u16,
+                parameters: parameters..self.ast.declarations.len(),
                 declarations: start..entities.len(),
             });
         }
-        true
     }
 
     fn anonymous_base(&self, expansion: &Expansion, scene: &Scene) -> bool {
@@ -1824,31 +1871,150 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    fn varies(&self, id: ExprId, names: &std::collections::HashSet<Symbol>) -> bool {
+    // Follow generated aliases without discarding the typed globals used by
+    // semantic checking. A positional field uses its declared ordinal.
+    fn projection(&self, expansion: &Expansion, base: ExprId, field: Symbol) -> Option<ExprId> {
+        let mut base = base;
+        let mut owner = None;
+        loop {
+            match self.ast.expression(base).kind {
+                Expr::Group(inner) => base = inner,
+                Expr::Name(name) => {
+                    let &(value, ty, _) = expansion.sources.get(&name.symbol)?;
+                    base = value;
+                    owner = Some(ty.name);
+                }
+                Expr::Record { ty, fields } => {
+                    let values = self.ast.values(fields);
+                    if let Some(value) = values
+                        .iter()
+                        .find(|f| f.name.is_some_and(|n| n.symbol == field))
+                    {
+                        return Some(value.value);
+                    }
+                    let fields = *expansion.records.get(&ty.or(owner)?.symbol)?;
+                    let index = self
+                        .ast
+                        .fields(fields)
+                        .iter()
+                        .position(|f| f.name.symbol == field)?;
+                    return values
+                        .get(index)
+                        .filter(|v| v.name.is_none())
+                        .map(|v| v.value);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Earliest loop slot read by the expression. MAX means invariant.
+    /// Unsupported expressions conservatively depend on the entire nest.
+    fn shape_axis(&self, expansion: &Expansion, id: ExprId) -> u16 {
+        let axis = |id| self.shape_axis(expansion, id);
+        let binding = |name: Name| {
+            expansion
+                .sources
+                .get(&name.symbol)
+                .map_or(u16::MAX, |v| v.2)
+        };
         match self.ast.expression(id).kind {
-            Expr::Number(number) => matches!(number, Number::Iteration { .. }),
-            Expr::Name(name) => names.contains(&name.symbol),
-            Expr::Bool(_) => false,
-            Expr::Group(v) | Expr::Unary { arg: v, .. } | Expr::Cast { value: v, .. } => {
-                self.varies(v, names)
+            Expr::Number(Number::Iteration { slot, .. }) => slot,
+            Expr::Number(_) | Expr::Bool(_) => u16::MAX,
+            Expr::Name(name) => binding(name),
+            Expr::Member { base, field } => axis(
+                self.projection(expansion, base, field.symbol)
+                    .unwrap_or(base),
+            ),
+            Expr::Group(v) | Expr::Unary { arg: v, .. } | Expr::Cast { value: v, .. } => axis(v),
+            Expr::Access {
+                base,
+                key: WorldKey::Component(name),
+            } => axis(base).min(binding(name)),
+            Expr::Binary { left, right, .. }
+            | Expr::Index {
+                base: left,
+                index: right,
             }
-            Expr::Member { base, .. } => self.varies(base, names),
-            Expr::Binary { left, right, .. } => {
-                self.varies(left, names) || self.varies(right, names)
-            }
-            Expr::Call { args, .. } => self.ast.args(args).iter().any(|&v| self.varies(v, names)),
+            | Expr::Repeat {
+                value: left,
+                count: right,
+            } => axis(left).min(axis(right)),
+            Expr::If {
+                condition,
+                then,
+                otherwise,
+            } => axis(condition).min(axis(then)).min(axis(otherwise)),
+            Expr::Call { args, .. } | Expr::Array(args) => self
+                .ast
+                .args(args)
+                .iter()
+                .copied()
+                .map(axis)
+                .min()
+                .unwrap_or(u16::MAX),
             Expr::Record { fields, .. } => self
                 .ast
                 .values(fields)
                 .iter()
-                .any(|v| self.varies(v.value, names)),
-            Expr::String(parts) => {
-                self.ast.parts(parts).iter().any(
-                    |part| matches!(part, StringPart::Interpolation(v) if self.varies(*v, names)),
-                )
-            }
-            _ => true,
+                .map(|f| axis(f.value))
+                .min()
+                .unwrap_or(u16::MAX),
+            Expr::String(parts) => self
+                .ast
+                .parts(parts)
+                .iter()
+                .map(|part| match part {
+                    StringPart::Interpolation(v) => axis(*v),
+                    StringPart::Text(_) => u16::MAX,
+                })
+                .min()
+                .unwrap_or(u16::MAX),
+            _ => 0,
         }
+    }
+
+    // Only split exact integer comparisons. Leave evaluation and diagnostics
+    // to SceneConstants even when the outcome is constant across the slice.
+    fn partition_condition(&mut self, expansion: &Expansion, expr: ExprId) -> bool {
+        let Some((span, first, lo, hi)) = expansion.domain else {
+            return false;
+        };
+        let Expr::Binary { op, left, right } = self.ast.expression(expr).kind else {
+            return false;
+        };
+        let mut axis = left;
+        while let Expr::Name(name) = self.ast.expression(axis).kind {
+            let Some(&(value, ty, _)) = expansion.sources.get(&name.symbol) else {
+                return false;
+            };
+            if !self.is(ty.name, "u32") {
+                return false;
+            }
+            axis = value;
+        }
+        let Expr::Number(Number::Iteration { slot, .. }) = self.ast.expression(axis).kind else {
+            return false;
+        };
+        let Some(limit) = self.known_bound(expansion, right) else {
+            return false;
+        };
+        if first != slot || hi - 1 > i32::MAX as u32 {
+            return false;
+        }
+        let after = limit.saturating_add(1);
+        let cuts = match op {
+            Binary::Less | Binary::GreaterEqual => [limit, limit],
+            Binary::LessEqual | Binary::Greater => [after, after],
+            Binary::Equal | Binary::NotEqual => [limit, after],
+            _ => return false,
+        };
+        for cut in cuts {
+            if lo < cut && cut < hi {
+                self.new_splits.push((span, cut));
+            }
+        }
+        true
     }
 
     fn scene_array_items(
@@ -1908,9 +2074,13 @@ impl<T: TokenStream> Parser<'_, T> {
         bindings: &Bindings,
     ) -> Option<bool> {
         let expr = self.substitute(expr, bindings);
-        if expansion.in_set && self.varies(expr, &expansion.varying) {
+        if expansion.in_set
+            && let axis = self.shape_axis(expansion, expr)
+            && axis != u16::MAX
+            && !self.partition_condition(expansion, expr)
+        {
             // Instances choose different items.
-            expansion.varying_shape = true;
+            expansion.shape_axis = expansion.shape_axis.min(axis);
             return None;
         }
         if let Some(value) = expansion.conditions.get(&expr) {
@@ -1938,9 +2108,12 @@ impl<T: TokenStream> Parser<'_, T> {
         bindings: &Bindings,
     ) -> Option<u32> {
         let expr = self.substitute(expr, bindings);
-        if expansion.in_set && self.varies(expr, &expansion.varying) {
+        if expansion.in_set
+            && let axis = self.shape_axis(expansion, expr)
+            && axis != u16::MAX
+        {
             // Instances have different shapes.
-            expansion.varying_shape = true;
+            expansion.shape_axis = expansion.shape_axis.min(axis);
             return None;
         }
         if let Some(bound) = self.known_bound(expansion, expr) {

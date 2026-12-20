@@ -281,7 +281,7 @@ fn plan(
             if anchor == Some(index) {
                 break;
             }
-            let varying = set.varying.iter().any(|value| value.entry == entry);
+            let varying = set.varying.binary_search_by_key(&entry, |v| v.entry).ok();
             let id = match data.key {
                 StaticKey::Component(id) => id,
                 StaticKey::Pair(id, target) => {
@@ -296,12 +296,12 @@ fn plan(
                 return None;
             }
             let role = engine.resources.contains_key(&id);
-            if varying && role && id != transform {
+            if varying.is_some() && role && id != transform {
                 return None;
             }
             if id == transform {
                 local = Some((
-                    entry,
+                    varying,
                     Pose::read(&hir.constants, &hir.constant_fields, data.value?),
                 ));
             } else if let Some(mesh) = engine.meshes.iter().position(|&mesh| mesh == Some(id)) {
@@ -382,8 +382,7 @@ fn plan(
             }
         }
         let pose = local.map_or_else(Pose::default, |(_, pose)| pose);
-        let columns =
-            local.and_then(|(entry, _)| set.varying.iter().find(|value| value.entry == entry));
+        let columns = local.and_then(|(index, _)| index.map(|i| &set.varying[i]));
         let node = match parent {
             None => {
                 let mut cells = Cells {

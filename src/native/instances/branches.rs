@@ -189,14 +189,14 @@ impl Index {
             return;
         };
         let offsets: HashMap<_, _> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let varying: HashSet<_> = set.varying.iter().map(|v| v.entry).collect();
+        let varying = |entry| set.varying.binary_search_by_key(&entry, |v| v.entry).ok();
         let mut nodes = vec![Branch::default(); ids.len()];
         let mut order = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
             let mut blocked = self.observed(hir, id);
             let mut parent = None;
             let mut local = Pose::default();
-            let mut variable = false;
+            let mut variable = None;
             for (entry, data) in entries(hir, id) {
                 match data.key {
                     StaticKey::Pair(key, target) if Some(key) == engine.parent => {
@@ -210,10 +210,10 @@ impl Index {
                             continue;
                         };
                         local = Pose::read(&hir.constants, &hir.constant_fields, value);
-                        variable = varying.contains(&entry);
+                        variable = varying(entry);
                     }
                     StaticKey::Component(key) => {
-                        blocked |= varying.contains(&entry)
+                        blocked |= varying(entry).is_some()
                             || !(engine.meshes.contains(&Some(key))
                                 || [
                                     engine.color,
@@ -233,7 +233,7 @@ impl Index {
             nodes[i].local = local;
             nodes[i].variable = variable;
             nodes[i].blocked = blocked;
-            nodes[i].fixed = !blocked && !variable;
+            nodes[i].fixed = !blocked && variable.is_none();
             // Keep stationary geometry in the ordinary cached mesh pass.
             nodes[i].moving = blocked
                 && (self.written.contains(&id)
@@ -322,9 +322,7 @@ impl Index {
                     continue;
                 }
                 let [cells] = staged.as_slice() else { continue };
-                if !cells.lights.is_empty()
-                    || cells.leaves.len() < 2
-                    || !local_group(&cells.leaves)
+                if !cells.lights.is_empty() || cells.leaves.len() < 2 || !local_group(&cells.leaves)
                 {
                     continue;
                 }
@@ -431,7 +429,7 @@ impl Index {
             let [cells] = staged.as_mut_slice() else {
                 continue;
             };
-            if !cells.lights.is_empty() || placement(hir, set, ids, &nodes, i, cells).is_none() {
+            if !cells.lights.is_empty() || placement(set, &nodes, i, cells).is_none() {
                 continue;
             }
             // A sparse cell submits every leaf as soon as its bound enters
@@ -531,7 +529,7 @@ struct Branch {
     child: Option<usize>,
     sibling: Option<usize>,
     local: Pose,
-    variable: bool,
+    variable: Option<usize>,
     fixed: bool,
     moving: bool,
     blocked: bool,
@@ -543,14 +541,7 @@ struct Branch {
 
 // Compose stationary ancestors from the top down. A varying translation
 // remains symbolic, with each successive offset added in hierarchy order.
-fn placement(
-    hir: &Hir,
-    set: &InstanceSet,
-    ids: &[usize],
-    nodes: &[Branch],
-    root: usize,
-    cells: &mut Cells,
-) -> Option<()> {
+fn placement(set: &InstanceSet, nodes: &[Branch], root: usize, cells: &mut Cells) -> Option<()> {
     use crate::ir::SceneExpr;
     if nodes[root].parent.is_none() {
         return Some(());
@@ -564,9 +555,8 @@ fn placement(
     }
     let top = path.pop()?;
     let mut world = nodes[top].local;
-    if nodes[top].variable {
-        let range = &hir.declarations[ids[top]].initial_entries;
-        let input = set.varying.iter().find(|v| range.contains(&v.entry))?;
+    if let Some(index) = nodes[top].variable {
+        let input = &set.varying[index];
         if input.expressions.len() == 10 {
             if input.expressions[3..]
                 .iter()
@@ -580,8 +570,8 @@ fn placement(
                 }
             }
         } else if input.columns.len() == 10 && set.count <= 32 {
-            // A second varying payload can force a small domain into scalar
-            // columns even if the ancestor itself only translates.
+            // A translation outside the symbolic subset can still be checked
+            // exhaustively on small domains.
             let varying = |col: &Vec<u64>| col.iter().any(|&v| v != col[0]);
             if input.columns[3..].iter().any(varying) {
                 return None;
@@ -597,7 +587,7 @@ fn placement(
         }
     }
     while let Some(i) = path.pop() {
-        if nodes[i].variable || world.scale.contains(&0.) {
+        if nodes[i].variable.is_some() || world.scale.contains(&0.) {
             return None;
         }
         let local = nodes[i].local;

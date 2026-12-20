@@ -214,7 +214,7 @@ impl Gen<'_> {
         if sets.is_empty() {
             return;
         }
-        let mut items = Vec::new();
+        let mut leaves = Vec::new();
         let mut groups = Vec::new();
         let mut lights = Vec::new();
         let mut light_count = 0u32;
@@ -242,18 +242,7 @@ impl Gen<'_> {
                 for leaf in chunk {
                     let [x, y, z] = leaf.pose.position;
                     bounds = bounds.max((x * x + y * y + z * z).sqrt() + radius(leaf));
-                    let [r, g, b] = leaf.color.map(linear);
-                    floats(&mut items, &leaf.pose.position);
-                    items.extend(half_pair(r, g).to_le_bytes());
-                    floats(&mut items, &leaf.pose.rotation);
-                    floats(&mut items, &leaf.pose.scale);
-                    items.extend(half_pair(b, 1.).to_le_bytes());
-                    if effects & Engine::BLOOM != 0 {
-                        let [r, g, b] = leaf.bloom.color.map(linear);
-                        items.extend(half_pair(r, g).to_le_bytes());
-                        items.extend(half_pair(b, leaf.bloom.intensity).to_le_bytes());
-                        items.extend([0; 8]);
-                    }
+                    leaves.push(*leaf);
                 }
                 leaf_count += chunk.len() as u32;
                 group_count += 1;
@@ -461,10 +450,41 @@ impl Gen<'_> {
             self.table_global("eng_routes", U32, &data, true);
         }
         let axes = (!axes.is_empty()).then(|| self.table_global("eng_axes", U8, &axes, true));
-        if items.is_empty() {
-            let size = if effects & Engine::BLOOM != 0 { 64 } else { 48 };
-            items.resize(size, 0);
-        }
+        // Group order is fixed before packing, so workers need no shared
+        // append cursor. The zero tail of a bloom record is GPU padding.
+        let bloom = effects & Engine::BLOOM != 0;
+        let stride = if bloom { 64 } else { 48 };
+        let mut items = vec![0; stride * leaves.len().max(1)];
+        super::super::data::fill_rows(&mut items[..stride * leaves.len()], stride, |i, out| {
+            let leaf = leaves[i];
+            let [r, g, b] = leaf.color.map(linear);
+            let mut words = out.chunks_exact_mut(4);
+            for &v in &leaf.pose.position {
+                words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+            }
+            words
+                .next()
+                .unwrap()
+                .copy_from_slice(&half_pair(r, g).to_le_bytes());
+            for &v in leaf.pose.rotation.iter().chain(&leaf.pose.scale) {
+                words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+            }
+            words
+                .next()
+                .unwrap()
+                .copy_from_slice(&half_pair(b, 1.).to_le_bytes());
+            if bloom {
+                let [r, g, b] = leaf.bloom.color.map(linear);
+                words
+                    .next()
+                    .unwrap()
+                    .copy_from_slice(&half_pair(r, g).to_le_bytes());
+                words
+                    .next()
+                    .unwrap()
+                    .copy_from_slice(&half_pair(b, leaf.bloom.intensity).to_le_bytes());
+            }
+        });
         if groups.is_empty() {
             groups.resize(24, 0);
         }

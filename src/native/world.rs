@@ -35,10 +35,18 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Copies {
+    pub start: usize,
+    pub width: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) struct Column {
     pub component: DeclId,
     pub values: Vec<ConstantId>,
+    pub copies: Vec<Copies>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,8 +129,26 @@ impl World {
                 // A fixed-shape loop cannot change table membership.
                 let template = world.location(instance.template);
                 let storage = &mut world.tables[template.table];
-                for column in &mut storage.columns {
-                    column.values.push(column.values[template.row as usize]);
+                // The first repeated row of each table closes its template.
+                // Reserve all copies at once and double the initialized prefix.
+                let at = storage.entities.len();
+                if storage
+                    .columns
+                    .first()
+                    .is_some_and(|col| col.values.len() == at)
+                {
+                    let start = template.row as usize;
+                    let width = at - start;
+                    let end = start + width * instance.copies();
+                    for column in &mut storage.columns {
+                        column.copies.push(Copies { start, width, end });
+                        let values = &mut column.values;
+                        values.reserve(end - at);
+                        while values.len() < end {
+                            let n = (values.len() - start).min(end - values.len());
+                            values.extend_from_within(start..start + n);
+                        }
+                    }
                 }
                 for (entry, value) in instance.patches() {
                     if let StaticKey::Component(key) = hir.initial_entries[entry as usize].key {
@@ -185,6 +211,7 @@ impl World {
                 .then_some(Column {
                     component,
                     values: Vec::new(),
+                    copies: Vec::new(),
                 })
             })
             .collect();

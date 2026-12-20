@@ -57,7 +57,7 @@ impl<'a> Encoder<'a> {
         &self,
         output: &mut Vec<u8>,
         ty: Type,
-        values: &[ConstantId],
+        column: &crate::native::world::Column,
         field: Option<usize>,
     ) -> Option<()> {
         let layout = self.layouts.get(ty);
@@ -65,8 +65,9 @@ impl<'a> Encoder<'a> {
             return None;
         }
         let stride = layout.size as usize;
+        let values = &column.values;
         output.resize(stride.checked_mul(values.len())?, 0);
-        fill_rows(output, stride, |row, bytes| {
+        let encode = |row: usize, bytes: &mut [u8]| {
             let mut value = values[row];
             if let Some(offset) = field {
                 let Constant::Record { ref fields, .. } = self.constants[value.index()] else {
@@ -75,6 +76,31 @@ impl<'a> Encoder<'a> {
                 value = self.fields[fields.start as usize + offset];
             }
             self.write(bytes, value, ty);
+        };
+        // Encode the first copy in target layout. Each worker can read that
+        // immutable prefix while writing its own range of subsequent copies.
+        let mut cursor = 0;
+        for &run in &column.copies {
+            let first = run.start + run.width;
+            fill_rows(
+                &mut output[cursor * stride..first * stride],
+                stride,
+                |i, bytes| encode(cursor + i, bytes),
+            );
+            let (template, copies) =
+                output[run.start * stride..run.end * stride].split_at_mut(run.width * stride);
+            fill_rows(copies, stride, |i, bytes| {
+                let local = i % run.width;
+                if values[first + i] == values[run.start + local] {
+                    bytes.copy_from_slice(&template[local * stride..(local + 1) * stride]);
+                } else {
+                    encode(first + i, bytes);
+                }
+            });
+            cursor = run.end;
+        }
+        fill_rows(&mut output[cursor * stride..], stride, |i, bytes| {
+            encode(cursor + i, bytes)
         });
         Some(())
     }
