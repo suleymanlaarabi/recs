@@ -1,2 +1,16 @@
-/target
+# Rust build output
+target/
+
+# RECS and native build output
+.recs-*/
+*.o
+a.out
 /main.c
+/aa.c
+/scenes/port-soleil/main
+
+# Local temporary files
+*.tmp
+*.swp
+*~
+.DS_Store
