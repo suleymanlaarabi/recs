@@ -72,7 +72,9 @@ impl Mesh {
             [0., 0., 1.],
             [0., 0., -1.],
         ];
-        for (face, normal) in axes.into_iter().enumerate() {
+        // The camera pass can use the first three faces and select signs per instance.
+        for face in [0, 2, 4, 1, 3, 5] {
+            let normal = axes[face];
             let a = axes[(face + 2) % 6];
             let b = [
                 normal[1] * a[2] - normal[2] * a[1],

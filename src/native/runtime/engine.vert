@@ -19,10 +19,10 @@ layout(set = 1, binding = 0, std140) uniform View {
     mat4 projection_view;
     vec4 light_direction;
     vec4 light_color;
-    vec4 background;
+    vec4 eye_or_clear;
 };
 layout(set = 1, binding = 1, std140) uniform Draw {
-    uint first_leaf, leaf_count, first_visible;
+    uint first_leaf, leaf_count, first_visible, box;
 #if LOCAL
     uvec2 layers;
 #endif
@@ -49,10 +49,10 @@ vec3 rotate(vec4 q, vec3 v) {
 
 void main() {
 #if !DEPTH
-    if (background.w > 0) {
+    if (eye_or_clear.w > 0) {
         vec2 point = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
         gl_Position = vec4(point * 2 - 1, 0, 1);
-        lit_color = background.rgb;
+        lit_color = eye_or_clear.rgb;
 #if LOCAL || SHADOW
         world_normal = vec3(0);
         world_position = vec3(0);
@@ -68,24 +68,44 @@ void main() {
 #endif
 
     uint instance = uint(gl_InstanceIndex);
-    Item leaf = leaves[first_leaf + instance % leaf_count];
-    Item cell = cells[visible[first_visible + instance / leaf_count]];
-    vec4 p = cell.rotation, q = leaf.rotation;
-    vec4 rotation = vec4(p.w * q.xyz + q.w * p.xyz + cross(p.xyz, q.xyz), p.w * q.w - dot(p.xyz, q.xyz));
-    vec3 scale = cell.scale * leaf.scale;
-    vec3 world = cell.position + rotate(p, cell.scale * leaf.position)
-        + rotate(rotation, scale * (position.xyz * 0.5));
+    // Leaf zero is the identity for ordinary ECS meshes. This branch is
+    // uniform across the draw and skips both integer divisions and composition.
+    Item item;
+    vec4 rotation;
+    vec3 scale, center;
+    if (first_leaf == 0) {
+        item = cells[visible[first_visible + instance]];
+        rotation = item.rotation;
+        scale = item.scale;
+        center = item.position;
+    } else {
+        item = leaves[first_leaf + instance % leaf_count];
+        Item cell = cells[visible[first_visible + instance / leaf_count]];
+        vec4 p = cell.rotation, q = item.rotation;
+        rotation = vec4(p.w * q.xyz + q.w * p.xyz + cross(p.xyz, q.xyz), p.w * q.w - dot(p.xyz, q.xyz));
+        scale = cell.scale * item.scale;
+        center = cell.position + rotate(p, cell.scale * item.position);
+    }
+    vec3 vertex = position.xyz;
+#if !DEPTH
+    vec3 axis = surface_normal.xyz;
+    vec3 normal = normalize(rotate(rotation, axis / scale));
+    // At most one face of each opposite pair can face the eye. Reverse
+    // both the normal and first tangent to preserve the mesh winding.
+    if (box != 0 && dot(normal, eye_or_clear.xyz - center) < 0) {
+        vertex *= 1 - 2 * (axis + axis.zxy);
+        normal = -normal;
+    }
+#endif
+    vec3 world = center + rotate(rotation, scale * (vertex * 0.5));
     gl_Position = projection_view * vec4(world, 1);
 #if !DEPTH
-    vec2 ba = unpackHalf2x16(leaf.color_ba);
-    vec3 color = ba.y > 0 ? vec3(unpackHalf2x16(leaf.color_rg), ba.x)
-        : vec3(unpackHalf2x16(cell.color_rg), unpackHalf2x16(cell.color_ba).x);
+    vec3 color = vec3(unpackHalf2x16(item.color_rg), unpackHalf2x16(item.color_ba).x);
 #if LOCAL || SHADOW
     world_position = world;
-    world_normal = normalize(rotate(rotation, surface_normal.xyz / scale));
+    world_normal = normal;
     lit_color = color;
 #else
-    vec3 normal = normalize(rotate(rotation, surface_normal.xyz / scale));
     float diffuse = max(dot(normal, light_direction.xyz), 0);
     lit_color = color * (vec3(light_direction.w) + light_color.rgb * diffuse);
 #endif
@@ -93,7 +113,7 @@ void main() {
     mesh_layers = layers;
 #endif
 #if GLOW
-    uvec2 packed_glow = ba.y > 0 ? leaf.bloom.xy : cell.bloom.xy;
+    uvec2 packed_glow = item.bloom.xy;
     vec2 bloom_bi = unpackHalf2x16(packed_glow.y);
     emission = vec4(vec3(unpackHalf2x16(packed_glow.x), bloom_bi.x) * bloom_bi.y, bloom_bi.y);
 #if !LOCAL && !SHADOW

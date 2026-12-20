@@ -38,6 +38,11 @@ typedef struct {
 typedef struct {
     SDL_GPUTexture *texture;
     eng_visibility visibility;
+#if ENG_HIERARCHY
+    SDL_GPUTexture *stationary;
+    uint64_t stationary_version;
+#endif
+    bool mirrored;
     float matrix[16];
     uint64_t geometry, layers;
 } eng_shadow_map;
@@ -407,8 +412,12 @@ static void eng_sun_projection(const eng_view *view, float near, float far, uint
     const float corner = 1 / sqrtf(1 + x_slope*x_slope + y_slope*y_slope);
     const float middle = fminf((near + far) / (2 * corner), far * corner);
     const float radius = sqrtf(middle*middle - 2*middle*far*corner + far*far);
-    const float half_width = radius * (1 + 4.0f / size);
-    const float step = 2 * half_width / size;
+    // A guard band on each side permits 64/128-texel camera steps.
+    // Expand the texture and projection together to preserve texel density.
+    const float nominal = size * (16.0f / 17.0f);
+    const float texel = 2 * radius * (1 + 4.0f / nominal) / nominal;
+    const float half_width = texel * size * 0.5f;
+    const float step = texel * (nominal / 16);
     const float z_span = half_width * 2;
     float camera[16];
     eng_rotation_matrix(view->transform.rotation, camera);
@@ -449,11 +458,31 @@ static bool eng_shadow_casters_changed(uint64_t version, uint64_t layers, const 
     return false;
 }
 
+static void eng_shadow_pass(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
+    const eng_visibility *visibility, const float *matrix, bool mirrored, bool load)
+{
+    SDL_GPUDepthStencilTargetInfo depth = {
+        .texture = target, .clear_depth = 1, .load_op = load ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = !load,
+    };
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, NULL, 0, &depth);
+    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_D16_UNORM, mirrored, ENG_DEPTH_PASS));
+    eng_bind_geometry(pass);
+    // Keep the vertex uniform layout shared with the geometry pass.
+    eng_uniforms uniforms = {0};
+    memcpy(uniforms.matrix, matrix, sizeof(uniforms.matrix));
+    SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof(uniforms));
+    eng_draw_view(commands, pass, visibility, 0, false);
+    SDL_EndGPURenderPass(pass);
+}
+
 static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map, const eng_frustum *frustum,
     const float *matrix, float focal, uint64_t layers, uint32_t size, bool mirrored)
 {
-    if (map->texture && map->layers == layers && !memcmp(map->matrix, matrix, sizeof(map->matrix))
-        && !eng_shadow_casters_changed(map->geometry, layers, frustum)) {
+    const bool aligned = map->texture && map->layers == layers && map->mirrored == mirrored
+        && !memcmp(map->matrix, matrix, sizeof(map->matrix));
+    if (aligned && !eng_shadow_casters_changed(map->geometry, layers, frustum)) {
         map->geometry = eng_caster_version;
         return;
     }
@@ -463,22 +492,31 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
     memcpy(map->matrix, matrix, sizeof(map->matrix));
     map->layers = layers;
     map->geometry = eng_caster_version;
-    eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, true);
-
-    SDL_GPUDepthStencilTargetInfo depth = {
-        .texture = map->texture, .clear_depth = 1, .load_op = SDL_GPU_LOADOP_CLEAR,
-        .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
-        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true,
-    };
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, NULL, 0, &depth);
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_D16_UNORM, mirrored, ENG_DEPTH_PASS));
-    eng_bind_geometry(pass);
-    // Keep the vertex uniform layout shared with the geometry pass.
-    eng_uniforms uniforms = {0};
-    memcpy(uniforms.matrix, matrix, sizeof(uniforms.matrix));
-    SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof(uniforms));
-    eng_draw_view(commands, pass, &map->visibility, 0);
-    SDL_EndGPURenderPass(pass);
+    map->mirrored = mirrored;
+    eng_selection selection = ENG_SHADOW_ALL;
+#if ENG_HIERARCHY
+    // Build a second depth image only after a sun projection has settled.
+    // Copy before drawing movers so hardware depth testing and PCF stay exact.
+    if ((aligned || map->stationary) && size >= 1024 && eng_mobile_count && eng_mobile_count < eng_instance_count / 2) {
+        if (!aligned || !map->stationary || map->stationary_version != eng_stationary_version) {
+            if (!map->stationary)
+                map->stationary = eng_effect_texture(SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+                    SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
+            eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, ENG_STATIONARY);
+            eng_shadow_pass(commands, map->stationary, &map->visibility, matrix, mirrored, false);
+            map->stationary_version = eng_stationary_version;
+        }
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        SDL_CopyGPUTextureToTexture(copy, &(SDL_GPUTextureLocation){.texture = map->stationary},
+            &(SDL_GPUTextureLocation){.texture = map->texture}, size, size, 1, true);
+        SDL_EndGPUCopyPass(copy);
+        selection = ENG_MOBILE;
+    } else {
+        map->stationary_version = 0;
+    }
+#endif
+    eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, selection);
+    eng_shadow_pass(commands, map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE);
 }
 
 static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *view,
@@ -495,7 +533,7 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
         for (unsigned i = 0; i < 2; ++i) {
             if (ends[i] <= starts[i])
                 continue;
-            const uint32_t size = i == 0 ? 1024 : 2048;
+            const uint32_t size = i == 0 ? 1088 : 2176;
             eng_frustum frustum = {0};
             eng_sun_projection(view, starts[i], ends[i], size, &frustum, shadow->matrices[i]);
             eng_render_shadow(commands, &effects->maps[i], &frustum, shadow->matrices[i],
@@ -631,6 +669,10 @@ static void eng_release_effects(eng_effect_view *effects)
     for (unsigned i = 0; i < 4; ++i) {
         if (effects->maps[i].texture)
             SDL_ReleaseGPUTexture(eng_device, effects->maps[i].texture);
+#if ENG_HIERARCHY
+        if (effects->maps[i].stationary)
+            SDL_ReleaseGPUTexture(eng_device, effects->maps[i].stationary);
+#endif
         eng_release_visibility(&effects->maps[i].visibility);
     }
 #endif
@@ -782,7 +824,7 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
     eng_bind_geometry(pass);
     eng_bind_effects(commands, pass, view, effects, features, 0, 0, false);
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-    eng_draw_view(commands, pass, visibility, features);
+    eng_draw_view(commands, pass, visibility, features, !mirrored);
     SDL_EndGPURenderPass(pass);
 #if ENG_EFFECTS & 56
     eng_surfaces(commands, targets[0], glow->depth, view, effects, features, 0, 0, false,

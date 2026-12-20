@@ -57,6 +57,15 @@ typedef struct {
 #endif
 } eng_draw;
 
+typedef struct {
+    float matrix[16];
+    eng_vec origin;
+    float side_x, side_y, limit_x, limit_y, near, far;
+#if ENG_EFFECTS & 2
+    float half_width;
+#endif
+} eng_frustum;
+
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
 typedef struct {
     SDL_GPUBuffer *visible, *cells;
@@ -64,6 +73,14 @@ typedef struct {
     uint32_t cell_capacity;
     uint32_t visible_capacity, visible_count;
     uint32_t *visible_rows;
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+    // Cached batch/LOD keys for stationary rows, in original draw order.
+    uint16_t *keys;
+    size_t key_capacity;
+    eng_frustum frustum;
+    float focal;
+    uint64_t layers, partition;
+#endif
     size_t row_capacity;
     eng_draw *draws;
     size_t draw_count, draw_capacity;
@@ -88,7 +105,7 @@ typedef struct {
 } eng_light;
 
 typedef struct {
-    float matrix[16], light_direction[4], light_color[4], background[4];
+    float matrix[16], light_direction[4], light_color[4], eye_or_clear[4];
 } eng_uniforms;
 
 typedef struct {
@@ -158,7 +175,8 @@ static eng_item *eng_items;
 // Retain a comparison image only for large scenes with repeated uploads.
 // Coalesce nearby edits and cap command count for scattered changes.
 typedef struct { uint32_t first, end; } eng_edit;
-static eng_edit eng_edits[128];
+enum { ENG_MAX_EDITS = 512 };
+static eng_edit eng_edits[ENG_MAX_EDITS];
 static unsigned eng_edit_count;
 static eng_item *eng_previous;
 static size_t eng_previous_count, eng_previous_capacity;
@@ -174,6 +192,14 @@ static eng_caster_change *eng_caster_changes;
 static size_t eng_caster_count, eng_caster_capacity, eng_next_caster_count;
 static size_t eng_caster_change_count, eng_caster_change_capacity;
 static uint64_t eng_caster_version;
+#if ENG_HIERARCHY
+// A row leaves the stationary depth cache on its first movement. A full
+// mesh pass can reorder rows and therefore starts a new partition.
+static uint8_t *eng_mobile;
+static uint32_t *eng_mobile_rows;
+static size_t eng_mobile_capacity, eng_mobile_count, eng_mobile_row_capacity;
+static uint64_t eng_stationary_version;
+#endif
 #endif
 #if ENG_EFFECTS & 1
 static eng_local_light *eng_local_lights;
@@ -224,7 +250,15 @@ static size_t eng_node_capacity, eng_update_capacity, eng_update_count;
 // Measurement builds print one line per second.
 static struct {
     uint64_t start, last, worst, cpu, triangles, instances, draws, frames;
+    uint64_t intervals[1024];
+    size_t samples;
 } eng_stats;
+
+static int eng_interval_order(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
 #endif
 
 static __attribute__((cold, noreturn)) void eng_error(const char *message)
@@ -335,12 +369,15 @@ static void eng_claim_window(eng_window *window)
 {
     if (!SDL_ClaimWindowForGPUDevice(eng_device, window->native))
         eng_sdl_error("cannot create Window swapchain");
+    SDL_GPUSwapchainComposition composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
 #if ENG_UI
-    if (SDL_WindowSupportsGPUSwapchainComposition(eng_device, window->native, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)
-        && !SDL_SetGPUSwapchainParameters(eng_device, window->native,
-            SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR, SDL_GPU_PRESENTMODE_VSYNC))
-        eng_sdl_error("cannot select a linear Window swapchain");
+    if (SDL_WindowSupportsGPUSwapchainComposition(eng_device, window->native, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR))
+        composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR;
 #endif
+    const SDL_GPUPresentMode mode = SDL_WindowSupportsGPUPresentMode(eng_device, window->native,
+        SDL_GPU_PRESENTMODE_MAILBOX) ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
+    if (!SDL_SetGPUSwapchainParameters(eng_device, window->native, composition, mode))
+        eng_sdl_error("cannot configure Window swapchain");
 }
 
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
@@ -1053,6 +1090,10 @@ static void eng_item_bloom(eng_item *item, eng_bloom bloom)
 static eng_bounds eng_pose_bounds(eng_pose pose)
 {
     const eng_vec p = pose.position, s = pose.scale;
+    // Keep hidden animated meshes in their packed slots. Zero projected
+    // radius excludes them from both camera and shadow draws.
+    if (!s.x || !s.y || !s.z)
+        return (eng_bounds){p.x, p.y, p.z, 0};
     return (eng_bounds){p.x, p.y, p.z, 0.5f * sqrtf(s.x*s.x + s.y*s.y + s.z*s.z)};
 }
 
@@ -1185,8 +1226,10 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
         eng_error("Mesh position and scale must be finite");
     const eng_vec s = pose.scale;
-    if (s.x == 0 || s.y == 0 || s.z == 0)
+#if !ENG_HIERARCHY
+    if (!s.x || !s.y || !s.z)
         return;
+#endif
     eng_item item = eng_pose_item(pose);
     eng_item_color(&item, color);
 #if ENG_EFFECTS & 4
@@ -1235,9 +1278,9 @@ ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t 
                 { ++eng_instance_count; return; }
             eng_previous[row] = item;
             if (eng_partial) {
-                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 12)
+                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 32)
                     eng_edits[eng_edit_count-1].end = row + 1;
-                else if (eng_edit_count < 128)
+                else if (eng_edit_count < ENG_MAX_EDITS)
                     eng_edits[eng_edit_count++] = (eng_edit){row, row+1};
                 else
                     eng_partial = false;
@@ -1373,6 +1416,16 @@ static void eng_stale_views(void)
         eng_views[i].stale = true;
 }
 
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+static void eng_mark_mobile(uint32_t row)
+{
+    eng_mobile[row] = 1;
+    eng_mobile_rows = eng_reserve(eng_mobile_rows, &eng_mobile_row_capacity,
+        eng_mobile_count + 1, sizeof(*eng_mobile_rows));
+    eng_mobile_rows[eng_mobile_count++] = row;
+}
+#endif
+
 ENG_API void eng_finish_meshes(void)
 {
 #if ENG_SCENE_INDEX
@@ -1390,14 +1443,32 @@ ENG_API void eng_finish_meshes(void)
     for (size_t i = eng_next_caster_count; i < eng_caster_count; ++i)
         eng_record_caster(&eng_casters[i]);
     eng_caster_count = eng_next_caster_count;
+#if ENG_HIERARCHY
+    ++eng_stationary_version;
+    eng_mobile_count = 0;
+    if (eng_device && eng_instance_count >= 4096) {
+        eng_mobile = eng_reserve(eng_mobile, &eng_mobile_capacity, eng_instance_count, 1);
+        memset(eng_mobile, 0, eng_instance_count);
+        // Preclassify movable leaves when the compiler proved that most
+        // transforms are immutable. This avoids late cache invalidations.
+#if ENG_COMPACT
+        for (size_t slot = 0; slot < eng_scene.node_count && slot < eng_ref_capacity; ++slot) {
+            const eng_instance_ref ref = eng_refs[slot];
+            if (ref.pass != eng_mesh_pass || !eng_nodes[slot].motion)
+                continue;
+            const uint32_t row = ref.instance - 1;
+            eng_mark_mobile(row);
+        }
+#endif
+    }
+#endif
 #endif
     eng_stale_views();
 }
 
 #if ENG_HIERARCHY
 // Rewrite only the pose of moved instances. Colors, batches and instance
-// order stay as the last full pass left them. A stale reference (a hidden
-// or new instance) or a scale that would hide an instance needs a full pass.
+// order stay as the last full pass left them. A stale reference needs a full pass.
 // The GPU copy can be patched only while the CPU copy of every item is kept.
 // A settled scene releases both, and a small one never keeps them.
 static bool eng_patchable(void)
@@ -1455,9 +1526,6 @@ ENG_API bool eng_patch_meshes(void)
         const uint32_t slot = eng_moved[i];
         if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
             return false;
-        const eng_vec s = eng_nodes[slot].world.scale;
-        if (s.x == 0 || s.y == 0 || s.z == 0)
-            return false;
     }
 #if ENG_EFFECTS & 2
     // Each moved caster records its old and new bounds.
@@ -1482,6 +1550,10 @@ ENG_API bool eng_patch_meshes(void)
 #endif
         eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
 #if ENG_EFFECTS & 2
+        if (device && eng_instance_count >= 4096 && !eng_mobile[row]) {
+            eng_mark_mobile(row);
+            ++eng_stationary_version;
+        }
         if (ref.caster) {
             eng_caster *caster = &eng_casters[ref.caster - 1];
             if (memcmp(&caster->pose, &pose, sizeof(pose))) {
@@ -1513,9 +1585,9 @@ ENG_API bool eng_patch_meshes(void)
         for (size_t word = 0; word < words && eng_partial; ++word) {
             for (uint64_t bits = eng_touched[word]; bits; bits &= bits - 1) {
                 const uint32_t row = (uint32_t)(word * 64 + (size_t)__builtin_ctzll(bits));
-                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 12)
+                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 32)
                     eng_edits[eng_edit_count-1].end = row + 1;
-                else if (eng_edit_count < 128)
+                else if (eng_edit_count < ENG_MAX_EDITS)
                     eng_edits[eng_edit_count++] = (eng_edit){row, row + 1};
                 else {
                     eng_partial = false;
@@ -1586,6 +1658,9 @@ static void eng_view_matrix(eng_view *view, uint32_t width, uint32_t height, boo
     float rotation[16];
     eng_rotation_matrix(view->transform.rotation, rotation);
     const eng_vec p = view->transform.position;
+    view->uniforms.eye_or_clear[0] = p.x;
+    view->uniforms.eye_or_clear[1] = p.y;
+    view->uniforms.eye_or_clear[2] = p.z;
     const float a = 1 / tanf(view->lens.fov * (3.14159265358979323846f / 360));
     const float b = a * (float)height / (float)width;
     view->focal_x = b;
@@ -1878,15 +1953,6 @@ static inline unsigned eng_level(float pixels)
         ++level;
     return level;
 }
-
-typedef struct {
-    float matrix[16];
-    eng_vec origin;
-    float side_x, side_y, limit_x, limit_y, near, far;
-#if ENG_EFFECTS & 2
-    float half_width;
-#endif
-} eng_frustum;
 
 static eng_frustum eng_view_frustum(const eng_view *view)
 {
@@ -2292,9 +2358,20 @@ static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
     return eng_row_scratch;
 }
 
+typedef enum { ENG_CAMERA, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
+
 static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
-                              uint64_t layers, eng_visibility *out, bool shadow)
+                              uint64_t layers, eng_visibility *out, eng_selection selection)
 {
+    const bool shadow = selection != ENG_CAMERA;
+    const uint32_t *subset = NULL;
+    size_t count = eng_instance_count;
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+    if (selection == ENG_MOBILE) {
+        subset = eng_mobile_rows;
+        count = eng_mobile_count;
+    }
+#endif
     uint32_t used = 0, *rows = NULL;
     out->draw_count = 0;
 #if ENG_EFFECTS & 4
@@ -2303,7 +2380,7 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
     eng_marks = eng_reserve(eng_marks, &eng_mark_capacity, eng_instance_count, sizeof(*eng_marks));
 
     eng_retained_count = 0;
-    for (size_t i = 0; i < eng_scene.set_count; ++i) {
+    for (size_t i = 0; selection != ENG_STATIONARY && i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
         eng_cell_cull cull = {.frustum = frustum, .set = set, .focal = focal};
         for (uint32_t group = set->first_group; group < set->last_group; ++group)
@@ -2358,23 +2435,63 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
         SDL_EndGPUCopyPass(pass);
     }
 
-    if (eng_instance_count) {
-        const size_t keys = eng_batch_count * ENG_LODS;
+    if (count) {
+        // Bucket front to back inside each draw, retaining one draw per
+        // batch and LOD. Leave space for the hidden sentinel in a 16-bit key.
+        const size_t batches = eng_batch_count * ENG_LODS;
+        const unsigned bins = !shadow && count >= 4096 && batches <= UINT16_MAX / 32 ? 32 : 1;
+        const size_t keys = batches * bins;
         static uint32_t *counts;
         static size_t count_capacity;
         counts = eng_reserve(counts, &count_capacity, keys, sizeof(*counts));
         memset(counts, 0, keys * sizeof(*counts));
         uint32_t total = 0;
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+        bool reuse = false;
+        const bool cache = !shadow && eng_mobile_count && eng_mobile_count < count / 2;
+        if (cache) {
+            reuse = out->partition == eng_stationary_version && out->layers == layers
+                && out->focal == focal && !memcmp(&out->frustum, frustum, sizeof(*frustum));
+            if (!reuse) {
+                out->keys = eng_reserve(out->keys, &out->key_capacity, count, sizeof(*out->keys));
+                memset(out->keys, 0xff, count * sizeof(*out->keys));
+                out->partition = eng_stationary_version;
+                out->layers = layers;
+                out->frustum = *frustum;
+                out->focal = focal;
+            }
+        }
+#elif ENG_SCENE_INDEX
+        const bool reuse = false;
+#endif
 #if ENG_SCENE_INDEX
-        eng_prepare_tree();
-        if (eng_base)
+        if (!subset && !reuse) eng_prepare_tree();
+        if (!subset && eng_base)
             eng_survivors = eng_reserve(eng_survivors, &eng_survivor_capacity, eng_instance_count, sizeof(*eng_survivors));
 #endif
-        for (size_t i = 0; i < eng_instance_count; ++i) {
+        for (size_t j = 0; j < count; ++j) {
 #if ENG_SCENE_INDEX
-            if (eng_base && !(i & 7)) {
-                i = eng_next_block(frustum, eng_tree, eng_base, i, eng_instance_count);
-                if (i == eng_instance_count) break;
+            if (!subset && !reuse && eng_base && !(j & 7)) {
+                j = eng_next_block(frustum, eng_tree, eng_base, j, count);
+                if (j == count) break;
+            }
+#endif
+            const size_t i = subset ? subset[j] : j;
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+            if (reuse && !eng_mobile[i]) {
+                const uint16_t key = eng_marks[i] = out->keys[i];
+                if (key != ENG_HIDDEN) {
+#if ENG_SCENE_INDEX
+                    if (eng_base) eng_survivors[total] = (uint32_t)i;
+#endif
+                    ++counts[key];
+                    ++total;
+                }
+                continue;
+            }
+            if (selection == ENG_STATIONARY && eng_mobile[i]) {
+                eng_marks[i] = ENG_HIDDEN;
+                continue;
             }
 #endif
             const eng_bounds bounds = eng_instance_bounds[i];
@@ -2385,18 +2502,27 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
             if (depth < 0 || pixels < 0.5f || !(eng_batches[batch].layers & layers)
                 || (shadow && !eng_batches[batch].casts))
                 continue;
-            eng_marks[i] = (uint16_t)(batch * ENG_LODS + eng_level(pixels));
+            const unsigned bin = bins == 1 ? 0 : (unsigned)fminf(31, 32 * (depth / (depth + 32)));
+            eng_marks[i] = (uint16_t)((batch * ENG_LODS + eng_level(pixels)) * bins + bin);
 #if ENG_SCENE_INDEX
-            if (eng_base) eng_survivors[total] = (uint32_t)i;
+            if (!subset && eng_base) eng_survivors[total] = (uint32_t)i;
+#endif
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+            if (cache && !reuse) out->keys[i] = eng_marks[i];
 #endif
             ++counts[eng_marks[i]];
             ++total;
         }
         if (total) {
             rows = eng_visible_rows(used, total);
-            for (size_t key = 0; key < keys; ++key) {
-                const uint32_t count = counts[key];
-                counts[key] = used;
+            for (size_t key = 0; key < batches; ++key) {
+                uint32_t count = 0;
+                for (unsigned bin = 0; bin < bins; ++bin) {
+                    const size_t index = key * bins + bin;
+                    const uint32_t n = counts[index];
+                    counts[index] = used + count;
+                    count += n;
+                }
                 if (count) {
                     const eng_batch *batch = &eng_batches[key / ENG_LODS];
                     eng_push_draw(out, (eng_draw){0, 1, used, count, batch->mesh,
@@ -2412,16 +2538,18 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
                 used += count;
             }
 #if ENG_SCENE_INDEX
-            if (eng_base) {
+            if (!subset && eng_base) {
                 for (uint32_t j = 0; j < total; ++j) {
                     const uint32_t i = eng_survivors[j];
                     rows[counts[eng_marks[i]]++] = i;
                 }
             } else
 #endif
-            for (size_t i = 0; i < eng_instance_count; ++i)
+            for (size_t j = 0; j < count; ++j) {
+                const size_t i = subset ? subset[j] : j;
                 if (eng_marks[i] != ENG_HIDDEN)
                     rows[counts[eng_marks[i]]++] = (uint32_t)i;
+            }
         }
     }
 
@@ -2456,14 +2584,16 @@ static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_vi
 {
     const eng_frustum frustum = eng_view_frustum(view);
     eng_cull_geometry(commands, &frustum, view->focal_y * view->height * 0.5f,
-                      view->rect.layers, out, false);
+                      view->rect.layers, out, ENG_CAMERA);
     view->stale = false;
 }
 
-static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_visibility *visibility, unsigned features)
+static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_visibility *visibility,
+                          unsigned features, bool backface_culling)
 {
     for (size_t i = 0; i < visibility->draw_count; ++i) {
         const eng_draw draw = visibility->draws[i];
+        const bool box = backface_culling && draw.mesh == 0;
         if (!i || draw.source != visibility->draws[i - 1].source) {
             SDL_GPUBuffer *items = draw.source == ENG_CELL_ROWS ? visibility->cells : eng_instances_gpu;
 #if ENG_ANCHORS
@@ -2475,16 +2605,16 @@ static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pas
         }
 #if ENG_EFFECTS & 1
         if (features & ENG_LOCAL_LIGHTS) {
-            const uint32_t constants[8] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0,
+            const uint32_t constants[8] = {draw.first_leaf, draw.leaf_count, draw.first_visible, box,
                                          (uint32_t)draw.layers, (uint32_t)(draw.layers >> 32)};
             SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
         } else
 #endif
         {
-            const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, 0};
+            const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, box};
             SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
         }
-        const uint32_t count = eng_scene.meshes[draw.mesh][draw.level].count;
+        const uint32_t count = box ? 18 : eng_scene.meshes[draw.mesh][draw.level].count;
         const uint32_t instances = draw.visible * draw.leaf_count;
         SDL_DrawGPUIndexedPrimitives(pass, count, instances, eng_scene.meshes[draw.mesh][draw.level].first, 0, 0);
         #ifdef ENG_STATS
@@ -2530,6 +2660,9 @@ static void eng_release_visibility(eng_visibility *visibility)
         SDL_ReleaseGPUTransferBuffer(eng_device, visibility->cell_transfer);
         SDL_ReleaseGPUBuffer(eng_device, visibility->cells);
     }
+#if (ENG_EFFECTS & 2) && ENG_HIERARCHY
+    free(visibility->keys);
+#endif
     free(visibility->visible_rows);
     free(visibility->draws);
 }
@@ -2546,7 +2679,12 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         return false;
     SDL_GPUTexture *surface;
     uint32_t width, height;
-    if (!SDL_AcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height)) {
+    // A single window can pace submission without dropping a prepared frame.
+    // Other windows must never wait for an occluded sibling.
+    const bool acquired = eng_window_count == 1
+        ? SDL_WaitAndAcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height)
+        : SDL_AcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height);
+    if (!acquired) {
 #if ENG_UI
         eng_swapchain_lost = true;
         return false;
@@ -2634,12 +2772,12 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         SDL_PushGPUFragmentUniformData(commands, 0, (float[4]){encode, 0, 0, 0}, 16);
 #endif
         if (past_view) {
-            eng_uniforms background = {.background = {red, green, blue, 1}};
+            eng_uniforms background = {.eye_or_clear = {red, green, blue, 1}};
             SDL_PushGPUVertexUniformData(commands, 0, &background, sizeof(background));
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         }
         SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-        eng_draw_view(commands, pass, visibility, features);
+        eng_draw_view(commands, pass, visibility, features, !mirrored);
         SDL_EndGPURenderPass(pass);
 #if ENG_EFFECTS & 56
         eng_surfaces(commands, target, depth.texture, view, effects, features, x, y, encode, format);
@@ -2758,7 +2896,7 @@ static void eng_render_frame(void)
     if (first == eng_window_count)
         return;
     #ifdef ENG_STATS
-    const uint64_t stats_begin = recs_now();
+    const uint64_t stats_begin = recs_now(), previous_draws = eng_stats.draws;
     #endif
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(eng_device);
     if (!commands) {
@@ -2805,8 +2943,10 @@ static void eng_render_frame(void)
         submit |= eng_render_window(commands, &eng_windows[i]);
     #ifdef ENG_STATS
     const uint64_t stats_now = recs_now();
-    if (eng_stats.draws) {
+    if (eng_stats.draws != previous_draws) {
         const uint64_t frame = eng_stats.last ? stats_now - eng_stats.last : 0;
+        if (frame && eng_stats.samples < sizeof(eng_stats.intervals) / sizeof(*eng_stats.intervals))
+            eng_stats.intervals[eng_stats.samples++] = frame;
         eng_stats.worst = frame > eng_stats.worst ? frame : eng_stats.worst;
         eng_stats.last = stats_now;
         eng_stats.cpu += stats_now - stats_begin;
@@ -2814,8 +2954,10 @@ static void eng_render_frame(void)
             eng_stats.start = stats_now;
         if (stats_now - eng_stats.start >= UINT64_C(1000000000)) {
             const double frames = (double)(eng_stats.frames - 1);
-            printf("fps %.1f worst_ms %.2f render_cpu_us %.0f triangles %.0f instances %.0f draws %.0f\n",
-                frames * 1e9 / (double)(stats_now - eng_stats.start), (double)eng_stats.worst / 1e6,
+            qsort(eng_stats.intervals, eng_stats.samples, sizeof(uint64_t), eng_interval_order);
+            printf("fps %.1f p99_ms %.2f worst_ms %.2f render_cpu_us %.0f triangles %.0f instances %.0f draws %.0f\n",
+                frames * 1e9 / (double)(stats_now - eng_stats.start),
+                (double)eng_stats.intervals[eng_stats.samples * 99 / 100] / 1e6, (double)eng_stats.worst / 1e6,
                 (double)eng_stats.cpu / 1e3 / (frames + 1), (double)eng_stats.triangles / (frames + 1),
                 (double)eng_stats.instances / (frames + 1), (double)eng_stats.draws / (frames + 1));
             fflush(stdout);
@@ -2901,6 +3043,10 @@ ENG_API void eng_shutdown(void)
 #if ENG_EFFECTS & 2
     free(eng_casters);
     free(eng_caster_changes);
+#if ENG_HIERARCHY
+    free(eng_mobile);
+    free(eng_mobile_rows);
+#endif
 #endif
 #if ENG_EFFECTS & 1
     free(eng_local_lights);

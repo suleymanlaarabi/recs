@@ -1852,8 +1852,8 @@ authored inputs.
   with zeroed values for absent windows. Derivations can read the
   components to subscribe to changes.
 - Synchronize native windows after `Startup` and after the tick's
-  publications. Executables that can open a native window default to an
-  8 ms tick period. `--tick-period` overrides this default in both real
+  publications. Executables that can open a native window default to a
+  4 ms tick period. `--tick-period` overrides this default in both real
   and virtual runs. The engine submits the resulting scene when a
   swapchain image is available, at most once per window per tick.
   Presentation is synchronized to the display. Uncovered pixels show the

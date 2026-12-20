@@ -529,8 +529,8 @@ impl Plan {
         let hir = ecs.hir;
         let mut plan = Self {
             tick_period: if module.engine_graphics {
-                // Leave scheduling headroom below a 120 Hz refresh interval.
-                8_000_000
+                // Leave scheduling headroom below a 240 Hz refresh interval.
+                4_000_000
             } else {
                 hir.analysis.defaults.tick_period_ns
             },

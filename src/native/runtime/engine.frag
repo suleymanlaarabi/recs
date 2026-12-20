@@ -90,8 +90,8 @@ float shadow_at(int slot, vec3 normal, float diffuse) {
         return 1;
     vec3 coordinate = vec3(ndc.xy * vec2(0.5, -0.5) + 0.5, ndc.z);
     switch (slot) {
-        case 0: return filtered_shadow(near_shadow, coordinate, 1.0 / 1024);
-        case 1: return filtered_shadow(far_shadow, coordinate, 1.0 / 2048);
+        case 0: return filtered_shadow(near_shadow, coordinate, 1.0 / float(textureSize(near_shadow, 0).x));
+        case 1: return filtered_shadow(far_shadow, coordinate, 1.0 / float(textureSize(far_shadow, 0).x));
         case 2: return filtered_shadow(spot_shadow_0, coordinate, 1.0 / 512);
         default: return filtered_shadow(spot_shadow_1, coordinate, 1.0 / 512);
     }

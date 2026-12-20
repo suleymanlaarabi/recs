@@ -37,7 +37,7 @@ test:
 	cargo test --release --workspace
 
 scene:
-	cargo run --release -- run scenes/port-soleil/main.ecs
+	cargo run --release -- run scenes/port-soleil/main.ecs -O3
 
 lsp:
 	cargo build --locked --release -p recs-lsp

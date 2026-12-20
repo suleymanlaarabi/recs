@@ -232,8 +232,55 @@ pub(super) fn change_modes(
     modes
 }
 
-// Accept just one direct store, in a straight-line loop over a single
-// nonempty table. No alias, filtered row, early exit or second writer.
+// A tween tick writes through a stored handle. Use only source
+// filters whose membership cannot change between capture and playback.
+fn tween_tables(hir: &Hir, module: &Module<'_>, tick: DeclId, tables: &mut [bool]) -> bool {
+    let Some(track) = module
+        .engine
+        .and_then(|e| e.tweens.iter().find(|t| t.tick == tick))
+    else {
+        return false;
+    };
+    let mut found = false;
+    for value in &hir.values {
+        let Operation::Call(id, args) = &value.operation else {
+            continue;
+        };
+        if *id != track.start || args.is_empty() {
+            continue;
+        }
+        let target = hir.operands[args.start as usize];
+        let Operation::Local(local) = hir.values[target.index()].operation else {
+            return false;
+        };
+        let local = &hir.locals[local.index()];
+        let Origin::Query(query, binding) = local.origin else {
+            return false;
+        };
+        if !matches!(world::Binding::of(hir, binding), world::Binding::Source)
+            || !matches!(
+                local.place,
+                crate::ir::Place::Addressable { mutable: false, .. }
+            )
+        {
+            return false;
+        }
+        let terms = hir.queries[query.index()].terms.clone();
+        for term in &hir.terms[terms.start as usize..terms.end as usize] {
+            if let crate::ir::Match::Component(id) = term.selector
+                && !module.commands.fixed_membership(id)
+            {
+                return false;
+            }
+        }
+        for table in module.world.matches(hir, query) {
+            tables[table] = true;
+        }
+        found = true;
+    }
+    found
+}
+
 fn written_tables(
     ecs: &ecs::Module<'_>,
     module: &Module<'_>,
@@ -276,6 +323,7 @@ fn written_tables(
                             }
                         }
                     }
+                    _ if tween_tables(ecs.hir, module, DeclId::from_index(index), &mut tables) => {}
                     _ => return None,
                 }
             }
