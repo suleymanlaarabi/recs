@@ -1,0 +1,205 @@
+use ui;
+
+const HALF_WIDTH: f32 = 6.65;
+const CEILING: f32 = 4.1;
+const PADDLE_Y: f32 = -3.9;
+const BALL_RADIUS: f32 = 0.17;
+const ROW_COLORS: [Color; 4] = [#ff9271, #ffca75, #67dfbb, #71bfff];
+
+struct Position(x: f32 = 0, y: f32 = 0)
+struct Velocity(x: f32 = 0, y: f32 = 0)
+struct Collider(half_width: f32, half_height: f32)
+
+const PADDLE_BOX = Collider {1.04, 0.14};
+const BRICK_BOX = Collider {0.62, 0.22};
+const SERVE_Y = PADDLE_Y + PADDLE_BOX.half_height + BALL_RADIUS;
+
+tag Brick()
+tag Paddle()
+tag Ball()
+tag RoundPiece()
+
+state Round { Ready, Playing, Finished }
+
+mut message = "";
+
+prefab BrickTile(x: f32, y: f32, paint: Color) : Cube {
+    Position: {x, y}
+    Collider: BRICK_BOX
+    position: {x, y, 0}
+    scale: {2 * BRICK_BOX.half_width, 2 * BRICK_BOX.half_height, 0.25}
+    color: paint
+    Brick
+}
+
+prefab Arena : Spatial {
+    RoundPiece
+    with RoundPiece {
+        paddle : Cube {
+            Position: {0, PADDLE_Y}
+            Velocity: {}
+            Collider: PADDLE_BOX
+            position: {0, PADDLE_Y, 0}
+            scale: {2 * PADDLE_BOX.half_width, 2 * PADDLE_BOX.half_height, 0.32}
+            color: #9ce8ff
+            Paddle
+        }
+        ball : Sphere {
+            Position: {0, SERVE_Y}
+            Velocity: {}
+            position: {0, SERVE_Y, 0}
+            scale: 2 * BALL_RADIUS
+            color: #fff3cc
+            Ball
+        }
+        for row in 0..4 {
+            for column in 0..8 {
+                BrickTile(x: column * 1.62 - 5.67, y: row * 0.88 + 0.63, paint: ROW_COLORS[row]) {}
+            }
+        }
+    }
+}
+
+screen : Window {
+    title: "Brick Breaker"
+    size: {960, 720}
+    clear: #102037
+    camera : Camera3d { position: {0, 0, 9.5} }
+    hud : Root {
+        background: #00000000 padding: {16, 24}
+        header : Row {
+            align: Center justify: SpaceBetween
+            Heading { value: "Brick Breaker" color: #eaf5ff }
+            Text { value: bind message color: #eaf5ff }
+        }
+        Text {
+            position: Absolute left: 24 bottom: 14
+            value: "Left / Right or A / D to move"
+            color: #bacde0
+        }
+    }
+}
+
+light : Spatial { DirectionalLight: {ambient: 0.75} }
+left_wall : Cube { position: {-HALF_WIDTH - 0.07, -0.15, 0} scale: {0.14, 8.5, 0.25} color: #477495 }
+right_wall : Cube { position: {HALF_WIDTH + 0.07, -0.15, 0} scale: {0.14, 8.5, 0.25} color: #477495 }
+top_wall : Cube { position: {0, CEILING + 0.07, 0} scale: {13.58, 0.14, 0.25} color: #477495 }
+
+query Bricks(id: entity, tile: Position, bounds: Collider, Brick)
+phase Physics every 8ms after Update
+
+on enter Round.Ready {
+    for id: entity, RoundPiece { despawn id; }
+    spawn Arena {};
+    message = "Space to launch";
+}
+
+on enter Round.Playing {
+    for &mut vel: Velocity, Ball {
+        vel.x = 2.8;
+        vel.y = 7.6;
+    }
+    message = "";
+}
+
+on exit Round.Playing {
+    for &mut vel: Velocity, Ball {
+        vel.x = 0;
+        vel.y = 0;
+    }
+}
+
+system Quit {
+    if key_pressed(Key.Escape) { stop; }
+}
+
+system Launch when Round.Ready {
+    if key_pressed(Key.Space) { transition Round.Playing; }
+}
+system Restart when Round.Finished after Launch {
+    if key_pressed(Key.Space) { transition Round.Ready; }
+}
+
+system Steer for (vel: Velocity, Paddle) after Restart {
+    vel.x = 0;
+    if key_down(Key.Left) || key_down(Key.A) { vel.x -= 10; }
+    if key_down(Key.Right) || key_down(Key.D) { vel.x += 10; }
+}
+
+system Move in Physics for (pos: Position, vel: Velocity) {
+    let dt = time.step.seconds() as f32;
+    pos.x += vel.x * dt;
+    pos.y += vel.y * dt;
+}
+
+system ClampPaddle in Physics for (pos: Position, bounds: Collider, Paddle) after Move {
+    let limit = HALF_WIDTH - bounds.half_width;
+    pos.x = clamp(pos.x, -limit, limit);
+}
+
+system Aim in Physics for (ball: Position, Ball) when Round.Ready after ClampPaddle {
+    for &paddle: Position, Paddle { ball.x = paddle.x; }
+}
+
+system BounceOffWalls in Physics for (ball: Position, vel: Velocity, Ball) when Round.Playing after Move {
+    let side = HALF_WIDTH - BALL_RADIUS;
+    if ball.x < -side { ball.x = -side; vel.x = abs(vel.x); }
+    if ball.x > side { ball.x = side; vel.x = -abs(vel.x); }
+    if ball.y > CEILING - BALL_RADIUS { ball.y = CEILING - BALL_RADIUS; vel.y = -abs(vel.y); }
+}
+
+system BounceOffPaddle in Physics for (ball: Position, vel: Velocity, Ball)
+    when Round.Playing after ClampPaddle after BounceOffWalls {
+    for &paddle: Position, &bounds: Collider, Paddle {
+        let surface = paddle.y + bounds.half_height + BALL_RADIUS;
+        let offset = ball.x - paddle.x;
+        let reach = bounds.half_width + BALL_RADIUS;
+        let previous_y = ball.y - vel.y * (time.step.seconds() as f32);
+        if vel.y < 0 && ball.y <= surface && previous_y >= surface && abs(offset) <= reach {
+            ball.y = surface;
+            vel.x = 6.5 * offset / reach;
+            vel.y = 7.6;
+        }
+    }
+}
+
+system BreakBricks in Physics for (ball: Position, vel: Velocity, Ball)
+    when Round.Playing after BounceOffPaddle {
+    // The gaps are wider than the ball, so it can overlap only one brick.
+    for id, &tile, &bounds in Bricks {
+        let dx = ball.x - tile.x;
+        let dy = ball.y - tile.y;
+        let overlap_x = bounds.half_width + BALL_RADIUS - abs(dx);
+        let overlap_y = bounds.half_height + BALL_RADIUS - abs(dy);
+        if overlap_x <= 0 || overlap_y <= 0 { continue; }
+        if overlap_x < overlap_y {
+            if dx < 0 { ball.x -= overlap_x; vel.x = -abs(vel.x); }
+            else { ball.x += overlap_x; vel.x = abs(vel.x); }
+        } else {
+            if dy < 0 { ball.y -= overlap_y; vel.y = -abs(vel.y); }
+            else { ball.y += overlap_y; vel.y = abs(vel.y); }
+        }
+        despawn id;
+        break;
+    }
+}
+
+system Win in Physics when Round.Playing after BreakBricks {
+    if Bricks.count == 0 {
+        message = "Wall cleared! Space to play again";
+        transition Round.Finished;
+    }
+}
+
+system Lose in Physics for (ball: Position, Ball) when Round.Playing after Win {
+    if ball.y < -4.65 {
+        message = "Ball lost. Space to try again";
+        transition Round.Finished;
+    }
+}
+
+system Draw in Physics for (pos: Position, mesh: Transform3d, Velocity)
+    when changed pos after Aim after Lose {
+    mesh.position.x = pos.x;
+    mesh.position.y = pos.y;
+}
