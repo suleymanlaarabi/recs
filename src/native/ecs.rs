@@ -189,6 +189,12 @@ impl<'a> Module<'a> {
             && match kind {
                 Engine::INPUT => self.engine_snapshots[0],
                 Engine::SIZE => self.engine_snapshots[1],
+                Engine::UI_RESULTS => self.hir.engine.as_ref().is_some_and(|engine| {
+                    engine
+                        .ui_results
+                        .iter()
+                        .any(|&id| engine.component_observed(self.hir, id))
+                }),
                 _ => true,
             }
     }

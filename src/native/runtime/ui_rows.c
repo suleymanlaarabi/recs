@@ -187,7 +187,11 @@ static void ui_rows_viewport(ui_node *n)
 {
     for (unsigned i = 0; i < n->count; i++) {
         ui_node *row = ui_child(n, i);
-        row->box.y = n->box.cy + (row->rank * n->row_height - n->offset[1]);
+        float y = n->box.cy + (row->rank * n->row_height - n->offset[1]);
+        if (row->box.y != y) {
+            row->box.y = y;
+            ui_queue_result(row);
+        }
     }
 }
 static void ui_rows_index(void)
@@ -262,6 +266,23 @@ ENG_API void ui_rows_touch(uint64_t source)
         g->dirty[g->pending++] = source;
     }
 }
+static void ui_reindex_order(ui_collection *g, uint32_t entry)
+{
+    if (!entry)
+        return;
+    ui_branch key = g->entries[entry].tree[0];
+    ui_reindex_order(g, key.child[0]);
+    g->entries[entry].tree[1] = (ui_branch){.size = 1, .height = 1};
+    g->root[1] = ui_modify(1, g->root[1], entry, true);
+    ui_reindex_order(g, key.child[1]);
+}
+
+static int ui_dirty_compare(const void *left, const void *right)
+{
+    uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+    return a < b ? -1 : a > b;
+}
+
 ENG_API bool ui_rows_begin(uint64_t parent, uint32_t group, float height, uint32_t overscan,
                            const char *filter, size_t length, bool descending, bool pairs, uint32_t preceding)
 {
@@ -286,25 +307,40 @@ ENG_API bool ui_rows_begin(uint64_t parent, uint32_t group, float height, uint32
         return false;
     }
     bool filtered = g->filter_size != length || (length && memcmp(g->filter, filter, length));
-    g->rebuild = g->revision != ui_membership_revision || g->descending != descending || filtered ||
-                 (pairs && g->pending);
-    g->changed = g->rebuild || g->pending || g->height != height;
+    bool resort = g->descending != descending;
+    g->rebuild = g->revision != ui_membership_revision || filtered || (pairs && g->pending);
+    double old_height = g->height;
+    g->changed = g->rebuild || resort || g->pending || old_height != height;
     g->height = height;
     if (!g->changed)
         return false;
-    eng_dirty |= 512u;
+    ui_mark_structure();
     ui_node *n = ui_lookup(parent);
-    g->anchored = !filtered && descending == g->descending && n && height > 0 && g->count > 0;
+    g->anchored = !filtered && descending == g->descending && n && old_height > 0 && height > 0 && g->count > 0;
     if (g->anchored) {
-        g->anchor = fmin(g->count - 1, floor(n->offset[1] / height));
-        g->intra = n->offset[1] - g->anchor * (double)height;
+        g->anchor = fmin(g->count - 1, floor(n->offset[1] / old_height));
+        g->intra = fmax(0, fmin(nextafter((double)height, 0), n->offset[1] - g->anchor * old_height));
         g->anchor_key = ui_select_rank(g, g->anchor)->key;
         g->has_successor = g->anchor + 1 < g->count;
         if (g->has_successor)
             g->successor = ui_select_rank(g, g->anchor + 1)->key;
     }
-    if (!g->rebuild)
+    if (!g->rebuild) {
+        if (resort) {
+            g->descending = descending;
+            g->root[1] = 0;
+            ui_reindex_order(g, g->root[0]);
+        }
+        if (g->pending > 1) {
+            qsort(g->dirty, g->pending, sizeof(*g->dirty), ui_dirty_compare);
+            size_t used = 1;
+            for (size_t i = 1; i < g->pending; i++)
+                if (g->dirty[i] != g->dirty[used - 1])
+                    g->dirty[used++] = g->dirty[i];
+            g->pending = used;
+        }
         return false;
+    }
     if (n && filtered)
         n->offset[1] = 0;
     g->revision = ui_membership_revision;
@@ -386,8 +422,9 @@ static bool ui_pinned(uint64_t row)
         ui_input *in = eng_windows[i].routing;
         if (!in)
             continue;
-        for (size_t j = 0; j <= in->used; j++) {
-            uint64_t token = j ? in->pointers[j - 1].owner : in->focus;
+        for (size_t j = 0; j < in->used + 3; j++) {
+            uint64_t token = j == 0 ? in->focus : j == 1 ? in->editor :
+                             j == 2 ? in->key : in->pointers[j - 3].owner;
             for (ui_node *n = ui_owner(token); n; n = ui_parent(n))
                 if (n->id == row)
                     return true;

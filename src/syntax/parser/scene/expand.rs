@@ -44,6 +44,7 @@ struct Expansion {
     uses_self: HashMap<Symbol, bool>,
     /// Prefabs whose own children a partial parse has expanded once.
     sampled: std::collections::HashSet<Symbol>,
+    literal_option_keys: HashMap<Symbol, (u32, Span)>,
 }
 
 struct Insertions {
@@ -288,6 +289,12 @@ impl<T: TokenStream> Parser<'_, T> {
             while let Some(item) = pending.pop() {
                 match item {
                     Item::Slot(name) => {
+                        if self.ast.ui.is_some()
+                            && self.is(prefab.name, "Panel")
+                            && slots.contains_key(&name.symbol)
+                        {
+                            continue;
+                        }
                         if let Some(first) = slots.insert(name.symbol, *name) {
                             self.diagnostics.push(
                                 Diagnostic::new(
@@ -560,6 +567,11 @@ impl<T: TokenStream> Parser<'_, T> {
         if chain.is_empty() && !scene.args.is_empty() {
             self.issue(scene.name.span, "arguments require a parameterized prefab");
         }
+        let literal_option = self.ast.ui.is_some()
+            && chain
+                .iter()
+                .any(|(prefab, _)| self.is(prefab.name, "Option"));
+        let mut bound_option_key = false;
         if !self.scenes.reactive.is_empty() {
             let mut active = Vec::new();
             for (layer, env) in chain
@@ -607,6 +619,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
             for (alias, value, span) in active {
+                bound_option_key |= literal_option
+                    && self.is(alias.component, "__UiWidget")
+                    && alias.field.is_none_or(|field| self.is(field, "index"));
                 self.property_system(
                     &mut instance.entries,
                     alias,
@@ -615,6 +630,17 @@ impl<T: TokenStream> Parser<'_, T> {
                     expansion.row.as_ref(),
                 );
             }
+        }
+        let mut geometry = 0;
+        if self.ast.ui.is_some() && !instance.aliases.is_empty() {
+            for (layer, _) in &chain {
+                if !self.is(layer.name, "Node") {
+                    geometry |=
+                        self.ui_geometry_mask(self.ast.entries(layer.entries), &instance.aliases);
+                }
+            }
+            geometry |= self.ui_geometry_mask(self.ast.entries(scene.entries), &instance.aliases);
+            geometry |= self.ui_geometry_mask(&scope.defaults, &instance.aliases);
         }
         let mut inherited = Vec::new();
         for (prefab, bindings) in chain.into_iter().rev() {
@@ -645,6 +671,13 @@ impl<T: TokenStream> Parser<'_, T> {
         Self::overlay(&mut instance.entries, defaults);
         let mut entries = self.bound_entries(scene.entries, &scope.bindings, &instance.aliases);
         self.inherit_fields(expansion, &inherited, &mut entries);
+        if literal_option
+            && !bound_option_key
+            && let Some(key) =
+                self.literal_option_key(expansion, &entries, &instance.entries, scene.name.span)
+        {
+            expansion.literal_option_keys.insert(root.symbol, key);
+        }
         if scope.caller
             && let Some(constructor) = expansion.constructor.as_mut()
             && (scope.parent.is_some()
@@ -669,9 +702,81 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         Self::overlay(&mut instance.entries, entries);
         if self.ast.ui.is_some() && !instance.aliases.is_empty() {
-            self.materialize_paints(&mut instance.entries, &inherited, scene.name.span);
+            self.ui_explicit(&mut instance.entries, geometry, scene.name.span);
         }
         instance
+    }
+
+    fn literal_option_key(
+        &self,
+        expansion: &Expansion,
+        entries: &[Entry],
+        inherited: &[Entry],
+        span: Span,
+    ) -> Option<(u32, Span)> {
+        let widget = self.symbols.get("__UiWidget").copied()?;
+        let value = entries
+            .iter()
+            .chain(inherited)
+            .find(|entry| component(entry) == Some(widget))?
+            .value?;
+        let Expr::Record { fields, .. } = self.ast.expression(value).kind else {
+            return None;
+        };
+        let fields = self.ast.values(fields);
+        let index = fields
+            .iter()
+            .enumerate()
+            .find(|&(i, field)| field.name.map_or(i == 2, |name| self.is(name, "index")));
+        let Some((_, field)) = index else {
+            return Some((0, span));
+        };
+        let key = self.known_bound(expansion, field.value)?;
+        Some((key, self.ast.expression(field.value).span))
+    }
+
+    fn check_select_keys(&mut self, expansion: &mut Expansion, select: Name, children: &[Entity]) {
+        let relation_symbol = self.symbols["ChildOf"];
+        let ast = &self.ast;
+        let parent = |entity: &Entity| {
+            entity.entries.iter().find_map(|entry| {
+                let WorldKey::Pair { relation, target } = entry.key else {
+                    return None;
+                };
+                if relation.symbol == relation_symbol
+                    && let Expr::Name(parent) = ast.expression(target).kind
+                {
+                    return Some(parent.symbol);
+                }
+                None
+            })
+        };
+        let Some(popup) = children.iter().find(|entity| {
+            parent(entity) == Some(select.symbol)
+                && entity.entries.iter().any(
+                    |entry| matches!(entry.key, WorldKey::Component(c) if self.is(c, "UiScroll")),
+                )
+        }) else {
+            return;
+        };
+        let Some(options) = children
+            .iter()
+            .find(|entity| parent(entity) == Some(popup.name.symbol))
+        else {
+            return;
+        };
+        let mut keys = HashMap::new();
+        for option in children {
+            if parent(option) == Some(options.name.symbol)
+                && let Some((key, span)) = expansion.literal_option_keys.remove(&option.name.symbol)
+                && let Some(prior) = keys.insert(key, span)
+            {
+                self.diagnostics.push(
+                    Diagnostic::new("E209", span, "Select option keys must be unique")
+                        .note(prior, "previous option with this key"),
+                );
+            }
+        }
     }
 
     // Exposed fields patch the inherited record. A full component initializer
@@ -724,7 +829,8 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             };
             let mut merged = self.ast.values(fields).to_vec();
-            for (index, field) in self.ast.values(original).iter().enumerate() {
+            let original = self.ast.values(original).to_vec();
+            for (index, field) in original.iter().enumerate() {
                 let Some(name) = field.name.or_else(|| {
                     self.ast
                         .fields(definition)
@@ -733,10 +839,30 @@ impl<T: TokenStream> Parser<'_, T> {
                 }) else {
                     continue;
                 };
-                if !merged
-                    .iter()
-                    .any(|v| v.name.is_some_and(|n| n.symbol == name.symbol))
+                if let Some(local) = merged
+                    .iter_mut()
+                    .find(|value| value.name.is_some_and(|n| n.symbol == name.symbol))
                 {
+                    if self.is(name, "mask")
+                        && [
+                            "UiChecked",
+                            "UiInvalid",
+                            "UiHover",
+                            "UiFocusVisible",
+                            "UiPressed",
+                            "UiDisabled",
+                        ]
+                        .iter()
+                        .any(|state| self.is(key, state))
+                        && let Expr::Number(Number::Generated(inherited)) =
+                            self.ast.expression(field.value).kind
+                        && let Expr::Number(Number::Generated(own)) =
+                            self.ast.expression(local.value).kind
+                    {
+                        local.value =
+                            self.node(span, Expr::Number(Number::Generated(inherited | own)));
+                    }
+                } else {
                     merged.push(ValueField {
                         name: Some(name),
                         value: field.value,
@@ -826,6 +952,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let component = alias.component;
         let field = alias.field.unwrap_or(alias.name);
+        let theme = self.is(component, "UiTheme");
         let value = self.ui_value(component, alias.field, value);
         let tag = self.fresh(span);
         let projection = self.fresh(span);
@@ -866,6 +993,11 @@ impl<T: TokenStream> Parser<'_, T> {
             let entity = self.known_name("entity", span);
             terms.insert(0, term(entity, Some(Name { symbol, span })));
         }
+        let value = if theme {
+            self.call_scene(span, "copy", vec![value])
+        } else {
+            value
+        };
         terms.push(term(tag, None));
         let query = self.ast.terms.store(terms);
         let fields = self.ast.values.store([ValueField {
@@ -890,6 +1022,11 @@ impl<T: TokenStream> Parser<'_, T> {
         let condition = self.node(span, Expr::Changed(sources));
         let base = self.node(span, Expr::Name(input));
         let value = self.node(span, Expr::Member { base, field });
+        let value = if theme {
+            self.call_scene(span, "copy", vec![value])
+        } else {
+            value
+        };
         let base = self.node(span, Expr::Name(output));
         let target = if alias.field.is_some() {
             self.node(span, Expr::Member { base, field })
@@ -976,6 +1113,11 @@ impl<T: TokenStream> Parser<'_, T> {
             scene.name
         };
         let mut instance = self.instance(expansion, scene, base, scope, name);
+        let select = self.ast.ui.is_some()
+            && instance
+                .children
+                .iter()
+                .any(|(prefab, _)| self.is(prefab.name, "Select"));
         let shared = expansion.constructor.is_some()
             || !expansion.active.is_empty()
             || !scope.bindings.is_empty()
@@ -1085,6 +1227,7 @@ impl<T: TokenStream> Parser<'_, T> {
         });
         let slots = base.and_then(|b| expansion.slot_names.get(&b.symbol));
         let slotted = slots.is_some();
+        let groups_before = expansion.groups;
         if let Some(slots) = slots {
             let mut inserts = HashMap::new();
             for slot in slots.values() {
@@ -1131,6 +1274,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 depth: expansion.active.len(),
             });
         }
+        let mut panel_actions = None;
         for (prefab, bindings) in instance.children {
             // A partial parse samples each template; slots carry caller items.
             if self.partial && !slotted && !expansion.sampled.insert(prefab.name.symbol) {
@@ -1148,7 +1292,40 @@ impl<T: TokenStream> Parser<'_, T> {
                 bindings,
                 defaults: Vec::new(),
             };
-            self.items(expansion, entities, &prefab.children, &children);
+            if self.ast.ui.is_some()
+                && self.is(prefab.name, "Panel")
+                && let [content @ Item::Slot(content_slot), Item::Entity(row)] =
+                    prefab.children.as_slice()
+                && let [Item::Slot(actions_slot)] = row.children.as_slice()
+            {
+                if expansion
+                    .insertions
+                    .last()
+                    .is_some_and(|frame| frame.items.contains_key(&content_slot.span))
+                {
+                    self.items(
+                        expansion,
+                        entities,
+                        std::slice::from_ref(content),
+                        &children,
+                    );
+                }
+                if expansion.insertions.last().is_some_and(|frame| {
+                    frame
+                        .items
+                        .get(&actions_slot.span)
+                        .is_some_and(|items| !items.is_empty())
+                }) {
+                    panel_actions = Some((prefab.clone(), children));
+                }
+            } else {
+                self.items(expansion, entities, &prefab.children, &children);
+            }
+            expansion.active.pop();
+        }
+        if let Some((panel, children)) = panel_actions {
+            expansion.active.push(panel.name.symbol);
+            self.items(expansion, entities, &panel.children[1..], &children);
             expansion.active.pop();
         }
         if slotted {
@@ -1162,6 +1339,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 defaults: Vec::new(),
             };
             self.items(expansion, entities, &scene.children, &children);
+        }
+        if select {
+            self.check_select_keys(expansion, name, &entities[index + 1..]);
         }
         if self.ast.ui.is_some()
             && entities[index]
@@ -1196,6 +1376,12 @@ impl<T: TokenStream> Parser<'_, T> {
                     )
                 {
                     self.issue(span, "VirtualList requires exactly one query group");
+                }
+            } else if entities[index].entries.iter().any(
+                |entry| matches!(entry.key, WorldKey::Component(c) if self.is(c, "__UiTablePort")),
+            ) {
+                if count != 0 || expansion.groups != groups_before + 1 {
+                    self.issue(span, "Table requires one query group of TableRow children");
                 }
             } else if count != 1 {
                 self.issue(span, "Scroll requires exactly one content child");

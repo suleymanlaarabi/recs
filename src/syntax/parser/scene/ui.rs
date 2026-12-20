@@ -53,56 +53,49 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    // State changes must never add or remove a component. An implicit
-    // foreground keeps inheriting until an override supplies a color.
-    pub(super) fn materialize_paints(
-        &mut self,
-        entries: &mut Vec<Entry>,
-        inherited: &[Entry],
-        span: Span,
-    ) {
+    pub(super) fn ui_explicit(&mut self, entries: &mut Vec<Entry>, mask: u32, span: Span) {
+        if mask == 0 {
+            return;
+        }
+        let component = self.known_name("__UiExplicit", span);
+        let value = self.node(span, Expr::Number(Number::Generated(mask)));
+        let value = self.ui_record(span, "__UiExplicit", &[value]);
+        entries.push(Entry {
+            span,
+            key: WorldKey::Component(component),
+            value: Some(value),
+        });
+    }
+
+    pub(super) fn ui_geometry_mask(&self, entries: &[Entry], aliases: &[Alias]) -> u32 {
         let mut mask = 0;
-        for e in inherited.iter().chain(entries.iter()) {
-            if let WorldKey::Component(c) = e.key
-                && ["UiHover", "UiPressed", "UiFocusVisible", "UiDisabled"]
-                    .iter()
-                    .any(|key| self.is(c, key))
-                && let Some(value) = e.value
-                && let Expr::Record { fields, .. } = self.ast.expression(value).kind
-            {
-                for f in self.ast.values(fields) {
-                    if f.name.is_some_and(|n| self.is(n, "mask"))
-                        && let Expr::Number(Number::Generated(bits)) =
-                            self.ast.expression(f.value).kind
-                    {
-                        mask |= bits;
-                    }
-                }
-            }
-        }
-        for (bit, ty) in [(1, "UiBackground"), (2, "UiForeground"), (16, "UiShadow")] {
-            if mask & bit == 0
-                || inherited
-                    .iter()
-                    .chain(entries.iter())
-                    .any(|e| matches!(e.key,WorldKey::Component(c) if self.is(c,ty)))
-            {
+        for entry in entries {
+            let WorldKey::Component(key) = entry.key else {
                 continue;
-            }
-            let component = self.known_name(ty, span);
-            let value = if bit == 2 {
-                let paint = self.ui_record(span, "UiPaint", &[]);
-                let inherit = self.node(span, Expr::Bool(true));
-                self.ui_record(span, ty, &[paint, inherit])
-            } else {
-                self.ui_record(span, ty, &[])
             };
-            entries.push(Entry {
-                span,
-                key: WorldKey::Component(component),
-                value: Some(value),
-            });
+            let (component, field) = aliases
+                .iter()
+                .find(|alias| alias.name.symbol == key.symbol)
+                .map_or((key, None), |alias| (alias.component, alias.field));
+            let (property, bit) = if self.is(component, "UiSize") {
+                ("height", 1)
+            } else if self.is(component, "UiSpacing") {
+                ("padding", 2)
+            } else if self.is(component, "UiFlex") {
+                ("gap", 4)
+            } else {
+                continue;
+            };
+            if let Some(field) = field {
+                if self.is(field, property) {
+                    mask |= bit;
+                }
+            } else {
+                // A direct authored component initializer supplies the entire record.
+                mask |= bit;
+            }
         }
+        mask
     }
 
     fn ui_record(&mut self, span: Span, name: &'static str, values: &[ExprId]) -> ExprId {

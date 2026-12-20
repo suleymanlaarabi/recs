@@ -10,7 +10,8 @@ typedef struct {
     AtkRectangle bounds;
     int index;
     size_t position, total;
-    bool enabled, checked, focused;
+    bool enabled, checked, focused, focusable, invalid, selectable, selected, expandable, expanded;
+    unsigned level;
     double value, minimum, maximum, step;
 } RecsAccessible;
 typedef AtkObjectClass RecsAccessibleClass;
@@ -69,19 +70,35 @@ static AtkStateSet *ui_atk_states(AtkObject *obj)
     if (a->enabled) {
         atk_state_set_add_state(set, ATK_STATE_ENABLED);
         atk_state_set_add_state(set, ATK_STATE_SENSITIVE);
-        if (a->token)
+        if (a->focusable)
             atk_state_set_add_state(set, ATK_STATE_FOCUSABLE);
     }
     if (a->focused)
         atk_state_set_add_state(set, ATK_STATE_FOCUSED);
     if (a->checked)
         atk_state_set_add_state(set, ATK_STATE_CHECKED);
+    if (a->invalid)
+        atk_state_set_add_state(set, ATK_STATE_INVALID_ENTRY);
+    if (a->selectable)
+        atk_state_set_add_state(set, ATK_STATE_SELECTABLE);
+    if (a->selected)
+        atk_state_set_add_state(set, ATK_STATE_SELECTED);
+    if (a->expandable)
+        atk_state_set_add_state(set, ATK_STATE_EXPANDABLE);
+    if (a->expanded)
+        atk_state_set_add_state(set, ATK_STATE_EXPANDED);
     return set;
 }
 static AtkAttributeSet *ui_atk_attributes(AtkObject *obj)
 {
     RecsAccessible *a = (RecsAccessible *)obj;
     AtkAttributeSet *attrs = NULL;
+    if (a->level) {
+        AtkAttribute *level = g_new0(AtkAttribute, 1);
+        level->name = g_strdup("level");
+        level->value = g_strdup_printf("%u", a->level);
+        attrs = g_slist_prepend(attrs, level);
+    }
     if (a->total) {
         AtkAttribute *size = g_new0(AtkAttribute, 1);
         size->name = g_strdup("setsize");
@@ -135,7 +152,21 @@ static void ui_atk_component(AtkComponentIface *c)
 static gint ui_atk_action_count(AtkAction *obj)
 {
     AtkRole role = atk_object_get_role(ATK_OBJECT(obj));
-    return role == ATK_ROLE_SLIDER ? 2 : role == ATK_ROLE_PUSH_BUTTON || role == ATK_ROLE_CHECK_BOX;
+    switch (role) {
+    case ATK_ROLE_SLIDER:
+        return 2;
+    case ATK_ROLE_PUSH_BUTTON:
+    case ATK_ROLE_CHECK_BOX:
+    case ATK_ROLE_COMBO_BOX:
+    case ATK_ROLE_MENU_ITEM:
+    case ATK_ROLE_PAGE_TAB:
+    case ATK_ROLE_TREE_ITEM:
+    case ATK_ROLE_TABLE_ROW:
+    case ATK_ROLE_LIST_ITEM:
+        return 1;
+    default:
+        return 0;
+    }
 }
 static const gchar *ui_atk_action_name(AtkAction *obj, gint i)
 {
@@ -240,7 +271,7 @@ static RecsAccessible *ui_atk_item(RecsAccessible *parent, unsigned i, uint64_t 
         }
     }
     if (!a) {
-        a = g_object_new((role == ATK_ROLE_SLIDER || role == ATK_ROLE_LIST) ? recs_range_get_type() : recs_accessible_get_type(), NULL);
+        a = g_object_new((role == ATK_ROLE_SLIDER || role == ATK_ROLE_LIST || role == ATK_ROLE_PROGRESS_BAR) ? recs_range_get_type() : recs_accessible_get_type(), NULL);
         a->window = window;
         a->token = token;
         a->index = i;
@@ -291,7 +322,7 @@ static void ui_access_update(eng_window *w)
 #if UI_ROWS
         if (n->row_height > 0) {
             total = n->logical_count;
-            c.role = 5;
+            c.role = 7;
             c.min = 0;
             c.max = total ? total - 1 : 0;
             c.step = 1;
@@ -305,25 +336,87 @@ static void ui_access_update(eng_window *w)
             }
         }
 #endif
-        if (!c.role)
+        AtkRole widget_role = ATK_ROLE_INVALID;
+#if UI_WIDGETS
+        switch (n->style.widget.kind) {
+        case UI_WIDGET_MODAL: widget_role = ATK_ROLE_DIALOG; break;
+        case UI_WIDGET_MENU: widget_role = ATK_ROLE_MENU; break;
+        case UI_WIDGET_MENU_ITEM: widget_role = ATK_ROLE_MENU_ITEM; break;
+        case UI_WIDGET_SELECT_TRIGGER: widget_role = ATK_ROLE_COMBO_BOX; break;
+        case UI_WIDGET_OPTION: widget_role = ATK_ROLE_LIST_ITEM; break;
+        case UI_WIDGET_TABS: widget_role = ATK_ROLE_PAGE_TAB_LIST; break;
+        case UI_WIDGET_TAB_TRIGGER: widget_role = ATK_ROLE_PAGE_TAB; break;
+        case UI_WIDGET_SPLIT: widget_role = ATK_ROLE_SPLIT_PANE; break;
+        case UI_WIDGET_TREE: widget_role = ATK_ROLE_TREE; break;
+        case UI_WIDGET_TREE_TRIGGER: widget_role = ATK_ROLE_TREE_ITEM; break;
+        case UI_WIDGET_TABLE: widget_role = ATK_ROLE_TABLE; break;
+        case UI_WIDGET_TABLE_ROW: widget_role = ATK_ROLE_TABLE_ROW; break;
+        default: break;
+        }
+#endif
+        if (!c.role && widget_role == ATK_ROLE_INVALID)
             continue;
-        const char *name = c.name && *c.name ? c.name : n->style.text ? n->strings[0] : "";
-        AtkRole role = c.role == 1   ? ATK_ROLE_PUSH_BUTTON
-                       : c.role == 5 ? ATK_ROLE_LIST
-                       : c.role == 4 ? ATK_ROLE_ENTRY
+        ui_node *field = ui_owner(n->field_owner);
+        const char *name = c.name && *c.name ? c.name
+                           : field && field->lengths[5] ? field->strings[5]
+                           : n->style.text ? n->strings[0] : "";
+        if ((!name || !*name) && n->style.widget.label)
+            name = n->style.widget.label;
+        if ((!name || !*name) && widget_role == ATK_ROLE_TABLE_ROW)
+            for (unsigned j = 0; j < n->count; j++) {
+                ui_node *cell = ui_child(n, j);
+                if (cell->style.text && cell->lengths[0]) {
+                    name = cell->strings[0];
+                    break;
+                }
+            }
+        AtkRole role = widget_role != ATK_ROLE_INVALID ? widget_role
+                       : c.role == 1 ? ATK_ROLE_PUSH_BUTTON
                        : c.role == 2 ? ATK_ROLE_CHECK_BOX
-                                     : ATK_ROLE_SLIDER;
+                       : c.role == 3 ? ATK_ROLE_SLIDER
+                       : c.role == 4 ? ATK_ROLE_ENTRY
+                       : c.role == 5 ? ATK_ROLE_PROGRESS_BAR
+                       : c.role == 6 ? ATK_ROLE_HEADING
+                                     : ATK_ROLE_LIST;
         RecsAccessible *a = ui_atk_item(frame, k++, w->id, n->id + 1, role, name);
         a->position = position;
         a->total = total;
-        ui_atk_state(a, &a->enabled, ui_eligible(in, n), ATK_STATE_ENABLED);
+        a->level = c.role == 6 ? n->style.look.level + 1 : 0;
+        a->focusable = n->interactive;
+        ui_atk_state(a, &a->enabled, n->interactive ? ui_eligible(in, n) : !n->disabled, ATK_STATE_ENABLED);
         ui_atk_state(a, &a->focused, in->focus == n->id + 1, ATK_STATE_FOCUSED);
         ui_atk_state(a, &a->checked, c.checked, ATK_STATE_CHECKED);
-        a->minimum = c.min;
-        a->maximum = c.max;
+        ui_atk_state(a, &a->invalid, n->invalid, ATK_STATE_INVALID_ENTRY);
+#if UI_WIDGETS
+        a->selectable = role == ATK_ROLE_LIST_ITEM || role == ATK_ROLE_PAGE_TAB ||
+                        role == ATK_ROLE_TREE_ITEM || role == ATK_ROLE_TABLE_ROW;
+        ui_atk_state(a, &a->selected, a->selectable && n->widget_selected, ATK_STATE_SELECTED);
+        ui_node *owner = ui_parent(n);
+        ui_node *content = role == ATK_ROLE_TREE_ITEM ? ui_widget_child(owner, UI_WIDGET_TREE_CONTENT) :
+                           role == ATK_ROLE_COMBO_BOX ? ui_widget_child(owner, UI_WIDGET_SELECT_POPUP) : NULL;
+        a->expandable = content && (role == ATK_ROLE_COMBO_BOX || content->count);
+        bool expanded = a->expandable && (role == ATK_ROLE_COMBO_BOX ? content->widget_open : owner->widget_open);
+        ui_atk_state(a, &a->expanded, expanded, ATK_STATE_EXPANDED);
+#endif
+        const char *description = field ? field->strings[6] : "";
+        char *error_description = NULL;
+        if (field && field->lengths[7]) {
+            if (field->lengths[6]) {
+                error_description = g_strconcat(description, " ", field->strings[7], NULL);
+                description = error_description;
+            } else {
+                description = field->strings[7];
+            }
+        }
+        if (g_strcmp0(atk_object_get_description(ATK_OBJECT(a)), description))
+            atk_object_set_description(ATK_OBJECT(a), description);
+        g_free(error_description);
+        a->minimum = c.role == 5 ? 0 : c.min;
+        a->maximum = c.role == 5 ? fmaxf(0, c.max) : c.max;
         a->step = c.step;
-        if (a->value != c.value) {
-            a->value = c.value;
+        float value = c.role == 5 ? fminf(a->maximum, fmaxf(0, c.value)) : c.value;
+        if (a->value != value) {
+            a->value = value;
             g_signal_emit_by_name(a, "value-changed", a->value, NULL);
         }
         float scale = w->ui_input_scale > 0 ? 1 / w->ui_input_scale : 1;

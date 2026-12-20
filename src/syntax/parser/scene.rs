@@ -215,7 +215,12 @@ impl<T: TokenStream> Parser<'_, T> {
                     });
                 } else if p.word("slot") && p.next.kind == Kind::Name {
                     p.bump();
-                    children.push(Item::Slot(p.name()?));
+                    let start = p.current.start;
+                    let mut name = p.name()?;
+                    // Slot spans are also insertion keys. Built-in slots
+                    // need distinct keys even when diagnostics use the import.
+                    name.span = p.raw_span_from(start);
+                    children.push(Item::Slot(name));
                 } else if p.scene_group_start() {
                     children.push(p.scene_group()?);
                 } else if prefab && p.word("expose") && p.next.kind == Kind::Name {
@@ -251,6 +256,8 @@ impl<T: TokenStream> Parser<'_, T> {
                     if p.at(Kind::LBrace)
                         && p.ast.ui.is_some()
                         && let Some((_, ty)) = [
+                            ("checked", "UiChecked"),
+                            ("invalid", "UiInvalid"),
                             ("hover", "UiHover"),
                             ("pressed", "UiPressed"),
                             ("focus_visible", "UiFocusVisible"),

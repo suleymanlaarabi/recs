@@ -923,6 +923,21 @@ impl Plan {
                     plan.row_address_resources.insert(component.index());
                 }
             }
+            if engine.host_work[crate::ir::Engine::UI].is_some() {
+                for effect in &hir.analysis.effects {
+                    if let EffectKind::Access(path, AccessMode::Write) = effect.kind
+                        && let Some(component) = hir.analysis.accesses[path.index()].root.resource()
+                        && engine
+                            .resources
+                            .get(&component)
+                            .is_some_and(|mask| mask & crate::ir::Engine::UI_DIRTY != 0)
+                        && !module.records[component.index()].is_empty()
+                        && !module.relations.contains_key(&component.index())
+                    {
+                        plan.row_address_resources.insert(component.index());
+                    }
+                }
+            }
         }
         plan.bind_sparse_rows(hir, module, &mut data_writes);
         let mut by_global = vec![Vec::new(); hir.declarations.len()];

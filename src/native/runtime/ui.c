@@ -32,16 +32,42 @@ typedef struct {
 } ui_editor;
 #endif
 typedef struct {
+    const ui_theme *theme;
+    ui_font font, explicit_font;
+    ui_paint color, explicit_color;
+    bool has_explicit_color, disabled;
+} ui_inherited;
+
+typedef struct {
+    uint64_t revision;
+    size_t first, end, depth;
+    float x, y;
+    uint32_t clip;
+} ui_slice;
+
+typedef struct {
 #if UI_EDIT
     ui_editor *editor;
 #endif
     uint64_t id, parent, order;
-    ui_style style, previous;
+    ui_style style, authored, previous;
     const char *cause;
     ui_font font;
     ui_paint color;
-    char *strings[4];
-    size_t lengths[4];
+    ui_inherited inherited;
+    ui_theme *theme;
+    char *strings[9];
+    size_t lengths[9];
+#if UI_WIDGETS
+    float split, tab_start, tab_width, tab_height;
+    uint64_t selected_option;
+    uint32_t widget_index, option_count;
+    bool widget_hidden, widget_selected, widget_open, widget_initialized, widget_cascade;
+    bool option_keys_dirty, option_label_dirty;
+#endif
+    uint64_t field_owner;
+    float focus_width, focus_offset;
+    bool invalid;
     float screen_x, screen_y;
     double offset[2];
 #if UI_ROWS
@@ -49,14 +75,12 @@ typedef struct {
     size_t logical_count, rank, group;
 #endif
     bool disabled, hover, pressed, focused, interactive, state_dirty;
-    ui_paint outline, base_fg, base_bg;
-    ui_shadow base_shadow;
-    float base_opacity;
-    bool base_has_color;
+    ui_paint outline;
     uint64_t paint_order, window, committed;
-    uint32_t first, count;
-    bool live, seen, dirty, placed, changed, relinked;
+    uint32_t first, count, hit_leaf;
+    bool live, seen, dirty, placed, changed, relinked, queued, refreshed, result_queued, paint_queued;
     ui_layout box;
+    ui_slice paint;
     ui_measurement cache[3];
     unsigned next;
 #if UI_TEXT
@@ -75,6 +99,7 @@ typedef struct {
 } ui_node;
 
 static ui_node *ui_nodes;
+static ui_theme ui_default_theme;
 // Only a four-byte locator is indexed by the world slot. The retained
 // records stay dense even when the window overlays a large 3D world.
 static uint32_t *ui_slots, ui_free;
@@ -82,7 +107,15 @@ static size_t ui_slot_capacity, ui_used;
 static uint32_t *ui_children, *ui_order;
 static size_t ui_capacity, ui_count, ui_order_capacity, ui_child_capacity;
 static uint64_t ui_sequence, ui_revision;
-static bool ui_snapshot, ui_fixed, ui_topology_changed, ui_state_only;
+static bool ui_snapshot, ui_fixed, ui_topology_changed, ui_sparse, ui_started, ui_structural;
+static bool ui_geometry_dirty, ui_navigation_dirty, ui_environment_dirty, ui_access_dirty, ui_snapshot_registration;
+static uint64_t *ui_states, *ui_paints;
+static size_t ui_state_count, ui_state_capacity, ui_paint_count, ui_paint_capacity;
+static uint32_t *ui_roots;
+static size_t ui_root_count, ui_root_capacity;
+static uint64_t *ui_deltas, *ui_results;
+static size_t ui_delta_count, ui_delta_read, ui_delta_capacity;
+static size_t ui_result_count, ui_result_read, ui_result_capacity;
 static size_t ui_previous_nodes;
 static uint32_t ui_end;
 typedef struct {
@@ -96,22 +129,44 @@ ENG_API void ui_move(uint64_t child, uint32_t index)
 {
     ui_edits = eng_reserve(ui_edits, &ui_edit_capacity, ui_edit_count + 1, sizeof(*ui_edits));
     ui_edits[ui_edit_count++] = (ui_edit){child, index};
-    eng_dirty |= 512u;
+    ui_mark_structure();
 }
 static void ui_rebuild(eng_window *, uint32_t *, size_t);
+static bool ui_patch_view(eng_window *);
+#if UI_EDIT
+static void ui_edit_update(eng_window *);
+static void ui_edit_value_changed(ui_node *);
+#endif
 static float ui_nn(float x)
 {
     return isfinite(x) && x > 0 ? x : 0;
 }
+static float ui_slider_thumb(float width, float height)
+{
+    return fminf(20, fminf(width, height));
+}
+static float ui_slider_fraction(ui_control control)
+{
+    return control.max > control.min
+        ? fminf(1, fmaxf(0, (control.value - control.min) / (control.max - control.min))) : 0;
+}
+static ui_node *ui_child(const ui_node *, unsigned);
 static bool ui_text_content(const ui_node *n)
 {
     unsigned role = n->style.control.role;
-    return n->style.text && (!n->count || (role != 1 && role != 2));
+    if (!n->style.text)
+        return false;
+    if (role != 1 && role != 2)
+        return true;
+    for (unsigned i = 0; i < n->count; i++)
+        if (!ui_child(n, i)->authored.control.overlay)
+            return false;
+    return true;
 }
 #if UI_ICON
 static float ui_icon_size(const ui_style *s)
 {
-    return s->has_icon ? ui_nn(s->font.size) : 0;
+    return s->has_icon ? ui_nn(s->icon_size) : 0;
 }
 #endif
 static float ui_clean(float x)
@@ -130,8 +185,9 @@ static float ui_resolve(ui_length l, float limit, float fallback)
 }
 static void ui_free_node(ui_node *n)
 {
-    for (int i = 0; i < 4; i++)
+    for (size_t i = 0; i < sizeof(n->strings) / sizeof(n->strings[0]); i++)
         free(n->strings[i]);
+    free(n->theme);
 #if UI_TEXT
 #if UI_EDIT
     if (n->editor) {
@@ -157,6 +213,10 @@ static void ui_free_node(ui_node *n)
 }
 static void ui_input_shutdown(void);
 static bool ui_pending, ui_paint_dirty;
+#if UI_WIDGETS
+static bool ui_widget_layout_pending, ui_measuring;
+static bool ui_widget_poll(void);
+#endif
 #if UI_ROWS
 static void ui_rows_shutdown(void);
 static void ui_rows_index(void);
@@ -179,10 +239,21 @@ static void ui_shutdown(void)
     free(ui_nodes);
     free(ui_children);
     free(ui_order);
+    free(ui_deltas);
+    free(ui_results);
+    free(ui_roots);
+    free(ui_states);
+    free(ui_paints);
 }
 ENG_API void ui_begin(void)
 {
-    ui_snapshot = true;
+    ui_snapshot = !ui_started || ui_structural;
+    ui_started = true;
+    ui_structural = false;
+    ui_delta_read = 0;
+    if (!ui_snapshot)
+        return;
+    ui_delta_count = 0;
     ui_previous_nodes = ui_count;
     ui_topology_changed = ui_edit_count != 0;
     for (size_t i = 0; i < ui_count; i++)
@@ -196,6 +267,90 @@ static ui_node *ui_lookup(uint64_t id)
         return NULL;
     ui_node *n = ui_nodes + ui_slots[slot] - 1;
     return n->seen && n->id == id ? n : NULL;
+}
+ENG_API float ui_table_extent(uint64_t id)
+{
+    ui_node *owner = ui_lookup(id);
+    const ui_theme *theme = owner ? (owner->authored.theme ? owner->theme : owner->inherited.theme) : NULL;
+    float height = (theme ? theme : &ui_default_theme)->metrics.control_height;
+    return ui_nn(height) > 0 ? height : 40;
+}
+ENG_API bool ui_contains(uint64_t id)
+{
+    return ui_lookup(id) || eng_find_window(id);
+}
+ENG_API bool ui_full(void)
+{
+    return ui_snapshot;
+}
+ENG_API void ui_mark_structure(void)
+{
+    ui_structural = true;
+    eng_dirty |= 512u;
+}
+ENG_API void ui_mark_delta(uint64_t id)
+{
+    ui_node *n = ui_lookup(id);
+    if (!n || n->queued)
+        return;
+    n->queued = true;
+    ui_deltas = eng_reserve(ui_deltas, &ui_delta_capacity, ui_delta_count + 1, sizeof(*ui_deltas));
+    ui_deltas[ui_delta_count++] = id;
+    eng_dirty |= 512u;
+}
+ENG_API uint64_t ui_delta(void)
+{
+    while (ui_delta_read < ui_delta_count) {
+        uint64_t id = ui_deltas[ui_delta_read++];
+        ui_node *n = ui_lookup(id);
+        if (n) {
+            n->queued = false;
+            n->refreshed = true;
+            return id + 1;
+        }
+    }
+    return 0;
+}
+ENG_API uint64_t ui_delta_parent(uint64_t id)
+{
+    ui_node *n = ui_lookup(id);
+    return n ? n->parent : id;
+}
+static void ui_queue_result(ui_node *n)
+{
+    if (!UI_RESULTS || n->result_queued)
+        return;
+    n->result_queued = true;
+    ui_results = eng_reserve(ui_results, &ui_result_capacity, ui_result_count + 1, sizeof(*ui_results));
+    ui_results[ui_result_count++] = n->id;
+}
+static void ui_queue_paint(ui_node *n)
+{
+    if (n->paint_queued)
+        return;
+    n->paint_queued = true;
+    ui_paints = eng_reserve(ui_paints, &ui_paint_capacity, ui_paint_count + 1, sizeof(*ui_paints));
+    ui_paints[ui_paint_count++] = n->id;
+}
+static void ui_queue_state(ui_node *n)
+{
+    if (n->state_dirty)
+        return;
+    n->state_dirty = true;
+    ui_states = eng_reserve(ui_states, &ui_state_capacity, ui_state_count + 1, sizeof(*ui_states));
+    ui_states[ui_state_count++] = n->id;
+}
+ENG_API uint64_t ui_next_result(void)
+{
+    if (ui_result_read < ui_result_count) {
+        uint64_t id = ui_results[ui_result_read++];
+        ui_node *n = ui_lookup(id);
+        if (n)
+            n->result_queued = false;
+        return id + 1;
+    }
+    ui_result_count = ui_result_read = 0;
+    return 0;
 }
 ENG_API ui_style *ui_add(uint64_t id, uint64_t parent)
 {
@@ -215,9 +370,12 @@ ENG_API ui_style *ui_add(uint64_t id, uint64_t parent)
         ui_nodes[ui_slots[slot] - 1] = (ui_node){0};
     }
     ui_node *n = ui_nodes + ui_slots[slot] - 1;
-    if (n->live && n->id != id)
+    if (n->live && n->id != id) {
+        if (n->placed)
+            ui_queue_result(n);
         ui_free_node(n);
-    if (n->seen)
+    }
+    if (n->seen && ui_snapshot)
         eng_error("a UI node cannot have multiple parents");
     if (!n->live || n->parent != parent) {
         ui_topology_changed = true;
@@ -225,20 +383,28 @@ ENG_API ui_style *ui_add(uint64_t id, uint64_t parent)
         if (n->order > ui_sequence)
             ui_sequence = n->order;
         n->relinked = true;
+#if UI_WIDGETS
+        n->widget_hidden = n->widget_selected = false;
+#endif
     }
     n->live = n->seen = true;
     n->id = id;
     n->parent = parent;
-    n->previous = n->style;
-    n->style = (ui_style){0};
+    n->authored = (ui_style){0};
+    n->queued = false;
+    n->refreshed = true;
+    if (!ui_snapshot)
+        return &n->authored;
+    n->field_owner = 0;
+    n->invalid = false;
     ui_order = eng_reserve(ui_order, &ui_order_capacity, ui_count + 1, sizeof(*ui_order));
     ui_order[ui_count++] = ui_slots[slot] - 1;
-    return &n->style;
+    return &n->authored;
 }
 ENG_API ui_style *ui_get(uint64_t id)
 {
     ui_node *n = ui_lookup(id);
-    return n ? &n->style : NULL;
+    return n ? &n->authored : NULL;
 }
 ENG_API const char *ui_string(uint64_t id, unsigned k, const char *s, size_t len)
 {
@@ -253,9 +419,13 @@ ENG_API const char *ui_string(uint64_t id, unsigned k, const char *s, size_t len
         free(n->strings[k]);
         n->strings[k] = str;
         n->lengths[k] = len;
-        if (k == 3)
+        if (k >= 3)
             return str;
         n->changed = true;
+#if UI_EDIT
+        if (!k && n->editor && n->editor->active)
+            ui_edit_value_changed(n);
+#endif
 #if UI_TEXT
         n->reshape = true;
 #endif
@@ -295,6 +465,10 @@ static int64_t ui_stamp(const char *path)
 #endif
 ENG_API bool ui_poll(void)
 {
+#if UI_WIDGETS
+    if (ui_widget_poll())
+        return true;
+#endif
     if (ui_pending)
         return true;
 #if UI_IMAGE || UI_TEXT
@@ -308,6 +482,7 @@ ENG_API bool ui_poll(void)
     unsigned next = pango_font_map_get_serial(pango_cairo_font_map_get_default());
     if (serial && serial != next) {
         serial = next;
+        ui_environment_dirty = true;
         return true;
     }
     serial = next;
@@ -315,8 +490,10 @@ ENG_API bool ui_poll(void)
 #if UI_IMAGE
     for (size_t i = 0; i < ui_count; i++) {
         ui_node *n = ui_nodes + ui_order[i];
-        if (n->style.image && ui_stamp(n->strings[0]) != n->stamp)
+        if (n->style.image && ui_stamp(n->strings[0]) != n->stamp) {
+            ui_queue_state(n);
             return true;
+        }
     }
 #endif
 #endif
@@ -411,7 +588,7 @@ static ui_extent ui_text_measure(ui_node *n, float width)
 }
 #endif
 
-static ui_node *ui_child(ui_node *n, unsigned i)
+static ui_node *ui_child(const ui_node *n, unsigned i)
 {
     return ui_nodes + ui_children[n->first + i];
 }
@@ -423,63 +600,313 @@ static double ui_translation(ui_node *n, unsigned axis)
 #endif
     return n->offset[axis];
 }
-static ui_extent ui_measure(ui_node *, float, float, float);
-static void ui_place(ui_node *, float, float, float, float, uint32_t);
-static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
+enum {
+    UI_LOOK_TEXT, UI_LOOK_HEADING, UI_LOOK_PANEL, UI_LOOK_BUTTON, UI_LOOK_INPUT,
+    UI_LOOK_TOGGLE, UI_LOOK_SLIDER, UI_LOOK_BADGE, UI_LOOK_PROGRESS,
+    UI_LOOK_SEPARATOR, UI_LOOK_ICON, UI_LOOK_PANEL_ACTIONS, UI_LOOK_FIELD,
+    UI_LOOK_FIELD_LABEL, UI_LOOK_FIELD_DESCRIPTION, UI_LOOK_FIELD_ERROR, UI_LOOK_ICON_BUTTON, UI_LOOK_SWITCH
+};
+
+ENG_API void ui_set_theme(uint64_t id, bool builtin, const ui_theme *value, const char *family, size_t length)
+{
+    if (builtin) {
+        ui_default_theme = *value;
+        ui_default_theme.typography.family = "sans-serif";
+        return;
+    }
+    ui_node *n = ui_lookup(id);
+    if (!n)
+        return;
+    if (!n->theme) {
+        n->theme = malloc(sizeof(*n->theme));
+        if (!n->theme)
+            eng_error("UI theme allocation failed");
+    }
+    *n->theme = *value;
+    n->theme->typography.family = ui_string(id, 4, family, length);
+    n->authored.theme = true;
+}
+
+#if UI_WIDGETS
+enum {
+    UI_WIDGET_NONE, UI_WIDGET_MODAL, UI_WIDGET_MODAL_TITLE, UI_WIDGET_TOOLTIP, UI_WIDGET_MENU,
+    UI_WIDGET_MENU_ITEM, UI_WIDGET_SELECT, UI_WIDGET_SELECT_TRIGGER, UI_WIDGET_SELECT_POPUP,
+    UI_WIDGET_OPTION, UI_WIDGET_TABS, UI_WIDGET_TAB, UI_WIDGET_TAB_TRIGGER, UI_WIDGET_TAB_CONTENT,
+    UI_WIDGET_SPLIT, UI_WIDGET_SPLIT_HANDLE, UI_WIDGET_TREE, UI_WIDGET_TREE_ITEM,
+    UI_WIDGET_TREE_TRIGGER, UI_WIDGET_TREE_CONTENT, UI_WIDGET_TABLE, UI_WIDGET_TABLE_ROW
+};
+#endif
+static const ui_recipe *ui_get_recipe(const ui_theme *theme, const ui_style *style)
+{
+    const ui_recipes *styles = &theme->recipes;
+#if UI_WIDGETS
+    switch (style->widget.kind) {
+    case UI_WIDGET_MODAL: return &styles->modal;
+    case UI_WIDGET_MENU:
+    case UI_WIDGET_SELECT_POPUP: return &styles->menu;
+    case UI_WIDGET_TOOLTIP: return &styles->tooltip;
+    case UI_WIDGET_SPLIT_HANDLE: return &styles->divider;
+    case UI_WIDGET_TABLE_ROW: return &styles->row;
+    default: break;
+    }
+#endif
+    ui_look look = style->look;
+    switch (look.kind) {
+    case UI_LOOK_PANEL: return &styles->panel;
+    case UI_LOOK_ICON_BUTTON:
+    case UI_LOOK_BUTTON: return &styles->button[look.variant < 4 ? look.variant : 0];
+    case UI_LOOK_INPUT: return &styles->input;
+    case UI_LOOK_TOGGLE: return &styles->checkbox;
+    case UI_LOOK_SWITCH: return &styles->toggle;
+    case UI_LOOK_SLIDER: return &styles->slider;
+    case UI_LOOK_BADGE: return &styles->badge[look.status < 4 ? look.status : 0];
+    case UI_LOOK_PROGRESS: return &styles->progress;
+    case UI_LOOK_SEPARATOR: return &styles->separator;
+    default: return NULL;
+    }
+}
+
+static void ui_recipe_base_apply(ui_style *s, const ui_recipe_base *base, const ui_theme *theme)
+{
+    if (!s->has_background)
+        s->bg = base->background;
+    if (!s->has_color && base->color.a) {
+        s->fg = base->color;
+        s->has_color = true;
+    }
+    if (!s->has_border)
+        s->border = base->border;
+    if (!s->has_shadow)
+        s->shadow = base->shadow;
+    if (!s->has_radius)
+        s->radius = (ui_edges){{base->radius, base->radius, base->radius, base->radius}};
+    if (!(s->explicit_geometry & 1) && !s->dim.height.unit) {
+        float height = s->look.density ? theme->metrics.compact_height : base->height;
+        if (height > 0)
+            s->dim.height = (ui_length){height, 1};
+    }
+    if (!(s->explicit_geometry & 2) && !memcmp(&s->space.padding, &(ui_edges){0}, sizeof(ui_edges))) {
+        s->space.padding = base->padding;
+        if (s->look.density) {
+            float reduce = (base->height - theme->metrics.compact_height) * 0.5f;
+            s->space.padding.v[0] -= reduce;
+            s->space.padding.v[2] -= reduce;
+        }
+    }
+    if (!(s->explicit_geometry & 4) && !s->flex.gap[0] && !s->flex.gap[1])
+        s->flex.gap[0] = s->flex.gap[1] = base->gap;
+}
+
+
+static void ui_clear_layout(ui_node *node)
+{
+    if (!node->placed)
+        return;
+    node->placed = false;
+    node->box = (ui_layout){0};
+    ui_queue_result(node);
+    ui_geometry_dirty = true;
+    for (unsigned i = 0; i < node->count; i++)
+        ui_clear_layout(ui_child(node, i));
+}
+
+static void ui_font_overlay(ui_font *font, ui_font local)
+{
+    if (ui_nn(local.size))
+        font->size = local.size;
+    if (local.weight)
+        font->weight = local.weight;
+    if (ui_nn(local.height))
+        font->height = local.height;
+    if (local.family && *local.family)
+        font->family = local.family;
+    if (local.language && *local.language)
+        font->language = local.language;
+    if (local.direction)
+        font->direction = local.direction;
+}
+
+static void ui_paint_override(ui_node *n, ui_state state)
 {
     ui_style *s = &n->style;
-    if (ui_state_only && !n->state_dirty)
-        return false;
-    n->state_dirty = false;
-    if (ui_snapshot) {
-        n->base_shadow = s->shadow;
-        n->base_fg = s->fg;
-        n->base_bg = s->bg;
-        n->base_opacity = s->appearance.opacity;
-        n->base_has_color = s->has_color;
-    } else {
-        s->shadow = n->base_shadow;
-        s->fg = n->base_fg;
-        s->bg = n->base_bg;
-        s->appearance.opacity = n->base_opacity;
-        s->has_color = n->base_has_color;
+    if (state.mask & 1)
+        s->bg = state.background;
+    if (state.mask & 2) {
+        s->has_color = true;
+        s->fg = state.color;
     }
-    n->disabled = disabled || s->control.disabled;
+    if (state.mask & 4)
+        s->appearance.opacity = state.opacity;
+    if (state.mask & 8)
+        n->outline = state.outline;
+    if (state.mask & 16)
+        s->shadow = state.shadow;
+}
+
+#if UI_WIDGETS
+static ui_node *ui_widget_child(const ui_node *, unsigned);
+#endif
+
+static void ui_field_parts(ui_node *n)
+{
+    ui_node *control = NULL;
+    for (unsigned i = 0; i < n->count; i++) {
+        ui_node *child = ui_child(n, i);
+        unsigned kind = child->authored.look.kind;
+        if (kind >= UI_LOOK_FIELD_LABEL && kind <= UI_LOOK_FIELD_ERROR) {
+            unsigned part = 5 + kind - UI_LOOK_FIELD_LABEL;
+            ui_string(child->id, 0, n->strings[part], n->lengths[part]);
+            continue;
+        }
+#if UI_WIDGETS
+        if (child->authored.widget.kind == UI_WIDGET_SELECT)
+            child = ui_widget_child(child, UI_WIDGET_SELECT_TRIGGER);
+#endif
+        unsigned role = child ? child->authored.control.role : 0;
+        if (!role || role > 4 || control)
+            eng_error("a Field requires exactly one control");
+        control = child;
+    }
+    if (!control)
+        eng_error("a Field requires exactly one control");
+    bool invalid = n->lengths[7] != 0;
+    if (control->field_owner != n->id + 1 || control->invalid != invalid) {
+        control->field_owner = n->id + 1;
+        control->invalid = invalid;
+        ui_access_dirty = true;
+        ui_queue_state(control);
+    }
+}
+
+static ui_extent ui_measure(ui_node *, float, float, float);
+static void ui_place(ui_node *, float, float, float, float, uint32_t);
+#if UI_WIDGETS
+static void ui_widget_prepare(ui_node *);
+static void ui_widget_import_option(ui_node *);
+static bool ui_widget_flow(ui_node *, float, float, bool, ui_extent *);
+static void ui_widget_position(ui_node *, float *, float *, float, float);
+static void ui_select_popup_box(ui_node *, float[2], ui_extent *);
+#endif
+static bool ui_prepare(ui_node *n, ui_inherited inherited, bool retheme)
+{
+    ui_style *s = &n->style;
+    n->state_dirty = false;
+    n->inherited = inherited;
+    ui_font prior_font = n->font;
+    bool prior_disabled = n->disabled;
+    bool refreshed = n->refreshed;
+    ui_access_dirty |= refreshed;
+    // Imports leave the previous computed style available to sparse layout.
+    *s = n->authored;
+    retheme |= refreshed && (s->theme || n->previous.theme);
+    const ui_theme *theme = s->theme ? n->theme : inherited.theme;
+    const ui_typography *typography = &theme->typography;
+    ui_font font = inherited.font;
+    if (s->theme) {
+        font = (ui_font){.size = typography->body_size, .weight = typography->body_weight,
+                        .height = typography->body_line_height, .family = typography->family};
+        ui_font_overlay(&font, inherited.explicit_font);
+        inherited.color = inherited.has_explicit_color ? inherited.explicit_color : theme->palette.text;
+        inherited.theme = theme;
+    }
+    ui_font_overlay(&inherited.explicit_font, s->font);
+#if UI_WIDGETS
+    ui_widget_prepare(n);
+#endif
+    const ui_recipe *recipe = ui_get_recipe(theme, s);
+    if (s->has_color) {
+        inherited.has_explicit_color = true;
+        inherited.explicit_color = s->fg;
+    }
+    if (s->field && (refreshed || ui_snapshot))
+        ui_field_parts(n);
+    if (s->look.kind >= UI_LOOK_FIELD_LABEL && s->look.kind <= UI_LOOK_FIELD_ERROR) {
+        if (!n->lengths[0])
+            s->appearance.visibility = 2;
+        if (!s->has_color && s->look.kind != UI_LOOK_FIELD_LABEL) {
+            s->fg = s->look.kind == UI_LOOK_FIELD_ERROR ? theme->palette.danger : theme->palette.muted;
+            s->has_color = true;
+        }
+    }
+    if (s->root && !s->has_background)
+        s->bg = theme->palette.canvas;
+    if (recipe)
+        ui_recipe_base_apply(s, &recipe->base, theme);
+    if (!s->has_color && !inherited.has_explicit_color && s->look.tone) {
+        s->fg = theme->palette.muted;
+        s->has_color = true;
+    }
+#if UI_ICON
+    if (s->has_icon)
+        s->icon_size = s->font.size > 0 ? s->font.size : theme->metrics.icon_size;
+#endif
+    if (s->look.kind == UI_LOOK_FIELD && !(s->explicit_geometry & 4))
+        s->flex.gap[0] = s->flex.gap[1] = theme->metrics.gap * 0.5f;
+    if (s->look.kind == UI_LOOK_ICON_BUTTON && (!s->control.name || !*s->control.name))
+        eng_error("an IconButton requires an accessible name");
+    if (s->look.kind == UI_LOOK_PANEL_ACTIONS && !(s->explicit_geometry & 4))
+        s->flex.gap[0] = s->flex.gap[1] = theme->metrics.gap;
+    if (s->look.kind == UI_LOOK_HEADING) {
+        bool section = s->look.level == 1;
+        font.size = section ? typography->section_size : typography->title_size;
+        font.weight = section ? typography->section_weight : typography->title_weight;
+        font.height = section ? typography->section_line_height : typography->title_line_height;
+    } else if (s->look.kind == UI_LOOK_BUTTON || s->look.kind == UI_LOOK_ICON_BUTTON) {
+        font.weight = typography->section_weight;
+    } else if (s->look.kind == UI_LOOK_BADGE || s->look.kind == UI_LOOK_FIELD_DESCRIPTION ||
+               s->look.kind == UI_LOOK_FIELD_ERROR) {
+        font.size = typography->caption_size;
+        font.weight = typography->caption_weight;
+        font.height = typography->caption_line_height;
+    }
+    if (recipe)
+        ui_font_overlay(&font, (ui_font){.size = recipe->base.font.size,
+                                        .weight = recipe->base.font.weight,
+                                        .height = recipe->base.font.line_height});
+    ui_font_overlay(&font, inherited.explicit_font);
+    inherited.font = font;
+    if (font.direction == 3)
+        font.direction = 0;
+    n->disabled = inherited.disabled || s->control.disabled;
     if (n->disabled)
         n->hover = n->pressed = n->focused = false;
     ui_paint prior_outline = n->outline, prior_color = n->color;
-    n->outline = n->focused ? (ui_paint){140, 211, 255, 255} : (ui_paint){0};
+    float prior_focus_width = n->focus_width, prior_focus_offset = n->focus_offset;
+    n->focus_width = ui_nn(theme->metrics.focus_width);
+    n->focus_offset = ui_nn(theme->metrics.focus_offset);
+    n->outline = n->focused ? theme->palette.focus : (ui_paint){0};
+    if (s->control.checked
+#if UI_WIDGETS
+        || n->widget_selected
+#endif
+    ) {
+#if UI_WIDGETS
+        if (n->widget_selected && s->widget.kind != UI_WIDGET_TAB) {
+            s->bg = theme->palette.raised;
+            s->border.color = theme->palette.accent;
+        }
+#endif
+        if (recipe)
+            ui_paint_override(n, recipe->checked);
+        ui_paint_override(n, s->states[4]);
+    }
+    if (n->invalid) {
+        s->border.color = theme->palette.danger;
+        if (recipe)
+            ui_paint_override(n, recipe->invalid);
+        ui_paint_override(n, s->states[5]);
+    }
     bool active[] = {n->hover, n->focused, n->pressed, n->disabled};
+    const ui_state *states[] = {recipe ? &recipe->hover : NULL, recipe ? &recipe->focus_visible : NULL,
+                                recipe ? &recipe->pressed : NULL, recipe ? &recipe->disabled : NULL};
     for (unsigned i = 0; i < 4; i++) {
-        ui_state state = s->states[i];
         if (!active[i])
             continue;
-        if (state.mask & 1)
-            s->bg = state.background;
-        if (state.mask & 2) {
-            s->has_color = true;
-            s->fg = state.color;
-        }
-        if (state.mask & 4)
-            s->appearance.opacity = state.opacity;
-        if (state.mask & 8)
-            n->outline = state.outline;
-        if (state.mask & 16)
-            s->shadow = state.shadow;
+        if (states[i])
+            ui_paint_override(n, *states[i]);
+        ui_paint_override(n, s->states[i]);
     }
-    if (ui_nn(s->font.size))
-        font.size = s->font.size;
-    if (s->font.weight)
-        font.weight = s->font.weight;
-    if (ui_nn(s->font.height))
-        font.height = s->font.height;
-    if (s->font.family && *s->font.family)
-        font.family = s->font.family;
-    if (s->font.language && *s->font.language)
-        font.language = s->font.language;
-    if (s->font.direction)
-        font.direction = s->font.direction == 3 ? 0 : s->font.direction;
-    n->color = s->has_color ? s->fg : color;
+    n->color = s->has_color ? s->fg : inherited.color;
     for (int i = 0; i < 4; i++) {
         s->space.margin.v[i] = ui_clean(s->space.margin.v[i]);
         s->space.padding.v[i] = ui_nn(s->space.padding.v[i]);
@@ -538,25 +965,43 @@ static bool ui_prepare(ui_node *n, ui_font font, ui_paint color, bool disabled)
         }
     }
 #endif
-    ui_paint_dirty |= n->changed || parent_changed || memcmp(s, old, sizeof(*s)) ||
-                      memcmp(&prior_outline, &n->outline, sizeof(ui_paint)) ||
-                      memcmp(&prior_color, &n->color, sizeof(ui_paint));
+    bool color_changed = memcmp(&prior_color, &n->color, sizeof(ui_paint)) != 0;
+    bool paint_changed = retheme || n->changed || parent_changed || memcmp(s, old, sizeof(*s)) || color_changed ||
+                         (n->outline.a && (n->focus_width != prior_focus_width || n->focus_offset != prior_focus_offset)) ||
+                         memcmp(&prior_outline, &n->outline, sizeof(ui_paint));
+    ui_geometry_dirty |= prior_disabled != n->disabled || s->pos.z != old->pos.z ||
+                         s->appearance.visibility != old->appearance.visibility ||
+                         (!s->appearance.opacity != !old->appearance.opacity) ||
+                         s->control.hit != old->control.hit || s->control.modal != old->control.modal ||
+                         s->control.overlay != old->control.overlay || s->control.role != old->control.role;
+    if (paint_changed) {
+        ui_queue_paint(n);
+        ui_paint_dirty = true;
+    }
     if (n->relinked)
         n->cause = "hierarchy";
     else if (parent_changed)
         n->cause = "size or placement";
     else if (n->changed)
         n->cause = "content or layout";
-    else if (memcmp(s, old, sizeof(*s)) || memcmp(&prior_color, &n->color, sizeof(ui_paint)))
+    else if (paint_changed)
         n->cause = "paint";
     n->previous = *s;
+    n->refreshed = false;
     n->dirty = n->changed;
     n->changed = n->relinked = false;
-    for (unsigned i = 0; i < n->count; i++) {
-        ui_node *child = ui_child(n, i);
-        if (ui_state_only && memcmp(&prior_color, &n->color, sizeof(ui_paint)) && !child->base_has_color)
-            child->state_dirty = true;
-        n->dirty |= ui_prepare(child, font, n->color, n->disabled);
+    bool inherit_changed = !ui_sparse || retheme || color_changed || prior_disabled != n->disabled ||
+                           memcmp(&prior_font, &font, sizeof(font)) ||
+                           (refreshed && (s->theme || s->field || s->widget.kind));
+#if UI_WIDGETS
+    inherit_changed |= n->widget_cascade;
+    n->widget_cascade = false;
+#endif
+    if (inherit_changed) {
+        inherited.color = n->color;
+        inherited.disabled = n->disabled;
+        for (unsigned i = 0; i < n->count; i++)
+            n->dirty |= ui_prepare(ui_child(n, i), inherited, retheme);
     }
     if (!n->dirty)
         return false;
@@ -696,6 +1141,11 @@ static void ui_flex_line(ui_cell *cells, ui_line *line, int a, float limit)
 static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
 {
     ui_style *s = &n->style;
+#if UI_WIDGETS
+    ui_extent widget;
+    if (ui_widget_flow(n, width, height, place, &widget))
+        return widget;
+#endif
 #if UI_ROWS
     if (n->row_height > 0) {
         ui_extent result = {{width, n->row_height * n->logical_count}, 0};
@@ -718,8 +1168,8 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
         ui_node *child = ui_child(n, 0);
         ui_style *t = &child->style;
         if (t->appearance.visibility == 2) {
-            child->box = (ui_layout){0};
-            child->placed = false;
+            if (place)
+                ui_clear_layout(child);
             return extent;
         }
         float w = s->scroll.enabled[0] ? -1 : width;
@@ -756,8 +1206,8 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
         ui_node *child = ui_child(n, i);
         ui_style *t = &child->style;
         if (t->appearance.visibility == 2) {
-            child->placed = false;
-            child->box = (ui_layout){0};
+            if (place)
+                ui_clear_layout(child);
             continue;
         }
         if (UI_ABSOLUTE && t->pos.absolute)
@@ -870,7 +1320,12 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
             ui_style *t = &child->style;
             if (!t->pos.absolute || t->appearance.visibility == 2)
                 continue;
-            ui_extent m = ui_measure(child, width, height, -1);
+            float measure_height = height;
+#if UI_WIDGETS
+            if (t->widget.kind == UI_WIDGET_SELECT_POPUP)
+                measure_height = -1;
+#endif
+            ui_extent m = ui_measure(child, width, measure_height, -1);
             float at[2];
             for (int j = 0; j < 2; j++) {
                 float start = ui_resolve(j ? t->pos.top : t->pos.left, limit[j], NAN);
@@ -883,6 +1338,10 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
                          : isfinite(end) ? outer - end - m.v[j]
                                          : 0);
             }
+#if UI_WIDGETS
+            if (t->widget.kind == UI_WIDGET_SELECT_POPUP)
+                ui_select_popup_box(n, at, &m);
+#endif
             ui_place(child, at[0], at[1], m.v[0], m.v[1], clip);
         }
     return result;
@@ -952,11 +1411,16 @@ static double ui_scroll_by(ui_node *n, int axis, double delta)
         ui_rows_viewport(n);
 #endif
     ui_paint_dirty |= old != next;
+    ui_geometry_dirty |= old != next;
     return next - old;
 }
 static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t clip)
 {
+#if UI_WIDGETS
+    ui_widget_position(n, &x, &y, w, h);
+#endif
     ui_layout *r = &n->box;
+    ui_layout previous = *r;
     r->x = x;
     r->y = y;
     if (n->placed && !n->dirty && r->w == w && r->h == h && r->clip == clip) {
@@ -964,6 +1428,10 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
         if (ui_text_content(n))
             ui_text_measure(n, r->cw);
 #endif
+        if (previous.x != r->x || previous.y != r->y) {
+            ui_queue_result(n);
+            ui_geometry_dirty = true;
+        }
         return;
     }
     n->placed = true;
@@ -982,6 +1450,8 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     if (ui_text_content(n)) {
         m = ui_text_measure(n, r->cw);
         r->baseline = r->cy + m.baseline;
+        if (n->count)
+            ui_flow(n, r->cw, r->ch, true);
     } else
 #endif
         m = ui_flow(n, r->cw, r->ch, true);
@@ -989,6 +1459,10 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     r->eh = m.v[1];
     ui_scroll_by(n, 0, 0);
     ui_scroll_by(n, 1, 0);
+    if (memcmp(&previous, r, sizeof(*r))) {
+        ui_queue_result(n);
+        ui_geometry_dirty = true;
+    }
 }
 
 static int ui_compare(const void *l, const void *r)
@@ -1098,6 +1572,8 @@ static void ui_dynamic_ranges(void)
         if (!n->live)
             continue;
         if (!n->seen) {
+            if (n->placed)
+                ui_queue_result(n);
             ui_slots[(uint32_t)n->id] = 0;
             ui_free_node(n);
             n->first = ui_free;
@@ -1109,7 +1585,7 @@ static void ui_dynamic_ranges(void)
     }
     for (size_t i = 0; i < ui_count; i++) {
         ui_node *n = ui_nodes + ui_order[i], *p = ui_lookup(n->parent);
-        if (p && !n->style.root)
+        if (p && !n->authored.root)
             p->count++;
     }
     ui_children = eng_reserve(ui_children, &ui_child_capacity, ui_count, sizeof(*ui_children));
@@ -1124,7 +1600,7 @@ static void ui_dynamic_ranges(void)
     }
     for (size_t i = 0; i < ui_count; i++) {
         ui_node *n = ui_nodes + ui_order[i], *p = ui_lookup(n->parent);
-        if (p && !n->style.root)
+        if (p && !n->authored.root)
             ui_children[p->first + p->count++] = ui_order[i];
     }
     ui_end = end;
@@ -1132,48 +1608,148 @@ static void ui_dynamic_ranges(void)
     ui_rows_order();
 #endif
 }
+
+static void ui_reset_inheritance(ui_node *node)
+{
+    node->inherited = (ui_inherited){0};
+    for (unsigned i = 0; i < node->count; i++)
+        ui_reset_inheritance(ui_child(node, i));
+}
+
+static void ui_detach_tree(ui_node *node)
+{
+    ui_clear_layout(node);
+    ui_reset_inheritance(node);
+}
 static void ui_commit(eng_window *, uint32_t *, size_t);
 static uint64_t ui_paint_order;
 static void ui_rehit(eng_window *);
+static ui_inherited ui_window_inheritance(void)
+{
+    const ui_typography *typography = &ui_default_theme.typography;
+    return (ui_inherited){
+        .theme = &ui_default_theme,
+        .font = {.size = typography->body_size, .weight = typography->body_weight,
+                 .height = typography->body_line_height, .family = typography->family},
+        .color = ui_default_theme.palette.text
+    };
+}
+static void ui_prepare_changed(ui_node *node)
+{
+    for (; node; node = ui_lookup(node->parent)) {
+        if (!ui_prepare(node, node->authored.root ? ui_window_inheritance() : node->inherited, false))
+            break;
+        ui_node *parent = ui_lookup(node->parent);
+        if (parent)
+            parent->changed = true;
+    }
+}
 ENG_API void ui_finish(bool measure_only)
 {
-    bool interaction = ui_pending;
-    ui_state_only = interaction && !ui_snapshot && !(eng_dirty & 1024u);
+    bool prepare_all = ui_snapshot || ui_environment_dirty;
+#if UI_WIDGETS
+    ui_measuring = measure_only;
+    prepare_all |= ui_widget_layout_pending;
+    ui_widget_layout_pending = false;
+#endif
+    ui_environment_dirty = false;
     if (!measure_only)
         ui_pending = false;
-    ui_paint_order = 0;
-    static size_t previous_count;
-    ui_paint_dirty = interaction || previous_count != ui_count || (eng_dirty & 1024u) || ui_edit_count;
-    previous_count = ui_count;
-    ++ui_revision;
-    bool prepare = ui_snapshot || interaction || !(eng_dirty & 1024u);
-    if (ui_snapshot)
+    ui_geometry_dirty |= ui_snapshot || (eng_dirty & 1024u);
+    ui_paint_dirty |= ui_geometry_dirty;
+    if (ui_snapshot) {
+        ui_snapshot_registration = true;
         ui_dynamic_ranges();
-    uint32_t end = ui_end;
-    for (size_t i = 0; i < eng_window_count; i++) {
-        eng_window *window = eng_windows + i;
-        unsigned roots = 0;
-        for (size_t j = 0; j < ui_count; j++) {
-            ui_node *n = ui_nodes + ui_order[j];
-            if (!n->style.root || n->parent != window->id)
-                continue;
-            if (prepare)
-                ui_prepare(n, (ui_font){.size = 16, .weight = 400}, (ui_paint){255, 255, 255, 255}, false);
-            float scale = eng_virtual ? 1 : window->ui_scale;
-            ui_place(n, 0, 0, window->size.pixel_width / scale, window->size.pixel_height / scale, 0);
-            ui_children[end + roots++] = ui_order[j];
-        }
-        if (measure_only)
-            continue;
-        ui_commit(window, roots ? ui_children + end : NULL, roots);
-#if UI_ATK
-        ui_access_update(window);
+        ui_root_count = 0;
+        for (size_t i = 0; i < ui_count; i++) {
+            uint32_t index = ui_order[i];
+            ui_node *node = ui_nodes + index;
+#if UI_WIDGETS
+            if (node->authored.widget.kind == UI_WIDGET_OPTION || node->previous.widget.kind == UI_WIDGET_OPTION)
+                ui_widget_import_option(node);
 #endif
-        if (roots > 1)
-            qsort(ui_children + end, roots, sizeof(uint32_t), ui_z);
-        if (!eng_virtual && (ui_paint_dirty || !window->ui))
-            ui_rebuild(window, roots ? ui_children + end : NULL, roots);
-        ui_rehit(window);
+            if (node->authored.root) {
+                ui_roots = eng_reserve(ui_roots, &ui_root_capacity, ui_root_count + 1, sizeof(*ui_roots));
+                ui_roots[ui_root_count++] = index;
+                if (!eng_find_window(node->parent))
+                    ui_detach_tree(node);
+            } else if (!ui_lookup(node->parent))
+                ui_detach_tree(node);
+        }
+    }
+#if UI_WIDGETS
+    // Imports complete before preparation so key changes are checked together.
+    if (!ui_snapshot)
+        for (size_t i = 0; i < ui_delta_count; i++) {
+            ui_node *n = ui_lookup(ui_deltas[i]);
+            if (n && n->refreshed &&
+                (n->authored.widget.kind == UI_WIDGET_OPTION || n->previous.widget.kind == UI_WIDGET_OPTION))
+                ui_widget_import_option(n);
+        }
+#endif
+    ui_sparse = !prepare_all;
+    if (ui_sparse) {
+        for (size_t i = 0; i < ui_delta_count; i++) {
+            ui_node *n = ui_lookup(ui_deltas[i]);
+            if (n && n->refreshed && (n->inherited.theme || n->authored.root))
+                ui_prepare_changed(n);
+        }
+        for (size_t i = 0; i < ui_state_count; i++) {
+            ui_node *n = ui_lookup(ui_states[i]);
+            if (n && n->state_dirty && n->inherited.theme)
+                ui_prepare_changed(n);
+        }
+    }
+    ui_state_count = ui_delta_count = ui_delta_read = 0;
+    for (size_t i = 0; i < ui_root_count; i++) {
+        ui_node *root = ui_nodes + ui_roots[i];
+        eng_window *window = eng_find_window(root->parent);
+        if (!window)
+            continue;
+        if (prepare_all)
+            ui_prepare(root, ui_window_inheritance(), false);
+        float scale = eng_virtual ? 1 : window->ui_scale;
+        ui_place(root, 0, 0, window->size.pixel_width / scale, window->size.pixel_height / scale, 0);
     }
     ui_snapshot = false;
+    if (measure_only)
+        return;
+    bool commit = ui_geometry_dirty || ui_navigation_dirty;
+    ui_navigation_dirty = false;
+    if (commit)
+        ++ui_revision;
+    for (size_t i = 0; i < eng_window_count; i++) {
+        eng_window *window = eng_windows + i;
+        size_t roots = 0;
+        uint32_t *window_roots = ui_root_count ? ui_children + ui_end : NULL;
+        for (size_t j = 0; j < ui_root_count; j++)
+            if (ui_nodes[ui_roots[j]].parent == window->id)
+                window_roots[roots++] = ui_roots[j];
+        if (commit)
+            ui_commit(window, window_roots, roots);
+#if UI_EDIT
+        else
+            ui_edit_update(window);
+#endif
+#if UI_ATK
+        if (commit || ui_access_dirty)
+            ui_access_update(window);
+#endif
+        if (!eng_virtual && (ui_paint_dirty || !window->ui) &&
+            (ui_geometry_dirty || !ui_patch_view(window))) {
+            if (roots > 1)
+                qsort(window_roots, roots, sizeof(uint32_t), ui_z);
+            ui_paint_order = 0;
+            ui_rebuild(window, window_roots, roots);
+        }
+        if (commit)
+            ui_rehit(window);
+    }
+    for (size_t i = 0; i < ui_paint_count; i++) {
+        ui_node *node = ui_lookup(ui_paints[i]);
+        if (node)
+            node->paint_queued = false;
+    }
+    ui_paint_count = 0;
+    ui_geometry_dirty = ui_paint_dirty = ui_access_dirty = ui_snapshot_registration = false;
 }

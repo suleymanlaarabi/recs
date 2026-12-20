@@ -586,7 +586,6 @@ pub(crate) struct Engine {
     pub host_work: [Option<DeclId>; 15],
     pub ui_flex: Option<DeclId>,
     pub ui_position: Option<DeclId>,
-    pub ui_shadow: Option<DeclId>,
     pub ui_node: Option<DeclId>,
     pub ui_root: Option<DeclId>,
     pub ui_length: Option<DeclId>,
@@ -599,6 +598,7 @@ pub(crate) struct Engine {
     pub ui_row_source: Option<DeclId>,
     pub ui_scroll: Option<DeclId>,
     pub ui_control: Option<DeclId>,
+    pub ui_widget: Option<DeclId>,
     pub ui_text: Option<DeclId>,
     pub ui_image: Option<DeclId>,
     pub ui_icon: Option<DeclId>,
@@ -668,6 +668,13 @@ impl Engine {
         } else {
             self.window_size
         };
+        self.component_observed(hir, id)
+    }
+
+    pub fn component_observed(&self, hir: &Hir, id: Option<DeclId>) -> bool {
+        if id.is_none() {
+            return false;
+        }
         hir.terms.iter().any(|term| {
             Some(term.span) != self.anchor
                 && matches!(term.selector, Match::Component(component) if Some(component) == id)

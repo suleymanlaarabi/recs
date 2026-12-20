@@ -66,6 +66,62 @@ typedef struct {
     ui_shadow shadow;
 } ui_state;
 typedef struct {
+    ui_paint canvas, surface, raised, border, text, muted, accent, on_accent, focus;
+    ui_paint success, on_success, warning, on_warning, danger, on_danger;
+} ui_palette;
+typedef struct {
+    float caption_size, body_size, section_size, title_size;
+    uint16_t caption_weight, body_weight, section_weight, title_weight;
+    float caption_line_height, body_line_height, section_line_height, title_line_height;
+    const char *family;
+} ui_typography;
+typedef struct {
+    float control_height, compact_height, icon_size, border_width, focus_width, focus_offset;
+    float panel_radius, control_radius, panel_padding, control_padding, gap;
+    ui_shadow overlay_shadow;
+} ui_metrics;
+typedef struct {
+    ui_paint background, color;
+    ui_border border;
+    ui_shadow shadow;
+    float radius;
+    ui_edges padding;
+    float gap, height;
+    struct { float size; uint16_t weight; float line_height; } font;
+} ui_recipe_base;
+typedef struct {
+    ui_recipe_base base;
+    ui_state hover, focus_visible, pressed, disabled, checked, invalid;
+} ui_recipe;
+typedef struct {
+    ui_recipe panel, button[4], input, checkbox, toggle, slider, badge[4], progress, separator;
+    ui_recipe modal, menu, tooltip, divider, row;
+} ui_recipes;
+typedef struct {
+    ui_palette palette;
+    ui_typography typography;
+    ui_metrics metrics;
+    ui_recipes recipes;
+} ui_theme;
+typedef struct {
+    uint8_t kind, variant, density, level, tone, status;
+} ui_look;
+ENG_API void ui_set_theme(uint64_t, bool, const ui_theme *, const char *, size_t);
+typedef struct {
+    uint8_t kind;
+    const char *label;
+    uint32_t index;
+    bool open, expanded;
+    float initial_split, min_first, min_second;
+    uint8_t axis;
+} ui_widget;
+typedef struct {
+    uint8_t kind;
+    uint64_t target, source;
+    uint32_t index;
+} ui_widget_request;
+ENG_API ui_widget_request ui_widget_current(void);
+typedef struct {
     uint64_t target;
     bool click, activate;
     float x, y;
@@ -79,8 +135,10 @@ typedef struct {
     char *text;
     unsigned modifiers, keycode;
     int preedit_start;
-    bool flipped;
+    bool flipped, outside_popup;
     uint64_t drop;
+    bool pointer_captured;
+    float grab_offset;
 } ui_action;
 typedef struct {
     uint64_t current;
@@ -93,6 +151,7 @@ typedef struct {
     uint64_t row, source, target;
 } ui_row_task;
 ENG_API void ui_rows_touch(uint64_t);
+ENG_API float ui_table_extent(uint64_t);
 ENG_API bool ui_rows_begin(uint64_t, uint32_t, float, uint32_t, const char *, size_t, bool, bool, uint32_t);
 ENG_API void ui_rows_add(uint64_t, uint64_t, const char *, size_t, double);
 ENG_API ui_row_task ui_rows_next(void);
@@ -112,14 +171,19 @@ typedef struct {
     ui_scroll scroll;
     uint64_t neighbors[4];
     ui_control control;
-    ui_state states[4];
+    ui_state states[6];
     ui_size dim;
     ui_spacing space;
     ui_flex flex;
     ui_item item;
     ui_position pos;
     ui_appearance appearance;
-    bool root, has_color, text, image;
+    bool root, has_color, text, image, theme, field;
+    bool has_background, has_border, has_shadow, has_radius;
+    ui_look look;
+    ui_widget widget;
+    uint64_t selected, source;
+    uint32_t explicit_geometry;
     ui_paint bg, fg, tint;
     ui_edges radius;
     ui_border border;
@@ -128,6 +192,7 @@ typedef struct {
 #if UI_ICON
     bool has_icon;
     uint8_t icon;
+    float icon_size;
 #endif
     uint32_t lines;
     bool ellipsis;
@@ -141,6 +206,13 @@ typedef struct {
     uint32_t slot, first, count;
 } ui_range;
 ENG_API void ui_begin(void);
+ENG_API bool ui_full(void);
+ENG_API void ui_mark_structure(void);
+ENG_API bool ui_contains(uint64_t);
+ENG_API void ui_mark_delta(uint64_t);
+ENG_API uint64_t ui_delta(void);
+ENG_API uint64_t ui_delta_parent(uint64_t);
+ENG_API uint64_t ui_next_result(void);
 ENG_API void ui_move(uint64_t, uint32_t);
 ENG_API void ui_ranges(const ui_range *, size_t, const uint32_t *, size_t);
 ENG_API ui_style *ui_add(uint64_t, uint64_t);

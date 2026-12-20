@@ -7,8 +7,19 @@ struct UiVirtual(row_height: f32 = 0, overscan: u32 = 2, filter: string = "", de
 struct UiRowSource(source: entity, target: entity)
 struct UiRowTask(done: bool, remove: bool, row: entity, source: entity, target: entity, refresh: bool)
 fn __engine_rows_begin(parent: entity, group: u32, config: &UiVirtual, pairs: bool, preceding: u32) -> bool { return false; }
+fn __engine_table_extent(owner: entity) -> f32 { return 40; }
 fn __engine_rows_open(parent: entity, group: u32, pairs: bool, preceding: u32) -> bool {
     if let node = parent[UiNode] {
+        if let port = parent[__UiTablePort] {
+            if let config = port.owner[UiVirtual] {
+                if config.row_height > 0 {
+                    return __engine_rows_begin(parent, group, &config, pairs, preceding);
+                }
+                mut defaults = copy(config);
+                defaults.row_height = __engine_table_extent(port.owner);
+                return __engine_rows_begin(parent, group, &defaults, pairs, preceding);
+            }
+        }
         if let config = parent[UiVirtual] {
             return __engine_rows_begin(parent, group, &config, pairs, preceding);
         }
@@ -54,7 +65,6 @@ inline const fn __engine_gaps(v: f32) -> UiGap { return UiGap {v, v}; }
 
 tag UiNode()
 struct __engine_UiSite(index: u32)
-query __engine_ui_sites(id: entity, data: __engine_UiSite)
 fn __engine_ui_site(id: entity, data: &__engine_UiSite) {}
 tag UiRoot()
 struct UiSize(width: UiLength = UiLength {}, height: UiLength = UiLength {},
@@ -83,7 +93,7 @@ struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
 struct UiClip(chain: u32 = 0)
 
 struct UiScroll(offset_x: f32 = 0, offset_y: f32 = 0, horizontal: bool = false, vertical: bool = true)
-enum UiRole { Decorative, Button, Checkbox, Slider, TextInput }
+enum UiRole { Decorative, Button, Checkbox, Slider, TextInput, Progress, Heading }
 enum UiHit { Auto, SelfOnly, Children, None, Both }
 enum UiCheckStyle { Box, Switch }
 struct UiControl(role: UiRole = UiRole.Decorative, disabled: bool = false,
@@ -99,6 +109,12 @@ event Activate(target: entity)
 event ToggleRequested(target: entity, checked: bool)
 event SliderRequested(target: entity, value: f32)
 
+struct UiChecked(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
+struct UiInvalid(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
+    opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
+    shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
 struct UiHover(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
     opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
     shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
@@ -112,11 +128,142 @@ struct UiDisabled(background: UiPaint = UiPaint {}, color: UiPaint = UiPaint {},
     opacity: f32 = 1, outline: UiPaint = UiPaint {}, mask: u32 = 0,
     shadow: UiShadow = UiShadow {0,0,0,UiPaint {0,0,0,0}})
 
+struct UiPalette(canvas: UiPaint, surface: UiPaint, raised: UiPaint, border: UiPaint,
+    text: UiPaint, muted: UiPaint, accent: UiPaint, on_accent: UiPaint, focus: UiPaint,
+    success: UiPaint, on_success: UiPaint, warning: UiPaint, on_warning: UiPaint,
+    danger: UiPaint, on_danger: UiPaint)
+struct UiTypography(family: string = "sans-serif", caption_size: f32 = 12, body_size: f32 = 16,
+    section_size: f32 = 20, title_size: f32 = 28, caption_weight: u16 = 400, body_weight: u16 = 400,
+    section_weight: u16 = 600, title_weight: u16 = 700, caption_line_height: f32 = 16,
+    body_line_height: f32 = 22, section_line_height: f32 = 26, title_line_height: f32 = 36)
+struct UiMetrics(control_height: f32 = 40, compact_height: f32 = 32, icon_size: f32 = 20,
+    border_width: f32 = 1, focus_width: f32 = 2, focus_offset: f32 = 2,
+    panel_radius: f32 = 16, control_radius: f32 = 8, panel_padding: f32 = 16,
+    control_padding: f32 = 12, gap: f32 = 8, overlay_shadow: UiShadow = UiShadow {0, 6, 18, #00000040})
+struct UiRecipeFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0)
+struct UiRecipeBase(background: UiPaint = #00000000, color: UiPaint = #00000000,
+    border: UiBorder = UiBorder {}, shadow: UiShadow = UiShadow {}, radius: f32 = 0,
+    padding: UiEdges = UiEdges {}, gap: f32 = 0, height: f32 = 0, font: UiRecipeFont = UiRecipeFont {})
+struct UiRecipe(base: UiRecipeBase = UiRecipeBase {}, hover: UiHover = UiHover {},
+    focus_visible: UiFocusVisible = UiFocusVisible {}, pressed: UiPressed = UiPressed {},
+    disabled: UiDisabled = UiDisabled {}, checked: UiChecked = UiChecked {}, invalid: UiInvalid = UiInvalid {})
+struct UiButtonStyles(secondary: UiRecipe, primary: UiRecipe, quiet: UiRecipe, danger: UiRecipe)
+struct UiStatusStyles(neutral: UiRecipe, success: UiRecipe, warning: UiRecipe, danger: UiRecipe)
+struct UiStyles(panel: UiRecipe, button: UiButtonStyles, input: UiRecipe, checkbox: UiRecipe, toggle: UiRecipe,
+    slider: UiRecipe, badge: UiStatusStyles, progress: UiRecipe, separator: UiRecipe,
+    modal: UiRecipe, menu: UiRecipe, tooltip: UiRecipe, divider: UiRecipe, row: UiRecipe)
+struct UiTheme(palette: UiPalette, typography: UiTypography, metrics: UiMetrics, styles: UiStyles)
+
+const fn __ui_button_recipe(background: UiPaint, foreground: UiPaint, hover: UiPaint, pressed: UiPaint,
+    border: UiPaint, focus: UiPaint, metrics: UiMetrics, typography: UiTypography) -> UiRecipe {
+    let vertical = (metrics.control_height - typography.body_line_height) / 2 - metrics.border_width;
+    return UiRecipe {
+        base: UiRecipeBase {
+            background: background, color: foreground, radius: metrics.control_radius,
+            height: metrics.control_height, padding: __engine_edges(vertical, metrics.control_padding),
+            border: UiBorder {__engine_all_edges(metrics.border_width), border}
+        },
+        hover: UiHover {background: hover, mask: 1},
+        focus_visible: UiFocusVisible {outline: focus, mask: 8},
+        pressed: UiPressed {background: pressed, mask: 1},
+        disabled: UiDisabled {opacity: 0.45, mask: 4}
+    };
+}
+
+const fn __ui_badge_recipe(background: UiPaint, foreground: UiPaint, metrics: UiMetrics) -> UiRecipe {
+    return UiRecipe {base: UiRecipeBase {
+        background: background, color: foreground, radius: metrics.control_radius,
+        padding: __engine_edges(4, 8)
+    }};
+}
+
+const fn ui_theme(palette: UiPalette, typography: UiTypography, metrics: UiMetrics) -> UiTheme {
+    let secondary = __ui_button_recipe(palette.raised, palette.text, palette.surface, palette.canvas,
+        palette.border, palette.focus, metrics, typography);
+    let primary = __ui_button_recipe(palette.accent, palette.on_accent, palette.focus, palette.accent,
+        #00000000, palette.focus, metrics, typography);
+    let quiet = __ui_button_recipe(#00000000, palette.text, palette.raised, palette.surface,
+        #00000000, palette.focus, metrics, typography);
+    let danger = __ui_button_recipe(palette.danger, palette.on_danger, palette.danger, palette.danger,
+        #00000000, palette.focus, metrics, typography);
+    mut input = secondary;
+    input.base.background = palette.canvas;
+    input.hover.background = input.base.background;
+    input.pressed.background = input.base.background;
+    mut toggle = quiet;
+    toggle.base.padding.right = 48;
+    mut checkbox = quiet;
+    checkbox.base.padding.left = 40;
+    mut slider = secondary;
+    slider.base.color = palette.accent;
+    slider.base.background = #00000000;
+    slider.base.border = UiBorder {};
+    slider.base.padding = UiEdges {};
+    slider.hover.background = slider.base.background;
+    slider.pressed.background = slider.base.background;
+    let panel = UiRecipe {base: UiRecipeBase {
+        background: palette.surface, radius: metrics.panel_radius,
+        padding: __engine_all_edges(metrics.panel_padding), gap: metrics.gap,
+        border: UiBorder {__engine_all_edges(metrics.border_width), palette.border}
+    }};
+    let badge = UiStatusStyles {
+        __ui_badge_recipe(palette.raised, palette.text, metrics),
+        __ui_badge_recipe(palette.success, palette.on_success, metrics),
+        __ui_badge_recipe(palette.warning, palette.on_warning, metrics),
+        __ui_badge_recipe(palette.danger, palette.on_danger, metrics)
+    };
+    let progress = UiRecipe {base: UiRecipeBase {
+        background: palette.raised, color: palette.accent, radius: metrics.control_radius, height: 8
+    }};
+    let separator = UiRecipe {base: UiRecipeBase {background: palette.border, height: metrics.border_width}};
+    mut modal = panel;
+    modal.base.shadow = metrics.overlay_shadow;
+    mut menu = panel;
+    menu.base.padding = __engine_all_edges(4);
+    menu.base.gap = 2;
+    menu.base.shadow = metrics.overlay_shadow;
+    let tooltip = UiRecipe {base: UiRecipeBase {
+        background: palette.raised, color: palette.text, radius: metrics.control_radius,
+        padding: __engine_all_edges(8), shadow: metrics.overlay_shadow
+    }};
+    mut divider = quiet;
+    divider.base.background = palette.border;
+    divider.hover.background = palette.accent;
+    divider.pressed.background = palette.focus;
+    mut row = quiet;
+    row.base.padding = __engine_edges(0, metrics.control_padding);
+    row.base.gap = metrics.gap;
+    let styles = UiStyles {panel, UiButtonStyles {secondary, primary, quiet, danger}, input, checkbox, toggle,
+        slider, badge, progress, separator, modal, menu, tooltip, divider, row};
+    return UiTheme {palette, typography, metrics, styles};
+}
+
+const UiDark = ui_theme(UiPalette {
+    #101316, #191e23, #222a31, #53616d, #edf1f5, #a9b5c1, #73d9b6, #10251d, #a5f8dc,
+    #245b45, #effff7, #715419, #fff5d9, #833a43, #fff2f3
+}, UiTypography {}, UiMetrics {});
+const UiLight = ui_theme(UiPalette {
+    #eef2f5, #ffffff, #e5ebf0, #677786, #18232e, #4a5a68, #19644f, #ffffff, #1d5daa,
+    #23664b, #ffffff, #725016, #ffffff, #8b3540, #ffffff
+}, UiTypography {}, UiMetrics {});
+
+enum UiButtonVariant { Secondary, Primary, Quiet, Danger }
+enum UiControlSize { Regular, Compact }
+enum UiHeadingLevel { Title, Section }
+enum UiTextTone { Default, Muted }
+enum UiStatusTone { Neutral, Success, Warning, Danger }
+enum __UiKind { Text, Heading, Panel, Button, Input, Toggle, Slider, Badge, Progress, Separator, Icon, PanelActions, Field, FieldLabel, FieldDescription, FieldError, IconButton, Switch }
+struct __UiLook(kind: __UiKind = __UiKind.Text, variant: UiButtonVariant = UiButtonVariant.Secondary,
+    density: UiControlSize = UiControlSize.Regular, level: UiHeadingLevel = UiHeadingLevel.Title,
+    tone: UiTextTone = UiTextTone.Default, status: UiStatusTone = UiStatusTone.Neutral)
+struct __UiExplicit(mask: u32)
+struct UiField(label: string = "", description: string = "", error: string = "")
 struct UiFocusLeft(target: entity)
 struct UiFocusRight(target: entity)
 struct UiFocusUp(target: entity)
 struct UiFocusDown(target: entity)
 prefab Node {
+    expose optional UiTheme as theme
     expose optional UiFocusDown.target as focus_down
     expose optional UiFocusUp.target as focus_up
     expose optional UiFocusRight.target as focus_right
@@ -194,18 +341,115 @@ prefab VirtualList : Scroll {
     expose UiVirtual.filter
     expose UiVirtual.descending
 }
-prefab Table : VirtualList { row_height: 40 overscan: 3 }
-prefab Tabs : Row { gap: 6 }
-prefab TreeView : Column { gap: 4 }
-prefab SplitPane : Row { gap: 8 }
-prefab Panel : Column { background: #191b20 radius: 16 padding: 20 gap: 12 }
+enum UiSplitAxis { Horizontal, Vertical }
+enum __UiWidgetKind { None, Modal, ModalTitle, Tooltip, Menu, MenuItem, Select, SelectTrigger, SelectPopup,
+    Option, Tabs, Tab, TabTrigger, TabContent, SplitPane, SplitHandle,
+    TreeView, TreeItem, TreeTrigger, TreeContent, Table, TableRow }
+struct __UiWidget(kind: __UiWidgetKind = __UiWidgetKind.None, label: string = "", index: u32 = 0, open: bool = false,
+    expanded: bool = true, initial_split: f32 = 0.5, min_first: f32 = 0, min_second: f32 = 0,
+    axis: UiSplitAxis = UiSplitAxis.Horizontal)
+struct __UiTablePort(owner: entity)
+__engine_ui_no_selection {}
+struct UiSelection(selected: entity = __engine_ui_no_selection)
+
+event OptionRequested(target: entity, key: u32)
+event DismissRequested(target: entity)
+event TabRequested(target: entity, index: u32)
+event TreeSelectionRequested(target: entity, item: entity)
+event SelectionRequested(target: entity, source: entity)
+
+prefab Table : Column {
+    __UiWidget: {kind: __UiWidgetKind.Table}
+    UiVirtual: {overscan: 3}
+    UiSelection: {}
+    expose UiVirtual.row_height
+    expose UiVirtual.overscan
+    expose UiVirtual.filter
+    expose UiVirtual.descending
+    expose UiSelection.selected
+
+    slot header
+    viewport : Scroll {
+        __UiTablePort: {self}
+        grow: 1 basis: 0 shrink: 1
+        slot children
+    }
+}
+prefab TableRow : Row {
+    __UiWidget: {kind: __UiWidgetKind.TableRow}
+    UiControl: {role: UiRole.Button}
+    padding: {0, 12} gap: 8 align: Center
+}
+prefab Tabs : Column {
+    gap: 8
+    __UiWidget: {kind: __UiWidgetKind.Tabs}
+    expose __UiWidget.index as selected
+}
+prefab Tab : Column {
+    __UiWidget: {kind: __UiWidgetKind.Tab}
+    expose __UiWidget.label
+
+    Button {
+        __UiWidget: {kind: __UiWidgetKind.TabTrigger}
+        variant: Quiet
+        align_self: Start
+    }
+    Column { __UiWidget: {kind: __UiWidgetKind.TabContent} gap: 8 slot children }
+}
+prefab TreeView : Column {
+    __UiWidget: {kind: __UiWidgetKind.TreeView}
+    UiSelection: {}
+    expose UiSelection.selected
+    gap: 4
+}
+prefab TreeItem : Column {
+    __UiWidget: {kind: __UiWidgetKind.TreeItem}
+    expose __UiWidget.label
+    expose __UiWidget.expanded as initial_expanded
+
+    Button { __UiWidget: {kind: __UiWidgetKind.TreeTrigger} variant: Quiet text_align: Start }
+    Column { __UiWidget: {kind: __UiWidgetKind.TreeContent} padding: {0, 0, 0, 16} slot children }
+}
+prefab SplitPane : Row {
+    __UiWidget: {kind: __UiWidgetKind.SplitPane}
+    expose __UiWidget.initial_split
+    expose __UiWidget.min_first
+    expose __UiWidget.min_second
+    expose __UiWidget.axis
+
+    Column { slot first }
+    Button {
+        __UiWidget: {kind: __UiWidgetKind.SplitHandle}
+        label: ""
+        accessible_name: "Resize panes"
+        variant: Quiet
+    }
+    Column { slot second }
+}
+
+prefab Panel : Column {
+    __UiLook: {kind: __UiKind.Panel}
+    slot children
+    Row {
+        __UiLook: {kind: __UiKind.PanelActions}
+        justify: End
+        slot actions
+    }
+}
 prefab Text : Node {
     UiText: {}
+    __UiLook: {kind: __UiKind.Text}
+    expose __UiLook.tone
     wrap: Word
     expose UiText.value
     expose UiText.max_lines
     expose UiText.ellipsis
     expose UiText.text_align
+}
+prefab Heading : Text {
+    __UiLook: {kind: __UiKind.Heading}
+    UiControl: {role: UiRole.Heading}
+    expose __UiLook.level
 }
 prefab Image : Node {
     UiImage: {}
@@ -215,43 +459,71 @@ prefab Image : Node {
 }
 prefab Icon : Node {
     UiIcon: {}
-    size: 24
+    __UiLook: {kind: __UiKind.Icon}
     expose UiIcon.name
 }
 
 prefab TextInput : Text {
     UiControl: {role: UiRole.TextInput}
     wrap: NoWrap max_lines: 1 overflow: Hidden
-    background: #101629 radius: 8 padding: {10, 12}
-    focus_visible { outline: #79dfc4 }
+    __UiLook: {kind: __UiKind.Input}
+    expose __UiLook.density
 }
 prefab Modal : Panel {
+    __UiWidget: {kind: __UiWidgetKind.Modal}
+    expose __UiWidget.label as title
+    expose __UiWidget.open
     modal: true overlay: true position: Absolute z_index: 1000
+    width: 420 max_width: 100%
+    Heading { __UiWidget: {kind: __UiWidgetKind.ModalTitle} level: Section }
+    slot children
 }
 prefab Tooltip : Text {
+    __UiWidget: {kind: __UiWidgetKind.Tooltip}
     hit: None overlay: true position: Absolute z_index: 1100
-    background: #101629 padding: 8 radius: 6
+}
+prefab Menu : Panel {
+    __UiWidget: {kind: __UiWidgetKind.Menu}
+    overlay: true position: Absolute z_index: 1050
+}
+prefab MenuItem : Button { __UiWidget: {kind: __UiWidgetKind.MenuItem} variant: Quiet text_align: Start }
+prefab Select : Column {
+    __UiWidget: {kind: __UiWidgetKind.Select}
+    expose __UiWidget.index as selected
+
+    Button { __UiWidget: {kind: __UiWidgetKind.SelectTrigger} text_align: Start ellipsis: true }
+    Scroll {
+        __UiWidget: {kind: __UiWidgetKind.SelectPopup}
+        min_width: 100%
+        overlay: true position: Absolute z_index: 1050
+        Column { gap: 2 slot children }
+    }
+}
+prefab Option : Button {
+    __UiWidget: {kind: __UiWidgetKind.Option}
+    expose __UiWidget.index as key
+    variant: Quiet text_align: Start
 }
 prefab Button : Text {
     UiControl: {role: UiRole.Button}
     expose UiText.value as label
-    background: #394465 color: #ffffff radius: 10 padding: {12, 18}
-    weight: Bold text_align: Center max_lines: 1
-    hover { background: #505f8c }
-    pressed { background: #26304e }
-    disabled { opacity: 0.45 }
+    __UiLook: {kind: __UiKind.Button}
+    expose __UiLook.variant
+    expose __UiLook.density
+    align: Center justify: Center
+    text_align: Center max_lines: 1
 }
 prefab Checkbox : Button {
     UiControl: {role: UiRole.Checkbox}
     expose UiControl.checked
     expose UiControl.check_style
     expose UiControl.accent
-    text_align: Start padding: {12, 44}
+    __UiLook: {kind: __UiKind.Toggle}
+    text_align: Start
 }
 prefab Switch : Checkbox {
+    __UiLook: {kind: __UiKind.Switch}
     check_style: UiCheckStyle.Switch
-    padding: {6, 48, 6, 10}
-    focus_visible { outline: #79dfc4 }
 }
 prefab Slider : Node {
     UiControl: {role: UiRole.Slider}
@@ -259,8 +531,42 @@ prefab Slider : Node {
     expose UiControl.min
     expose UiControl.max
     expose UiControl.step
-    height: 32 background: #303955 radius: 16 color: #79dfc4
-    disabled { opacity: 0.45 }
+    __UiLook: {kind: __UiKind.Slider}
+    expose __UiLook.density
+}
+
+prefab IconButton : Button {
+    __UiLook: {kind: __UiKind.IconButton}
+    UiIcon: {}
+    expose UiIcon.name as icon
+}
+
+prefab Badge : Node {
+    UiText: {}
+    __UiLook: {kind: __UiKind.Badge}
+    expose __UiLook.status as tone
+    expose UiText.value as label
+    align_self: Start
+}
+prefab Progress : Node {
+    UiControl: {role: UiRole.Progress}
+    __UiLook: {kind: __UiKind.Progress}
+    expose UiControl.value
+    expose UiControl.max
+}
+prefab Separator : Node { __UiLook: {kind: __UiKind.Separator} }
+
+prefab Field : Column {
+    UiField: {}
+    __UiLook: {kind: __UiKind.Field}
+    expose UiField.label
+    expose UiField.description
+    expose UiField.error
+
+    Text { __UiLook: {kind: __UiKind.FieldLabel} }
+    slot children
+    Text { __UiLook: {kind: __UiKind.FieldDescription} }
+    Text { __UiLook: {kind: __UiKind.FieldError} }
 }
 
 enum UiStage { Capture, Target, Bubble }
@@ -278,6 +584,11 @@ fn __engine_ui_edit() -> string { return ""; }
 fn __engine_ui_prevent() {}
 fn __engine_ui_action(fallback: entity) -> UiAction {
     return UiAction {fallback, false, false, Vec2 {}, 0, 0, 0, false, 0, false, fallback};
+}
+enum __UiRequestKind { None, Handled, Option, Dismiss, Tab, Tree, Selection }
+struct __UiWidgetRequest(kind: __UiRequestKind, target: entity, source: entity, index: u32)
+fn __engine_ui_widget_request(fallback: entity) -> __UiWidgetRequest {
+    return __UiWidgetRequest {__UiRequestKind.None, fallback, fallback, 0};
 }
 system __engine_ui_dispatch in __engine_frame {
     for id, window in __engine_windows {
@@ -301,6 +612,15 @@ system __engine_ui_dispatch in __engine_frame {
         if prevent { __engine_ui_prevent(); break; }
         if __engine_ui_default() {
             emit EditRequested(action.target, __engine_ui_edit());
+        }
+        let request = __engine_ui_widget_request(id);
+        if request.kind != __UiRequestKind.None {
+            if request.kind == __UiRequestKind.Option { emit OptionRequested(request.target, request.index); }
+            if request.kind == __UiRequestKind.Dismiss { emit DismissRequested(request.target); }
+            if request.kind == __UiRequestKind.Tab { emit TabRequested(request.target, request.index); }
+            if request.kind == __UiRequestKind.Tree { emit TreeSelectionRequested(request.target, request.source); }
+            if request.kind == __UiRequestKind.Selection { emit SelectionRequested(request.target, request.source); }
+            break;
         }
         if action.dropped {
             if let destination = action.destination[UiNode] {
@@ -334,80 +654,123 @@ fn __engine_ui_layout(id: entity) -> UiLayout { return UiLayout {}; }
 fn __engine_ui_clip(id: entity) -> UiClip { return UiClip {}; }
 query __engine_ui_nodes(id: entity, (ChildOf, as parent), UiNode, dim: UiSize, space: UiSpacing,
     flex: UiFlex, item: UiFlexItem, pos: UiPosition, appearance: UiAppearance)
-query __engine_ui_roots(id: entity, UiRoot)
-query __engine_ui_results(id: entity, box_result: UiLayout, clip_result: UiClip)
 fn __engine_ui_background(id: entity, data: &UiBackground) {}
-query __engine_ui_backgrounds(id: entity, data: UiBackground)
 fn __engine_ui_foreground(id: entity, data: &UiForeground) {}
-query __engine_ui_foregrounds(id: entity, data: UiForeground)
 fn __engine_ui_border(id: entity, data: &UiBorder) {}
-query __engine_ui_borders(id: entity, data: UiBorder)
 fn __engine_ui_radius(id: entity, data: &UiRadius) {}
-query __engine_ui_radii(id: entity, data: UiRadius)
 fn __engine_ui_shadow(id: entity, data: &UiShadow) {}
-query __engine_ui_shadows(id: entity, data: UiShadow)
 fn __engine_ui_font(id: entity, data: &UiFont) {}
-query __engine_ui_fonts(id: entity, data: UiFont)
 fn __engine_ui_text(id: entity, data: &UiText) {}
-query __engine_ui_texts(id: entity, data: UiText)
 fn __engine_ui_image(id: entity, data: &UiImage) {}
-query __engine_ui_images(id: entity, data: UiImage)
 fn __engine_ui_icon(id: entity, data: &UiIcon) {}
-query __engine_ui_icons(id: entity, data: UiIcon)
 
+fn __engine_ui_checked(id: entity, data: &UiChecked) {}
+fn __engine_ui_invalid(id: entity, data: &UiInvalid) {}
 fn __engine_ui_hover(id: entity, data: &UiHover) {}
-query __engine_ui_hover_rows(id: entity, data: UiHover)
 fn __engine_ui_focusvisible(id: entity, data: &UiFocusVisible) {}
-query __engine_ui_focusvisible_rows(id: entity, data: UiFocusVisible)
 fn __engine_ui_pressed(id: entity, data: &UiPressed) {}
-query __engine_ui_pressed_rows(id: entity, data: UiPressed)
 fn __engine_ui_disabled(id: entity, data: &UiDisabled) {}
-query __engine_ui_disabled_rows(id: entity, data: UiDisabled)
 fn __engine_ui_scroll(id: entity, data: &UiScroll) {}
-query __engine_ui_scroll_rows(id: entity, data: UiScroll)
 fn __engine_ui_control(id: entity, data: &UiControl) {}
-query __engine_ui_control_rows(id: entity, data: UiControl)
 fn __engine_ui_focus_left(id: entity, data: &UiFocusLeft) {}
-query __engine_ui_focus_left_rows(id: entity, data: UiFocusLeft)
 fn __engine_ui_focus_right(id: entity, data: &UiFocusRight) {}
-query __engine_ui_focus_right_rows(id: entity, data: UiFocusRight)
 fn __engine_ui_focus_up(id: entity, data: &UiFocusUp) {}
-query __engine_ui_focus_up_rows(id: entity, data: UiFocusUp)
 fn __engine_ui_focus_down(id: entity, data: &UiFocusDown) {}
-query __engine_ui_focus_down_rows(id: entity, data: UiFocusDown)
-system __engine_ui in __engine_frame {
-    for id, parent, dim, space, flex, item, pos, appearance in __engine_ui_nodes {
-        __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
+fn __engine_ui_widget(id: entity, data: &__UiWidget) {}
+fn __engine_ui_selection(id: entity, data: &UiSelection) {}
+fn __engine_ui_row_source(id: entity, data: &UiRowSource) {}
+
+fn __engine_ui_theme_default(data: &UiTheme) {}
+fn __engine_ui_theme(id: entity, data: &UiTheme) {}
+fn __engine_ui_look(id: entity, data: &__UiLook) {}
+fn __engine_ui_explicit(id: entity, data: &__UiExplicit) {}
+fn __engine_ui_field(id: entity, data: &UiField) {}
+
+struct __UiWorkItem(done: bool, id: entity)
+fn __engine_ui_full() -> bool { return true; }
+fn __engine_ui_delta() -> __UiWorkItem { return __UiWorkItem {true, __engine_ui_no_selection}; }
+fn __engine_ui_delta_parent(id: entity) -> entity { return id; }
+fn __engine_ui_next_result() -> __UiWorkItem { return __UiWorkItem {true, __engine_ui_no_selection}; }
+
+fn __engine_ui_import(id: entity) {
+    if let root = id[UiRoot] { __engine_ui_root(id); }
+    if let data = id[UiTheme] { __engine_ui_theme(id, &data); }
+    if let data = id[__UiWidget] { __engine_ui_widget(id, &data); }
+    if let data = id[UiSelection] { __engine_ui_selection(id, &data); }
+    if let data = id[UiRowSource] { __engine_ui_row_source(id, &data); }
+    if let data = id[__UiLook] { __engine_ui_look(id, &data); }
+    if let data = id[__UiExplicit] { __engine_ui_explicit(id, &data); }
+    if let data = id[UiField] { __engine_ui_field(id, &data); }
+    if let data = id[__engine_UiSite] { __engine_ui_site(id, &data); }
+    if let data = id[UiChecked] { __engine_ui_checked(id, &data); }
+    if let data = id[UiInvalid] { __engine_ui_invalid(id, &data); }
+    if let data = id[UiHover] { __engine_ui_hover(id, &data); }
+    if let data = id[UiFocusVisible] { __engine_ui_focusvisible(id, &data); }
+    if let data = id[UiPressed] { __engine_ui_pressed(id, &data); }
+    if let data = id[UiDisabled] { __engine_ui_disabled(id, &data); }
+    if let data = id[UiScroll] { __engine_ui_scroll(id, &data); }
+    if let data = id[UiControl] { __engine_ui_control(id, &data); }
+    if let data = id[UiFocusLeft] { __engine_ui_focus_left(id, &data); }
+    if let data = id[UiFocusRight] { __engine_ui_focus_right(id, &data); }
+    if let data = id[UiFocusUp] { __engine_ui_focus_up(id, &data); }
+    if let data = id[UiFocusDown] { __engine_ui_focus_down(id, &data); }
+    if let data = id[UiBackground] { __engine_ui_background(id, &data); }
+    if let data = id[UiForeground] { __engine_ui_foreground(id, &data); }
+    if let data = id[UiBorder] { __engine_ui_border(id, &data); }
+    if let data = id[UiRadius] { __engine_ui_radius(id, &data); }
+    if let data = id[UiShadow] { __engine_ui_shadow(id, &data); }
+    if let data = id[UiFont] { __engine_ui_font(id, &data); }
+    if let data = id[UiText] { __engine_ui_text(id, &data); }
+    if let data = id[UiImage] { __engine_ui_image(id, &data); }
+    if let data = id[UiIcon] { __engine_ui_icon(id, &data); }
+}
+
+fn __engine_ui_import_delta(id: entity) {
+    let parent = __engine_ui_delta_parent(id);
+    if let dim = id[UiSize] {
+        if let space = id[UiSpacing] {
+            if let flex = id[UiFlex] {
+                if let item = id[UiFlexItem] {
+                    if let pos = id[UiPosition] {
+                        if let appearance = id[UiAppearance] {
+                            __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
+                        }
+                    }
+                }
+            }
+        }
     }
-    for id, data in __engine_ui_sites { __engine_ui_site(id, &data); }
-    for id, data in __engine_ui_hover_rows { __engine_ui_hover(id, &data); }
-    for id, data in __engine_ui_focusvisible_rows { __engine_ui_focusvisible(id, &data); }
-    for id, data in __engine_ui_pressed_rows { __engine_ui_pressed(id, &data); }
-    for id, data in __engine_ui_disabled_rows { __engine_ui_disabled(id, &data); }
-    for id, data in __engine_ui_scroll_rows { __engine_ui_scroll(id, &data); }
-    for id, data in __engine_ui_control_rows { __engine_ui_control(id, &data); }
-    for id, data in __engine_ui_focus_left_rows { __engine_ui_focus_left(id, &data); }
-    for id, data in __engine_ui_focus_right_rows { __engine_ui_focus_right(id, &data); }
-    for id, data in __engine_ui_focus_up_rows { __engine_ui_focus_up(id, &data); }
-    for id, data in __engine_ui_focus_down_rows { __engine_ui_focus_down(id, &data); }
-    for id in __engine_ui_roots { __engine_ui_root(id); }
-    for id, data in __engine_ui_backgrounds { __engine_ui_background(id, &data); }
-    for id, data in __engine_ui_foregrounds { __engine_ui_foreground(id, &data); }
-    for id, data in __engine_ui_borders { __engine_ui_border(id, &data); }
-    for id, data in __engine_ui_radii { __engine_ui_radius(id, &data); }
-    for id, data in __engine_ui_shadows { __engine_ui_shadow(id, &data); }
-    for id, data in __engine_ui_fonts { __engine_ui_font(id, &data); }
-    for id, data in __engine_ui_texts { __engine_ui_text(id, &data); }
-    for id, data in __engine_ui_images { __engine_ui_image(id, &data); }
-    for id, data in __engine_ui_icons { __engine_ui_icon(id, &data); }
+    __engine_ui_import(id);
+}
+
+system __engine_ui in __engine_frame {
+    if __engine_ui_full() {
+        __engine_ui_theme_default(&UiDark);
+        for id, parent, dim, space, flex, item, pos, appearance in __engine_ui_nodes {
+            __engine_ui_node(id, parent, &dim, &space, &flex, &item, &pos, &appearance);
+            __engine_ui_import(id);
+        }
+    } else {
+        while true {
+            let item = __engine_ui_delta();
+            if item.done { break; }
+            __engine_ui_import_delta(item.id);
+        }
+    }
 }
 
 system __engine_ui_results_work in __engine_frame {
-    for id, box_result, clip_result in __engine_ui_results {
-        let geometry = __engine_ui_layout(id);
-        let clip = __engine_ui_clip(id);
-        if copy(box_result) != geometry { box_result = geometry; }
-        if copy(clip_result) != clip { clip_result = clip; }
+    while true {
+        let item = __engine_ui_next_result();
+        if item.done { break; }
+        if let &mut box_result = item.id[UiLayout] {
+            let geometry = __engine_ui_layout(item.id);
+            if copy(box_result) != geometry { box_result = geometry; }
+        }
+        if let &mut clip_result = item.id[UiClip] {
+            let clip = __engine_ui_clip(item.id);
+            if copy(clip_result) != clip { clip_result = clip; }
+        }
     }
 }
 

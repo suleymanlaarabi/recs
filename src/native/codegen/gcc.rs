@@ -470,7 +470,7 @@ fn sdl_flags(mode: &str, source: &str) -> Result<Vec<String>, BuildError> {
         packages.extend(["cairo", "glib-2.0"]);
     }
     if source.contains("#define UI_IMAGE 1") {
-        packages.push("gdk-pixbuf-2.0");
+        packages.extend(["gdk-pixbuf-2.0", "gio-2.0"]);
     }
     let result = Command::new("pkg-config")
         .args(&packages)

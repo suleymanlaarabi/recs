@@ -4,22 +4,41 @@ typedef struct {
     uint64_t device, owner, hover;
     float x, y;
     bool present, dragging;
-    float origin_x, origin_y;
+    float origin_x, origin_y, grab_offset;
 } ui_pointer;
 typedef struct {
     uint64_t scope, focus;
     bool visible;
 } ui_bookmark;
+typedef struct {
+    float x0, y0, x1, y1;
+    uint64_t token;
+    uint32_t parent, child[2];
+} ui_hit_branch;
+typedef struct {
+    ui_node *node;
+    float center[2];
+} ui_hit_item;
 struct ui_input {
     uint64_t editor, *order, focus, key, modal, window;
+#if UI_WIDGETS
+    uint64_t popup, popup_trigger, tooltip, tooltip_due;
+    bool popup_focus;
+#endif
     ui_bookmark *history;
+    ui_hit_branch *hit_tree;
+    ui_hit_item *hit_items;
+    size_t hit_count, hit_capacity, hit_item_capacity;
+    bool hit_rebuild;
     size_t depth, history_capacity;
     SDL_Scancode key_code;
     uint64_t key_device;
     size_t count, capacity, cursor;
+    uint32_t *overlays;
+    size_t overlay_count, overlay_capacity;
     ui_pointer *pointers;
     size_t used, allocated;
-    bool visible, reveal;
+    bool visible, reveal, editor_dirty;
     unsigned modifiers;
 #if UI_ROWS
     uint64_t reveal_list;
@@ -36,6 +55,12 @@ typedef struct {
 } ui_record;
 static ui_record *ui_records;
 static size_t ui_cursor, ui_total, ui_record_capacity;
+#if UI_WIDGETS
+static void ui_widget_commit(ui_input *);
+static void ui_widget_tooltip(ui_input *, ui_node *);
+static bool ui_widget_key(ui_input *, ui_node *, SDL_Scancode, bool);
+static bool ui_widget_descends(ui_node *, ui_node *);
+#endif
 static void ui_route(ui_record *);
 static ui_input *ui_dispatch_window;
 static uint64_t ui_prior_focus;
@@ -111,6 +136,9 @@ static void ui_disconnect(eng_window *w)
         return;
     free(w->routing->order);
     free(w->routing->history);
+    free(w->routing->overlays);
+    free(w->routing->hit_tree);
+    free(w->routing->hit_items);
     free(w->routing->pointers);
     free(w->routing);
     w->routing = NULL;
@@ -121,7 +149,7 @@ static ui_node *ui_owner(uint64_t token)
 }
 static ui_node *ui_parent(ui_node *n)
 {
-    return n->style.root ? NULL : ui_lookup(n->parent);
+    return n->authored.root ? NULL : ui_lookup(n->parent);
 }
 static bool ui_inside(ui_node *n, float x, float y)
 {
@@ -156,11 +184,119 @@ static bool ui_eligible(ui_input *in, ui_node *n)
             return true;
     return false;
 }
+static void ui_hit_leaf(ui_hit_branch *leaf, const ui_node *node)
+{
+    leaf->x0 = node->screen_x;
+    leaf->y0 = node->screen_y;
+    leaf->x1 = leaf->x0 + node->box.w;
+    leaf->y1 = leaf->y0 + node->box.h;
+}
+static void ui_hit_union(ui_hit_branch *tree, uint32_t index)
+{
+    ui_hit_branch *n = tree + index, *a = tree + n->child[0], *b = tree + n->child[1];
+    n->x0 = fminf(a->x0, b->x0);
+    n->y0 = fminf(a->y0, b->y0);
+    n->x1 = fmaxf(a->x1, b->x1);
+    n->y1 = fmaxf(a->y1, b->y1);
+}
+static int ui_hit_compare(const void *left, const void *right, unsigned axis)
+{
+    float a = ((const ui_hit_item *)left)->center[axis];
+    float b = ((const ui_hit_item *)right)->center[axis];
+    return a < b ? -1 : a > b;
+}
+static int ui_hit_compare_x(const void *left, const void *right)
+{
+    return ui_hit_compare(left, right, 0);
+}
+static int ui_hit_compare_y(const void *left, const void *right)
+{
+    return ui_hit_compare(left, right, 1);
+}
+static uint32_t ui_hit_build(ui_input *input, size_t first, size_t count, uint32_t parent)
+{
+    uint32_t index = ++input->hit_count;
+    ui_hit_branch *tree = input->hit_tree;
+    tree[index] = (ui_hit_branch){.parent = parent};
+    ui_hit_item *range = input->hit_items + first;
+    if (count == 1) {
+        tree[index].token = range->node->id + 1;
+        range->node->hit_leaf = index;
+        ui_hit_leaf(tree + index, range->node);
+        return index;
+    }
+    float min[2] = {FLT_MAX, FLT_MAX}, max[2] = {-FLT_MAX, -FLT_MAX};
+    for (size_t i = 0; i < count; i++)
+        for (int a = 0; a < 2; a++) {
+            min[a] = fminf(min[a], range[i].center[a]);
+            max[a] = fmaxf(max[a], range[i].center[a]);
+        }
+    unsigned axis = max[1] - min[1] > max[0] - min[0];
+    // Sort only this branch's items. Parent and child links stay stable until a membership change.
+    qsort(range, count, sizeof(*range), axis ? ui_hit_compare_y : ui_hit_compare_x);
+    size_t half = count / 2;
+    tree[index].child[0] = ui_hit_build(input, first, half, index);
+    tree[index].child[1] = ui_hit_build(input, first + half, count - half, index);
+    ui_hit_union(tree, index);
+    return index;
+}
+static void ui_hit_commit(ui_input *input)
+{
+    if (!input->hit_rebuild && input->hit_count)
+        return;
+    input->hit_rebuild = false;
+    input->hit_count = 0;
+    input->hit_items = eng_reserve(input->hit_items, &input->hit_item_capacity,
+                                   input->count, sizeof(*input->hit_items));
+    size_t used = 0;
+    for (size_t i = 0; i < input->count; i++) {
+        ui_node *n = ui_owner(input->order[i]);
+        if (n && n->interactive)
+            input->hit_items[used++] = (ui_hit_item){n, {n->screen_x + n->box.w / 2, n->screen_y + n->box.h / 2}};
+    }
+    if (!used)
+        return;
+    input->hit_tree = eng_reserve(input->hit_tree, &input->hit_capacity, 2 * used, sizeof(*input->hit_tree));
+    ui_hit_build(input, 0, used, 0);
+}
+static void ui_hit_update(ui_input *input, ui_node *node, bool previous)
+{
+    if (previous != node->interactive) {
+        input->hit_rebuild = true;
+        return;
+    }
+    uint32_t i = node->hit_leaf;
+    if (!node->interactive || input->hit_rebuild)
+        return;
+    if (!i || i > input->hit_count || input->hit_tree[i].token != node->id + 1) {
+        input->hit_rebuild = true;
+        return;
+    }
+    ui_hit_branch *leaf = input->hit_tree + i;
+    if (leaf->x0 == node->screen_x && leaf->y0 == node->screen_y &&
+        leaf->x1 == node->screen_x + node->box.w && leaf->y1 == node->screen_y + node->box.h)
+        return;
+    ui_hit_leaf(leaf, node);
+    for (i = leaf->parent; i; i = input->hit_tree[i].parent)
+        ui_hit_union(input->hit_tree, i);
+}
 static uint64_t ui_hit(ui_input *in, float x, float y)
 {
+    if (!in->hit_count)
+        return 0;
+    uint32_t stack[64] = {1};
+    unsigned pending = 1;
     uint64_t best = 0, paint = 0;
-    for (size_t i = 0; i < in->count; i++) {
-        ui_node *n = ui_owner(in->order[i]);
+    while (pending) {
+        ui_hit_branch *branch = in->hit_tree + stack[--pending];
+        if (x < branch->x0 || x >= branch->x1 || y < branch->y0 || y >= branch->y1)
+            continue;
+        if (!branch->token) {
+            stack[pending++] = branch->child[0];
+            stack[pending++] = branch->child[1];
+            continue;
+        }
+        ui_node *n = ui_owner(branch->token);
         if (!ui_eligible(in, n) || n->paint_order <= paint ||
             (n->style.control.hit == 2 || n->style.control.hit == 3) || !ui_inside(n, x, y))
             continue;
@@ -188,6 +324,10 @@ static void ui_flags(ui_input *in, uint64_t id)
         pressed |= in->pointers[i].owner == id;
     }
     if (n->hover != hover || n->pressed != pressed || n->focused != focused) {
+        if (n->style.control.role == 3 && (n->hover != hover || n->pressed != pressed)) {
+            ui_queue_paint(n);
+            ui_paint_dirty = true;
+        }
         if (n->hover != hover && (hover ? UI_HOVER_ENTER : UI_HOVER_LEAVE)) {
             ui_actions = eng_reserve(ui_actions, &ui_action_capacity, ui_written + 1, sizeof(*ui_actions));
             ui_actions[ui_written++] = (ui_action){.target = n->id, .hover = hover ? 1 : 2};
@@ -195,10 +335,12 @@ static void ui_flags(ui_input *in, uint64_t id)
         n->hover = hover;
         n->pressed = pressed;
         n->focused = focused;
-        for (ui_node *p = n; p && !p->state_dirty; p = ui_parent(p))
-            p->state_dirty = true;
+        ui_queue_state(n);
         ui_pending = true;
     }
+#if UI_WIDGETS
+    ui_widget_tooltip(in, n);
+#endif
 }
 static void ui_change(ui_input *in, uint64_t *slot, uint64_t next)
 {
@@ -213,6 +355,7 @@ static void ui_focus(ui_input *in, uint64_t id, bool visible)
     if (in->focus != id) {
         ui_change(in, &in->key, 0);
         in->reveal = true;
+        ui_navigation_dirty = true;
         ui_pending = true;
     }
     in->visible = visible;
@@ -284,7 +427,7 @@ static bool ui_list_key(ui_input *in, ui_node *n, unsigned code, bool apply)
     return true;
 }
 #endif
-static void ui_traverse(ui_input *in, int step, int dx, int dy)
+static void ui_traverse(ui_input *in, int step, int dx, int dy, ui_node *skip)
 {
     ui_node *from = ui_owner(in->focus);
     if (from && !step) {
@@ -308,6 +451,10 @@ static void ui_traverse(ui_input *in, int step, int dx, int dy)
         ui_node *n = ui_owner(in->order[k]);
         if (!ui_eligible(in, n) || !n->style.control.role)
             continue;
+#if UI_WIDGETS
+        if (skip && ui_widget_descends(n, skip))
+            continue;
+#endif
         if (step || !from) {
             next = n->id + 1;
             break;
@@ -329,12 +476,34 @@ static void ui_index(ui_input *in, ui_node *n, float x, float y, bool visible)
     n->committed = ui_revision;
     n->screen_x = x + n->box.x;
     n->screen_y = y + n->box.y;
-    visible = visible && !s->appearance.visibility;
+    visible = visible && !s->appearance.visibility && s->appearance.opacity > 0;
+    bool was_interactive = n->interactive;
     n->interactive = visible && n->box.w > 0 && n->box.h > 0 &&
-                     (s->scroll.active || s->control.role || s->control.hit == 1 || s->control.hit == 4);
-    if (visible && s->control.modal)
-        in->modal = n->id + 1;
-    if (n->interactive) {
+                     (s->scroll.active || (s->control.role && s->control.role <= 4) ||
+                      s->control.hit == 1 || s->control.hit == 4);
+    if (UI_CONTROL)
+        ui_hit_update(in, n, was_interactive);
+    if (visible && s->control.modal) {
+        ui_node *active = ui_owner(in->modal);
+        uint32_t current = n - ui_nodes, previous = active ? active - ui_nodes : 0;
+        if (!active || ui_z(&previous, &current) < 0)
+            in->modal = n->id + 1;
+    }
+    if (visible && s->control.overlay && !s->root && UI_CONTROL) {
+        in->overlays = eng_reserve(in->overlays, &in->overlay_capacity,
+                                   in->overlay_count + 1, sizeof(*in->overlays));
+        in->overlays[in->overlay_count++] = n - ui_nodes;
+    }
+    bool semantic = s->control.role > 4;
+#if UI_WIDGETS
+    unsigned widget = s->widget.kind;
+    // Preliminary measurement can run before the first binding publication.
+    if (widget == UI_WIDGET_SPLIT)
+        n->widget_initialized = true;
+    semantic |= widget == UI_WIDGET_MODAL || widget == UI_WIDGET_MENU || widget == UI_WIDGET_TABS ||
+                widget == UI_WIDGET_SPLIT || widget == UI_WIDGET_TREE || widget == UI_WIDGET_TABLE;
+#endif
+    if (n->interactive || (UI_ATK && visible && semantic)) {
         in->order = eng_reserve(in->order, &in->capacity, in->count + 1, sizeof(*in->order));
         in->order[in->count++] = n->id + 1;
     }
@@ -345,14 +514,15 @@ static void ui_reveal(ui_node *n)
 {
     double pos[] = {n->screen_x, n->screen_y}, size[] = {n->box.w, n->box.h};
     for (ui_node *p = ui_parent(n); p; p = ui_parent(p)) {
-        if (!p->style.scroll.active)
-            continue;
-        for (int i = 0; i < 2; i++) {
-            double start = i ? p->screen_y + p->box.cy : p->screen_x + p->box.cx;
-            double end = start + (i ? p->box.ch : p->box.cw);
-            double delta = pos[i] < start ? pos[i] - start : fmax(0, pos[i] + size[i] - end);
-            pos[i] -= ui_scroll_by(p, i, delta);
-        }
+        if (p->style.scroll.active)
+            for (int i = 0; i < 2; i++) {
+                double start = i ? p->screen_y + p->box.cy : p->screen_x + p->box.cx;
+                double end = start + (i ? p->box.ch : p->box.cw);
+                double delta = pos[i] < start ? pos[i] - start : fmax(0, pos[i] + size[i] - end);
+                pos[i] -= ui_scroll_by(p, i, delta);
+            }
+        if (p->style.control.overlay)
+            break;
     }
 }
 #if UI_EDIT
@@ -374,8 +544,9 @@ static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
     }
     ui_input *in = window->routing;
     in->window = window->id;
+    in->hit_rebuild |= ui_snapshot_registration;
     uint64_t prior = in->modal;
-    in->modal = in->count = 0;
+    in->modal = in->count = in->overlay_count = 0;
     for (size_t i = 0; i < count; i++)
         ui_index(in, ui_nodes + roots[i], 0, 0, true);
     if (prior != in->modal) {
@@ -391,7 +562,7 @@ static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
                 eng_reserve(in->history, &in->history_capacity, in->depth + 1, sizeof(*in->history));
             in->history[in->depth++] = (ui_bookmark){prior, in->focus, in->visible};
             ui_focus(in, 0, true);
-            ui_traverse(in, 1, 0, 0);
+            ui_traverse(in, 1, 0, 0, NULL);
         }
     }
 #if UI_ROWS
@@ -428,11 +599,17 @@ static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
     }
     if (in->reveal && in->focus) {
         ui_reveal(ui_owner(in->focus));
-        in->count = 0;
+        in->count = in->overlay_count = 0;
         for (size_t i = 0; i < count; i++)
             ui_index(in, ui_nodes + roots[i], 0, 0, true);
     }
+#if UI_WIDGETS
+    ui_widget_commit(in);
+#endif
     in->reveal = false;
+    if (in->overlay_count > 1)
+        qsort(in->overlays, in->overlay_count, sizeof(*in->overlays), ui_z);
+    ui_hit_commit(in);
 #if UI_EDIT
     ui_editor_commit(window, in);
 #endif
@@ -458,9 +635,13 @@ static void ui_request(ui_node *n, bool click, bool activate, float x, float y, 
         if (delta)
             value += delta * step;
         else if (!activate || click) {
-            float knob = fminf(18, n->box.h);
-            float t = (x - n->screen_x - knob / 2) / fmaxf(1, n->box.w - knob);
-            value = c.min + roundf(t * (c.max - c.min) / step) * step;
+            float thumb = ui_slider_thumb(n->box.w, n->box.h);
+            float travel = n->box.w - thumb;
+            if (travel > 0) {
+                float t = (x - n->screen_x - thumb / 2) / travel;
+                value = t <= 0 ? c.min : t >= 1 ? c.max
+                    : c.min + roundf(t * (c.max - c.min) / step) * step;
+            }
         }
         value = fmaxf(c.min, fminf(c.max, value));
     }
@@ -477,7 +658,7 @@ static ui_action *ui_record_input(uint64_t token, unsigned kind)
     *a = (ui_action){.target = token - 1, .kind = kind};
     return a;
 }
-static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, int kind)
+static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, int kind, bool held)
 {
     size_t i = 0;
     while (i < in->used && in->pointers[i].device != device)
@@ -492,32 +673,79 @@ static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, in
     p->present = true;
     uint64_t hit = ui_hit(in, x, y);
     ui_change(in, &p->hover, hit);
+    if (kind == 0 && !held && p->owner) {
+        ui_action *cancel = ui_record_input(p->owner, 4);
+        cancel->x = x;
+        cancel->y = y;
+        cancel->device = device;
+        ui_change(in, &p->owner, 0);
+    }
+#if UI_WIDGETS
+    if (kind == 1) {
+        ui_node *popup = ui_owner(in->popup);
+        if (popup && hit == popup->id + 1)
+            return;
+        if (popup && hit != in->popup_trigger && !ui_widget_descends(ui_owner(hit), popup)) {
+            if (ui_inside(popup, x, y))
+                return;
+            ui_action *outside = ui_record_input(popup->id + 1, 1);
+            outside->x = x;
+            outside->y = y;
+            outside->device = device;
+            outside->outside_popup = true;
+            return;
+        }
+    }
+#endif
     if (kind == 1) {
         p->origin_x = x;
         p->origin_y = y;
         p->dragging = false;
-        ui_focus(in, hit && ui_owner(hit)->style.control.role ? hit : 0, false);
+        p->grab_offset = 0;
+        ui_node *target = ui_owner(hit);
+        if (target && target->style.control.role == 3) {
+            float thumb = ui_slider_thumb(target->box.w, target->box.h);
+            float center = target->screen_x + thumb / 2
+                + (target->box.w - thumb) * ui_slider_fraction(target->style.control);
+            if (hypotf(x - center, y - target->screen_y - target->box.h / 2) <= thumb / 2)
+                p->grab_offset = x - center;
+        }
+#if UI_WIDGETS
+        if (target && target->style.widget.kind == UI_WIDGET_SPLIT_HANDLE) {
+            ui_node *pane = ui_parent(target);
+            if (pane)
+                p->grab_offset = pane->style.widget.axis == 1 ? y - target->screen_y : x - target->screen_x;
+        }
+#endif
+        ui_focus(in, target && target->style.control.role ? hit : 0, false);
         ui_change(in, &p->owner, hit);
     }
     if (p->owner && kind == 0 && hypotf(x - p->origin_x, y - p->origin_y) >= 5)
         p->dragging = true;
     ui_node *n = ui_owner(p->owner);
+    bool captured = ui_eligible(in, n);
     size_t before = ui_written;
-    if (ui_eligible(in, n) && kind != 3) {
+    if (captured && kind != 3) {
         bool click = kind == 2 && hit == p->owner;
         if (click || n->style.control.role == 3)
-            ui_request(n, click, click, x, y, 0);
+            ui_request(n, click, click, x - p->grab_offset, y, 0);
     }
     unsigned event = kind == 1 ? 1 : kind == 2 ? 3 : kind == 3 ? 4 : 2;
-    ui_action *a =
-        before < ui_written ? ui_actions + before : ui_record_input(p->owner ? p->owner : hit, event);
+    uint64_t target = p->owner ? p->owner : hit;
+#if UI_WIDGETS
+    if (!target && kind == 1 && in->popup)
+        target = in->popup;
+#endif
+    ui_action *a = before < ui_written ? ui_actions + before : ui_record_input(target, event);
     if (a) {
-        if (kind == 2 && p->dragging && hit && hit != p->owner && ui_eligible(in, n))
+        if (kind == 2 && p->dragging && hit && hit != p->owner && captured)
             a->drop = hit;
         a->kind = event;
         a->x = x;
         a->y = y;
         a->device = device;
+        a->pointer_captured = captured;
+        a->grab_offset = p->grab_offset;
         a->button = kind == 0 && !p->owner ? 0 : 1;
         a->code = a->button;
     }
@@ -532,6 +760,10 @@ static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, in
 static void ui_key_default(ui_input *in, SDL_Scancode code, bool down, bool shift, uint64_t device)
 {
     ui_node *n = ui_owner(in->focus);
+#if UI_WIDGETS
+    if (down && ui_widget_key(in, n, code, false))
+        return;
+#endif
 #if UI_ROWS
     if (ui_list_key(in, n, code, false))
         return;
@@ -555,14 +787,14 @@ static void ui_key_default(ui_input *in, SDL_Scancode code, bool down, bool shif
     if (!down)
         return;
     if (code == SDL_SCANCODE_TAB)
-        ui_traverse(in, shift ? -1 : 1, 0, 0);
+        ui_traverse(in, shift ? -1 : 1, 0, 0, NULL);
     int dx = (code == SDL_SCANCODE_RIGHT) - (code == SDL_SCANCODE_LEFT);
     int dy = (code == SDL_SCANCODE_DOWN) - (code == SDL_SCANCODE_UP);
     if (dx && n && n->style.control.role == 3) {
         ui_focus(in, in->focus, true);
         ui_request(n, false, false, 0, 0, dx);
     } else if (dx || dy)
-        ui_traverse(in, 0, dx, dy);
+        ui_traverse(in, 0, dx, dy, NULL);
 }
 static void ui_keyboard(ui_input *in, SDL_Scancode code, bool down, bool shift, uint64_t device)
 {
@@ -570,7 +802,7 @@ static void ui_keyboard(ui_input *in, SDL_Scancode code, bool down, bool shift, 
     size_t before = ui_written;
     ui_key_default(in, code, down, shift, device);
     ui_action *a =
-        before < ui_written ? ui_actions + before : ui_record_input(token ? token : in->focus, down ? 5 : 6);
+        before < ui_written ? ui_actions + before : ui_record_input(token ? token : in->focus ? in->focus : in->modal, down ? 5 : 6);
     if (a) {
         a->kind = down ? 5 : 6;
         a->device = device;
@@ -622,12 +854,14 @@ static void ui_route(ui_record *r)
     switch (e->type) {
     case SDL_EVENT_MOUSE_MOTION:
         if (e->motion.which != SDL_TOUCH_MOUSEID)
-            ui_pointer_event(in, 0, e->motion.x * scale, e->motion.y * scale, 0);
+            ui_pointer_event(in, 0, e->motion.x * scale, e->motion.y * scale, 0,
+                             (e->motion.state & SDL_BUTTON_LMASK) != 0);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (e->button.which != SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT)
-            ui_pointer_event(in, 0, e->button.x * scale, e->button.y * scale, e->button.down ? 1 : 2);
+            ui_pointer_event(in, 0, e->button.x * scale, e->button.y * scale, e->button.down ? 1 : 2,
+                             e->button.down);
         break;
     case SDL_EVENT_FINGER_DOWN:
     case SDL_EVENT_FINGER_MOTION:
@@ -637,7 +871,8 @@ static void ui_route(ui_record *r)
                          e->type == SDL_EVENT_FINGER_DOWN       ? 1
                          : e->type == SDL_EVENT_FINGER_UP       ? 2
                          : e->type == SDL_EVENT_FINGER_CANCELED ? 3
-                                                                : 0);
+                                                                : 0,
+                         true);
         break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {

@@ -133,6 +133,7 @@ impl C<'_, '_> {
             )
             .unwrap();
             self.out.push_str(include_str!("../runtime/ui_input.c"));
+            self.out.push_str(include_str!("../runtime/ui_widgets.c"));
             self.out.push_str(include_str!("../runtime/ui_editor.c"));
             self.out.push_str(include_str!("../runtime/ui_rows.c"));
             self.out.push_str(include_str!("../runtime/ui_access.c"));
@@ -256,7 +257,19 @@ impl C<'_, '_> {
             }
             Action::MutationNoop => 0,
         };
-        if engine.host_work[Engine::UI].is_some() && flags & 33 != 0 {
+        let ui_topology = match &command.action {
+            Action::Spawn { table, .. } | Action::Despawn { table: Some(table) } => {
+                let table = &self.module.world.tables[*table];
+                [engine.ui_node, engine.window]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| table.contains(id))
+            }
+            Action::Despawn { table: None } => true,
+            Action::Pair { relation, .. } => engine.parent == Some(*relation),
+            _ => false,
+        };
+        if engine.host_work[Engine::UI].is_some() && ui_topology {
             flags | Engine::UI_DIRTY
         } else {
             flags
@@ -439,7 +452,9 @@ impl C<'_, '_> {
             self.indent -= 1;
             self.line(format_args!("}}"));
             self.line(format_args!("ui_finish(false);"));
-            self.engine_invoke(Engine::UI_RESULTS);
+            if self.ui_results_used() {
+                self.engine_invoke(Engine::UI_RESULTS);
+            }
             self.line(format_args!("eng_dirty &= ~1536u;"));
             self.indent -= 1;
             self.line(format_args!("}}"));
@@ -534,6 +549,7 @@ impl C<'_, '_> {
                 )
             }
             "reorder" => format!("ui_move({},{});", args[0].0, args[1].0),
+            "__engine_table_extent" => format!("return ui_table_extent({});", args[0].0),
             "__engine_rows_begin" => {
                 let field = |i| member(2, i).0;
                 format!(
@@ -588,6 +604,23 @@ impl C<'_, '_> {
                 "ui_action a=ui_current(); return ({}){{a.target,a.click,a.activate,{{a.x,a.y}},a.button,a.value,a.steps,a.request,a.hover,a.drop!=0,a.drop?a.drop-1:a.target}};",
                 c_type(function.result)
             ),
+            "__engine_ui_full" => "return ui_full();".into(),
+            "__engine_ui_delta_parent" => format!("return ui_delta_parent({});", args[0].0),
+            "__engine_ui_delta" | "__engine_ui_next_result" => {
+                let queue = if name == "__engine_ui_delta" {
+                    "ui_delta"
+                } else {
+                    "ui_next_result"
+                };
+                format!(
+                    "uint64_t item={queue}(); return ({}){{!item,item?item-1:0}};",
+                    c_type(function.result)
+                )
+            }
+            "__engine_ui_widget_request" => format!(
+                "ui_widget_request r=ui_widget_current(); return ({}){{r.kind,r.target,r.source,r.index}};",
+                c_type(function.result)
+            ),
             "__engine_ui_layout" => format!(
                 "ui_layout v=ui_result({}); return ({}){{v.x,v.y,v.w,v.h,v.cx,v.cy,v.cw,v.ch,v.baseline,v.ew,v.eh}};",
                 args[0].0,
@@ -612,6 +645,34 @@ impl C<'_, '_> {
                     args[0].0,
                     args[1].0,
                     init.join(",")
+                )
+            }
+            "__engine_ui_theme_default" | "__engine_ui_theme" => {
+                let default = name == "__engine_ui_theme_default";
+                let (_, ty, indirect) = &args[usize::from(!default)];
+                let (expr, _, _) = &args[usize::from(!default)];
+                let (typography, ty_font) = self.engine_member(*ty, expr, *indirect, 1);
+                let family = self.engine_member(ty_font, &typography, false, 0).0;
+                let values = [0, 1, 2, 3].map(|index| {
+                    let (field, ty) = self.engine_member(*ty, expr, *indirect, index);
+                    if index != 1 {
+                        return self.ui_init(ty, &field, false);
+                    }
+                    let fields = (1..13)
+                        .map(|field| self.engine_member(ty, &typography, false, field).0)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("{{{fields}}}")
+                });
+                let id = if default {
+                    "0".into()
+                } else {
+                    args[0].0.clone()
+                };
+                format!(
+                    "ui_set_theme({id},{default},&(ui_theme){{{}}},{family}.data,{family}.length);",
+                    values.join(","),
+                    default = u8::from(default),
                 )
             }
             n if n.starts_with("__engine_ui_") => {
@@ -662,7 +723,9 @@ impl C<'_, '_> {
                         scalar(11),
                         paint(12)
                     ),
-                    "__engine_ui_hover"
+                    "__engine_ui_checked"
+                    | "__engine_ui_invalid"
+                    | "__engine_ui_hover"
                     | "__engine_ui_focusvisible"
                     | "__engine_ui_pressed"
                     | "__engine_ui_disabled" => {
@@ -670,7 +733,9 @@ impl C<'_, '_> {
                             "__engine_ui_hover" => 0,
                             "__engine_ui_focusvisible" => 1,
                             "__engine_ui_pressed" => 2,
-                            _ => 3,
+                            "__engine_ui_disabled" => 3,
+                            "__engine_ui_checked" => 4,
+                            _ => 5,
                         };
                         format!(
                             "s->states[{slot}]=(ui_state){};",
@@ -678,20 +743,50 @@ impl C<'_, '_> {
                         )
                     }
                     "__engine_ui_root" => "s->root=true;".into(),
-                    "__engine_ui_background" => format!("s->bg={};", paint(0)),
+                    "__engine_ui_look" => format!(
+                        "s->look=(ui_look){};",
+                        self.ui_init(args[1].1, &args[1].0, args[1].2)
+                    ),
+                    "__engine_ui_widget" => format!(
+                        "s->widget=(ui_widget){{{},{},{},{},{},{},{},{},{}}};",
+                        scalar(0),
+                        string(8, 1),
+                        scalar(2),
+                        scalar(3),
+                        scalar(4),
+                        scalar(5),
+                        scalar(6),
+                        scalar(7),
+                        scalar(8)
+                    ),
+                    "__engine_ui_selection" => format!("s->selected={}+1;", scalar(0)),
+                    "__engine_ui_row_source" => format!("s->source={}+1;", scalar(0)),
+                    "__engine_ui_explicit" => format!("s->explicit_geometry={};", scalar(0)),
+                    "__engine_ui_field" => format!(
+                        "s->field=true; {}; {}; {};",
+                        string(5, 0),
+                        string(6, 1),
+                        string(7, 2)
+                    ),
+                    "__engine_ui_background" => {
+                        format!("s->bg={}; s->has_background=true;", paint(0))
+                    }
                     "__engine_ui_foreground" => {
                         format!("s->has_color=!{}; s->fg={};", scalar(1), paint(0))
                     }
                     "__engine_ui_border" => format!(
-                        "s->border=(ui_border){};",
+                        "s->border=(ui_border){}; s->has_border=true;",
                         self.ui_init(args[1].1, &args[1].0, args[1].2)
                     ),
                     "__engine_ui_shadow" => format!(
-                        "s->shadow=(ui_shadow){};",
+                        "s->shadow=(ui_shadow){}; s->has_shadow=true;",
                         self.ui_init(args[1].1, &args[1].0, args[1].2)
                     ),
                     "__engine_ui_radius" => {
-                        format!("s->radius={};", component(1, 0, "ui_edges", 4))
+                        format!(
+                            "s->radius={}; s->has_radius=true;",
+                            component(1, 0, "ui_edges", 4)
+                        )
                     }
                     "__engine_ui_font" => format!(
                         "s->font=(ui_font){{{},{},{},{},{},{}}};",
@@ -929,6 +1024,11 @@ impl C<'_, '_> {
         true
     }
 
+    fn ui_results_used(&self) -> bool {
+        self.module.engine.unwrap().host_work[Engine::UI_RESULTS]
+            .is_some_and(|id| self.module.functions[id.index()].is_some())
+    }
+
     fn ui_interface(&self, engine: &Engine, interface: &mut String) {
         use crate::ir::Constant;
         use crate::native::commands::Action;
@@ -975,6 +1075,8 @@ impl C<'_, '_> {
         interface.push_str("#define ENG_UI 1\n");
         for (name, enabled) in [
             ("CONTROL", used(engine.ui_control) || used(engine.ui_scroll)),
+            ("WIDGETS", used(engine.ui_widget)),
+            ("RESULTS", self.ui_results_used()),
             (
                 "ROWS",
                 engine.functions.iter().any(|(id, name)| {
@@ -989,7 +1091,6 @@ impl C<'_, '_> {
             ("TEXT", used(engine.ui_text)),
             ("IMAGE", used(engine.ui_image)),
             ("ICON", self.module.ui_icons.is_some()),
-            ("SHADOW", used(engine.ui_shadow)),
             ("STACK", variant(engine.ui_flex, 0, 2)),
             (
                 "WRAP",
@@ -1041,22 +1142,26 @@ impl C<'_, '_> {
         let engine = self.module.engine.unwrap();
         let world = &self.module.world;
         let node = engine.ui_node.unwrap();
-        if self.module.commands.has_spawn()
-            || !self.module.commands.fixed_membership(node)
-            || !self
-                .module
-                .commands
-                .fixed_membership(engine.ui_root.unwrap())
-            || self
-                .module
-                .commands
-                .commands
-                .iter()
-                .any(|cmd| self.engine_command_mask(cmd) & 32 != 0)
-            || engine
-                .functions
-                .iter()
-                .any(|(id, name)| *name == "reorder" && self.module.functions[id.index()].is_some())
+        if self.module.commands.commands.iter().any(|cmd| {
+            use crate::native::commands::Action;
+            let affects_nodes = match cmd.action {
+                Action::Spawn { table, .. } | Action::Despawn { table: Some(table) } => {
+                    let table = &world.tables[table];
+                    table.contains(node)
+                        || engine.window.is_some_and(|window| table.contains(window))
+                }
+                Action::Despawn { table: None } => true,
+                Action::Mutate { component, .. } => {
+                    Some(component) == engine.ui_root || component == node
+                }
+                Action::Pair { relation, .. } => Some(relation) == engine.parent,
+                _ => false,
+            };
+            affects_nodes
+        }) || engine
+            .functions
+            .iter()
+            .any(|(id, name)| *name == "reorder" && self.module.functions[id.index()].is_some())
         {
             return;
         }

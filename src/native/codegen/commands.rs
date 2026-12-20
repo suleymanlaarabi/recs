@@ -136,6 +136,23 @@ impl C<'_, '_> {
             self.line(format_args!("ui_rows_touch(cmd.entity);"));
             flags &= !crate::ir::Engine::UI_COLLECTION;
         }
+        if flags & crate::ir::Engine::UI_DIRTY != 0 {
+            let engine = self.module.engine.unwrap();
+            match command.action {
+                Action::Replace { .. } => self.line(format_args!("ui_mark_delta(cmd.entity);")),
+                Action::Spawn { .. } => self.line(format_args!("ui_mark_structure();")),
+                Action::Mutate {
+                    component,
+                    add: true,
+                } if Some(component) == engine.ui_node => {
+                    self.line(format_args!("ui_mark_structure();"));
+                }
+                _ => self.line(format_args!(
+                    "if (ui_contains(cmd.entity)) ui_mark_structure();"
+                )),
+            }
+            flags &= !crate::ir::Engine::UI_DIRTY;
+        }
         if flags != 0 {
             self.line(format_args!("eng_dirty |= {flags}u;"));
         }

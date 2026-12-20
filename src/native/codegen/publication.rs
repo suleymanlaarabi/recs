@@ -279,7 +279,8 @@ impl C<'_, '_> {
         }
         self.store_signals(place, address, span);
         let mut dirty = dirty;
-        if dirty & crate::ir::Engine::UI_COLLECTION != 0 {
+        use crate::ir::Engine;
+        if dirty & (Engine::UI_COLLECTION | Engine::UI_DIRTY) != 0 {
             use crate::native::low::Address;
             let mut root = place;
             while let Address::Field(parent, _) | Address::Index(parent, _) =
@@ -294,11 +295,21 @@ impl C<'_, '_> {
                     .row_address_resources
                     .contains(&resource.index())
             {
-                self.line(format_args!(
-                    "ui_rows_touch(recs_row_write_owner_{}(&{address}).entity);",
+                let owner = format!(
+                    "recs_row_write_owner_{}(&{address}).entity",
                     resource.index()
-                ));
-                dirty &= !crate::ir::Engine::UI_COLLECTION;
+                );
+                if dirty & Engine::UI_DIRTY != 0 {
+                    self.line(format_args!("ui_mark_delta({owner});"));
+                    dirty &= !Engine::UI_DIRTY;
+                }
+                if dirty & Engine::UI_COLLECTION != 0 {
+                    self.line(format_args!("ui_rows_touch({owner});"));
+                    dirty &= !Engine::UI_COLLECTION;
+                }
+            } else if dirty & Engine::UI_DIRTY != 0 {
+                self.line(format_args!("ui_mark_structure();"));
+                dirty &= !Engine::UI_DIRTY;
             }
         }
         if dirty != 0 {

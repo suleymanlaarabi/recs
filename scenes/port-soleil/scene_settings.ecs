@@ -2,101 +2,96 @@ use ui;
 
 mut settings_open = false;
 
-const HUD_SURFACE = UiPaint {19, 38, 49};
-const HUD_INK = UiPaint {237, 246, 246};
-const HUD_MUTED = UiPaint {162, 185, 195};
-const HUD_ACCENT = UiPaint {38, 132, 119};
-const HUD_CLEAR = UiPaint {0, 0, 0, 0};
-
-prefab HudButton : Button {
-    height: 28 size: 12 weight: 600 padding: {5, 8} radius: 5
-    background: #243d49 color: HUD_INK
-    hover { background: #315260 }
-    pressed { background: #1d3440 }
-    focus_visible { outline: #8be1ce }
+const fn hud_theme() -> UiTheme {
+    mut palette = UiDark.palette;
+    palette.canvas = #1d3440;
+    palette.surface = #132631;
+    palette.raised = #243d49;
+    palette.border = #53616d;
+    palette.text = #edf6f6;
+    palette.muted = #a2b9c3;
+    palette.accent = #268477;
+    palette.on_accent = #ffffff;
+    palette.focus = #8be1ce;
+    return ui_theme(palette, UiTypography {
+        body_size: 13, body_line_height: 18, caption_size: 12, caption_line_height: 16
+    }, UiMetrics {
+        control_height: 28, compact_height: 24, control_radius: 5, panel_radius: 9,
+        control_padding: 8, panel_padding: 8, gap: 6
+    });
 }
+
+const HudTheme = hud_theme();
 
 prefab TrafficSwitch : Switch {
-    height: 28 size: 13 weight: 500 radius: 5
-    direction: Row align: Center gap: 7
-    background: HUD_CLEAR color: HUD_INK accent: #268477
-    hover { background: #243d49 }
-    pressed { background: #1d3440 }
-    focus_visible { outline: #8be1ce }
+    direction: Row align: Center justify: Start gap: 7
+    padding: {0, 42, 0, 8}
+    accent: HudTheme.palette.accent
 }
 
-prefab LightingButton : HudButton {
-    direction: Row align: Center justify: Center gap: 4
-    padding: {5, 6}
+prefab LightingButton : IconButton {
+    width: 61 shrink: 0
 }
-
-prefab HudDivider : Node { height: 1 background: #304652 }
 
 prefab SceneSettings : Column {
     padding: 10 align: Start
     settings_surface : Panel {
         width: 246 max_width: percent(100)
-        padding: 8 gap: 6 radius: 9
-        background: HUD_SURFACE border: {1, #304652} color: HUD_INK
+        theme: HudTheme
         Row {
             gap: 8 align: Center
-            Text { value: bind "{fps} FPS · {entity_count} entities" grow: 1 size: 12 color: HUD_MUTED padding: {0, 4} }
-            HudButton {
-                width: 30 shrink: 0 padding: {1, 0}
-                align: Center justify: Center
+            Text { value: bind "{fps} FPS · {entity_count} entities" grow: 1 size: 12 tone: Muted padding: {0, 4} }
+            IconButton {
+                width: 30 shrink: 0 padding: 0
+                icon: IconName.Settings
                 accessible_name: bind if settings_open { "Close settings" } else { "Open settings" }
                 background: bind if settings_open { #315260 } else { #243d49 }
-                Icon { name: IconName.Settings size: 18 }
                 on Activate { settings_open = !settings_open; }
             }
         }
         Column {
             gap: 4
             visibility: bind if settings_open { UiVisibility.Visible } else { UiVisibility.Collapsed }
-            HudDivider {}
-            Text { value: "Traffic" size: 12 weight: 600 color: HUD_MUTED padding: {2, 10} }
+            Separator {}
+            Text { value: "Traffic" size: 12 weight: 600 tone: Muted padding: {2, 10} }
             Column {
                 gap: 1
                 TrafficSwitch {
                     accessible_name: "Cars"
-                    Icon { name: IconName.CarFront size: 16 color: HUD_MUTED }
+                    Icon { name: IconName.CarFront size: 16 color: HudTheme.palette.muted }
                     Text { value: "Cars" }
                     checked: bind cars_enabled
                     on ToggleRequested(action) { cars_enabled = action.checked; }
                 }
                 TrafficSwitch {
                     accessible_name: "Buses"
-                    Icon { name: IconName.BusFront size: 16 color: HUD_MUTED }
+                    Icon { name: IconName.BusFront size: 16 color: HudTheme.palette.muted }
                     Text { value: "Buses" }
                     checked: bind buses_enabled
                     on ToggleRequested(action) { buses_enabled = action.checked; }
                 }
                 TrafficSwitch {
                     accessible_name: "Pedestrians"
-                    Icon { name: IconName.Footprints size: 16 color: HUD_MUTED }
+                    Icon { name: IconName.Footprints size: 16 color: HudTheme.palette.muted }
                     Text { value: "Pedestrians" }
                     checked: bind pedestrians_enabled
                     on ToggleRequested(action) { pedestrians_enabled = action.checked; }
                 }
             }
-            HudDivider {}
+            Separator {}
             Row {
                 padding: {2, 4} gap: 8 align: Center
                 Text { value: "Lighting" grow: 1 size: 13 }
                 Row {
                     gap: 2
                     LightingButton {
-                        width: 58 accessible_name: "Day"
-                        Icon { name: IconName.Sun size: 16 }
-                        Text { value: "Day" }
-                        background: bind if !night { HUD_ACCENT } else { #243d49 }
+                        accessible_name: "Day" icon: IconName.Sun padding: 0
+                        background: bind if !night { #268477 } else { #243d49 }
                         on Activate { if night { night = false; } }
                     }
                     LightingButton {
-                        width: 66 accessible_name: "Night"
-                        Icon { name: IconName.Moon size: 16 }
-                        Text { value: "Night" }
-                        background: bind if night { HUD_ACCENT } else { #243d49 }
+                        accessible_name: "Night" icon: IconName.Moon padding: 0
+                        background: bind if night { #268477 } else { #243d49 }
                         on Activate { if !night { night = true; } }
                     }
                 }
@@ -111,21 +106,21 @@ prefab SceneSettings : Column {
                             if warning_time <= 7 { "Warning" }
                             else if manual_lift < 4 { "Raising…" } else { "Raised" }
                         } else if manual_lift > 0 { "Lowering…" } else { "Automatic" }
-                        size: 12 color: HUD_MUTED
+                        size: 12 tone: Muted
                     }
                 }
-                HudButton {
-                    width: 94
+                Button {
+                    width: 124 shrink: 0
                     label: bind if forced { "Auto mode" } else { "Raise" }
                     accessible_name: bind if forced { "Return bridges to automatic mode" } else { "Raise bridges" }
                     on Activate { forced = !forced; }
                 }
             }
-            HudDivider {}
-            HudButton {
-                align_self: End height: 24 size: 11 padding: {4, 5}
+            Separator {}
+            Button {
+                align_self: End density: Compact variant: Quiet
+                size: 11 color: HudTheme.palette.muted
                 label: "Restore defaults"
-                background: HUD_CLEAR color: HUD_MUTED
                 on Activate {
                     cars_enabled = true;
                     buses_enabled = true;

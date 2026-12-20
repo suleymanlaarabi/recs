@@ -47,18 +47,15 @@ system CountFps {
     }
 }
 
-
 screen : Window {
     title: "Port Soleil"
     size: {1280, 720}
     clear: #afdbea
 
-    hud : Root { settings : SceneSettings {} }
+    hud : Root { background: #00000000 settings : SceneSettings {} }
 
     (View, camera)
 }
-
-
 
 sun : DirectionalLight {
     rotation: {-44deg, -52deg, 0}

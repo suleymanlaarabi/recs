@@ -1476,9 +1476,11 @@ app : Window {
 }
 ```
 
-- A `Root` is a direct child of a window and fills its logical viewport.
-  `Node`, `Column`, `Row` and `Stack` are transparent containers. `Panel`
-  is a decorated column. `Text`, `Image` and `Icon` are leaves. A missing link to
+- A `Root` is a direct child of a window and fills its logical viewport
+  with the theme canvas. Set `background: #00000000` on a root drawn over
+  a 3D view. `Node`, `Column`, `Row` and `Stack` are transparent
+  containers. `Panel` is a decorated column with a trailing `actions`
+  slot. `Text`, `Heading`, `Image` and `Icon` are leaves. A missing link to
   the window makes the subtree inactive. Initial children follow expanded
   source order. New and reparented children append at publication.
   `reorder(child, index)` moves the existing handle to a zero-based sibling
@@ -1514,7 +1516,8 @@ app : Window {
   resolve from the entry file directory. `fit` accepts `Contain`, `Cover`,
   `Fill` and `Native`. Missing images contribute zero intrinsic size.
 - `Icon` draws a built-in Lucide symbol selected by `name: IconName`. Its
-  `size` sets its intrinsic square in logical pixels and defaults to 24.
+  `size` sets its intrinsic square in logical pixels. The built-in themes
+  default to 20.
   The symbol is centered and scaled to fit the content box and uses the
   inherited foreground color. `IconName.None` leaves the square empty.
   Generated native code retains the referenced paths, or the full catalog
@@ -1578,11 +1581,32 @@ on Activate(action) {
   result updates its destination once. Later invalidations wait for the next
   pass. Normal event batches and phase deadlines still apply. The engine
   resolves presentation states, lays out the tree and presents each window.
-- A palette is an ordinary record. Use constants for fixed themes and
-  bindings for live values. Visual state blocks override individual
-  `background`, `color`, `opacity`, `outline` and `shadow` values. Precedence
-  increases from base through `hover`, `focus_visible`, `pressed`, `disabled`.
-  Overrides leave the bound base current. Focus outlines consume no space.
+- A root uses `UiDark` by default. Set `theme: UiLight`, `theme: bind
+  appearance`, or a custom `UiTheme` on a root or a nested node. The
+  nearest scope supplies the palette, typography, metrics and recipes.
+  `ui_theme(palette, typography, metrics)` builds recipes from typed
+  tokens. A custom theme may update the result's recipe fields before
+  publishing it. Both built-in themes use the same typography and metrics.
+- Recipes supply effective properties. Theme defaults for fills, borders,
+  corners, shadows and control or panel spacing need no authored style
+  components. Explicit properties retain their component membership and
+  take precedence over recipe bases. Explicit inherited text properties
+  remain inherited across theme scopes. `Heading.level` accepts `Title`
+  or `Section`. Text uses `Default` or `Muted` tone. Buttons accept
+  `Secondary`, `Primary`, `Quiet` and `Danger` variants. Controls with
+  a `density` property accept `Regular` and `Compact`.
+- Visual states resolve per paint field, in order from checked or selected
+  through invalid, hover, focus visible, pressed and disabled. A local
+  state declaration can override `background`, `color`, `opacity`,
+  `outline` or `shadow` without replacing the other fields. Disabled
+  controls cannot hover, press or take focus. Focus outlines consume no
+  space.
+- A `Field` contains one control. Its bound or static `label`,
+  `description` and `error` appear inline and describe the control to
+  assistive input. An explicit `accessible_name` replaces its accessible
+  label. A nonempty error sets invalid state. `Badge` has `Neutral`,
+  `Success`, `Warning` and `Danger` tones. `Progress` displays a
+  fraction clamped to its range. `Separator` is decorative.
 - `hit` accepts `Auto`, `SelfOnly`, `Children`, `None` and `Both`. Decorative
   nodes pass through by default. Pointer coordinates are logical pixels.
   Hit testing uses the previous layout, stacking order and ancestor clips.
@@ -1632,13 +1656,15 @@ scroll containers. Moving focus can reveal a control.
 struct Item(name: string, count: u32)
 tag InInventory()
 query Inventory(id: entity, item: Item, InInventory)
-prefab InventoryTable : Table {
-    height: 320
-    row_height: 40
-    for id, item in Inventory order by item.name {
-        Row {
-            Text { value: bind item.name }
-            Text { value: bind "{item.count}" }
+prefab InventoryTable : Column {
+    Table {
+        height: 320
+        row_height: 40
+        for id, item in Inventory order by item.name {
+            TableRow {
+                Text { value: bind item.name grow: 1 }
+                Text { value: bind "{item.count}" }
+            }
         }
     }
 }
@@ -1662,7 +1688,7 @@ prefab InventoryTable : Table {
 - `VirtualList` requires one query group, a definite viewport height and
   a positive literal `row_height` including spacing. Use internal padding
   for spacing. `overscan` defaults to two rows on each side. `Table` uses
-  40 pixels and three rows. `filter` matches a case-sensitive substring of
+  three and defaults to the theme's control height. `filter` matches a case-sensitive substring of
   a string sort key. `descending` reverses value order.
 - At offset `y`, viewport height `h`, extent `r` and overscan `k`, realize
   `[floor(y/r) - k, ceil((y+h)/r) + k)` intersected with the source range.
@@ -1678,16 +1704,49 @@ prefab InventoryTable : Table {
   Composition is transient until commit. Selection and deletion use Pango
   cursor boundaries. Shift extends the selection. Control or Command
   supports select all, cut, copy, paste, undo and redo.
-- `Modal` and `Tooltip` paint above ordinary content outside ancestor
-  clips while retaining their parent. A modal scopes focus. A tooltip
-  ignores hits. Set visibility or manage lifetime through a query.
-- `Tabs`, `SplitPane` and `TreeView` supply row or column layouts.
-  Application handlers control the active tab, divider and expansion.
-  A completed drag emits `Dropped(target, destination)` on its origin.
-  The [inventory editor](../examples/ui/03-editor/example.ecs) shows
-  these patterns with source-based selection and a temporary dialog.
+- Overlays paint outside ancestor clips and retain their logical parent
+  for routing and theming. A modal scopes focus. A tooltip ignores hits.
+- A completed drag emits `Dropped(target, destination)` on its origin.
+  The [inventory editor](../examples/ui/03-editor/example.ecs) transfers
+  stock between the two source entities.
 - F12 logs the picked node and ancestors, source locations, constraints,
   geometry, effective paint and invalidation information.
+
+`Select` owns its open popup and takes a controlled `selected` key. Each
+`Option` has a unique `u32` key and a label. The compiler rejects duplicate
+literal keys. Dynamic keys are checked when the options or their keys change.
+Arrow keys, Home and End focus enabled options. Activation sends
+`OptionRequested(target, key)`. The popup
+opens above the trigger when there is more room there and it cannot fit
+below. It scrolls when the available height is smaller than the options.
+Escape and outside clicks dismiss the popup. Tab and Shift+Tab dismiss it
+and continue focus traversal from the trigger. Place a `Menu` with `MenuItem`
+children under its trigger button. Menu items use `Activate`. Place a
+`Tooltip` under a trigger to show its text after 500 ms of hover or focus.
+
+`Modal.open` controls visibility. A modal has a title, a content slot and
+an actions slot. Escape sends `DismissRequested(target)`. Closing it
+restores the previous eligible focus. `Tabs` takes a zero-based controlled
+`selected` index and sends `TabRequested(target, index)`. A `Tab` owns
+its label and mounted content. Arrow keys, Home and End move among tab
+headers. Activation requests selection. Inactive content is collapsed.
+
+`SplitPane` takes `first` and `second` slots, optional minima, an axis and
+an initial fraction. The divider takes eight logical pixels. Dragging starts
+with a press on the divider and preserves the grab position. The divider
+moves by eight pixels with each corresponding arrow key. When the minima do not
+fit, the panes share the available extent proportionally. `TreeItem`
+owns its expanded state. A `TreeView` takes a selected entity and emits
+`TreeSelectionRequested(target, item)`. Left and Right navigate and
+collapse or expand. Up and Down move among visible items.
+
+`Table` places its header outside a fixed-height virtual viewport. Its
+body is a single query group with a unique source entity per `TableRow`.
+The default row height comes from the theme's control height. An explicit
+positive `row_height` sets a fixed extent. The controlled selection uses the
+source handle. Row activation sends `SelectionRequested(target, source)`.
+Nested controls keep their own activation. Sorting and filtering are
+authored inputs.
 
 ### Input and host boundaries
 
@@ -1732,6 +1791,7 @@ prefab InventoryTable : Table {
   input. It initializes no display or GPU. On Linux, building an
   executable with native windows requires development files for SDL3
   3.2 or newer. Real presentation uses SDL GPU with Vulkan.
+
 
 ## Compilation
 

@@ -269,6 +269,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 ..alias.component
             };
             if self.scenes.reactive.contains(&value) {
+                if alias.field.is_none() && self.is(component, "UiTheme") {
+                    let theme = self.known_name("UiDark", entry.span);
+                    entry.key = WorldKey::Component(component);
+                    entry.value = Some(self.node(entry.span, Expr::Name(theme)));
+                    result.push(entry);
+                    continue;
+                }
                 if !records.iter().any(|(n, _)| n.symbol == component.symbol) {
                     records.push((component, Vec::new()));
                 }

@@ -982,7 +982,6 @@ impl Checker<'_, '_> {
                         "RenderLayers" => engine.layers = Some(id),
                         "UiFlex" => engine.ui_flex = Some(id),
                         "UiPosition" => engine.ui_position = Some(id),
-                        "UiShadow" => engine.ui_shadow = Some(id),
                         "UiNode" => engine.ui_node = Some(id),
                         "UiRoot" => engine.ui_root = Some(id),
                         "UiLength" => engine.ui_length = Some(id),
@@ -996,6 +995,7 @@ impl Checker<'_, '_> {
                         "UiRowSource" => engine.ui_row_source = Some(id),
                         "UiScroll" => engine.ui_scroll = Some(id),
                         "UiControl" => engine.ui_control = Some(id),
+                        "__UiWidget" => engine.ui_widget = Some(id),
                         "UiText" => engine.ui_text = Some(id),
                         "UiImage" => engine.ui_image = Some(id),
                         "UiIcon" => engine.ui_icon = Some(id),
@@ -1006,6 +1006,9 @@ impl Checker<'_, '_> {
                     let flags = match builtin {
                         "Window" | "KeepAlive" => 1,
                         "UiLayout" | "UiClip" => 0,
+                        "__UiLook" | "__UiExplicit" | "__UiWidget" | "__UiTablePort" => {
+                            Engine::UI_DIRTY
+                        }
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" => 2,
                         "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,

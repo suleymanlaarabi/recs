@@ -262,6 +262,7 @@ impl Pass<'_> {
         for dependency in &self.out.dependencies {
             if let EffectKind::Access(access, _) = self.out.effects[dependency.effect.index()].kind
                 && let Some(data) = resource(access)
+                && !matches!(self.kind(data), DeclarationKind::Entity)
             {
                 observed[data.index()] = true;
             }

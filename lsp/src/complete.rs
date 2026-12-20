@@ -847,7 +847,7 @@ impl Collector<'_> {
                     item.description = default.map(|value| format!("default {value}"));
                 }
                 if ui {
-                    for state in ["hover", "pressed", "focus_visible", "disabled"] {
+                    for state in ["checked", "invalid", "hover", "pressed", "focus_visible", "disabled"] {
                         self.snippet(
                             state,
                             CompletionItemKind::SNIPPET,

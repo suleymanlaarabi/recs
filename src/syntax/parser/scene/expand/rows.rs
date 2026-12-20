@@ -284,6 +284,34 @@ impl<T: TokenStream> Parser<'_, T> {
             self.issue(span, "expected a named query for repeated children");
             return;
         };
+        let table = entities
+            .iter()
+            .rev()
+            .find(|e| e.name.symbol == parent.symbol)
+            .is_some_and(|e| {
+                e.entries.iter().any(|entry| {
+                matches!(entry.key, WorldKey::Component(c) if self.is(c, "__UiTablePort"))
+            })
+            });
+        if table {
+            let mut cursor = Some(template.base.unwrap_or(template.name));
+            let mut row = false;
+            for _ in 0..=expansion.prefabs.len() {
+                let Some(base) = cursor else { break };
+                if self.is(base, "TableRow") {
+                    row = true;
+                    break;
+                }
+                cursor = expansion
+                    .prefabs
+                    .get(&base.symbol)
+                    .and_then(|prefab| prefab.base);
+            }
+            if !row {
+                self.issue(template.span, "Table query groups require TableRow roots");
+                return;
+            }
+        }
         let selectors = self.ast.terms(terms).to_vec();
         let pairs = selectors
             .iter()
@@ -336,6 +364,10 @@ impl<T: TokenStream> Parser<'_, T> {
                     return;
                 }
             }
+        }
+        if table && dimensions != 0 {
+            self.issue(span, "Table requires a unique source entity per row");
+            return;
         }
         if !source
             || dimensions > 1

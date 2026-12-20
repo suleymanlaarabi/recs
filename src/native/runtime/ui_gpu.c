@@ -43,14 +43,28 @@ static int ui_equal(const void *a, const void *b)
     return x->font == y->font && x->glyph == y->glyph && x->scale == y->scale;
 }
 #endif
+typedef struct {
+    size_t first, end;
+} ui_upload_range;
+typedef struct {
+    uint32_t page;
+    uint32_t depth;
+    bool draw;
+    SDL_Rect scissor;
+} ui_draw_slot;
+
 struct ui_view {
-    ui_quad *items, *previous;
-    uint32_t *overlays;
-    size_t overlay_count, overlay_capacity;
+    ui_quad *items, *patch;
+    ui_draw_slot *slots;
+    ui_upload_range *uploads;
+    ui_slice editing;
+    size_t slot_capacity, patch_capacity, upload_count, upload_capacity;
+    uint64_t revision;
+    bool patching, patch_failed;
     ui_batch *batches;
     ui_page *pages;
     SDL_GPUTexture **groups;
-    size_t count, capacity, old_count, old_capacity, batch_count, batch_capacity, page_count, page_capacity,
+    size_t count, capacity, retained_count, batch_count, batch_capacity, page_count, page_capacity,
         depth, levels, group_capacity;
     unsigned w, h;
     float scale;
@@ -137,9 +151,10 @@ static void ui_release(ui_view *v)
         SDL_ReleaseGPUBuffer(eng_device, v->buffer);
     if (v->sampler)
         SDL_ReleaseGPUSampler(eng_device, v->sampler);
-    free(v->overlays);
     free(v->items);
-    free(v->previous);
+    free(v->patch);
+    free(v->slots);
+    free(v->uploads);
     free(v->batches);
     free(v->pages);
     free(v->groups);
@@ -186,17 +201,34 @@ static void ui_rgba(float *out, ui_paint c)
     out[1] = eng_linear(c.g) * out[3];
     out[2] = eng_linear(c.b) * out[3];
 }
+static void ui_upload_dirty(ui_view *v, size_t index)
+{
+    size_t n = v->upload_count;
+    if (n && v->uploads[n - 1].end == index) {
+        v->uploads[n - 1].end++;
+    } else {
+        v->uploads = eng_reserve(v->uploads, &v->upload_capacity, n + 1, sizeof(*v->uploads));
+        v->uploads[v->upload_count++] = (ui_upload_range){index, index + 1};
+    }
+    v->pending = true;
+}
+
+static ui_quad *ui_emit_clip(ui_view *v, uint32_t link)
+{
+    size_t i = link - 1;
+    if (v->patching && i >= v->editing.first && i < v->count && i < v->editing.end)
+        return v->patch + i - v->editing.first;
+    return v->items + i;
+}
+
 static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
 {
-    v->items = eng_reserve(v->items, &v->capacity, v->count + 1, sizeof(ui_quad));
     q.encode = v->encode && !v->depth;
-    v->items[v->count] = q;
+    ui_draw_slot slot = {.page = page, .depth = v->depth};
     if (draw) {
-        // Intersect axis-aligned bounds once at extraction. The shader only
-        // needs to refine coverage along curved and fractional edges.
         float x = 0, y = 0, right = v->w, bottom = v->h;
         for (uint32_t link = q.clip; link;) {
-            ui_quad *parent = v->items + link - 1;
+            ui_quad *parent = ui_emit_clip(v, link);
             x = fmaxf(x, parent->rect[0] + parent->border[3]);
             y = fmaxf(y, parent->rect[1] + parent->border[0]);
             right = fminf(right, parent->rect[0] + parent->rect[2] - parent->border[1]);
@@ -204,24 +236,44 @@ static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
             link = parent->clip;
         }
         float extra = q.blur * 2;
-        if (right <= x || bottom <= y || q.rect[0] - extra >= right || q.rect[1] - extra >= bottom ||
-            q.rect[0] + q.rect[2] + extra <= x || q.rect[1] + q.rect[3] + extra <= y) {
-            if (q.texture || q.blur)
-                return 0;
-            return ++v->count;
+        draw = right > x && bottom > y && q.rect[0] - extra < right && q.rect[1] - extra < bottom &&
+               q.rect[0] + q.rect[2] + extra > x && q.rect[1] + q.rect[3] + extra > y;
+        if (!draw && (q.texture || q.blur))
+            return 0;
+        slot.scissor = (SDL_Rect){(int)x, (int)y, (int)ceilf(right) - (int)x, (int)ceilf(bottom) - (int)y};
+    }
+    slot.draw = draw;
+    size_t index = v->count++;
+    if (v->patching) {
+        if (index >= v->editing.end) {
+            v->patch_failed = true;
+            return 0;
         }
-        SDL_Rect bounds = {(int)x, (int)y, (int)ceilf(right) - (int)x, (int)ceilf(bottom) - (int)y};
+        ui_draw_slot prior = v->slots[index];
+        v->patch_failed |= prior.draw != draw || (draw && (prior.page != page || prior.depth != slot.depth ||
+                           memcmp(&prior.scissor, &slot.scissor, sizeof(SDL_Rect))));
+        v->patch[index - v->editing.first] = q;
+        return index + 1;
+    }
+    v->items = eng_reserve(v->items, &v->capacity, v->count, sizeof(ui_quad));
+    v->slots = eng_reserve(v->slots, &v->slot_capacity, v->count, sizeof(*v->slots));
+    if (index >= v->retained_count || memcmp(v->items + index, &q, sizeof(q))) {
+        v->items[index] = q;
+        ui_upload_dirty(v, index);
+    }
+    v->slots[index] = slot;
+    if (draw) {
         ui_batch *last = v->batch_count ? v->batches + v->batch_count - 1 : NULL;
         if (!v->clear && last && last->page == page && last->depth == v->depth &&
-            !memcmp(&last->scissor, &bounds, sizeof(bounds)) && last->first + last->count == v->count)
+            !memcmp(&last->scissor, &slot.scissor, sizeof(SDL_Rect)) && last->first + last->count == index)
             last->count++;
         else {
             v->batches = eng_reserve(v->batches, &v->batch_capacity, v->batch_count + 1, sizeof(ui_batch));
-            v->batches[v->batch_count++] = (ui_batch){v->count, 1, page, v->depth, v->clear, bounds};
+            v->batches[v->batch_count++] = (ui_batch){index, 1, page, v->depth, v->clear, slot.scissor};
             v->clear = false;
         }
     }
-    return ++v->count;
+    return index + 1;
 }
 #if UI_TEXT || UI_IMAGE || UI_ICON
 static void ui_sprite(ui_view *v, ui_region *r, float x, float y, float w, float h, ui_paint tint,
@@ -429,24 +481,49 @@ static void ui_paint_switch(ui_view *v, const ui_node *n, ui_quad box, uint32_t 
     ui_emit(v, thumb, 0, true);
 }
 
-static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t clip)
+static void ui_paint_slider(ui_view *v, const ui_node *n, ui_quad box, uint32_t clip)
+{
+    const ui_control c = n->style.control;
+    const float k = v->scale, width = box.rect[2], height = box.rect[3];
+    const float thumb_size = ui_slider_thumb(n->box.w, n->box.h) * k;
+    const float travel = fmaxf(0, width - thumb_size);
+    const float fraction = ui_slider_fraction(c);
+    const float track_height = fminf(5 * k, thumb_size);
+    const float start = box.rect[0] + thumb_size / 2;
+    const float center = box.rect[1] + height / 2;
+    ui_quad track = {.rect = {start, center - track_height / 2, travel, track_height}, .clip = clip};
+    ui_quad thumb = {.rect = {box.rect[0] + travel * fraction, center - thumb_size / 2,
+                             thumb_size, thumb_size}, .clip = clip};
+    for (int i = 0; i < 4; i++) {
+        track.radius[i] = track_height / 2;
+        thumb.radius[i] = thumb_size / 2;
+        thumb.border[i] = fminf(2 * k, thumb_size / 4);
+    }
+    const ui_palette *palette = &(n->style.theme ? n->theme : n->inherited.theme)->palette;
+    ui_rgba(track.fill, palette->border);
+    if (travel > 0) {
+        ui_emit(v, track, 0, true);
+        track.rect[2] *= fraction;
+        if (track.rect[2] > 0) {
+            for (int i = 0; i < 4; i++)
+                track.radius[i] = fminf(track.radius[i], track.rect[2] / 2);
+            ui_rgba(track.fill, n->color);
+            ui_emit(v, track, 0, true);
+        }
+    }
+    ui_rgba(thumb.fill, palette->surface);
+    ui_rgba(thumb.stroke, n->hover || n->pressed ? palette->focus : n->color);
+    if (n->pressed)
+        ui_rgba(thumb.fill, n->color);
+    ui_emit(v, thumb, 0, true);
+}
+
+static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint32_t clip)
 {
     ui_style *s = &n->style;
     ui_layout b = n->box;
-    if (s->appearance.visibility || !s->appearance.opacity)
-        return;
-    n->paint_order = ++ui_paint_order;
     float k = v->scale, x = px + b.x * k, y = py + b.y * k;
     float w = roundf(x + b.w * k) - roundf(x), h = roundf(y + b.h * k) - roundf(y);
-    bool group = s->appearance.opacity < 1, prior = v->clear;
-    size_t start = v->batch_count;
-    if (group) {
-        if (++v->depth > v->levels) {
-            v->groups = eng_reserve(v->groups, &v->group_capacity, v->depth, sizeof(*v->groups));
-            v->groups[v->levels++] = ui_texture(v->w, v->h, true);
-        }
-        v->clear = true;
-    }
     ui_quad q = {.rect = {roundf(x), roundf(y), w, h}, .clip = clip};
     float factor = 1;
     for (int i = 0; i < 4; i++) {
@@ -457,7 +534,7 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     }
     for (int i = 0; i < 4; i++)
         q.radius[i] = s->radius.v[i] * k * factor;
-    if (UI_SHADOW && s->shadow.color.a) {
+    if (s->shadow.color.a) {
         ui_quad shadow = q;
         shadow.rect[0] += s->shadow.x * k;
         shadow.rect[1] += s->shadow.y * k;
@@ -466,12 +543,13 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         ui_rgba(shadow.stroke, s->shadow.color);
         ui_emit(v, shadow, 0, true);
     }
-    if (n->outline.a) {
+    if (n->outline.a && n->focus_width > 0) {
         ui_quad ring = q;
+        float extent = (n->focus_width + n->focus_offset) * k;
         for (int i = 0; i < 4; i++) {
-            ring.rect[i] += (i < 2 ? -4 : 8) * k;
-            ring.radius[i] += 4 * k;
-            ring.border[i] = 2 * k;
+            ring.rect[i] += i < 2 ? -extent : 2 * extent;
+            ring.radius[i] += extent;
+            ring.border[i] = n->focus_width * k;
         }
         ui_rgba(ring.stroke, n->outline);
         ui_emit(v, ring, 0, true);
@@ -484,32 +562,31 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         if (s->appearance.overflow || s->image)
             clip = idx;
     }
-    if (s->control.role == 2 && s->control.check_style == 1) {
+    if (s->control.role == 5 && w > 0 && h > 0 && s->control.max > 0) {
+        float width = w * fminf(1, fmaxf(0, s->control.value / s->control.max));
+        if (width > 0) {
+            ui_quad progress = q;
+            progress.rect[2] = width;
+            for (int i = 0; i < 4; i++)
+                progress.radius[i] = fminf(progress.radius[i], fminf(width, h) / 2);
+            ui_rgba(progress.fill, n->color);
+            ui_emit(v, progress, 0, true);
+        }
+    } else if (s->control.role == 2 && s->control.check_style == 1) {
         ui_paint_switch(v, n, q, clip);
-    } else if (s->control.role == 2 || s->control.role == 3) {
+    } else if (s->control.role == 3 && w > 0 && h > 0) {
+        ui_paint_slider(v, n, q, clip);
+    } else if (s->control.role == 2) {
         ui_control c = s->control;
-        float size = fminf(18 * k, h), track = fmaxf(0, w - size);
-        float t = c.max > c.min ? fminf(1, fmaxf(0, (c.value - c.min) / (c.max - c.min))) : 0;
-        ui_quad knob = {.rect = {x + (c.role == 2 ? 14 * k : track * t), y + (h - size) / 2, size, size},
-                        .clip = clip};
+        float size = fminf(18 * k, h);
+        ui_quad knob = {.rect = {x + 14 * k, y + (h - size) / 2, size, size}, .clip = clip};
         for (int i = 0; i < 4; i++) {
-            knob.radius[i] = (c.role == 2 ? 4 * k : size / 2);
+            knob.radius[i] = 4 * k;
             knob.border[i] = 2 * k;
         }
         ui_rgba(knob.stroke, n->color);
-        if (c.role == 3) {
-            ui_quad progress = q;
-            progress.rect[2] = size + track * t;
-            for (int i = 0; i < 4; i++)
-                progress.radius[i] = fminf(progress.radius[i], progress.rect[2] / 2);
-            ui_paint tint = n->color;
-            tint.a /= 3;
-            ui_rgba(progress.fill, tint);
-            ui_emit(v, progress, 0, true);
-            ui_rgba(knob.fill, n->color);
-        }
         ui_emit(v, knob, 0, true);
-        if (c.role == 2 && c.checked && size > 9 * k) {
+        if (c.checked && size > 9 * k) {
             for (int i = 0; i < 4; i++) {
                 knob.rect[i] += (i < 2 ? 4 : -8) * k;
                 knob.radius[i] = 2 * k;
@@ -561,6 +638,29 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     if (s->icon)
         ui_icon(v, n, x + b.cx * k, y + b.cy * k, clip);
 #endif
+    return clip;
+}
+
+static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t clip)
+{
+    ui_style *s = &n->style;
+    ui_layout b = n->box;
+    if (s->appearance.visibility || !s->appearance.opacity)
+        return;
+    n->paint_order = ++ui_paint_order;
+    float k = v->scale, x = px + b.x * k, y = py + b.y * k;
+    bool group = s->appearance.opacity < 1, prior = v->clear;
+    size_t start = v->batch_count;
+    if (group) {
+        if (++v->depth > v->levels) {
+            v->groups = eng_reserve(v->groups, &v->group_capacity, v->depth, sizeof(*v->groups));
+            v->groups[v->levels++] = ui_texture(v->w, v->h, true);
+        }
+        v->clear = true;
+    }
+    n->paint = (ui_slice){group ? 0 : v->revision, v->count, 0, v->depth, px, py, clip};
+    clip = ui_paint_parts(v, n, px, py, clip);
+    n->paint.end = v->count;
     // A stacking change must never affect later flex line formation.
     bool sort = false;
     for (unsigned i = 1; i < n->count; i++)
@@ -578,11 +678,7 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     }
     for (unsigned i = 0; i < n->count; i++) {
         ui_node *child = sort ? ui_nodes + order[i] : ui_child(n, i);
-        if (child->style.control.overlay) {
-            v->overlays = eng_reserve(v->overlays, &v->overlay_capacity,
-                                      v->overlay_count + 1, sizeof(*v->overlays));
-            v->overlays[v->overlay_count++] = child - ui_nodes;
-        } else
+        if (!child->style.control.overlay)
             ui_paint_node(v, child, x - n->offset[0] * k, y - ui_translation(n, 1) * k, clip);
     }
     free(order);
@@ -598,6 +694,44 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
         }
     }
 }
+static bool ui_patch_view(eng_window *window)
+{
+    ui_view *v = window->ui;
+    if (!v || !ui_paint_count || v->scale != window->ui_scale)
+        return false;
+    for (size_t i = 0; i < ui_paint_count; i++) {
+        ui_node *n = ui_lookup(ui_paints[i]);
+        if (!n || n->window != window->id)
+            continue;
+        ui_slice part = n->paint;
+        if (part.revision != v->revision || n->style.appearance.visibility || n->style.appearance.opacity != 1)
+            return false;
+        v->patch = eng_reserve(v->patch, &v->patch_capacity, part.end - part.first, sizeof(*v->patch));
+        v->editing = part;
+        v->patching = true;
+        v->patch_failed = false;
+        size_t count = v->count;
+        v->count = part.first;
+        v->depth = part.depth;
+        ui_paint_parts(v, n, part.x, part.y, part.clip);
+        bool failed = v->patch_failed || v->count != part.end;
+        v->patching = false;
+        v->count = count;
+        v->depth = 0;
+        if (failed)
+            return false;
+        for (size_t j = part.first; j < part.end; j++) {
+            ui_quad *item = v->patch + j - part.first;
+            if (memcmp(v->items + j, item, sizeof(*item))) {
+                v->items[j] = *item;
+                ui_upload_dirty(v, j);
+            }
+        }
+        v->pending = true;
+    }
+    return true;
+}
+
 static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
 {
     if (!count) {
@@ -629,15 +763,17 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
     if (scale != v->scale || v->page_count > 16)
         ui_drop_pages(v);
     v->scale = scale;
-    v->overlay_count = v->count = v->batch_count = 0;
+    ++v->revision;
+    v->retained_count = v->count;
+    v->count = v->batch_count = 0;
     for (size_t i = 0; i < count; i++)
         ui_paint_node(v, ui_nodes + roots[i], 0, 0, 0);
-    if (v->overlay_count > 1)
-        qsort(v->overlays, v->overlay_count, sizeof(*v->overlays), ui_z);
-    for (size_t i = 0; i < v->overlay_count; i++) {
-        ui_node *n = ui_nodes + v->overlays[i];
-        ui_paint_node(v, n, (n->screen_x - n->box.x) * scale, (n->screen_y - n->box.y) * scale, 0);
-    }
+    ui_input *input = window->routing;
+    if (input)
+        for (size_t i = 0; i < input->overlay_count; i++) {
+            ui_node *n = ui_nodes + input->overlays[i];
+            ui_paint_node(v, n, (n->screen_x - n->box.x) * scale, (n->screen_y - n->box.y) * scale, 0);
+        }
     if (v->batch_count && !v->page_count)
         ui_page_new(v, 1, 1);
     v->pending = true;
@@ -680,6 +816,12 @@ static SDL_GPUTransferBuffer *ui_upload_data(const void *src, size_t bytes)
     SDL_UnmapGPUTransferBuffer(eng_device, t);
     return t;
 }
+static int ui_upload_compare(const void *left, const void *right)
+{
+    size_t a = ((const ui_upload_range *)left)->first;
+    size_t b = ((const ui_upload_range *)right)->first;
+    return a < b ? -1 : a > b;
+}
 static void ui_upload(ui_view *v, SDL_GPUCommandBuffer *commands)
 {
     size_t bytes = v->count * sizeof(ui_quad);
@@ -690,7 +832,9 @@ static void ui_upload(ui_view *v, SDL_GPUCommandBuffer *commands)
             SDL_ReleaseGPUBuffer(eng_device, v->buffer);
         v->bytes = bytes;
         v->buffer = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, bytes);
-        v->old_count = 0;
+        v->uploads = eng_reserve(v->uploads, &v->upload_capacity, 1, sizeof(*v->uploads));
+        v->upload_count = 1;
+        v->uploads[0] = (ui_upload_range){0, v->count};
     }
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
     for (size_t i = 0; i < v->page_count; i++) {
@@ -708,25 +852,28 @@ static void ui_upload(ui_view *v, SDL_GPUCommandBuffer *commands)
         p->bottom = 0;
     }
     size_t stride = sizeof(ui_quad);
-    for (size_t i = 0; i < v->count;) {
-        if (i < v->old_count && !memcmp(v->items + i, v->previous + i, stride)) {
+    if (v->upload_count > 1)
+        qsort(v->uploads, v->upload_count, sizeof(*v->uploads), ui_upload_compare);
+    for (size_t i = 0; i < v->upload_count;) {
+        ui_upload_range range = v->uploads[i++];
+        while (i < v->upload_count && v->uploads[i].first <= range.end) {
+            if (range.end < v->uploads[i].end)
+                range.end = v->uploads[i].end;
             i++;
-            continue;
         }
-        size_t first = i++;
-        while (i < v->count && (i >= v->old_count || memcmp(v->items + i, v->previous + i, stride)))
-            i++;
-        size_t size = (i - first) * stride;
-        SDL_GPUTransferBuffer *t = ui_upload_data(v->items + first, size);
+        if (range.first >= v->count)
+            break;
+        if (range.end > v->count)
+            range.end = v->count;
+        size_t size = (range.end - range.first) * stride;
+        SDL_GPUTransferBuffer *t = ui_upload_data(v->items + range.first, size);
         SDL_UploadToGPUBuffer(
             pass, &(SDL_GPUTransferBufferLocation){.transfer_buffer = t},
-            &(SDL_GPUBufferRegion){.buffer = v->buffer, .offset = first * stride, .size = size}, false);
+            &(SDL_GPUBufferRegion){.buffer = v->buffer, .offset = range.first * stride, .size = size}, false);
         SDL_ReleaseGPUTransferBuffer(eng_device, t);
     }
     SDL_EndGPUCopyPass(pass);
-    v->previous = eng_reserve(v->previous, &v->old_capacity, v->count, stride);
-    memcpy(v->previous, v->items, bytes);
-    v->old_count = v->count;
+    v->upload_count = 0;
     v->pending = false;
 }
 static void ui_draw(SDL_GPUCommandBuffer *commands, eng_window *window, SDL_GPUTexture *surface,

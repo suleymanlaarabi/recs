@@ -31,13 +31,15 @@ static PangoLayout *ui_display_layout(ui_node *n)
 static PangoRectangle ui_caret(ui_node *n)
 {
     ui_editor *e = n->editor;
-    PangoRectangle rect;
+    PangoRectangle rect = {0};
     int at = e->preedit ? MIN(e->anchor, e->cursor) + e->composing : e->cursor;
-    pango_layout_get_cursor_pos(ui_display_layout(n), at, &rect, NULL);
+    PangoLayout *layout = ui_display_layout(n);
+    pango_layout_get_cursor_pos(layout, ui_stop(layout, at, 0), &rect, NULL);
     return rect;
 }
 static void ui_editor_commit(eng_window *w, ui_input *in)
 {
+    in->editor_dirty = false;
     ui_node *n = ui_owner(in->focus);
     uint64_t token = n && n->style.control.role == 4 && n->style.text ? in->focus : 0;
     if (token != in->editor) {
@@ -45,7 +47,8 @@ static void ui_editor_commit(eng_window *w, ui_input *in)
         if (old && old->editor) {
             old->editor->active = false;
             g_clear_pointer(&old->editor->preedit, g_free);
-            ui_pending = true;
+            ui_queue_paint(old);
+            ui_pending = ui_paint_dirty = true;
         }
         if (in->editor && w->native) {
             SDL_ClearComposition(w->native);
@@ -103,6 +106,24 @@ static void ui_checkpoint(GQueue *q, ui_editor *e)
     if (q->length > 128)
         g_free(g_queue_pop_tail(q));
 }
+static void ui_edit_update(eng_window *window)
+{
+    if (window->routing && window->routing->editor_dirty)
+        ui_editor_commit(window, window->routing);
+}
+static void ui_edit_value_changed(ui_node *n)
+{
+    eng_window *window = eng_find_window(n->window);
+    if (window && window->routing && window->routing->editor == n->id + 1)
+        window->routing->editor_dirty = true;
+}
+static void ui_edit_invalidate(ui_node *n)
+{
+    if (ui_dispatch_window)
+        ui_dispatch_window->editor_dirty = true;
+    ui_queue_paint(n);
+    ui_pending = ui_paint_dirty = true;
+}
 static bool ui_editor_input(ui_node *n, ui_action a)
 {
     ui_editor *e = n->editor;
@@ -125,14 +146,14 @@ static bool ui_editor_input(ui_node *n, ui_action a)
             int index = CLAMP(a.preedit_start, 0, g_utf8_strlen(e->preedit, -1));
             e->composing = g_utf8_offset_to_pointer(e->preedit, index) - e->preedit;
         }
-        ui_pending = true;
+        ui_edit_invalidate(n);
         return false;
     }
     if (a.kind == 5 && e->preedit && a.code != SDL_SCANCODE_ESCAPE)
         return false;
     if (a.kind != 1 && !(a.kind == 2 && a.button) && a.kind != 5 && a.kind != 8 && a.kind != 11)
         return false;
-    ui_pending = true;
+    ui_edit_invalidate(n);
     if (e->preedit && a.kind != 8) {
         eng_window *w = eng_find_window(n->window);
         if (w && w->native)
@@ -220,6 +241,18 @@ ENG_API bool ui_default(void)
 {
     ui_action a = ui_current();
     ui_node *n = ui_lookup(a.target);
+    ui_requested_widget = (ui_widget_request){0};
+#if UI_WIDGETS
+    ui_input *input = ui_dispatch_window;
+    if (!input && a.request && n && n->committed == ui_revision) {
+        eng_window *window = eng_find_window(n->window);
+        input = window ? window->routing : NULL;
+        if (input && !ui_eligible(input, n))
+            return false;
+    }
+    if (ui_widget_default(input, n, a))
+        return false;
+#endif
 #if UI_ROWS
     if (a.kind == 5 && ui_dispatch_window && ui_list_key(ui_dispatch_window, n, a.code, true))
         return false;
