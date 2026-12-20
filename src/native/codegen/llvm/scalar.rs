@@ -60,7 +60,7 @@ impl Gen<'_> {
                 self.builtin(op, ty, x, y, z, span)
             }
         };
-        self.assign(self.tp(out), result);
+        self.put(out, result);
     }
 
     pub(super) fn overflow(&mut self, op: Binary, a: V, b: V, span: Span) -> V {
@@ -80,7 +80,7 @@ impl Gen<'_> {
             let intrinsic = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut raw, 1);
             let mut args = [a.v, b.v];
             let pair = LLVMBuildCall2(
-                self.o.builder,
+                self.builder(),
                 LLVMGlobalGetValueType(intrinsic),
                 intrinsic,
                 args.as_mut_ptr(),
@@ -88,12 +88,12 @@ impl Gen<'_> {
                 EMPTY,
             );
             let failed = V {
-                v: LLVMBuildExtractValue(self.o.builder, pair, 1, EMPTY),
+                v: LLVMBuildExtractValue(self.builder(), pair, 1, EMPTY),
                 t: BOOL,
             };
             self.fail_if(failed, "N101", "integer overflow", span);
             V {
-                v: LLVMBuildExtractValue(self.o.builder, pair, 0, EMPTY),
+                v: LLVMBuildExtractValue(self.builder(), pair, 0, EMPTY),
                 t: a.t,
             }
         }
@@ -138,7 +138,7 @@ impl Gen<'_> {
     }
 
     fn check_cast(&mut self, arg: V, bounds: CastBounds, span: Span) {
-        let b = self.o.builder;
+        let b = self.builder();
         let failed = match bounds {
             CastBounds::Float {
                 lower,
@@ -229,21 +229,9 @@ impl Gen<'_> {
                 self.select(negative, negated, x)
             }
             Builtin::Abs if !float => x,
-            Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
-                let name = match op {
-                    Builtin::Sin => "sin",
-                    Builtin::Cos => "cos",
-                    _ => "atan2",
-                };
-                let name = if narrow {
-                    format!("{name}f")
-                } else {
-                    name.into()
-                };
-                let mut args = vec![x];
-                args.extend(y);
-                self.call(&name, &args)
-            }
+            Builtin::Sin => self.intrinsic(c"llvm.sin", x),
+            Builtin::Cos => self.intrinsic(c"llvm.cos", x),
+            Builtin::Atan2 => self.call(if narrow { "atan2f" } else { "atan2" }, &[x, y.unwrap()]),
             Builtin::Floor | Builtin::Fract => {
                 let floor = self.floor(x);
                 if op == Builtin::Fract {
@@ -270,7 +258,7 @@ impl Gen<'_> {
                     return self.convert(result, target);
                 }
                 // Choose the ordered value after NaN and signed-zero handling.
-                let b = self.o.builder;
+                let b = self.builder();
                 unsafe {
                     let int = self.o.int(if narrow { 32 } else { 64 });
                     let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
@@ -307,7 +295,7 @@ impl Gen<'_> {
             let mut args = [x.v];
             V {
                 v: LLVMBuildCall2(
-                    self.o.builder,
+                    self.builder(),
                     LLVMGlobalGetValueType(f),
                     f,
                     args.as_mut_ptr(),

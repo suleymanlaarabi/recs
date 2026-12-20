@@ -13,9 +13,13 @@ typedef struct {
     recs_read_bucket *buckets;
     size_t count, capacity, bucket_count;
     uint64_t epoch;
+} recs_read_log;
+
+typedef struct {
+    recs_read_log reads;
     recs_read_membership *memberships;
     size_t membership_count, membership_capacity;
-} recs_read_log;
+} recs_feedback_log;
 
 RECS_API recs_read_log *recs_active_reads;
 
@@ -155,7 +159,7 @@ RECS_API bool recs_reads_overlap(const recs_read_log *log, const void *address, 
 RECS_API void recs_begin_reads(recs_read_log *log)
 {
     log->count = 0;
-    log->membership_count = 0;
+
     if (++log->epoch == 0) {
         if (log->bucket_count)
             memset(log->buckets, 0, log->bucket_count * sizeof(*log->buckets));
@@ -163,7 +167,13 @@ RECS_API void recs_begin_reads(recs_read_log *log)
     }
 }
 
-RECS_API void recs_record_membership_entry(recs_read_log *log, recs_read_membership entry)
+RECS_API void recs_begin_feedback_reads(recs_feedback_log *log)
+{
+    recs_begin_reads(&log->reads);
+    log->membership_count = 0;
+}
+
+RECS_API void recs_record_membership_entry(recs_feedback_log *log, recs_read_membership entry)
 {
     if (!entry.size) {
         for (size_t i = 0; i < log->membership_count; ++i) {
@@ -185,12 +195,12 @@ RECS_API void recs_record_membership_entry(recs_read_log *log, recs_read_members
     log->memberships[log->membership_count++] = entry;
 }
 
-RECS_API void recs_record_membership(recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+RECS_API void recs_record_membership(recs_feedback_log *log, uint64_t source, uint32_t resource, uint64_t target)
 {
     recs_record_membership_entry(log, (recs_read_membership){.source = source, .target = target, .resource = resource});
 }
 
-RECS_API void recs_record_binding(recs_read_log *log, uint64_t source, uint32_t resource,
+RECS_API void recs_record_binding(recs_feedback_log *log, uint64_t source, uint32_t resource,
     uint64_t target, const void *base, size_t size)
 {
     recs_record_membership_entry(log, (recs_read_membership){
@@ -203,7 +213,7 @@ RECS_API bool recs_storage_ranges_overlap(uintptr_t a, size_t a_size, uintptr_t 
     return a < b ? b - a < a_size : a - b < b_size;
 }
 
-RECS_API bool recs_reads_replaced_value(const recs_read_log *log, uint64_t source,
+RECS_API bool recs_reads_replaced_value(const recs_feedback_log *log, uint64_t source,
     uint32_t resource, uint64_t target, const void *address, size_t size, size_t offset)
 {
     // Match bound reads by identity even when a migration moved their bytes.
@@ -211,11 +221,11 @@ RECS_API bool recs_reads_replaced_value(const recs_read_log *log, uint64_t sourc
         const recs_read_membership read = log->memberships[i];
         if (size <= read.size && offset <= read.size - size &&
             source == read.source && resource == read.resource && target == read.target &&
-            recs_reads_overlap(log, (const void *)(read.base + offset), size))
+            recs_reads_overlap(&log->reads, (const void *)(read.base + offset), size))
             return true;
     }
-    const recs_read_source *sources = recs_read_sources(log);
-    for (size_t i = 0; i < log->count; ++i) {
+    const recs_read_source *sources = recs_read_sources(&log->reads);
+    for (size_t i = 0; i < log->reads.count; ++i) {
         const recs_read_source read = sources[i];
         if (!recs_storage_ranges_overlap(read.address, read.size, (uintptr_t)address, size))
             continue;
@@ -245,31 +255,35 @@ RECS_API void recs_merge_reads(recs_read_log *log, const recs_read_log *input)
         const recs_read_source read = sources[i];
         recs_record_read(log, (const void *)read.address, read.size);
     }
+}
+
+RECS_API void recs_merge_feedback_reads(recs_feedback_log *log, const recs_feedback_log *input)
+{
+    recs_merge_reads(&log->reads, &input->reads);
     for (size_t i = 0; i < input->membership_count; ++i) {
         recs_record_membership_entry(log, input->memberships[i]);
     }
-}
-
-RECS_API void recs_include_reads(const recs_read_log *input)
-{
-    if (recs_active_reads)
-        recs_merge_reads(recs_active_reads, input);
 }
 
 RECS_API void recs_drop_reads(recs_read_log *log)
 {
     free(log->sources);
     free(log->buckets);
+}
+
+RECS_API void recs_drop_feedback_reads(recs_feedback_log *log)
+{
+    recs_drop_reads(&log->reads);
     free(log->memberships);
 }
 
 #define RECS_QUERY_MEMBERSHIP (UINT32_MAX - 1)
 
-RECS_API bool recs_reads_membership(const recs_read_log *log, uint64_t source, uint32_t resource, uint64_t target)
+RECS_API bool recs_reads_membership(const recs_feedback_log *log, uint64_t source, uint32_t resource, uint64_t target)
 {
     for (size_t i = 0; i < log->membership_count; ++i) {
         const recs_read_membership read = log->memberships[i];
-        if (read.size && !recs_reads_overlap(log, (const void *)read.base, read.size))
+        if (read.size && !recs_reads_overlap(&log->reads, (const void *)read.base, read.size))
             continue;
         if (resource == UINT32_MAX) {
             if (source == read.source || source == read.target)

@@ -8,6 +8,16 @@ edition = "2024"
 members = ["lsp"]
 exclude = ["editors/zed"]
 
+[[bin]]
+name = "recs"
+path = "src/main.rs"
+required-features = ["native"]
+
+[features]
+default = ["native"]
+native = ["dep:object", "dep:llvm-sys", "dep:recs-runtime"]
+
 [dependencies]
-llvm-sys = { version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }
-recs-runtime = { path = "native-runtime" }
+object = { version = "0.37.3", optional = true, default-features = false, features = ["write_std", "elf"] }
+llvm-sys = { optional = true, version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }
+recs-runtime = { optional = true, path = "native-runtime" }

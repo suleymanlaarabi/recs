@@ -29,19 +29,27 @@ pub(super) struct StructDef {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
     pub raw: LLVMTypeRef,
+    tag_fields: bool,
 }
 
-/// A value and its C type.
+/// Scalars and small aggregates use SSA. Larger values hold an address or a constant initializer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct V {
     pub v: Value,
     pub t: Ty,
 }
 
+impl L {
+    pub fn new(p: Value, t: Ty) -> Self {
+        Self { p, t, tag: None }
+    }
+}
+
 /// An addressable place and the type it holds.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct L {
     pub p: Value,
+    tag: Option<(u32, u32)>,
     pub t: Ty,
 }
 
@@ -50,7 +58,7 @@ pub(super) struct FnSym {
     pub v: Value,
     pub ret: Ty,
     pub params: Vec<Ty>,
-    /// The C calling convention of an external function with aggregates.
+    /// Lowered signature for indirect results, aggregate parameters and SysV calls.
     abi: Option<std::rc::Rc<Abi>>,
 }
 
@@ -62,13 +70,21 @@ enum Pass {
     Direct,
     /// Registers, loaded from memory at these offsets.
     Split(Parts),
-    /// A copy in memory: `byval` for arguments, `sret` for the result.
+    /// An address for large values. C parameters also require `byval`.
     Memory,
 }
 
 struct Abi {
     ret: Pass,
     params: Vec<Pass>,
+    external: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Temporary {
+    Pending(Ty),
+    Place(L),
+    Scalar(V),
 }
 
 pub(super) struct Frame {
@@ -76,6 +92,10 @@ pub(super) struct Frame {
     pub ret: Ty,
     allocas: LLVMBasicBlockRef,
     locals: HashMap<String, L>,
+    undo: Vec<(String, Option<L>)>,
+    depth: usize,
+    pub temps: Vec<(usize, Vec<Temporary>)>,
+    pub sret: Option<L>,
     labels: HashMap<String, LLVMBasicBlockRef>,
     breaks: Vec<LLVMBasicBlockRef>,
     continues: Vec<LLVMBasicBlockRef>,
@@ -112,7 +132,9 @@ pub(super) struct Ir {
     struct_names: HashMap<String, Ty>,
     pub globals: HashMap<String, L>,
     functions: HashMap<String, FnSym>,
-    strings: HashMap<Vec<u8>, Value>,
+    tags: std::cell::RefCell<HashMap<(u32, u32), Value>>,
+    images: std::cell::RefCell<HashMap<Value, Value>>,
+    pub prepared: HashMap<(usize, crate::ir::Type), V>,
     frames: Vec<Frame>,
 }
 
@@ -245,6 +267,12 @@ impl Gen<'_> {
     pub fn raw_struct(&mut self, name: &str, fields: &[(&str, Ty)], raw: LLVMTypeRef) -> Ty {
         let id = self.ir.structs.len() as u32;
         self.ir.structs.push(StructDef {
+            tag_fields: matches!(
+                name,
+                "recs_entry" | "recs_table" | "recs_relation" | "recs_slot"
+            ) || name
+                .strip_prefix("recs_r")
+                .is_some_and(|id| id.parse::<usize>().is_ok()),
             name: name.into(),
             fields: fields.iter().map(|&(n, t)| (n.to_owned(), t)).collect(),
             raw,
@@ -421,21 +449,10 @@ impl Gen<'_> {
     }
 
     pub fn cbytes(&mut self, bytes: &[u8]) -> V {
-        if let Some(&v) = self.ir.strings.get(bytes) {
-            return V { v, t: PCHAR };
+        V {
+            v: self.o.bytes(bytes),
+            t: PCHAR,
         }
-        let v = unsafe {
-            let init =
-                LLVMConstStringInContext2(self.o.context, bytes.as_ptr().cast(), bytes.len(), 0);
-            let global = LLVMAddGlobal(self.o.module, LLVMTypeOf(init), EMPTY);
-            LLVMSetInitializer(global, init);
-            LLVMSetGlobalConstant(global, 1);
-            LLVMSetLinkage(global, LLVMLinkage::LLVMPrivateLinkage);
-            LLVMSetUnnamedAddress(global, llvm_sys::LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
-            global
-        };
-        self.ir.strings.insert(bytes.to_vec(), v);
-        V { v, t: PCHAR }
     }
 
     pub fn const_struct(&self, ty: Ty, fields: &mut [Value]) -> Value {
@@ -483,7 +500,7 @@ impl Gen<'_> {
             LLVMSetAlignment(global, self.align_of(ty) as u32);
             global
         };
-        let place = L { p, t: ty };
+        let place = L::new(p, ty);
         self.ir.globals.insert(name.into(), place);
         place
     }
@@ -495,7 +512,10 @@ impl Gen<'_> {
         }
         let cname = CString::new(name).unwrap();
         let p = unsafe { LLVMAddGlobal(self.o.module, self.mem(ty), cname.as_ptr()) };
-        let place = L { p, t: ty };
+        if name != "stderr" {
+            self.export_symbol(p);
+        }
+        let place = L::new(p, ty);
         self.ir.globals.insert(name.into(), place);
         place
     }
@@ -532,26 +552,24 @@ impl Gen<'_> {
         if let Some(f) = self.ir.functions.get(name) {
             return f.v;
         }
-        let aggregate = |g: &Self, t: Ty| matches!(g.kind(t), Kind::Struct(_) | Kind::Array(..));
-        let abi = (flags & attr::EXTERN != 0
-            && (aggregate(self, ret) || params.iter().any(|&t| aggregate(self, t))))
-        .then(|| Abi {
-            ret: if aggregate(self, ret) {
-                self.classify(ret).map_or(Pass::Memory, Pass::Split)
+        let external = flags & attr::EXTERN != 0;
+        let pass = |t| {
+            if self.indirect(t) {
+                Pass::Memory
+            } else if external && matches!(self.kind(t), Kind::Struct(_) | Kind::Array(..)) {
+                self.classify(t).map_or(Pass::Memory, Pass::Split)
             } else {
                 Pass::Direct
-            },
-            params: params
-                .iter()
-                .map(|&t| {
-                    if aggregate(self, t) {
-                        self.classify(t).map_or(Pass::Memory, Pass::Split)
-                    } else {
-                        Pass::Direct
-                    }
-                })
-                .collect(),
-        });
+            }
+        };
+        let abi = std::iter::once(ret)
+            .chain(params.iter().copied())
+            .any(|t| !matches!(pass(t), Pass::Direct))
+            .then(|| Abi {
+                external,
+                ret: pass(ret),
+                params: params.iter().copied().map(pass).collect(),
+            });
         let ptr = unsafe { LLVMPointerTypeInContext(self.o.context, 0) };
         let mut raws = Vec::new();
         let mut result = self.raw(ret);
@@ -588,7 +606,9 @@ impl Gen<'_> {
                         Pass::Direct => raws.push(self.raw(t)),
                         Pass::Split(parts) => raws.extend(parts.iter().map(|p| p.1)),
                         Pass::Memory => {
-                            byval.push((raws.len(), t));
+                            if external {
+                                byval.push((raws.len(), t));
+                            }
                             raws.push(ptr);
                         }
                     }
@@ -606,6 +626,14 @@ impl Gen<'_> {
             };
             if flags & attr::EXTERN == 0 {
                 LLVMSetLinkage(v, LLVMLinkage::LLVMInternalLinkage);
+            }
+            self.add_attr(v, "nounwind");
+            if !external {
+                for (i, &ty) in params.iter().enumerate() {
+                    if self.indirect(ty) {
+                        self.param_attr(v, i + usize::from(sret.is_some()), "readonly");
+                    }
+                }
             }
             for (bit, name) in [
                 (attr::INLINE, "inlinehint"),
@@ -716,17 +744,75 @@ impl Gen<'_> {
         }
     }
 
-    pub fn add_attr(&self, f: Value, name: &str) {
+    pub fn param_attr(&self, f: Value, param: usize, name: &str) {
+        unsafe {
+            LLVMAddAttributeAtIndex(f, param as u32 + 1, self.attribute(name, 0));
+        }
+    }
+
+    fn attribute(&self, name: &str, bits: u64) -> LLVMAttributeRef {
         unsafe {
             let kind = LLVMGetEnumAttributeKindForName(name.as_ptr().cast(), name.len());
-            let a = LLVMCreateEnumAttribute(self.o.context, kind, 0);
-            LLVMAddAttributeAtIndex(f, llvm_sys::LLVMAttributeFunctionIndex, a);
+            assert_ne!(kind, 0, "unknown attribute {name}");
+            LLVMCreateEnumAttribute(self.o.context, kind, bits)
+        }
+    }
+
+    pub fn add_attr(&self, f: Value, name: &str) {
+        unsafe {
+            LLVMAddAttributeAtIndex(
+                f,
+                llvm_sys::LLVMAttributeFunctionIndex,
+                self.attribute(name, 0),
+            );
         }
     }
 
     /// A runtime function from the archive.
     pub fn runtime(&mut self, name: &str, ret: Ty, params: &[Ty]) -> Value {
-        self.func(name, ret, params, attr::EXTERN)
+        let f = self.func(name, ret, params, attr::EXTERN);
+        if !self.module.host.feedback.is_empty()
+            && matches!(
+                name,
+                "recs_begin_reads" | "recs_merge_reads" | "recs_drop_reads"
+            )
+        {
+            let symbol = name.replace("_reads", "_feedback_reads");
+            unsafe {
+                LLVMSetValueName2(f, symbol.as_ptr().cast(), symbol.len());
+            }
+        }
+        let memory = match name {
+            "atan2"
+            | "atan2f"
+            | "hypotf"
+            | "fmod"
+            | "fmodf"
+            | "recs_seconds"
+            | "recs_ranges_overlap"
+            | "recs_sample_alpha"
+            | "recs_sample_signed"
+            | "recs_sample_unsigned" => 0,
+            // LLVM 23 has six memory locations, with two ModRef bits each.
+            "memcmp"
+            | "recs_sample_tint"
+            | "recs_has_row_notice"
+            | "recs_reads_overlap"
+            | "recs_reads_replaced_value"
+            | "recs_reads_membership"
+            | "recs_read_sources"
+            | "eng_button" => 0x555,
+            _ => return f,
+        };
+        self.add_attr(f, "willreturn");
+        unsafe {
+            LLVMAddAttributeAtIndex(
+                f,
+                llvm_sys::LLVMAttributeFunctionIndex,
+                self.attribute("memory", memory),
+            );
+        }
+        f
     }
 
     pub fn fn_sym(&self, name: &str) -> FnSym {
@@ -764,6 +850,12 @@ impl Gen<'_> {
                 ret: sym.ret,
                 allocas,
                 locals: HashMap::new(),
+                undo: Vec::new(),
+                depth: 0,
+                temps: Default::default(),
+                sret: self
+                    .indirect(sym.ret)
+                    .then(|| L::new(LLVMGetParam(sym.v, 0), sym.ret)),
                 labels: HashMap::new(),
                 breaks: Vec::new(),
                 continues: Vec::new(),
@@ -772,7 +864,11 @@ impl Gen<'_> {
             LLVMPositionBuilderAtEnd(b, start);
             for (i, (&name, &t)) in params.iter().zip(&sym.params).enumerate() {
                 let place = self.local(name, t);
-                let mut v = LLVMGetParam(sym.v, i as u32);
+                let mut v = LLVMGetParam(sym.v, i as u32 + u32::from(self.frame().sret.is_some()));
+                if self.indirect(t) {
+                    self.copy(place, L::new(v, t));
+                    continue;
+                }
                 if self.kind(t) == &Kind::Bool {
                     v = LLVMBuildZExt(b, v, self.o.int(8), EMPTY);
                 }
@@ -804,7 +900,7 @@ impl Gen<'_> {
         self.ir.frames.last().expect("outside a function")
     }
 
-    fn frame_mut(&mut self) -> &mut Frame {
+    pub(super) fn frame_mut(&mut self) -> &mut Frame {
         self.ir.frames.last_mut().expect("outside a function")
     }
 
@@ -832,17 +928,23 @@ impl Gen<'_> {
         }
     }
 
-    /// Continue after a terminator in an unreachable block.
-    fn dead(&self) {
-        let block = self.new_block();
-        self.at(block);
+    /// Labels and structured joins reposition the builder themselves.
+    pub fn builder(&self) -> LLVMBuilderRef {
+        if !self.current().is_null() && self.terminated() {
+            self.at(self.new_block());
+        }
+        self.o.builder
     }
 
     /// An uninitialized stack variable in the entry block.
     pub fn local(&mut self, name: &str, ty: Ty) -> L {
         let p = self.slot(ty);
-        let place = L { p, t: ty };
-        self.frame_mut().locals.insert(name.into(), place);
+        let place = L::new(p, ty);
+        let frame = self.frame_mut();
+        let old = frame.locals.insert(name.into(), place);
+        if frame.depth != 0 {
+            frame.undo.push((name.into(), old));
+        }
         place
     }
 
@@ -894,9 +996,19 @@ impl Gen<'_> {
 
     /// Run `body` in a nested C block: its declarations end with it.
     pub fn scope<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = self.frame().locals.clone();
+        let saved = self.frame().undo.len();
+        self.frame_mut().depth += 1;
         let result = body(self);
-        self.frame_mut().locals = saved;
+        let frame = self.frame_mut();
+        frame.depth -= 1;
+        while frame.undo.len() > saved {
+            let (name, old) = frame.undo.pop().unwrap();
+            if let Some(old) = old {
+                frame.locals.insert(name, old);
+            } else {
+                frame.locals.remove(&name);
+            }
+        }
         result
     }
 
@@ -918,33 +1030,33 @@ impl Gen<'_> {
     pub fn goto(&mut self, name: &str) {
         let block = self.label_block(name);
         self.br(block);
-        self.dead();
     }
 
     pub fn goto_block(&self, block: LLVMBasicBlockRef) {
         self.br(block);
-        self.dead();
     }
 
     pub fn ret(&self, value: Option<V>) {
         let ret = self.frame().ret;
         unsafe {
             match value {
+                Some(v) if self.frame().sret.is_some() => {
+                    self.store(self.frame().sret.unwrap(), v);
+                    LLVMBuildRetVoid(self.builder());
+                }
                 Some(v) if self.kind(ret) != &Kind::Void => {
                     let v = self.convert(v, ret);
-                    LLVMBuildRet(self.o.builder, v.v);
+                    LLVMBuildRet(self.builder(), v.v);
                 }
                 _ => {
-                    LLVMBuildRetVoid(self.o.builder);
+                    LLVMBuildRetVoid(self.builder());
                 }
             }
         }
-        self.dead();
     }
 
     pub fn unreachable(&self) {
-        unsafe { LLVMBuildUnreachable(self.o.builder) };
-        self.dead();
+        unsafe { LLVMBuildUnreachable(self.builder()) };
     }
 
     pub fn brk(&self) {
@@ -965,7 +1077,7 @@ impl Gen<'_> {
         let c = self.truth(cond);
         let yes = self.new_block();
         let end = self.new_block();
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, yes, end) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, yes, end) };
         self.at(yes);
         self.scope(then);
         self.br(end);
@@ -982,7 +1094,7 @@ impl Gen<'_> {
         let yes = self.new_block();
         let no = self.new_block();
         let end = self.new_block();
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, yes, no) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, yes, no) };
         self.at(yes);
         self.scope(then);
         self.br(end);
@@ -997,8 +1109,7 @@ impl Gen<'_> {
         let c = self.truth(cond);
         let yes = self.label_block(yes);
         let no = self.label_block(no);
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, yes, no) };
-        self.dead();
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, yes, no) };
     }
 
     /// `if (cond) goto label;`
@@ -1006,7 +1117,7 @@ impl Gen<'_> {
         let c = self.truth(cond);
         let target = self.label_block(label);
         let next = self.new_block();
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, target, next) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, target, next) };
         self.at(next);
     }
 
@@ -1018,7 +1129,7 @@ impl Gen<'_> {
         self.at(head);
         let c = cond(self);
         let c = self.truth(c);
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, inner, end) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, inner, end) };
         self.at(inner);
         self.frame_mut().breaks.push(end);
         self.frame_mut().continues.push(head);
@@ -1044,7 +1155,7 @@ impl Gen<'_> {
         self.at(head);
         let c = cond(self);
         let c = self.truth(c);
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, inner, end) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, inner, end) };
         self.at(inner);
         self.frame_mut().breaks.push(end);
         self.frame_mut().continues.push(latch);
@@ -1091,7 +1202,7 @@ impl Gen<'_> {
         self.at(test);
         let c = cond(self);
         let c = self.truth(c);
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, inner, end) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, inner, end) };
         self.at(end);
     }
 
@@ -1099,8 +1210,7 @@ impl Gen<'_> {
     /// default leaves the switch.
     pub fn switch(&mut self, value: V) -> Switch {
         let exit = self.new_block();
-        let inst = unsafe { LLVMBuildSwitch(self.o.builder, value.v, exit, 0) };
-        self.dead();
+        let inst = unsafe { LLVMBuildSwitch(self.builder(), value.v, exit, 0) };
         self.frame_mut().breaks.push(exit);
         Switch {
             inst,
@@ -1131,14 +1241,76 @@ impl Gen<'_> {
 
     // Values
 
-    pub fn load(&self, place: L) -> V {
+    // Only direct fields of disjoint layouts carry a tag. Access through a
+    // borrowed scalar or a byte pointer must still alias its enclosing record.
+    fn tag_access(&self, inst: Value, place: L) {
+        let Some((id, index)) = place.tag else { return };
+        let def = &self.ir.structs[id as usize];
+        if !def.tag_fields || matches!(self.kind(place.t), Kind::Struct(_) | Kind::Array(..)) {
+            return;
+        }
+        let context = self.o.context;
         unsafe {
-            let v = LLVMBuildLoad2(self.o.builder, self.mem(place.t), place.p, EMPTY);
+            let mut tags = self.ir.tags.borrow_mut();
+            let tag = *tags.entry((id, index)).or_insert_with(|| {
+                let node = |items: &mut [LLVMMetadataRef]| {
+                    LLVMMDNodeInContext2(context, items.as_mut_ptr(), items.len())
+                };
+                let text = |s: &str| LLVMMDStringInContext2(context, s.as_ptr().cast(), s.len());
+                let root = node(&mut [text("RECS fields")]);
+                let zero = LLVMValueAsMetadata(self.u64(0).v);
+                let name = format!("{}.{}", def.name, def.fields[index as usize].0);
+                let ty = node(&mut [text(&name), root, zero]);
+                LLVMMetadataAsValue(context, node(&mut [ty, ty, zero]))
+            });
+            LLVMSetMetadata(
+                inst,
+                LLVMGetMDKindIDInContext(context, c"tbaa".as_ptr(), 4),
+                tag,
+            );
+        }
+    }
+
+    pub fn indirect(&self, t: Ty) -> bool {
+        matches!(self.kind(t), Kind::Struct(_) | Kind::Array(..)) && self.size_of(t) > 16
+    }
+
+    // Large rvalues are addresses. Constants stay as initializers until their
+    // first use in a body, then share an immutable, address-insignificant image.
+    pub fn image_place(&self, value: V) -> L {
+        unsafe {
+            if LLVMGetTypeKind(LLVMTypeOf(value.v)) == llvm_sys::LLVMTypeKind::LLVMPointerTypeKind {
+                return L::new(value.v, value.t);
+            }
+            assert!(LLVMIsConstant(value.v) != 0, "non-constant large aggregate");
+            let mut images = self.ir.images.borrow_mut();
+            let p = *images.entry(value.v).or_insert_with(|| {
+                let p = LLVMAddGlobal(self.o.module, self.mem(value.t), EMPTY);
+                LLVMSetLinkage(p, LLVMLinkage::LLVMPrivateLinkage);
+                LLVMSetGlobalConstant(p, 1);
+                LLVMSetUnnamedAddress(p, llvm_sys::LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
+                LLVMSetInitializer(p, value.v);
+                p
+            });
+            L::new(p, value.t)
+        }
+    }
+
+    pub fn load(&self, place: L) -> V {
+        if self.indirect(place.t) {
+            return V {
+                v: place.p,
+                t: place.t,
+            };
+        }
+        unsafe {
+            let v = LLVMBuildLoad2(self.builder(), self.mem(place.t), place.p, EMPTY);
             let align = self.align_of(place.t) as u32;
             LLVMSetAlignment(v, align);
+            self.tag_access(v, place);
             if self.kind(place.t) == &Kind::Bool {
                 return V {
-                    v: LLVMBuildTrunc(self.o.builder, v, self.o.int(1), EMPTY),
+                    v: LLVMBuildTrunc(self.builder(), v, self.o.int(1), EMPTY),
                     t: BOOL,
                 };
             }
@@ -1147,14 +1319,19 @@ impl Gen<'_> {
     }
 
     pub fn store(&self, place: L, value: V) {
+        if self.indirect(place.t) {
+            self.copy(place, self.image_place(value));
+            return;
+        }
         unsafe {
             let v = if self.kind(place.t) == &Kind::Bool && self.kind(value.t) == &Kind::Bool {
-                LLVMBuildZExt(self.o.builder, value.v, self.o.int(8), EMPTY)
+                LLVMBuildZExt(self.builder(), value.v, self.o.int(8), EMPTY)
             } else {
                 value.v
             };
-            let s = LLVMBuildStore(self.o.builder, v, place.p);
+            let s = LLVMBuildStore(self.builder(), v, place.p);
             LLVMSetAlignment(s, self.align_of(place.t) as u32);
+            self.tag_access(s, place);
         }
     }
 
@@ -1171,6 +1348,7 @@ impl Gen<'_> {
 
     pub fn deref(&self, pointer: V) -> L {
         L {
+            tag: None,
             p: pointer.v,
             t: self.pointee(pointer.t),
         }
@@ -1183,8 +1361,12 @@ impl Gen<'_> {
         };
         let def = &self.ir.structs[id as usize];
         let t = def.fields[index as usize].1;
-        let p = unsafe { LLVMBuildStructGEP2(self.o.builder, def.raw, place.p, index, EMPTY) };
-        L { p, t }
+        let p = unsafe { LLVMBuildStructGEP2(self.builder(), def.raw, place.p, index, EMPTY) };
+        L {
+            p,
+            t,
+            tag: Some((id, index)),
+        }
     }
 
     /// `pointer->field`
@@ -1202,9 +1384,9 @@ impl Gen<'_> {
         let i = self.convert(index, I64);
         let p = unsafe {
             let mut i = i.v;
-            LLVMBuildGEP2(self.o.builder, self.mem(element), base.v, &mut i, 1, EMPTY)
+            LLVMBuildInBoundsGEP2(self.builder(), self.mem(element), base.v, &mut i, 1, EMPTY)
         };
-        L { p, t: element }
+        L::new(p, element)
     }
 
     /// An element of an array or pointer place, as C indexing does.
@@ -1214,9 +1396,16 @@ impl Gen<'_> {
                 let i = self.convert(index, I64);
                 let p = unsafe {
                     let mut i = i.v;
-                    LLVMBuildGEP2(self.o.builder, self.mem(element), place.p, &mut i, 1, EMPTY)
+                    LLVMBuildInBoundsGEP2(
+                        self.builder(),
+                        self.mem(element),
+                        place.p,
+                        &mut i,
+                        1,
+                        EMPTY,
+                    )
                 };
-                L { p, t: element }
+                L::new(p, element)
             }
             Kind::Ptr(_) => self.index(self.load(place), index),
             ref other => panic!("cannot index {other:?}"),
@@ -1235,7 +1424,7 @@ impl Gen<'_> {
     }
 
     pub fn truth(&self, value: V) -> V {
-        let b = self.o.builder;
+        let b = self.builder();
         let v = unsafe {
             match self.kind(value.t) {
                 Kind::Bool => return value,
@@ -1262,7 +1451,7 @@ impl Gen<'_> {
     pub fn not(&self, value: V) -> V {
         let c = self.truth(value);
         V {
-            v: unsafe { LLVMBuildNot(self.o.builder, c.v, EMPTY) },
+            v: unsafe { LLVMBuildNot(self.builder(), c.v, EMPTY) },
             t: BOOL,
         }
     }
@@ -1271,7 +1460,7 @@ impl Gen<'_> {
     pub fn compl(&self, value: V) -> V {
         let value = self.promote(value);
         V {
-            v: unsafe { LLVMBuildNot(self.o.builder, value.v, EMPTY) },
+            v: unsafe { LLVMBuildNot(self.builder(), value.v, EMPTY) },
             t: value.t,
         }
     }
@@ -1280,9 +1469,9 @@ impl Gen<'_> {
         let value = self.promote(value);
         let v = unsafe {
             if self.is_float(value.t) {
-                LLVMBuildFNeg(self.o.builder, value.v, EMPTY)
+                LLVMBuildFNeg(self.builder(), value.v, EMPTY)
             } else {
-                LLVMBuildNeg(self.o.builder, value.v, EMPTY)
+                LLVMBuildNeg(self.builder(), value.v, EMPTY)
             }
         };
         V { v, t: value.t }
@@ -1293,7 +1482,7 @@ impl Gen<'_> {
         if value.t == to {
             return value;
         }
-        let b = self.o.builder;
+        let b = self.builder();
         let raw = self.raw(to);
         let v = unsafe {
             match (self.kind(value.t), self.kind(to)) {
@@ -1362,7 +1551,7 @@ impl Gen<'_> {
     }
 
     pub fn arith(&mut self, op: Arith, a: V, b: V) -> V {
-        let builder = self.o.builder;
+        let builder = self.builder();
         if self.is_ptr(a.t) && matches!(op, Arith::Add | Arith::Sub) && !self.is_ptr(b.t) {
             let n = self.convert(b, I64);
             let n = if op == Arith::Sub { self.neg(n) } else { n };
@@ -1444,7 +1633,7 @@ impl Gen<'_> {
     pub fn band(&mut self, a: V, b: V) -> V {
         if self.kind(a.t) == &Kind::Bool && self.kind(b.t) == &Kind::Bool {
             return V {
-                v: unsafe { LLVMBuildAnd(self.o.builder, a.v, b.v, EMPTY) },
+                v: unsafe { LLVMBuildAnd(self.builder(), a.v, b.v, EMPTY) },
                 t: BOOL,
             };
         }
@@ -1454,7 +1643,7 @@ impl Gen<'_> {
     pub fn bor(&mut self, a: V, b: V) -> V {
         if self.kind(a.t) == &Kind::Bool && self.kind(b.t) == &Kind::Bool {
             return V {
-                v: unsafe { LLVMBuildOr(self.o.builder, a.v, b.v, EMPTY) },
+                v: unsafe { LLVMBuildOr(self.builder(), a.v, b.v, EMPTY) },
                 t: BOOL,
             };
         }
@@ -1470,7 +1659,7 @@ impl Gen<'_> {
     }
 
     pub fn cmp(&self, op: Cmp, a: V, b: V) -> V {
-        let builder = self.o.builder;
+        let builder = self.builder();
         let v = unsafe {
             if self.is_ptr(a.t) || self.is_ptr(b.t) {
                 let pred = match op {
@@ -1558,7 +1747,7 @@ impl Gen<'_> {
         let c = self.truth(cond);
         let b = self.convert(b, a.t);
         V {
-            v: unsafe { LLVMBuildSelect(self.o.builder, c.v, a.v, b.v, EMPTY) },
+            v: unsafe { LLVMBuildSelect(self.builder(), c.v, a.v, b.v, EMPTY) },
             t: a.t,
         }
     }
@@ -1574,7 +1763,7 @@ impl Gen<'_> {
         let yes = self.new_block();
         let no = self.new_block();
         let end = self.new_block();
-        unsafe { LLVMBuildCondBr(self.o.builder, c.v, yes, no) };
+        unsafe { LLVMBuildCondBr(self.builder(), c.v, yes, no) };
         self.at(yes);
         let x = a(self);
         let x_end = self.current();
@@ -1587,14 +1776,19 @@ impl Gen<'_> {
         };
         let y = self.convert(y, t);
         let y_end = self.current();
-        unsafe { LLVMBuildBr(self.o.builder, end) };
+        unsafe { LLVMBuildBr(self.builder(), end) };
         self.at(x_end);
         let x = self.convert(x, t);
         let x_end = self.current();
-        unsafe { LLVMBuildBr(self.o.builder, end) };
+        unsafe { LLVMBuildBr(self.builder(), end) };
         self.at(end);
         unsafe {
-            let phi = LLVMBuildPhi(self.o.builder, self.raw(t), EMPTY);
+            let ty = if self.indirect(t) {
+                self.raw(PVOID)
+            } else {
+                self.raw(t)
+            };
+            let phi = LLVMBuildPhi(self.builder(), ty, EMPTY);
             LLVMAddIncoming(phi, [x.v, y.v].as_mut_ptr(), [x_end, y_end].as_mut_ptr(), 2);
             V { v: phi, t }
         }
@@ -1700,13 +1894,23 @@ impl Gen<'_> {
     }
 
     pub fn call_sym(&self, sym: &FnSym, args: &[V]) -> V {
+        self.invoke(sym, args, None)
+    }
+
+    pub fn call_into(&self, name: &str, args: &[V], dest: L) {
+        let sym = self.fn_sym(name);
+        debug_assert!(self.indirect(sym.ret) && dest.t == sym.ret);
+        self.invoke(&sym, args, Some(dest));
+    }
+
+    fn invoke(&self, sym: &FnSym, args: &[V], dest: Option<L>) -> V {
         assert_eq!(
             args.len(),
             sym.params.len(),
             "argument count for {:?}",
             unsafe { std::ffi::CStr::from_ptr(LLVMGetValueName2(sym.v, &mut 0)) }
         );
-        let b = self.o.builder;
+        let b = self.builder();
         let Some(abi) = &sym.abi else {
             let mut raw: Vec<_> = args
                 .iter()
@@ -1728,7 +1932,7 @@ impl Gen<'_> {
         let mut raw = Vec::new();
         let mut result = None;
         if let Pass::Memory = abi.ret {
-            let place = self.temp(sym.ret);
+            let place = dest.unwrap_or_else(|| self.temp(sym.ret));
             raw.push(place.p);
             result = Some(place);
         }
@@ -1740,12 +1944,28 @@ impl Gen<'_> {
                     for &(offset, ty) in parts {
                         unsafe {
                             let mut index = self.o.number(64, offset);
-                            let p = LLVMBuildGEP2(b, self.o.int(8), place.p, &mut index, 1, EMPTY);
+                            let p = LLVMBuildInBoundsGEP2(
+                                b,
+                                self.o.int(8),
+                                place.p,
+                                &mut index,
+                                1,
+                                EMPTY,
+                            );
                             raw.push(LLVMBuildLoad2(b, ty, p, EMPTY));
                         }
                     }
                 }
-                Pass::Memory => raw.push(self.spill(self.convert(a, t)).p),
+                Pass::Memory if self.indirect(t) && (!abi.external || self.align_of(t) >= 8) => {
+                    raw.push(self.image_place(a).p)
+                }
+                Pass::Memory => {
+                    let slot = self.spill(self.convert(a, t));
+                    unsafe {
+                        LLVMSetAlignment(slot.p, self.align_of(t).max(8) as u32);
+                    }
+                    raw.push(slot.p);
+                }
             }
         }
         let v = unsafe {
@@ -1786,7 +2006,8 @@ impl Gen<'_> {
                             LLVMBuildExtractValue(b, v, i as u32, EMPTY)
                         };
                         let mut index = self.o.number(64, offset);
-                        let p = LLVMBuildGEP2(b, self.o.int(8), place.p, &mut index, 1, EMPTY);
+                        let p =
+                            LLVMBuildInBoundsGEP2(b, self.o.int(8), place.p, &mut index, 1, EMPTY);
                         LLVMBuildStore(b, item, p);
                     }
                 }
@@ -1800,49 +2021,78 @@ impl Gen<'_> {
         let Kind::Func(ret, params) = self.kind(fn_ty).clone() else {
             panic!("not a function type")
         };
-        let mut raws: Vec<_> = params.iter().map(|&t| self.raw(t)).collect();
-        let mut raw: Vec<_> = args
-            .iter()
-            .zip(&params)
-            .map(|(&a, &t)| self.convert(a, t).v)
-            .collect();
-        let v = unsafe {
-            let ty = LLVMFunctionType(self.raw(ret), raws.as_mut_ptr(), raws.len() as u32, 0);
-            LLVMBuildCall2(
-                self.o.builder,
+        let result = self.indirect(ret).then(|| self.temp(ret));
+        let mut types = Vec::new();
+        let mut values = Vec::new();
+        if let Some(place) = result {
+            types.push(self.raw(PVOID));
+            values.push(place.p);
+        }
+        for (&ty, &arg) in params.iter().zip(args) {
+            if self.indirect(ty) {
+                types.push(self.raw(PVOID));
+                values.push(self.image_place(arg).p);
+            } else {
+                types.push(self.raw(ty));
+                values.push(self.convert(arg, ty).v);
+            }
+        }
+        unsafe {
+            let output = if result.is_some() { VOID } else { ret };
+            let ty = LLVMFunctionType(self.raw(output), types.as_mut_ptr(), types.len() as u32, 0);
+            let v = LLVMBuildCall2(
+                self.builder(),
                 ty,
                 callee.v,
-                raw.as_mut_ptr(),
-                raw.len() as u32,
+                values.as_mut_ptr(),
+                values.len() as u32,
                 EMPTY,
-            )
-        };
-        V { v, t: ret }
+            );
+            LLVMAddCallSiteAttribute(
+                v,
+                llvm_sys::LLVMAttributeFunctionIndex,
+                self.attribute("nounwind", 0),
+            );
+            if let Some(place) = result {
+                let kind = LLVMGetEnumAttributeKindForName(c"sret".as_ptr(), 4);
+                LLVMAddCallSiteAttribute(
+                    v,
+                    1,
+                    LLVMCreateTypeAttribute(self.o.context, kind, self.mem(ret)),
+                );
+                self.load(place)
+            } else {
+                V { v, t: ret }
+            }
+        }
     }
 
     pub fn memcpy(&self, dst: V, src: V, size: V) {
         let n = self.convert(size, U64);
-        unsafe { LLVMBuildMemCpy(self.o.builder, dst.v, 1, src.v, 1, n.v) };
+        unsafe { LLVMBuildMemCpy(self.builder(), dst.v, 1, src.v, 1, n.v) };
     }
 
     pub fn memmove(&self, dst: V, src: V, size: V) {
         let n = self.convert(size, U64);
-        unsafe { LLVMBuildMemMove(self.o.builder, dst.v, 1, src.v, 1, n.v) };
+        unsafe { LLVMBuildMemMove(self.builder(), dst.v, 1, src.v, 1, n.v) };
     }
 
     pub fn memset(&self, dst: V, byte: u8, size: V) {
         let n = self.convert(size, U64);
-        unsafe { LLVMBuildMemSet(self.o.builder, dst.v, self.o.number(8, byte.into()), n.v, 1) };
+        unsafe { LLVMBuildMemSet(self.builder(), dst.v, self.o.number(8, byte.into()), n.v, 1) };
     }
 
     /// Copy a whole place.
     pub fn copy(&self, dst: L, src: L) {
+        if dst.p == src.p {
+            return;
+        }
         let size = self.size_of(src.t);
         if size != 0 {
             let n = self.u64(size);
             unsafe {
                 LLVMBuildMemCpy(
-                    self.o.builder,
+                    self.builder(),
                     dst.p,
                     self.align_of(dst.t) as u32,
                     src.p,
@@ -1860,7 +2110,7 @@ impl Gen<'_> {
             let n = self.u64(size);
             unsafe {
                 LLVMBuildMemSet(
-                    self.o.builder,
+                    self.builder(),
                     place.p,
                     self.o.number(8, 0),
                     n.v,
@@ -1873,6 +2123,7 @@ impl Gen<'_> {
     /// A compound literal: a temporary place.
     pub fn temp(&self, ty: Ty) -> L {
         L {
+            tag: None,
             p: self.slot(ty),
             t: ty,
         }

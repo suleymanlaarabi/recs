@@ -21,6 +21,7 @@ mod dump;
 mod verify;
 pub use analysis::*;
 pub use verify::VerificationError;
+#[cfg(feature = "native")]
 pub(crate) use verify::scope_intervals;
 
 ids!(
@@ -481,6 +482,10 @@ pub enum Trigger {
 /// Entities repeated by a root scene loop. The declarations hold the first
 /// instance. Columns hold the initial values that change between instances.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "native"),
+    allow(dead_code, reason = "shared frontend data used by native lowering")
+)]
 pub(crate) struct InstanceSet {
     pub span: Span,
     pub declarations: std::ops::Range<u32>,
@@ -491,6 +496,10 @@ pub(crate) struct InstanceSet {
 
 /// An initial component value with one plan per scalar field.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "native"),
+    allow(dead_code, reason = "shared frontend data used by native lowering")
+)]
 pub(crate) struct Varying {
     pub entry: u32,
     pub columns: Vec<Vec<u64>>,
@@ -555,6 +564,10 @@ pub struct Hir {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "native"),
+    allow(dead_code, reason = "shared frontend data used by native lowering")
+)]
 pub(crate) struct UiBinding {
     pub writer: DeclId,
     pub tag: DeclId,
@@ -566,7 +579,7 @@ pub(crate) struct UiBinding {
 #[derive(Default)]
 pub(crate) struct Engine {
     pub tween_targets: std::collections::HashMap<DeclId, Vec<DeclId>>,
-    pub curves: Vec<[f64;3]>,
+    pub curves: Vec<[f64; 3]>,
     pub tweens: Vec<crate::syntax::ast::Tween>,
     pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
@@ -612,6 +625,10 @@ pub(crate) struct Engine {
     pub primary_keys: std::collections::HashMap<&'static str, DeclId>,
 }
 
+#[cfg_attr(
+    not(feature = "native"),
+    allow(dead_code, reason = "shared frontend data used by native lowering")
+)]
 impl Engine {
     pub const LOCAL_LIGHTS: u8 = 1;
     pub const SHADOWS: u8 = 2;
@@ -895,7 +912,9 @@ impl Flow {
 
 impl Hir {
     pub fn is_snapshot(&self, id: DeclId) -> bool {
-        self.engine.as_ref().is_some_and(|engine| engine.snapshot(id))
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.snapshot(id))
     }
 
     /// The spelling of an enum variant.
@@ -919,12 +938,14 @@ impl Hir {
         self.engine.as_ref()?.primary_keys.get(name).copied()
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn spawn_template(&self, prefab: Option<DeclId>) -> &[InitialEntry] {
         let Some(prefab) = prefab else { return &[] };
         let entries = &self.declarations[prefab.index()].initial_entries;
         &self.initial_entries[entries.start as usize..entries.end as usize]
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn membership_filters(
         &self,
         query: QueryId,

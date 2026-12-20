@@ -89,7 +89,7 @@ pub(in crate::native) fn build_program(build: &Build<'_>, opt: Optimization) -> 
         lower(&source, module, catch_up, opt)
             .and_then(|mut object| {
                 let engine = object.engine.take();
-                object.finish().map(|bytes| (bytes, engine))
+                fixture_object(object).map(|bytes| (bytes, engine))
             })
             .map_err(CompileError::Defect)
     });
@@ -366,9 +366,13 @@ fn inspection_and_standalone_relocatable() {
         ir.lines()
             .any(|line| line.starts_with("define") && line.contains(" @main(i32"))
     );
-    let bytes = module.finish().unwrap();
+    let unit = with_program(&source, None, None, |module, limit| {
+        emit(&source, module, limit, Artifact::Object, Optimization::O3)
+            .map_err(CompileError::Defect)
+    })
+    .unwrap();
     let stage = Stage::new(&std::env::temp_dir()).unwrap();
-    let object = artifact::link(&stage, &bytes, artifact::Output::Relocatable).unwrap();
+    let object = unit.stage(&stage).unwrap();
     let external = Stage::new(&std::env::temp_dir()).unwrap();
     fs::rename(object, external.0.join("program.o")).unwrap();
     drop(stage);
@@ -595,7 +599,7 @@ fn port_soleil_virtual_window() {
     })
     .unwrap();
     let engine = object.engine.take().unwrap();
-    let bytes = object.finish().unwrap();
+    let bytes = fixture_object(object).unwrap();
     let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
     let path =
         artifact::link_engine(&stage, &bytes, artifact::Output::Executable, Some(&engine)).unwrap();
@@ -638,7 +642,7 @@ pub(in crate::native) fn engine_probe(
     let engine = object.engine.take().unwrap();
     let stage = Stage::new(&std::env::temp_dir()).unwrap();
     let dir = &stage.0;
-    fs::write(dir.join("game.o"), object.finish().unwrap()).unwrap();
+    fs::write(dir.join("game.o"), fixture_object(object).unwrap()).unwrap();
     fs::write(dir.join("librecs.a"), recs_runtime::CORE).unwrap();
     let file = Path::new(recs_runtime::PROBE_DIRECTORY).join(format!("engine{}.c", engine.variant));
     let code = fs::read_to_string(file).unwrap();
@@ -689,4 +693,25 @@ pub(in crate::native) fn engine_probe(
         .args(["--ticks", &ticks.to_string()])
         .output()
         .unwrap()
+}
+
+// C probes consume one native object, including the program's table images.
+fn fixture_object(object: Object) -> Result<Vec<u8>> {
+    let tables = object.tables.take();
+    let code = object.finish()?;
+    if tables.is_empty() {
+        return Ok(code);
+    }
+    let stage = Stage::new(&std::env::temp_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(stage.0.join("game.o"), code).map_err(|e| e.to_string())?;
+    super::super::data::write(&tables, &stage.0.join("data.o")).map_err(|e| e.to_string())?;
+    let result = std::process::Command::new("ld.lld")
+        .current_dir(&stage.0)
+        .args(["-r", "game.o", "data.o", "-o", "fixture.o"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+    }
+    std::fs::read(stage.0.join("fixture.o")).map_err(|e| e.to_string())
 }

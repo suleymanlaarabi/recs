@@ -112,6 +112,8 @@ pub(super) fn compiler() -> Option<Vec<u8>> {
     let (mut major, mut minor, mut patch) = (0, 0, 0);
     unsafe { llvm_sys::core::LLVMGetVersion(&mut major, &mut minor, &mut patch) };
     (major, minor, patch, "x86_64-pc-linux-gnu").hash(&mut state);
+    let executable = PathBuf::from("/proc/self/exe");
+    identity((executable.clone(), fs::metadata(&executable).ok()?)).hash(&mut state);
     identity(find("clang")?).hash(&mut state);
     for tool in ["ld.lld", "pkg-config"] {
         find(tool).map(identity).hash(&mut state);
@@ -128,6 +130,13 @@ pub(super) fn compiler() -> Option<Vec<u8>> {
         "SOURCE_DATE_EPOCH",
     ] {
         std::env::var_os(variable).hash(&mut state);
+    }
+    // A package install or removal can change link flags without changing the driver.
+    for dirs in [std::env::var_os("PKG_CONFIG_PATH").unwrap_or_default(),
+        std::env::var_os("PKG_CONFIG_LIBDIR").unwrap_or_else(||"/usr/lib/pkgconfig:/usr/share/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig".into())] {
+        for dir in std::env::split_paths(&dirs) {
+            if let Ok(data)=fs::metadata(dir){(data.ino(),data.mtime(),data.mtime_nsec()).hash(&mut state);}
+        }
     }
     Some(state.finish().to_le_bytes().to_vec())
 }

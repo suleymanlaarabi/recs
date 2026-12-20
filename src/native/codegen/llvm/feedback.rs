@@ -578,14 +578,17 @@ impl Gen<'_> {
                 continue;
             }
             let name = format!("recs_membership_projection_{}", projection.index());
-            let was = self.call(&name, &[change, self.bool(false)]);
-            let will = self.call(&name, &[change, self.bool(true)]);
-            if filter == Filter::Excluded {
-                before.push(self.not(was));
-                after.push(self.not(will));
-            } else {
-                before.push(was);
-                after.push(will);
+            for (terms, next) in [(&mut before, false), (&mut after, true)] {
+                let active = self.all(terms);
+                terms.clear();
+                terms.push(self.and(active, |g| {
+                    let hit = g.call(&name, &[change, g.bool(next)]);
+                    if filter == Filter::Excluded {
+                        g.not(hit)
+                    } else {
+                        hit
+                    }
+                }));
             }
         }
         let mut different = Vec::new();
@@ -822,6 +825,15 @@ impl Gen<'_> {
 
     /// Fail when a reacting command changes a membership its reaction read.
     pub(super) fn check_feedback_composition(&mut self, condition: V, change: &[(&str, V)]) {
+        self.composition_change(condition, change, None);
+    }
+
+    pub(super) fn composition_change(
+        &mut self,
+        condition: V,
+        change: &[(&str, V)],
+        pair_source: Option<V>,
+    ) {
         if !self.has_composition_feedback() {
             return;
         }
@@ -831,8 +843,15 @@ impl Gen<'_> {
         let test = self.band(reacting, condition);
         self.if_(test, |g| {
             let ty = g.named("recs_membership_change");
-            let value = g.record(ty, change);
-            let place = g.spill(value);
+            let place = g.temp(ty);
+            g.clear(place);
+            for &(field, value) in change {
+                g.assign(g.member(place, field), value);
+            }
+            if let Some(entity) = pair_source {
+                let table = g.slot_table(entity);
+                g.store(g.member(place, "table"), table);
+            }
             let pointer = g.addr(place);
             let hit = g.call("recs_feedback_composition", &[row, pointer]);
             g.if_(hit, |g| {

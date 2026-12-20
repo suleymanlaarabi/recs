@@ -683,13 +683,13 @@ impl Gen<'_> {
         let site = self.location(span);
         let entity = if let Some(target) = target {
             if let Some(out) = out {
-                self.assign(self.tp(out), self.u64(0));
+                self.put(out, self.u64(0));
             }
             self.tv(target)
         } else {
             let out = out.expect("spawn result");
             let entity = self.call("recs_reserve", &[site]);
-            self.assign(self.tp(out), entity);
+            self.put(out, entity);
             self.tv(out)
         };
         let kind = self.u32(id.0 as u64);
@@ -730,10 +730,5 @@ impl Gen<'_> {
                 g.invalidate_derivation(*id);
             }
         });
-    }
-
-    /// `a + b`, failing with N101 on overflow.
-    pub(super) fn checked_add(&mut self, a: V, b: V, span: Span) -> V {
-        self.overflow(crate::syntax::ast::Binary::Add, a, b, span)
     }
 }

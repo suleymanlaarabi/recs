@@ -265,12 +265,73 @@ impl Gen<'_> {
             });
         }
     }
+    fn row_bucket(&mut self, entity: V, keys: V, width: usize, mask: V) -> V {
+        let mix = |g: &mut Self, mut key: V| {
+            for (shift, multiplier) in [(30, 0xbf58476d1ce4e5b9), (27, 0x94d049bb133111eb)] {
+                let hi = g.shr(key, g.u64(shift));
+                let bits = g.arith(Arith::Xor, key, hi);
+                key = g.mul(bits, g.u64(multiplier));
+            }
+            let hi = g.shr(key, g.u64(31));
+            g.arith(Arith::Xor, key, hi)
+        };
+        let mut hash = mix(self, entity);
+        let ptr = self.ptr(U64);
+        let keys = self.cast(keys, ptr);
+        for i in 0..width {
+            let item = self.load(self.index(keys, self.size(i as u64)));
+            let sum = self.add(hash, item);
+            hash = mix(self, sum);
+        }
+        self.band(hash, mask)
+    }
+
     fn observation_index(&mut self, work: usize, width: usize, rows: L, cap: L) {
         let used = self.global(&format!("recs_observations_used_{work}"), SIZE, None);
         let live = self.global(&format!("recs_observations_live_{work}"), SIZE, None);
         let stride = self.size_of(self.pointee(rows.t));
         let targets = self.ptr(U64);
-        self.runtime("recs_row_bucket", SIZE, &[U64, targets, SIZE, SIZE]);
+        let advance = |g: &mut Self, i: L, mask: V| {
+            let n = g.add(g.load(i), g.size(1));
+            let next = g.band(n, mask);
+            g.store(i, next);
+        };
+        let rehash = format!("recs_rehash_rows_{work}");
+        self.func(&rehash, VOID, &[], attr::COLD | attr::NOINLINE);
+        self.define(&rehash, &[], |g| {
+            let old = g.load(cap);
+            let quarter = g.div(old, g.size(4));
+            let twice = g.mul(old, g.size(2));
+            let n = g.select(g.ge(g.load(live), quarter), twice, old);
+            let n = g.select(g.truth(old), n, g.size(16));
+            let site = g.cstr("row observations");
+            let fail = |g: &mut Self| {
+                g.call("recs_storage_error", &[site]);
+                g.unreachable();
+            };
+            g.if_(g.gt(n, g.size(i64::MAX as u64 / stride)), fail);
+            let data = g.call("calloc", &[n, g.size(stride)]);
+            g.if_(g.not(data), fail);
+            let next = g.cast(data, rows.t);
+            let mask = g.sub(n, g.size(1));
+            g.range("j", SIZE, g.size(0), old, |g| {
+                let row = g.elem(rows, g.get("j"));
+                let e = g.load(g.member(row, "entity"));
+                g.if_(g.not(e), |g| g.cont());
+                let keys = g.addr(g.member(row, "targets"));
+                let hash = g.row_bucket(e, keys, width, mask);
+                let i = g.let_("bucket", hash);
+                g.while_(
+                    |g| g.truth(g.load(g.member(g.index(next, g.load(i)), "entity"))),
+                    |g| advance(g, i, mask),
+                );
+                g.store(g.index(next, g.load(i)), g.load(row));
+            });
+            g.call("free", &[g.load(rows)]);
+            g.store(rows, next);
+            g.store(cap, n);
+            g.store(used, g.load(live));
+        });
         let name = format!("recs_find_row_observation_{work}");
         self.func(&name, rows.t, &[U64, targets, BOOL], 0);
         self.define(&name, &["entity", "targets", "insert"], |g| {
@@ -278,43 +339,8 @@ impl Gen<'_> {
             let half = g.div(old, g.size(2));
             let insert = g.get("insert");
             let full = g.band(insert, g.ge(g.load(used), half));
-            let advance = |g: &mut Self, i: L, mask: V| {
-                let n = g.add(g.load(i), g.size(1));
-                let next = g.band(n, mask);
-                g.store(i, next);
-            };
             g.if_(full, |g| {
-                let quarter = g.div(old, g.size(4));
-                let twice = g.mul(old, g.size(2));
-                let n = g.select(g.ge(g.load(live), quarter), twice, old);
-                let n = g.select(g.truth(old), n, g.size(16));
-                let site = g.cstr("row observations");
-                let fail = |g: &mut Self| {
-                    g.call("recs_storage_error", &[site]);
-                    g.unreachable();
-                };
-                g.if_(g.gt(n, g.size(i64::MAX as u64 / stride)), fail);
-                let data = g.call("calloc", &[n, g.size(stride)]);
-                g.if_(g.not(data), fail);
-                let next = g.cast(data, rows.t);
-                let mask = g.sub(n, g.size(1));
-                g.range("j", SIZE, g.size(0), old, |g| {
-                    let row = g.elem(rows, g.get("j"));
-                    let e = g.load(g.member(row, "entity"));
-                    g.if_(g.not(e), |g| g.cont());
-                    let keys = g.addr(g.member(row, "targets"));
-                    let hash = g.call("recs_row_bucket", &[e, keys, g.size(width as u64), mask]);
-                    let i = g.let_("bucket", hash);
-                    g.while_(
-                        |g| g.truth(g.load(g.member(g.index(next, g.load(i)), "entity"))),
-                        |g| advance(g, i, mask),
-                    );
-                    g.store(g.index(next, g.load(i)), g.load(row));
-                });
-                g.call("free", &[g.load(rows)]);
-                g.store(rows, next);
-                g.store(cap, n);
-                g.store(used, g.load(live));
+                g.call(&rehash, &[]);
             });
             let n = g.load(cap);
             let missing = |g: &mut Self| g.ret(Some(g.null(rows.t)));
@@ -322,10 +348,7 @@ impl Gen<'_> {
             let mask = g.sub(n, g.size(1));
             let entity = g.get("entity");
             let keys = g.get("targets");
-            let hash = g.call(
-                "recs_row_bucket",
-                &[entity, keys, g.size(width as u64), mask],
-            );
+            let hash = g.row_bucket(entity, keys, width, mask);
             let i = g.let_("i", hash);
             let reuse = g.let_("reuse", g.null(rows.t));
             g.while_(

@@ -795,7 +795,9 @@ impl Gen<'_> {
         });
         // A transfer with hole filling always uses two distinct archetypes.
         let fill = format!("recs_move_fill_{index}");
-        self.func(&fill, VOID, &[PVOID, U32, PVOID, U32, U32], 0);
+        let f = self.func(&fill, VOID, &[PVOID, U32, PVOID, U32, U32], 0);
+        self.param_attr(f, 0, "noalias");
+        self.param_attr(f, 2, "noalias");
         self.define(&fill, &["to", "row", "from", "old", "last"], |g| {
             let to = g.cast(g.get("to"), pointer);
             let source = g.cast(g.get("from"), pointer);

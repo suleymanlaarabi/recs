@@ -135,8 +135,16 @@ impl Gen<'_> {
                 });
                 restore = Some((active, previous, log, capture));
             }
-            let next = g.call(&format!("f{id}"), &[]);
-            let next = g.let_("next", next);
+            let function = format!("f{id}");
+            let result = g.fn_sym(&function).ret;
+            let next = if g.indirect(result) {
+                let next = g.temp(result);
+                g.call_into(&function, &[], next);
+                next
+            } else {
+                let next = g.call(&function, &[]);
+                g.let_("next", next)
+            };
             if let Some((active, previous, log, capture)) = restore {
                 let p = g.load(previous);
                 g.store(active, p);
@@ -194,7 +202,7 @@ impl Gen<'_> {
                 if track {
                     let log = g.var(&format!("recs_reads_{id}"));
                     let log = g.addr(log);
-                    g.call("recs_include_reads", &[log]);
+                    g.include_reads(log);
                 }
                 let v = g.load(cache);
                 g.ret(Some(v));
@@ -406,27 +414,27 @@ impl Gen<'_> {
                 let table = g.load(g.elem(all, bi));
                 let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
                 let present = g.ne(key, g.u32(u32::MAX.into()));
-                let entries = g.load(g.arrow(table, "entries"));
-                let entry = g.index(entries, key);
-                let base = g.load(g.member(entry, "base"));
-                let base = g.cast(base, U64);
-                let offset = g.sub(at, base);
-                let rows = g.load(g.arrow(table, "count"));
-                let rows = g.cast(rows, U64);
-                let bytes = g.mul(rows, g.u64(size));
-                let inside = g.lt(offset, bytes);
-                let mut tagged = g.bool(false);
-                for binding in &bindings {
-                    let key = g.call(
-                        "recs_key_index",
-                        &[table, g.u32(binding.tag.index() as u64)],
-                    );
-                    let has = g.ne(key, g.u32(u32::MAX.into()));
-                    tagged = g.bor(tagged, has);
-                }
-                let failed = g.band(present, inside);
-                let failed = g.band(failed, tagged);
-                g.fail_if(failed, "R018", message, span);
+                g.if_(present, |g| {
+                    let entries = g.load(g.arrow(table, "entries"));
+                    let entry = g.index(entries, key);
+                    let base = g.load(g.member(entry, "base"));
+                    let base = g.cast(base, U64);
+                    let offset = g.sub(at, base);
+                    let rows = g.load(g.arrow(table, "count"));
+                    let rows = g.cast(rows, U64);
+                    let bytes = g.mul(rows, g.u64(size));
+                    let inside = g.lt(offset, bytes);
+                    g.if_(inside, |g| {
+                        for binding in &bindings {
+                            let key = g.call(
+                                "recs_key_index",
+                                &[table, g.u32(binding.tag.index() as u64)],
+                            );
+                            let has = g.ne(key, g.u32(u32::MAX.into()));
+                            g.fail_if(has, "R018", message, span);
+                        }
+                    });
+                });
             });
         } else {
             for (i, table) in tables.iter().enumerate() {
@@ -636,8 +644,8 @@ impl Gen<'_> {
             }
             Type::Float { bits } => {
                 let int = if bits == 32 { U32 } else { U64 };
-                let a = self.load(L { p: left.p, t: int });
-                let b = self.load(L { p: right.p, t: int });
+                let a = self.load(L::new(left.p, int));
+                let b = self.load(L::new(right.p, int));
                 self.eq(a, b)
             }
             _ => self.equal_places(ty, left, right),
@@ -645,8 +653,14 @@ impl Gen<'_> {
     }
 
     pub(super) fn load_derived(&mut self, out: Temp, id: DeclId) {
-        let v = self.call(&format!("recs_observe_{}", id.index()), &[]);
-        self.store(self.tp(out), v);
+        let name = format!("recs_observe_{}", id.index());
+        if self.indirect(self.fn_sym(&name).ret) {
+            let dest = self.output_slot(out);
+            self.call_into(&name, &[], dest);
+        } else {
+            let v = self.call(&name, &[]);
+            self.put(out, v);
+        }
     }
 
     pub(super) fn invalidate_derivation(&mut self, id: usize) {

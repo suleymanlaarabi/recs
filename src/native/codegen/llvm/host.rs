@@ -27,7 +27,14 @@ impl Gen<'_> {
         self.runtime("recs_clock_add", U64, &[U64, U64]);
         self.runtime("fputs", I32, &[PCHAR, PVOID]);
         self.extern_global("stderr", PVOID);
-        self.extern_global("recs_max_catch_up", U32);
+        let limit = if self.module.host.timers.is_empty() {
+            0
+        } else {
+            self.max_catch_up
+        };
+        let cap = self.global("recs_max_catch_up", U32, Some(self.u32(limit.into()).v));
+        self.constant(cap);
+        self.export(cap);
     }
 
     pub(super) fn host(&mut self, construct: bool) {
@@ -42,12 +49,6 @@ impl Gen<'_> {
             let options = g.local("options", options_ty);
             g.clear(options);
             g.assign(g.member(options, "period"), g.u64(plan.tick_period));
-            let limit = if plan.timers.is_empty() {
-                0
-            } else {
-                g.max_catch_up
-            };
-            g.assign(g.g("recs_max_catch_up"), g.u32(limit.into()));
             let argc = g.get("argc");
             let argv = g.get("argv");
             let pointer = g.addr(options);

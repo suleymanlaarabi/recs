@@ -598,7 +598,7 @@ impl Gen<'_> {
             (
                 "eng_add_mesh",
                 VOID,
-                vec![U64, pose, color, U64, U8, bloom, BOOL],
+                vec![U64, PVOID, color, U64, U8, bloom, BOOL],
             ),
             ("eng_patch_meshes", BOOL, vec![]),
             ("eng_tween_color", BOOL, vec![U64, color, color, F64]),
@@ -625,7 +625,7 @@ impl Gen<'_> {
             ("eng_parent", VOID, vec![U64, U64]),
             ("eng_local", VOID, vec![U64, pose]),
             ("eng_propagate", VOID, vec![]),
-            ("eng_world_pose", pose, vec![U64, U8]),
+            ("eng_world_pose", PVOID, vec![U64, U8]),
             ("strlen", SIZE, vec![PCHAR]),
         ];
         for (name, ret, params) in declarations {
@@ -698,12 +698,12 @@ impl Gen<'_> {
             return;
         };
         self.engine_types();
+        self.runtime("hypotf", F32, &[F32, F32]);
         if !self.module.engine_graphics {
             return;
         }
         self.engine_api();
-        self.runtime("sqrtf", F32, &[F32]);
-        self.runtime("hypotf", F32, &[F32, F32]);
+
         let plan = self.engine_plan();
         let bloom = self.module.engine_effects & Engine::BLOOM != 0;
         let ui = engine.host_work[Engine::UI].is_some();
@@ -1495,7 +1495,7 @@ impl Gen<'_> {
         let half = |g: &mut Self, v: V| {
             let v = g.convert(v, F32);
             let h = g.mul(v, g.f32(0.5));
-            (g.call("sinf", &[h]), g.call("cosf", &[h]))
+            (g.intrinsic(c"llvm.sin", h), g.intrinsic(c"llvm.cos", h))
         };
         let (sx, cx) = half(self, pitch);
         let (sy, cy) = half(self, yaw);
@@ -1578,7 +1578,7 @@ impl Gen<'_> {
                 let x = x.map(|p| g.load(p));
                 let y = g.cross(z, x);
                 let s = |g: &mut Self, terms: V| {
-                    let r = g.call("sqrtf", &[terms]);
+                    let r = g.intrinsic(c"llvm.sqrt", terms);
                     g.mul(r, g.f32(2.))
                 };
                 let quarter = |g: &mut Self, s: V| g.mul(s, g.f32(0.25));
@@ -1720,7 +1720,11 @@ impl Gen<'_> {
         let world_pose = |g: &mut Self, id: usize, transform: usize, mask: u64| {
             if engine.hierarchy() {
                 let id = value(g, id);
-                g.call("eng_world_pose", &[id, g.u8(mask)])
+                let p = g.call("eng_world_pose", &[id, g.u8(mask)]);
+                V {
+                    v: p.v,
+                    t: g.named("eng_pose"),
+                }
             } else {
                 pose(g, transform)
             }
@@ -1963,9 +1967,8 @@ impl Gen<'_> {
                 result(self, &[Init::V(clip)]);
             }
             "__engine_ui_node" => {
-                let style = self.named("ui_style");
-                let node = self.temp(style);
-                self.clear(node);
+                let slot = self.call("ui_add", &[value(self, 0), value(self, 1)]);
+                let node = self.deref(slot);
                 for (i, key) in ["dim", "space", "flex", "item", "pos", "appearance"]
                     .into_iter()
                     .enumerate()
@@ -1977,9 +1980,6 @@ impl Gen<'_> {
                         Init::V(v) => self.assign(target, v),
                     }
                 }
-                let slot = self.call("ui_add", &[value(self, 0), value(self, 1)]);
-                let slot = self.deref(slot);
-                self.copy(slot, node);
             }
             "__engine_ui_theme_default" | "__engine_ui_theme" => {
                 let default = name == "__engine_ui_theme_default";
@@ -2274,6 +2274,10 @@ impl Gen<'_> {
                 let consumer = if engine.hierarchy() { 128 } else { 2 };
                 let id = value(self, 0);
                 let pose = world_pose(self, 0, 1, consumer);
+                let pose = V {
+                    v: pose.v,
+                    t: PVOID,
+                };
                 let color = record(self, 2, "eng_color", 3);
                 let call = [
                     id,

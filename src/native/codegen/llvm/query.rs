@@ -54,29 +54,27 @@ impl Gen<'_> {
     /// table length. The rank tables are named `{ranks}_{segment}`.
     pub(super) fn segment_handle(&mut self, segments: &[Segment], ranks: &str, row: V) -> V {
         let row = self.cast(row, U64);
-        let mut result: Option<V> = None;
-        for (index, segment) in segments.iter().enumerate().rev() {
+        self.segment_at(segments, ranks, row, 0)
+    }
+
+    fn segment_at(&mut self, segments: &[Segment], ranks: &str, row: V, index: usize) -> V {
+        let segment = &segments[index];
+        let handle = |g: &mut Self| {
             let shape = Shape {
                 period: segment.period,
                 ranks: segment.ranks.clone(),
             };
-            let local = if segment.row == 0 {
-                row
-            } else {
-                self.sub(row, self.u64(segment.row as u64))
-            };
-            let table = self.rank_table(&segment.ranks, &format!("{ranks}_{index}"));
-            let base = self.u64(segment.first_handle());
-            let handle = self.shaped_handle(&shape, table, base, local);
-            result = Some(match result {
-                None => handle,
-                Some(later) => {
-                    let inside = self.lt(row, self.u64(segment.end() as u64));
-                    self.select(inside, handle, later)
-                }
-            });
+            let local = g.sub(row, g.u64(segment.row as u64));
+            let table = g.rank_table(&segment.ranks, &format!("{ranks}_{index}"));
+            g.shaped_handle(&shape, table, g.u64(segment.first_handle()), local)
+        };
+        if index + 1 == segments.len() {
+            return handle(self);
         }
-        result.expect("segments")
+        let inside = self.lt(row, self.u64(segment.end() as u64));
+        self.ternary(inside, handle, |g| {
+            g.segment_at(segments, ranks, row, index + 1)
+        })
     }
 
     pub(super) fn scan_locals(&mut self, id: usize) {
@@ -470,7 +468,7 @@ impl Gen<'_> {
         span: crate::source::Span,
     ) {
         let module = self.module;
-        let out = self.tp(out);
+        let out = self.output_slot(out);
         let plan = &module.world_use.query_rows[&query.index()];
         let world = &module.world;
         if self.has_row_access_feedback() && !plan.fixed {
@@ -622,8 +620,21 @@ impl Gen<'_> {
             rows
         };
         let current = self.load(accumulator);
-        let rows = self.cast(rows, current.t);
-        let sum = self.checked_add(current, rows, count.overflow);
+        let Kind::Int(bits, signed) = *self.kind(current.t) else {
+            unreachable!()
+        };
+        let max = u64::MAX >> (64 - bits + u8::from(signed));
+        // Sign extension followed by modular subtraction also handles negative starts.
+        let wide = self.cast(current, U64);
+        let room = self.sub(self.u64(max), wide);
+        self.fail_if(
+            self.gt(rows, room),
+            "N101",
+            "integer overflow",
+            count.overflow,
+        );
+        let total = self.add(wide, rows);
+        let sum = self.cast(total, current.t);
         self.store(accumulator, sum);
         self.goto(&format!("b{}", end.0));
     }
@@ -826,9 +837,11 @@ impl Gen<'_> {
                         Availability::Mixed => {
                             let base = self.get(&scan_column(id, component));
                             let some = self.ne(base, self.null(base.t));
-                            let place = self.index(base, row);
-                            let pointer = self.addr(place);
-                            let value = self.select(some, pointer, self.null(base.t));
+                            let value = self.ternary(
+                                some,
+                                |g| g.addr(g.index(base, row)),
+                                |g| g.null(base.t),
+                            );
                             self.assign(target, value);
                         }
                     }

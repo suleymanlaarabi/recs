@@ -476,7 +476,7 @@ impl Gen<'_> {
             .then(|| self.addr(self.arrow(row, &format!("reads_{k}"))));
         let done = |g: &mut Self| {
             if feedback {
-                g.call("recs_include_reads", &[log.unwrap()]);
+                g.include_reads(log.unwrap());
             }
             g.ret(None);
         };
@@ -603,7 +603,7 @@ impl Gen<'_> {
             }
             self.call("recs_finish_reads", &[reads]);
             if feedback {
-                self.call("recs_include_reads", &[reads]);
+                self.include_reads(reads);
             }
         }
         let dst = self.member(self.arrow(row, "value"), &format!("m{k}"));

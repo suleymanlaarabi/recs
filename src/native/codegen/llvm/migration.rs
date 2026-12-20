@@ -1,7 +1,7 @@
 //! Prebind known composition edges and resolve previously unseen ones once.
 use super::{Gen, cg::*};
 use crate::ir::Type;
-use crate::native::commands::{Mutation, MutationEffect, MutationRoute};
+use crate::native::commands::{Mutation, MutationEffect, MutationRoute, VersionMove};
 
 impl Gen<'_> {
     pub(super) fn transitions_runtime(&mut self) {
@@ -114,6 +114,10 @@ impl Gen<'_> {
                 if !m.cached
                     && let [route] = m.routes.as_slice()
                 {
+                    if route.bound {
+                        g.bound_mutation(id, m, route);
+                        return;
+                    }
                     let data = g.migration_edge(id, route);
                     let edge = g.addr(data);
                     let table = g.addr(g.g(&format!("recs_table_{}", route.source)));
@@ -125,8 +129,13 @@ impl Gen<'_> {
                 let selected = g.local("selected", pedge);
                 let switch = g.switch(tid);
                 for route in &m.routes {
-                    let data = g.migration_edge(id, route);
                     g.case(&switch, route.source as i128);
+                    if route.bound {
+                        g.scope(|g| g.bound_mutation(id, m, route));
+                        g.ret(None);
+                        continue;
+                    }
+                    let data = g.migration_edge(id, route);
                     let edge = g.addr(data);
                     g.store(selected, edge);
                     g.brk();
@@ -142,15 +151,6 @@ impl Gen<'_> {
                     let addr = g.addr(data);
                     let key = m.component.index();
                     let info = g.addr(g.g(&format!("recs_key_{key}")));
-                    if !g.module.host.feedback.is_empty() {
-                        let index = g.call("recs_key_index", &[source, g.u32(key as u64)]);
-                        let absent = g.eq(index, g.u32(u32::MAX as u64));
-                        g.check_feedback_membership(
-                            g.eq(absent, g.bool(m.add)),
-                            g.u32(key as u64),
-                            g.u64(0),
-                        );
-                    }
                     g.if_(g.ne(g.load(last), tid), |g| {
                         g.call(
                             g.resolve_edge_name(),
@@ -170,10 +170,139 @@ impl Gen<'_> {
                     g.unreachable();
                 }
                 g.end_switch(switch);
+                if !m.cached && m.routes.iter().all(|route| route.bound) {
+                    g.unreachable();
+                    return;
+                }
                 let edge = g.load(selected);
                 g.apply_edge(id, m, edge, source);
             });
         }
+    }
+
+    fn bound_mutation(&mut self, id: usize, m: &Mutation, route: &MutationRoute) {
+        let key = m.component.index();
+        let entity = self.cmd("entity");
+        let site = self.cmd("site");
+        let moving = matches!(route.effect, MutationEffect::Migrate { .. });
+        if moving {
+            self.check_feedback_membership(self.bool(true), self.u32(key as u64), self.u64(0));
+        }
+        if m.add && m.stored || m.discard_payload {
+            self.payload_pointer(id);
+        }
+        let (table, row) = match &route.effect {
+            MutationEffect::Migrate { target, .. } => {
+                let name = format!("recs_typed_migrate_{id}_{}", route.source);
+                let slot = self.get("slot");
+                self.func(&name, U32, &[slot.t, U64, PCHAR], attr::INLINE);
+                self.define(&name, &["slot", "entity", "site"], |g| {
+                    g.typed_migration(m, route)
+                });
+                (*target, self.call(&name, &[slot, entity, site]))
+            }
+            MutationEffect::Replace { .. } => (route.source, self.slot_field("row")),
+            MutationEffect::Unchanged { .. } if m.add && m.tracked && m.has_payload => {
+                (route.source, self.slot_field("row"))
+            }
+            MutationEffect::Unchanged { .. } => {
+                if m.discard_payload {
+                    self.drop_value(
+                        Type::Record(m.component),
+                        self.arrow(self.get("payload"), &format!("c{key}")),
+                    );
+                }
+                return;
+            }
+        };
+        if m.add && m.stored {
+            self.record_structural_row_write(key, entity, self.u64(0), site);
+            let out = self.seed_column(table, m.component, row);
+            if !moving {
+                self.check_feedback_replacement(self.bool(true), key, self.u64(0), out);
+                self.drop_value(Type::Record(m.component), out);
+            }
+            self.copy(out, self.arrow(self.get("payload"), &format!("c{key}")));
+        }
+        if m.add && m.tracked && (moving || m.has_payload) {
+            let versions = self.addr(self.g(&format!("recs_versions_{table}_{key}")));
+            self.call("recs_mark_change", &[versions, row, site]);
+        }
+        if m.discard_payload {
+            self.drop_value(
+                Type::Record(m.component),
+                self.arrow(self.get("payload"), &format!("c{key}")),
+            );
+        }
+    }
+
+    fn typed_migration(&mut self, m: &Mutation, route: &MutationRoute) {
+        let MutationEffect::Migrate {
+            target,
+            moves,
+            versions,
+            ..
+        } = &route.effect
+        else {
+            unreachable!()
+        };
+        let source = route.source;
+        let src = self.addr(self.g(&format!("recs_table_{source}")));
+        let dst = self.addr(self.g(&format!("recs_table_{target}")));
+        let site = self.get("site");
+        let to = self.call("recs_append_row", &[dst, self.get("entity"), site]);
+        let slot = self.get("slot");
+        let from = self.load(self.arrow(slot, "row"));
+        if !m.add && m.owned {
+            let old = self.seed_column(source, m.component, from);
+            self.drop_value(Type::Record(m.component), old);
+        }
+        let last = self.dec(self.arrow(src, "count"));
+        for action in versions {
+            let key = match action {
+                VersionMove::Erase(c) | VersionMove::Transfer(c) => c.index(),
+            };
+            let input = self.addr(self.g(&format!("recs_versions_{source}_{key}")));
+            match action {
+                VersionMove::Erase(_) => {
+                    self.call("recs_erase_heap_row", &[input, from, last]);
+                }
+                VersionMove::Transfer(_) => {
+                    let output = self.addr(self.g(&format!("recs_versions_{target}_{key}")));
+                    self.call(
+                        "recs_transfer_heap_row",
+                        &[output, to, input, from, last, site],
+                    );
+                }
+            }
+        }
+        let transfer = |g: &mut Self, fill: bool| {
+            for entry in moves {
+                let old = g.seed_column(source, entry.component, from);
+                let out = g.seed_column(*target, entry.component, to);
+                g.copy(out, old);
+                if fill {
+                    let tail = g.seed_column(source, entry.component, last);
+                    g.copy(old, tail);
+                }
+            }
+        };
+        self.if_else(
+            self.eq(from, last),
+            |g| transfer(g, false),
+            |g| {
+                transfer(g, true);
+                if !m.add && m.stored {
+                    let hole = g.seed_column(source, m.component, from);
+                    let tail = g.seed_column(source, m.component, last);
+                    g.copy(hole, tail);
+                }
+                g.call("recs_repair_row", &[src, from, last]);
+            },
+        );
+        self.store(self.arrow(slot, "row"), to);
+        self.store(self.arrow(slot, "table"), self.u32(*target as u64));
+        self.ret(Some(to));
     }
 
     fn apply_edge(&mut self, id: usize, m: &Mutation, edge: V, source: V) {

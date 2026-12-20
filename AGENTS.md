@@ -18,7 +18,6 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 ## Working
 
 - Do only what was asked, then stop and report briefly.
-- Verify with `make check` for Rust or `recs check` for `.ecs`. Nothing more unless asked.
 - Write in English. Update the RFC when the language contract changes.
 - One implementation per behavior: no toggles, experimental modes or compatibility paths.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.

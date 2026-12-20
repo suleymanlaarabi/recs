@@ -21,6 +21,7 @@ mod loans;
 mod migration;
 mod pair_commands;
 mod pair_queries;
+mod partitions;
 mod program;
 mod projections;
 mod publication;
@@ -65,6 +66,8 @@ struct Object {
     builder: LLVMBuilderRef,
     machine: LLVMTargetMachineRef,
     layout: LLVMTargetDataRef,
+    tables: std::cell::RefCell<Vec<super::data::Table>>,
+    strings: std::cell::RefCell<std::collections::HashMap<Vec<u8>, Value>>,
     records: Vec<LLVMTypeRef>,
     arrays: Vec<LLVMTypeRef>,
 }
@@ -141,6 +144,8 @@ impl Object {
                 builder,
                 machine,
                 layout,
+                tables: Default::default(),
+                strings: Default::default(),
                 records: Vec::new(),
                 arrays: Vec::new(),
             })
@@ -188,11 +193,12 @@ impl Object {
         }
     }
 
-    fn optimize(&self, opt: Optimization) -> Result<()> {
+    fn optimize(&self, opt: Optimization, thin: bool) -> Result<()> {
         self.verify()?;
         let passes = match opt {
             Optimization::O0 => c"default<O0>",
             Optimization::O1 => c"default<O1>",
+            Optimization::O3 if thin => c"thinlto-pre-link<O3>",
             Optimization::O3 => c"default<O3>",
         };
         unsafe {
@@ -206,7 +212,9 @@ impl Object {
                 return Err(text);
             }
         }
-        self.verify()
+        #[cfg(any(test, debug_assertions))]
+        self.verify()?;
+        Ok(())
     }
 
     fn inspect(&self) -> String {
@@ -308,7 +316,9 @@ impl Object {
                 if fields.is_empty() {
                     fields.push(self.int(8));
                 }
-                let raw = record(&mut fields);
+                let name = std::ffi::CString::new(format!("recs_r{}", id.index())).unwrap();
+                let raw = LLVMStructCreateNamed(self.context, name.as_ptr());
+                LLVMStructSetBody(raw, fields.as_mut_ptr(), fields.len() as u32, 0);
                 check(Type::Record(id), raw)?;
                 for index in range.clone() {
                     if LLVMOffsetOfElement(self.layout, raw, index - range.start)
@@ -390,7 +400,7 @@ struct Gen<'a> {
     pub services: program::Services,
 }
 
-fn lower(
+fn generate(
     source: &Source<'_>,
     verified: Verified<'_>,
     catch_up: u32,
@@ -404,7 +414,18 @@ fn lower(
     if TEST_HOOKS.get().export {
         object.export_program();
     }
-    object.optimize(opt)?;
+    Ok(object)
+}
+
+#[cfg(test)]
+fn lower(
+    source: &Source<'_>,
+    verified: Verified<'_>,
+    catch_up: u32,
+    opt: Optimization,
+) -> Result<Object> {
+    let object = generate(source, verified, catch_up, opt)?;
+    object.optimize(opt, false)?;
     Ok(object)
 }
 
@@ -414,7 +435,8 @@ pub use artifact::LinkError;
 /// The program object and the exact runtime requirements for this build.
 pub struct Unit {
     artifact: Artifact,
-    bytes: Vec<u8>,
+    objects: Vec<Vec<u8>>,
+    data: Option<super::data::DataObject>,
     engine: Option<engine::EngineLink>,
 }
 
@@ -425,20 +447,40 @@ pub(in crate::native) fn emit(
     artifact: Artifact,
     opt: Optimization,
 ) -> Result<Unit> {
-    let mut object = lower(source, module, catch_up, opt)?;
+    let mut object = generate(source, module, catch_up, opt)?;
     let engine = object.engine.take();
-    let bytes = match artifact {
-        Artifact::LlvmIr => object.inspect().into_bytes(),
-        Artifact::Object | Artifact::Executable => object.finish()?,
+    let tables = object.tables.take();
+    let (objects, data) = if matches!(artifact, Artifact::LlvmIr) {
+        object.optimize(opt, false)?;
+        (vec![object.inspect().into_bytes()], None)
+    } else {
+        std::thread::scope(|scope| -> Result<_> {
+            let job = (!tables.is_empty())
+                .then(|| scope.spawn(move || super::data::DataObject::prepare(tables)));
+            let objects = object.compile(opt)?;
+            Ok((objects, job.map(|j| j.join().unwrap())))
+        })?
     };
     Ok(Unit {
         artifact,
-        bytes,
+        objects,
+        data,
         engine,
     })
 }
 
 impl Unit {
+    pub(super) fn cache_key(&self, tools: &[u8]) -> String {
+        let variant = self.engine.as_ref().map_or(255, |e| e.variant as u8);
+        let id = [variant];
+        let mut parts = vec![tools, id.as_slice()];
+        if let Some(data) = &self.data {
+            parts.push(data.key.as_bytes());
+        }
+        parts.extend(self.objects.iter().map(Vec::as_slice));
+        super::cache::key(&parts) + ".link"
+    }
+
     pub fn artifact(&self) -> Artifact {
         self.artifact
     }
@@ -449,13 +491,22 @@ impl Unit {
         let output = match self.artifact {
             Artifact::LlvmIr => {
                 let path = stage.0.join("game.ll");
-                std::fs::write(&path, &self.bytes)?;
+                std::fs::write(&path, &self.objects[0])?;
                 return Ok(path);
             }
             Artifact::Executable => artifact::Output::Executable,
             Artifact::Object => artifact::Output::Relocatable,
         };
-        artifact::link_engine(stage, &self.bytes, output, self.engine.as_ref())
-            .map_err(BuildError::Link)
+        if let Some(data) = &self.data {
+            data.stage(&stage.0.join("game.data.o"))?;
+        }
+        artifact::link_objects(
+            stage,
+            &self.objects,
+            self.data.is_some(),
+            output,
+            self.engine.as_ref(),
+        )
+        .map_err(BuildError::Link)
     }
 }

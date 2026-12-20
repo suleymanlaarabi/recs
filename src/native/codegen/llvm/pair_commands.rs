@@ -42,7 +42,7 @@ impl Gen<'_> {
     }
 
     /// `recs_slots[(uint32_t)entity].table`
-    fn slot_table(&mut self, entity: V) -> V {
+    pub(super) fn slot_table(&mut self, entity: V) -> V {
         let slots = self.get("recs_slots");
         let index = self.convert(entity, U32);
         let slot = self.index(slots, index);
@@ -131,16 +131,14 @@ impl Gen<'_> {
                     self.u64(0)
                 };
                 if self.has_composition_feedback() {
-                    let table = self.slot_table(entity);
                     let change = [
                         ("source", entity),
-                        ("table", table),
                         ("component", self.u32(u32::MAX.into())),
                         ("relation", resource),
                         ("removed", removed),
                         ("added", target),
                     ];
-                    self.check_feedback_composition(fresh, &change);
+                    self.composition_change(fresh, &change, Some(entity));
                 }
             }
             let mut args = vec![entity, target];
@@ -184,15 +182,13 @@ impl Gen<'_> {
             let found = self.ne(row, self.u32(0));
             self.check_feedback_membership(found, resource, target);
             if self.has_composition_feedback() {
-                let table = self.slot_table(entity);
                 let change = [
                     ("source", entity),
-                    ("table", table),
                     ("component", self.u32(u32::MAX.into())),
                     ("relation", resource),
                     ("removed", target),
                 ];
-                self.check_feedback_composition(found, &change);
+                self.composition_change(found, &change, Some(entity));
             }
             self.if_(found, |g| {
                 g.call(&format!("recs_remove_pair_{relation}"), &[row]);

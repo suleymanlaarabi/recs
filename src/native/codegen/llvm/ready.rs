@@ -154,7 +154,7 @@ impl Gen<'_> {
             let mut args = [word.v, self.bool(true).v];
             V {
                 v: LLVMBuildCall2(
-                    self.o.builder,
+                    self.builder(),
                     LLVMGlobalGetValueType(f),
                     f,
                     args.as_mut_ptr(),

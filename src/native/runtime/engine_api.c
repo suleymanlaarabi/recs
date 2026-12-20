@@ -167,7 +167,7 @@ typedef struct {
 } eng_mesh_run;
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
 ENG_API void eng_begin_meshes(void);
-ENG_API void eng_add_mesh(uint64_t id, eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
+ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
 // Patch the instances whose world pose changed since the last mesh pass.
 // False when only a full pass can apply the changes.
 ENG_API bool eng_patch_meshes(void);
@@ -194,4 +194,4 @@ ENG_API void eng_reset_tree(void);
 ENG_API void eng_parent(uint64_t id, uint64_t parent);
 ENG_API void eng_local(uint64_t id, eng_pose pose);
 ENG_API void eng_propagate(void);
-ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer);
+ENG_API const eng_pose *eng_world_pose(uint64_t id, uint8_t consumer);

@@ -2,7 +2,7 @@
 mod mutations;
 mod transitions;
 
-pub(super) use mutations::{Mutation, MutationEffect, MutationRoute, Mutations};
+pub(super) use mutations::{Mutation, MutationEffect, MutationRoute, Mutations, VersionMove};
 use transitions::Transition;
 
 use super::{ecs, layout, world};

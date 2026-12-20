@@ -114,7 +114,6 @@ impl Runner {
             .as_ref()
             .zip(compiler.as_deref())
             .and_then(|(cache, tools)| {
-                let recs = std::fs::read("/proc/self/exe").ok()?;
                 let mut files = Vec::new();
                 for file in source.files {
                     files.extend(file.start.to_le_bytes());
@@ -122,7 +121,6 @@ impl Runner {
                     files.extend(file.name.as_bytes());
                 }
                 let name = cache::key(&[
-                    &recs,
                     tools,
                     optimization.flag().as_bytes(),
                     &catch_up.map_or(0, NonZeroU32::get).to_le_bytes(),
@@ -159,6 +157,16 @@ impl Runner {
                 io::ErrorKind::InvalidInput,
                 "expected an executable unit",
             )));
+        }
+        if let (Some(cache), Some(tools)) = (Cache::open(), cache::compiler()) {
+            let key = unit.cache_key(&tools);
+            let path = if let Some(path) = cache.get(&key) {
+                path
+            } else {
+                let stage = Stage::new(cache.directory())?;
+                cache.insert(&key, &unit.stage(&stage)?)?
+            };
+            return self.execute(&path, arguments);
         }
         let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
         let file = unit.stage(&stage)?;

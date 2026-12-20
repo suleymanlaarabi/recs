@@ -103,10 +103,6 @@ impl Gen<'_> {
         self.runtime("memcmp", I32, &[PVOID, PVOID, size]);
         self.runtime("exit", VOID, &[I32]);
         self.runtime("atexit", I32, &[PVOID]);
-        for name in ["sin", "cos", "fmod"] {
-            self.runtime(name, F64, &[F64]);
-            self.runtime(&format!("{name}f"), F32, &[F32]);
-        }
         self.runtime("atan2", F64, &[F64, F64]);
         self.runtime("atan2f", F32, &[F32, F32]);
     }
@@ -194,21 +190,24 @@ impl Gen<'_> {
         let source = self.struct_ty("recs_read_source", &[("address", U64), ("size", SIZE)]);
         let small = self.array(source, 2);
         let psource = self.ptr(source);
-        let log = self.struct_ty(
-            "recs_read_log",
-            &[
-                ("sources", psource),
-                ("small", small),
-                ("buckets", PVOID),
-                ("count", SIZE),
-                ("capacity", SIZE),
-                ("bucket_count", SIZE),
-                ("epoch", U64),
-                ("memberships", PVOID),
-                ("membership_count", SIZE),
-                ("membership_capacity", SIZE),
-            ],
-        );
+        let fields = [
+            ("sources", psource),
+            ("small", small),
+            ("buckets", PVOID),
+            ("count", SIZE),
+            ("capacity", SIZE),
+            ("bucket_count", SIZE),
+            ("epoch", U64),
+            ("memberships", PVOID),
+            ("membership_count", SIZE),
+            ("membership_capacity", SIZE),
+        ];
+        let fields = if self.module.host.feedback.is_empty() {
+            &fields[..7]
+        } else {
+            &fields[..]
+        };
+        let log = self.struct_ty("recs_read_log", fields);
         let plog = self.ptr(log);
         self.extern_global("recs_active_reads", plog);
         self.runtime("recs_record_read", VOID, &[plog, PVOID, SIZE]);
@@ -227,13 +226,20 @@ impl Gen<'_> {
             &[plog, U64, U32, U64, PVOID, SIZE, SIZE],
         );
         self.runtime("recs_merge_reads", VOID, &[plog, plog]);
-        self.runtime("recs_include_reads", VOID, &[plog]);
+
         self.runtime("recs_drop_reads", VOID, &[plog]);
         self.runtime("recs_reads_membership", BOOL, &[plog, U64, U32, U64]);
         self.runtime("recs_ranges_overlap", BOOL, &[PVOID, SIZE, PVOID, SIZE]);
         if !self.module.host.scoped_projection_captures.is_empty() {
             self.global("recs_projection_capture", U32, None);
         }
+    }
+
+    pub(super) fn include_reads(&mut self, log: V) {
+        let active = self.get("recs_active_reads");
+        self.if_(self.truth(active), |g| {
+            g.call("recs_merge_reads", &[active, log]);
+        });
     }
 
     /// Record a dynamic read of `pointer` in the active read log.
@@ -256,6 +262,9 @@ impl Gen<'_> {
 
     /// Record a membership dependency in the active read log.
     pub(super) fn record_membership(&mut self, source: V, resource: V, target: V) {
+        if self.module.host.feedback.is_empty() {
+            return;
+        }
         let active = self.get("recs_active_reads");
         let some = self.ne(active, self.null(active.t));
         self.if_(some, |g| {
@@ -290,6 +299,9 @@ impl Gen<'_> {
                 g.call("recs_test_count", &[]);
             }
             g.temps(expr.temps.clone());
+            if let Some(dest) = g.frame().sret {
+                g.set_temporary(expr.result, Temporary::Place(dest));
+            }
             g.steps(expr.code.clone());
             let result = g.tv(expr.result);
             g.ret(Some(result));
@@ -525,26 +537,106 @@ impl Gen<'_> {
     }
 
     pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {
-        for index in range {
-            let ty = self.module.ty(Temp(index));
-            let ty = if self.module.views[index] {
-                let ty = self.rty(ty);
-                self.ptr(ty)
-            } else {
-                self.declaration(ty, self.module.references[index])
-            };
-            self.local(&format!("t{index}"), ty);
+        let start = range.start;
+        let items = range
+            .map(|index| {
+                let ty = self.module.ty(Temp(index));
+                let ty = if self.module.views[index] {
+                    let t = self.rty(ty);
+                    self.ptr(t)
+                } else {
+                    self.declaration(ty, self.module.references[index])
+                };
+                Temporary::Pending(ty)
+            })
+            .collect();
+        self.frame_mut().temps.push((start, items));
+    }
+
+    // Fused bodies can own several non-contiguous ranges of HIR temps.
+    fn temporary(&self, temp: Temp) -> Temporary {
+        *self
+            .frame()
+            .temps
+            .iter()
+            .rev()
+            .find_map(|(start, items)| items.get(temp.0.wrapping_sub(*start)))
+            .expect("declared temp")
+    }
+
+    fn set_temporary(&mut self, temp: Temp, value: Temporary) {
+        *self
+            .frame_mut()
+            .temps
+            .iter_mut()
+            .rev()
+            .find_map(|(start, items)| items.get_mut(temp.0.wrapping_sub(*start)))
+            .unwrap() = value;
+    }
+
+    fn temp_type(&self, temp: Temp) -> Ty {
+        match self.temporary(temp) {
+            Temporary::Pending(t)
+            | Temporary::Scalar(V { t, .. })
+            | Temporary::Place(L { t, .. }) => t,
         }
     }
 
-    /// The place of a temp.
-    pub(super) fn tp(&self, temp: Temp) -> L {
-        self.var(&format!("t{}", temp.0))
+    pub(super) fn put(&mut self, temp: Temp, v: V) {
+        let t = self.temp_type(temp);
+        if matches!(self.kind(t), Kind::Array(..) | Kind::Struct(_)) {
+            let dest = self.output_slot(temp);
+            self.assign(dest, v);
+        } else {
+            self.set_temporary(temp, Temporary::Scalar(self.convert(v, t)));
+        }
     }
 
-    /// The value of a temp.
+    fn put_constant(&mut self, temp: Temp, value: V) {
+        if self.indirect(value.t) {
+            let image = self.image_place(value);
+            self.set_temporary(temp, Temporary::Place(image));
+        } else {
+            self.put(temp, value);
+        }
+    }
+
+    fn assign_temp(&self, dest: L, input: Temp) {
+        if let Temporary::Place(src) = self.temporary(input)
+            && src.t == dest.t
+        {
+            self.copy(dest, src);
+        } else {
+            self.assign(dest, self.tv(input));
+        }
+    }
+
+    // Multi-definition results need a join slot. A scalar whose address
+    // is needed only for a particular operation spills at that use.
+    pub(super) fn output_slot(&mut self, temp: Temp) -> L {
+        match self.temporary(temp) {
+            Temporary::Place(p) => p,
+            Temporary::Pending(t) | Temporary::Scalar(V { t, .. }) => {
+                let p = self.temp(t);
+                self.set_temporary(temp, Temporary::Place(p));
+                p
+            }
+        }
+    }
+
+    pub(super) fn tp(&self, temp: Temp) -> L {
+        match self.temporary(temp) {
+            Temporary::Place(p) => p,
+            Temporary::Scalar(v) => self.spill(v),
+            Temporary::Pending(_) => panic!("undefined temp {}", temp.0),
+        }
+    }
+
     pub(super) fn tv(&self, temp: Temp) -> V {
-        self.load(self.tp(temp))
+        match self.temporary(temp) {
+            Temporary::Scalar(v) => v,
+            _ => self.load(self.tp(temp)),
+        }
     }
 
     /// The place of a local.
@@ -716,11 +808,11 @@ impl Gen<'_> {
                 Op::Literal(out, constant) => {
                     let ty = self.module.ty(*out);
                     let value = self.constant_value(constant, ty);
-                    self.store(self.tp(*out), value);
+                    self.put_constant(*out, value);
                 }
                 Op::Prepared(out, id) => {
                     let value = self.prepared(*id, self.module.ty(*out));
-                    self.store(self.tp(*out), value);
+                    self.put_constant(*out, value);
                 }
                 Op::Read { out, place, .. } => {
                     self.refresh_projection_read(*place, &mut refreshed);
@@ -735,18 +827,19 @@ impl Gen<'_> {
                         self.record_read(index, pointer, place.t);
                     }
                     if self.module.views[out.0] {
-                        self.store(self.tp(*out), pointer);
+                        self.put(*out, pointer);
+                    } else if matches!(self.kind(place.t), Kind::Struct(_) | Kind::Array(..)) {
+                        let target = self.output_slot(*out);
+                        self.copy(target, place);
+                        self.retain_value(ty, target);
                     } else {
-                        let value = self.load(place);
-                        let out = self.tp(*out);
-                        self.store(out, value);
-                        self.retain_value(ty, out);
+                        self.put(*out, self.load(place));
                     }
                 }
                 Op::Borrow(out, place, site) => {
                     let target = self.address(*place);
                     let pointer = self.addr(target);
-                    self.assign(self.tp(*out), pointer);
+                    self.put(*out, pointer);
                     let mode = if self.module.references[out.0] == Storage::Exclusive {
                         AccessMode::Write
                     } else {
@@ -782,7 +875,7 @@ impl Gen<'_> {
                     let base = self.tp(*base);
                     let member = self.member(base, &format!("m{}", field.index()));
                     let value = self.load(member);
-                    self.store(self.tp(*out), value);
+                    self.put(*out, value);
                     for raw in self.module.records[owner.index()].clone() {
                         if raw as usize != field.index() {
                             let ty = self.module.field_types[raw as usize];
@@ -812,14 +905,14 @@ impl Gen<'_> {
                         self.not(left_value)
                     };
                     let (out, result, left) = (*out, *result, *left);
+                    let dest = self.output_slot(out);
                     let right = right.clone();
                     let otherwise = otherwise.clone();
                     self.if_else(
                         condition,
                         |g| {
                             g.steps(right);
-                            let v = g.tv(result);
-                            g.assign(g.tp(out), v);
+                            g.assign_temp(dest, result);
                         },
                         |g| {
                             let alternative = if let Some((code, result)) = otherwise {
@@ -828,8 +921,7 @@ impl Gen<'_> {
                             } else {
                                 left
                             };
-                            let v = g.tv(alternative);
-                            g.assign(g.tp(out), v);
+                            g.assign_temp(dest, alternative);
                         },
                     );
                 }
@@ -851,11 +943,16 @@ impl Gen<'_> {
                         self.loan_argument(&mut values, *site, param);
                     }
                     let name = format!("f{}", func.index());
+                    if self.indirect(self.temp_type(*out)) {
+                        let dest = self.output_slot(*out);
+                        self.call_into(&name, &values, dest);
+                        continue;
+                    }
                     let result = self.call(&name, &values);
                     if self.module.ty(*out) == Type::Unit {
-                        self.assign(self.tp(*out), self.u8(0));
+                        self.put(*out, self.u8(0));
                     } else {
-                        self.store(self.tp(*out), result);
+                        self.put(*out, result);
                     }
                 }
                 Op::Print {
@@ -878,8 +975,13 @@ impl Gen<'_> {
                 }
                 Op::TakeIndex(out, base, index) => {
                     let i = self.tv(*index);
-                    let value = self.load(self.elem(self.tp(*base), i));
-                    self.store(self.tp(*out), value);
+                    let slot = self.elem(self.tp(*base), i);
+                    if matches!(self.kind(slot.t), Kind::Struct(_) | Kind::Array(..)) {
+                        let dest = self.output_slot(*out);
+                        self.copy(dest, slot);
+                    } else {
+                        self.put(*out, self.load(slot));
+                    }
                 }
                 Op::QueryRows {
                     out, query, index, ..
@@ -894,7 +996,7 @@ impl Gen<'_> {
                     self.fail_if(outside, "N111", "array index out of bounds", step.span);
                 }
                 Op::Array(out, range) => {
-                    let out = self.tp(*out);
+                    let out = self.output_slot(*out);
                     for (i, &item) in self.module.args[range.clone()].iter().enumerate() {
                         let v = self.tv(item);
                         let slot = self.elem(out, self.u32(i as u64));
@@ -906,7 +1008,7 @@ impl Gen<'_> {
                         unreachable!("verified array");
                     };
                     let length = self.module.layouts.arrays[id.index()].length;
-                    let out = self.tp(*out);
+                    let out = self.output_slot(*out);
                     let v = self.tv(*item);
                     self.range("i", U32, self.u32(0), self.u32(length.into()), |g| {
                         let i = g.get("i");
@@ -915,7 +1017,7 @@ impl Gen<'_> {
                 }
                 Op::Record(out, range) => {
                     let fields = &self.module.fields[range.clone()];
-                    let out = self.tp(*out);
+                    let out = self.output_slot(*out);
                     if fields.is_empty() {
                         self.assign(self.member(out, "unit"), self.u8(0));
                     }
@@ -925,8 +1027,7 @@ impl Gen<'_> {
                     }
                 }
                 Op::Bind(local, temp) => {
-                    let v = self.tv(*temp);
-                    self.assign(self.lp(local.index()), v);
+                    self.assign_temp(self.lp(local.index()), *temp);
                 }
                 Op::Store(place, temp) => {
                     let site = Site::Value(self.module.places[place.0].origin);
@@ -949,10 +1050,10 @@ impl Gen<'_> {
                         let state = self.var(&format!("recs_state_{machine}"));
                         let active = self.load(self.member(state, "active"));
                         let same = self.eq(active, self.u32((*variant).into()));
-                        self.store(self.tp(*out), same);
+                        self.put(*out, same);
                     } else {
                         let v = self.bool(*variant == 0);
-                        self.store(self.tp(*out), v);
+                        self.put(*out, v);
                     }
                 }
                 Op::Time(out, _, Some(system), _) => {
@@ -966,26 +1067,26 @@ impl Gen<'_> {
                     let late = self.le(deadline, next);
                     let since = self.sub(next, deadline);
                     let v = self.select(late, since, self.u64(0));
-                    self.store(self.tp(*out), v);
+                    self.put(*out, v);
                 }
                 Op::Time(out, elapsed, None, _) => {
                     let field = if *elapsed { "elapsed" } else { "delta" };
                     let v = self.get(&format!("recs_{field}"));
-                    self.store(self.tp(*out), v);
+                    self.put(*out, v);
                 }
                 Op::Observe(out, id) => {
                     if let Some(group) = self.module.host.row_observations.get(&id.index()) {
                         let row = self.get("recs_observed_row");
                         let v = self.load(self.arrow(row, &format!("pending_{group}")));
-                        self.assign(self.tp(*out), v);
+                        self.put(*out, v);
                     } else {
                         let group = self.module.host.changed[&id.index()];
                         let v = self.get(&format!("recs_eligible_{group}"));
-                        self.assign(self.tp(*out), v);
+                        self.put(*out, v);
                     }
                 }
                 Op::Derived(out, id, _) => self.load_derived(*out, *id),
-                Op::NoopCommand { out, .. } => self.assign(self.tp(*out), self.u64(0)),
+                Op::NoopCommand { out, .. } => self.put(*out, self.u64(0)),
                 Op::Command {
                     command,
                     out,
@@ -1006,7 +1107,7 @@ impl Gen<'_> {
                     self.request_transition(*machine, *variant, step.span)
                 }
                 Op::Stop => self.request_stop(),
-                Op::Drop(temp) => self.drop_value(self.module.ty(*temp), self.tp(*temp)),
+                Op::Drop(temp) => self.drop_temp(*temp),
                 Op::EndLocal(id) => {
                     let local = id.index();
                     if self.module.storage[local] == Storage::Value {
@@ -1028,7 +1129,7 @@ impl Gen<'_> {
     pub(super) fn request_stop(&mut self) {
         let stop = self.extern_global("recs_stop", I32);
         let one = self.i32(1);
-        let s = unsafe { llvm_sys::core::LLVMBuildStore(self.o.builder, one.v, stop.p) };
+        let s = unsafe { llvm_sys::core::LLVMBuildStore(self.builder(), one.v, stop.p) };
         unsafe { llvm_sys::core::LLVMSetVolatile(s, 1) };
     }
 
@@ -1037,7 +1138,7 @@ impl Gen<'_> {
         let parts = self.text_pieces(args);
         let n = self.size(args.len() as u64);
         let value = self.call("recs_join", &[parts, n, place]);
-        self.store(self.tp(out), value);
+        self.put(out, value);
         for &arg in args {
             self.drop_temp(arg);
         }
@@ -1064,7 +1165,7 @@ impl Gen<'_> {
         for &arg in args {
             self.drop_temp(arg);
         }
-        self.assign(self.tp(out), self.u8(0));
+        self.put(out, self.u8(0));
     }
 
     fn text_pieces(&mut self, args: &[Temp]) -> V {
@@ -1269,7 +1370,7 @@ impl Gen<'_> {
     }
 
     pub(super) fn drop_temp(&mut self, temp: Temp) {
-        if !self.module.views[temp.0] {
+        if !self.module.views[temp.0] && self.module.layouts.get(self.module.ty(temp)).owned {
             self.drop_value(self.module.ty(temp), self.tp(temp));
         }
     }
@@ -1462,6 +1563,12 @@ impl Gen<'_> {
     }
 
     pub(super) fn equality(&mut self, ty: Type, left: Temp, right: Temp) -> V {
+        if !matches!(ty, Type::Record(_) | Type::Array(_) | Type::String)
+            && !self.module.views[left.0]
+            && !self.module.views[right.0]
+        {
+            return self.eq(self.tv(left), self.tv(right));
+        }
         let place = |g: &mut Self, input: Temp| {
             if g.module.views[input.0] {
                 let p = g.tv(input);
@@ -1481,8 +1588,13 @@ impl Gen<'_> {
     }
 
     pub(super) fn prepared(&mut self, id: ConstantId, ty: Type) -> V {
-        let constant = &self.module.constants[id.index()];
-        self.constant_value(constant, ty)
+        let key = (id.index(), ty);
+        if let Some(&v) = self.ir.prepared.get(&key) {
+            return v;
+        }
+        let v = self.constant_value(&self.module.constants[id.index()], ty);
+        self.ir.prepared.insert(key, v);
+        v
     }
 
     pub(super) fn constant_value(&mut self, value: &Constant, ty: Type) -> V {
@@ -1533,11 +1645,31 @@ impl Gen<'_> {
         bytes: &[u8],
         read_only: bool,
     ) -> L {
+        self.table_image(name, element, bytes.into(), read_only)
+    }
+
+    pub(super) fn table_image(
+        &mut self,
+        name: &str,
+        element: Ty,
+        bytes: std::borrow::Cow<'_, [u8]>,
+        read_only: bool,
+    ) -> L {
         let size = self.size_of(element).max(1);
         let count = bytes.len() as u64 / size;
         let ty = self.array(element, count);
-        let init = self.const_bytes(bytes);
-        let place = self.global(name, ty, Some(init));
+        let place = if bytes.len() >= 4096 {
+            self.o.tables.borrow_mut().push(super::super::data::Table {
+                name: name.to_owned(),
+                align: self.align_of(element),
+                read_only,
+                bytes: bytes.into_owned(),
+            });
+            self.extern_global(name, ty)
+        } else {
+            let init = self.const_bytes(&bytes);
+            self.global(name, ty, Some(init))
+        };
         unsafe { llvm_sys::core::LLVMSetAlignment(place.p, self.align_of(element).max(1) as u32) };
         if read_only {
             self.constant(place);

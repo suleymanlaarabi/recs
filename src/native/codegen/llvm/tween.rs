@@ -436,7 +436,7 @@ impl Gen<'_> {
                                 g.truth(angle),
                                 |g| {
                                     let phase = g.mul(z, angle);
-                                    let sine = g.call("sin", &[phase]);
+                                    let sine = g.intrinsic(c"llvm.sin", phase);
                                     g.mul(sine, inv)
                                 },
                                 |_| z,

@@ -644,6 +644,10 @@ impl InstanceSet {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "native"),
+    allow(dead_code, reason = "shared frontend data used by native lowering")
+)]
 pub(crate) struct Tween {
     pub start: DeclId,
     pub tick: DeclId,
@@ -662,7 +666,7 @@ pub struct Ast<'source> {
     pub editor_clips: std::collections::HashMap<DeclId, (u64, usize)>,
     pub(crate) animations: Vec<DeclId>,
     pub(crate) tweens: Vec<Tween>,
-    pub(crate) curves: Vec<[f64;3]>,
+    pub(crate) curves: Vec<[f64; 3]>,
     pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
     pub(crate) ui_sites: Vec<Span>,
     pub(crate) ui_sources: std::collections::HashSet<Symbol>,

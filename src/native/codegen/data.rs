@@ -115,3 +115,82 @@ impl<'a> Encoder<'a> {
         }
     }
 }
+
+pub(super) struct Table {
+    pub name: String,
+    pub align: u64,
+    pub read_only: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// Keep the input tables until staging so a concurrent cache eviction is harmless.
+pub(super) struct DataObject {
+    pub key: String,
+    tables: Vec<Table>,
+}
+
+impl DataObject {
+    pub fn prepare(tables: Vec<Table>) -> Self {
+        use super::{Stage, cache};
+        let mut layout = String::from("x86_64-data-1");
+        for t in &tables {
+            use std::fmt::Write;
+            write!(layout, "/{}/{}/{}", t.name, t.align, t.read_only).unwrap();
+        }
+        let mut parts = vec![layout.as_bytes()];
+        parts.extend(tables.iter().map(|t| t.bytes.as_slice()));
+        let key = cache::key(&parts) + ".data.o";
+        let data = Self { key, tables };
+        if let Some(cache) = cache::Cache::open()
+            && cache.get(&data.key).is_none()
+            && let Ok(stage) = Stage::new(cache.directory())
+        {
+            let path = stage.0.join("data.o");
+            if write(&data.tables, &path).is_ok() {
+                let _ = cache.insert(&data.key, &path);
+            }
+        }
+        data
+    }
+
+    pub fn stage(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(cache) = super::cache::Cache::open()
+            && let Some(src) = cache.get(&self.key)
+            && std::fs::hard_link(src, path).is_ok()
+        {
+            return Ok(());
+        }
+        write(&self.tables, path)
+    }
+}
+
+/// Plain target bytes have no relocations. Stream them independently of LLVM.
+pub(super) fn write(tables: &[Table], path: &std::path::Path) -> std::io::Result<()> {
+    use object::{
+        Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope,
+        write::{Object, StandardSection, Symbol, SymbolSection},
+    };
+    let mut elf = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    for table in tables {
+        let section = elf.section_id(if table.read_only {
+            StandardSection::ReadOnlyData
+        } else {
+            StandardSection::Data
+        });
+        let value = elf.append_section_data(section, &table.bytes, table.align);
+        elf.add_symbol(Symbol {
+            name: table.name.as_bytes().to_vec(),
+            value,
+            size: table.bytes.len() as u64,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        });
+    }
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    elf.write_stream(&mut out)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::io::Write::flush(&mut out)
+}

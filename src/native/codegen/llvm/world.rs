@@ -73,7 +73,7 @@ impl Gen<'_> {
             } else {
                 U32
             };
-            self.table_global("recs_locations", element, &bytes, true);
+            self.table_image("recs_locations", element, bytes.into(), true);
         }
         for (index, route) in used.routes.iter().enumerate() {
             if let Some((route, address)) = route {
@@ -120,7 +120,7 @@ impl Gen<'_> {
         }
         let mut data = Vec::new();
         if bytes(&data::Encoder::new(self.module), &mut data).is_some() {
-            return self.table_global(name, element, &data, read_only);
+            return self.table_image(name, element, data.into(), read_only);
         }
         let mut items = Vec::with_capacity(len);
         for row in 0..len {
@@ -183,7 +183,7 @@ impl Gen<'_> {
         data::fill_rows(&mut bytes, 8, |row, bytes| {
             bytes.copy_from_slice(&world.location(entities[row]).handle().to_le_bytes());
         });
-        self.table_global(name, U64, &bytes, read_only)
+        self.table_image(name, U64, bytes.into(), read_only)
     }
 
     pub(super) fn world_constructor(&mut self) -> bool {

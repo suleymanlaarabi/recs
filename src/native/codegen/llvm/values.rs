@@ -1,7 +1,11 @@
 use super::*;
 
 impl Object {
-    pub(super) fn bytes(&self, text: &str) -> Value {
+    pub(super) fn bytes(&self, text: &[u8]) -> Value {
+        let mut strings = self.strings.borrow_mut();
+        if let Some(&v) = strings.get(text) {
+            return v;
+        }
         unsafe {
             let bytes =
                 LLVMConstStringInContext2(self.context, text.as_ptr().cast(), text.len(), 0);
@@ -9,6 +13,8 @@ impl Object {
             LLVMSetInitializer(global, bytes);
             LLVMSetGlobalConstant(global, 1);
             LLVMSetLinkage(global, LLVMLinkage::LLVMPrivateLinkage);
+            LLVMSetUnnamedAddress(global, llvm_sys::LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
+            strings.insert(text.to_vec(), global);
             global
         }
     }
@@ -50,11 +56,10 @@ impl Object {
                     values.push(self.number(8, 0));
                 }
                 Ok(unsafe {
-                    LLVMConstStructInContext(
-                        self.context,
+                    LLVMConstNamedStruct(
+                        self.records[owner.index()],
                         values.as_mut_ptr(),
                         values.len() as u32,
-                        0,
                     )
                 })
             }
@@ -100,7 +105,7 @@ impl Object {
             Constant::F64(n) => return Ok(unsafe { LLVMConstReal(self.scalar(ty)?, *n) }),
             Constant::String(text) => unsafe {
                 let mut fields = [
-                    self.bytes(text),
+                    self.bytes(text.as_bytes()),
                     self.number(64, text.len() as u64),
                     LLVMConstNull(LLVMPointerTypeInContext(self.context, 0)),
                 ];

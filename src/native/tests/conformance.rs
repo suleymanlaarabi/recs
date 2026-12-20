@@ -250,7 +250,7 @@ system End in Startup after Remove {
             if mutation.add && previous.is_empty() {
                 assert_eq!(mutation.routes.len(), 1);
                 assert_eq!(selectors, 0);
-                assert!(mutation.routes[0].bound && body.contains("recs_migrate"));
+                assert!(mutation.routes[0].bound && body.contains("recs_typed_migrate_"));
             } else {
                 assert_eq!(selectors, 1);
                 if !mutation.add {

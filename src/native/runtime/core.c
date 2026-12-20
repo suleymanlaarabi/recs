@@ -24,7 +24,7 @@
 #include "text_piece.c"
 
 // Zero for programs without cadences: they reject --report-lag.
-RECS_API uint32_t recs_max_catch_up;
+extern const uint32_t recs_max_catch_up;
 #define RECS_MAX_CATCH_UP recs_max_catch_up
 
 #include "host_options.c"
@@ -44,6 +44,7 @@ RECS_API uint32_t recs_max_catch_up;
 #include "transition_limit.c"
 
 // Layouts the generated code relies on.
+_Static_assert(sizeof(recs_read_log) == 80 && sizeof(recs_feedback_log) == 104, "read logs");
 _Static_assert(sizeof(recs_options) == 24 && offsetof(recs_options, report_lag) == 17, "options");
 _Static_assert(sizeof(recs_timer) == 48 && offsetof(recs_timer, site) == 40, "timer");
 _Static_assert(sizeof(recs_deadlines) == 16, "deadlines");
@@ -55,13 +56,4 @@ RECS_API void recs_sort_notices(recs_row_notices *log)
 {
     if (log->count > 1)
         qsort(log->items, log->count, sizeof(*log->items), recs_compare_row_notices);
-}
-#include "row_observation_index.c"
-RECS_API size_t recs_row_bucket(uint64_t entity, const uint64_t *targets,
-                                size_t width, size_t mask)
-{
-    uint64_t hash = recs_observation_mix(entity);
-    for (size_t i = 0; i < width; ++i)
-        hash = recs_observation_mix(hash + targets[i]);
-    return hash & mask;
 }

@@ -4,6 +4,7 @@ mod facts;
 mod flow;
 mod schedule;
 mod values;
+#[cfg(feature = "native")]
 pub(crate) use flow::scope_intervals;
 
 use std::{fmt, ops::Range};
