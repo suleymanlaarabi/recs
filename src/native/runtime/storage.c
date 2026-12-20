@@ -1,9 +1,9 @@
-static __attribute__((cold, noreturn)) void recs_storage_error(const char *site)
+RECS_API __attribute__((cold, noreturn)) void recs_storage_error(const char *site)
 {
     recs_fail("N107", site, "world storage capacity exhausted");
 }
 
-static __attribute__((cold, noinline)) void *recs_grow(
+RECS_API __attribute__((cold, noinline)) void *recs_grow(
     void *base, const void *image, size_t used, size_t capacity, const char *site)
 {
     const bool from_image = base == image;
@@ -22,7 +22,7 @@ static __attribute__((cold, noinline)) void *recs_grow(
             (size_t)(capacity) * sizeof(*(base)), (site)) \
         : (recs_storage_error(site), NULL))
 
-static inline size_t recs_capacity(size_t capacity, size_t needed, size_t limit)
+RECS_API size_t recs_capacity(size_t capacity, size_t needed, size_t limit)
 {
     size_t next = capacity > limit / 2 ? limit : capacity * 2;
     if (next < 16 && limit >= 16)

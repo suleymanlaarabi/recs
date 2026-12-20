@@ -1,4 +1,3 @@
-#if UI_ROWS
 // Two AVL indexes share a dense pool. Slot zero is the empty subtree.
 // Index 0 maps generation-aware keys to entries. Index 1 orders them for
 // presentation and stores subtree sizes for rank and range selection.
@@ -484,4 +483,3 @@ ENG_API void ui_rows_attach(uint64_t row)
     g->live[g->used++] = (ui_realized){entry->key, row, g->next - 1};
     ++g->read;
 }
-#endif

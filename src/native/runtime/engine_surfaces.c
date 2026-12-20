@@ -8,7 +8,6 @@ static eng_vec eng_tint(eng_color c)
     return (eng_vec){eng_linear(c.r), eng_linear(c.g), eng_linear(c.b)};
 }
 
-#if ENG_EFFECTS & 8
 typedef struct {
     eng_surface_color center, axis_x, axis_z, eye;
     float waves[4];
@@ -56,9 +55,7 @@ ENG_API void eng_add_water(uint64_t id, eng_pose pose, uint64_t layers, eng_colo
         }
     };
 }
-#endif
 
-#if ENG_EFFECTS & 16
 typedef struct { eng_vec p; uint32_t ms; } eng_sample;
 typedef struct {
     uint64_t id, layers;
@@ -130,9 +127,7 @@ static void eng_sample_trail(eng_trail *t)
         if (t->count < 32) ++t->count;
     }
 }
-#endif
 
-#if ENG_EFFECTS & 32
 typedef struct {
     eng_surface_color origin, travel, tint;
     float size, end_size, lifetime, seed;
@@ -207,58 +202,57 @@ static void eng_draw_particles(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass
         SDL_DrawGPUPrimitives(pass,96u>>level,counts[level],0,0);
     }
 }
-#endif
 
 ENG_API void eng_reset_surfaces(void)
 {
-#if ENG_EFFECTS & 32
+    if (ENG_EFFECTS & 32) {
     eng_emitter_count = 0;
-#endif
-#if ENG_EFFECTS & 8
+    }
+    if (ENG_EFFECTS & 8) {
     eng_water_count = 0;
-#endif
-#if ENG_EFFECTS & 16
+    }
+    if (ENG_EFFECTS & 16) {
     eng_old_trails = eng_trail_count;
     eng_trail_count = 0;
-#endif
+    }
 }
 
 static bool eng_has_surfaces(void)
 {
-#if ENG_EFFECTS & 32
+    if (ENG_EFFECTS & 32) {
     if (eng_emitter_count) return true;
-#endif
-#if ENG_EFFECTS & 8
+    }
+    if (ENG_EFFECTS & 8) {
     if (eng_water_count) return true;
-#endif
-#if ENG_EFFECTS & 16
+    }
+    if (ENG_EFFECTS & 16) {
     if (eng_trail_count) return true;
-#endif
+    }
     return false;
 }
 
 ENG_API void eng_sample_surfaces(uint64_t simulation)
 {
     eng_surface_time = simulation * 1e-9;
-#if ENG_EFFECTS & 16
+    if (ENG_EFFECTS & 16) {
     eng_surface_ms = (uint32_t)(simulation / 1000000);
     for (size_t i = 0; i < eng_trail_count; ++i)
         eng_sample_trail(&eng_trails[i]);
-#endif
+    }
 }
 
 static void eng_free_surfaces(void)
 {
-#if ENG_EFFECTS & 32
+    if (ENG_EFFECTS & 32) {
     free(eng_emitters);
-#endif
+    }
     if (eng_surface_sampler) SDL_ReleaseGPUSampler(eng_device, eng_surface_sampler);
-#if ENG_EFFECTS & 8
+    if (ENG_EFFECTS & 8) {
     free(eng_waters);
-#endif
-#if ENG_EFFECTS & 16
+    }
+    if (ENG_EFFECTS & 16) {
     free(eng_trails);
-#endif
+    }
 }
 
 static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo target,
@@ -276,7 +270,7 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
     eng_frustum frustum = eng_view_frustum(view);
     SDL_GPUTextureSamplerBinding binding = {depth,eng_surface_sampler};
-#if ENG_EFFECTS & 8
+    if (ENG_EFFECTS & 8) {
     features &= ENG_LOCAL_LIGHTS | ENG_SHADOWS;
     SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format,false,ENG_WATER+features));
     eng_bind_effects(commands,pass,view,effects,features,x,y,encode);
@@ -297,8 +291,8 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
         SDL_PushGPUVertexUniformData(commands,1,u,sizeof(*u));
         SDL_DrawGPUPrimitives(pass,2*(u->cols+1),u->rows,0,0);
     }
-#endif
-#if ENG_EFFECTS & 16
+    }
+    if (ENG_EFFECTS & 16) {
     SDL_BindGPUGraphicsPipeline(pass,eng_get_pipeline(format,false,ENG_RIBBON));
     SDL_BindGPUFragmentSamplers(pass,0,&binding,1);
     SDL_PushGPUFragmentUniformData(commands,0,(float[4]){encode,(float)fmod(eng_surface_time,125.66370614)},16);
@@ -328,7 +322,7 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
             float elapsed = (eng_surface_ms-prev.ms)*0.001f;
             float speed = sqrtf(eng_distance2(p,prev.p))/fmaxf(elapsed,0.001f);
             u.style[3] = fminf(1,0.13f+0.24f*speed*speed);
-#if ENG_EFFECTS & 8
+            if (ENG_EFFECTS & 8) {
             // Upper sheets take precedence at pool and canal elevations.
             for (size_t j = eng_water_count; j; --j) {
                 eng_water *water = &eng_waters[j-1];
@@ -344,7 +338,7 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
                     break;
                 }
             }
-#endif
+            }
         }
         unsigned n = 0;
         if (eng_distance2(t->ring[t->head].p,p) > 1e-10f &&
@@ -361,9 +355,9 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
         SDL_PushGPUVertexUniformData(commands,1,&u,80+n*16);
         SDL_DrawGPUPrimitives(pass,(n-1)*(t->foam ? 60 : 6),1,0,0);
     }
-#endif
-#if ENG_EFFECTS & 32
+    }
+    if (ENG_EFFECTS & 32) {
     eng_draw_particles(commands,pass,view,&frustum,binding,encode,format);
-#endif
+    }
     SDL_EndGPURenderPass(pass);
 }

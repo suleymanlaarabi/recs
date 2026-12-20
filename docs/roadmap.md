@@ -17,12 +17,12 @@ The four phases are sequential. Each phase is complete when its exit criteria pa
     → ECS IR with queries, commands, scheduling and publication
     → ECS transformations and storage selection
     → verified low-level RECS IR with typed memory operations and explicit checks
-    → readable C11 source with the required C runtime services
-    → GCC compilation to a native object
-    → GCC driver links the native executable
+    → verified LLVM IR and optimization passes
+    → Linux x86-64 ELF object in memory
+    → Clang driver and LLD link the native executable
 ```
 
-Rust implements the frontend, ECS analysis, lowering and test oracle. A private code generation interface takes a verified low-level RECS module and a target configuration. The C backend emits a standalone translation unit. The GCC driver preprocesses a large unit once, splits it into units that compile in parallel and links them. Clang is optional for LLVM IR inspection. RECS owns storage, checks, schedule, publication and specialization decisions.
+Rust implements the frontend, ECS analysis, lowering and test oracle. The LLVM emitter consumes the verified storage, scheduling, binding and publication plans. The compiler embeds fixed runtime archives built once with Clang. See [the LLVM migration record](llvm.md) for the current toolchain and verification status. Earlier GCC measurements below describe the previous backend.
 
 The existing Rust package contains the compiler. Its `codegen` module owns C emission and the toolchain driver. The `runtime` sources provide reusable C services. Include service fragments based on program effects, so a generated file carries the implementation it needs.
 
@@ -115,16 +115,16 @@ Scene ergonomics, driven by the Port Soleil rewrite:
 
 ## Phase 2 — Produce the first native program through C
 
-Compile and run a simple sequential ECS world end to end. See the [GCC acceptance script](../tests/support/native-acceptance.sh).
+Compile and run a simple sequential ECS world end to end. See the [native verification record](llvm.md).
 
 ### 2.1. C code generation and native toolchain
 
-- [x] Verify the Linux x86-64 target and GCC toolchain with a smoke program. Document the reference version, compile and link commands, and clean build procedure.
+- [x] Verify the Linux x86-64 target and LLVM toolchain with a smoke program. Document the reference version, compile and link commands, and clean build procedure.
 - [x] Lower the verified HIR and ECS IR to typed low-level RECS IR with explicit evaluation order, control flow, memory operations, lifetime boundaries and residual checks. Verify the lowered module before emission.
-- [x] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement in generated C. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
+- [x] Compute sizes, alignments, field offsets and strides for the target C ABI during lowering. Verify layout agreement with LLVM target data. Pass typed operands, bound columns or explicit sizes and alignments to helpers.
 - [x] Emit readable C11 for arithmetic, branches, loops, calls, returns, fields, globals, records, strings and required checks. Include the C runtime services selected by whole-program effects. Keep compiler layout tables and type registration out of execution.
 - [x] Lower enums to one byte and `match` to compare chains, with the last arm of a complete enum match taken without a test. Store arrays inline. Omit index checks proved by an enum or a narrow unsigned index.
-- [x] Emit standalone `.c`, `.o` and native executables. Invoke GCC with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
+- [x] Emit `.ll`, `.o` and native executables. Invoke the linker with structured arguments and surface missing tools, compiler failures and linker failures distinctly.
 
 - [x] Lower output calls to typed writes. Reuse interpolation formatting and emit the output service only for reachable calls. Compare native output bytes with the oracle and check source diagnostics for failed output.
 
@@ -140,20 +140,20 @@ Compile and run a simple sequential ECS world end to end. See the [GCC acceptanc
 
 ### 2.3. Tools, oracle and acceptance
 
-- [x] Add `recs build`, `recs run`, `--emit=c`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
+- [x] Add `recs build`, `recs run`, `--emit=llvm-ir`, `--emit=obj`, `--tick-period D` and `--ticks N`. The executable accepts the clock options. Finite runs advance virtual time without waiting.
 - [x] Bake fixed scene links and world poses. Test native parent movement, rotated and scaled offsets, leaf updates, reparenting and idle propagation counts.
-- [x] Build graphical executables through GCC with SDL3 and embedded Vulkan shaders. Keep the display out of virtual runs.
+- [x] Build graphical executables through LLVM with SDL3 and embedded Vulkan shaders. Keep the display out of virtual runs.
 - [x] Keep fixed scene templates and proved finite `f32` pose expressions compact. Cull rectangular index ranges before producing root poses, upload visible cells per view, and reuse visibility until invalidated. Test lines, surfaces, volumes, and prefab children at up to one billion roots.
 - [ ] Extend the proof and template coverage to additional typed expressions and hierarchies. Compare every supported form with the expanded reference and retain a bounded fallback when proof fails.
 - [x] Interpret the ECS IR in a sequential Rust test oracle. Compare native snapshots by stable identities, and compare transition, reaction and deadline traces with injected time. Cover zero ticks, early stop, absent access, invalid handles and fatal diagnostics.
-- [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect generated C and optimized GCC machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
+- [x] Measure startup, dense scans, point access and assignment against direct Rust with the same layout, data, checks and effects. Inspect LLVM IR and optimized machine code, including helper bodies. Confirm typed stores, omission of unused services and absence of per-row invariant resolution, type-property lookup and traversal allocation.
 
 ### Exit criteria
 
 - [x] A dedicated example with components, prefabs, entities, queries, functions and systems compiles and runs. It demonstrates state, derivation, reaction and a native deadline.
 - [x] Native and oracle states and traces agree for order-insensitive fixtures in `-O0` and `-O3`. Required dynamic checks and precise source diagnostics survive both modes.
 - [x] Generated code passes the inspection and benchmark criteria. Correct avoidable overhead and document reproducible differences from direct Rust.
-- [x] The native toolchain is reproducible in a clean GCC environment. The emitted C file recompiles independently with the documented command.
+- [x] The standalone object links independently with the documented Clang and LLD command.
 
 ## Phase 3 — Cover all ECS semantics of the RFC
 
@@ -310,7 +310,7 @@ rejected effects.
 - [x] Share adjacent entity probes, specialize mixed scans, index dense immutable searches and reuse static mesh runs. Check moving ancestors and changed output offsets. Compare the city and an isolated traffic kernel with release builds.
 
 - [x] Use the typed baseline from phases 2 and 3. Specialize queries, functions and migration kernels further when proved filters, columns, effects or compositions remove work. Share typed kernels with bound parameters where variants offer little benefit.
-- [x] Verify component mutation routes before C emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code.
+- [x] Verify component mutation routes before LLVM emission. Bind a source table when a publication queues one mutation per distinct scan entity. When several tables are possible, dispatch once and reuse cached edges for runtime tables. Check known and runtime-discovered transitions against the oracle and inspect GCC machine code.
 - [x] Remove unused code, components, fields, events and `changed` tracking when their absence changes no observable effect.
 - [x] Specialize version storage for fixed initial columns and unobserved static tables. Publish one version for a single unconditional store in a straight-line scan of one fixed table. Keep row history for uncertain transitions.
 - [x] Implement AoS, SoA and hybrid layouts with a consistent internal ABI. Choose the layout from accesses and a measurable cost model.
@@ -346,7 +346,7 @@ sparse invalidation after multiple writes or structural changes.
 ### 4.3. Native optimization and observability
 
 - [x] Bind scan fusion, state dispatch and feedback routes in the verified execution plan. Carry required native function inlining through the verified function signature.
-- [ ] Configure GCC optimization flags for the supported build modes. Preserve the language's numeric and effect semantics.
+- [ ] Configure LLVM optimization pipelines for the supported build modes. Preserve the language's numeric and effect semantics.
 - [ ] Expose vectorizable loops with regular accesses and handle loop tails correctly.
 - [ ] Prove and remove redundant checks, such as the underflow risk in `hp.value -= min(hp.value, hit.damage)`. Check direct accesses, checks hoisted out of loops and dynamic cases that keep them in the IR or machine code.
 - [ ] Carry proved alias, alignment and range facts into C code. Emit assumptions only where their preconditions hold, and verify their effect in machine code.
@@ -376,7 +376,7 @@ sparse invalidation after multiple writes or structural changes.
 - [x] Validate particle emitter parameters and check world-space extraction with opaque scene geometry.
 - [ ] Compare engine publication, extraction and upload costs against matched direct C/SDL scenes with one and two windows. Record compiler time, binary size, CPU and GPU costs, and confirm omission of unused SDL and input services.
 
-- [ ] Measure parsing, analysis, ECS transformations, C emission, GCC compilation and linking separately.
+- [ ] Measure parsing, analysis, ECS transformations, IR emission, LLVM optimization and object generation and linking separately.
 - [ ] Measure tick time, throughput, latency, memory, allocations and binary size on identical workloads.
 - [ ] Cover dense scans, point accesses, relations, structural mutations, colliding events and mixed worlds, at several sizes up to millions of entities.
 - [ ] Separate cold table and transition creation from steady scans, point writes, replacement, insertion, removal and cleanup. Vary live entities, touched columns and unused declarations independently. Check that unused declarations add no execution work. Record time and allocations per operation, cycles, branch misses and cache misses where available. Report the impact on compilation time and executable size.

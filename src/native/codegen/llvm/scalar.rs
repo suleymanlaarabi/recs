@@ -1,0 +1,347 @@
+//! Checked arithmetic, conversions and builtins.
+use super::cg::*;
+use super::{EMPTY, Gen, Object};
+use crate::ir::{Builtin, Type};
+use crate::native::low::{CastBounds, Guard, Scalar, Temp};
+use crate::source::Span;
+use crate::syntax::ast::{Binary, Unary};
+use llvm_sys::{LLVMIntPredicate::*, LLVMRealPredicate::*, core::*};
+
+impl Gen<'_> {
+    pub(super) fn scalar(&mut self, out: Temp, scalar: Scalar, guard: Guard, span: Span) {
+        let ty = self.module.ty(out);
+        let result = match scalar {
+            Scalar::Unary(op, arg) => {
+                let value = self.tv(arg);
+                if guard == Guard::Overflow {
+                    let zero = self.zero(value.t);
+                    self.overflow(Binary::Subtract, zero, value, span)
+                } else {
+                    match op {
+                        Unary::Not => self.not(value),
+                        Unary::Negate => {
+                            let negated = self.neg(value);
+                            self.convert(negated, value.t)
+                        }
+                        _ => unreachable!("verified scalar"),
+                    }
+                }
+            }
+            Scalar::Binary(op, left, right) => {
+                let operand = self.module.ty(left);
+                let result = if matches!(op, Binary::Equal | Binary::NotEqual) {
+                    let equal = self.equality(operand, left, right);
+                    if op == Binary::NotEqual {
+                        self.not(equal)
+                    } else {
+                        equal
+                    }
+                } else {
+                    let a = self.tv(left);
+                    let b = self.tv(right);
+                    self.binary(op, operand, a, b, guard, span)
+                };
+                self.drop_temp(right);
+                self.drop_temp(left);
+                result
+            }
+            Scalar::Cast(arg) => {
+                let value = self.tv(arg);
+                if let Guard::Conversion(bounds) = guard {
+                    self.check_cast(value, bounds, span);
+                }
+                let target = self.rty(ty);
+                self.cast(value, target)
+            }
+            Scalar::Builtin(op, arg, extra, third) => {
+                let x = self.tv(arg);
+                let y = extra.map(|t| self.tv(t));
+                let z = third.map(|t| self.tv(t));
+                self.builtin(op, ty, x, y, z, span)
+            }
+        };
+        self.assign(self.tp(out), result);
+    }
+
+    pub(super) fn overflow(&mut self, op: Binary, a: V, b: V, span: Span) -> V {
+        let signed = matches!(self.kind(a.t), Kind::Int(_, true));
+        let name = match (op, signed) {
+            (Binary::Add, true) => c"llvm.sadd.with.overflow",
+            (Binary::Add, false) => c"llvm.uadd.with.overflow",
+            (Binary::Subtract, true) => c"llvm.ssub.with.overflow",
+            (Binary::Subtract, false) => c"llvm.usub.with.overflow",
+            (_, true) => c"llvm.smul.with.overflow",
+            (_, false) => c"llvm.umul.with.overflow",
+        };
+        let b = self.convert(b, a.t);
+        unsafe {
+            let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
+            let mut raw = self.raw(a.t);
+            let intrinsic = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut raw, 1);
+            let mut args = [a.v, b.v];
+            let pair = LLVMBuildCall2(
+                self.o.builder,
+                LLVMGlobalGetValueType(intrinsic),
+                intrinsic,
+                args.as_mut_ptr(),
+                2,
+                EMPTY,
+            );
+            let failed = V {
+                v: LLVMBuildExtractValue(self.o.builder, pair, 1, EMPTY),
+                t: BOOL,
+            };
+            self.fail_if(failed, "N101", "integer overflow", span);
+            V {
+                v: LLVMBuildExtractValue(self.o.builder, pair, 0, EMPTY),
+                t: a.t,
+            }
+        }
+    }
+
+    fn binary(&mut self, op: Binary, ty: Type, a: V, b: V, guard: Guard, span: Span) -> V {
+        use Binary::*;
+        if guard == Guard::Overflow {
+            return self.overflow(op, a, b, span);
+        }
+        if let Guard::Division { signed_min } = guard {
+            let zero = self.zero(b.t);
+            let failed = self.eq(b, zero);
+            self.fail_if(failed, "N102", "division by zero", span);
+            if let Some(bits) = signed_min {
+                let minus = self.int(b.t, -1);
+                let min = self.int(a.t, -(1i128 << (bits - 1)));
+                let x = self.eq(b, minus);
+                let y = self.eq(a, min);
+                let failed = self.band(x, y);
+                self.fail_if(failed, "N101", "integer overflow", span);
+            }
+        }
+        let float = matches!(ty, Type::Float { .. });
+        let result = match op {
+            Add => self.add(a, b),
+            Subtract => self.sub(a, b),
+            Multiply => self.mul(a, b),
+            Divide => self.div(a, b),
+            Remainder => self.rem(a, b),
+            Less => return self.lt(a, b),
+            LessEqual => return self.le(a, b),
+            Greater => return self.gt(a, b),
+            GreaterEqual => return self.ge(a, b),
+            And | Or | Equal | NotEqual => unreachable!("handled by the caller"),
+        };
+        if float {
+            result
+        } else {
+            self.convert(result, a.t)
+        }
+    }
+
+    fn check_cast(&mut self, arg: V, bounds: CastBounds, span: Span) {
+        let b = self.o.builder;
+        let failed = match bounds {
+            CastBounds::Float {
+                lower,
+                inclusive,
+                upper_power,
+                ..
+            } => unsafe {
+                // Ordered comparisons reject NaN and both infinities.
+                let raw = self.raw(arg.t);
+                let pred = if inclusive { LLVMRealOGE } else { LLVMRealOGT };
+                let low = LLVMBuildFCmp(b, pred, arg.v, LLVMConstReal(raw, lower as f64), EMPTY);
+                let max = LLVMConstReal(raw, 2f64.powi(upper_power.into()));
+                let high = LLVMBuildFCmp(b, LLVMRealOLT, arg.v, max, EMPTY);
+                let inside = LLVMBuildAnd(b, low, high, EMPTY);
+                V {
+                    v: LLVMBuildNot(b, inside, EMPTY),
+                    t: BOOL,
+                }
+            },
+            CastBounds::Integer {
+                below,
+                above,
+                signed_input,
+            } => unsafe {
+                let raw = self.raw(arg.t);
+                let mut failed = self.o.number(1, 0);
+                if let Some(min) = below {
+                    let pred = if signed_input { LLVMIntSLT } else { LLVMIntULT };
+                    failed = LLVMBuildICmp(b, pred, arg.v, Object::integer(raw, min as u64), EMPTY);
+                }
+                if let Some(max) = above {
+                    let pred = if signed_input { LLVMIntSGT } else { LLVMIntUGT };
+                    let high = LLVMBuildICmp(b, pred, arg.v, Object::integer(raw, max), EMPTY);
+                    failed = LLVMBuildOr(b, failed, high, EMPTY);
+                }
+                V { v: failed, t: BOOL }
+            },
+        };
+        self.fail_if(failed, "N103", "numeric conversion out of range", span);
+    }
+
+    fn builtin(
+        &mut self,
+        op: Builtin,
+        ty: Type,
+        x: V,
+        y: Option<V>,
+        z: Option<V>,
+        span: Span,
+    ) -> V {
+        let float = matches!(ty, Type::Float { .. });
+        let narrow = ty == (Type::Float { bits: 32 });
+        let target = self.rty(ty);
+        match op {
+            Builtin::Clamp => {
+                let low = y.expect("verified lower bound");
+                let high = z.expect("verified upper bound");
+                let above = self.gt(x, high);
+                let capped = self.select(above, high, x);
+                let below = self.lt(x, low);
+                let v = self.select(below, low, capped);
+                self.convert(v, target)
+            }
+            Builtin::Hash | Builtin::Rand01 => {
+                let mut n = self.convert(x, U32);
+                for (shift, multiplier) in [(16, 0x7feb352d), (15, 0x846ca68b), (16, 1)] {
+                    let top = self.shr(n, self.u32(shift));
+                    n = self.arith(Arith::Xor, n, top);
+                    if multiplier != 1 {
+                        n = self.mul(n, self.u32(multiplier));
+                    }
+                }
+                if op == Builtin::Hash {
+                    return n;
+                }
+                let fraction = self.shr(n, self.u32(9));
+                let fraction = self.cast(fraction, F32);
+                self.mul(fraction, self.f32(2f32.powi(-23)))
+            }
+            Builtin::Abs if let Type::Int { signed: true, bits } = ty => {
+                let min = self.int(x.t, -(1i128 << (bits - 1)));
+                let failed = self.eq(x, min);
+                self.fail_if(failed, "N101", "integer overflow", span);
+                let zero = self.zero(x.t);
+                let negative = self.lt(x, zero);
+                let negated = self.neg(x);
+                let negated = self.convert(negated, x.t);
+                self.select(negative, negated, x)
+            }
+            Builtin::Abs if !float => x,
+            Builtin::Sin | Builtin::Cos | Builtin::Atan2 => {
+                let name = match op {
+                    Builtin::Sin => "sin",
+                    Builtin::Cos => "cos",
+                    _ => "atan2",
+                };
+                let name = if narrow {
+                    format!("{name}f")
+                } else {
+                    name.into()
+                };
+                let mut args = vec![x];
+                args.extend(y);
+                self.call(&name, &args)
+            }
+            Builtin::Floor | Builtin::Fract => {
+                let floor = self.floor(x);
+                if op == Builtin::Fract {
+                    self.sub(x, floor)
+                } else {
+                    floor
+                }
+            }
+            Builtin::Sqrt | Builtin::Abs => {
+                let name = if op == Builtin::Sqrt {
+                    c"llvm.sqrt"
+                } else {
+                    c"llvm.fabs"
+                };
+                self.intrinsic(name, x)
+            }
+            Builtin::Seconds => self.call("recs_seconds", &[x]),
+            Builtin::Min | Builtin::Max => {
+                let y = y.expect("verified builtin");
+                let less = op == Builtin::Min;
+                let pick = if less { self.lt(x, y) } else { self.gt(x, y) };
+                let result = self.select(pick, x, y);
+                if !float {
+                    return self.convert(result, target);
+                }
+                // Choose the ordered value after NaN and signed-zero handling.
+                let b = self.o.builder;
+                unsafe {
+                    let int = self.o.int(if narrow { 32 } else { 64 });
+                    let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
+                    let right = LLVMBuildBitCast(b, y.v, int, EMPTY);
+                    let combined = if less {
+                        LLVMBuildOr(b, left, right, EMPTY)
+                    } else {
+                        LLVMBuildAnd(b, left, right, EMPTY)
+                    };
+                    let same = LLVMBuildFCmp(b, LLVMRealOEQ, x.v, y.v, EMPTY);
+                    let tied = LLVMBuildSelect(
+                        b,
+                        same,
+                        LLVMBuildBitCast(b, combined, self.raw(x.t), EMPTY),
+                        result.v,
+                        EMPTY,
+                    );
+                    let nan = LLVMBuildFCmp(b, LLVMRealUNO, x.v, x.v, EMPTY);
+                    V {
+                        v: LLVMBuildSelect(b, nan, x.v, tied, EMPTY),
+                        t: x.t,
+                    }
+                }
+            }
+            Builtin::Copy => unreachable!("copy was bound to a typed read"),
+        }
+    }
+
+    pub(super) fn intrinsic(&mut self, name: &std::ffi::CStr, x: V) -> V {
+        unsafe {
+            let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
+            let mut raw = self.raw(x.t);
+            let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut raw, 1);
+            let mut args = [x.v];
+            V {
+                v: LLVMBuildCall2(
+                    self.o.builder,
+                    LLVMGlobalGetValueType(f),
+                    f,
+                    args.as_mut_ptr(),
+                    1,
+                    EMPTY,
+                ),
+                t: x.t,
+            }
+        }
+    }
+
+    /// Above the precision of the mantissa every finite value is integral.
+    /// Mask those inputs, zeros and non-finite inputs before converting, and
+    /// select their original value afterwards.
+    pub(super) fn floor(&mut self, x: V) -> V {
+        let narrow = self.kind(x.t) == &Kind::Float(32);
+        let limit = if narrow {
+            self.f32(2f32.powi(23))
+        } else {
+            self.f64(2f64.powi(52))
+        };
+        let zero = self.zero(x.t);
+        let magnitude = self.intrinsic(c"llvm.fabs", x);
+        let nonzero = self.ne(x, zero);
+        let small = self.lt(magnitude, limit);
+        let round = self.band(nonzero, small);
+        let masked = self.select(round, x, zero);
+        let int = if narrow { I32 } else { I64 };
+        let truncated = self.cast(masked, int);
+        let truncated = self.cast(truncated, x.t);
+        let above = self.lt(x, truncated);
+        let one = if narrow { self.f32(1.0) } else { self.f64(1.0) };
+        let correction = self.select(above, one, zero);
+        let rounded = self.sub(truncated, correction);
+        self.select(round, rounded, x)
+    }
+}

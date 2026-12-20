@@ -4,7 +4,7 @@ typedef struct {
     size_t count, capacity;
 } recs_row_notices;
 
-static inline void recs_add_row_notice(recs_row_notices *log, recs_row_notice notice, const char *site)
+RECS_API void recs_add_row_notice(recs_row_notices *log, recs_row_notice notice, const char *site)
 {
     if (!notice.entity)
         return;
@@ -34,7 +34,7 @@ static int recs_compare_row_notices(const void *left, const void *right)
     return 0;
 }
 
-static inline bool recs_has_row_notice(const recs_row_notices *log, uint64_t entity, uint64_t target)
+RECS_API bool recs_has_row_notice(const recs_row_notices *log, uint64_t entity, uint64_t target)
 {
     size_t low = 0, high = log->count;
     while (low < high) {

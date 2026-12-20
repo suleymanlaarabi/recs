@@ -113,7 +113,7 @@ static void recs_track_free(recs_channel *c, size_t slot)
     c->free_head = slot;
 }
 
-static void recs_track_cancel(recs_channel *c, uint64_t id)
+RECS_API void recs_track_cancel(recs_channel *c, uint64_t id)
 {
     if (!c->capacity) return;
     size_t *link = recs_track_link(c, id);
@@ -170,7 +170,7 @@ static double recs_ease(uint32_t curve, double x)
     }
 }
 
-static bool recs_track_next(recs_channel *c, uint64_t now)
+RECS_API bool recs_track_next(recs_channel *c, uint64_t now)
 {
     if (c->current) {
         recs_track *t = &c->tracks[c->current];
@@ -221,7 +221,7 @@ static bool recs_track_next(recs_channel *c, uint64_t now)
     return true;
 }
 
-static void recs_channel_drop(recs_channel *c)
+RECS_API void recs_channel_drop(recs_channel *c)
 {
     while (c->running) recs_track_cancel(c, c->tracks[c->active[0]].entity);
     while (c->sleeping) recs_track_cancel(c, c->tracks[c->heap[0]].entity);

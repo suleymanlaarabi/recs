@@ -1,4 +1,3 @@
-#if ENG_PERSISTENT
 static SDL_GPUComputePipeline *eng_compute(const uint32_t *code, size_t bytes, bool pyramid)
 {
     SDL_GPUComputePipeline *pipeline = SDL_CreateGPUComputePipeline(eng_device, &(SDL_GPUComputePipelineCreateInfo){
@@ -64,10 +63,7 @@ static void eng_prepare_static_view(SDL_GPUCommandBuffer *commands, eng_static_v
             const eng_range range = eng_scene.meshes[b.mesh][l];
             const unsigned n = f->draw_count++;
             f->draws[n] = (eng_draw){.first_visible = offset, .mesh = b.mesh, .level = l,
-#if ENG_EFFECTS & 1
-                .layers = b.layers & f->layers,
-#endif
-            };
+                .layers = b.layers & f->layers};
             reset[n] = (SDL_GPUIndexedIndirectDrawCommand){!mirrored && !b.mesh ? 18 : range.count, 0, range.first, 0, 0};
             offset += b.count;
         }
@@ -149,10 +145,7 @@ static void eng_draw_indirect(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass 
     for (uint32_t i = 0; i < f->draw_count; ++i) {
         const eng_draw d = f->draws[i];
         const uint32_t constants[8] = {0, 1, d.first_visible, !f->mirrored && !d.mesh,
-#if ENG_EFFECTS & 1
-            (uint32_t)d.layers, (uint32_t)(d.layers >> 32),
-#endif
-        };
+            (uint32_t)d.layers, (uint32_t)(d.layers >> 32)};
         SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
         SDL_DrawGPUIndexedPrimitivesIndirect(pass, f->indirect, i*sizeof(SDL_GPUIndexedIndirectDrawCommand), 1);
 #ifdef ENG_STATS
@@ -216,7 +209,9 @@ static bool eng_cached_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_
     fixed->active = fixed->ready;
     fixed->indirect_view = true;
     eng_dispatch_visibility(commands, view, fixed);
+#if ENG_BLOOM_LAYOUT
     out->has_bloom = true;
+#endif
     view->stale = false;
     return true;
 }
@@ -253,4 +248,3 @@ static void eng_relight(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass,
     SDL_PushGPUFragmentUniformData(commands, shadow ? 2 : 1, &camera, sizeof(camera));
     SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
-#endif

@@ -1,0 +1,1547 @@
+//! Functions, blocks, steps, values and ownership of the planned module.
+use super::cg::*;
+use super::{Gen, Object, Result, Value};
+use crate::ir::{AccessMode, Constant, ConstantId, Site, Type};
+use crate::native::codegen::bindings::ScanClone;
+use crate::native::low::*;
+use crate::source::{Source, Span};
+use std::collections::BTreeSet;
+
+/// The resource of a query membership in a read log.
+pub(super) const QUERY_MEMBERSHIP: u32 = u32::MAX - 1;
+
+#[derive(Default)]
+pub(super) struct Services {
+    pub engine: Option<super::engine::EngineLink>,
+    pub print: bool,
+    pub loan: bool,
+    pub theme_checked: bool,
+    helpers: BTreeSet<String>,
+}
+
+pub(super) fn emit(
+    o: &Object,
+    source: &Source<'_>,
+    module: &Module<'_>,
+    catch_up: u32,
+) -> Result<Option<super::engine::EngineLink>> {
+    let lines = std::iter::once(0)
+        .chain(
+            source
+                .text()
+                .match_indices('\n')
+                .map(|(offset, _)| offset + 1),
+        )
+        .collect();
+    let mut g = Gen {
+        o,
+        ir: Ir::new(),
+        module,
+        feedback_scans: &module.execution.feedback_scans,
+        feedback_projections: &module.execution.feedback_projections,
+        fusions: &module.execution.fusions,
+        state_dispatch: &module.execution.state_dispatch,
+        source,
+        lines,
+        features: super::super::features::Features::plan(module),
+        mesh_runs: Default::default(),
+        fixed_parent: None,
+        max_catch_up: catch_up,
+        services: Services::default(),
+    };
+    g.runtime_types();
+    g.program();
+    Ok(g.services.engine)
+}
+
+impl Gen<'_> {
+    /// Types and functions of the fixed runtime archive.
+    fn runtime_types(&mut self) {
+        let size = SIZE;
+        let refs = self.ptr(size);
+        let string_raw = self.o.scalar(Type::String).unwrap();
+        self.raw_struct(
+            "recs_string",
+            &[("data", PCHAR), ("length", size), ("refs", refs)],
+            string_raw,
+        );
+        self.struct_ty("recs_piece", &[("data", PCHAR), ("length", size)]);
+        let frame = self.opaque_struct("recs_loan_frame");
+        let pframe = self.ptr(frame);
+        self.set_body(
+            frame,
+            &[("caller", pframe), ("location", PCHAR), ("loan", PVOID)],
+        );
+        let piece = self.named("recs_piece");
+        let ppiece = self.ptr(piece);
+        let string = self.named("recs_string");
+        let pchar = self.ptr(I8);
+        let flags = attr::EXTERN | attr::COLD | attr::NORETURN | attr::NOINLINE;
+        self.func("recs_fail", VOID, &[PCHAR, PCHAR, PCHAR], flags);
+        self.func("recs_fail_loan", VOID, &[PCHAR, PCHAR, pframe], flags);
+        self.func("recs_host_error", VOID, &[PCHAR], flags);
+        self.func(
+            "recs_relation_error",
+            VOID,
+            &[PCHAR, PCHAR, PCHAR, PCHAR],
+            flags,
+        );
+        self.func("recs_storage_error", VOID, &[PCHAR], flags);
+        self.runtime("recs_grow", PVOID, &[PVOID, PVOID, size, size, PCHAR]);
+        self.runtime("recs_capacity", size, &[size, size, size]);
+        self.runtime("recs_print", VOID, &[ppiece, size, BOOL, PCHAR, PCHAR]);
+        self.runtime("recs_join", string, &[ppiece, size, PCHAR]);
+        self.runtime("recs_text_unsigned", piece, &[pchar, U64]);
+        self.runtime("recs_text_signed", piece, &[pchar, I64]);
+        self.runtime("recs_text_duration", piece, &[pchar, U64]);
+        self.runtime("recs_text_float", piece, &[pchar, F64, BOOL]);
+        self.runtime("recs_seconds", F64, &[U64]);
+        self.runtime("free", VOID, &[PVOID]);
+        self.runtime("malloc", PVOID, &[size]);
+        self.runtime("realloc", PVOID, &[PVOID, size]);
+        self.runtime("calloc", PVOID, &[size, size]);
+        self.runtime("memcmp", I32, &[PVOID, PVOID, size]);
+        self.runtime("exit", VOID, &[I32]);
+        self.runtime("atexit", I32, &[PVOID]);
+        for name in ["sin", "cos", "fmod"] {
+            self.runtime(name, F64, &[F64]);
+            self.runtime(&format!("{name}f"), F32, &[F32]);
+        }
+        self.runtime("atan2", F64, &[F64, F64]);
+        self.runtime("atan2f", F32, &[F32, F32]);
+    }
+
+    pub(super) fn program(&mut self) {
+        self.engine_runtime();
+        if self.module.host.uses_subscriptions() {
+            self.derived_reads();
+        }
+        self.tween_storage();
+        self.feedback_storage();
+        if self.module.world.dynamic {
+            self.dynamic_storage();
+        }
+        self.change_runtime();
+        self.world_storage();
+        self.projection_storage();
+        self.relation_storage();
+        self.row_reaction_storage();
+        self.changes_storage();
+        if self.module.world.dynamic {
+            self.command_helpers();
+        }
+        let construct = self.world_constructor();
+        for (index, global) in self.module.globals.iter().enumerate() {
+            let Some(global) = global else {
+                continue;
+            };
+            let ty = self.rty(global.ty);
+            let value = self.prepared(global.initial, global.ty);
+            let init = self.const_init(global.ty, value);
+            let place = self.global(&format!("g{index}"), ty, Some(init));
+            if !global.mutable {
+                self.constant(place);
+            }
+        }
+        for (index, function) in self.module.functions.iter().enumerate() {
+            if let Some(function) = function
+                && !self.fusions.contains(index)
+            {
+                self.signature(index, function);
+            }
+        }
+        self.host_storage();
+        self.event_storage();
+        self.projection_helpers();
+        for (index, function) in self.module.functions.iter().enumerate() {
+            let Some(function) = function else {
+                continue;
+            };
+            if self.fusions.contains(index) {
+                continue;
+            }
+            if let Some(expr) = &function.expression
+                && !self.module.host.activation_handles_condition(index)
+                && !self
+                    .module
+                    .host
+                    .row_guards
+                    .values()
+                    .any(|&owner| owner == index)
+            {
+                self.expression(index, function, expr);
+            }
+            if !function.blocks.is_empty() {
+                self.function(index, function);
+            }
+        }
+        self.fused_functions();
+        self.host_helpers();
+        self.feedback_helpers();
+        if self.module.world.dynamic {
+            self.feedback_bound_value_helper();
+        }
+        if self.has_composition_feedback() {
+            self.composition_feedback_helpers();
+        }
+        self.row_reaction_helpers();
+        self.event_routes();
+        self.host(construct);
+    }
+
+    /// The read logs of the runtime archive.
+    fn derived_reads(&mut self) {
+        let source = self.struct_ty("recs_read_source", &[("address", U64), ("size", SIZE)]);
+        let small = self.array(source, 2);
+        let psource = self.ptr(source);
+        let log = self.struct_ty(
+            "recs_read_log",
+            &[
+                ("sources", psource),
+                ("small", small),
+                ("buckets", PVOID),
+                ("count", SIZE),
+                ("capacity", SIZE),
+                ("bucket_count", SIZE),
+                ("epoch", U64),
+                ("memberships", PVOID),
+                ("membership_count", SIZE),
+                ("membership_capacity", SIZE),
+            ],
+        );
+        let plog = self.ptr(log);
+        self.extern_global("recs_active_reads", plog);
+        self.runtime("recs_record_read", VOID, &[plog, PVOID, SIZE]);
+        self.runtime("recs_finish_reads", VOID, &[plog]);
+        self.runtime("recs_begin_reads", VOID, &[plog]);
+        self.runtime("recs_reads_overlap", BOOL, &[plog, PVOID, SIZE]);
+        self.runtime("recs_record_membership", VOID, &[plog, U64, U32, U64]);
+        self.runtime(
+            "recs_record_binding",
+            VOID,
+            &[plog, U64, U32, U64, PVOID, SIZE],
+        );
+        self.runtime(
+            "recs_reads_replaced_value",
+            BOOL,
+            &[plog, U64, U32, U64, PVOID, SIZE, SIZE],
+        );
+        self.runtime("recs_merge_reads", VOID, &[plog, plog]);
+        self.runtime("recs_include_reads", VOID, &[plog]);
+        self.runtime("recs_drop_reads", VOID, &[plog]);
+        self.runtime("recs_reads_membership", BOOL, &[plog, U64, U32, U64]);
+        self.runtime("recs_ranges_overlap", BOOL, &[PVOID, SIZE, PVOID, SIZE]);
+        if !self.module.host.scoped_projection_captures.is_empty() {
+            self.global("recs_projection_capture", U32, None);
+        }
+    }
+
+    /// Record a dynamic read of `pointer` in the active read log.
+    fn record_read(&mut self, step: usize, pointer: V, ty: Ty) {
+        let active = self.get("recs_active_reads");
+        let mut check = self.ne(active, self.null(active.t));
+        if let Some(excluded) = self.module.host.subscription_read_exclusions.get(&step) {
+            let capture = self.get("recs_projection_capture");
+            for field in excluded {
+                let other = self.ne(capture, self.u32(*field as u64 + 1));
+                check = self.band(check, other);
+            }
+        }
+        let size = self.size(self.size_of(ty));
+        self.if_(check, |g| {
+            let pointer = g.cast(pointer, PVOID);
+            g.call("recs_record_read", &[active, pointer, size]);
+        });
+    }
+
+    /// Record a membership dependency in the active read log.
+    pub(super) fn record_membership(&mut self, source: V, resource: V, target: V) {
+        let active = self.get("recs_active_reads");
+        let some = self.ne(active, self.null(active.t));
+        self.if_(some, |g| {
+            g.call(
+                "recs_record_membership",
+                &[active, source, resource, target],
+            );
+        });
+    }
+
+    /// The membership of a query, keyed by `id`.
+    pub(super) fn record_query_membership(&mut self, id: usize) {
+        let zero = self.u64(0);
+        let query = self.u32(QUERY_MEMBERSHIP.into());
+        let id = self.u64(id as u64);
+        self.record_membership(zero, query, id);
+    }
+
+    fn expression(&mut self, index: usize, function: &Function, expr: &Expression) {
+        let name = if function.blocks.is_empty() {
+            self.signature(index, function)
+        } else {
+            let name = format!("recs_guard_{index}");
+            self.func(&name, BOOL, &[], 0);
+            (name, Vec::new())
+        };
+        let (name, params) = name;
+        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.define(&name, &params, |g| {
+            if g.hooks().count == Some(index) {
+                g.runtime("recs_test_count", VOID, &[]);
+                g.call("recs_test_count", &[]);
+            }
+            g.temps(expr.temps.clone());
+            g.steps(expr.code.clone());
+            let result = g.tv(expr.result);
+            g.ret(Some(result));
+        });
+    }
+
+    /// Declare `f{index}`. Returns the name and the parameter names.
+    pub(super) fn signature(&mut self, index: usize, function: &Function) -> (String, Vec<String>) {
+        let result = if function.result == Type::Unit {
+            VOID
+        } else {
+            self.rty(function.result)
+        };
+        let mut names = Vec::new();
+        let mut types = Vec::new();
+        let hidden = &self.module.loans.parameters[index];
+        let event = self.module.host.handlers.get(&index);
+        if let Some(&(event, local, _)) = event {
+            let ty = self.rty(Type::Record(event));
+            names.push(format!("l{}", local.index()));
+            types.push(self.ptr(ty));
+        } else if self.module.host.row_reactions.contains_key(&index) {
+            names.push("recs_observe_rows".into());
+            types.push(BOOL);
+        }
+        for local in function.parameters.clone() {
+            let ty = self.module.local_types[local as usize];
+            names.push(format!("l{local}"));
+            types.push(self.declaration(ty, self.module.storage[local as usize]));
+            if self.module.host.projection_parameters.contains(&local) {
+                names.push(format!("p{local}"));
+                types.push(self.named("recs_projection_reference"));
+            }
+        }
+        for param in hidden {
+            let id = param.id;
+            names.push(format!("a{id}"));
+            types.push(PVOID);
+            if param.trace {
+                self.services.loan = true;
+                names.push(format!("c{id}"));
+                let frame = self.named("recs_loan_frame");
+                types.push(self.ptr(frame));
+            }
+        }
+        let name = format!("f{index}");
+        let flags = if function.inline {
+            attr::INLINE | attr::ALWAYS_INLINE
+        } else if function.parameters.is_empty()
+            && function.result == Type::Unit
+            && function.blocks.len() >= 32
+        {
+            // Keep large independent systems out of the scheduler's loop.
+            attr::NOINLINE
+        } else {
+            0
+        };
+        self.func(&name, result, &types, flags);
+        (name, names)
+    }
+
+    pub(super) fn function_locals(&mut self, index: usize, function: &Function) {
+        let inputs =
+            function.parameters.len() + usize::from(self.module.host.handlers.contains_key(&index));
+        for local in function.locals.iter().skip(inputs) {
+            let index = local.index();
+            if self.module.world_use.shared_slots.get(local) == Some(local) {
+                let slot = self.named("recs_slot");
+                let ty = self.ptr(slot);
+                self.local(&format!("slot_{index}"), ty);
+            }
+            if self.module.world_use.point_fields.contains_key(local) {
+                self.local(&format!("l{index}"), U32);
+                continue;
+            }
+            if self.module.world_use.field_scan(*local).is_some() {
+                continue;
+            }
+            if self.module.storage[index] != Storage::Value && !self.module.world_use.locals[index]
+            {
+                continue;
+            }
+            let ty = self.module.local_types[index];
+            let mut storage = self.module.storage[index];
+            if storage == Storage::Exclusive
+                && let Type::Record(component) = ty
+                && self.module.world_use.read_only(component)
+            {
+                storage = Storage::Shared;
+            }
+            let ty = self.declaration(ty, storage);
+            self.local(&format!("l{index}"), ty);
+            if self.module.host.point_version_locals.contains(&local.0) {
+                let column = self.named("recs_changed_column");
+                let ty = self.ptr(column);
+                self.local(&format!("l{index}_versions"), ty);
+                self.local(&format!("l{index}_row"), U32);
+            }
+        }
+        for block in function.blocks.clone() {
+            if let Exit::Present { input, alias, .. } = self.module.blocks[block].exit
+                && self.memoized_presence(block, input, alias)
+            {
+                let index = alias.index();
+                let memo = self.local(&format!("memo{index}"), U64);
+                self.assign(memo, self.u64(0));
+                let at = self.local(&format!("memo{index}_at"), PVOID);
+                self.store(at, self.null(PVOID));
+            }
+        }
+    }
+
+    /// A lookup through the target of a pair term usually repeats: a prefab
+    /// spawns its parts together, so neighbouring rows share their target.
+    /// Structural changes wait for publication, so a found address stays
+    /// valid for the whole invocation and the last lookup can be reused.
+    pub(super) fn memoized_presence(
+        &self,
+        block: usize,
+        input: Presence,
+        alias: crate::ir::LocalId,
+    ) -> bool {
+        let Presence::Dynamic(_) = input else {
+            return false;
+        };
+        let Type::Record(component) = self.module.local_types[alias.index()] else {
+            return false;
+        };
+        if self.module.projections.contains_key(&component.index())
+            || self.module.host.point_version_locals.contains(&alias.0)
+            || self
+                .module
+                .host
+                .point_version_components
+                .contains(&component.index())
+            || self.module.world_use.shared_slots.contains_key(&alias)
+            || self.module.host.subscription_blocks.contains(&block)
+        {
+            return false;
+        }
+        self.module.target_presences.contains(&alias)
+    }
+
+    fn function(&mut self, index: usize, function: &Function) {
+        let (name, params) = self.signature(index, function);
+        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.define(&name, &params, |g| g.function_body(index, function));
+    }
+
+    fn function_body(&mut self, index: usize, function: &Function) {
+        if self.tween_function(index, function) || self.engine_function(index, function) {
+            return;
+        }
+        if self.hooks().count == Some(index) {
+            self.runtime("recs_test_count", VOID, &[]);
+            self.call("recs_test_count", &[]);
+        }
+        if let Some(lookup) = self.module.world_use.lookups.get(&index) {
+            let bytes: Vec<_> = lookup
+                .slots
+                .iter()
+                .flat_map(|slot| slot.to_le_bytes())
+                .collect();
+            let slots = self.table_global(&format!("f{index}_slots"), U32, &bytes, true);
+            let key = self.let_("key", self.size(0));
+            for &(arg, min, width) in &lookup.axes {
+                let k = self.load(key);
+                let scaled = self.mul(k, self.size(width as u64));
+                self.store(key, scaled);
+                let l = self.get(&format!("l{}", arg.index()));
+                let l = self.cast(l, I64);
+                let offset = self.sub(l, self.i64(min as i64));
+                let axis = self.cast(offset, U64);
+                let missing = self.u64(lookup.missing);
+                let outside = self.ge(axis, self.u64(width as u64));
+                self.if_(outside, |g| g.ret(Some(missing)));
+                let k = self.load(key);
+                let sum = self.add(k, axis);
+                self.store(key, sum);
+            }
+            let base = crate::native::world::STATIC_HANDLE_BASE;
+            let k = self.load(key);
+            let slot = self.load(self.elem(slots, k));
+            let slot = self.cast(slot, U64);
+            let handle = self.bor(self.u64(base), slot);
+            self.ret(Some(handle));
+            return;
+        }
+        self.function_locals(index, function);
+        let first = if !function.scans.is_empty()
+            && self
+                .module
+                .host
+                .row_guards
+                .get(&function.scans.start)
+                .is_some_and(|&owner| !self.module.host.activation_handles_condition(owner))
+        {
+            function.temps.start
+        } else {
+            function
+                .expression
+                .as_ref()
+                .map_or(function.temps.start, |expr| expr.temps.end)
+        };
+        self.temps(first..function.temps.end);
+        for scan in function.scans.clone() {
+            self.scan_locals(scan);
+        }
+        let mut cloned = vec![false; function.blocks.len()];
+        for id in function.scans.clone() {
+            if let Some(count) = &self.module.world_use.scans[id].cardinality {
+                for block in &count.body {
+                    cloned[block.0 - function.blocks.start] = true;
+                }
+            }
+            if self.cloned_scan(id)
+                && let Some(small) = &self.module.world_use.scans[id].small
+            {
+                for block in &small.blocks {
+                    cloned[block.0 - function.blocks.start] = true;
+                }
+            }
+        }
+        for (relative, cloned) in cloned.into_iter().enumerate() {
+            if cloned {
+                continue;
+            }
+            let index = function.blocks.start + relative;
+            self.label(&format!("b{index}"));
+            let next = Some(BlockId(index + 1));
+            self.emit_block(BlockId(index), function.result, next, None);
+        }
+    }
+
+    pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {
+        for index in range {
+            let ty = self.module.ty(Temp(index));
+            let ty = if self.module.views[index] {
+                let ty = self.rty(ty);
+                self.ptr(ty)
+            } else {
+                self.declaration(ty, self.module.references[index])
+            };
+            self.local(&format!("t{index}"), ty);
+        }
+    }
+
+    /// The place of a temp.
+    pub(super) fn tp(&self, temp: Temp) -> L {
+        self.var(&format!("t{}", temp.0))
+    }
+
+    /// The value of a temp.
+    pub(super) fn tv(&self, temp: Temp) -> V {
+        self.load(self.tp(temp))
+    }
+
+    /// The place of a local.
+    pub(super) fn lp(&self, local: usize) -> L {
+        self.var(&format!("l{local}"))
+    }
+
+    /// The value a branch reaches: a block label, or a renamed clone.
+    fn block_label(id: BlockId, clone: Option<ScanClone<'_>>) -> String {
+        clone.map_or_else(|| format!("b{}", id.0), |clone| clone.label(id))
+    }
+
+    pub(super) fn emit_block(
+        &mut self,
+        id: BlockId,
+        result: Type,
+        next: Option<BlockId>,
+        clone: Option<ScanClone<'_>>,
+    ) {
+        let block = &self.module.blocks[id.0];
+        self.steps(block.code.clone());
+        let label = |id: BlockId| Self::block_label(id, clone);
+        match block.exit {
+            Exit::Jump(target) if Some(target) == next && clone.is_none() => {}
+            Exit::Jump(target) => self.goto(&label(target)),
+            Exit::Branch(cond, yes, no) => {
+                let c = self.tv(cond);
+                self.branch(c, &label(yes), &label(no));
+            }
+            Exit::StaticPresence {
+                location,
+                alias,
+                next,
+                ..
+            } => {
+                if let Some(at) = location {
+                    if self.module.host.subscription_blocks.contains(&id.0)
+                        && self.module.world.dynamic
+                    {
+                        let Type::Record(key) = self.module.local_types[alias.index()] else {
+                            unreachable!("point record")
+                        };
+                        let entity = self.u64(at.handle());
+                        let zero = self.u64(0);
+                        self.capture_membership(entity, key.index(), zero);
+                    }
+                    self.bind_static(at, alias, Site::Flow(block.origin));
+                    if self.module.world.dynamic && self.module.world_use.locals[alias.index()] {
+                        let Type::Record(key) = self.module.local_types[alias.index()] else {
+                            unreachable!()
+                        };
+                        let capture = self.module.host.subscription_blocks.contains(&id.0);
+                        let entity = self.u64(at.handle());
+                        let zero = self.u64(0);
+                        let value = self.get(&format!("l{}", alias.index()));
+                        self.capture_value_binding(capture, entity, key.index(), zero, value);
+                    }
+                }
+                self.goto(&label(next));
+            }
+            Exit::EmptyScan { end, .. } => self.goto(&label(end)),
+            Exit::Present {
+                input,
+                alias,
+                yes,
+                no,
+                ..
+            } => {
+                let known_table = match (input, clone) {
+                    (Presence::Scan { scan, .. }, Some(clone)) if scan == clone.scan => {
+                        Some(clone.table)
+                    }
+                    _ => None,
+                };
+                if self.module.host.subscription_blocks.contains(&id.0) && self.module.world.dynamic
+                {
+                    match input {
+                        Presence::Dynamic(entity) => {
+                            let Type::Record(key) = self.module.local_types[alias.index()] else {
+                                unreachable!("point record")
+                            };
+                            if !self.module.projections.contains_key(&key.index()) {
+                                let entity = self.tv(entity);
+                                let zero = self.u64(0);
+                                self.capture_membership(entity, key.index(), zero);
+                            }
+                        }
+                        Presence::Pair {
+                            relation,
+                            source,
+                            target,
+                        } => {
+                            let source = self.tv(source);
+                            let target = self.tv(target);
+                            self.capture_membership(source, relation.index(), target);
+                        }
+                        Presence::Scan { scan, .. } => {
+                            let Type::Record(key) = self.module.local_types[alias.index()] else {
+                                unreachable!("optional query component")
+                            };
+                            let sources = self.var(&format!("q{scan}_virtual_sources"));
+                            let row = self.get(&format!("q{scan}_row"));
+                            let entity = self.load(self.elem(sources, row));
+                            let zero = self.u64(0);
+                            self.capture_membership(entity, key.index(), zero);
+                        }
+                        Presence::OptionalLocal { .. } => {}
+                    }
+                }
+                let memo = self.memoized_presence(id.0, input, alias);
+                let capture = self.module.world.dynamic
+                    && self.module.host.subscription_blocks.contains(&id.0);
+                self.present(
+                    input,
+                    alias,
+                    &label(yes),
+                    &label(no),
+                    Site::Flow(block.origin),
+                    known_table,
+                    capture,
+                    memo,
+                );
+            }
+            Exit::ScanStart { scan, next } => {
+                if self.feedback_scans.binary_search(&scan).is_ok() {
+                    self.record_query_membership(scan);
+                }
+                self.scan_start(scan, next);
+            }
+            Exit::ScanNext { scan, row, end } => {
+                if self.cloned_scan(scan)
+                    && let Some(small) = &self.module.world_use.scans[scan].small
+                {
+                    self.small_scan(scan, small, row, end, result);
+                } else {
+                    self.scan_next(scan, row, end, id);
+                }
+            }
+            Exit::Return(Some(value)) if result != Type::Unit => {
+                let v = self.tv(value);
+                self.ret(Some(v));
+            }
+            Exit::Return(_) => self.ret(None),
+        }
+    }
+
+    pub(super) fn steps(&mut self, range: std::ops::Range<usize>) {
+        let mut refreshed = Vec::new();
+        for index in range {
+            let step = &self.module.steps[index];
+            // These operations can change a source, enter a different capture
+            // scope, or rebind an alias. Start a new proof after each one.
+            if matches!(
+                step.op,
+                Op::Store(..)
+                    | Op::Call(..)
+                    | Op::Command { .. }
+                    | Op::Observe(..)
+                    | Op::Derived(..)
+                    | Op::ShortCircuit { .. }
+                    | Op::Emit(..)
+                    | Op::Transition(..)
+                    | Op::Bind(..)
+                    | Op::EndLocal(..)
+            ) {
+                refreshed.clear();
+            }
+            match &step.op {
+                Op::Literal(out, constant) => {
+                    let ty = self.module.ty(*out);
+                    let value = self.constant_value(constant, ty);
+                    self.store(self.tp(*out), value);
+                }
+                Op::Prepared(out, id) => {
+                    let value = self.prepared(*id, self.module.ty(*out));
+                    self.store(self.tp(*out), value);
+                }
+                Op::Read { out, place, .. } => {
+                    self.refresh_projection_read(*place, &mut refreshed);
+                    let site = Site::Value(self.module.places[place.0].origin);
+                    let place = self.address(*place);
+                    let ty = self.module.ty(*out);
+                    let pointer = self.addr(place);
+                    self.loan_checks(site, AccessMode::Read, None, pointer, ty, false);
+                    if self.module.host.dynamic_read_steps.contains(&index)
+                        || self.module.host.subscription_reads.contains(&index)
+                    {
+                        self.record_read(index, pointer, place.t);
+                    }
+                    if self.module.views[out.0] {
+                        self.store(self.tp(*out), pointer);
+                    } else {
+                        let value = self.load(place);
+                        let out = self.tp(*out);
+                        self.store(out, value);
+                        self.retain_value(ty, out);
+                    }
+                }
+                Op::Borrow(out, place, site) => {
+                    let target = self.address(*place);
+                    let pointer = self.addr(target);
+                    self.assign(self.tp(*out), pointer);
+                    let mode = if self.module.references[out.0] == Storage::Exclusive {
+                        AccessMode::Write
+                    } else {
+                        AccessMode::Read
+                    };
+                    self.loan_checks(
+                        Site::Value(*site),
+                        mode,
+                        None,
+                        pointer,
+                        self.module.ty(*out),
+                        false,
+                    );
+                    // A borrowed field reaches the callee without its ECS
+                    // component type, so the callee cannot mark the store.
+                    if mode == AccessMode::Write
+                        && matches!(
+                            self.module.places[place.0].address,
+                            Address::Field(..) | Address::Index(..)
+                        )
+                    {
+                        let dirty = self.store_dirty(*place);
+                        if dirty != 0 {
+                            self.mark_dirty(dirty.into());
+                        }
+                    }
+                }
+                Op::TakeField(out, base, field) => {
+                    let ty = self.module.ty(*base);
+                    let Type::Record(owner) = ty else {
+                        unreachable!("verified field");
+                    };
+                    let base = self.tp(*base);
+                    let member = self.member(base, &format!("m{}", field.index()));
+                    let value = self.load(member);
+                    self.store(self.tp(*out), value);
+                    for raw in self.module.records[owner.index()].clone() {
+                        if raw as usize != field.index() {
+                            let ty = self.module.field_types[raw as usize];
+                            if self.module.layouts.get(ty).owned {
+                                let member = self.member(base, &format!("m{raw}"));
+                                self.drop_value(ty, member);
+                            }
+                        }
+                    }
+                }
+                Op::Compute {
+                    out, scalar, guard, ..
+                } => self.scalar(*out, *scalar, *guard, step.span),
+                Op::ShortCircuit {
+                    out,
+                    left,
+                    on,
+                    right,
+                    result,
+                    otherwise,
+                    ..
+                } => {
+                    let left_value = self.tv(*left);
+                    let condition = if *on {
+                        left_value
+                    } else {
+                        self.not(left_value)
+                    };
+                    let (out, result, left) = (*out, *result, *left);
+                    let right = right.clone();
+                    let otherwise = otherwise.clone();
+                    self.if_else(
+                        condition,
+                        |g| {
+                            g.steps(right);
+                            let v = g.tv(result);
+                            g.assign(g.tp(out), v);
+                        },
+                        |g| {
+                            let alternative = if let Some((code, result)) = otherwise {
+                                g.steps(code);
+                                result
+                            } else {
+                                left
+                            };
+                            let v = g.tv(alternative);
+                            g.assign(g.tp(out), v);
+                        },
+                    );
+                }
+                Op::Call(out, func, range, site) => {
+                    let args = &self.module.args[range.clone()];
+                    let mut values = Vec::new();
+                    let parameters = self.module.functions[func.index()]
+                        .as_ref()
+                        .unwrap()
+                        .parameters
+                        .clone();
+                    for (param, &arg) in parameters.zip(args) {
+                        values.push(self.tv(arg));
+                        if self.module.host.projection_parameters.contains(&param) {
+                            values.push(self.projection_argument(arg.0));
+                        }
+                    }
+                    for param in self.module.loans.parameters[func.index()].clone() {
+                        self.loan_argument(&mut values, *site, param);
+                    }
+                    let name = format!("f{}", func.index());
+                    let result = self.call(&name, &values);
+                    if self.module.ty(*out) == Type::Unit {
+                        self.assign(self.tp(*out), self.u8(0));
+                    } else {
+                        self.store(self.tp(*out), result);
+                    }
+                }
+                Op::Print {
+                    out,
+                    parts,
+                    newline,
+                    interpolation,
+                    ..
+                } => {
+                    self.print(
+                        *out,
+                        &self.module.args[parts.clone()],
+                        *newline,
+                        *interpolation,
+                        step.span,
+                    );
+                }
+                Op::Interpolate(out, range) => {
+                    self.interpolate(*out, &self.module.args[range.clone()], step.span)
+                }
+                Op::TakeIndex(out, base, index) => {
+                    let i = self.tv(*index);
+                    let value = self.load(self.elem(self.tp(*base), i));
+                    self.store(self.tp(*out), value);
+                }
+                Op::QueryRows {
+                    out, query, index, ..
+                } => {
+                    self.query_rows(*out, *query, *index, step.span);
+                }
+                Op::Subscript(_, None) => {}
+                Op::Subscript(index, Some(length)) => {
+                    let i = self.tv(*index);
+                    let i = self.cast(i, U64);
+                    let outside = self.ge(i, self.u64((*length).into()));
+                    self.fail_if(outside, "N111", "array index out of bounds", step.span);
+                }
+                Op::Array(out, range) => {
+                    let out = self.tp(*out);
+                    for (i, &item) in self.module.args[range.clone()].iter().enumerate() {
+                        let v = self.tv(item);
+                        let slot = self.elem(out, self.u32(i as u64));
+                        self.assign(slot, v);
+                    }
+                }
+                Op::Repeat(out, item) => {
+                    let Type::Array(id) = self.module.ty(*out) else {
+                        unreachable!("verified array");
+                    };
+                    let length = self.module.layouts.arrays[id.index()].length;
+                    let out = self.tp(*out);
+                    let v = self.tv(*item);
+                    self.range("i", U32, self.u32(0), self.u32(length.into()), |g| {
+                        let i = g.get("i");
+                        g.assign(g.elem(out, i), v);
+                    });
+                }
+                Op::Record(out, range) => {
+                    let fields = &self.module.fields[range.clone()];
+                    let out = self.tp(*out);
+                    if fields.is_empty() {
+                        self.assign(self.member(out, "unit"), self.u8(0));
+                    }
+                    for &(field, value) in fields {
+                        let v = self.tv(value);
+                        self.assign(self.member(out, &format!("m{}", field.index())), v);
+                    }
+                }
+                Op::Bind(local, temp) => {
+                    let v = self.tv(*temp);
+                    self.assign(self.lp(local.index()), v);
+                }
+                Op::Store(place, temp) => {
+                    let site = Site::Value(self.module.places[place.0].origin);
+                    let id = place.0;
+                    let target = self.address(*place);
+                    let ty = self.module.ty(*temp);
+                    let pointer = self.addr(target);
+                    self.loan_checks(site, AccessMode::Write, None, pointer, ty, false);
+                    let dirty = self.store_dirty(PlaceId(id));
+                    self.store_value(id, target, *temp, step.span, dirty);
+                }
+                Op::State(out, machine, variant, _) => {
+                    let machine = machine.index();
+                    if self.module.host.machines.contains(&machine) {
+                        if self.module.host.subscription_reads.contains(&index) {
+                            let zero = self.u64(0);
+                            let target = self.u64(u64::from(*variant) + 1);
+                            self.capture_membership(zero, machine, target);
+                        }
+                        let state = self.var(&format!("recs_state_{machine}"));
+                        let active = self.load(self.member(state, "active"));
+                        let same = self.eq(active, self.u32((*variant).into()));
+                        self.store(self.tp(*out), same);
+                    } else {
+                        let v = self.bool(*variant == 0);
+                        self.store(self.tp(*out), v);
+                    }
+                }
+                Op::Time(out, _, Some(system), _) => {
+                    // The last deadline is one period before the next one.
+                    let id = system.index();
+                    let timer = self.var(&format!("recs_timer_{id}"));
+                    let deadline = self.load(self.member(timer, "deadline"));
+                    let period = self.load(self.member(timer, "period"));
+                    let elapsed = self.get("recs_elapsed");
+                    let next = self.add(elapsed, period);
+                    let late = self.le(deadline, next);
+                    let since = self.sub(next, deadline);
+                    let v = self.select(late, since, self.u64(0));
+                    self.store(self.tp(*out), v);
+                }
+                Op::Time(out, elapsed, None, _) => {
+                    let field = if *elapsed { "elapsed" } else { "delta" };
+                    let v = self.get(&format!("recs_{field}"));
+                    self.store(self.tp(*out), v);
+                }
+                Op::Observe(out, id) => {
+                    if let Some(group) = self.module.host.row_observations.get(&id.index()) {
+                        let row = self.get("recs_observed_row");
+                        let v = self.load(self.arrow(row, &format!("pending_{group}")));
+                        self.assign(self.tp(*out), v);
+                    } else {
+                        let group = self.module.host.changed[&id.index()];
+                        let v = self.get(&format!("recs_eligible_{group}"));
+                        self.assign(self.tp(*out), v);
+                    }
+                }
+                Op::Derived(out, id, _) => self.load_derived(*out, *id),
+                Op::NoopCommand { out, .. } => self.assign(self.tp(*out), self.u64(0)),
+                Op::Command {
+                    command,
+                    out,
+                    target,
+                    payload,
+                    ..
+                } => self.enqueue_command(
+                    *command,
+                    *out,
+                    *target,
+                    &self.module.payloads[payload.clone()],
+                    step.span,
+                ),
+                Op::Emit(event, args) => {
+                    self.emit_event(*event, &self.module.args[args.clone()], step.span)
+                }
+                Op::Transition(machine, variant) => {
+                    self.request_transition(*machine, *variant, step.span)
+                }
+                Op::Stop => self.request_stop(),
+                Op::Drop(temp) => self.drop_value(self.module.ty(*temp), self.tp(*temp)),
+                Op::EndLocal(id) => {
+                    let local = id.index();
+                    if self.module.storage[local] == Storage::Value {
+                        self.drop_value(self.module.local_types[local], self.lp(local));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stop flag shared with the signal handlers.
+    pub(super) fn stop_flag(&mut self) -> V {
+        let stop = self.extern_global("recs_stop", I32);
+        let v = self.load(stop);
+        unsafe { llvm_sys::core::LLVMSetVolatile(v.v, 1) };
+        self.ne(v, self.i32(0))
+    }
+
+    pub(super) fn request_stop(&mut self) {
+        let stop = self.extern_global("recs_stop", I32);
+        let one = self.i32(1);
+        let s = unsafe { llvm_sys::core::LLVMBuildStore(self.o.builder, one.v, stop.p) };
+        unsafe { llvm_sys::core::LLVMSetVolatile(s, 1) };
+    }
+
+    fn interpolate(&mut self, out: Temp, args: &[Temp], span: Span) {
+        let place = self.location(span);
+        let parts = self.text_pieces(args);
+        let n = self.size(args.len() as u64);
+        let value = self.call("recs_join", &[parts, n, place]);
+        self.store(self.tp(out), value);
+        for &arg in args {
+            self.drop_temp(arg);
+        }
+    }
+
+    fn print(
+        &mut self,
+        out: Temp,
+        args: &[Temp],
+        newline: bool,
+        interpolation: Option<Span>,
+        span: Span,
+    ) {
+        self.services.print = true;
+        let site = self.location(span);
+        let interpolation = match interpolation {
+            Some(span) => self.location(span),
+            None => self.null(PCHAR),
+        };
+        let parts = self.text_pieces(args);
+        let n = self.size(args.len() as u64);
+        let newline = self.bool(newline);
+        self.call("recs_print", &[parts, n, newline, site, interpolation]);
+        for &arg in args {
+            self.drop_temp(arg);
+        }
+        self.assign(self.tp(out), self.u8(0));
+    }
+
+    fn text_pieces(&mut self, args: &[Temp]) -> V {
+        let piece = self.named("recs_piece");
+        let array = self.array(piece, args.len() as u64);
+        let parts = self.temp(array);
+        for (i, &part) in args.iter().enumerate() {
+            let ty = self.module.ty(part);
+            let slot = self.elem(parts, self.u32(i as u64));
+            let value = match ty {
+                Type::String => {
+                    let text = if self.module.views[part.0] {
+                        let p = self.tv(part);
+                        self.deref(p)
+                    } else {
+                        self.tp(part)
+                    };
+                    let data = self.load(self.member(text, "data"));
+                    let length = self.load(self.member(text, "length"));
+                    self.record(piece, &[("data", data), ("length", length)])
+                }
+                Type::Bool => {
+                    let v = self.tv(part);
+                    let yes = self.cstr("true");
+                    let no = self.cstr("false");
+                    let data = self.select(v, yes, no);
+                    let length = self.select(v, self.size(4), self.size(5));
+                    self.record(piece, &[("data", data), ("length", length)])
+                }
+                Type::Int { signed, .. } => {
+                    let buffer = self.array(I8, 24);
+                    let text = self.temp(buffer);
+                    let text = self.decay(text);
+                    let v = self.tv(part);
+                    let name = if signed {
+                        "recs_text_signed"
+                    } else {
+                        "recs_text_unsigned"
+                    };
+                    self.call(name, &[text, v])
+                }
+                Type::Duration => {
+                    let buffer = self.array(I8, 24);
+                    let text = self.temp(buffer);
+                    let text = self.decay(text);
+                    let v = self.tv(part);
+                    self.call("recs_text_duration", &[text, v])
+                }
+                Type::Float { bits } => {
+                    let buffer = self.array(I8, 328);
+                    let text = self.temp(buffer);
+                    let text = self.decay(text);
+                    let v = self.tv(part);
+                    let narrow = self.bool(bits == 32);
+                    self.call("recs_text_float", &[text, v, narrow])
+                }
+                Type::Enum(id) => {
+                    let table = self.variant_names(id.index());
+                    let v = self.tv(part);
+                    self.load(self.elem(table, v))
+                }
+                _ => unreachable!("verified text operand"),
+            };
+            self.store(slot, value);
+        }
+        self.decay(parts)
+    }
+
+    /// One constant table per formatted enum: printing a variant is one load.
+    fn variant_names(&mut self, id: usize) -> L {
+        let name = format!("recs_variants_{id}");
+        if self.has_global(&name) {
+            return self.g(&name);
+        }
+        let piece = self.named("recs_piece");
+        let range = self.module.enum_variants[id].clone();
+        let mut items = Vec::new();
+        for variant in &self.module.variant_names[range.start as usize..range.end as usize] {
+            let mut bytes = variant.as_bytes().to_vec();
+            bytes.push(0);
+            let text = self.cbytes(&bytes[..bytes.len() - 1]);
+            let length = self.size(variant.len() as u64);
+            items.push(self.const_struct(piece, &mut [text.v, length.v]));
+        }
+        let init = self.const_array(piece, &mut items);
+        let ty = self.array(piece, items.len() as u64);
+        let place = self.global(&name, ty, Some(init));
+        self.constant(place);
+        place
+    }
+
+    pub(super) fn address(&mut self, mut id: PlaceId) -> L {
+        let mut path = Vec::new();
+        let mut result = loop {
+            match self.module.places[id.0].address {
+                Address::Local(local) => {
+                    if let Some(&table) = self.module.world_use.point_fields.get(&local) {
+                        let [Ok(field)] = path[..] else {
+                            unreachable!("proved field access")
+                        };
+                        let column = self.var(&super::super::bindings::field_column(table, field));
+                        let l = self.get(&format!("l{}", local.index()));
+                        let row = self.sub(l, self.u32(1));
+                        return self.elem(column, row);
+                    }
+                    if let Some(scan) = self.module.world_use.field_scan(local) {
+                        let [Ok(field)] = path[..] else {
+                            unreachable!("proved single-field storage access");
+                        };
+                        let column = self.var(&super::super::bindings::scan_field(scan, field));
+                        let row = self.get(&format!("q{scan}_row"));
+                        return self.elem(column, row);
+                    }
+                    let index = local.index();
+                    break if self.module.storage[index] == Storage::Value {
+                        self.lp(index)
+                    } else {
+                        let p = self.get(&format!("l{index}"));
+                        self.deref(p)
+                    };
+                }
+                Address::Global(global) => break self.g(&format!("g{}", global.index())),
+                Address::Field(base, field) => {
+                    path.push(Ok(field));
+                    id = base;
+                }
+                Address::Index(base, index) => {
+                    path.push(Err(index));
+                    id = base;
+                }
+            }
+        };
+        for step in path.into_iter().rev() {
+            result = match step {
+                Ok(field) => self.member(result, &format!("m{}", field.index())),
+                Err(index) => {
+                    let i = self.tv(index);
+                    self.elem(result, i)
+                }
+            };
+        }
+        result
+    }
+
+    /// The C type of a RECS type.
+    pub(super) fn rty(&mut self, ty: Type) -> Ty {
+        match ty {
+            Type::Unit | Type::Enum(_) => U8,
+            Type::Bool => BOOL,
+            Type::String => self.named("recs_string"),
+            Type::Duration | Type::Entity => U64,
+            Type::Int { signed, bits } => self.int_ty(bits, signed),
+            Type::Float { bits: 32 } => F32,
+            Type::Float { .. } => F64,
+            Type::Record(id) => {
+                let name = format!("recs_r{}", id.index());
+                if self.has_struct(&name) {
+                    return self.named(&name);
+                }
+                let members = self.module.records[id.index()].clone();
+                let mut fields = Vec::new();
+                for raw in members.clone() {
+                    let field = self.rty(self.module.field_types[raw as usize]);
+                    fields.push((format!("m{raw}"), field));
+                }
+                if fields.is_empty() {
+                    fields.push(("unit".into(), U8));
+                }
+                let fields: Vec<_> = fields.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+                let raw = self.o.records[id.index()];
+                self.raw_struct(&name, &fields, raw)
+            }
+            Type::Array(id) => {
+                let array = self.module.layouts.arrays[id.index()];
+                let element = self.rty(array.element);
+                self.array(element, array.length.into())
+            }
+            Type::Error => unreachable!("verified C type"),
+        }
+    }
+
+    pub(super) fn declaration(&mut self, ty: Type, storage: Storage) -> Ty {
+        let ty = self.rty(ty);
+        match storage {
+            Storage::Value => ty,
+            Storage::Shared | Storage::Exclusive => self.ptr(ty),
+        }
+    }
+
+    pub(super) fn location(&mut self, span: Span) -> V {
+        let text = super::super::location_text(self.source, &self.lines, span);
+        self.cstr(&text)
+    }
+
+    /// Retain an owned value in place.
+    pub(super) fn retain_value(&mut self, ty: Type, value: L) {
+        if self.module.layouts.get(ty).owned {
+            let name = self.helper("retain", ty);
+            let arg = self.helper_arg(ty, value);
+            self.call(&name, &[arg]);
+        }
+    }
+
+    pub(super) fn drop_temp(&mut self, temp: Temp) {
+        if !self.module.views[temp.0] {
+            self.drop_value(self.module.ty(temp), self.tp(temp));
+        }
+    }
+
+    pub(super) fn drop_value(&mut self, ty: Type, value: L) {
+        if self.module.layouts.get(ty).owned {
+            let name = self.helper("drop", ty);
+            let arg = self.helper_arg(ty, value);
+            self.call(&name, &[arg]);
+        }
+    }
+
+    /// Records and arrays pass by address; strings by value.
+    pub(super) fn helper_arg(&mut self, ty: Type, value: L) -> V {
+        if matches!(ty, Type::Record(_) | Type::Array(_)) {
+            self.addr(value)
+        } else {
+            self.load(value)
+        }
+    }
+
+    fn stem(ty: Type) -> String {
+        match ty {
+            Type::String => "string".into(),
+            Type::Record(id) => format!("r{}", id.index()),
+            Type::Array(id) => format!("a{}", id.index()),
+            _ => unreachable!("scalar helper"),
+        }
+    }
+
+    /// Define `recs_{action}_{stem}` on first use.
+    pub(super) fn helper(&mut self, action: &str, ty: Type) -> String {
+        let name = format!("recs_{action}_{}", Self::stem(ty));
+        if !self.services.helpers.insert(name.clone()) {
+            return name;
+        }
+        let c = self.rty(ty);
+        // A shared helper per record keeps nested UI themes proportional
+        // to the number of fields declared, even with repeated subrecords.
+        let derived = action == "derived_equal";
+        let flags = if self.module.layouts.get(ty).size > 128 {
+            attr::NOINLINE
+        } else {
+            attr::INLINE
+        };
+        match ty {
+            Type::String => {
+                let string = c;
+                match action {
+                    "retain" => {
+                        self.func(&name, VOID, &[string], attr::INLINE);
+                        self.define(&name, &["value"], |g| {
+                            let value = g.var("value");
+                            let refs = g.load(g.member(value, "refs"));
+                            let some = g.ne(refs, g.null(refs.t));
+                            g.if_(some, |g| {
+                                g.inc(g.deref(refs));
+                            });
+                        });
+                    }
+                    "drop" => {
+                        self.func(&name, VOID, &[string], attr::INLINE);
+                        self.define(&name, &["value"], |g| {
+                            let value = g.var("value");
+                            let refs = g.load(g.member(value, "refs"));
+                            let some = g.ne(refs, g.null(refs.t));
+                            g.if_(some, |g| {
+                                let left = g.dec(g.deref(refs));
+                                let last = g.eq(left, g.size(0));
+                                g.if_(last, |g| {
+                                    g.call("free", &[refs]);
+                                });
+                            });
+                        });
+                    }
+                    _ => {
+                        self.func(&name, BOOL, &[string, string], attr::INLINE);
+                        self.define(&name, &["left", "right"], |g| {
+                            let left = g.var("left");
+                            let right = g.var("right");
+                            let a = g.load(g.member(left, "length"));
+                            let b = g.load(g.member(right, "length"));
+                            let same = g.eq(a, b);
+                            g.if_(g.not(same), |g| {
+                                let no = g.bool(false);
+                                g.ret(Some(no));
+                            });
+                            let x = g.load(g.member(left, "data"));
+                            let y = g.load(g.member(right, "data"));
+                            let alias = g.eq(x, y);
+                            g.if_(alias, |g| {
+                                let yes = g.bool(true);
+                                g.ret(Some(yes));
+                            });
+                            let order = g.call("memcmp", &[x, y, a]);
+                            let equal = g.eq(order, g.i32(0));
+                            g.ret(Some(equal));
+                        });
+                    }
+                }
+            }
+            Type::Record(owner) => {
+                let pointer = self.ptr(c);
+                let members = self.module.records[owner.index()].clone();
+                if derived || action == "equal" {
+                    self.func(&name, BOOL, &[pointer, pointer], flags);
+                    self.define(&name, &["left", "right"], |g| {
+                        let left = g.get("left");
+                        let right = g.get("right");
+                        for raw in members {
+                            let ty = g.module.field_types[raw as usize];
+                            let a = g.arrow(left, &format!("m{raw}"));
+                            let b = g.arrow(right, &format!("m{raw}"));
+                            let equal = if derived {
+                                g.derived_equal(ty, a, b)
+                            } else {
+                                g.equal_places(ty, a, b)
+                            };
+                            g.if_(g.not(equal), |g| {
+                                let no = g.bool(false);
+                                g.ret(Some(no));
+                            });
+                        }
+                        let yes = g.bool(true);
+                        g.ret(Some(yes));
+                    });
+                } else {
+                    self.func(&name, VOID, &[pointer], attr::INLINE);
+                    let action = action.to_owned();
+                    self.define(&name, &["value"], |g| {
+                        let value = g.get("value");
+                        for raw in members {
+                            let ty = g.module.field_types[raw as usize];
+                            if g.module.layouts.get(ty).owned {
+                                let member = g.arrow(value, &format!("m{raw}"));
+                                let helper = g.helper(&action, ty);
+                                let arg = g.helper_arg(ty, member);
+                                g.call(&helper, &[arg]);
+                            }
+                        }
+                    });
+                }
+            }
+            Type::Array(id) => {
+                let pointer = self.ptr(c);
+                let array = self.module.layouts.arrays[id.index()];
+                self.func(&name, BOOL, &[pointer, pointer], flags);
+                self.define(&name, &["left", "right"], |g| {
+                    let left = g.get("left");
+                    let right = g.get("right");
+                    let (left, right) = (g.deref(left), g.deref(right));
+                    g.range("i", U32, g.u32(0), g.u32(array.length.into()), |g| {
+                        let i = g.get("i");
+                        let a = g.elem(left, i);
+                        let b = g.elem(right, i);
+                        let equal = if derived {
+                            g.derived_equal(array.element, a, b)
+                        } else {
+                            g.equal_places(array.element, a, b)
+                        };
+                        g.if_(g.not(equal), |g| {
+                            let no = g.bool(false);
+                            g.ret(Some(no));
+                        });
+                    });
+                    let yes = g.bool(true);
+                    g.ret(Some(yes));
+                });
+            }
+            _ => unreachable!("scalar helper"),
+        }
+        name
+    }
+
+    /// Equality of two places of `ty`.
+    pub(super) fn equal_places(&mut self, ty: Type, left: L, right: L) -> V {
+        match ty {
+            Type::String | Type::Record(_) | Type::Array(_) => {
+                let name = self.helper("equal", ty);
+                let a = self.helper_arg(ty, left);
+                let b = self.helper_arg(ty, right);
+                self.call(&name, &[a, b])
+            }
+            _ => {
+                let a = self.load(left);
+                let b = self.load(right);
+                self.eq(a, b)
+            }
+        }
+    }
+
+    pub(super) fn equality(&mut self, ty: Type, left: Temp, right: Temp) -> V {
+        let place = |g: &mut Self, input: Temp| {
+            if g.module.views[input.0] {
+                let p = g.tv(input);
+                g.deref(p)
+            } else {
+                g.tp(input)
+            }
+        };
+        let a = place(self, left);
+        let b = place(self, right);
+        if matches!(ty, Type::Float { .. }) {
+            let a = self.load(a);
+            let b = self.load(b);
+            return self.eq(a, b);
+        }
+        self.equal_places(ty, a, b)
+    }
+
+    pub(super) fn prepared(&mut self, id: ConstantId, ty: Type) -> V {
+        let constant = &self.module.constants[id.index()];
+        self.constant_value(constant, ty)
+    }
+
+    pub(super) fn constant_value(&mut self, value: &Constant, ty: Type) -> V {
+        let raw = self
+            .o
+            .constant(self.module, ty, value)
+            .unwrap_or_else(|error| panic!("constant: {error}"));
+        let t = self.rty(ty);
+        V { v: raw, t }
+    }
+
+    /// A constant in its memory representation, for an initializer.
+    pub(super) fn const_init(&self, ty: Type, value: V) -> Value {
+        if ty == Type::Bool {
+            self.const_mem(value)
+        } else {
+            value.v
+        }
+    }
+
+    pub(super) fn fail_if(&mut self, condition: V, code: &str, message: &str, span: Span) {
+        let place = self.location(span);
+        self.fail_at(condition, code, message, place);
+    }
+
+    pub(super) fn fail_at(&mut self, condition: V, code: &str, message: &str, place: V) {
+        let code = self.cstr(code);
+        let message = self.cstr(message);
+        self.if_(condition, |g| {
+            g.call("recs_fail", &[code, place, message]);
+            g.unreachable();
+        });
+    }
+
+    /// `recs_fail` without a condition.
+    pub(super) fn fail(&mut self, code: &str, place: V, message: &str) {
+        let code = self.cstr(code);
+        let message = self.cstr(message);
+        self.call("recs_fail", &[code, place, message]);
+        self.unreachable();
+    }
+
+    /// A global table from target bytes, typed as `count` elements.
+    pub(super) fn table_global(
+        &mut self,
+        name: &str,
+        element: Ty,
+        bytes: &[u8],
+        read_only: bool,
+    ) -> L {
+        let size = self.size_of(element).max(1);
+        let count = bytes.len() as u64 / size;
+        let ty = self.array(element, count);
+        let init = self.const_bytes(bytes);
+        let place = self.global(name, ty, Some(init));
+        unsafe { llvm_sys::core::LLVMSetAlignment(place.p, self.align_of(element).max(1) as u32) };
+        if read_only {
+            self.constant(place);
+        }
+        place
+    }
+}

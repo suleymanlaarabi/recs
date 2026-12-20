@@ -1,58 +1,31 @@
-mod archetype_queries;
-mod archetypes;
-mod c;
+mod bindings;
 mod cache;
-mod cadences;
-mod changes;
-mod commands;
 mod data;
-mod dynamic_world;
-mod engine;
-mod engine_cells;
-mod engine_meshes;
-mod engine_tree;
-mod events;
-mod feedback;
-mod fusion;
-mod gcc;
-mod shards;
-mod host;
-mod loans;
-mod migration;
-mod pair_commands;
-mod pair_queries;
-mod projections;
-mod publication;
-mod query;
-mod ready;
-mod relations;
-mod row_reactions;
+mod features;
+
+mod delivery;
+mod llvm;
+#[cfg(test)]
+pub(super) use llvm::{
+    Build, TestHooks, build_program, engine_probe, inspect_source, run_build, run_source,
+};
 mod runner;
-mod scalar;
-mod state;
-mod tween;
-mod world;
 
-mod target;
+mod stage;
 
-use super::verify::Verified;
-use crate::source::Source;
+use crate::source::{Source, Span};
+use stage::Stage;
 
-pub(super) fn emit(
-    source: &Source<'_>,
-    module: Verified<'_>,
-    max_catch_up: u32,
-    artifact: Artifact,
-) -> Unit {
-    c::emit(
-        source,
-        module,
-        &target::LINUX_X86_64,
-        max_catch_up,
-        artifact,
-    )
-}
-pub use c::Unit;
-pub use gcc::{Artifact, BuildError, Optimization, publish, publish_program, publish_unit};
+pub use delivery::{Artifact, BuildError, Optimization, publish_unit};
+pub use llvm::Unit;
+pub(super) use llvm::emit;
 
 pub use runner::{RunError, Runner};
+
+fn location_text(source: &Source<'_>, lines: &[usize], span: Span) -> String {
+    let offset = span.start as usize;
+    let line = lines.partition_point(|&start| start <= offset) - 1;
+    let column = source.text()[lines[line]..offset].chars().count() + 1;
+    let (name, number) = source.location(offset, line);
+    format!("{name}:{number}:{column}")
+}

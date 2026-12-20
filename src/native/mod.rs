@@ -1,4 +1,4 @@
-//! Native compilation. Only verified low-level modules reach C emission.
+//! Native compilation. Only verified low-level modules reach LLVM emission.
 mod codegen;
 mod commands;
 mod ecs;
@@ -22,10 +22,7 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{
-    Artifact, BuildError, Optimization, RunError, Runner, Unit, publish, publish_program,
-    publish_unit,
-};
+pub use codegen::{Artifact, BuildError, Optimization, RunError, Runner, Unit, publish_unit};
 
 use crate::{
     ir::Hir,
@@ -39,32 +36,35 @@ pub enum CompileError {
     Defect(String),
 }
 
-/// Parse, check and translate a source file to a standalone C translation unit.
-pub fn compile(source: &Source<'_>) -> Result<String, CompileError> {
-    compile_with_limits(source, None, None).map(|unit| unit.source)
-}
-
-pub fn compile_with_limit(
-    source: &Source<'_>,
-    max_catch_up: std::num::NonZeroU32,
-) -> Result<String, CompileError> {
-    compile_with_limits(source, Some(max_catch_up), None).map(|unit| unit.source)
-}
-
-pub fn compile_with_limits(
-    source: &Source<'_>,
-    max_catch_up: Option<std::num::NonZeroU32>,
-    max_transition_waves: Option<std::num::NonZeroU32>,
-) -> Result<Unit, CompileError> {
-    compile_for(source, max_catch_up, max_transition_waves, Artifact::C)
+/// Compile an executable unit with the default optimization and limits.
+pub fn compile(source: &Source<'_>) -> Result<Unit, CompileError> {
+    compile_for(
+        source,
+        None,
+        None,
+        Artifact::Executable,
+        Optimization::default(),
+    )
 }
 
 pub fn compile_for(
     source: &Source<'_>,
+    catch_up: Option<std::num::NonZeroU32>,
+    waves: Option<std::num::NonZeroU32>,
+    artifact: Artifact,
+    optimization: Optimization,
+) -> Result<Unit, CompileError> {
+    with_program(source, catch_up, waves, |verified, limit| {
+        codegen::emit(source, verified, limit, artifact, optimization).map_err(CompileError::Defect)
+    })
+}
+
+fn with_program<T>(
+    source: &Source<'_>,
     max_catch_up: Option<std::num::NonZeroU32>,
     max_transition_waves: Option<std::num::NonZeroU32>,
-    artifact: Artifact,
-) -> Result<Unit, CompileError> {
+    emit: impl FnOnce(verify::Verified<'_>, u32) -> Result<T, CompileError>,
+) -> Result<T, CompileError> {
     let mut expanded = Vec::new();
     let (mut hir, scene) = loop {
         let mut hir =
@@ -78,41 +78,14 @@ pub fn compile_for(
         hir.analysis.defaults.max_transition_waves = limit.get();
     }
     let catch_up = max_catch_up.map_or(hir.analysis.defaults.max_catch_up, |limit| limit.get());
-    emit_program(source, &hir, scene, catch_up, artifact)
+    with_verified(&hir, scene, |verified| emit(verified, catch_up))
 }
 
-#[cfg(test)]
-fn emit_c(source: &Source<'_>, hir: &Hir) -> Result<String, CompileError> {
-    emit_with_limit(source, hir, Vec::new(), hir.analysis.defaults.max_catch_up)
-        .map(|unit| unit.source)
-}
-
-#[cfg(test)]
-fn emit_with_limit(
-    source: &Source<'_>,
-    hir: &Hir,
-    cells: Vec<instances::Cells>,
-    max_catch_up: u32,
-) -> Result<Unit, CompileError> {
-    emit_program(
-        source,
-        hir,
-        instances::Scene {
-            cells,
-            batches: Vec::new(),
-        },
-        max_catch_up,
-        Artifact::C,
-    )
-}
-
-fn emit_program(
-    source: &Source<'_>,
+fn with_verified<T>(
     hir: &Hir,
     scene: instances::Scene,
-    max_catch_up: u32,
-    artifact: Artifact,
-) -> Result<Unit, CompileError> {
+    emit: impl FnOnce(verify::Verified<'_>) -> Result<T, CompileError>,
+) -> Result<T, CompileError> {
     let mut ecs = ecs::Module::new(hir).map_err(CompileError::Unsupported)?;
     let instances::Scene { cells, batches } = scene;
     ecs.batches = batches;
@@ -141,5 +114,5 @@ fn emit_program(
         low.engine_cells = instances::RenderPlan::new(cells);
     }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
-    Ok(codegen::emit(source, verified, max_catch_up, artifact))
+    emit(verified)
 }

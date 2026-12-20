@@ -1,0 +1,307 @@
+//! Bind phase steps and cadence groups to deadline queues and typed work.
+use super::Gen;
+use super::cg::*;
+use crate::ir::Phase;
+use crate::native::publication::{Activation, StateTest};
+use std::ops::Range;
+
+impl Gen<'_> {
+    pub(super) fn has_state_cadences(&self) -> bool {
+        self.module.host.timers.values().any(|timer| {
+            timer
+                .activation
+                .states
+                .iter()
+                .any(|state| self.module.host.machines.contains(state))
+        })
+    }
+
+    pub(super) fn cadence_storage(&mut self) {
+        let module = self.module;
+        let plan = &module.host;
+        if plan.time_delta {
+            self.global("recs_delta", U64, None);
+        }
+        if plan.time_elapsed {
+            self.global("recs_elapsed", U64, None);
+        }
+        if plan.timers.is_empty() {
+            return;
+        }
+        let timer = self.struct_ty(
+            "recs_timer",
+            &[
+                ("deadline", U64),
+                ("period", U64),
+                ("tick", U64),
+                ("steps", U32),
+                ("rank", U32),
+                ("index", SIZE),
+                ("site", PCHAR),
+            ],
+        );
+        let ptimer = self.ptr(timer);
+        let pptimer = self.ptr(ptimer);
+        let queue = self.struct_ty("recs_deadlines", &[("heap", pptimer), ("count", SIZE)]);
+        let pqueue = self.ptr(queue);
+        self.runtime("recs_deadline_down", VOID, &[pqueue, SIZE, ptimer]);
+        self.runtime("recs_next_deadline", U64, &[ptimer, U64]);
+        self.runtime("recs_enable_timer", VOID, &[pqueue, ptimer, U64]);
+        self.runtime("recs_disable_timer", VOID, &[pqueue, ptimer]);
+        self.runtime("recs_catch_up", BOOL, &[ptimer, U64, BOOL]);
+        self.global("recs_report_lag", BOOL, None);
+        if self.has_state_cadences() {
+            self.global("recs_simulation", U64, None);
+        }
+        for (&id, data) in &plan.timers {
+            let site = self.location(data.span);
+            let init = self.const_struct(
+                timer,
+                &mut [
+                    self.u64(0).v,
+                    self.u64(data.period).v,
+                    self.u64(0).v,
+                    self.u32(0).v,
+                    self.u32(data.rank as u64).v,
+                    self.size(0).v,
+                    site.v,
+                ],
+            );
+            self.global(&format!("recs_timer_{id}"), timer, Some(init));
+        }
+        for (group, data) in plan.cadence_groups.iter().enumerate() {
+            if data.timers.len() == 1 {
+                continue;
+            }
+            let length = data.timers.len() as u64 + 1;
+            let heap_ty = self.array(ptimer, length);
+            let heap = self.global(&format!("recs_due_heap_{group}"), heap_ty, None);
+            let init = self.const_struct(queue, &mut [heap.p, self.size(0).v]);
+            self.global(&format!("recs_due_{group}"), queue, Some(init));
+        }
+    }
+
+    pub(super) fn cadence_helpers(&mut self) {
+        let module = self.module;
+        let plan = &module.host;
+        for (&id, timer) in &plan.timers {
+            let group = timer.group;
+            let single = plan.cadence_groups[group].timers.len() == 1;
+            let state_dependent = timer
+                .activation
+                .states
+                .iter()
+                .any(|state| plan.machines.contains(state));
+            let activation = &timer.activation;
+            let name = format!("recs_update_timer_{id}");
+            self.func(&name, VOID, &[], 0);
+            self.define(&name, &[], |g| {
+                let now = if state_dependent {
+                    g.get("recs_simulation")
+                } else {
+                    g.u64(0)
+                };
+                let timer = g.var(&format!("recs_timer_{id}"));
+                let pointer = g.addr(timer);
+                let index = g.member(timer, "index");
+                let active = g.emit_activation(activation);
+                let enable = if state_dependent {
+                    let i = g.load(index);
+                    let idle = g.eq(i, g.size(0));
+                    g.band(active, idle)
+                } else {
+                    active
+                };
+                if single {
+                    g.if_(enable, |g| {
+                        let next = g.call("recs_next_deadline", &[pointer, now]);
+                        g.assign(g.member(timer, "deadline"), next);
+                        g.assign(index, g.size(1));
+                    });
+                    if state_dependent {
+                        g.if_(g.not(active), |g| g.assign(index, g.size(0)));
+                    }
+                } else {
+                    let queue = g.var(&format!("recs_due_{group}"));
+                    let queue = g.addr(queue);
+                    g.if_(enable, |g| {
+                        g.call("recs_enable_timer", &[queue, pointer, now]);
+                    });
+                    if state_dependent {
+                        let i = g.load(index);
+                        let queued = g.ne(i, g.size(0));
+                        let disable = g.band(g.not(active), queued);
+                        g.if_(disable, |g| {
+                            g.call("recs_disable_timer", &[queue, pointer]);
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn emit_activation(&mut self, activation: &Activation) -> V {
+        let mut tests: Vec<V> = Vec::new();
+        for test in &activation.tests {
+            let value = match *test {
+                StateTest::Constant(flag) => self.bool(flag),
+                StateTest::Variant {
+                    machine,
+                    variant,
+                    equal,
+                } => {
+                    if self.module.host.machines.contains(&machine) {
+                        let state = self.var(&format!("recs_state_{machine}"));
+                        let active = self.load(self.member(state, "active"));
+                        let v = self.u32(variant.into());
+                        if equal {
+                            self.eq(active, v)
+                        } else {
+                            self.ne(active, v)
+                        }
+                    } else {
+                        self.bool((variant == 0) == equal)
+                    }
+                }
+                StateTest::Combine { left, right, all } => {
+                    let (a, b) = (tests[left], tests[right]);
+                    if all { self.band(a, b) } else { self.bor(a, b) }
+                }
+            };
+            tests.push(value);
+        }
+        *tests.last().expect("activation test")
+    }
+
+    pub(super) fn initialize_cadences(&mut self) {
+        let module = self.module;
+        for id in module.host.timers.keys() {
+            self.call(&format!("recs_update_timer_{id}"), &[]);
+        }
+    }
+
+    pub(super) fn tick_phases(&mut self) {
+        let module = self.module;
+        let plan = &module.host;
+        let facts = module.schedule.facts;
+        let mut adjacent = facts.adjacent.iter().peekable();
+        for phase in &facts.phases {
+            if let Phase::Custom(id) = phase.phase
+                && let Some(&group) = plan.phase_groups.get(&id.index())
+            {
+                self.cadence_group(group, Some(phase.slots.clone()));
+            } else if phase.phase != Phase::Startup && phase.phase != Phase::Shutdown {
+                self.run_slots(phase.slots.clone());
+            }
+            if let Some((_, slots)) = adjacent.next_if(|entry| entry.0 == phase.phase) {
+                self.run_slots(slots.clone());
+            }
+        }
+    }
+
+    pub(super) fn cadence_group(&mut self, group: usize, slots: Option<Range<u32>>) {
+        let module = self.module;
+        let plan = &module.host;
+        let data = &plan.cadence_groups[group];
+        let single = data.timers.len() == 1;
+        let may_rearm = !single
+            || plan.timers[&data.timers[0].index()]
+                .activation
+                .states
+                .iter()
+                .any(|state| plan.machines.contains(state));
+        self.scope(|g| {
+            let timer_ty = g.named("recs_timer");
+            let ptimer = g.ptr(timer_ty);
+            let simulation = g.get("simulation");
+            let queue = (!single).then(|| g.var(&format!("recs_due_{group}")));
+            let fixed = single.then(|| {
+                let work = data.timers[0].index();
+                let timer = g.var(&format!("recs_timer_{work}"));
+                g.addr(timer)
+            });
+            let body = |g: &mut Self| {
+                let timer = match (fixed, queue) {
+                    (Some(timer), _) => timer,
+                    (None, Some(queue)) => {
+                        let heap = g.load(g.member(queue, "heap"));
+                        let first = g.load(g.index(heap, g.size(1)));
+                        g.let_as("timer", ptimer, first);
+                        g.get("timer")
+                    }
+                    _ => unreachable!(),
+                };
+                let deadline = g.load(g.arrow(timer, "deadline"));
+                let later = g.gt(deadline, simulation);
+                g.if_(later, |g| g.brk());
+                let lag = g.get("recs_report_lag");
+                let ok = g.call("recs_catch_up", &[timer, simulation, lag]);
+                g.if_(g.not(ok), |g| g.brk());
+                if plan.time_elapsed {
+                    g.set("recs_elapsed", deadline);
+                }
+                if let Some(slots) = slots.clone() {
+                    g.run_slots(slots);
+                } else if let [work] = data.timers.as_slice() {
+                    g.invocation(*work);
+                } else {
+                    let rank = g.load(g.arrow(timer, "rank"));
+                    let s = g.switch(rank);
+                    for (rank, &work) in data.timers.iter().enumerate() {
+                        g.case(&s, rank as i128);
+                        g.invocation(work);
+                        g.brk();
+                    }
+                    g.end_switch(s);
+                }
+                let rearm = |g: &mut Self| {
+                    let next = g.call("recs_next_deadline", &[timer, deadline]);
+                    g.assign(g.arrow(timer, "deadline"), next);
+                    if let Some(queue) = queue {
+                        let queue = g.addr(queue);
+                        let index = g.load(g.arrow(timer, "index"));
+                        g.call("recs_deadline_down", &[queue, index, timer]);
+                    }
+                };
+                if may_rearm {
+                    let index = g.load(g.arrow(timer, "index"));
+                    let queued = g.ne(index, g.size(0));
+                    let current = g.load(g.arrow(timer, "deadline"));
+                    let same = g.eq(current, deadline);
+                    let again = g.band(queued, same);
+                    g.if_(again, rearm);
+                } else {
+                    rearm(g);
+                }
+            };
+            match (fixed, queue) {
+                (Some(timer), _) => {
+                    let work = data.timers[0].index();
+                    if plan.timers[&work].activation.tests == [StateTest::Constant(true)] {
+                        g.while_(|g| g.bool(true), body);
+                    } else {
+                        g.while_(
+                            |g| {
+                                let index = g.load(g.arrow(timer, "index"));
+                                g.ne(index, g.size(0))
+                            },
+                            body,
+                        );
+                    }
+                }
+                (None, Some(queue)) => g.while_(
+                    |g| {
+                        let count = g.load(g.member(queue, "count"));
+                        g.ne(count, g.size(0))
+                    },
+                    body,
+                ),
+                _ => unreachable!(),
+            }
+            if plan.time_elapsed {
+                // Later work in the frame reads the frame's simulation time.
+                g.set("recs_elapsed", simulation);
+            }
+        });
+    }
+}

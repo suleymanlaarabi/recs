@@ -80,8 +80,14 @@ system Visit for (Row) when changed enabled { println("row"); }
             )
         };
         assert_eq!(machine.stdout, expected);
-        let code = emit_c(&source, &hir).unwrap();
-        for output in run_native(&code, &["--ticks", "1"]) {
+        for output in OPTIMIZATIONS.map(|opt| {
+            super::super::codegen::run_source(
+                &text,
+                opt,
+                &["--ticks", "1"],
+                std::num::NonZeroU32::new(limit),
+            )
+        }) {
             assert_eq!(output.stdout, expected.as_bytes());
             if limit < 3 {
                 assert_eq!(output.status.code(), Some(1));
@@ -136,11 +142,10 @@ system Read after Edit {
         .unwrap_err();
     assert_eq!(fault.code, "R017");
     assert_eq!(machine.stdout, "2\nend 1\nend 2\n");
-    let code = format!(
-        "#define RECS_TEST_BOUNDARY(k,s,r) do {{ if ((k)==0) recs_change_version = UINT64_MAX - 1; }} while(0)\n{}",
-        emit_c(&source, &hir).unwrap()
-    );
-    for out in run_native(&code, &["--ticks", "3"]) {
+    let code = r#"extern uint64_t recs_change_version;
+    void fixture_boundary(int kind){if(!kind)recs_change_version=UINT64_MAX-1;}
+    int main(void){return recs_delivery_main(3,(char *[]){"test","--ticks","3"});}"#;
+    for out in run_probe(&source, code) {
         assert_eq!(out.stdout, machine.stdout.as_bytes());
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("error[R017]"));
@@ -184,12 +189,12 @@ system End in Shutdown {{ println(value); }}
             );
             assert_eq!(m.stdout, expected);
             allowed.insert(expected.into_bytes());
-            programs.push(emit_c(&source, &hir).unwrap());
+            programs.push(text);
         }
     }
     assert_eq!(allowed.len(), 6);
     for code in programs {
-        for out in run_native(&code, &["--ticks", "1", "--tick-period", "1ns"]) {
+        for out in run_llvm(&code, &["--ticks", "1", "--tick-period", "1ns"]) {
             assert!(allowed.contains(&success(out)));
         }
     }
@@ -228,27 +233,31 @@ system End in Startup after Remove {
         let ecs = ecs::Module::new(&hir).unwrap();
         let module = lower::lower(&ecs).unwrap();
         let marker = declaration(&hir, &source, "Mark");
-        let code = emit_c(&source, &hir).unwrap();
+        let code = unoptimized(&source);
         for (id, mutation) in module.mutations.0.iter().enumerate() {
             let Some(mutation) = mutation else { continue };
             if mutation.component.index() != marker {
                 continue;
             }
-            let name = format!("static inline void recs_apply_mutation_{id}(");
-            let (_, function) = code.split_once(&name).unwrap();
-            let (body, _) = function.split_once("\n}\n").unwrap();
-            let selectors = body.matches("switch (slot->table)").count();
+            let name = format!("@recs_apply_mutation_{id}(");
+            let body = code
+                .lines()
+                .skip_while(|l| !(l.starts_with("define ") && l.contains(&name)))
+                .take_while(|l| *l != "}")
+                .collect::<Vec<_>>()
+                .join("\n");
+            let selectors = body.matches("switch i32").count();
             if mutation.add && previous.is_empty() {
                 assert_eq!(mutation.routes.len(), 1);
                 assert_eq!(selectors, 0);
-                assert!(body.contains("recs_typed_migrate_"));
+                assert!(mutation.routes[0].bound && body.contains("recs_migrate"));
             } else {
                 assert_eq!(selectors, 1);
                 if !mutation.add {
                     assert_eq!(mutation.routes.len(), 2);
                 }
             }
-            assert!(!body.contains("if (edge == "));
+            assert!(!body.contains("icmp eq ptr %edge"));
         }
         check(&text, 0, 1, expected);
     }

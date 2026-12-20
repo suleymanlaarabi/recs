@@ -106,7 +106,8 @@ typedef struct {
 typedef struct {
     uint8_t kind, variant, density, level, tone, status;
 } ui_look;
-ENG_API void ui_set_theme(uint64_t, bool, const ui_theme *, const char *, size_t);
+ENG_API void ui_set_theme(uint64_t, bool, const void *, const ui_typography *,
+                          const void *, const void *, const char *, size_t);
 typedef struct {
     uint8_t kind;
     const char *label;
@@ -189,11 +190,9 @@ typedef struct {
     ui_border border;
     ui_shadow shadow;
     ui_font font;
-#if UI_ICON
     bool has_icon;
     uint8_t icon;
     float icon_size;
-#endif
     uint32_t lines;
     bool ellipsis;
     uint8_t align, fit;
@@ -222,3 +221,7 @@ ENG_API void ui_source(uint64_t, const char *, const char *, size_t);
 ENG_API void ui_finish(bool);
 ENG_API ui_layout ui_result(uint64_t);
 ENG_API bool ui_poll(void);
+// The program object builds and reads these with the same layouts.
+_Static_assert(sizeof(ui_style) == 688 && sizeof(ui_theme) == 6176 && sizeof(ui_action) == 104
+               && sizeof(ui_layout) == 48 && sizeof(ui_row_task) == 32 && sizeof(ui_step) == 24
+               && sizeof(ui_widget_request) == 32, "UI boundary layout");

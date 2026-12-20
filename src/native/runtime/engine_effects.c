@@ -1,4 +1,3 @@
-#if ENG_EFFECTS & 1
 enum { ENG_TILE = 32, ENG_TILE_LIGHTS = 8, ENG_VIEW_LIGHTS = 256 };
 static uint32_t *eng_tile_scratch;
 static size_t eng_tile_scratch_capacity;
@@ -27,21 +26,15 @@ typedef struct {
     uint64_t version, layers;
     unsigned width, height;
     float matrix[16];
-#if ENG_EFFECTS & 2
     eng_local_light spots[2];
     unsigned spot_count;
-#endif
 } eng_view_lights;
-#endif
 
-#if ENG_EFFECTS & 2
 typedef struct {
     SDL_GPUTexture *texture;
     eng_visibility visibility;
-#if ENG_HIERARCHY
     SDL_GPUTexture *stationary;
     uint64_t stationary_version;
-#endif
     bool mirrored;
     float matrix[16];
     uint64_t geometry, layers;
@@ -56,9 +49,8 @@ typedef struct {
 } eng_shadow_uniforms;
 
 static SDL_GPUSampler *eng_shadow_sampler;
-#endif
 
-#if ENG_EFFECTS & 4
+#if ENG_BLOOM_LAYOUT
 typedef struct {
     SDL_GPUTexture *scene, *depth, *emission, *quarter, *eighth, *scratch;
     uint32_t width, height;
@@ -67,7 +59,6 @@ typedef struct {
 static SDL_GPUSampler *eng_glow_sampler;
 #endif
 
-#if ENG_PERSISTENT
 typedef struct {
     SDL_GPUTexture *surface, *depth;
     SDL_GPUSampler *nearest;
@@ -82,26 +73,18 @@ typedef struct {
     uint32_t draw_count, count, moving, occluders;
 } eng_static_view;
 static void eng_release_static_view(eng_static_view *f);
-#endif
 
 typedef struct eng_effect_view {
-#if ENG_PERSISTENT
     eng_static_view fixed;
-#endif
     uint64_t window, camera;
-#if ENG_EFFECTS & 1
     eng_view_lights local;
-#endif
-#if ENG_EFFECTS & 2
     eng_shadow_map maps[4];
     eng_shadow_uniforms shadow;
-#endif
-#if ENG_EFFECTS & 4
+#if ENG_BLOOM_LAYOUT
     eng_glow_targets glow;
 #endif
 } eng_effect_view;
 
-#if ENG_EFFECTS & 1
 // Keep only the best visible candidates in a fixed-size min-heap. It avoids
 // sorting or storing every visible lamp in a large repeated scene.
 typedef struct {
@@ -297,9 +280,9 @@ static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view
     eng_collect_lights(&selection);
     local->count = selection.count;
     local->beam_count = 0;
-#if ENG_EFFECTS & 2
+    if (ENG_EFFECTS & 2) {
     local->spot_count = 0;
-#endif
+    }
     if (!selection.count)
         return 0;
     qsort(selection.candidates, selection.count, sizeof(*selection.candidates), eng_candidate_order);
@@ -348,13 +331,13 @@ static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view
                 used = true;
             }
         }
-#if ENG_EFFECTS & 2
+        if (ENG_EFFECTS & 2) {
         if (used && light.shadows && light.angle > 0 && light.range * 0.005f > 0
             && local->spot_count < 2) {
             slot = (float)(2 + local->spot_count);
             local->spots[local->spot_count++] = light;
         }
-#endif
+        }
         const double radius = light.range;
         records[i] = (eng_gpu_light){
             {light.position.x, light.position.y, light.position.z,
@@ -375,9 +358,7 @@ static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view
     SDL_EndGPUCopyPass(pass);
     return selection.count;
 }
-#endif
 
-#if ENG_EFFECTS & 6
 static SDL_GPUTexture *eng_effect_texture(SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
                                           uint32_t width, uint32_t height)
 {
@@ -390,8 +371,6 @@ static SDL_GPUTexture *eng_effect_texture(SDL_GPUTextureFormat format, SDL_GPUTe
     return texture;
 }
 
-#endif
-#if ENG_EFFECTS
 static SDL_GPUSampler *eng_effect_sampler(SDL_GPUFilter filter, bool compare)
 {
     SDL_GPUSampler *sampler = SDL_CreateGPUSampler(eng_device, &(SDL_GPUSamplerCreateInfo){
@@ -404,9 +383,7 @@ static SDL_GPUSampler *eng_effect_sampler(SDL_GPUFilter filter, bool compare)
         eng_sdl_error("cannot create engine effect sampler");
     return sampler;
 }
-#endif
 
-#if ENG_EFFECTS & 2
 static float eng_effect_dot(eng_vec a, eng_vec b)
 {
     return a.x*b.x + a.y*b.y + a.z*b.z;
@@ -497,7 +474,6 @@ static void eng_shadow_pass(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *targ
     SDL_EndGPURenderPass(pass);
 }
 
-#if ENG_HIERARCHY
 // Restore the union of old and new caster footprints before drawing movers.
 // Adjacent tiles share a copy. A changed projection or missed revision needs
 // the whole base image, as do dense changes where splitting loses bandwidth.
@@ -547,7 +523,6 @@ static void eng_restore_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *m
     }
     SDL_EndGPUCopyPass(copy);
 }
-#endif
 
 static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map, const eng_frustum *frustum,
     const float *matrix, float focal, uint64_t layers, uint32_t size, bool mirrored)
@@ -563,14 +538,13 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
             SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
     memcpy(map->matrix, matrix, sizeof(map->matrix));
     map->layers = layers;
-#if ENG_HIERARCHY
-    const bool incremental = aligned && map->stationary && map->stationary_version == eng_stationary_version
+    const bool incremental = ENG_HIERARCHY && aligned && map->stationary
+        && map->stationary_version == eng_stationary_version
         && map->geometry + 1 == eng_caster_version && eng_caster_change_count;
-#endif
     map->geometry = eng_caster_version;
     map->mirrored = mirrored;
     eng_selection selection = ENG_SHADOW_ALL;
-#if ENG_HIERARCHY
+    if (ENG_HIERARCHY) {
     // Build a second depth image only after a sun projection has settled.
     // Copy before drawing movers so hardware depth testing and PCF stay exact.
     if ((aligned || map->stationary) && size >= 1024 && eng_mobile_count && eng_mobile_count < eng_instance_count / 2) {
@@ -587,7 +561,7 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
     } else {
         map->stationary_version = 0;
     }
-#endif
+    }
     eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, selection);
     eng_shadow_pass(commands, map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE);
 }
@@ -620,7 +594,7 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
         shadow->limits[0] = split;
         shadow->limits[1] = limit;
     }
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     for (unsigned i = 0; i < effects->local.spot_count; ++i) {
         const eng_local_light *light = &effects->local.spots[i];
         const float near = light->range * 0.005f;
@@ -642,15 +616,14 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
         shadow->enabled[slot] = 1;
         shadow->world_texels[slot] = 2 / (512 * next.focal_y);
     }
-#endif
+    }
     const bool active = shadow->enabled[0] + shadow->enabled[1] + shadow->enabled[2] + shadow->enabled[3] > 0;
     if (active && !eng_shadow_sampler)
         eng_shadow_sampler = eng_effect_sampler(SDL_GPU_FILTER_LINEAR, true);
     return active;
 }
-#endif
 
-#if ENG_EFFECTS & 4
+#if ENG_BLOOM_LAYOUT
 static void eng_release_glow(eng_glow_targets *glow)
 {
     if (!glow->scene)
@@ -687,7 +660,6 @@ static void eng_prepare_glow(eng_glow_targets *glow, uint32_t width, uint32_t he
 }
 #endif
 
-#if ENG_EFFECTS & 1
 static SDL_GPUSampler *eng_beam_sampler;
 
 // One depth-clipped additive pass per view. Reuse the tiled light bounds.
@@ -729,46 +701,45 @@ static void eng_beams(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo tar
     }
     SDL_EndGPURenderPass(pass);
 }
-#endif
 
 static void eng_release_effects(eng_effect_view *effects)
 {
     if (!effects)
         return;
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     eng_release_view_lights(&effects->local);
-#endif
-#if ENG_EFFECTS & 2
+    }
+    if (ENG_EFFECTS & 2) {
     for (unsigned i = 0; i < 4; ++i) {
         if (effects->maps[i].texture)
             SDL_ReleaseGPUTexture(eng_device, effects->maps[i].texture);
-#if ENG_HIERARCHY
+        if (ENG_HIERARCHY) {
         if (effects->maps[i].stationary)
             SDL_ReleaseGPUTexture(eng_device, effects->maps[i].stationary);
-#endif
+        }
         eng_release_visibility(&effects->maps[i].visibility);
     }
-#endif
-#if ENG_EFFECTS & 4
+    }
+#if ENG_BLOOM_LAYOUT
     eng_release_glow(&effects->glow);
-#if ENG_PERSISTENT
+    if (ENG_PERSISTENT) {
     eng_release_static_view(&effects->fixed);
-#endif
+    }
 #endif
     free(effects);
 }
 
 static void eng_release_effect_resources(void)
 {
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     if (eng_beam_sampler) SDL_ReleaseGPUSampler(eng_device, eng_beam_sampler);
     free(eng_tile_scratch);
-#endif
-#if ENG_EFFECTS & 2
+    }
+    if (ENG_EFFECTS & 2) {
     if (eng_shadow_sampler)
         SDL_ReleaseGPUSampler(eng_device, eng_shadow_sampler);
-#endif
-#if ENG_EFFECTS & 4
+    }
+#if ENG_BLOOM_LAYOUT
     if (eng_glow_sampler)
         SDL_ReleaseGPUSampler(eng_device, eng_glow_sampler);
 #endif
@@ -794,15 +765,15 @@ static unsigned eng_prepare_effects(SDL_GPUCommandBuffer *commands, const eng_vi
     const eng_visibility *visibility, eng_effect_view *effects, bool mirrored)
 {
     unsigned features = 0;
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     if (eng_prepare_local(commands, view, &effects->local))
         features |= ENG_LOCAL_LIGHTS;
-#endif
-#if ENG_EFFECTS & 2
+    }
+    if (ENG_EFFECTS & 2) {
     if (eng_prepare_shadows(commands, view, effects, mirrored))
         features |= ENG_SHADOWS;
-#endif
-#if ENG_EFFECTS & 4
+    }
+#if ENG_BLOOM_LAYOUT
     if (visibility->has_bloom)
         features |= ENG_BLOOM;
 #endif
@@ -813,14 +784,14 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
     const eng_effect_view *effects, unsigned features, uint32_t x, uint32_t y, bool encode)
 {
     float output[12] = {encode, 0, (float)x, (float)y};
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     if (features & ENG_LOCAL_LIGHTS) {
         const eng_view_lights *local = &effects->local;
         output[1] = (float)local->columns;
         SDL_BindGPUFragmentStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){local->tiles, local->lights}, 2);
     }
-#endif
-#if ENG_EFFECTS & 2
+    }
+    if (ENG_EFFECTS & 2) {
     if (features & ENG_SHADOWS) {
         SDL_GPUTexture *fallback = NULL;
         for (unsigned i = 0; i < 4 && !fallback; ++i)
@@ -833,7 +804,7 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
         SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
         SDL_PushGPUFragmentUniformData(commands, 1, &effects->shadow, sizeof(effects->shadow));
     }
-#endif
+    }
     if (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS)) {
         memcpy(output + 4, view->uniforms.light_direction, sizeof(view->uniforms.light_direction));
         memcpy(output + 8, view->uniforms.light_color, sizeof(view->uniforms.light_color));
@@ -846,7 +817,7 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
 /* Persistent geometry. */
 
 /* Surface rendering. */
-#if ENG_EFFECTS & 4
+#if ENG_BLOOM_LAYOUT
 static void eng_post(SDL_GPUCommandBuffer *commands, const SDL_GPUColorTargetInfo *target,
     SDL_GPUTexture *const *sources, unsigned count, unsigned mode, SDL_GPUTextureFormat format,
     uint32_t x, uint32_t y, uint32_t width, uint32_t height, float dx, float dy, bool encode)
@@ -891,36 +862,34 @@ static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUC
         .store_op = SDL_GPU_STOREOP_DONT_CARE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true,
     };
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
-#endif
-#if ENG_EFFECTS & 56
+    }
+    if (ENG_EFFECTS & 56) {
     if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
-#endif
+    }
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, targets, 2, &depth);
-#if ENG_PERSISTENT
+    if (ENG_PERSISTENT) {
     if (effects->fixed.active)
         eng_relight(commands, pass, view, effects, features);
-#endif
+    }
     SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, mirrored, features));
     eng_bind_geometry(pass);
     eng_bind_effects(commands, pass, view, effects, features, 0, 0, false);
     SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-#if ENG_PERSISTENT
-    if (effects->fixed.indirect_view)
+    if ((ENG_PERSISTENT) && (effects->fixed.indirect_view))
         eng_draw_indirect(commands, pass, &effects->fixed);
     else
-#endif
         eng_draw_view(commands, pass, visibility, features, !mirrored);
     SDL_EndGPURenderPass(pass);
-#if ENG_EFFECTS & 56
+    if (ENG_EFFECTS & 56) {
     eng_surfaces(commands, targets[0], glow->depth, view, effects, features, 0, 0, false,
                  SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
-#endif
+    }
 
-#if ENG_EFFECTS & 1
+    if (ENG_EFFECTS & 1) {
     eng_beams(commands, targets[0], glow->depth, view, &effects->local, 0, 0, false, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
-#endif
+    }
     const uint32_t qw = (width + 3) / 4, qh = (height + 3) / 4;
     const uint32_t ew = (width + 7) / 8, eh = (height + 7) / 8;
     eng_filter_glow(commands, glow->quarter, glow->emission, ENG_DOWNSAMPLE, qw, qh, 1.0f / width, 1.0f / height);

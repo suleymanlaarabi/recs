@@ -1,3 +1,6 @@
+#ifndef RECS_SEED_TABLES
+#define RECS_SEED_TABLES (sizeof(recs_table_image) / sizeof(*recs_table_image))
+#endif
 // Intern tables by composition and resolve each uncompiled edge once.
 typedef struct {
     uint64_t key;
@@ -179,7 +182,7 @@ static recs_edge *recs_bind_edge(
     return edge;
 }
 
-static __attribute__((cold, noinline)) void recs_resolve_edge(
+RECS_API __attribute__((cold, noinline)) void recs_resolve_edge(
     recs_table *source, uint32_t command, const recs_key *key, bool add,
     recs_edge *result, const char *site)
 {
@@ -219,12 +222,12 @@ static __attribute__((cold, noinline)) void recs_resolve_edge(
     *result = *edge;
 }
 
-static void recs_drop_archetypes(void)
+RECS_API void recs_drop_archetypes(void)
 {
     for (uint32_t id = 0; id < recs_table_count; ++id) {
         recs_table *table = recs_tables[id];
         recs_drop_table(table);
-        if (id >= sizeof(recs_table_image) / sizeof(*recs_table_image))
+        if (id >= RECS_SEED_TABLES)
             free(table);
     }
     for (size_t i = 0; i < recs_edge_capacity; ++i) {

@@ -1,6 +1,5 @@
 // Expose the committed logical tree to Linux AT-SPI. The bridge runs on
 // the SDL thread. Assistive actions enter the same queue as device input.
-#if UI_ATK
 #include <atk/atk.h>
 #include <atk-bridge.h>
 typedef struct {
@@ -208,7 +207,7 @@ static gdouble ui_atk_step(AtkValue *obj)
 static void ui_atk_set(AtkValue *obj, gdouble value)
 {
     RecsAccessible *a = (RecsAccessible *)obj;
-#if UI_ROWS
+    if (UI_ROWS) {
     if (atk_object_get_role(ATK_OBJECT(a)) == ATK_ROLE_LIST) {
         eng_window *w = eng_find_window(a->window);
         ui_node *n = ui_owner(a->token);
@@ -217,7 +216,7 @@ static void ui_atk_set(AtkValue *obj, gdouble value)
             ui_seek(w->routing, n, (size_t)value);
         return;
     }
-#endif
+    }
     if (!isfinite(value) || !ui_atk_focus(ATK_COMPONENT(obj)))
         return;
     ui_request(ui_owner(a->token), false, true, 0, 0, 0);
@@ -319,7 +318,7 @@ static void ui_access_update(eng_window *w)
         ui_node *n = ui_owner(in->order[i]);
         ui_control c = n->style.control;
         size_t position = 0, total = 0;
-#if UI_ROWS
+        if (UI_ROWS) {
         if (n->row_height > 0) {
             total = n->logical_count;
             c.role = 7;
@@ -335,9 +334,9 @@ static void ui_access_update(eng_window *w)
                 position = rank + 1;
             }
         }
-#endif
+        }
         AtkRole widget_role = ATK_ROLE_INVALID;
-#if UI_WIDGETS
+        if (UI_WIDGETS) {
         switch (n->style.widget.kind) {
         case UI_WIDGET_MODAL: widget_role = ATK_ROLE_DIALOG; break;
         case UI_WIDGET_MENU: widget_role = ATK_ROLE_MENU; break;
@@ -353,7 +352,7 @@ static void ui_access_update(eng_window *w)
         case UI_WIDGET_TABLE_ROW: widget_role = ATK_ROLE_TABLE_ROW; break;
         default: break;
         }
-#endif
+        }
         if (!c.role && widget_role == ATK_ROLE_INVALID)
             continue;
         ui_node *field = ui_owner(n->field_owner);
@@ -387,7 +386,7 @@ static void ui_access_update(eng_window *w)
         ui_atk_state(a, &a->focused, in->focus == n->id + 1, ATK_STATE_FOCUSED);
         ui_atk_state(a, &a->checked, c.checked, ATK_STATE_CHECKED);
         ui_atk_state(a, &a->invalid, n->invalid, ATK_STATE_INVALID_ENTRY);
-#if UI_WIDGETS
+        if (UI_WIDGETS) {
         a->selectable = role == ATK_ROLE_LIST_ITEM || role == ATK_ROLE_PAGE_TAB ||
                         role == ATK_ROLE_TREE_ITEM || role == ATK_ROLE_TABLE_ROW;
         ui_atk_state(a, &a->selected, a->selectable && n->widget_selected, ATK_STATE_SELECTED);
@@ -397,7 +396,7 @@ static void ui_access_update(eng_window *w)
         a->expandable = content && (role == ATK_ROLE_COMBO_BOX || content->count);
         bool expanded = a->expandable && (role == ATK_ROLE_COMBO_BOX ? content->widget_open : owner->widget_open);
         ui_atk_state(a, &a->expanded, expanded, ATK_STATE_EXPANDED);
-#endif
+        }
         const char *description = field ? field->strings[6] : "";
         char *error_description = NULL;
         if (field && field->lengths[7]) {
@@ -453,4 +452,3 @@ static void ui_access_shutdown(void)
     atk_bridge_adaptor_cleanup();
     g_clear_object(&ui_app);
 }
-#endif

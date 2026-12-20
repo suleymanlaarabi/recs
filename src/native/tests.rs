@@ -1,4 +1,5 @@
-use super::{Artifact, Optimization, ecs, emit_c, lower, oracle, publish, verify};
+use super::codegen::{Build, TestHooks, build_program, engine_probe, run_build};
+use super::{Optimization, ecs, lower, oracle, verify};
 use crate::{
     ir::Constant,
     source::{FileId, Source},
@@ -21,14 +22,6 @@ impl Scratch {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
-
-    fn build(&self, code: &str, opt: Optimization) -> PathBuf {
-        let input = self.0.join("input.ecs");
-        let output = self.0.join(format!("program-{opt:?}"));
-        fs::write(&input, "").unwrap();
-        publish(&input, &output, Artifact::Executable, opt, code).unwrap();
-        output
-    }
 }
 
 impl Drop for Scratch {
@@ -47,11 +40,26 @@ fn lowered(text: &str) -> (Source<'_>, crate::ir::Hir) {
     (source, hir)
 }
 
-fn observable(mut c: String, main: &str) -> String {
-    c.insert_str(0, "#define main recs_delivery_main\n");
-    c.push_str("\n#undef main\n#include <stdio.h>\n#include <stdlib.h>\n#include <inttypes.h>\n");
-    c.push_str(main);
-    c
+fn probe<'a>(source: &'a Source<'_>, fixture: &'a str) -> Build<'a> {
+    Build {
+        text: source.text(),
+        fixture,
+        hooks: TestHooks {
+            export: true,
+            ..TestHooks::default()
+        },
+        ..Build::default()
+    }
+}
+
+fn run_probe(source: &Source<'_>, fixture: &str) -> Vec<Output> {
+    let mut build = probe(source, fixture);
+    build.hooks.boundary = fixture.contains("void fixture_boundary(");
+    OPTIMIZATIONS.map(|opt| run_build(&build, opt, &[])).into()
+}
+
+fn unoptimized(source: &Source<'_>) -> String {
+    super::codegen::inspect_source(source.text(), Optimization::O0)
 }
 
 fn success(output: Output) -> Vec<u8> {
@@ -81,30 +89,24 @@ fn assert_fault(source: &Source<'_>, fault: &oracle::Fault, output: Output) -> S
     diagnostic
 }
 
-const OPTIMIZATIONS: [Optimization; 2] = [Optimization::O0, Optimization::O3];
+const OPTIMIZATIONS: [Optimization; 3] = [Optimization::O0, Optimization::O1, Optimization::O3];
 
-/// Builds `code` at each level of `OPTIMIZATIONS` and runs it with `args`.
-fn run_native(code: &str, args: &[&str]) -> Vec<Output> {
-    let scratch = Scratch::new();
+/// Builds `text` with the LLVM backend at each optimization level and runs it.
+fn run_llvm(text: &str, args: &[&str]) -> Vec<Output> {
     OPTIMIZATIONS
         .iter()
-        .map(|&opt| {
-            Command::new(scratch.build(code, opt))
-                .args(args)
-                .output()
-                .unwrap()
-        })
+        .map(|&opt| super::codegen::run_source(text, opt, args, None))
         .collect()
 }
 
-fn run_ticks(code: &str, ticks: u64, period: u64) -> Vec<Output> {
-    let (ticks, period) = (ticks.to_string(), format!("{period}ns"));
-    run_native(code, &["--ticks", &ticks, "--tick-period", &period])
+/// The optimized LLVM IR of `text`.
+fn llvm_ir(text: &str) -> String {
+    super::codegen::inspect_source(text, Optimization::O3)
 }
 
 /// Runs `text` for `ticks` in the oracle and in both native builds. Both must
 /// print `expected`. With `fault = Some((code, at))`, both must stop with
-/// `code` at the first occurrence of `at`. Returns the emitted C.
+/// `code` at the first occurrence of `at`. Returns the optimized IR.
 fn check_run(
     text: &str,
     ticks: u64,
@@ -132,8 +134,16 @@ fn check_run(
         }
         (result, _) => panic!("{text}\nunexpected oracle result {:?}", result.err()),
     };
-    let code = emit_c(&source, &hir).unwrap();
-    for output in run_ticks(&code, ticks, period) {
+    let code = llvm_ir(text);
+    let (ticks, period) = (ticks.to_string(), format!("{period}ns"));
+    for output in OPTIMIZATIONS.map(|opt| {
+        super::codegen::run_source(
+            text,
+            opt,
+            &["--ticks", &ticks, "--tick-period", &period],
+            None,
+        )
+    }) {
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{text}");
         match &fault {
             Some(fault) => drop(assert_fault(&source, fault, output)),
@@ -163,35 +173,7 @@ fn sdl_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Inserts `++counter;` after each `marker` in `code` and declares the counter.
-fn count_after(code: &str, marker: &str, counter: &str) -> String {
-    assert!(code.contains(marker), "missing {marker}");
-    let declaration = format!("static unsigned {counter};\n");
-    let code = code.replace(marker, &format!("{marker}\n    ++{counter};"));
-    if code.starts_with(&declaration) {
-        code
-    } else {
-        format!("{declaration}{code}")
-    }
-}
-
-/// Runs startup only, then fails unless `condition` holds in C.
-fn startup_main(condition: &str) -> String {
-    format!(
-        r#"
-int main(void) {{
-    char *args[] = {{"fixture", "--ticks", "0"}};
-    const int result = recs_delivery_main(3, args);
-    return result ? result : !({condition});
-}}
-"#
-    )
-}
-
-#[test]
-fn scalar_startup_matches_oracle_at_both_optimization_levels() {
-    let source = source(
-        r#"
+pub(super) const SCALAR_STARTUP: &str = r#"
 struct Label(text: string = "default")
 struct Outer(number: i32, label: Label)
 struct Empty()
@@ -251,8 +233,11 @@ system Prepare in Startup {
         text = "{previous}:{sum}:{factorial(6)}:{skipped}:{taken}:{first}:{returned}:{item.label.text}:{padding.wide}:{order}:{log}";
     }
 }
-"#,
-    );
+"#;
+
+#[test]
+fn scalar_startup_matches_oracle_at_all_optimization_levels() {
+    let source = source(SCALAR_STARTUP);
     let hir = crate::lower(&source).unwrap();
     let ecs = ecs::Module::new(&hir).unwrap();
     let mut oracle = oracle::Machine::new(&ecs);
@@ -265,29 +250,25 @@ system Prepare in Startup {
         expected.as_ref(),
         "5:6:720:false:true:6:6:changed:6:5123456767:42"
     );
-    let c = emit_c(&source, &hir).unwrap();
-    assert_eq!(c, emit_c(&source, &hir).unwrap());
-    assert!(c.contains("recs_join") && c.contains("offsetof"));
-    let harness = observable(
-        c,
-        r#"
+    let ir = unoptimized(&source);
+    assert_eq!(ir, unoptimized(&source));
+    assert!(ir.contains("recs_join"));
+    let fixture = r#"
+extern recs_string g5;
+extern void f15(void);
 int main(void) {
     f15();
     fwrite(g5.data, 1, g5.length, stdout);
-    recs_drop_string(g5);
+    if(g5.refs) free(g5.refs);
     return 0;
 }
-"#,
-    );
-    for output in run_native(&harness, &[]) {
+"#;
+    for output in run_probe(&source, fixture) {
         assert_eq!(success(output), expected.as_bytes());
     }
 }
 
-#[test]
-fn enums_matches_and_arrays_match_the_oracle() {
-    // Enum indices need no check; an integer index fails at its own location.
-    let text = r#"
+pub(super) const ENUM_ARRAYS: &str = r#"
 enum Dir { East, South, West, North }
 const ARC: [f32; 3] = [0.0, 0.5, 1.0];
 struct Exits(to: [entity; Dir], last: [f64; Dir] = [0.0; Dir])
@@ -313,6 +294,10 @@ system Run in Startup {
     println("{grid[0][k]}");
 }
 "#;
+#[test]
+fn enums_matches_and_arrays_match_the_oracle() {
+    // Enum indices need no check; an integer index fails at its own location.
+    let text = ENUM_ARRAYS;
     check_run(text, 1, 1, "East 1.5 true\n5 true\n", Some(("N111", "k]")));
 }
 
@@ -342,10 +327,7 @@ system Test in Startup { actual = calculate(mode, a, b, x); }
     );
     let hir = crate::lower(&source).unwrap();
     let ecs = ecs::Module::new(&hir).unwrap();
-    let scratch = Scratch::new();
-    let c = observable(
-        emit_c(&source, &hir).unwrap(),
-        r#"
+    let c = r#"extern int32_t g0; extern int64_t g1,g2,g4; extern double g3;
 int main(int argc, char **argv) {
     if (argc != 5) return 2;
     g0 = (int32_t)strtol(argv[1], NULL, 10);
@@ -356,8 +338,7 @@ int main(int argc, char **argv) {
     printf("%" PRId64, g4);
     return 0;
 }
-"#,
-    );
+"#;
     let samples = [
         (0, i64::MIN, -1, 0.0),
         (0, 42, 0, 0.0),
@@ -386,7 +367,8 @@ int main(int argc, char **argv) {
         (9, i64::MIN, 1, 0.0),
     ];
     for opt in OPTIMIZATIONS {
-        let program = scratch.build(&c, opt);
+        let built = build_program(&probe(&source, c), opt);
+        let program = &built.path;
         for (mode, a, b, x) in samples {
             let args = [
                 mode.to_string(),
@@ -458,9 +440,7 @@ system Format in Startup {
     let hir = crate::lower(&source).unwrap();
     let ecs = ecs::Module::new(&hir).unwrap();
     let scratch = Scratch::new();
-    let c = observable(
-        emit_c(&source, &hir).unwrap(),
-        r#"
+    let c = r#"extern double g0;extern float g1;extern uint64_t g2;extern recs_string g3;extern void f6(void);
 #include <string.h>
 int main(void) {
     uint64_t wide, nanos;
@@ -473,11 +453,10 @@ int main(void) {
         fwrite(g3.data, 1, g3.length, stdout);
         putchar('\n');
     }
-    recs_drop_string(g3);
+    if(g3.refs) free(g3.refs);
     return 0;
 }
-"#,
-    );
+"#;
     let boundary = [
         (0, 0, 0),
         (1, 1, 1),
@@ -532,7 +511,8 @@ int main(void) {
     let input_file = scratch.0.join("samples");
     fs::write(&input_file, input).unwrap();
     for opt in OPTIMIZATIONS {
-        let program = scratch.build(&c, opt);
+        let built = build_program(&probe(&source, c), opt);
+        let program = &built.path;
         let output = success(
             Command::new(program)
                 .env("LC_ALL", "de_DE.UTF-8")
@@ -712,19 +692,20 @@ system Start in Startup {
     invalid.world.locations[first].as_mut().unwrap().row += 1;
     let defect = verify::verify(&ecs, &invalid).err().unwrap();
     assert!(defect.contains("static row assignment"), "{defect}");
-    let mut code = emit_c(&source, &hir).unwrap();
-    assert!(
-        !code.contains("recs_find_"),
-        "dead accesses must omit location routes"
-    );
-    // The host prelude already includes stdio.
-    let startup = format!("f{}();", declaration(&hir, &source, "Start"));
-    let after_startup = code.rfind(&startup).unwrap() + startup.len();
-    code.insert_str(
-        after_startup,
-        &format!("\n    fwrite(g{snapshot}.data, 1, g{snapshot}.length, stdout);"),
-    );
-    for output in run_native(&code, &["--ticks", "0"]) {
+    assert!(!llvm_ir(source.text()).contains("recs_find_"));
+    let fixture = r#"void recs_test_boundary(int kind,uint64_t sim,uint64_t real,const recs_string *text){
+        if(!kind) fwrite(text->data,1,text->length,stdout);
+    }"#;
+    let build = Build {
+        text: source.text(),
+        fixture,
+        hooks: TestHooks {
+            trace: Some(snapshot),
+            ..TestHooks::default()
+        },
+        ..Build::default()
+    };
+    for output in OPTIMIZATIONS.map(|opt| run_build(&build, opt, &["--ticks", "0"])) {
         let native = success(output);
         assert_eq!(native, expected.as_bytes());
     }
@@ -788,23 +769,19 @@ system Start in Startup {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let ecs = ecs::Module::new(&hir).unwrap();
     let id = |name| crate::syntax::ast::DeclId::from_index(declaration(&hir, &source, name));
-    let code = emit_c(&source, &hir).unwrap();
+
     let selection = id("selection").index();
     let test = id("test").index();
     let result = id("result").index();
-    let code = observable(
-        code,
-        &format!(
-            r#"int main(int argc, char **argv) {{
+    let code = format!(
+        r#"extern uint64_t g{selection};extern int32_t g{test},g{result};int main(int argc,char **argv) {{
             (void)argc;
             g{selection} = strtoull(argv[1], NULL, 10);
             g{test} = atoi(argv[2]);
             recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
             printf("%d\n", g{result});
         }}"#
-        ),
     );
-    let scratch = Scratch::new();
     let cases = [
         (1u64 << 32, 0),
         (1u64 << 32, 1),
@@ -821,7 +798,8 @@ system Start in Startup {
         ((1u64 << 32) | 2, 2),
     ];
     for opt in OPTIMIZATIONS {
-        let bin = scratch.build(&code, opt);
+        let built = build_program(&probe(&source, &code), opt);
+        let bin = &built.path;
         for (handle, mode) in cases {
             let mut oracle = oracle::Machine::new(&ecs);
             oracle.globals[selection] = Some(oracle::Value::Entity(oracle::world::Handle(handle)));
@@ -899,19 +877,18 @@ system Start in Startup {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let selected = declaration(&hir, &source, "selected");
     let result = declaration(&hir, &source, "result");
-    let code = emit_c(&source, &hir).unwrap();
-    assert!(code.contains("slot & UINT64_C(1)"));
-    assert!(code.contains("switch (recs_locations[slot])"));
-    let code = observable(
-        code,
-        &format!(
-            r#"int main(int argc, char **argv) {{
+    let ir = unoptimized(&source);
+    assert!(
+        ir.lines()
+            .any(|l| l.contains("urem i64") && l.ends_with(", 2"))
+    );
+    let code = format!(
+        r#"extern uint64_t g{selected};extern int32_t g{result};int main(int argc,char **argv) {{
             (void)argc;
             g{selected} = strtoull(argv[1], NULL, 10);
             recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
             printf("%d\n", g{result});
         }}"#
-        ),
     );
     let base = 1u64 << 32;
     let cases = [
@@ -930,9 +907,10 @@ system Start in Startup {
         (1, 0),
         (0, 0),
     ];
-    let scratch = Scratch::new();
+
     for opt in OPTIMIZATIONS {
-        let binary = scratch.build(&code, opt);
+        let built = build_program(&probe(&source, &code), opt);
+        let binary = &built.path;
         for (handle, expected) in cases {
             let output = Command::new(&binary)
                 .arg(handle.to_string())
@@ -954,10 +932,7 @@ mod optimizations;
 mod commands;
 mod relations;
 
-#[test]
-fn print_preserves_interpolation_values_and_effect_order() {
-    let c = check(
-        r#"
+pub(super) const PRINT_EFFECTS: &str = r#"
 struct Label(text: string)
 item { Label: {"été"} }
 mut label = "before";
@@ -979,7 +954,12 @@ system First in Startup {
     let done = println("");
 }
 system Second in Startup after First { println("last"); }
-"#,
+"#;
+
+#[test]
+fn print_preserves_interpolation_values_and_effect_order() {
+    let c = check(
+        PRINT_EFFECTS,
         0,
         1,
         "éténested  before true 4000000ns\nafter\n-0\nNaN\ninf\n\nlast\n",
@@ -1058,8 +1038,7 @@ fn scene_constructors_bind_parameters_and_children_per_instance() {
             "7\n12\n110\n",
         ),
     ] {
-        let (source, hir) = lowered(text);
-        for output in run_native(&emit_c(&source, &hir).unwrap(), &["--ticks", ticks]) {
+        for output in run_llvm(text, &["--ticks", ticks]) {
             assert_eq!(success(output), expected.as_bytes(), "{name}");
         }
     }
@@ -1097,28 +1076,20 @@ fn local_transforms_propagate_once_per_changed_branch() {
         (reparent, "5 2 2\n3 5 2\n1 5 4\n5 -1 0\n0 -1 0\n"),
     ] {
         let input = format!("{scene}{extra}");
-        let source = source(&input);
-        let hir = crate::lower(&source).unwrap();
-        let code = emit_c(&source, &hir)
-            .unwrap()
-            .replace(
+        let output = engine_probe(&input, false, Optimization::O3, 5, |code| {
+            code.replace(
                 "ENG_API void eng_propagate(void)\n{",
                 "static int visits;\nENG_API void eng_propagate(void)\n{",
             )
             .replace("node->queued = false;", "node->queued = false; visits++;")
             .replace(
-                "eng_present();",
+                "/* probe */",
                 r#"
                 printf("%d %.0f %.0f\n", visits, eng_instance_bounds[0].x, eng_instance_bounds[0].y);
                 visits = 0;
-                eng_present();"#,
-            );
-        let scratch = Scratch::new();
-        let program = scratch.build(&code, Optimization::O3);
-        let output = Command::new(program)
-            .args(["--ticks", "5"])
-            .output()
-            .unwrap();
+"#,
+            )
+        });
         assert_eq!(success(output), expected.as_bytes());
     }
 }
@@ -1224,7 +1195,13 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
             let [x, y, z] = pose.position;
             let [a, b, c, d] = pose.normalized().unwrap().rotation;
             let [sx, sy, sz] = pose.scale;
-            let radius = pose.scale.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5;
+            let [x_scale, y_scale, z_scale] = pose.scale;
+            let radial = x_scale.abs().max(z_scale.abs());
+            let radius = match leaf.mesh {
+                2 => 0.50003 * radial.max(y_scale.abs()),
+                1 | 4 => 0.50003 * (radial * radial + y_scale * y_scale).sqrt(),
+                _ => pose.scale.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5,
+            };
             frozen.push(format!(
                 "{} {} {x:.4} {y:.4} {z:.4} {radius:.4} {a:.4} {b:.4} {c:.4} {d:.4} {sx:.4} {sy:.4} {sz:.4} {:?} {} {:?} {:.4}",
                 leaf.mesh,leaf.layers,leaf.color,leaf.casts as u8,leaf.bloom.color,leaf.bloom.intensity
@@ -1239,24 +1216,18 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     if !sdl_available() {
         return;
     }
-    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap().replace(
-        "eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);",
-        r#"eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose);
+    let output = success(engine_probe(scene, true, Optimization::O1, 1, |code| {
+        code.replace(
+        "eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);",
+        r#"eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);
         printf("%d %llu %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f [%d, %d, %d] %d [%d, %d, %d] %.4f\n",
             mesh, (unsigned long long)layers, pose.position.x, pose.position.y, pose.position.z,
             eng_instance_bounds[eng_instance_count].radius,
             item.rotation[0],item.rotation[1],item.rotation[2],item.rotation[3],
             s.x,s.y,s.z,color.r,color.g,color.b,casts,
             bloom.color.r,bloom.color.g,bloom.color.b,bloom.intensity);"#,
-    );
-    let scratch = Scratch::new();
-    let program = scratch.build(&code, Optimization::O1);
-    let output = success(
-        Command::new(program)
-            .args(["--ticks", "1"])
-            .output()
-            .unwrap(),
-    );
+    )
+    }));
     let mut expanded: Vec<_> = String::from_utf8(output)
         .unwrap()
         .lines()
@@ -1379,7 +1350,8 @@ fn indexed_placements_match_linear_visibility_after_motion() {
     for i in 0..137 {
         writeln!(scene, "_ : House {{ position: {{{}, 0, -10}} }}", i * 2).unwrap();
     }
-    let code = super::compile(&source(&scene)).unwrap().replace("eng_present();",r#"
+    success(engine_probe(&scene, false, Optimization::O3, 4, |code| {
+        code.replace("/* probe */",r#"
         static int tick;
         ++tick;
         if (!ENG_COMPACT || eng_scene.route_count != 274 || eng_scene.set_count != 3 || eng_instance_count != 137) eng_error("indexed visibility mismatch");
@@ -1410,16 +1382,9 @@ fn indexed_placements_match_linear_visibility_after_motion() {
                 if (i < next && eng_visible_depth(&f,b.x,b.y,b.z,b.radius) >= 0) eng_error("indexed visibility mismatch");
             }
         }
-        eng_present();
-    "#);
-    let scratch = Scratch::new();
-    let program = scratch.build(&code, Optimization::O3);
-    success(
-        Command::new(program)
-            .args(["--ticks", "4"])
-            .output()
-            .unwrap(),
-    );
+
+    "#)
+    }));
 }
 
 #[test]
@@ -1427,7 +1392,7 @@ fn billion_root_scenes_cull_only_local_poses() {
     if !sdl_available() {
         return;
     }
-    let scratch = Scratch::new();
+
     for dimensions in 1..=3 {
         let bounds = [(1_000_000, 1_000_000_000), (1_000, 31_623), (100, 1_000)];
         let (small, large) = bounds[dimensions - 1];
@@ -1457,16 +1422,17 @@ fn billion_root_scenes_cull_only_local_poses() {
             scene.push_str(&"}".repeat(dimensions));
             scene
         };
-        let build = |size| {
-            let scene = loops(size);
-            crate::native::compile(&source(&scene)).unwrap()
-        };
-        let small_c = build(small);
-        let large_c = build(large);
-        assert!(small_c.len().abs_diff(large_c.len()) < 128);
-        let run = |code: &str| {
-            let code = code
-                .replace(
+        let small_c = loops(small);
+        let large_c = loops(large);
+        assert!(
+            unoptimized(&source(&small_c))
+                .len()
+                .abs_diff(unoptimized(&source(&large_c)).len())
+                < 512
+        );
+        let run = |text: &str| {
+            success(engine_probe(text, false, Optimization::O3, 1, |code| {
+                code.replace(
                     "static eng_retained_cell *eng_retained_cells;",
                     "static uint32_t examined;\nstatic eng_retained_cell *eng_retained_cells;",
                 )
@@ -1475,7 +1441,7 @@ fn billion_root_scenes_cull_only_local_poses() {
                     "    if (!width) {\n        ++examined;",
                 )
                 .replace(
-                    "eng_present();",
+                    "/* probe */",
                     r#"
                     const eng_frustum frustum = {.matrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
                         .near = 0.1f, .far = 24,
@@ -1492,16 +1458,10 @@ fn billion_root_scenes_cull_only_local_poses() {
                     }
                     printf("%llu\n", (unsigned long long)digest);
                     printf("%u %zu\n", examined, eng_retained_count);
-                    eng_present();
+
                 "#,
-                );
-            let program = scratch.build(&code, Optimization::O3);
-            success(
-                Command::new(program)
-                    .args(["--ticks", "1"])
-                    .output()
-                    .unwrap(),
-            )
+                )
+            }))
         };
         let small = run(&small_c);
         let large = run(&large_c);

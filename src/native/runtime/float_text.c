@@ -1,5 +1,5 @@
 // Standalone formatting uses the IEEE bit representation and integer math.
-static recs_piece recs_text_float(char *out, double value, bool narrow)
+RECS_API recs_piece recs_text_float(char *out, double value, bool narrow)
 {
     union { double value; uint64_t bits; } wide = {value};
     unsigned width = narrow ? 23 : 52;

@@ -18,14 +18,11 @@ system Visit {
 }
 "#,
     );
-    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap();
+    let code = unoptimized(&input);
     assert!(code.contains("_targets"));
     assert!(!code.contains("recs_pair_first"));
-    let scratch = Scratch::new();
-    let output = Command::new(scratch.build(&code, Optimization::O3))
-        .args(["--ticks", "1"])
-        .output()
-        .unwrap();
+    let output =
+        super::super::codegen::run_source(input.text(), Optimization::O3, &["--ticks", "1"], None);
     assert_eq!(success(output), b"true\ntrue\nfalse\nfalse\n");
 }
 
@@ -162,17 +159,20 @@ system Verify in Startup after Recycle {
     let weight = fields.start;
     let nested = weight + 1;
     let label = hir.declarations[label].fields.start;
-    let code = emit_c(&source, &hir).unwrap();
-    assert!(!code.contains(&format!("static recs_relation r{unused};")));
-    assert!(!code.contains("recs_reachability"));
-    assert!(code.contains(&format!("recs_pair_first(&r{link}, 1, ")));
-    assert!(code.contains("recs_slots[(uint32_t)entity].pairs"));
-    let mut code = observable(code, &format!("int main(void) {{ return {RUN}; }}"));
-    code.insert_str(0, &format!(
+    let ir = unoptimized(&source);
+    assert!(!ir.contains(&format!("@r{unused} =")));
+    assert!(!ir.contains("recs_reachability"));
+    assert!(ir.contains("call i32 @recs_pair_first("));
+    let code = format!(
         r#"
-#define _POSIX_C_SOURCE 200809L
-#include <inttypes.h>
-#define RECS_TEST_BOUNDARY(kind, sim, real) do {{ \
+    typedef struct {{uint64_t endpoint[2];uint32_t links[6];uint64_t incidence[4];}} recs_pair;
+    typedef struct {{recs_pair *rows;uint32_t *buckets[3];uint32_t count,capacity;}} relation;
+    typedef struct {{int32_t m{weight};struct {{recs_string m{label};}} m{nested};}} link_data;
+    extern relation r{link},r{parent};
+    extern link_data *r{link}_values;
+    extern int32_t g{total};
+    extern uint32_t recs_pair_find(relation *,uint64_t,uint64_t,bool);
+    void fixture_boundary(int kind) {{
     if ((kind) == 2) {{ \
         printf("total %d\n", g{total}); \
         for (uint32_t i = 0; i < r{link}.count; ++i) {{ \
@@ -187,10 +187,11 @@ system Verify in Startup after Recycle {
             printf("{parent} %" PRIu64 " %" PRIu64 "\n", row.endpoint[0], row.endpoint[1]); \
         }} \
     }} \
-}} while (0)
-"#
-    ));
-    for output in run_native(&code, &[]) {
+    }}
+    int main(void){{return {RUN};}}
+    "#
+    );
+    for output in run_probe(&source, &code) {
         let bytes = success(output);
         let output = String::from_utf8(bytes).unwrap();
         let (first, rest) = output.split_once('\n').unwrap();
@@ -242,17 +243,14 @@ system Run in Startup {{
                 .contains_key(&(a, crate::syntax::ast::DeclId::from_index(edge), b))
         );
         let exclusive = modifier.starts_with("exclusive");
-        let generated = observable(
-            emit_c(&source, &hir).unwrap(),
-            &format!(
-                "static void check(void) {{\n\
+        let generated = format!(
+            "extern char r{edge};extern uint32_t recs_pair_find(void*,uint64_t,uint64_t,bool);static void check(void) {{\n\
                     if (!recs_pair_find(&r{edge}, UINT64_C({}), UINT64_C({}), {exclusive})) abort();\n\
                 }}\n\
                 int main(void) {{ if (atexit(check)) return 3; return {RUN}; }}",
-                a.0, b.0
-            ),
+            a.0, b.0
         );
-        for output in run_native(&generated, &[]) {
+        for output in run_probe(&source, &generated) {
             let diagnostic = assert_fault(&source, &fault, output);
             assert!(diagnostic.contains("relation declared here at fixture.ecs:2:1"));
         }
@@ -303,16 +301,13 @@ system Run in Startup {
         declaration(&hir, &source, "mode"),
         declaration(&hir, &source, "total"),
     );
-    let generated = observable(
-        emit_c(&source, &hir).unwrap(),
-        &format!(
-            "int main(int argc, char **argv) {{ (void)argc; g{mode} = atoi(argv[1]);\n\
+    let generated = format!(
+        "extern int32_t g{mode},g{total};int main(int argc, char **argv) {{ (void)argc; g{mode} = atoi(argv[1]);\n\
                 int status = {RUN}; printf(\"%d\\n\", g{total}); return status; }}"
-        ),
     );
-    let scratch = Scratch::new();
     for opt in OPTIMIZATIONS {
-        let binary = scratch.build(&generated, opt);
+        let built = build_program(&probe(&source, &generated), opt);
+        let binary = &built.path;
         for case in 0..=2 {
             let mut machine = oracle::Machine::new(&ecs);
             machine.globals[mode] = Some(oracle::Value::Scalar(Constant::Int(case)));
@@ -377,21 +372,13 @@ system Read in Startup {
         oracle.globals[chosen],
         Some(oracle::Value::Scalar(Constant::Int(1 | 4)))
     ));
-    let generated = emit_c(&source, &hir).unwrap();
+    let generated = llvm_ir(source.text());
     assert!(!generated.contains("recs_fail_loan"));
     assert!(!generated.contains("recs_command_count"));
-    let generated = observable(
-        generated,
-        &format!(
-            "int main(void) {{ int status = {RUN}; return status || g{total} != 8 || (g{chosen} != 1 && g{chosen} != 4); }}"
-        ),
+    let generated = format!(
+        "extern int32_t g{total},g{chosen};int main(void) {{ int status = {RUN}; return status || g{total} != 8 || (g{chosen} != 1 && g{chosen} != 4); }}"
     );
-    for output in run_native(&generated, &[]) {
-        assert!(
-            success(
-                output
-            )
-            .is_empty()
-        );
+    for output in run_probe(&source, &generated) {
+        assert!(success(output).is_empty());
     }
 }

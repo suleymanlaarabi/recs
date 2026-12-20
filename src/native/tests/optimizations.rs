@@ -49,13 +49,14 @@ system Finish in Shutdown {
         let mut machine = oracle::Machine::new(&module);
         machine.run(&module, Time::Finite(2), 1, 8, |_, _| {}).unwrap();
         assert_eq!(machine.stdout, expected);
-        let code = emit_c(&source, &hir).unwrap();
+        for output in run_llvm(&text, &["--ticks", "2"]) {
+            assert_eq!(success(output), machine.stdout.as_bytes());
+        }
+        let code = unoptimized(&source);
         assert_eq!(code.contains("recs_fused_"), optimized);
         assert_eq!(code.contains("cold position field"), !optimized);
         assert!(code.contains("_field_"));
-        for output in run_native(&code, &["--ticks", "2"]) {
-            assert_eq!(success(output), machine.stdout.as_bytes());
-        }
+
     }
 }
 
@@ -95,9 +96,17 @@ system Change after Show {
         .run(&module, Time::Finite(4), 1, 8, |_, _| {})
         .unwrap_err();
     assert_eq!(machine.stdout, "true\n0 1\n2 3\n1 2\n");
-    let code = emit_c(&source, &hir).unwrap();
-    assert!(code.matches("rows, &l").count() == 1 && !code.contains("q0_row"));
-    for output in run_native(&code, &["--ticks", "4"]) {
+
+    let low = lower::lower(&module).unwrap();
+    assert_eq!(
+        low.world_use
+            .scans
+            .iter()
+            .filter(|s| s.cardinality.is_some())
+            .count(),
+        1
+    );
+    for output in run_llvm(source.text(), &["--ticks", "4"]) {
         assert_eq!(output.stdout, machine.stdout.as_bytes());
         assert_fault(&source, &fault, output);
     }
@@ -133,8 +142,8 @@ system Show {
         .run(&module, Time::Finite(1), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "chosen 6 1 -2 0.5 0 0\n1 true\n");
-    let code = emit_c(&source, &hir).unwrap();
-    for output in run_native(&code, &["--ticks", "1"]) {
+
+    for output in run_llvm(source.text(), &["--ticks", "1"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -170,19 +179,18 @@ system Send in Startup {
 }
 "#,
     );
-    let hir = crate::lower(&source).unwrap();
-    let code = emit_c(&source, &hir).unwrap();
+    let code = unoptimized(&source);
     for dead in [
         "UNREACHABLE BODY",
         "recs_projection_rows",
         "recs_command_count",
         "recs_find_",
-        "recs_join(",
+        "call void @recs_join(",
         "integer division by zero",
     ] {
         assert!(!code.contains(dead), "{dead}");
     }
-    for output in run_native(&code, &["--ticks", "1"]) {
+    for output in run_llvm(source.text(), &["--ticks", "1"]) {
         assert_eq!(success(output), b"first second\nargument\nreceived\n");
     }
 }
@@ -212,9 +220,9 @@ system Start in Startup {
         let mut machine = oracle::Machine::new(&module);
         let result = machine.startup(&module);
         assert_eq!(result.is_ok(), live);
-        let code = emit_c(&source, &hir).unwrap();
+        let code = unoptimized(&source);
         assert_eq!(code.contains("recs_command_count"), !live);
-        for output in run_native(&code, &["--ticks", "0"]) {
+        for output in run_llvm(source.text(), &["--ticks", "0"]) {
             assert_eq!(output.stdout, b"live\n");
             if let Err(fault) = &result {
                 assert_fault(&source, fault, output);
@@ -245,11 +253,20 @@ system Finish when Mode.Third after Continue { println("done"); }
         .run(&module, Time::Finite(2), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "Anextdone\nCdone\n");
-    let code = emit_c(&source, &hir).unwrap();
+    let code = unoptimized(&source);
     assert!(
-        code.contains("if (active < 2)") && code.matches("static bool recs_active_").count() == 3
+        code.lines()
+            .filter(|l| l.starts_with("@recs_active_"))
+            .count()
+            == 3
+            && !lower::lower(&module)
+                .unwrap()
+                .execution
+                .state_dispatch
+                .groups
+                .is_empty()
     );
-    for output in run_native(&code, &["--ticks", "2"]) {
+    for output in run_llvm(source.text(), &["--ticks", "2"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -293,13 +310,17 @@ system Read after UpdatePrice {
         .run(&module, Time::Finite(3), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "66/66\n2/9\n0/0\n");
-    let code = emit_c(&source, &hir).unwrap();
-    let writer_table = code
-        .lines()
-        .find(|line| line.contains("static const uint32_t recs_projection_writers_"))
-        .unwrap();
-    assert!(writer_table.ends_with("{ 0, 1 };"));
-    for output in run_native(&code, &["--ticks", "3"]) {
+    let code = unoptimized(&source);
+    let writers = lower::lower(&module).unwrap();
+    assert!(
+        writers
+            .host
+            .static_projection_changes
+            .values()
+            .any(|rows| rows.as_slice() == [0, 1])
+    );
+    assert!(code.contains("@recs_projection_writers_"));
+    for output in run_llvm(source.text(), &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -333,9 +354,16 @@ system Step {
         .run(&module, Time::Finite(3), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
-    let code = emit_c(&source, &hir).unwrap();
-    assert_eq!(code.matches(" = recs_live_slot(t").count(), 1);
-    for output in run_native(&code, &["--ticks", "3"]) {
+    let code = unoptimized(&source);
+    let body = code
+        .split("define internal void @f6(")
+        .nth(1)
+        .unwrap()
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert_eq!(body.matches("call ptr @recs_live_slot(").count(), 1);
+    for output in run_llvm(source.text(), &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
@@ -368,14 +396,11 @@ system Count {
         .run(&module, Time::Finite(1), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "6\n781\n");
-    let code = emit_c(&source, &hir).unwrap();
-    assert!(code.contains("slots[key]"));
+    let code = unoptimized(&source);
+    assert!(code.contains("_slots"));
     assert!(!code.contains("unused payload"));
-    let scratch = Scratch::new();
-    let output = Command::new(scratch.build(&code, Optimization::O3))
-        .args(["--ticks", "1"])
-        .output()
-        .unwrap();
+    let output =
+        super::super::codegen::run_source(source.text(), Optimization::O3, &["--ticks", "1"], None);
     assert_eq!(success(output), machine.stdout.as_bytes());
 }
 
@@ -403,19 +428,19 @@ system Motion {
 }
 "#,
     );
-    let code = emit_c(&input, &crate::lower(&input).unwrap()).unwrap();
-    assert!(code.contains(".count=80, .mesh=0"));
-    let code = code.replace(
-        "eng_present();",
+    let code = unoptimized(&input);
+    assert!(code.contains("%eng_set { i32 80, i32 0,"));
+    let output = engine_probe(input.text(), false, Optimization::O1, 4, |code| {
+        code.replace(
+        "/* probe */",
         r#"
-        printf("%zu %.0f %.0f\n", eng_instance_count, eng_instance_bounds[0].x,
-            eng_instance_bounds[eng_instance_count - 1].x);
-        eng_present();"#,
-    );
-    let scratch = Scratch::new();
-    let output = Command::new(scratch.build(&code, Optimization::O1))
-        .args(["--ticks", "4"])
-        .output()
-        .unwrap();
+        const eng_set *set = &eng_scene.sets[0];
+        float last;
+        memcpy(&last,set->columns[0]+(set->count-1)*sizeof(float),sizeof last);
+        size_t visible=eng_instance_bounds[0].radius > 0;
+        printf("%zu %.0f %.0f\n", set->count+visible, visible ? eng_instance_bounds[0].x : set->root.position.x, last);
+"#,
+    )
+    });
     assert_eq!(success(output), b"81 3 79\n81 4 79\n80 0 79\n80 0 79\n");
 }

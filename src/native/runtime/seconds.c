@@ -1,5 +1,5 @@
 // Round the exact ratio to nearest, ties to even.
-static inline double recs_seconds(uint64_t nanos)
+RECS_API double recs_seconds(uint64_t nanos)
 {
     if (nanos == 0)
         return 0.0;

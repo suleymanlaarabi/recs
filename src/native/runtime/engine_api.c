@@ -54,13 +54,12 @@ typedef struct {
     float rotation[4];
     float scale[3];
     uint32_t color_ba;
-#if ENG_EFFECTS & 4
+#if ENG_BLOOM_LAYOUT
     uint32_t bloom_rg, bloom_bi, padding[2];
 #endif
 } eng_item;
-_Static_assert(sizeof(eng_item) == ((ENG_EFFECTS & 4) ? 64 : 48), "GPU item layout");
+_Static_assert(sizeof(eng_item) == (ENG_BLOOM_LAYOUT ? 64 : 48), "GPU item layout");
 
-#if ENG_EFFECTS & 1
 typedef struct {
     eng_vec position, direction;
     float color[3], range, angle, outer_cos, blend_scale, energy;
@@ -68,17 +67,14 @@ typedef struct {
     int32_t priority;
     bool shadows, compact; float volume;
 } eng_local_light;
-#endif
 typedef struct { uint32_t lo, hi; } eng_index_range;
 typedef struct { float lo, hi; } eng_interval;
-#if ENG_SCENE_INDEX
 typedef struct { eng_interval box[3]; float radius; } eng_volume;
 typedef struct { uint32_t slot, set, row; } eng_route;
 typedef struct { eng_volume volume; uint32_t skip, first, count; } eng_static_node;
 _Static_assert(sizeof(eng_static_node) == 40 && offsetof(eng_static_node, skip) == 28, "static tree layout");
 _Static_assert(sizeof(eng_route) == 12, "anchor route layout");
 _Static_assert(sizeof(eng_volume) == 28 && offsetof(eng_volume, radius) == 24, "volume layout");
-#endif
 typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; bool casts, bloom; } eng_group;
 typedef struct {
     uint32_t count, first_group, last_group;
@@ -87,7 +83,6 @@ typedef struct {
     eng_pose root;
     // Raw f32 columns for the pose fields that change between roots.
     const char *columns[10];
-#if ENG_SCENE_INDEX
     const uint32_t *anchors;
     uint32_t first_anchor;
     uint64_t caster_layers;
@@ -96,17 +91,15 @@ typedef struct {
     uint32_t base;
     eng_volume *dynamic;
     uint8_t *dirty;
-#endif
     uint8_t dimensions;
     const eng_index_range *domain;
-    eng_pose (*pose)(const uint32_t *index);
+    // The program evaluates a root pose into `out`.
+    void (*pose)(const uint32_t *index, eng_pose *out);
     void (*bounds)(const uint32_t *lo, const uint32_t *hi, eng_interval *out);
     float max_scale;
-#if ENG_EFFECTS & 1
     uint32_t first_light, last_light;
     float light_radius, light_range;
     uint64_t light_layers;
-#endif
 } eng_set;
 typedef struct { uint32_t first, count; } eng_range;
 
@@ -117,9 +110,7 @@ typedef struct {
     const eng_range (*meshes)[ENG_LODS];
     const eng_item *leaves;
     const eng_group *groups;
-#if ENG_EFFECTS & 1
     const eng_local_light *light_leaves;
-#endif
     const eng_set *sets;
     uint32_t leaf_count, set_count;
     // The whole tree, when no work can change its links.
@@ -127,17 +118,23 @@ typedef struct {
     uint32_t box_count, node_count;
     eng_node *nodes;
     eng_motion *motion;
-#if ENG_COMPACT
     unsigned char *locals;
-#endif
-#if ENG_SCENE_INDEX
     const uint32_t *anchor_slots;
     const eng_route *routes;
     uint32_t route_count;
-#endif
     volatile sig_atomic_t *stop;
+    // Runtime configuration, see engine_unit.h.
+    uint8_t effects, input;
+    bool hierarchy, anchors, scene_index;
+    uint32_t ui;
 } eng_program;
 
+// The program object builds these tables with the same layouts.
+_Static_assert(sizeof(eng_program) == 160 && offsetof(eng_program, stop) == 136
+               && offsetof(eng_program, ui) == 152, "program layout");
+_Static_assert(sizeof(eng_set) == 272 && offsetof(eng_set, columns) == 64
+               && offsetof(eng_set, pose) == 224 && offsetof(eng_set, light_layers) == 264, "set layout");
+_Static_assert(sizeof(eng_group) == 24 && sizeof(eng_local_light) == 88, "group and light layout");
 ENG_SHARED const eng_program eng_scene;
 ENG_SHARED bool eng_keep_alive, eng_any_close;
 ENG_SHARED unsigned eng_dirty;
@@ -157,19 +154,11 @@ ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
-#if ENG_EFFECTS & 56
 ENG_API void eng_reset_surfaces(void);
 ENG_API void eng_sample_surfaces(uint64_t simulation);
-#endif
-#if ENG_EFFECTS & 8
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
-#endif
-#if ENG_EFFECTS & 32
 ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
-#endif
-#if ENG_EFFECTS & 16
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
-#endif
 typedef struct {
     uint32_t first, count;
     uint8_t mesh;
@@ -188,27 +177,21 @@ ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
 // A mesh instance follows its node: propagation records it for patching.
 enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
-#if ENG_HIERARCHY && ENG_ANCHORS
 ENG_API void eng_bind_anchors(void);
-#endif
 ENG_API void eng_finish_meshes(void);
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                            int32_t priority, uint64_t layers, bool shadows, float ambient,
                            float shadow_distance);
 ENG_API void eng_begin_lights(void);
 ENG_API void eng_finish_lights(void);
-#if ENG_EFFECTS & 1
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
                                  bool shadows, bool spot, float volume);
-#endif
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
 ENG_API void eng_finish_views(void);
 ENG_API void eng_update_lighting(void);
-#if ENG_HIERARCHY
 ENG_API void eng_reset_tree(void);
 ENG_API void eng_parent(uint64_t id, uint64_t parent);
 ENG_API void eng_local(uint64_t id, eng_pose pose);
 ENG_API void eng_propagate(void);
 ENG_API eng_pose eng_world_pose(uint64_t id, uint8_t consumer);
-#endif

@@ -10,19 +10,19 @@ typedef struct {
     size_t count;
 } recs_deadlines;
 
-static inline bool recs_due_before(const recs_timer *left, const recs_timer *right)
+RECS_API bool recs_due_before(const recs_timer *left, const recs_timer *right)
 {
     return left->deadline < right->deadline
         || (left->deadline == right->deadline && left->rank < right->rank);
 }
 
-static inline void recs_deadline_move(recs_deadlines *queue, size_t at, recs_timer *timer)
+RECS_API void recs_deadline_move(recs_deadlines *queue, size_t at, recs_timer *timer)
 {
     queue->heap[at] = timer;
     timer->index = at;
 }
 
-static void recs_deadline_up(recs_deadlines *queue, size_t at, recs_timer *timer)
+RECS_API void recs_deadline_up(recs_deadlines *queue, size_t at, recs_timer *timer)
 {
     while (at > 1 && recs_due_before(timer, queue->heap[at / 2])) {
         recs_deadline_move(queue, at, queue->heap[at / 2]);
@@ -31,7 +31,7 @@ static void recs_deadline_up(recs_deadlines *queue, size_t at, recs_timer *timer
     recs_deadline_move(queue, at, timer);
 }
 
-static void recs_deadline_down(recs_deadlines *queue, size_t at, recs_timer *timer)
+RECS_API void recs_deadline_down(recs_deadlines *queue, size_t at, recs_timer *timer)
 {
     while (at <= queue->count / 2) {
         size_t child = at * 2;
@@ -45,7 +45,7 @@ static void recs_deadline_down(recs_deadlines *queue, size_t at, recs_timer *tim
     recs_deadline_move(queue, at, timer);
 }
 
-static inline uint64_t recs_next_deadline(const recs_timer *timer, uint64_t origin)
+RECS_API uint64_t recs_next_deadline(const recs_timer *timer, uint64_t origin)
 {
     uint64_t next;
     if (__builtin_add_overflow(origin, timer->period, &next))
@@ -53,13 +53,13 @@ static inline uint64_t recs_next_deadline(const recs_timer *timer, uint64_t orig
     return next;
 }
 
-static inline void recs_enable_timer(recs_deadlines *queue, recs_timer *timer, uint64_t now)
+RECS_API void recs_enable_timer(recs_deadlines *queue, recs_timer *timer, uint64_t now)
 {
     timer->deadline = recs_next_deadline(timer, now);
     recs_deadline_up(queue, ++queue->count, timer);
 }
 
-static inline void recs_disable_timer(recs_deadlines *queue, recs_timer *timer)
+RECS_API void recs_disable_timer(recs_deadlines *queue, recs_timer *timer)
 {
     const size_t index = timer->index;
     recs_timer *last = queue->heap[queue->count--];
@@ -72,7 +72,7 @@ static inline void recs_disable_timer(recs_deadlines *queue, recs_timer *timer)
         recs_deadline_down(queue, index, last);
 }
 
-static inline bool recs_catch_up(recs_timer *timer, uint64_t now, bool report_lag)
+RECS_API bool recs_catch_up(recs_timer *timer, uint64_t now, bool report_lag)
 {
     if (timer->tick != now) {
         timer->tick = now;

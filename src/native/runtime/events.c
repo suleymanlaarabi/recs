@@ -3,7 +3,7 @@ typedef struct {
     size_t head, count, capacity;
 } recs_event_queue;
 
-static __attribute__((cold, noinline)) void recs_grow_event_queue(
+RECS_API __attribute__((cold, noinline)) void recs_grow_event_queue(
     recs_event_queue *queue, const char *site)
 {
     const size_t capacity = queue->capacity ? queue->capacity * 2 : 8;
@@ -23,7 +23,7 @@ static __attribute__((cold, noinline)) void recs_grow_event_queue(
     queue->capacity = capacity;
 }
 
-static inline void recs_queue_event(
+RECS_API void recs_queue_event(
     recs_event_queue *queue, void *batch, const char *site)
 {
     if (queue->count == queue->capacity)
@@ -33,7 +33,7 @@ static inline void recs_queue_event(
     ++queue->count;
 }
 
-static inline void *recs_take_event(recs_event_queue *queue)
+RECS_API void *recs_take_event(recs_event_queue *queue)
 {
     void *batch = queue->items[queue->head];
     queue->head = (queue->head + 1) & (queue->capacity - 1);

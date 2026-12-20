@@ -1,5 +1,6 @@
+use super::Stage;
 use super::cache::{self, Cache};
-use super::gcc::{Stage, compile_artifact, prepare};
+
 use super::{Artifact, BuildError, Optimization, Unit};
 use crate::native::{CompileError, compile_for};
 use crate::source::Source;
@@ -112,7 +113,7 @@ impl Runner {
         let entry = cache
             .as_ref()
             .zip(compiler.as_deref())
-            .and_then(|(cache, gcc)| {
+            .and_then(|(cache, tools)| {
                 let recs = std::fs::read("/proc/self/exe").ok()?;
                 let mut files = Vec::new();
                 for file in source.files {
@@ -122,7 +123,7 @@ impl Runner {
                 }
                 let name = cache::key(&[
                     &recs,
-                    gcc,
+                    tools,
                     optimization.flag().as_bytes(),
                     &catch_up.map_or(0, NonZeroU32::get).to_le_bytes(),
                     &waves.map_or(0, NonZeroU32::get).to_le_bytes(),
@@ -130,61 +131,38 @@ impl Runner {
                     &files,
                     source.text().as_bytes(),
                 ]) + ".run";
-                Some((cache, gcc, name))
+                Some((cache, name))
             });
-        if let Some((cache, _, name)) = &entry
+        if let Some((cache, name)) = &entry
             && let Some(path) = cache.get(name)
         {
             return self.execute(&path, arguments).map_err(RunError::Build);
         }
-        let unit = compile_for(source, catch_up, waves, Artifact::Executable)
+        let unit = compile_for(source, catch_up, waves, Artifact::Executable, optimization)
             .map_err(RunError::Compile)?;
-        if let Some((cache, gcc, name)) = entry {
-            let executable =
-                prepare(cache, optimization, &unit, gcc, &name).map_err(RunError::Build)?;
+        if let Some((cache, name)) = entry {
+            let stage = Stage::new(cache.directory()).map_err(|e| RunError::Build(e.into()))?;
+            let file = unit.stage(&stage).map_err(RunError::Build)?;
+            let executable = cache
+                .insert(&name, &file)
+                .map_err(|e| RunError::Build(e.into()))?;
             self.execute(&executable, arguments)
                 .map_err(RunError::Build)
         } else {
-            self.run(optimization, &unit, arguments)
-                .map_err(RunError::Build)
+            self.run(&unit, arguments).map_err(RunError::Build)
         }
     }
 
-    pub fn run(
-        &self,
-        optimization: Optimization,
-        unit: &Unit,
-        arguments: &[OsString],
-    ) -> Result<ExitStatus, BuildError> {
-        let stage;
-        let executable = match Cache::open() {
-            Some(cache) => {
-                let compiler = cache::compiler().ok_or(BuildError::MissingGcc)?;
-                let mut parts = vec![
-                    compiler.as_slice(),
-                    optimization.flag().as_bytes(),
-                    unit.source.as_bytes(),
-                ];
-                parts.extend(unit.images.iter().map(|image| image.bytes.as_slice()));
-                let name = cache::key(&parts) + ".run";
-                match cache.get(&name) {
-                    Some(program) => program,
-                    None => prepare(&cache, optimization, unit, &compiler, &name)?,
-                }
-            }
-            None => {
-                stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
-                compile_artifact(
-                    &stage,
-                    Artifact::Executable,
-                    optimization,
-                    &unit.source,
-                    &unit.images,
-                    true,
-                )?
-            }
-        };
-        self.execute(&executable, arguments)
+    pub fn run(&self, unit: &Unit, arguments: &[OsString]) -> Result<ExitStatus, BuildError> {
+        if !matches!(unit.artifact(), Artifact::Executable) {
+            return Err(BuildError::Run(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an executable unit",
+            )));
+        }
+        let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
+        let file = unit.stage(&stage)?;
+        self.execute(&file, arguments)
     }
 
     fn execute(

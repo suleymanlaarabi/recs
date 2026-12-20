@@ -31,7 +31,7 @@ help:
 		'make install-zed    Build and install the RECS extension and language server for Zed'
 
 check:
-	cargo check --workspace
+	cargo check --workspace --all-targets
 
 test:
 	cargo test --release --workspace

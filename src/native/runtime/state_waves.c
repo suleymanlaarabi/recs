@@ -17,6 +17,10 @@ static const char *recs_transition_hook;
 
 static size_t recs_trace_transition(const char *site)
 {
+#ifdef RECS_TRACE_ENABLED
+    if (!RECS_TRACE_ENABLED)
+        return SIZE_MAX;
+#endif
     if (recs_transition_length == recs_transition_capacity) {
         const size_t limit = PTRDIFF_MAX / sizeof(*recs_transition_notes);
         if (recs_transition_length == limit)

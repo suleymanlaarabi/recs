@@ -2,7 +2,6 @@ static ui_widget_request ui_requested_widget;
 
 ENG_API ui_widget_request ui_widget_current(void) { return ui_requested_widget; }
 
-#if UI_WIDGETS
 static ui_node *ui_widget_ancestor(ui_node *node, unsigned kind)
 {
     for (; node; node = ui_parent(node))
@@ -728,4 +727,3 @@ static bool ui_widget_default(ui_input *input, ui_node *node, ui_action action)
     }
     return ui_requested_widget.kind != 0;
 }
-#endif

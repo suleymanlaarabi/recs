@@ -21,7 +21,6 @@ typedef struct {
     uint32_t page, x, y, w, h;
     int left, top;
 } ui_region;
-#if UI_TEXT
 typedef struct {
     cairo_scaled_font_t *font;
     uint32_t glyph;
@@ -42,7 +41,6 @@ static int ui_equal(const void *a, const void *b)
     const ui_key *x = a, *y = b;
     return x->font == y->font && x->glyph == y->glyph && x->scale == y->scale;
 }
-#endif
 typedef struct {
     size_t first, end;
 } ui_upload_range;
@@ -74,15 +72,9 @@ struct ui_view {
     SDL_GPUSampler *sampler;
     SDL_GPUGraphicsPipeline *pipeline[2];
     SDL_GPUTextureFormat format;
-#if UI_TEXT
     GHashTable *glyphs;
-#endif
-#if UI_IMAGE
     GHashTable *images;
-#endif
-#if UI_ICON
     GHashTable *icons;
-#endif
 };
 #define UI_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 static SDL_GPUTexture *ui_texture(unsigned w, unsigned h, bool target)
@@ -107,18 +99,18 @@ static void ui_drop_pages(ui_view *v)
         free(v->pages[i].pixels);
     }
     v->page_count = 0;
-#if UI_TEXT
+    if (UI_TEXT) {
     if (v->glyphs)
         g_hash_table_remove_all(v->glyphs);
-#endif
-#if UI_IMAGE
+    }
+    if (UI_IMAGE) {
     if (v->images)
         g_hash_table_remove_all(v->images);
-#endif
-#if UI_ICON
+    }
+    if (UI_ICON) {
     if (v->icons)
         g_hash_table_remove_all(v->icons);
-#endif
+    }
 }
 static void ui_drop_groups(ui_view *v)
 {
@@ -132,18 +124,18 @@ static void ui_release(ui_view *v)
         return;
     ui_drop_pages(v);
     ui_drop_groups(v);
-#if UI_TEXT
+    if (UI_TEXT) {
     if (v->glyphs)
         g_hash_table_destroy(v->glyphs);
-#endif
-#if UI_IMAGE
+    }
+    if (UI_IMAGE) {
     if (v->images)
         g_hash_table_destroy(v->images);
-#endif
-#if UI_ICON
+    }
+    if (UI_ICON) {
     if (v->icons)
         g_hash_table_destroy(v->icons);
-#endif
+    }
     for (int i = 0; i < 2; i++)
         if (v->pipeline[i])
             SDL_ReleaseGPUGraphicsPipeline(eng_device, v->pipeline[i]);
@@ -170,7 +162,6 @@ static ui_page *ui_page_new(ui_view *v, unsigned w, unsigned h)
         eng_error("UI atlas allocation failed");
     return p;
 }
-#if UI_TEXT || UI_IMAGE || UI_ICON
 static ui_region *ui_pack(ui_view *v, unsigned w, unsigned h)
 {
     ui_page *p = v->page_count ? v->pages + v->page_count - 1 : NULL;
@@ -193,7 +184,6 @@ static ui_region *ui_pack(ui_view *v, unsigned w, unsigned h)
         p->bottom = p->y + h + 2;
     return r;
 }
-#endif
 static void ui_rgba(float *out, ui_paint c)
 {
     out[3] = c.a / 255.f;
@@ -275,7 +265,6 @@ static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
     }
     return index + 1;
 }
-#if UI_TEXT || UI_IMAGE || UI_ICON
 static void ui_sprite(ui_view *v, ui_region *r, float x, float y, float w, float h, ui_paint tint,
                       uint32_t clip)
 {
@@ -287,8 +276,6 @@ static void ui_sprite(ui_view *v, ui_region *r, float x, float y, float w, float
     ui_rgba(q.fill, tint);
     ui_emit(v, q, r->page, true);
 }
-#endif
-#if UI_ICON
 static ui_region *ui_icon_region(ui_view *v, uint8_t name, unsigned pixels)
 {
     if (!v->icons)
@@ -333,8 +320,6 @@ static void ui_icon(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
     ui_sprite(v, r, roundf(x + (width - size) / 2), roundf(y + (height - size) / 2), size, size,
               n->color, clip);
 }
-#endif
-#if UI_TEXT
 static ui_region *ui_glyph(ui_view *v, PangoFont *font, uint32_t glyph)
 {
     cairo_scaled_font_t *face = pango_cairo_font_get_scaled_font(PANGO_CAIRO_FONT(font));
@@ -378,11 +363,7 @@ static ui_region *ui_glyph(ui_view *v, PangoFont *font, uint32_t glyph)
 }
 static void ui_label(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
 {
-    #if UI_EDIT
-    PangoLayoutIter *it = pango_layout_get_iter(ui_display_layout(n));
-#else
-    PangoLayoutIter *it = pango_layout_get_iter(n->paragraph);
-#endif
+    PangoLayoutIter *it = pango_layout_get_iter(UI_EDIT ? ui_display_layout(n) : n->paragraph);
     float scale = v->scale / PANGO_SCALE;
     unsigned line = 0;
     do {
@@ -414,8 +395,6 @@ static void ui_label(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
     } while (pango_layout_iter_next_run(it));
     pango_layout_iter_free(it);
 }
-#endif
-#if UI_IMAGE
 static void ui_image(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
 {
     if (!n->bitmap)
@@ -454,7 +433,6 @@ static void ui_image(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
         clip = ui_emit(v, (ui_quad){.rect = {x, y, cw, ch}, .clip = clip}, 0, false);
     ui_sprite(v, r, x + (cw - w) / 2, y + (ch - h) / 2, w, h, n->style.tint, clip);
 }
-#endif
 static void ui_paint_switch(ui_view *v, const ui_node *n, ui_quad box, uint32_t clip)
 {
     const ui_control c = n->style.control;
@@ -595,10 +573,10 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
             ui_emit(v, knob, 0, true);
         }
     }
-#if UI_TEXT
+    if (UI_TEXT) {
     if (ui_text_content(n)) {
         float tx = x + b.cx * k, ty = y + b.cy * k;
-#if UI_EDIT
+        if (UI_EDIT) {
         ui_editor *e = n->editor;
         if (e && e->active) {
             tx -= e->pan * k;
@@ -626,18 +604,18 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
             ui_rgba(caret.fill, n->color);
             ui_emit(v, caret, 0, true);
         }
-#endif
+        }
         ui_label(v, n, tx, ty, clip);
     }
-#endif
-#if UI_IMAGE
+    }
+    if (UI_IMAGE) {
     if (s->image)
         ui_image(v, n, x + b.cx * k, y + b.cy * k, clip);
-#endif
-#if UI_ICON
+    }
+    if (UI_ICON) {
     if (s->icon)
         ui_icon(v, n, x + b.cx * k, y + b.cy * k, clip);
-#endif
+    }
     return clip;
 }
 

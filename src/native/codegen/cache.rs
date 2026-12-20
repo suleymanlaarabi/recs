@@ -1,4 +1,4 @@
-//! Prepared engine objects and executables for `recs run`.
+//! Executables for `recs run`.
 //!
 //! An entry's name is a hash of everything that determines its contents, so
 //! entries are never stale. A full cache drops its least recently used entry.
@@ -108,14 +108,16 @@ pub(super) fn compiler() -> Option<Vec<u8>> {
             data.ctime_nsec(),
         )
     };
-    let gcc = identity(find("gcc")?);
     let mut state = std::hash::DefaultHasher::new();
-    gcc.hash(&mut state);
-    for tool in ["as", "ld", "ld.lld", "ld.mold", "pkg-config"] {
+    let (mut major, mut minor, mut patch) = (0, 0, 0);
+    unsafe { llvm_sys::core::LLVMGetVersion(&mut major, &mut minor, &mut patch) };
+    (major, minor, patch, "x86_64-pc-linux-gnu").hash(&mut state);
+    identity(find("clang")?).hash(&mut state);
+    for tool in ["ld.lld", "pkg-config"] {
         find(tool).map(identity).hash(&mut state);
     }
     for variable in [
-        "GCC_EXEC_PREFIX",
+        "LD_LIBRARY_PATH",
         "COMPILER_PATH",
         "LIBRARY_PATH",
         "CPATH",
@@ -128,11 +130,4 @@ pub(super) fn compiler() -> Option<Vec<u8>> {
         std::env::var_os(variable).hash(&mut state);
     }
     Some(state.finish().to_le_bytes().to_vec())
-}
-
-/// Select a faster linker than the default one when it is installed.
-pub(super) fn linker() -> Option<&'static str> {
-    [("ld.lld", "-fuse-ld=lld"), ("ld.mold", "-fuse-ld=mold")]
-        .into_iter()
-        .find_map(|(name, flag)| find(name).map(|_| flag))
 }

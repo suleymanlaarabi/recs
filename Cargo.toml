@@ -3,8 +3,11 @@ name = "recs"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
 
 [workspace]
 members = ["lsp"]
 exclude = ["editors/zed"]
+
+[dependencies]
+llvm-sys = { version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }
+recs-runtime = { path = "native-runtime" }

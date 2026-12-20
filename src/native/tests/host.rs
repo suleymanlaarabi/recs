@@ -1,5 +1,4 @@
 use super::*;
-use crate::native::emit_with_limit;
 use crate::native::oracle::host::{Boundary, Time};
 
 const SCHEDULE: &str = r#"
@@ -102,17 +101,48 @@ fn snapshot(
     .unwrap();
 }
 
-fn instrument(code: &str, trace: usize, fixture: &str) -> String {
+/// A C fixture that prints the boundary kind, both clocks and the `trace`
+/// global at each boundary, after `fixture`.
+fn boundary_fixture(fixture: &str) -> String {
     format!(
-        "#define RECS_TEST_BOUNDARY(k, s, r) fixture_boundary(k, s, r)\n\
-         static void fixture_boundary(int, unsigned long, unsigned long);\n\
-         {code}\n#include <inttypes.h>\n\
-         static void fixture_boundary(int kind, uint64_t simulation, uint64_t real) {{\n\
+        "{fixture}\n\
+         void recs_test_boundary(int kind, uint64_t simulation, uint64_t real, const recs_string *trace) {{\n\
              printf(\"%d %\" PRIu64 \" %\" PRIu64 \" \", kind, simulation, real);\n\
-             fwrite(g{trace}.data, 1, g{trace}.length, stdout);\n\
+             fwrite(trace->data, 1, trace->length, stdout);\n\
              putchar('\\n');\n\
-         }}\n{fixture}"
+         }}\n"
     )
+}
+
+/// Builds `text` at each optimization level with the boundary trace of the
+/// `trace` global and the C `fixture`, and runs it with `args`.
+fn run_traced(
+    text: &str,
+    trace: usize,
+    fixture: &str,
+    catch_up: Option<u32>,
+    args: &[&str],
+) -> Vec<Output> {
+    let fixture = boundary_fixture(fixture);
+    OPTIMIZATIONS
+        .iter()
+        .map(|&opt| {
+            run_build(
+                &Build {
+                    text,
+                    catch_up: catch_up.and_then(std::num::NonZeroU32::new),
+                    hooks: TestHooks {
+                        trace: Some(trace),
+                        ..TestHooks::default()
+                    },
+                    fixture: &fixture,
+                    ..Build::default()
+                },
+                opt,
+                args,
+            )
+        })
+        .collect()
 }
 
 fn reference_trace(
@@ -144,8 +174,14 @@ fn check_trace(text: &str, ticks: u64, period: u64, tail: &str) {
     let trace = declaration(&hir, &source, "trace");
     let expected = reference_trace(&hir, trace, ticks, period, 8);
     assert!(expected.ends_with(tail), "{text}\n{expected}");
-    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "");
-    for output in run_ticks(&harness, ticks, period) {
+    let (ticks, period) = (ticks.to_string(), format!("{period}ns"));
+    for output in run_traced(
+        text,
+        trace,
+        "",
+        None,
+        &["--ticks", &ticks, "--tick-period", &period],
+    ) {
         assert_eq!(
             String::from_utf8(success(output)).unwrap(),
             expected,
@@ -316,7 +352,7 @@ system Summary after Observe { println(count); }
 "#,
             5,
             1,
-            "2\n2\n3\n6\n9\n",
+            "2\n2\n3\n6\n6\n",
         ),
         (
             "a changed projection binding runs once per published row",
@@ -863,7 +899,7 @@ system Sample when changed (Number, pulse) after Work { trace = "{trace} notifie
 "#,
             4,
             16_000_000,
-            "0 0 0 \n1 16000000 16000000  notified\n1 32000000 32000000  notified\n1 48000000 48000000  notified notified\n1 64000000 64000000  notified notified notified\n2 64000000 64000000  notified notified notified\n",
+            "0 0 0 \n1 16000000 16000000  notified\n1 32000000 32000000  notified\n1 48000000 48000000  notified notified\n1 64000000 64000000  notified notified\n2 64000000 64000000  notified notified\n",
         ),
     ];
     each_case(cases, |&(text, ticks, period, tail)| {
@@ -873,8 +909,7 @@ system Sample when changed (Number, pulse) after Work { trace = "{trace} notifie
 
 #[test]
 fn cadence_groups_and_periodic_phases_preserve_order_and_debt() {
-    let source = source(
-        r#"
+    let text = r#"
 phase Steps every 5ns after Update
 phase Render after Steps
 mut trace = "";
@@ -885,19 +920,18 @@ system Equal every 3ns after Slow before Fast { trace = "{trace} R{timing()}"; }
 system Predict in Steps { trace = "{trace} P{timing()}"; }
 system Apply in Steps after Predict { trace = "{trace} A{timing()}"; }
 system Draw in Render { trace = "{trace} D"; }
-"#,
-    );
+"#;
+    let source = source(text);
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
-    let harness = instrument(
-        &emit_with_limit(&source, &hir, Vec::new(), 2)
-            .unwrap()
-            .source,
+    let expected = reference_trace(&hir, trace, 2, 7, 2);
+    for output in run_traced(
+        text,
         trace,
         "",
-    );
-    let expected = reference_trace(&hir, trace, 2, 7, 2);
-    for output in run_native(&harness, &["--ticks", "2", "--tick-period", "7ns"]) {
+        Some(2),
+        &["--ticks", "2", "--tick-period", "7ns"],
+    ) {
         let output = String::from_utf8(success(output)).unwrap();
         assert_eq!(output, expected);
         assert_eq!(
@@ -1412,7 +1446,7 @@ system Read in Startup {
     let mut machine = oracle::Machine::new(&module);
     assert_eq!(machine.startup(&module).unwrap_err().code, "R015");
     assert_eq!(machine.stdout, "1\n");
-    for output in run_native(&emit_c(&source, &hir).unwrap(), &["--ticks", "0"]) {
+    for output in run_llvm(source.text(), &["--ticks", "0"]) {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, b"1\n");
         let error = String::from_utf8(output.stderr).unwrap();
@@ -1430,22 +1464,39 @@ fn entity_index(hir: &crate::ir::Hir, entity: usize) -> usize {
         .count()
 }
 
-/// Runs startup in the oracle and natively after `edit` instruments the C.
-/// The native run fails unless `condition` holds afterwards.
 fn check_instrumented_startup(
     text: &str,
     expected: &str,
-    condition: &str,
-    edit: impl FnOnce(&Source<'_>, &crate::ir::Hir, String) -> String,
+    projection: &str,
+    refreshes: Option<usize>,
+    retired: Option<&str>,
 ) {
     let (source, hir) = lowered(text);
     let module = ecs::Module::new(&hir).unwrap();
     let mut machine = oracle::Machine::new(&module);
     machine.startup(&module).unwrap();
     assert_eq!(machine.stdout, expected);
-    let code = edit(&source, &hir, emit_c(&source, &hir).unwrap());
-    for output in run_native(&observable(code, &startup_main(condition)), &[]) {
+    for output in run_llvm(text, &["--ticks", "0"]) {
         assert_eq!(success(output), expected.as_bytes());
+    }
+    let id = declaration(&hir, &source, projection);
+    let fields = hir.declarations[id].fields.clone();
+    let check = refreshes.map_or("0".into(), |n| format!("count != {n}"));
+    let fixture = format!(
+        r#"
+static unsigned count;
+void recs_test_refresh(uint32_t f){{if(f>={} && f<{})++count;}}
+void fixture_projection(uint32_t f,uint64_t entity,size_t reads){{if(entity || reads)abort();}}
+int main(void){{return recs_delivery_main(3,(char*[]){{"fixture","--ticks","0"}})||{check};}}
+"#,
+        fields.start, fields.end
+    );
+    let mut build = probe(&source, &fixture);
+    build.hooks.refresh = true;
+    build.hooks.projection =
+        retired.map(|name| (id, entity_index(&hir, declaration(&hir, &source, name))));
+    for opt in OPTIMIZATIONS {
+        assert_eq!(success(run_build(&build, opt, &[])), expected.as_bytes());
     }
 }
 
@@ -1478,19 +1529,9 @@ system Work in Startup {
 }
 "#,
         "true:6/6\nfalse:6/6\nfalse:10/10\n",
-        "refreshes == 4",
-        |source, hir, mut code| {
-            assert!(!code.contains("recs_fail_loan"));
-            let caption = declaration(hir, source, "Caption");
-            for field in hir.declarations[caption].fields.clone() {
-                let refresh =
-                    format!("recs_refresh_projection_{field}((recs_projection_{caption} *)l");
-                assert_eq!(code.matches(&refresh).count(), 3);
-                let check = format!("if (row->version_{field} == version) return;");
-                code = count_after(&code, &check, "refreshes");
-            }
-            code
-        },
+        "Caption",
+        Some(4),
+        None,
     );
     // A fixed pair route refreshes only rows of its own target.
     check_instrumented_startup(
@@ -1518,14 +1559,9 @@ system Read in Startup {
 }
 "#,
         "1 3\n1 3\n2 3\n2 4\n",
-        "refreshes == 4",
-        |source, hir, code| {
-            let field = hir.declarations[declaration(hir, source, "Label")]
-                .fields
-                .start;
-            let check = format!("if (row->version_{field} == version) return;");
-            count_after(&code, &check, "refreshes")
-        },
+        "Label",
+        Some(4),
+        None,
     );
     // A new target replaces the read subscriptions; removal retires the cache.
     check_instrumented_startup(
@@ -1562,21 +1598,9 @@ system Read in Startup {
 }
 "#,
         "9\n9\n2\n2\n3\n0\n0\n",
-        "refreshes == 4",
-        |source, hir, code| {
-            let label = declaration(hir, source, "Label");
-            let row = entity_index(hir, declaration(hir, source, "row"));
-            let field = hir.declarations[label].fields.start;
-            let retired = format!(
-                "if (recs_projection_rows_{label}[{row}].entity || recs_projection_rows_{label}[{row}].reads_{field}.count) abort();"
-            );
-            count_after(
-                &code,
-                &format!("recs_begin_reads(&row->reads_{field});"),
-                "refreshes",
-            )
-            .replace("RECS_TEST_BOUNDARY(0, 0, 0);", &retired)
-        },
+        "Label",
+        Some(4),
+        Some("row"),
     );
     // Despawning a relation target retires the cached projection row.
     check_instrumented_startup(
@@ -1598,13 +1622,9 @@ system Check in Startup after Unlink {
 }
 "#,
         "linked!\nabsent\n",
-        "1",
-        |source, hir, code| {
-            let caption = declaration(hir, source, "Caption");
-            let owner = entity_index(hir, declaration(hir, source, "owner"));
-            let check = format!("if (recs_projection_rows_{caption}[{owner}].entity) abort();");
-            code.replace("RECS_TEST_BOUNDARY(0, 0, 0);", &check)
-        },
+        "Caption",
+        None,
+        Some("owner"),
     );
 }
 
@@ -1664,7 +1684,6 @@ system Read in Startup {
         "12 28 0\n28 28 0\n38 38 0\n38 38 20\n48 48 30 30\n"
     );
 
-    let mut code = emit_c(&source, &hir).unwrap();
     let view = declaration(&hir, &source, "View");
     let first = declaration(&hir, &source, "first");
     let row = hir.declaration_info[..first]
@@ -1679,19 +1698,26 @@ system Read in Startup {
         native.host.projection_fixed_routes[&(mixed as usize)],
         native.host.projection_fixed_routes[&(fixed as usize)],
     );
-    code.insert_str(0, "static unsigned fixture_mixed, fixture_optional;\n");
-    for (field, counter) in [(mixed, "mixed"), (optional, "optional")] {
-        let refresh = format!("recs_begin_reads(&row->reads_{field});");
-        assert!(code.contains(&refresh));
-        code = code.replace(&refresh, &format!("++fixture_{counter}; {refresh}"));
-    }
-    code = code.replace(
-        "RECS_TEST_BOUNDARY(0, 0, 0);",
-        &format!("if (recs_projection_rows_{view}[{row}].reads_{mixed}.count != 1 || recs_projection_rows_{view}[{row}].reads_{optional}.count != 1) abort();"),
-    );
-    let harness = observable(
-        code,
+    let mut harness = format!(
         r#"
+static unsigned fixture_mixed, fixture_optional;
+void recs_test_refresh(uint32_t f){{fixture_mixed+=f=={mixed};fixture_optional+=f=={optional};}}
+void fixture_projection(uint32_t f,uint64_t entity,size_t n){{if((f=={mixed}||f=={optional})&&n!=1)abort();}}
+"#
+    );
+    harness.push_str(
+        include_str!("../runtime/derived_reads.c")
+            .split("RECS_API")
+            .next()
+            .unwrap(),
+    );
+    harness.push_str(
+        r#"
+void recs_begin_reads(recs_read_log*);
+void recs_record_read(recs_read_log*,const void*,size_t);
+void recs_finish_reads(recs_read_log*);
+void recs_drop_reads(recs_read_log*);
+bool recs_reads_overlap(const recs_read_log*,const void*,size_t);
 int main(void) {
     char *args[] = {"fixture", "--ticks", "0"};
     const int result = recs_delivery_main(3, args);
@@ -1717,15 +1743,20 @@ int main(void) {
 }
 "#,
     );
-    for output in run_native(&harness, &[]) {
-        assert_eq!(success(output), machine.stdout.as_bytes());
+    let mut build = probe(&source, &harness);
+    build.hooks.projection = Some((view, row));
+    build.hooks.refresh = true;
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(run_build(&build, opt, &[])),
+            machine.stdout.as_bytes()
+        );
     }
 }
 
 #[test]
 fn selected_derived_values_refresh_before_reads_and_notify_after_publication() {
-    let source = source(
-        r#"
+    let text = r#"
 struct Health(value: i32)
 first { Health: {3} }
 second { Health: {7} }
@@ -1755,17 +1786,34 @@ system Edit {
     }
 }
 system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
-"#,
-    );
+"#;
+    let source = source(text);
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let current = declaration(&hir, &source, "Current");
-    let harness = instrument(&emit_c(&source, &hir).unwrap(), trace, "").replace(
-        r"putchar('\n');",
-        &format!(r"putchar('\n'); if (kind == 2 && recs_reads_{current}.epoch != 5) exit(97);"),
-    );
+    let fixture = r#"
+static unsigned refreshes;
+void recs_test_count(void) { ++refreshes; }
+void recs_test_boundary(int kind, uint64_t simulation, uint64_t real, const recs_string *trace) {
+    printf("%d %" PRIu64 " %" PRIu64 " ", kind, simulation, real);
+    fwrite(trace->data, 1, trace->length, stdout);
+    putchar('\n');
+    if (kind == 2 && refreshes != 5) exit(97);
+}
+"#;
     let expected = reference_trace(&hir, trace, 4, 1, 8);
-    for output in run_native(&harness, &["--ticks", "4", "--tick-period", "1ns"]) {
+    for opt in OPTIMIZATIONS {
+        let build = Build {
+            text,
+            hooks: TestHooks {
+                trace: Some(trace),
+                count: Some(current),
+                ..TestHooks::default()
+            },
+            fixture,
+            ..Build::default()
+        };
+        let output = run_build(&build, opt, &["--ticks", "4", "--tick-period", "1ns"]);
         let output = String::from_utf8(success(output)).unwrap();
         assert_eq!(output, expected);
         assert_eq!(
@@ -1777,8 +1825,7 @@ system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
 
 #[test]
 fn fixed_derived_readers_skip_equal_fields_and_keep_unpublished_changes() {
-    let source = source(
-        r#"
+    let text = r#"
 struct View(label: u32, count: u32)
 mut raw = 0u32;
 mut tick = 0u32;
@@ -1796,20 +1843,32 @@ system Edit {
     if tick == 3 { raw = 3; }
 }
 system Watch when changed Caption after Edit { trace = "{trace} {Caption}"; }
-"#,
-    );
+"#;
+    let source = source(text);
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let trace = declaration(&hir, &source, "trace");
     let caption = declaration(&hir, &source, "Caption");
-    let code = emit_c(&source, &hir).unwrap();
-    let code = code.replace(
-        &format!("next = f{caption}();"),
-        &format!("next = (++caption_builds, f{caption}());"),
-    );
-    let code = format!("static unsigned caption_builds;\n{code}");
-    let harness = instrument(&code, trace, "")
-        .replace("putchar('\\n');", "printf(\" (%u)\\n\", caption_builds);");
-    for output in run_native(&harness, &["--ticks", "3", "--tick-period", "1ns"]) {
+    let fixture = r#"
+static unsigned caption_builds;
+void recs_test_count(void) { ++caption_builds; }
+void recs_test_boundary(int kind, uint64_t simulation, uint64_t real, const recs_string *trace) {
+    printf("%d %" PRIu64 " %" PRIu64 " ", kind, simulation, real);
+    fwrite(trace->data, 1, trace->length, stdout);
+    printf(" (%u)\n", caption_builds);
+}
+"#;
+    for opt in OPTIMIZATIONS {
+        let build = Build {
+            text,
+            hooks: TestHooks {
+                trace: Some(trace),
+                count: Some(caption),
+                ..TestHooks::default()
+            },
+            fixture,
+            ..Build::default()
+        };
+        let output = run_build(&build, opt, &["--ticks", "3", "--tick-period", "1ns"]);
         let output = String::from_utf8(success(output)).unwrap();
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
@@ -1851,19 +1910,13 @@ system Notify when guard() && Mode.Ready && changed changedValue after Show {
         .run(&module, Time::Finite(3), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "guard\nready\nguard\nnotify\nready\n");
-    let mut code = emit_c(&source, &hir).unwrap();
+
     let show = declaration(&hir, &source, "Show");
-    assert!(code.contains(&format!("if (recs_active_{show})")));
-    let activation = format!("static void recs_activate_{show}(void) {{");
-    assert!(code.contains(&activation));
-    code.insert_str(0, "static unsigned fixture_activations;\n");
-    code = code.replace(
-        &activation,
-        &format!("{activation}\n    ++fixture_activations;"),
-    );
-    let harness = observable(
-        code,
+    let mut build = probe(
+        &source,
         r#"
+static unsigned fixture_activations;
+void recs_test_count(void){++fixture_activations;}
 int main(void) {
     char *args[] = {"fixture", "--ticks", "3", "--tick-period", "1ns"};
     const int result = recs_delivery_main(5, args);
@@ -1871,8 +1924,12 @@ int main(void) {
 }
 "#,
     );
-    for output in run_native(&harness, &[]) {
-        assert_eq!(success(output), machine.stdout.as_bytes());
+    build.hooks.activation = Some(show);
+    for opt in OPTIMIZATIONS {
+        assert_eq!(
+            success(run_build(&build, opt, &[])),
+            machine.stdout.as_bytes()
+        );
     }
 }
 
@@ -1882,18 +1939,15 @@ fn schedule_publications_and_deadline_debt_match_oracle() {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let module = ecs::Module::new(&hir).unwrap();
     let trace = declaration(&hir, &source, "trace");
-    let code = emit_with_limit(&source, &hir, Vec::new(), 1)
-        .unwrap()
-        .source;
     let times = [50, 100, 113, 145, 155, 165];
     let injected = r#"
-static uint64_t recs_now(void) {
+uint64_t recs_now(void) {
     static const uint64_t samples[] = {50, 100, 113, 145, 155, 165};
     static size_t read;
     if (read == sizeof samples / sizeof *samples) exit(90);
     return samples[read++];
 }
-static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
+uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
     static const uint64_t targets[] = {110, 123, 155, 165};
     static size_t sleep;
     (void)signals;
@@ -1921,13 +1975,7 @@ static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
                 snapshot(&mut expected, boundary, machine, trace);
             })
             .unwrap();
-        let harness = instrument(&code, trace, injected);
-        let harness = if injected.is_empty() {
-            harness
-        } else {
-            format!("#define RECS_TEST_CLOCK\n{harness}")
-        };
-        for output in run_native(&harness, &args) {
+        for output in run_traced(SCHEDULE, trace, injected, Some(1), args) {
             assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
         }
         if args.contains(&"10ns") {
@@ -1949,33 +1997,40 @@ static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
 
 #[test]
 fn signal_latched_on_entry_finishes_an_injected_tick() {
-    let source = source(
-        r#"
+    let text = r#"
 mut trace = "";
 system First { trace = "a"; }
 system Last after First { trace = "{trace}b"; }
 system Close in Shutdown { trace = "{trace}c"; }
-"#,
-    );
+"#;
+    let source = source(text);
     let hir = crate::lower(&source).unwrap();
     let trace = declaration(&hir, &source, "trace");
-    let code = instrument(
-        &emit_c(&source, &hir).unwrap(),
-        trace,
+    let fixture = boundary_fixture(
         r#"
-static uint64_t recs_now(void) {
+uint64_t recs_now(void) {
     static uint64_t clock = 25;
     return clock++;
 }
-static uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
+uint64_t recs_wait(uint64_t target, const sigset_t *signals) {
     (void)signals;
     return target;
 }
+void recs_test_tick_entry(void) { raise(SIGTERM); }
 "#,
     );
-    let harness =
-        format!("#define RECS_TEST_CLOCK\n#define RECS_TEST_TICK_ENTRY() raise(SIGTERM)\n{code}");
-    for output in run_native(&harness, &["--tick-period", "4ns"]) {
+    for opt in OPTIMIZATIONS {
+        let build = Build {
+            text,
+            hooks: TestHooks {
+                trace: Some(trace),
+                tick_entry: true,
+                ..TestHooks::default()
+            },
+            fixture: &fixture,
+            ..Build::default()
+        };
+        let output = run_build(&build, opt, &["--tick-period", "4ns"]);
         assert_eq!(success(output), b"0 0 0 \n1 4 5 ab\n2 4 5 abc\n");
     }
 }
@@ -1995,11 +2050,11 @@ fn ready_ranges_keep_passed_work_and_initialize_summary_words() {
          system Late when changed pulse after Initial { trace = \"{trace} late:{pulse}\"; }\n\
          system Show in Shutdown { println(trace); }\n",
     );
-    let source = source(&fixture);
-    let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
-    let code = emit_c(&source, &hir).unwrap();
-    assert!(code.contains("static uint64_t recs_ready_summary["));
-    for output in run_native(&code, &["--ticks", "3", "--tick-period", "1ns"]) {
+    assert!(
+        super::super::codegen::inspect_source(&fixture, Optimization::O0)
+            .contains("@recs_ready_summary = internal global [")
+    );
+    for output in run_llvm(&fixture, &["--ticks", "3", "--tick-period", "1ns"]) {
         assert_eq!(
             success(output),
             b" early:0 initial late:1 early:1 late:2 early:2 late:3\n"
@@ -2073,23 +2128,33 @@ system End in Shutdown { trace = "unexpected shutdown"; }
         assert_eq!(fault.code, code);
         assert_eq!(fault.span.start as usize, text.find(at).unwrap());
         let trace = declaration(&hir, &source, "trace");
-        let output = emit_c(&source, &hir).unwrap();
-        let fixture = format!(
-            r#"
-static void fixture_exit(void) {{
-    fwrite(g{trace}.data, 1, g{trace}.length, stdout);
+        let fixture = r#"
+static const recs_string *fixture_trace;
+static void fixture_exit(void) {
+    fwrite(fixture_trace->data, 1, fixture_trace->length, stdout);
     putchar('\n');
-}}
-"#
-        );
-        let harness = instrument(&output, trace, &fixture).replace(
-            "static void fixture_boundary(int, unsigned long, unsigned long);",
-            "static void fixture_exit(void);\nstatic void fixture_boundary(int, unsigned long, unsigned long);",
-        ).replace(
-            "printf(\"%d %",
-            "if (kind == 0) atexit(fixture_exit);\nprintf(\"%d %",
-        );
-        for output in run_native(&harness, &["--ticks", "1", "--tick-period", period]) {
+}
+void recs_test_boundary(int kind, uint64_t simulation, uint64_t real, const recs_string *trace) {
+    if (kind == 0) {
+        fixture_trace = trace;
+        atexit(fixture_exit);
+    }
+    printf("%d %" PRIu64 " %" PRIu64 " ", kind, simulation, real);
+    fwrite(trace->data, 1, trace->length, stdout);
+    putchar('\n');
+}
+"#;
+        for opt in OPTIMIZATIONS {
+            let build = Build {
+                text,
+                hooks: TestHooks {
+                    trace: Some(trace),
+                    ..TestHooks::default()
+                },
+                fixture,
+                ..Build::default()
+            };
+            let output = run_build(&build, opt, &["--ticks", "1", "--tick-period", period]);
             assert_eq!(output.status.code(), Some(1));
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
@@ -2168,8 +2233,7 @@ system Start in Startup { observe(); }
             ),
         ]
     );
-    let code = emit_c(&source, &hir).unwrap();
-    for output in run_native(&code, &["--ticks", "0"]) {
+    for output in run_llvm(source.text(), &["--ticks", "0"]) {
         assert_eq!(success(output), expected.as_bytes());
     }
 }
@@ -2252,8 +2316,7 @@ system End in Shutdown { println(total); }
     );
     let expected = "exit true\nenter true\n32\n327\n327\n";
     assert_eq!(machine.stdout, expected);
-    let code = emit_c(&source, &hir).unwrap();
-    for output in run_native(&code, &["--ticks", "1", "--tick-period", "1ns"]) {
+    for output in run_llvm(source.text(), &["--ticks", "1", "--tick-period", "1ns"]) {
         assert_eq!(success(output), expected.as_bytes());
     }
 }

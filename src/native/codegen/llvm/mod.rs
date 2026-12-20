@@ -1,0 +1,461 @@
+//! Direct LLVM object generation. Each emission owns one context. No LLVM
+//! handles escape into the frontend or the object. The emitter follows the
+//! structure of the program plan: one module per planned service.
+mod archetype_queries;
+mod archetypes;
+mod artifact;
+mod cadences;
+mod cg;
+mod changes;
+mod commands;
+mod dynamic_world;
+mod engine;
+mod engine_cells;
+mod engine_meshes;
+mod engine_tree;
+mod events;
+mod feedback;
+mod fusion;
+mod host;
+mod loans;
+mod migration;
+mod pair_commands;
+mod pair_queries;
+mod program;
+mod projections;
+mod publication;
+mod query;
+mod ready;
+mod relations;
+mod row_reactions;
+mod scalar;
+mod state;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod tween;
+#[cfg(test)]
+pub(in crate::native) use tests::{
+    Build, build_program, engine_probe, inspect_source, run_build, run_with_limit as run_source,
+};
+mod values;
+mod world;
+
+use super::Optimization;
+use crate::ir::{Constant, Type};
+use crate::native::{low::*, verify::Verified};
+use crate::source::Source;
+use cg::*;
+use llvm_sys::{
+    LLVMLinkage, analysis::*, core::*, error::*, prelude::*, target::*, target_machine::*,
+    transforms::pass_builder::*,
+};
+use std::ffi::{CStr, c_char};
+use std::ptr::null_mut;
+use std::sync::Once;
+
+type Result<T> = std::result::Result<T, String>;
+type Value = LLVMValueRef;
+const EMPTY: *const c_char = c"".as_ptr();
+
+struct Object {
+    engine: Option<engine::EngineLink>,
+    context: LLVMContextRef,
+    module: LLVMModuleRef,
+    builder: LLVMBuilderRef,
+    machine: LLVMTargetMachineRef,
+    layout: LLVMTargetDataRef,
+    records: Vec<LLVMTypeRef>,
+    arrays: Vec<LLVMTypeRef>,
+}
+
+impl Drop for Object {
+    fn drop(&mut self) {
+        unsafe {
+            LLVMDisposeBuilder(self.builder);
+            LLVMDisposeModule(self.module);
+            LLVMDisposeTargetData(self.layout);
+            LLVMDisposeTargetMachine(self.machine);
+            LLVMContextDispose(self.context);
+        }
+    }
+}
+
+unsafe fn message(raw: *mut c_char) -> String {
+    if raw.is_null() {
+        return "LLVM returned no diagnostic".into();
+    }
+    unsafe {
+        let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+        LLVMDisposeMessage(raw);
+        text
+    }
+}
+
+impl Object {
+    fn new(opt: Optimization) -> Result<Self> {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| unsafe {
+            LLVMInitializeX86TargetInfo();
+            LLVMInitializeX86Target();
+            LLVMInitializeX86TargetMC();
+            LLVMInitializeX86AsmPrinter();
+        });
+        unsafe {
+            let triple = c"x86_64-pc-linux-gnu";
+            let mut target = null_mut();
+            let mut error = null_mut();
+            if LLVMGetTargetFromTriple(triple.as_ptr(), &mut target, &mut error) != 0 {
+                return Err(message(error));
+            }
+            use LLVMCodeGenOptLevel::*;
+            let level = match opt {
+                Optimization::O0 => LLVMCodeGenLevelNone,
+                Optimization::O1 => LLVMCodeGenLevelLess,
+                Optimization::O3 => LLVMCodeGenLevelAggressive,
+            };
+            let machine = LLVMCreateTargetMachine(
+                target,
+                triple.as_ptr(),
+                c"x86-64".as_ptr(),
+                EMPTY,
+                level,
+                LLVMRelocMode::LLVMRelocPIC,
+                LLVMCodeModel::LLVMCodeModelSmall,
+            );
+            if machine.is_null() {
+                return Err("cannot create x86-64 target machine".into());
+            }
+            let context = LLVMContextCreate();
+            let module = LLVMModuleCreateWithNameInContext(c"recs".as_ptr(), context);
+            let triple = LLVMGetTargetMachineTriple(machine);
+            LLVMSetTarget(module, triple);
+            LLVMDisposeMessage(triple);
+            let layout = LLVMCreateTargetDataLayout(machine);
+            LLVMSetModuleDataLayout(module, layout);
+            let builder = LLVMCreateBuilderInContext(context);
+            Ok(Self {
+                engine: None,
+                context,
+                module,
+                builder,
+                machine,
+                layout,
+                records: Vec::new(),
+                arrays: Vec::new(),
+            })
+        }
+    }
+
+    /// See `TestHooks::export`.
+    #[cfg(test)]
+    fn export_program(&self) {
+        unsafe {
+            let mut global = LLVMGetFirstGlobal(self.module);
+            while !global.is_null() {
+                if LLVMGetLinkage(global) == LLVMLinkage::LLVMInternalLinkage {
+                    LLVMSetLinkage(global, LLVMLinkage::LLVMExternalLinkage);
+                }
+                global = LLVMGetNextGlobal(global);
+            }
+            let mut function = LLVMGetFirstFunction(self.module);
+            while !function.is_null() {
+                let mut length = 0;
+                let name = LLVMGetValueName2(function, &mut length);
+                if std::slice::from_raw_parts(name.cast::<u8>(), length) == b"main" {
+                    LLVMSetValueName2(function, c"recs_delivery_main".as_ptr(), 18);
+                } else if LLVMGetLinkage(function) == LLVMLinkage::LLVMInternalLinkage {
+                    LLVMSetLinkage(function, LLVMLinkage::LLVMExternalLinkage);
+                }
+                function = LLVMGetNextFunction(function);
+            }
+        }
+    }
+
+    fn verify(&self) -> Result<()> {
+        unsafe {
+            let mut error = null_mut();
+            let status = LLVMVerifyModule(
+                self.module,
+                LLVMVerifierFailureAction::LLVMReturnStatusAction,
+                &mut error,
+            );
+            if status != 0 {
+                return Err(message(error));
+            }
+            LLVMDisposeMessage(error);
+            Ok(())
+        }
+    }
+
+    fn optimize(&self, opt: Optimization) -> Result<()> {
+        self.verify()?;
+        let passes = match opt {
+            Optimization::O0 => c"default<O0>",
+            Optimization::O1 => c"default<O1>",
+            Optimization::O3 => c"default<O3>",
+        };
+        unsafe {
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(self.module, passes.as_ptr(), self.machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if !error.is_null() {
+                let raw = LLVMGetErrorMessage(error);
+                let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+                LLVMDisposeErrorMessage(raw);
+                return Err(text);
+            }
+        }
+        self.verify()
+    }
+
+    fn inspect(&self) -> String {
+        unsafe { message(LLVMPrintModuleToString(self.module)) }
+    }
+
+    fn finish(self) -> Result<Vec<u8>> {
+        unsafe {
+            let mut buffer = null_mut();
+            let mut error = null_mut();
+            if LLVMTargetMachineEmitToMemoryBuffer(
+                self.machine,
+                self.module,
+                LLVMCodeGenFileType::LLVMObjectFile,
+                &mut error,
+                &mut buffer,
+            ) != 0
+            {
+                return Err(message(error));
+            }
+            let bytes = std::slice::from_raw_parts(
+                LLVMGetBufferStart(buffer).cast(),
+                LLVMGetBufferSize(buffer),
+            )
+            .to_vec();
+            LLVMDisposeMemoryBuffer(buffer);
+            Ok(bytes)
+        }
+    }
+
+    fn int(&self, bits: u32) -> LLVMTypeRef {
+        unsafe { LLVMIntTypeInContext(self.context, bits) }
+    }
+
+    fn number(&self, bits: u32, n: u64) -> Value {
+        Self::integer(self.int(bits), n)
+    }
+
+    // Canonicalize signed literals and guard bounds to the target width.
+    // Wide inputs can fold incorrectly when compared as narrow integers.
+    fn integer(ty: LLVMTypeRef, n: u64) -> Value {
+        unsafe {
+            let width = LLVMGetIntTypeWidth(ty);
+            LLVMConstInt(ty, n & (u64::MAX >> (64 - width)), 0)
+        }
+    }
+
+    fn check_layouts(&mut self, m: &Module<'_>) -> Result<()> {
+        unsafe {
+            let ptr = LLVMPointerTypeInContext(self.context, 0);
+            let record = |fields: &mut [LLVMTypeRef]| {
+                LLVMStructTypeInContext(self.context, fields.as_mut_ptr(), fields.len() as u32, 0)
+            };
+            let string = record(&mut [ptr, self.int(64), ptr]);
+            let check = |ty, raw| {
+                let expected = m.layouts.get(ty);
+                if LLVMABISizeOfType(self.layout, raw) != expected.size
+                    || u64::from(LLVMABIAlignmentOfType(self.layout, raw)) != expected.align
+                {
+                    return Err(format!("target layout mismatch for {ty:?}"));
+                }
+                Ok(())
+            };
+            check(Type::String, string)?;
+            for i in 0..3 {
+                if LLVMOffsetOfElement(self.layout, string, i) != 8 * u64::from(i) {
+                    return Err("string ABI mismatch".into());
+                }
+            }
+            let mut records = vec![null_mut(); m.records.len()];
+            for &id in &m.layouts.order {
+                let range = m.records[id.index()].clone();
+                let mut fields = Vec::new();
+                for index in range.clone() {
+                    let mut ty = m.field_types[index as usize];
+                    let mut arrays = Vec::new();
+                    while let Type::Array(id) = ty {
+                        let array = m.layouts.arrays[id.index()];
+                        arrays.push((ty, array.length));
+                        ty = array.element;
+                    }
+                    let mut raw = match ty {
+                        Type::Unit | Type::Bool | Type::Enum(_) => self.int(8),
+                        Type::String => string,
+                        Type::Duration | Type::Entity => self.int(64),
+                        Type::Int { bits, .. } => self.int(bits.into()),
+                        Type::Float { bits: 32 } => LLVMFloatTypeInContext(self.context),
+                        Type::Float { bits: 64 } => LLVMDoubleTypeInContext(self.context),
+                        Type::Record(id) => records[id.index()],
+                        _ => return Err(format!("invalid storage type {ty:?}")),
+                    };
+                    check(ty, raw)?;
+                    for (array, length) in arrays.into_iter().rev() {
+                        raw = LLVMArrayType2(raw, length.into());
+                        check(array, raw)?;
+                    }
+                    fields.push(raw);
+                }
+                if fields.is_empty() {
+                    fields.push(self.int(8));
+                }
+                let raw = record(&mut fields);
+                check(Type::Record(id), raw)?;
+                for index in range.clone() {
+                    if LLVMOffsetOfElement(self.layout, raw, index - range.start)
+                        != m.layouts.offsets[index as usize]
+                    {
+                        return Err(format!("field {index} offset mismatch"));
+                    }
+                }
+                records[id.index()] = raw;
+            }
+            self.records = records;
+            for (i, array) in m.layouts.arrays.iter().enumerate() {
+                let element = self.storage_type(array.element)?;
+                let raw = LLVMArrayType2(element, array.length.into());
+                check(Type::Array(crate::ir::ArrayId(i as u32)), raw)?;
+                self.arrays.push(raw);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Test instrumentation. The tests link a fixture object that defines the
+/// functions these hooks call; programs built by the compiler have none.
+#[derive(Clone, Copy, Default)]
+pub(in crate::native) struct TestHooks {
+    /// Global whose string `recs_test_boundary(kind, simulation, real, text)`
+    /// receives after startup (0), each tick (1) and shutdown (2).
+    pub trace: Option<usize>,
+    /// Call `recs_test_tick_entry()` when a tick starts.
+    pub tick_entry: bool,
+    /// Notify the fixture at each phase boundary.
+    pub boundary: bool,
+    /// Call `recs_test_count()` on entry to this function.
+    pub count: Option<usize>,
+    /// Call `recs_test_count()` on entry to `recs_activate_{work}`.
+    pub activation: Option<usize>,
+    /// Call `recs_test_refresh(field)` when a projection field refresh finds
+    /// its version stale and recomputes the field.
+    pub refresh: bool,
+    pub projection: Option<(usize, usize)>,
+    /// Give every internal global and function external linkage, and rename
+    /// `main` to `recs_delivery_main`, so that a fixture can define `main`,
+    /// set inputs and read results.
+    #[cfg(test)]
+    pub export: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::native) static TEST_HOOKS: std::cell::Cell<TestHooks> =
+        const { std::cell::Cell::new(TestHooks { trace: None, tick_entry: false, boundary: false, count: None, activation: None, refresh: false,projection:None, export: false }) };
+}
+
+impl Gen<'_> {
+    pub(super) fn hooks(&self) -> TestHooks {
+        #[cfg(test)]
+        return TEST_HOOKS.get();
+        #[cfg(not(test))]
+        TestHooks::default()
+    }
+}
+
+/// The emitter state. It follows the planned module service by service.
+struct Gen<'a> {
+    pub o: &'a Object,
+    pub ir: Ir,
+    pub module: &'a Module<'a>,
+    pub feedback_scans: &'a [usize],
+    pub feedback_projections: &'a std::collections::BTreeSet<usize>,
+    pub fusions: &'a crate::native::execution::fusion::Fusions,
+    pub state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
+    pub source: &'a Source<'a>,
+    pub lines: Vec<usize>,
+    pub features: super::features::Features,
+    pub mesh_runs: super::bindings::MeshRuns,
+    pub fixed_parent: Option<usize>,
+    pub max_catch_up: u32,
+    pub services: program::Services,
+}
+
+fn lower(
+    source: &Source<'_>,
+    verified: Verified<'_>,
+    catch_up: u32,
+    opt: Optimization,
+) -> Result<Object> {
+    let m = verified.module();
+    let mut object = Object::new(opt)?;
+    object.check_layouts(m)?;
+    object.engine = program::emit(&object, source, m, catch_up)?;
+    #[cfg(test)]
+    if TEST_HOOKS.get().export {
+        object.export_program();
+    }
+    object.optimize(opt)?;
+    Ok(object)
+}
+
+use super::{Artifact, BuildError, Stage};
+pub use artifact::LinkError;
+
+/// The program object and the exact runtime requirements for this build.
+pub struct Unit {
+    artifact: Artifact,
+    bytes: Vec<u8>,
+    engine: Option<engine::EngineLink>,
+}
+
+pub(in crate::native) fn emit(
+    source: &Source<'_>,
+    module: Verified<'_>,
+    catch_up: u32,
+    artifact: Artifact,
+    opt: Optimization,
+) -> Result<Unit> {
+    let mut object = lower(source, module, catch_up, opt)?;
+    let engine = object.engine.take();
+    let bytes = match artifact {
+        Artifact::LlvmIr => object.inspect().into_bytes(),
+        Artifact::Object | Artifact::Executable => object.finish()?,
+    };
+    Ok(Unit {
+        artifact,
+        bytes,
+        engine,
+    })
+}
+
+impl Unit {
+    pub fn artifact(&self) -> Artifact {
+        self.artifact
+    }
+    pub(super) fn stage(
+        &self,
+        stage: &Stage,
+    ) -> std::result::Result<std::path::PathBuf, BuildError> {
+        let output = match self.artifact {
+            Artifact::LlvmIr => {
+                let path = stage.0.join("game.ll");
+                std::fs::write(&path, &self.bytes)?;
+                return Ok(path);
+            }
+            Artifact::Executable => artifact::Output::Executable,
+            Artifact::Object => artifact::Output::Relocatable,
+        };
+        artifact::link_engine(stage, &self.bytes, output, self.engine.as_ref())
+            .map_err(BuildError::Link)
+    }
+}

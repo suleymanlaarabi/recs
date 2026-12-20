@@ -1,4 +1,4 @@
-static volatile sig_atomic_t recs_stop;
+RECS_API volatile sig_atomic_t recs_stop;
 
 static void recs_request_stop(int signal_number)
 {
@@ -6,12 +6,12 @@ static void recs_request_stop(int signal_number)
     recs_stop = 1;
 }
 
-static __attribute__((cold, noreturn)) void recs_host_error(const char *message)
+RECS_API __attribute__((cold, noreturn)) void recs_host_error(const char *message)
 {
     recs_fail("R010", "host", message);
 }
 
-static void recs_install_signals(sigset_t *signals)
+RECS_API void recs_install_signals(sigset_t *signals)
 {
     struct sigaction action = {0};
     action.sa_handler = recs_request_stop;
@@ -21,7 +21,7 @@ static void recs_install_signals(sigset_t *signals)
         recs_host_error("cannot install stop handlers");
 }
 
-static inline uint64_t recs_clock_add(uint64_t clock, uint64_t interval)
+RECS_API uint64_t recs_clock_add(uint64_t clock, uint64_t interval)
 {
     uint64_t result;
     if (__builtin_add_overflow(clock, interval, &result))
@@ -30,14 +30,14 @@ static inline uint64_t recs_clock_add(uint64_t clock, uint64_t interval)
 }
 
 #ifdef RECS_TEST_CLOCK
-static uint64_t recs_now(void);
-static uint64_t recs_wait(uint64_t target, const sigset_t *signals);
+RECS_API uint64_t recs_now(void);
+RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals);
 #else
 #ifndef RECS_TEST_BEFORE_SLEEP
 #define RECS_TEST_BEFORE_SLEEP() ((void)0)
 #endif
 
-static uint64_t recs_now(void)
+RECS_API uint64_t recs_now(void)
 {
     struct timespec time;
     uint64_t seconds;
@@ -47,7 +47,7 @@ static uint64_t recs_now(void)
     return recs_clock_add(seconds, (uint64_t)time.tv_nsec);
 }
 
-static uint64_t recs_wait(uint64_t target, const sigset_t *signals)
+RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals)
 {
     uint64_t now = recs_now();
     if (now >= target || recs_stop) return now;

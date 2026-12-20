@@ -1,4 +1,3 @@
-#if UI_EDIT
 // Committed offsets are byte indices. Only Pango cursor stops are valid.
 static int ui_stop(PangoLayout *layout, int at, int direction)
 {
@@ -236,13 +235,12 @@ static bool ui_editor_input(ui_node *n, ui_action a)
     e->anchor = e->cursor = ui_stop(layout, lo + len, 0);
     return true;
 }
-#endif
 ENG_API bool ui_default(void)
 {
     ui_action a = ui_current();
     ui_node *n = ui_lookup(a.target);
     ui_requested_widget = (ui_widget_request){0};
-#if UI_WIDGETS
+    if (UI_WIDGETS) {
     ui_input *input = ui_dispatch_window;
     if (!input && a.request && n && n->committed == ui_revision) {
         eng_window *window = eng_find_window(n->window);
@@ -252,11 +250,11 @@ ENG_API bool ui_default(void)
     }
     if (ui_widget_default(input, n, a))
         return false;
-#endif
-#if UI_ROWS
+    }
+    if (UI_ROWS) {
     if (a.kind == 5 && ui_dispatch_window && ui_list_key(ui_dispatch_window, n, a.code, true))
         return false;
-#endif
+    }
     if (a.kind == 7) {
         double step = a.flipped ? 40 : -40;
         double delta[] = {a.dx * step, a.dy * step};
@@ -271,18 +269,18 @@ ENG_API bool ui_default(void)
         }
         return false;
     }
-#if UI_EDIT
+    if (UI_EDIT) {
     if (n && !n->disabled && n->style.control.role == 4 && n->natural)
         return ui_editor_input(n, a);
-#endif
+    }
     return false;
 }
 ENG_API const char *ui_edit_value(void)
 {
-#if UI_EDIT
+    if (UI_EDIT) {
     ui_node *n = ui_lookup(ui_current().target);
     if (n && n->editor)
         return n->editor->value;
-#endif
+    }
     return "";
 }

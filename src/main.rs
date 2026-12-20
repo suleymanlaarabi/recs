@@ -10,7 +10,7 @@ use recs::native::{self, Artifact, CompileError, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
+const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
 const FILE: FileId = FileId(0);
 
 fn main() -> ExitCode {
@@ -80,7 +80,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         }
                         destination = Some(output);
                     }
-                    "--emit=c" if !run && artifact.is_none() => artifact = Some(Artifact::C),
+                    "--emit=llvm-ir" if !run && artifact.is_none() => {
+                        artifact = Some(Artifact::LlvmIr)
+                    }
                     "--emit=obj" if !run && artifact.is_none() => artifact = Some(Artifact::Object),
                     "-O0" if optimization.is_none() => optimization = Some(Optimization::O0),
                     "-O1" if optimization.is_none() => optimization = Some(Optimization::O1),
@@ -179,10 +181,15 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             } else {
                 let destination =
                     destination.map_or_else(|| artifact.destination(input), Into::into);
-                let unit =
-                    native::compile_for(&source, max_catch_up, max_transition_waves, artifact)
-                        .map_err(diagnostic)?;
-                native::publish_unit(program.paths(), &destination, artifact, optimization, &unit)
+                let unit = native::compile_for(
+                    &source,
+                    max_catch_up,
+                    max_transition_waves,
+                    artifact,
+                    optimization,
+                )
+                .map_err(diagnostic)?;
+                native::publish_unit(program.paths(), &destination, &unit)
                     .map_err(|error| eprintln!("{error}"))?;
                 Ok(0)
             }

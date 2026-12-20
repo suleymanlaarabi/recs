@@ -91,28 +91,18 @@ system Verify in Startup after Observe {
     let error = verify::verify(&ecs, &invalid).err().unwrap();
     assert!(error.contains("payload references"), "{error}");
 
-    let mut c = observable(
-        emit_c(&source, &hir).unwrap(),
-        r#"int main(void) {
-            return recs_delivery_main(3, (char *[]){"program", "--ticks", "0"});
-        }"#,
+    let fixture = format!(
+        r#"extern recs_string g{trace};extern int32_t g{total};extern uint64_t g{replacement};
+    void fixture_boundary(int kind) {{
+        if(kind==2)printf("%.*s %d %" PRIu64 "\n",(int)g{trace}.length,g{trace}.data,g{total},g{replacement});
+    }}
+    int main(void){{return recs_delivery_main(3,(char *[]){{"program","--ticks","0"}});}}"#
     );
-    // Host teardown releases the string after this observation.
-    c.insert_str(
-        0,
-        &format!(
-            r#"
-#define _POSIX_C_SOURCE 200809L
-#include <inttypes.h>
-#define RECS_TEST_BOUNDARY(kind, sim, real) do {{ \
-    if ((kind) == 2) printf("%.*s %d %" PRIu64 "\n", (int)g{trace}.length, \
-        g{trace}.data, g{total}, g{replacement}); \
-}} while (0)
-"#
-        ),
-    );
-    for output in run_native(&c, &[]) {
-        assert_eq!(success(output), format!("{expected} 10 {}\n", reused.0).as_bytes());
+    for output in run_probe(&source, &fixture) {
+        assert_eq!(
+            success(output),
+            format!("{expected} 10 {}\n", reused.0).as_bytes()
+        );
     }
 }
 
@@ -187,10 +177,19 @@ system Read in Startup after Fault {
         machine.entities[&spawned]
             .contains_key(&crate::syntax::ast::DeclId::from_index(global("Added")))
     );
-    let c = observable(
-        emit_c(&source, &hir).unwrap(),
-        &format!(
-            r#"static void snapshot(void) {{
+    let fixture = format!(
+        r#"
+    typedef struct {{uint32_t generation, table, row;}} recs_slot;
+    typedef struct {{uint32_t id,count;}} recs_table;
+    typedef struct {{recs_string m{field};}} text;
+    extern recs_slot *recs_slots;
+    extern recs_slot *recs_live_slot(uint64_t);
+    extern recs_table *recs_tables[];
+    extern text *recs_find_{text}(uint64_t);
+    extern uint64_t g{live},g{last_generation},g{high};
+    extern int32_t g{trace};
+    #define RECS_RETIRED (UINT32_MAX-2)
+    static void snapshot(void) {{
                 const recs_slot *slot = recs_live_slot(g{live});
                 const recs_string text = recs_find_{text}(g{live})->m{field};
                 printf("%d %" PRIu64 " %" PRIu64 " %" PRIu32 " %d %.*s\n", g{trace}, g{live},
@@ -203,10 +202,9 @@ system Read in Startup after Fault {
                 g{high} = UINT64_C({});
                 return recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
             }}"#,
-            injected.0
-        ),
+        injected.0
     );
-    for output in run_native(&c, &[]) {
+    for output in run_probe(&source, &fixture) {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             output.stdout,
@@ -281,18 +279,15 @@ system Read in Startup after Skip {
         machine.globals[answer],
         Some(oracle::Value::Scalar(Constant::Int(15)))
     );
-    let c = observable(
-        emit_c(&source, &hir).unwrap(),
-        &format!(
-            r#"
+    let fixture = format!(
+        r#"extern int32_t g{answer};
 int main(void) {{
     recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
     printf("%d\n", g{answer});
 }}
 "#
-        ),
     );
-    for output in run_native(&c, &[]) {
+    for output in run_probe(&source, &fixture) {
         assert_eq!(success(output), b"15\n");
     }
 }
@@ -433,21 +428,31 @@ system Read in Startup after Recycle {
         }
         expected.push('\n');
     }
+    let observed = format!(
+        "{}\nsystem Report in Shutdown {{ println(total); }}",
+        source.text()
+    );
+    for output in run_llvm(&observed, &["--ticks", "0"]) {
+        assert_eq!(success(output), format!("{sum}\n").as_bytes());
+    }
     let data_field = hir.declarations[data].fields.start;
     let label_field = hir.declarations[text].fields.start;
     let value_field = hir.declarations[global("Label")].fields.start;
-    let mut c = observable(
-        emit_c(&source, &hir).unwrap(),
-        "int main(void) { return recs_delivery_main(3, (char *[]) {\"recs\", \"--ticks\", \"0\"}); }",
-    );
-    c.insert_str(
-        0,
-        &format!(
-            r#"
-#define _POSIX_C_SOURCE 200809L
-#include <inttypes.h>
-#define RECS_TEST_BOUNDARY(kind, sim, real) do {{ \
-    if ((kind) == 2) {{ \
+    let fixture = format!(
+        r#"
+    typedef struct {{uint32_t generation,table,row;}} recs_slot;
+    typedef struct {{uint32_t id,count,capacity,width,stored,owned;uint64_t hash,*entities;}} recs_table;
+    typedef struct {{struct {{recs_string m{value_field};}} m{label_field};}} recs_r{text};
+    typedef struct {{int32_t m{data_field};}} recs_r{data};
+    extern recs_r{text} *recs_find_{text}(uint64_t);
+    extern recs_r{data} *recs_find_{data}(uint64_t);
+    extern uint32_t recs_slot_count;
+    extern recs_slot *recs_slots;
+    extern recs_table **recs_tables;
+    extern uint64_t g{recycled};
+    extern int32_t g{total};
+    #define RECS_RETIRED (UINT32_MAX-2)
+    void fixture_boundary(int kind) {{ if(kind==2) {{
         printf("%d %" PRIu64 "\n", g{total}, g{recycled}); \
         for (uint32_t i = 0; i < recs_slot_count; ++i) {{ \
             const recs_slot *slot = &recs_slots[i]; \
@@ -463,11 +468,11 @@ system Read in Startup after Recycle {
             putchar('\n'); \
         }} \
     }} \
-}} while (0)
-"#
-        ),
+    }}
+    int main(void){{return recs_delivery_main(3,(char *[]){{"program","--ticks","0"}});}}
+    "#
     );
-    for output in run_native(&c, &[]) {
+    for output in run_probe(&source, &fixture) {
         assert_eq!(success(output), expected.as_bytes());
     }
 }

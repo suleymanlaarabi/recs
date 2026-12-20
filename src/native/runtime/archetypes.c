@@ -63,6 +63,7 @@ typedef struct {
     const recs_transfer *transfers;
 } recs_edge;
 
+#ifndef RECS_TYPES_ONLY
 static uint32_t recs_key_lower_bound(const recs_table *table, uint32_t key)
 {
     uint32_t low = 0, high = table->width;
@@ -218,3 +219,4 @@ static void recs_drop_table(recs_table *table)
     if (table->entities != table->image)
         free(table->entities);
 }
+#endif

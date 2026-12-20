@@ -1,10 +1,10 @@
-static bool recs_install_print_signals(void)
+RECS_API bool recs_install_print_signals(void)
 {
     struct sigaction action = {.sa_handler = SIG_IGN};
     return sigemptyset(&action.sa_mask) == 0 && sigaction(SIGPIPE, &action, NULL) == 0;
 }
 
-static void recs_print(const recs_piece *parts, size_t count, bool newline,
+RECS_API void recs_print(const recs_piece *parts, size_t count, bool newline,
                        const char *site, const char *interpolation)
 {
     if (interpolation != NULL) {

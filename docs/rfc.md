@@ -1040,7 +1040,8 @@ on Quit(message) { stop; }
 - `stop;` requests a normal stop, without interrupting the current body, batch or tick. Their publications and remaining phases finish, then `Shutdown` runs once and the world is freed. Several requests are merged; from `Startup`, no tick starts; from `Shutdown`, the request has no effect.
 - `stop` is a forbidden effect in `derive`. An interrupt or termination signal sent to the executable requests the same normal stop; a fatal error stops without running `Shutdown`.
 - `recs run file.ecs --ticks N --tick-period D` runs up to `N` frames on a virtual clock without waiting. Each frame sets `time.delta` to `D` and advances simulation time by `D`. Initialization and body execution take no virtual time. Zero frames run initialization, `Startup` and `Shutdown`. The generated executable accepts the same options.
-- `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the generated program, GCC and options are the same.
+- `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the inputs, compiler, runtime, toolchain identity and options match.
+- On Linux x86-64, `recs build` emits a native executable by default. `--emit=obj` produces an ELF relocatable object including the required runtime members. `--emit=llvm-ir` writes the verified LLVM module for inspection. The default extensions are `.o` and `.ll` respectively.
 - With identical parameters, this mode fixes clock advances. Results and effect order are reproducible if the program is insensitive to the orders that the [Guarantees section](#guarantees) leaves free.
 
 ## Phases

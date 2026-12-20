@@ -1,6 +1,10 @@
 # RECS
 
-RECS is an ECS language. The compiler checks a whole program, compiles it to C and builds a native binary with GCC. It includes a small native game engine (SDL3) and a language server.
+RECS is an ECS language. The compiler checks a whole program, emits native Linux x86-64 objects directly through LLVM and links them with LLD. It includes a small native game engine (SDL3) and a language server.
+
+## Toolchain
+
+Build the compiler with Rust, LLVM 23.1 development files including `llvm-config`, Clang, `llvm-ar` and LLD. For graphics, install `pkg-config` and SDL3 3.2 or newer before building RECS. UI support also uses Pango/Cairo, ATK, ATK Bridge, GdkPixbuf and GIO. The compiler embeds the fixed runtime archives. Games need the selected system libraries at runtime.
 
 ## Quick start
 
@@ -15,9 +19,13 @@ make scene        # the Port Soleil demo scene
 
 ```
 recs check <file> [--emit=ast|--emit=hir]
-recs build <file> [-o PATH] [--emit=c|obj] [-O0|-O1|-O3]
+recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3]
 recs run   <file> [-O0|-O1|-O3] [--ticks N] [--tick-period D]
 ```
+
+Use `--emit=llvm-ir` for a single verified LLVM module (`.ll`) and `--emit=obj` for a relocatable ELF object (`.o`) including runtime code. The old `--emit=c` option has been removed. Clang drives LLD for linking only during game builds.
+
+For example, link a console object with `clang -fuse-ld=lld -pie game.o -lm -o game`. For graphics add `$(pkg-config --libs sdl3)`. For UI add `$(pkg-config --libs pangocairo atk atk-bridge-2.0 gdk-pixbuf-2.0 gio-2.0)` as well.
 
 ## Development
 
