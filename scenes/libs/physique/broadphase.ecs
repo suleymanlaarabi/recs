@@ -251,8 +251,11 @@ fn phySearch(row: u32, start: u32) -> PhyHits {
 fn phyDetect(departed: bool) {
     if departed { phyDepart(); }
     phyUpdates.clear();
-    mut i: u32 = 0;
-    while i < bodyCount {
+    mut cursorRow: u32 = 0;
+    let rows = if departed { bodyCount } else { phyAwake.count };
+    while cursorRow < rows {
+        let i = if departed { cursorRow } else { phyAwake[cursorRow] };
+        cursorRow += 1;
         let fresh = Bodies.leaf[i] == PHY_END;
         if fresh {
             let node = phyAllocate();
@@ -261,8 +264,8 @@ fn phyDetect(departed: bool) {
         }
         let leaf = Bodies.leaf[i];
         phyTree[leaf].row = i;
-        if i == phyLeaves.count { phyLeaves.push(leaf); }
-        else { phyLeaves[i] = leaf; }
+        if departed || fresh { phyLeaves.push(leaf); }
+        if Bodies.active[i] == PHY_END { continue; }
         let tight = Bodies.bounds[i];
         let fat = phyTree[leaf].box;
         let update = fresh || Bodies.reinsert[i] || tight.lo.x < fat.lo.x || tight.lo.y < fat.lo.y || tight.lo.z < fat.lo.z
@@ -275,7 +278,6 @@ fn phyDetect(departed: bool) {
             phyUpdates.push(i);
         }
         Bodies.head[i] = PHY_END;
-        i += 1;
     }
     // Preserve overlapping candidates even when they leave their fat boxes.
     // Index surviving neighbours of updated bodies for duplicate suppression.

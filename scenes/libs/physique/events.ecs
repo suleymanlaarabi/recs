@@ -15,6 +15,8 @@ inline fn phyBucket(i: u32, j: u32) -> u32 {
 
 fn phyIndexPairs() {
     mut k: u32 = 0;
+    while k < bodyCount { Bodies.pairHead[k] = PHY_END; k += 1; }
+    k = 0;
     while k < phyPairs.count {
         let p = phyPairs[k];
         let i = phyFind(p.a, p.i);
@@ -39,7 +41,7 @@ fn phyTouch(a: entity, b: entity, i: u32, j: u32, n: Vec3, speed: f32) {
         k = p.next;
     }
     phyPairs.push(PhyPair {a, b, i, j, n, speed, PHY_END, true, true});
-    emit CollisionStarted(a, b, n, speed);
+
 }
 
 inline fn phyPairAwake(i: u32, j: u32) -> bool {
@@ -57,6 +59,7 @@ fn phyFinishPairs() {
     while k < phyPairs.count {
         let p = phyPairs[k];
         if p.seen {
+            if p.started { emit CollisionStarted(p.a,p.b,p.normal,p.speed); }
             // Fixed sensor pairs still publish stays while everything else sleeps.
             if CollisionStayed.subscribed && Bodies.proxy[p.i].inv == 0 && Bodies.proxy[p.j].inv == 0 {
                 phyIdle = false;

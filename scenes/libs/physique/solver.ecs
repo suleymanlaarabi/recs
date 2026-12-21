@@ -364,20 +364,55 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
     }
 }
 
-// Compare force and moment against the last balanced state, not the
-// previous frame. A gradual loss of load must wake a support too.
-fn phyReaction(row: u32, impulse: Vec3, torque: Vec3) {
-    if !Bodies.frontier[row] {
-        Bodies.residual[row] = Motion {};
-        Bodies.frontier[row] = true;
+// Replay from the tick boundary. Geometry, acceleration and input impulses
+// are fixed there, so no collision detection or input handling is repeated.
+fn phySolve(h: f32) {
+    phyFinishTrial(true);
+    mut saved: u32 = 0;
+    phyBins();
+    while true {
+        phyPrepare();
+        if phyBoundary.count > 0 {
+            while saved < phyAwake.count {
+                let i = phyAwake[saved];
+                Bodies.saved[i] = phyMotion[i];
+                saved += 1;
+            }
+        }
+        let start = phyAwake.count;
+        phyAdvance(h);
+        if start == phyAwake.count { break; }
+        phyFinishTrial(false);
+        phyRetries += 1;
+        phyExpand(start);
+        phyExtendBins(start);
+        mut k: u32 = 0;
+        while k < start {
+            let i = phyAwake[k];
+            phyMotion[i] = Bodies.saved[i];
+            Bodies.proxy[i].p = Bodies.previous[i];
+            Bodies.proxy[i].q = Bodies.orientation[i];
+            Bodies.turn[i] = Quat {};
+            k += 1;
+        }
     }
-    let v = Bodies.residual[row].v + impulse * Bodies.proxy[row].inv;
-    let w = Bodies.residual[row].w + phyApply(Bodies.tensor[row],torque);
-    Bodies.residual[row] = Motion {v,w};
+    phyFinishTrial(true);
+    parallel for group in 0..phyPackets.count {
+        mut lane: u32 = 0;
+        while lane < phyPackets[group].lanes {
+            let slot = phyPackets[group].slots[lane];
+            let i = phyPackets[group].a[lane];
+            let j = phyPackets[group].b[lane];
+            if !Bodies.settled[i] && !Bodies.settled[j] {
+                phyStore(&mut phyManifolds[slot],group,lane);
+            }
+            lane += 1;
+        }
+    }
 }
 
-fn phySolve(h: f32) {
-    phyPrepare();
+fn phyAdvance(h: f32) {
+    let start = phyAwake.count;
     mut step: u32 = 0;
     while step < PHY_STEPS {
         mut k: u32 = 0;
@@ -421,22 +456,15 @@ fn phySolve(h: f32) {
             k += 1;
         }
         phySweep(PhyPass.Relax,h,step == 0);
+        if phyBoundary.count > 0 {
+            phyCheckBoundary();
+            if phyAwake.count != start { return; }
+        }
         step += 1;
     }
-    parallel for group in 0..phyPackets.count {
-        mut lane: u32 = 0;
-        while lane < phyPackets[group].lanes {
-            let slot = phyPackets[group].slots[lane];
-            let i = phyPackets[group].a[lane];
-            let j = phyPackets[group].b[lane];
-            if !Bodies.settled[i] && !Bodies.settled[j] {
-                phyStore(&mut phyManifolds[slot],group,lane);
-            }
-            lane += 1;
-        }
-    }
-    // Multiple contacts can transmit a residual to the same sleeping body.
-    // Reduce just these edges in packet order, preserving the resting cache.
+}
+
+fn phyCheckBoundary() {
     mut edge: u32 = 0;
     while edge < phyBoundary.count {
         let group = phyBoundary[edge].group;
@@ -445,34 +473,25 @@ fn phySolve(h: f32) {
         let i = phyPackets[group].a[lane];
         let j = phyPackets[group].b[lane];
         edge += 1;
-        // Switching a support to infinite mass redistributes the same load
-        // among its points. Do not feed that numerical change back as an
-        // impact when the other body is also coming to rest. A real impulse,
-        // moving support or lost contact clears the quiet counter directly.
-        let other = if Bodies.settled[i] { j } else { i };
-        let motion = phyMotion[other];
-        let extent = Bodies.proxy[other].extent;
-        if Bodies.quiet[other] > 0 && dot(motion.v,motion.v)
-            + dot(extent,extent)*dot(motion.w,motion.w) <= PHY_REST_SPEED2 { continue; }
-        mut change = Vec3 {};
-        mut moment = Vec3 {};
+        let row = if Bodies.settled[i] { i } else { j };
+        mut reaction = PhyState {phyManifolds[slot].count,i == phyManifolds[slot].i,
+            phyManifolds[slot].n,Bodies.previous[i]-Bodies.previous[j]};
         mut k: u32 = 0;
-        while k < phyManifolds[slot].count {
-            let c = phyImpulse(group,lane,k);
-            change += c.impulse;
-            moment += cross(c.offset,c.impulse);
+        while k < reaction.count {
+            reaction.points[k] = phyImpulse(group,lane,k);
             k += 1;
         }
-        k = 0;
-        while k < phyManifolds[slot].cached {
-            let old = phyManifolds[slot].cache[k];
-            change -= old.impulse;
-            moment -= cross(old.offset,old.impulse);
-            k += 1;
+        let first = row == phyManifolds[slot].i;
+        let old = phyWrench(phyReference[slot],first);
+        let incoming = phyWrench(reaction,first);
+        let previous = phyPending[slot];
+        let wasLoaded = previous != PHY_END || phyLoaded(slot);
+        phyStage(slot,reaction);
+        if wasLoaded || phyReaction(row,incoming.v-old.v,incoming.w-old.w) > 0 || phyReference[slot].count > 0 {
+            phyEnqueue(row);
         }
-        if Bodies.settled[i] { phyReaction(i,change * -1,moment * -1); }
-        else { phyReaction(j,change,moment + cross(Bodies.previous[i]-Bodies.previous[j],change)); }
     }
+    phyWakeLoads(true);
 }
 
 struct PhyLaneRef(group: u32, lane: u32)

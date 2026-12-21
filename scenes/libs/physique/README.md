@@ -68,11 +68,19 @@ Each body must balance the incoming force and torque with nonnegative
 pressures before its island can start asleep. Those pressures seed the
 first solver step when an impact wakes the stack.
 
-A resting stack wakes along contacts carrying load. Neighbours touching
-without pressure can stay asleep. At a sleeping boundary the solver measures
-the change in force and torque against the cached equilibrium. A sufficiently
-large residual wakes that body. Quiet bodies can settle on stationary
-supports while the rest of the island is moving.
+Resting bodies retain a separate equilibrium reference. A changed load
+enters a queue through the incident contacts. A planar support can pass
+pressure and friction to the bodies below while staying asleep if it
+balances both force and torque. Losing the base can wake the whole stack
+in one step. Sensors never transmit loads.
+
+A failed sleeping boundary grows the active set and replays the step from
+its original poses and velocities. Repeated failures charge work to the
+affected island. The solver publishes contact events after acceptance.
+Sleeping bodies keep their BVH leaves and leave the dense integration list.
+For headless measurements, read `phyAwake.count`, `phyVisits`, `phyRetries`
+and `phyConstraints` after `StepPhysics`. The counters report queue visits,
+failed attempts and accepted manifolds for the step.
 
 Soft Step runs four substeps per detection pass. Each substep applies forces,
 warm starts the contacts, solves damped constraints, advances poses and

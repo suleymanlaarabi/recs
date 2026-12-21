@@ -1,46 +1,131 @@
-# RECS compiler performance plan
+# CPU rigid-body physics at 240 FPS
 
-Implement the five priorities in order. Keep the compiler independent of physics concepts. Use the pyramid solver as the reference workload. LLVM owns vectorization, instruction selection and target-specific lowering.
+## Goal and constraints
 
-## 1. Prove disjoint indirect accesses
+Target smooth 240 Hz presentation on the Core Ultra 9 185H with the current 150-layer pyramid (11,325 bricks). Use it to expose scaling problems shared by stacks, destructible structures, moving platforms and dense debris. Keep all physical decisions in [physique](scenes/libs/physique/physique.ecs). The compiler and worker runtime must solve general problems with indexed data and parallel execution.
 
-- Extend semantic access analysis and typed IR to describe which indices each parallel iteration reads and writes, including accesses through helper functions and field projections.
-- For data-dependent indices, add a checked partition over an immutable index set. Validate ownership per iteration when building or updating the partition. Allow shared reads and reject cross-iteration conflicts involving a write.
-- Bind the proof to the indexed storage, row mapping, access masks and partition version. Invalidate affected proofs on edits, remapping or storage changes. Never trust a user assertion of uniqueness.
-- Teach the verifier and LLVM emitter to omit atomic claims only for accesses covered by a valid proof. Preserve bounds checks and existing N105 conflict detection for unproven accesses.
-- **Verify** that valid solver batches emit no per-access claims. Test duplicate writers, shared readers, read/write conflicts, stale indices and slot reuse.
+Keep the fixed 16,666,667 ns physics period, four substeps, contact points, friction, restitution, angular motion and interpolation. Keep one implementation per behavior. Use separate builds of the baseline and each completed change for comparisons. Do not introduce quality settings, scene-specific thresholds, frame-dependent sleeping or alternate solvers.
 
-## 2. Keep workers active across dependent parallel ranges
+**Budget.** A presented frame has 4.167 ms. Four frames share 16.667 ms of throughput budget. With synchronous physics the frame containing the step still has only 4.167 ms including rendering and ECS work. Measure that frame separately. A fast average across four frames can hide a visible hitch. Report any remaining gap after these three changes.
 
-- Extend the scheduler to recognize repeated parallel ranges with compatible captures and no intervening observable effects. Start with the loop over colors in one solver sweep.
-- Dispatch the sequence once to the existing worker pool. Assign deterministic contiguous chunks and synchronize workers between dependent ranges. Make writes visible before the next range starts.
-- Select team size from measured dispatch cost and range sizes. Keep small workloads local. Ensure all participating workers reach each barrier, including workers with empty chunks.
-- **Verify** one dispatch per eligible sequence, identical results across worker counts and no stalls during empty ranges, uneven workloads, repeated wake-ups or shutdown. Measure dispatch and barrier time separately.
+## Establish a comparable baseline
 
-## 3. Extend incremental ECS queries
+The initial headless observation was one awake projectile followed by 11,326 awake bodies at physics step 57. At least 11,323 remained awake through step 240. Only 569 bricks crossed the one-metre scoring threshold. That score does not establish which bodies can safely sleep. The ten-shot instrumented run attributed roughly 51% of step time to solving, 30% to detection and 15% to island management. Reproduce these figures with a compiler built from the current checkout before using them to prioritize individual kernels.
 
-- Reuse existing sparse dirty lists, change cursors and membership hooks. Expose additions, removals and dense row relocations keyed by stable entity identity so consumers can maintain external indices.
-- Track field-level changes only for observed fields. Deduplicate changes per publication and retain independent consumer cursors. Preserve existing whole-component query semantics.
-- Support iteration over maintained active subsets. Update membership and row mappings incrementally on structural changes, including swap removal and entity reuse.
-- **Verify** that changing one entity in a sleeping population visits only affected entries after initialization. Test multiple consumers, unrelated field writes, same-tick removal and insertion, and migration between archetypes.
+- Build the compiler once. Compile both baseline and candidate scenes with the same target and `-O3`. Preserve the working scene. In a temporary copy replace only the firing input with a shot counter limit. Keep the original camera, aim, speed and cooldown. Run one shot and ten shots separately for 960 ticks at 4,166,667 ns per tick. Include an idle run. Record the impact step.
+- Use `recs run <copy> -O3 --ticks 960 --tick-period 4166667ns --profile <path>` for attribution. Use unprofiled native runs for elapsed time. Avoid printing per body or timing individual contacts. Never sum overlapping worker and parent times.
+- Compare at least three interleaved runs on the same power profile. Report median and p95 step time, worst impact step, CPU time, peak retained bytes and allocations after warmup. Separate pre-impact, first impact and sustained collapse. Record active bodies, active constraints and contact churn alongside time.
+- Repeat with a fully moving debris pile, two independent stacks and a moving or removable support. Use equal work to isolate solver gains. A solver benchmark must start with the same bodies, contacts, impulses and ordering on both builds.
+- Finally run the windowed scene at 1280 × 800 with its existing shadows and HUD. Record CPU frame time, presentation intervals, p99, fraction above 4.167 ms and catch-up steps. Identify any display cap. Headless results alone cannot establish 240 FPS.
 
-## 4. Generate LLVM IR that enables vectorization
+## 1. Wake bodies by changes in mechanical equilibrium
 
-- Inspect optimized IR, LLVM vectorization remarks and assembly for motion integration, contact preparation and solver gather/scatter loops. Identify missed transformations before changing code generation.
-- Propagate proven alignment, index ranges, aliasing and loop independence through lowering. Use scoped alias metadata for disjoint accesses and LLVM access groups for proven loop independence. Apply parameter `noalias` only when its full lifetime contract holds.
-- Emit canonical counted loops, hoist invariant loads and eliminate redundant checks where proven safe. Preserve floating-point semantics, error behavior and access ordering. Leave vector width, unrolling and gather/scatter selection to LLVM.
-- **Verify** optimized code on x86-64 and AArch64 where available. Compare vectorization remarks, remaining checks, spills and execution time. Include negative tests where aliasing or loop dependencies forbid optimization.
+**Outcome.** An impact should cost roughly as much as the region it destabilizes. Genuine support loss must still be able to wake the entire structure in the same step.
 
-## 5. Select data layouts automatically
+### 1.1 Retain the last balanced support state
 
-- Extend native storage planning with a compile-time cost model based on field access frequency, fields used together, iteration patterns, target vector width and migration cost.
-- Choose one representation per eligible storage object. Keep fields together for whole-record access, split independently streamed fields into columns (SoA), or group columns into fixed-size blocks (AoSoA) for mixed access.
-- Use the same layout plan for reads, writes, borrows, copies, growth and row relocation. Preserve externally visible layouts and stable entity identity. Handle incomplete final blocks without accessing invalid lanes.
-- **Verify** whole-value round trips, field updates, swap removal, resizing and partial blocks. Measure cache misses, memory footprint, packing overhead and end-to-end step time.
+Start in [support.ecs](scenes/libs/physique/support.ecs), [islands.ecs](scenes/libs/physique/islands.ecs) and [solver.ecs](scenes/libs/physique/solver.ecs). Keep `phyBalance` for newly created stacks. Replace the loaded-component union in `phyWakeLoads` with a work queue over incident load-bearing contacts. Keep connectivity for island bookkeeping separate from the decision to wake.
 
-## Acceptance criteria
+1. Give each body a head index into its incident contact list. Store links for both endpoints in separate compact arrays keyed by manifold slot. Use the same adjacency for section 3. Keep stable entity identity across dense row swaps. Unlink both endpoints before recycling a slot.
+2. On transition to rest retain each support's local anchors, normal and balanced per-point impulses. Reuse the existing cache where possible. Keep the equilibrium reference separate from the latest active solver result. A slowly increasing load must accumulate against the same reference.
+3. At rest verify compression, friction limits, force balance and torque balance about the center of mass. Store only the margins needed for fast rejection. If the support arrangement cannot be certified, keep the body active. Never infer stability solely from low velocity or a connected path to the ground.
+4. Use consistent substep units. For an impulse change ΔJ at offset r, accumulate Δv = invMass × ΔJ and Δω = invInertiaWorld × (r × ΔJ). Compare the induced surface motion over the step with the existing slop and rest tolerances. Account for the new and old lever arms separately when anchors move.
 
-- Record an optimized baseline before the first change. Compare each milestone on the same machine with fixed inputs, tick interval, worker count and scene size.
-- Cover an idle pyramid, a localized impact, full collapse and repeated spawning and removal. Report median, p95 and p99 physics step times alongside the milestone-specific measurements.
-- Require a measurable improvement on the targeted workload without a repeatable regression elsewhere. Check deterministic workloads against the baseline and retain safety diagnostics.
-- Update `docs/rfc.md` whenever the language contract changes. Keep one implementation per behavior and introduce no physics-specific compiler rules or new SIMD builtins.
+### 1.2 Propagate only the disturbance
+
+- Seed a deterministic queue from direct impacts, impulses, forces, teleports, changed mass or shape, moving supports and removed loaded edges. Capture the old load before `phyUnlink` clears the cache. Gravity or timestep changes invalidate all affected equilibria. Sensors never carry force.
+- Wake both dynamic endpoints of a hard impact before solving. For each disturbed sleeper, gather all incoming changes in stable contact order. First test whether the retained support points can absorb the new load without tension, sliding or tipping. For planar supports reuse the pressure calculation in `phyBalance`. Wake on an infeasible, singular or uncertain result.
+- Forward any redistributed reaction to the opposite endpoints, even when the body itself remains at rest. Deduplicate queued bodies with generation stamps. Requeue a body on a new material change. For cyclic dependencies with no certified equilibrium, activate the affected component. Never impose a spatial radius or maximum wake count.
+- Solve active-to-sleeping contacts provisionally using the existing `phyBoundary` and `phyReaction`. If a boundary breaks, include the newly active mass in the current substep. Save pre-solve velocities, accumulated impulses and any advanced poses for the affected solve region. Restore them before replaying dependent constraints. Apply external impulses, gravity, restitution and warm starting exactly once in the accepted result.
+- Make the active set grow monotonically during retries. If repeated expansion would cost more than solving the connected region, wake that region and finish the same solver pass. Commit caches and publish events only after acceptance. Allow sleep again on later steps using the existing quiet interval.
+
+### 1.3 Remove sleeping bodies from routine work
+
+Maintain a dense active list and inverse membership map. Populate it on creation and wake, remove by swap on sleep and repair moved indices. Keep sleeping leaves in the BVH so fast bodies can find them. Restrict integration, acceleration, tensor refresh, writeback and presentation updates to active or externally edited bodies. Process the final resting pose once.
+
+Audit `StepPhysics`, `PhyBodyEdits`, `PhyShapeEdits`, `SyncPhysics` and `PresentPhysics`. Distinguish the solver's own writes from external edits by comparison with the last published state. Handle departures and row remaps even when the active list is empty. Section 3 removes the remaining global pair scans.
+
+**Acceptance.** Inspect awake count, queue visits, retries, active constraints and time per step. A local hit must leave independently balanced regions asleep. Remove a base, push a stack slowly past its tipping point and hit it sideways. Check for hanging bodies, delayed collapse, lost momentum and creeping. Compare penetration, impact response and settling against the baseline. Target a fivefold reduction in active constraints during localized disturbance where equilibrium permits it. Measure the fully active case separately.
+
+## 2. Compile and schedule independent constraint batches
+
+**Outcome.** Reduce cost per constraint when the entire scene moves. Preserve the existing order of operations on each writable body. Four substeps currently require one warm sweep, four soft sweeps and four relaxation sweeps. Nine colors produce 81 range submissions, including ranges small enough to execute locally.
+
+### 2.1 Recover the existing ownership proof first
+
+The [parallel loop contract](docs/rfc.md) already recognizes a read-only reverse map. The previously inspected IR contained four claim-check sites in the sweep kernel. Verify this against a freshly built compiler before changing the language.
+
+1. Trace `phySweep` from [solver.ecs](scenes/libs/physique/solver.ecs) through `analyze_parallel` in [lower.rs](src/native/lower.rs), `buffers::checked_owner` and LLVM emission. Use `--emit=hir` and `--emit=llvm-ir`. Identify which access first forces claims and whether the cause is a stale binary, a different HIR shape, capture analysis or an unproved alias.
+2. Normalize only equivalent expressions with preserved evaluation and trap order. Every access to a written buffer must have the same immutable owner map and base, with the checked row identical to the indexed row. Verify bounds and offset arithmetic. One unproved access prevents removing claims for that buffer.
+3. Confirm the optimized sweep has no `recs_claims_check` for proven motion accesses. Keep the failed-owner bounds trap and `N105` for conflicting unproved accesses. Check a mismatched map, changed base and duplicate writer. Do not attach blanket LLVM `noalias` attributes to potentially overlapping buffers.
+
+### 2.2 Reuse a validated partition across sweeps
+
+Replace the repeated `phyOwn` work for sparse colors and body-count-sized maps for dense colors with a compact partition of writable indices. Construct it while assembling batches. Store endpoint rows and writable masks once per packet. Assign each color to one construction worker. Validate all its writers together using a generation-stamped scratch array reused across colors. A row may recur across colors, never across writers within one color. Shared static and sleeping endpoints are read-only.
+
+Expose the guarantee through a compiler-recognized partition iterator if the existing proof cannot express reuse. The compiler must tie each borrowed index to the validated partition, destination and iteration. Freeze membership and destination shape during use. Invalidate on row remap, recoloring, packet movement, wake, sleep or buffer resize. Reject escaping references. Keep the API independent of physics. Specify lifetime, diagnostics and failure behavior in [the RFC](docs/rfc.md) before introducing new syntax. Carry the proof through semantic effects, typed HIR verification, native lowering and LLVM emission.
+
+### 2.3 Schedule blocks by actual dependencies
+
+1. Split large colors into contiguous runs of SIMD packets. For each writable body remember the previous block that touched it. Add a dependency from that block to the next one in the original color order. Deduplicate block edges. This creates a forward-only graph. Read-only endpoints add no dependencies.
+2. Build the graph once for stable membership. Reuse it across sweeps with fresh predecessor counters. Keep explicit boundaries around integration, boundary reaction reduction and any change to the active set. Rebuild invalidated blocks before another sweep.
+3. In [workers.c](src/native/runtime/workers.c) let the caller and persistent workers consume ready blocks. Publish completed writes before releasing successors. Use acquire/release synchronization, worker-local queues and stealing for uneven work. Avoid a global atomic operation per contact. Keep tiny runs local using the same execution contract.
+4. Preserve RECS trap and effect semantics. Only overlap operations proven independent and safe to reorder. Validate indices before dispatch and preserve observable failure order. Keep event publication outside worker tasks.
+5. Measure graph construction, worker idle time, longest dependency chain and packet occupancy. Include graph maintenance in the cost. Tune block size against cache footprint and available parallelism on the hybrid CPU.
+
+### 2.4 Reduce memory traffic in the solver
+
+Keep eight-wide packets. Separate frequently accessed velocities, effective masses and accumulated impulses from geometry used only in preparation. Group packets by point count and writable endpoint pattern. Keep packet order stable within each body's dependency chain. Inspect generated LLVM and assembly for runtime pass branches, unnecessary packet copies, stack spills and scalar lane shuffles. Specialize known Warm, Soft and Relax calls before adding intrinsics. Measure packing and scattering separately.
+
+**Acceptance.** Replay identical fully active inputs. Require identical per-body results for scheduling-only changes and stable results across worker completion orders. Verify no missing constraints or repeated writes. Target half the baseline solver time including preparation and scheduling. Track peak bytes per active constraint and reject a dense bodies-times-colors allocation.
+
+## 3. Maintain collision pairs, manifolds and packets incrementally
+
+**Outcome.** Charge detection and preparation to changed bodies and contacts. Preserve exact contact lifecycle behavior even when nothing needs solving.
+
+### 3.1 Update candidates from incident edges
+
+In [broadphase.ecs](scenes/libs/physique/broadphase.ecs), keep the existing four-way BVH and fat bounds. Replace whole-edge filtering in `phyDetect` with the adjacency from section 1.
+
+- Feed moved, reinserted, created and removed bodies into dense queues. A tight box moving inside its fat box still invalidates incident contact geometry. Only a fat-box exit, shape change or membership change requires a new tree search.
+- On reinsertion compare old neighbors with new hits. Retain overlapping slots, unlink lost ones and allocate only new ones. Canonicalize endpoint identity and deduplicate hits when both endpoints move. Merge worker results in stable order. Retain non-touching candidates until their fat boxes separate.
+- Keep dirty flags for topology, geometry, material and velocity-dependent data. Queue a slot once per step. Validate generations before consuming queued work. Repair dense rows after swap removal without treating a replacement entity as its predecessor.
+- Update island links on contact transitions. On removal, search only the affected component for a remaining path. Batch multiple cuts in one component. Preserve anchoring, support loss and color ownership when components split or merge.
+
+### 3.2 Separate geometric validity from solver validity
+
+`phyNarrow` currently clears `prepared` before it knows what changed. Replace that decision with independent validity checks.
+
+| Change | Reusable state | Required work |
+| --- | --- | --- |
+| Unchanged pair | Geometry and valid solver data | Refresh velocity-dependent terms and subscribed events |
+| Common rigid motion | Local anchors and feature identity | Transform normals and lever arms, update world-space terms |
+| Small relative motion | Anchors if certified | Recompute separation and drift, check contact footprint |
+| Feature change or uncertain bound | Matched impulses where valid | Run exact shape tests and rebuild affected points |
+| Mass, friction or restitution edit | Valid geometric features | Refresh material, effective masses, impulse limits and bounce |
+| Wake, sleep or row remap | Valid geometric features | Repair endpoint indices, writable masks and partition proof |
+
+Compare relative transforms against the last full geometric reconstruction. Bound displacement by relative translation plus rotational sweep at the furthest relevant point. Include unretained corners, face boundaries and rotation about an existing edge. Use existing slop and feature scale. Never accumulate sub-threshold drift by resetting the reference on every reuse. If contact onset, separation or a sensor transition is uncertain, run the exact test. Reproject cached friction into the new tangent basis and clamp it to the current friction cone.
+
+### 3.3 Keep packet membership stable
+
+Replace global bin reconstruction in `phyIslands` and `phyPrepare` with persistent per-color bins keyed by point count and endpoint type. Store a slot-to-packet-and-lane index and the inverse mapping. On deletion clear the lane and its accumulated impulses. Fill holes before allocating. Make inactive lanes safe before every gather, divide and scatter. Rebuild only changed lanes. Compact locally when measured wasted lane work outweighs movement and partition rebuilding. Preserve per-body constraint order and update section 2 dependencies on every relocation.
+
+Keep [events.ecs](scenes/libs/physique/events.ecs) independent of solver participation. Publish Started once, Stayed according to the existing awake and fixed-sensor rules, and Ended once on separation or removal. Preserve stable ordering and the compile-time `PHY_TRACK` elimination. A sleeping pair left off the dirty queue is still present.
+
+**Acceptance.** Compare candidate sets, touching pairs and event traces against the baseline on slow sliding, edge pivots, rotating boxes, sphere impacts, sensors, despawn and immediate respawn. Count visited edges, exact tests, reused contacts, rebuilt lanes and stale references. Target half the combined detection and preparation time on coherent motion. Verify that chaotic motion stays competitive and repeated resets reach a stable memory footprint.
+
+## Delivery order and decision criteria
+
+1. Capture the baseline. Land incident links, equilibrium propagation and active-body processing. Check physical behavior before measuring the gain.
+2. Fix ownership analysis, then measure partition reuse, block scheduling and packet layout independently on the same fully active workload.
+3. Reuse incident links for candidate maintenance. Add geometric validity checks, then persistent packets. Rerun the three workloads and the windowed scene.
+
+Keep an optimization only when its end-to-end benefit exceeds run-to-run variation without a material physical regression. Report deviations in impact timing, maximum penetration, resting drift, displaced-body count and visible collapse. Compare distributions and video for chaotic motion. Require exact event semantics and deterministic replay of the same build. The speed targets above are engineering goals and must not be multiplied into a predicted FPS.
+
+## Design references
+
+- [Box2D simulation islands](https://box2d.org/posts/2023/10/simulation-islands/) covers connectivity, wake propagation and splitting.
+- [Jolt architecture](https://github.com/jrouwe/JoltPhysics/blob/master/Docs/Architecture.md) describes parallel scheduling and large-island splitting.
+- [Box3D](https://box2d.org/posts/2026/06/announcing-box3d/) and [SIMD for Collision](https://box2d.org/posts/2026/07/simd-for-collision/) give context for wide solvers and shape-dependent SIMD gains.
+- [Contact Recycling](https://box2d.org/posts/2026/10/contact-recycling/) explains relative-motion reuse. Derive tolerances from RECS geometry and error budgets.

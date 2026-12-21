@@ -12,7 +12,9 @@ fn phyRoot(slot: u32) -> u32 {
 
 // Mark all members before cutting any links, including paths through a
 // departed root. Surviving edges in these components are joined again.
+mut phyRejoin = false;
 fn phySplit() {
+    phyRejoin = true;
     mut i: u32 = 0;
     while i < bodyCount {
         let leaf = Bodies.leaf[i];
@@ -37,20 +39,49 @@ struct PhyColor(bins: [PhyBin; 8] = [PhyBin {}; 8])
 mut phyColors: Buffer<PhyColor> = [];
 mut phyFreeColors: Buffer<u32> = [];
 
+// A half-edge stores the slot and endpoint bit, independent of dense rows
+// and of the narrow phase's choice of reference face.
+struct PhyLink(prev: u32 = PHY_END, next: u32 = PHY_END)
+mut phyLinksI: Buffer<PhyLink> = [];
+mut phyLinksJ: Buffer<PhyLink> = [];
+inline fn phyLink(edge: u32) -> PhyLink {
+    return if edge & 1 == 0 { phyLinksI[edge >> 1] } else { phyLinksJ[edge >> 1] };
+}
+inline fn phySetLink(edge: u32, link: PhyLink) {
+    if edge & 1 == 0 { phyLinksI[edge >> 1] = link; }
+    else { phyLinksJ[edge >> 1] = link; }
+}
+fn phyAttachLoad(row: u32, edge: u32) {
+    let head = Bodies.incident[row];
+    if head != PHY_END { phySetLink(head,PhyLink {edge,phyLink(head).next}); }
+    phySetLink(edge,PhyLink {PHY_END,head});
+    Bodies.incident[row] = edge;
+}
+fn phyDetachLoad(row: u32, edge: u32) {
+    let link = phyLink(edge);
+    if link.prev == PHY_END { Bodies.incident[row] = link.next; }
+    else { phySetLink(link.prev,PhyLink {phyLink(link.prev).prev,link.next}); }
+    if link.next != PHY_END { phySetLink(link.next,PhyLink {link.prev,phyLink(link.next).next}); }
+    phySetLink(edge,PhyLink {});
+}
+
 fn phyUnlink(slot: u32, a: u32, b: u32) {
     let color = phyManifolds[slot].color;
     if color == PHY_END { return; }
+    let loaded = phyLoaded(slot) || phyReference[slot].count > 0;
     if color >= 64 { phyFreeColors.push(color); }
     mut side: u32 = 0;
     while side < 2 {
         let row = if side == 0 { a } else { b };
         let dynamic = if side == 0 { phyManifolds[slot].dynamicI } else { phyManifolds[slot].dynamicJ };
+        if row != PHY_END { phyDetachLoad(row,slot*2+side); }
         if row != PHY_END && dynamic {
             if color < 64 { Bodies.colors[row] &= ~(1u64 << (color as u64)); }
-            // Losing an unloaded, grazing contact must not reset a quiet
-            // body's timer. Edits and removal still invalidate both ends.
-            if a == PHY_END || b == PHY_END || Bodies.edited[a] || Bodies.edited[b]
-                || (Bodies.settled[row] && phyLoaded(slot)) { Bodies.quiet[row] = 0; }
+            if loaded {
+                Bodies.quiet[row] = 0;
+                Bodies.lost[row] = Bodies.settled[row];
+                phyEnqueue(row);
+            }
             if phyManifolds[slot].dynamicI && phyManifolds[slot].dynamicJ {
                 phyTree[phyRoot(Bodies.leaf[row])].dirty = true;
                 phyDirty = true;
@@ -58,6 +89,7 @@ fn phyUnlink(slot: u32, a: u32, b: u32) {
         }
         side += 1;
     }
+    phyReference[slot].count = 0;
     phyManifolds[slot].color = PHY_END;
     phyManifolds[slot].cached = 0;
 }
@@ -72,48 +104,6 @@ inline fn phyLoaded(slot: u32) -> bool {
     return false;
 }
 
-// Only traverse the pressure graph when a resting member was disturbed.
-// A side contact carrying no impulse need not wake the neighbouring stack.
-inline fn phyLoadRoot(row: u32) -> u32 {
-    mut k = row;
-    while Bodies.cluster[k] != k {
-        Bodies.cluster[k] = Bodies.cluster[Bodies.cluster[k]];
-        k = Bodies.cluster[k];
-    }
-    return k;
-}
-
-fn phyWakeLoads() {
-    mut k: u32 = 0;
-    while k < bodyCount {
-        Bodies.cluster[k] = k;
-        k += 1;
-    }
-    k = 0;
-    while k < phyActivePairs.count {
-        let slot = phyActivePairs[k];
-        k += 1;
-        let a = phyManifolds[slot].i;
-        let b = phyManifolds[slot].j;
-        if !Bodies.settled[a] || !Bodies.settled[b] { continue; }
-        if phyLoaded(slot) {
-            let x = phyLoadRoot(a);
-            let y = phyLoadRoot(b);
-            Bodies.cluster[max(x,y)] = min(x,y);
-        }
-    }
-    k = 0;
-    while k < bodyCount {
-        if Bodies.settled[k] && Bodies.quiet[k] < 60 { Bodies.quiet[phyLoadRoot(k)] = 0; }
-        k += 1;
-    }
-    k = 0;
-    while k < bodyCount {
-        if Bodies.settled[k] && Bodies.quiet[phyLoadRoot(k)] == 0 { Bodies.quiet[k] = 0; }
-        k += 1;
-    }
-}
-
 fn phyIslands() {
     if phyDirty { phySplit(); }
     mut k: u32 = 0;
@@ -124,17 +114,33 @@ fn phyIslands() {
         let da = Bodies.proxy[a].inv > 0;
         let db = Bodies.proxy[b].inv > 0;
         let fresh = phyManifolds[slot].color == PHY_END;
-        if fresh {
-            // Hard impacts need both inverse masses immediately. Let
-            // the boundary residual decide for a slow brush.
-            if Bodies.settled[a] || Bodies.settled[b] {
-                let relative = phyMotion[a].v - phyMotion[b].v;
-                if Bodies.edited[a] || Bodies.edited[b] || dot(relative,relative) > PHY_REST_SPEED2
-                    || Bodies.settled[a] && Bodies.settled[b] {
-                    if da { Bodies.quiet[a] = 0; }
-                    if db { Bodies.quiet[b] = 0; }
+        if (Bodies.settled[a] && (db && !Bodies.settled[b] || Bodies.moved[b]))
+            || (Bodies.settled[b] && (da && !Bodies.settled[a] || Bodies.moved[a])) {
+            let pair = phyManifolds[slot].support;
+            let i = pair.aRow;
+            let j = pair.bRow;
+            let d = Bodies.proxy[i].p - Bodies.proxy[j].p;
+            mut t: u32 = 0;
+            while t < phyManifolds[slot].count {
+                let r = phyManifolds[slot].points[t].p;
+                let rel = phyRelative(phyMotion[i],phyMotion[j],r,r+d);
+                if -dot(rel,phyManifolds[slot].n) > 0.03 || (!da && Bodies.moved[a]) || (!db && Bodies.moved[b]) {
+                    phyWake(a);
+                    phyWake(b);
+                    break;
                 }
+                t += 1;
             }
+        }
+        if fresh {
+            while phyLinksI.count <= slot {
+                phyLinksI.push(PhyLink {});
+                phyLinksJ.push(PhyLink {});
+                phyReference.push(PhyState {});
+                phyPending.push(PHY_END);
+            }
+            phyAttachLoad(a,slot*2);
+            phyAttachLoad(b,slot*2+1);
             mut color = trailing_zeros(~(Bodies.colors[a] | Bodies.colors[b]));
             if color < 64 {
                 if da { Bodies.colors[a] |= 1u64 << (color as u64); }
@@ -148,58 +154,47 @@ fn phyIslands() {
             phyManifolds[slot].dynamicI = da;
             phyManifolds[slot].dynamicJ = db;
         }
-        // Quiet patches settle from the supports upwards, independently
-        // of a moving neighbour elsewhere on the same contact graph.
-        if (da && Bodies.quiet[a] >= 60 && !Bodies.settled[a])
-            || (db && Bodies.quiet[b] >= 60 && !Bodies.settled[b]) {
-            let pair = phyManifolds[slot].support;
-            let load = dot(gravity,phyManifolds[slot].n);
-            let above = if load > 0 { pair.aRow } else { pair.bRow };
-            let below = if load > 0 { pair.bRow } else { pair.aRow };
-            if load*load > dot(gravity,gravity)*0.25
-                && (Bodies.proxy[below].inv == 0 || Bodies.settled[below]) && !Bodies.moved[below]
-                && phyLoaded(slot) {
-                Bodies.supported[above] = true;
-            }
-        }
-        if !da {
-            Bodies.anchored[b] = true;
-            if Bodies.moved[a] { Bodies.quiet[b] = 0; }
-        } else if !db {
-            Bodies.anchored[a] = true;
-            if Bodies.moved[b] { Bodies.quiet[a] = 0; }
-        } else if fresh || Bodies.join[a] || Bodies.join[b] {
+        if da && db && (fresh || Bodies.join[a] || Bodies.join[b]) {
             let x = phyRoot(Bodies.leaf[a]);
             let y = phyRoot(Bodies.leaf[b]);
             phyTree[max(x,y)].root = min(x,y);
         }
         k += 1;
     }
+    if phyRejoin {
+        k = 0;
+        while k < bodyCount { Bodies.join[k] = false; k += 1; }
+        phyRejoin = false;
+    }
     if phyNew { phyBalance(); }
-    mut wake = false;
+    phyWakeLoads(false);
     k = 0;
-    while k < bodyCount {
-        let root = phyTree[phyRoot(Bodies.leaf[k])].row;
-        if Bodies.settled[k] && Bodies.quiet[k] < 60 { wake = true; }
-        Bodies.join[k] = false;
-        Bodies.rest[root] = min(Bodies.rest[root], Bodies.quiet[k]);
-        if Bodies.anchored[k] { Bodies.anchored[root] = true; }
+    while k < phyAwake.count {
+        let i = phyAwake[k];
+        if Bodies.proxy[i].inv > 0 && Bodies.quiet[i] >= 60 {
+            if Bodies.load[i].eligible || phyCertify(i,false) {
+                Bodies.settled[i] = true;
+                Bodies.freeMotion[i] = Motion {};
+                phyResting.push(i);
+                Bodies.load[i].eligible = false;
+                Bodies.refresh[i] = false;
+                Bodies.translated[i] = false;
+                Bodies.moved[i] = false;
+                Bodies.edited[i] = false;
+                Bodies.reinsert[i] = false;
+                phyExclude(i);
+                continue;
+            }
+            Bodies.quiet[i] = 59;
+        }
         k += 1;
     }
-    if wake { phyWakeLoads(); }
-    k = 0;
-    while k < bodyCount {
-        let root = phyTree[phyRoot(Bodies.leaf[k])].row;
-        let resting = Bodies.anchored[root] && Bodies.rest[root] >= 60;
-        let local = (Bodies.settled[k] || Bodies.supported[k]) && Bodies.quiet[k] >= 60 && Bodies.anchored[root];
-        Bodies.settled[k] = (resting || local) && Bodies.proxy[k].inv > 0;
-        Bodies.quiet[k] = if Bodies.settled[k] { 60 } else if Bodies.anchored[root] { min(59u32,Bodies.quiet[k]) } else { 0 };
-        if Bodies.quiet[k] >= 60 { phyMotion[k] = Motion {}; }
-        else if Bodies.proxy[k].inv > 0 || Bodies.moved[k] { phyAwake.push(k); }
-        if Bodies.settled[k] || Bodies.proxy[k].inv == 0 { Bodies.freeMotion[k] = phyMotion[k]; }
-        k += 1;
-    }
-    k = 0;
+    phyWakeLoads(false);
+}
+
+fn phyBins() {
+    phyConstraints = 0;
+    mut k: u32 = 0;
     while k < phyColors.count {
         phyColors[k] = PhyColor {};
         k += 1;
@@ -210,14 +205,36 @@ fn phyIslands() {
         let i = phyManifolds[slot].i;
         let j = phyManifolds[slot].j;
         if (phyManifolds[slot].dynamicI && !Bodies.settled[i]) || (phyManifolds[slot].dynamicJ && !Bodies.settled[j]) {
-            let color = phyManifolds[slot].color;
-            let bin = phyManifolds[slot].count - 1 + (if phyManifolds[slot].dynamicI && phyManifolds[slot].dynamicJ { 0u32 } else { 4u32 });
-            let last = phyColors[color].bins[bin].last;
-            if last == PHY_END { phyColors[color].bins[bin].first = slot; }
-            else { phyManifolds[last].next = slot; }
-            phyColors[color].bins[bin].last = slot;
-            phyManifolds[slot].next = PHY_END;
+            phyBin(slot);
         } else { phyManifolds[slot].prepared = false; }
+        k += 1;
+    }
+}
+
+inline fn phyBin(slot: u32) {
+    phyConstraints += 1;
+    let color = phyManifolds[slot].color;
+    let bin = phyManifolds[slot].count - 1 + (if phyManifolds[slot].dynamicI && phyManifolds[slot].dynamicJ { 0u32 } else { 4u32 });
+    let last = phyColors[color].bins[bin].last;
+    if last == PHY_END { phyColors[color].bins[bin].first = slot; }
+    else { phyManifolds[last].next = slot; }
+    phyColors[color].bins[bin].last = slot;
+    phyManifolds[slot].next = PHY_END;
+}
+
+// Bins only grow during replay. The first dynamic endpoint added owns
+// insertion, even when both endpoints wake in the same queue drain.
+fn phyExtendBins(start: u32) {
+    mut k = start;
+    while k < phyAwake.count {
+        let i = phyAwake[k];
+        mut edge = Bodies.incident[i];
+        while edge != PHY_END {
+            let slot = edge >> 1;
+            edge = phyLink(edge).next;
+            let j = phyOther(slot,i);
+            if Bodies.proxy[j].inv == 0 || Bodies.active[j] > k { phyBin(slot); }
+        }
         k += 1;
     }
 }

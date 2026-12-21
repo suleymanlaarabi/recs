@@ -3,146 +3,441 @@
 // A solution must balance both force and torque using compression only.
 // Unsupported or moving islands continue through the ordinary solver.
 mut phyNew = false;
-struct PhyLoad(first: u32 = PHY_END, above: u32 = 0,
-               weight: f32 = 0, moment: Vec3 = Vec3 {}, eligible: bool = false)
+struct PhyLoad(above: u32 = 0, eligible: bool = false)
 mut phyQueue: Buffer<u32> = [];
 
 fn phyBalance() {
     let g = length(gravity);
     if g < 0.00001 { return; }
-    let down = gravity / g;
-    let seed = if abs(down.x) < 0.9 { Vec3 {1,0,0} } else { Vec3 {0,1,0} };
-    let u = normalize(cross(seed,down));
-    let v = cross(down,u);
+    let down = gravity/g;
     phyQueue.clear();
-    mut i: u32 = 0;
-    while i < bodyCount {
-        let inv = Bodies.proxy[i].inv;
-        let m = phyMotion[i];
-        let dv = Bodies.acceleration[i];
-        let weight = dot(dv,down);
-        let side = dv - down*weight;
-        let eligible = Bodies.load[i].eligible && weight > 0 && dot(side,side) < 1e-14
-            && dot(m.v,m.v) + dot(m.w,m.w) == 0;
-        Bodies.load[i] = PhyLoad {eligible: eligible, weight: if eligible { weight/inv } else { 0 }};
-        i += 1;
-    }
     mut k: u32 = 0;
-    while k < phyActivePairs.count {
-        let slot = phyActivePairs[k];
-        let pair = phyManifolds[slot].support;
-        let alignment = dot(down,phyManifolds[slot].n);
-        let a = if alignment > 0 { pair.aRow } else { pair.bRow };
-        let b = if alignment > 0 { pair.bRow } else { pair.aRow };
-        if abs(alignment) < 0.999999 {
-            // A lateral penetration or moving support needs the full solver.
-            mut t: u32 = 0;
-            while t < phyManifolds[slot].count {
-                if phyManifolds[slot].points[t].depth > 0.0001 {
-                    Bodies.load[a].eligible = false;
-                    Bodies.load[b].eligible = false;
-                }
-                t += 1;
+    while k < phyAwake.count {
+        let i = phyAwake[k];
+        k += 1;
+        if !Bodies.load[i].eligible { continue; }
+        mut above: u32 = 0;
+        mut edge = Bodies.incident[i];
+        while edge != PHY_END {
+            let slot = edge >> 1;
+            edge = phyLink(edge).next;
+            let j = phyOther(slot,i);
+            let pair = phyManifolds[slot].support;
+            let alignment = dot(down,phyManifolds[slot].n)*(if pair.aRow == i { 1.0 } else { -1.0 });
+            if alignment < -0.99999 && Bodies.load[j].eligible { above += 1; }
+        }
+        Bodies.load[i].above = above;
+        if above == 0 { phyQueue.push(i); }
+    }
+    // Topological order supplies all incoming loads before computing a
+    // body's reactions. Unresolved dependencies remain active.
+    k = 0;
+    while k < phyQueue.count {
+        let i = phyQueue[k];
+        k += 1;
+        if !phyCertify(i,true) { continue; }
+        Bodies.quiet[i] = 60;
+        mut p: u32 = 0;
+        while p < phyPatches.count {
+            let j = phyOther(phyPatches[p].slot,i);
+            if Bodies.load[j].eligible {
+                Bodies.load[j].above -= 1;
+                if Bodies.load[j].above == 0 { phyQueue.push(j); }
             }
-        } else if Bodies.load[a].eligible {
-            phyManifolds[slot].next = Bodies.load[a].first;
-            Bodies.load[a].first = slot;
-            if Bodies.load[b].eligible { Bodies.load[b].above += 1; }
+            p += 1;
+        }
+    }
+    // A pressure solution is provisional until its own supports passed.
+    while k > 0 {
+        k -= 1;
+        let i = phyQueue[k];
+        if Bodies.quiet[i] != 60 { continue; }
+        mut edge = Bodies.incident[i];
+        while edge != PHY_END {
+            let slot = edge >> 1;
+            edge = phyLink(edge).next;
+            let j = phyOther(slot,i);
+            if !Bodies.load[j].eligible || Bodies.quiet[j] == 60 { continue; }
+            let pair = phyManifolds[slot].support;
+            let alignment = dot(down,phyManifolds[slot].n)*(if pair.aRow == i { 1.0 } else { -1.0 });
+            if alignment > 0.99999 { Bodies.quiet[i] = 0; break; }
+        }
+    }
+}
+
+struct PhyPressure(base: f32 = 0, x: f32 = 0, y: f32 = 0, valid: bool = false)
+inline fn phyPressure(xx: f32, xy: f32, yy: f32, cx: f32, cy: f32, count: f32,
+                      weight: f32, mx: f32, my: f32) -> PhyPressure {
+    let det = xx*yy-xy*xy;
+    if weight <= 0 || det <= 0.000001*(xx+yy)*(xx+yy) { return PhyPressure {}; }
+    let dx = mx-cx*weight;
+    let dy = my-cy*weight;
+    let x = (yy*dx-xy*dy)/det;
+    let y = (xx*dy-xy*dx)/det;
+    return PhyPressure {weight/count-x*cx-y*cy,x,y,true};
+}
+
+// Both lever arms are frozen in the resting world frame. The sign follows
+// the reference face, which may flip independently of the two edge links.
+struct PhyState(count: u32 = 0, forward: bool = true, n: Vec3 = Vec3 {},
+                delta: Vec3 = Vec3 {}, points: [PhyCache; 4] = [PhyCache {}; 4])
+mut phyReference: Buffer<PhyState> = [];
+mut phyPending: Buffer<u32> = [];
+mut phyTrials: Buffer<PhyState> = [];
+mut phyTouched: Buffer<u32> = [];
+mut phyGeneration: u64 = 0;
+mut phyVisits: u32 = 0;
+mut phyRetries: u32 = 0;
+mut phyConstraints: u32 = 0;
+mut phyWork: Buffer<u32> = [];
+
+fn phyReadState(slot: u32) -> PhyState {
+    let pair = phyManifolds[slot].support;
+    return PhyState {phyManifolds[slot].cached,pair.aRow == phyManifolds[slot].i,
+        phyManifolds[slot].n,Bodies.previous[pair.aRow]-Bodies.previous[pair.bRow],phyManifolds[slot].cache};
+}
+fn phyStage(slot: u32, reaction: PhyState) {
+    if phyPending[slot] == PHY_END {
+        phyPending[slot] = phyTrials.count;
+        phyTrials.push(reaction);
+        phyTouched.push(slot);
+    } else { phyTrials[phyPending[slot]] = reaction; }
+}
+fn phyFinishTrial(accept: bool) {
+    mut k: u32 = 0;
+    while k < phyTouched.count {
+        let slot = phyTouched[k];
+        if accept {
+            phyManifolds[slot].cached = phyTrials[k].count;
+            phyManifolds[slot].cache = phyTrials[k].points;
+            phyManifolds[slot].prepared = false;
+        }
+        phyPending[slot] = PHY_END;
+        k += 1;
+    }
+    phyTrials.clear();
+    phyTouched.clear();
+}
+fn phyBeginWake() {
+    phyVisits = 0;
+    phyRetries = 0;
+    phyGeneration += 1;
+}
+fn phyEnqueue(i: u32) {
+    if Bodies.settled[i] && Bodies.queued[i] != phyGeneration {
+        Bodies.queued[i] = phyGeneration;
+        phyWork.push(i);
+    }
+}
+fn phyWake(i: u32) {
+    if Bodies.proxy[i].inv == 0 { return; }
+    Bodies.quiet[i] = 0;
+    if !Bodies.settled[i] { return; }
+    Bodies.settled[i] = false;
+    Bodies.turn[i] = Quat {};
+    Bodies.saved[i] = phyMotion[i];
+    phyInclude(i);
+}
+
+inline fn phyOther(slot: u32, i: u32) -> u32 {
+    return if phyManifolds[slot].i == i { phyManifolds[slot].j } else { phyManifolds[slot].i };
+}
+
+// Compute an absolute wrench each time. This includes every incident
+// reaction, even changes too small to break equilibrium on their own.
+inline fn phyWrench(reaction: PhyState, first: bool) -> Motion {
+    let a = reaction.forward == first;
+    let shift = if a { Vec3 {} } else { reaction.delta };
+    mut f = Vec3 {};
+    mut t = Vec3 {};
+    mut k: u32 = 0;
+    while k < reaction.count {
+        let p = reaction.points[k];
+        let j = if a { p.impulse * -1 } else { p.impulse };
+        f += j;
+        t += cross(p.offset+shift,j);
+        k += 1;
+    }
+    return Motion {f,t};
+}
+inline fn phyReaction(i: u32, f: Vec3, t: Vec3) -> f32 {
+    let v = f*Bodies.proxy[i].inv;
+    let w = phyApply(Bodies.tensor[i],t);
+    let r = Bodies.proxy[i].extent;
+    return dot(v,v)+dot(w,w)*dot(r,r);
+}
+
+struct PhyPatch(slot: u32, reaction: PhyState)
+mut phyPatches: Buffer<PhyPatch> = [];
+fn phyCertify(i: u32, initial: bool) -> bool {
+    let g = length(gravity);
+    if g < 0.00001 { return false; }
+    let down = gravity/g;
+    let u = normalize(cross(if abs(down.x)<0.9 { Vec3 {1,0,0} } else { Vec3 {0,1,0} },down));
+    let v = cross(down,u);
+    let body = Bodies.proxy[i];
+    mut force = Bodies.acceleration[i]/body.inv;
+    mut torque = Vec3 {};
+    mut center = Vec3 {};
+    mut xx: f32 = 0;
+    mut xy: f32 = 0;
+    mut yy: f32 = 0;
+    mut count: f32 = 0;
+    phyPatches.clear();
+    mut edge = Bodies.incident[i];
+    while edge != PHY_END {
+        let slot = edge >> 1;
+        edge = phyLink(edge).next;
+        let j = phyOther(slot,i);
+        let pair = phyManifolds[slot].support;
+        let a = pair.aRow == i;
+        let n = phyManifolds[slot].n;
+        let alignment = dot(down,n)*(if a { 1.0 } else { -1.0 });
+        let fixed = Bodies.proxy[j].inv == 0;
+        let support = alignment > 0.99999 && (Bodies.settled[j] || fixed && !Bodies.moved[j]
+            || initial && (Bodies.load[j].eligible || fixed && dot(phyMotion[j].v,phyMotion[j].v)
+                + dot(phyMotion[j].w,phyMotion[j].w) == 0));
+        if !support {
+            if initial {
+                if alignment > 0.99999 { return false; }
+                if abs(alignment) <= 0.99999 {
+                    mut k: u32 = 0;
+                    while k < phyManifolds[slot].count {
+                        if phyManifolds[slot].points[k].depth > 0.0001 { return false; }
+                        k += 1;
+                    }
+                }
+            }
+            let pending = phyPending[slot];
+            let reaction = if pending == PHY_END { phyReadState(slot) } else { phyTrials[pending] };
+            let load = phyWrench(reaction,phyManifolds[slot].i == i);
+            force += load.v;
+            torque += load.w;
+            continue;
+        }
+        // Every forwarded reaction must descend strictly. A degenerate
+        // or cyclic dependency cannot provide a resting certificate.
+        if dot(down,Bodies.previous[j]-Bodies.previous[i]) <= 0 { return false; }
+        let d = Bodies.previous[pair.aRow]-Bodies.previous[pair.bRow];
+        mut patch = PhyState {phyManifolds[slot].count,pair.aRow == phyManifolds[slot].i,n,d};
+        mut k: u32 = 0;
+        while k < patch.count {
+            let p = phyManifolds[slot].points[k];
+            if abs(p.depth) > (if initial { 0.0001 } else { PHY_SLOP*2 }) { return false; }
+            patch.points[k].offset = p.p;
+            let r = if a { p.p } else { p.p+d };
+            center += r;
+            let x = dot(r,u);
+            let y = dot(r,v);
+            xx += x*x;
+            xy += x*y;
+            yy += y*y;
+            count += 1;
+            k += 1;
+        }
+        phyPatches.push(PhyPatch {slot,patch});
+    }
+    if count == 0 { return false; }
+    center = center/count;
+    let cx = dot(center,u);
+    let cy = dot(center,v);
+    xx -= count*cx*cx;
+    xy -= count*cx*cy;
+    yy -= count*cy*cy;
+    let weight = dot(force,down);
+    let side = (force-down*weight)/count;
+    let moment = torque-cross(center,side*count);
+    let target = cross(down,moment);
+    // A sphere on a plane has a unique reaction through its center.
+    // The wrench check below rejects any unbalanced rolling torque.
+    let spherePoint = !initial && count == 1 && body.c.radius > 0;
+    let plane = if spherePoint { PhyPressure {weight,0,0,weight > 0} } else {
+        phyPressure(xx,xy,yy,cx,cy,count,weight,dot(target,u),dot(target,v))
+    };
+    if !plane.valid { return false; }
+    // Distribute shear in proportion to pressure. A couple around the
+    // center of pressure supplies the remaining yaw without net force.
+    let cop = target/weight + down*dot(center,down);
+    let shear = side*(count/weight);
+    let yaw = dot(torque-cross(cop,shear*weight),down);
+    mut twist: f32 = 0;
+    if !spherePoint && abs(yaw) > 0.0000001 {
+        mut polar: f32 = 0;
+        mut index: u32 = 0;
+        while index < phyPatches.count {
+            let patch = phyPatches[index];
+            let a = phyManifolds[patch.slot].support.aRow == i;
+            mut k: u32 = 0;
+            while k < patch.reaction.count {
+                let offset = patch.reaction.points[k].offset;
+                let r = if a { offset } else { offset+patch.reaction.delta };
+                let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
+                let arm = cross(down,r-cop);
+                polar += pressure*dot(arm,arm);
+                k += 1;
+            }
+            index += 1;
+        }
+        if polar <= 0.00000001 { return false; }
+        twist = yaw/polar;
+    }
+    mut reserve = weight;
+    mut f = force;
+    mut t = torque;
+    mut p: u32 = 0;
+    while p < phyPatches.count {
+        let slot = phyPatches[p].slot;
+        let j = phyOther(slot,i);
+        let a = phyManifolds[slot].support.aRow == i;
+        let mu2 = max(0,body.c.friction)*max(0,Bodies.proxy[j].c.friction);
+        let n = if a { phyPatches[p].reaction.n } else { phyPatches[p].reaction.n * -1 };
+        mut k: u32 = 0;
+        while k < phyPatches[p].reaction.count {
+            let offset = phyPatches[p].reaction.points[k].offset;
+            let r = if a { offset } else { offset+phyPatches[p].reaction.delta };
+            let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
+            let push = (down + shear + cross(down,r-cop)*twist)*pressure;
+            let normal = dot(push,n);
+            let tangent = push-n*normal;
+            if normal < 0 || dot(tangent,tangent) > mu2*normal*normal { return false; }
+            reserve = min(reserve,min(normal,sqrt(mu2)*normal-length(tangent)));
+            f -= push;
+            t -= cross(r,push);
+            phyPatches[p].reaction.points[k].impulse = if a { push } else { push * -1 };
+            k += 1;
+        }
+        p += 1;
+    }
+    let limit = min(PHY_REST_SPEED2,PHY_SLOP*PHY_SLOP/(phyOldDt*phyOldDt));
+    if phyReaction(i,f,t) > limit*0.0001 { return false; }
+    if !Bodies.settled[i] || Bodies.lost[i] { Bodies.reserve[i] = reserve*body.inv; }
+    p = 0;
+    while p < phyPatches.count {
+        let patch = phyPatches[p];
+        let slot = patch.slot;
+        let j = phyOther(slot,i);
+        if !Bodies.settled[i] || Bodies.lost[i] { phyReference[slot] = patch.reaction; }
+        phyStage(slot,patch.reaction);
+        phyEnqueue(j);
+        p += 1;
+    }
+    return true;
+}
+
+// Within the retained compression and friction margins there is no
+// material redistribution. Sum against the same resting wrench every time,
+// including both old and new arms. A missing support bypasses this test.
+fn phyWithinReserve(i: u32) -> bool {
+    if Bodies.quiet[i] < 60 || Bodies.reserve[i] <= 0 { return false; }
+    mut edge = Bodies.incident[i];
+    mut f = Bodies.acceleration[i]/Bodies.proxy[i].inv;
+    mut t = Vec3 {};
+    mut supported = false;
+    while edge != PHY_END {
+        let slot = edge >> 1;
+        edge = phyLink(edge).next;
+        let j = phyOther(slot,i);
+        let first = phyManifolds[slot].i == i;
+        let pending = phyPending[slot];
+        let old = phyReference[slot];
+        let below = dot(gravity,old.n)*(if old.forward == first { 1.0 } else { -1.0 }) > 0;
+        // Direct solver boundaries always get a full pressure test, even
+        // when a slow push adds less than the rest tolerance per tick.
+        if !Bodies.settled[j] && Bodies.proxy[j].inv > 0 { return false; }
+        if below && old.count > 0 { supported = true; }
+        let load = if pending != PHY_END {
+            phyWrench(phyTrials[pending],first)
+        } else { phyWrench(phyReadState(slot),first) };
+        f += load.v;
+        t += load.w;
+    }
+    let limit = min(Bodies.reserve[i],min(0.03,PHY_SLOP/phyOldDt));
+    return supported && phyReaction(i,f,t) < limit*limit;
+}
+
+fn phyWakeLoads(provisional: bool) {
+    let start = phyAwake.count;
+    let front = phyWork.count;
+    mut k: u32 = 0;
+    while k < phyWork.count {
+        let i = phyWork[k];
+        k += 1;
+        Bodies.queued[i] = 0;
+        // A failed solve will discard its redistributed loads. Finish
+        // checking direct boundaries, then recompute with the new masses.
+        if provisional && k > front && start != phyAwake.count { continue; }
+        if !Bodies.settled[i] { continue; }
+        phyVisits += 1;
+        if phyWithinReserve(i) { continue; }
+        if !phyCertify(i,false) {
+            phyWake(i);
+            // Remove obsolete compression from a falling column before
+            // warm starting. Only propagate upwards along lost supports.
+            if Bodies.lost[i] {
+                mut edge = Bodies.incident[i];
+                while edge != PHY_END {
+                    let slot = edge >> 1;
+                    edge = phyLink(edge).next;
+                    let j = phyOther(slot,i);
+                    let pair = phyManifolds[slot].support;
+                    let axis = dot(gravity,phyManifolds[slot].n);
+                    if Bodies.settled[j] && phyLoaded(slot)
+                        && (if i == pair.aRow { axis < 0 } else { axis > 0 }) {
+                        Bodies.lost[j] = true;
+                        Bodies.quiet[j] = 0;
+                        phyManifolds[slot].cached = 0;
+                        phyManifolds[slot].prepared = false;
+                        phyEnqueue(j);
+                    }
+                }
+            }
+        } else { Bodies.quiet[i] = 60; }
+        Bodies.lost[i] = false;
+    }
+    phyWork.clear();
+}
+
+// Charge failed constraints to their own dynamic island. An unrelated
+// active pile must not spend a small stack's replay budget.
+struct PhyReplayCost(generation: u64 = 0, total: u32 = 0, spent: u64 = 0)
+fn phyExpand(start: u32) {
+    mut k: u32 = 0;
+    while phyRetries == 1 && k < phyActivePairs.count {
+        let slot = phyActivePairs[k];
+        let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
+        let root = phyTree[phyRoot(Bodies.leaf[row])].row;
+        if Bodies.replay[root].generation != phyGeneration {
+            Bodies.replay[root] = PhyReplayCost {phyGeneration};
+        }
+        Bodies.replay[root].total += 1;
+        k += 1;
+    }
+    k = 0;
+    while k < phyBatches.count {
+        mut lane: u32 = 0;
+        while lane < phyBatches[k].lanes {
+            let slot = phyBatches[k].slots[lane];
+            // Reconstruct impulses from the last accepted cache on retry.
+            phyManifolds[slot].prepared = false;
+            let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
+            let root = phyTree[phyRoot(Bodies.leaf[row])].row;
+            Bodies.replay[root].spent += 1;
+            lane += 1;
         }
         k += 1;
     }
-    i = 0;
-    while i < bodyCount {
-        if Bodies.load[i].eligible && Bodies.load[i].above == 0 { phyQueue.push(i); }
-        i += 1;
-    }
-    while phyQueue.count > 0 {
-        let a = phyQueue[phyQueue.count-1];
-        phyQueue.truncate(phyQueue.count-1);
-        let load = Bodies.load[a];
-        if load.first == PHY_END { continue; }
-        // Minimum-norm pressures are affine in the two coordinates of
-        // the support plane. Solve the centered 2x2 moment equations.
-        mut sx: f32 = 0;
-        mut sy: f32 = 0;
-        mut xx: f32 = 0;
-        mut xy: f32 = 0;
-        mut yy: f32 = 0;
-        mut count: f32 = 0;
-        mut slot = load.first;
-        mut valid = true;
-        while slot != PHY_END {
-            let pair = phyManifolds[slot].support;
-            let d = Bodies.proxy[pair.aRow].p - Bodies.proxy[a].p;
-            k = 0;
-            while k < phyManifolds[slot].count {
-                let point = phyManifolds[slot].points[k];
-                if abs(point.depth) > 0.0001 { valid = false; }
-                let r = point.p + d;
-                let x = dot(r,u);
-                let y = dot(r,v);
-                sx += x;
-                sy += y;
-                xx += x*x;
-                xy += x*y;
-                yy += y*y;
-                count += 1;
-                k += 1;
-            }
-            slot = phyManifolds[slot].next;
-        }
-        let cx = sx/count;
-        let cy = sy/count;
-        xx -= sx*cx;
-        xy -= sx*cy;
-        yy -= sy*cy;
-        let det = xx*yy-xy*xy;
-        if !valid || det <= 0.000001 { continue; }
-        let mx = dot(load.moment,u)-cx*load.weight;
-        let my = dot(load.moment,v)-cy*load.weight;
-        let bx = (yy*mx-xy*my)/det;
-        let by = (xx*my-xy*mx)/det;
-        let base = load.weight/count-bx*cx-by*cy;
-        mut least = load.weight;
-        mut friction = Bodies.proxy[a].c.friction;
-        slot = load.first;
-        while slot != PHY_END {
-            let pair = phyManifolds[slot].support;
-            let b = if pair.aRow == a { pair.bRow } else { pair.aRow };
-            let d = Bodies.proxy[pair.aRow].p - Bodies.proxy[a].p;
-            let offset = Bodies.proxy[a].p - Bodies.proxy[b].p;
-            friction = min(friction,Bodies.proxy[b].c.friction);
-            mut moment = Vec3 {};
-            mut weight: f32 = 0;
-            k = 0;
-            while k < phyManifolds[slot].count {
-                let point = phyManifolds[slot].points[k];
-                let r = point.p + d;
-                let pressure = base + bx*dot(r,u) + by*dot(r,v);
-                if pressure < 0 { valid = false; }
-                least = min(least,pressure);
-                weight += pressure;
-                moment += (r + offset)*pressure;
-                phyManifolds[slot].cache[k] = PhyCache {point.p,phyManifolds[slot].n*max(0,pressure)};
-                k += 1;
-            }
-            if !valid { break; }
-            phyManifolds[slot].cached = k;
-            if Bodies.load[b].eligible {
-                Bodies.load[b].weight += weight;
-                Bodies.load[b].moment = Bodies.load[b].moment + moment;
-                Bodies.load[b].above -= 1;
-                if Bodies.load[b].above == 0 { phyQueue.push(b); }
-            } else if Bodies.proxy[b].inv > 0 || dot(phyMotion[b].v,phyMotion[b].v)+dot(phyMotion[b].w,phyMotion[b].w)>0 {
-                valid = false;
-            }
-            slot = phyManifolds[slot].next;
-        }
-        if valid {
-            Bodies.quiet[a] = 60;
-            // Small changes in load can be carried by redistribution of
-            // contact pressure. Limit the reserve by slip and lift-off.
-            Bodies.reserve[a] = min(least*count,load.weight*clamp(friction,0,1))*Bodies.proxy[a].inv;
+    k = start;
+    while k < phyAwake.count {
+        let i = phyAwake[k];
+        k += 1;
+        let cost = Bodies.replay[phyTree[phyRoot(Bodies.leaf[i])].row];
+        if cost.spent < cost.total as u64 { continue; }
+        mut edge = Bodies.incident[i];
+        while edge != PHY_END {
+            let slot = edge >> 1;
+            edge = phyLink(edge).next;
+            let j = phyOther(slot,i);
+            if Bodies.settled[j] { phyWake(j); }
         }
     }
 }
