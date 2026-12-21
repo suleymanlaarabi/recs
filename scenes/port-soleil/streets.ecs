@@ -1,5 +1,5 @@
 use engine;
-use road_network;
+use "./road_network.ecs";
 
 // Road paint, signalized lanes and the street grid with its canal.
 const SEAWALL: Color = #d3c4a8;

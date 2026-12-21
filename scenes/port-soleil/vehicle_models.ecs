@@ -1,4 +1,4 @@
-use vehicle_motion;
+use "./vehicle_motion.ecs";
 
 // Local +X is forward, +Z is the curb side.
 prefab Tire(side: f32, leading: bool) : Cylinder {

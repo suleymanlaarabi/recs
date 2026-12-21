@@ -1,0 +1,128 @@
+noPick {}
+struct RayHit(target: entity, distance: f32, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
+struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
+
+inline fn pickSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
+    if d == 0 {
+        if abs(o) > h { span.near = 1; span.far = -1; }
+        return;
+    }
+    let a = (-h-o)/d;
+    let b = (h-o)/d;
+    let n = if d > 0 { axis } else { -axis };
+    if min(a,b) > span.near { span.near = min(a,b); span.entry = -n; }
+    if max(a,b) < span.far { span.far = max(a,b); span.outward = n; }
+}
+
+fn pickIntersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
+    let c = pickShape(id,t);
+    let h = spatialHalf(c);
+    if min(h.x,min(h.y,h.z)) <= 0 { return; }
+    let q = phyUnit(t.rotation);
+    let o = conj(q)*(origin-t.position);
+    let d = conj(q)*direction;
+    mut distance: f32 = 0;
+    mut normal = Vec3 {};
+    mut round = c.radius > 0;
+    if let mesh = id[SphereMesh] {
+        round = true;
+        if let collider = id[Collider] { round = collider.radius > 0; }
+    }
+    if round {
+        // Closest approach avoids subtracting two squared world distances.
+        let p = Vec3 {o.x/h.x,o.y/h.y,o.z/h.z};
+        let v = Vec3 {d.x/h.x,d.y/h.y,d.z/h.z};
+        let vv = dot(v,v);
+        if vv == 0 { return; }
+        let center = -dot(p,v)/vv;
+        let offset = p+v*center;
+        let remaining = 1-dot(offset,offset);
+        if remaining < 0 { return; }
+        let delta = sqrt(remaining/vv);
+        distance = if center-delta >= start { center-delta } else { center+delta };
+        let local = offset + v*(if center-delta >= start { -delta } else { delta });
+        normal = normalize(Vec3 {local.x/h.x,local.y/h.y,local.z/h.z});
+    } else {
+        mut span = RayInterval {};
+        pickSlab(o.x,d.x,h.x,Vec3 {1,0,0},&mut span);
+        pickSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
+        pickSlab(o.z,d.z,h.z,Vec3 {0,0,1},&mut span);
+        if span.near > span.far { return; }
+        if span.near >= start { distance = span.near; normal = span.entry; }
+        else { distance = span.far; normal = span.outward; }
+    }
+    if distance >= start && distance <= hit.distance {
+        hit.target = id;
+        hit.distance = distance;
+        hit.position = origin + direction*distance;
+        hit.normal = q*normal;
+    }
+}
+
+struct RayRange(lo: f32x4, hi: f32x4)
+inline fn pickRange(o: f32, d: f32, lo: f32x4, hi: f32x4) -> RayRange {
+    if d == 0 {
+        let outside = max(lo-f32x4(o),f32x4(o)-hi);
+        return RayRange {select(outside,f32x4(1),f32x4(-3e38)),select(outside,f32x4(-1),f32x4(3e38))};
+    }
+    let inv = f32x4(1/d);
+    let a = (lo-f32x4(o))*inv;
+    let b = (hi-f32x4(o))*inv;
+    return RayRange {min(a,b),max(a,b)};
+}
+struct RayVisit(node: u32, distance: f32)
+mut pickStack: Buffer<RayVisit> = [];
+
+fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: u64) -> RayHit {
+    mut hit = RayHit {noPick,limit};
+    if dot(direction,direction) == 0 || start > limit || layers == 0 { return hit; }
+    let d = normalize(direction);
+    pickStack.clear();
+    if spatialRoots[BODY_TREE] != PHY_END { pickStack.push(RayVisit {spatialRoots[BODY_TREE],start}); }
+    if spatialRoots[PICK_TREE] != PHY_END { pickStack.push(RayVisit {spatialRoots[PICK_TREE],start}); }
+    while pickStack.count > 0 {
+        let last = pickStack.count-1;
+        let visit = pickStack[last];
+        pickStack.truncate(last);
+        if visit.distance > hit.distance { continue; }
+        let node = visit.node;
+        let count = phyTree[node].count;
+        if count == 0 {
+            let id = spatialOwner[node];
+            let i = PickTargets.index(id);
+            if i == PHY_END { continue; }
+            let leaf = PickTargets.leaf[i];
+            if leaf != PHY_END && leaf != node { continue; }
+            mut mask: u64 = 1;
+            if let r = id[RenderLayers] { mask = r.mask; }
+            if mask & layers == 0 { continue; }
+            if let t = id[Transform3d] { pickIntersect(id,copy(t),origin,d,start,&mut hit); }
+            continue;
+        }
+        let b = phyBranches[node];
+        let x = pickRange(origin.x,d.x,b.lx,b.hx);
+        let y = pickRange(origin.y,d.y,b.ly,b.hy);
+        let z = pickRange(origin.z,d.z,b.lz,b.hz);
+        let lo = max(f32x4(start),max(x.lo,max(y.lo,z.lo)));
+        let hi = min(f32x4(hit.distance),min(x.hi,min(y.hi,z.hi)));
+        // Visit the nearest child first, pruning pending siblings after a hit.
+        mut nearest = RayVisit {PHY_END,hit.distance};
+        mut lane: u32 = 0;
+        while lane < count {
+            if lo[lane] <= hi[lane] {
+                let next = RayVisit {b.child[lane],lo[lane]};
+                if next.distance <= nearest.distance {
+                    if nearest.node != PHY_END { pickStack.push(nearest); }
+                    nearest = next;
+                } else { pickStack.push(next); }
+            }
+            lane += 1;
+        }
+        if nearest.node != PHY_END { pickStack.push(nearest); }
+    }
+    return hit;
+}
+
+fn raycast(origin: Vec3, direction: Vec3, limit: f32) -> RayHit {
+    return raycastLayers(origin,direction,0,limit,~0u64);
+}

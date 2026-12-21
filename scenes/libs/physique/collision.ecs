@@ -1,4 +1,3 @@
-inline fn phyAbs(v: Vec3) -> Vec3 { return Vec3 {abs(v.x), abs(v.y), abs(v.z)}; }
 inline fn phySign(x: f32) -> f32 { return if x < 0 { -1 } else { 1 }; }
 inline fn phyBasis(k: u32) -> Vec3 {
     if k == 0 { return Vec3 {1, 0, 0}; }

@@ -1,4 +1,4 @@
-use road_network;
+use "./road_network.ecs";
 
 // Local +Z is forward. Each stop describes what to do before leaving it.
 // Circuits have separate pavements and no overtaking or intersecting paths.

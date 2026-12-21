@@ -182,7 +182,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         while !self.at(Kind::Eof) {
             let start = self.current.start;
             if self.at(Kind::Name)
-                && self.next.kind == Kind::Name
+                && matches!(self.next.kind, Kind::Name | Kind::Quote)
                 && &self.source[self.current.span(self.file).range()] == "use"
             {
                 self.bump();
@@ -213,9 +213,18 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         local_ui: &mut Option<Span>,
     ) -> Parsed<()> {
         let name = self.bump();
-        self.require(Kind::Semicolon, "write ; after the module name")?;
+        let mut target = name.span(self.file);
+        if name.kind == Kind::Quote {
+            if self.at(Kind::Text) {
+                self.bump();
+            }
+            target.end = self.current.end;
+            self.require(Kind::Quote, "write a literal import path followed by a closing quote")?;
+        }
+        self.require(Kind::Semicolon, "write ; after the import target")?;
         let span = self.span_from(start);
-        if &self.source[name.span(self.file).range()] == "ui" {
+        let name = &self.source[target.range()];
+        if name == "ui" {
             if let Some(first) = *local_ui {
                 self.diagnostics.push(
                     Diagnostic::new("E208", span, "ui is already in scope")
@@ -225,11 +234,11 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             *local_ui = Some(span);
             self.ast.ui.get_or_insert(span);
             self.ast.engine.get_or_insert(span);
-        } else if &self.source[name.span(self.file).range()] != "engine" {
-            if name.end as usize > self.imports_end {
+        } else if name != "engine" {
+            if target.end as usize > self.imports_end {
                 self.diagnostics.push(
-                    Diagnostic::new("E208", name.span(self.file), "unresolved local module").help(
-                        "place local imports at the start of the file and compile the entry file",
+                    Diagnostic::new("E208", target, "unresolved import").help(
+                        "place file and dependency imports at the start of the file and compile the entry file",
                     ),
                 );
             }

@@ -1,5 +1,5 @@
-use vehicle_models;
-use pedestrian_motion;
+use "./vehicle_models.ecs";
+use "./pedestrian_motion.ecs";
 
 // The westbound lane is 30.8 m from the centre of the double lot.
 // These are the tangent points of the two 3.2 m driveway turns.

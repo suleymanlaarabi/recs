@@ -515,6 +515,7 @@ pub struct Index {
     pub arrays: Vec<recs::ir::ArrayType>,
     /// The files linked after this buffer, in link order.
     pub imports: Vec<std::path::PathBuf>,
+    pub direct_imports: Vec<(Span, std::path::PathBuf)>,
 }
 
 impl Index {

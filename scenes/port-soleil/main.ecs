@@ -1,23 +1,23 @@
-use shopping;
-use pedestrian_motion;
-use vehicle_models;
-use canal;
-use navigation;
-use lighthouse;
-use clock;
-use ventilation;
-use windmill;
-use crane;
+use "./shopping.ecs";
+use "./pedestrian_motion.ecs";
+use "./vehicle_models.ecs";
+use "./canal.ecs";
+use "./navigation.ecs";
+use "./lighthouse.ecs";
+use "./clock.ecs";
+use "./ventilation.ecs";
+use "./windmill.ecs";
+use "./crane.ecs";
 use engine;
-use traffic_light;
-use ferris_wheel;
-use buildings;
-use streets;
-use districts;
-use gardens;
-use coast;
-use landmarks;
-use scene_settings;
+use "./traffic_light.ecs";
+use "./ferris_wheel.ecs";
+use "./buildings.ecs";
+use "./streets.ecs";
+use "./districts.ecs";
+use "./gardens.ecs";
+use "./coast.ecs";
+use "./landmarks.ecs";
+use "./scene_settings.ecs";
 
 mut entity_count: u32 = 0;
 
@@ -363,7 +363,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     fair : Fairground { position: {32, 0, 32} }
 }
 
-const CITY_GRID_SIDE = 2u32;
+const CITY_GRID_SIDE = 1u32;
 
 for x in 0..CITY_GRID_SIDE {
     for z in 0..CITY_GRID_SIDE {

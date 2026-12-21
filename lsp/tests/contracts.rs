@@ -41,6 +41,64 @@ fn source_completions(source: &str, snippets: bool) -> Vec<CompletionItem> {
     })
 }
 
+#[test]
+fn import_completion_and_definitions_follow_manifest_and_relative_paths() {
+    let root = std::env::temp_dir().join(format!("recs-lsp-imports-{}", std::process::id()));
+    let game = root.join("game");
+    let entry = game.join("main.ecs");
+    let library = root.join("shared physics.ecs");
+    let rules = game.join("sub/règles.ecs");
+    std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "").unwrap();
+    std::fs::write(&library, "struct Library()").unwrap();
+    std::fs::write(&rules, "struct Rules()").unwrap();
+    std::fs::write(root.join("recs.toml"), "[dependencies]\nphysics = \"shared physics.ecs\"").unwrap();
+
+    let items = |source: &str| {
+        let offset = source.find('§').unwrap() as u32;
+        let text = source.replace('§', "");
+        let lines = Lines::new(&text, Encoding::Utf16);
+        complete::complete(&complete::Request {
+            text: &text,
+            offset,
+            lines: &lines,
+            snippets: false,
+            path: Some(&entry),
+        })
+    };
+    for (source, label, expected) in [
+        ("use ph§ysics;", "physics", "physics"),
+        ("use §;", "physics", "physics"),
+        ("use §", "./sub/", "\"./sub/"),
+        ("use \"./sub/rè§gles.ecs\";", "./sub/règles.ecs", "\"./sub/règles.ecs\""),
+        ("use \"./sub/rè§", "./sub/règles.ecs", "\"./sub/règles.ecs\";"),
+        ("use \"../sha§", "../shared physics.ecs", "\"../shared physics.ecs\";"),
+    ] {
+        let item = items(source).into_iter().find(|item| item.label == label).unwrap_or_else(|| {
+            panic!("missing {label} for {source}")
+        });
+        assert_eq!(edit(&item, source).new_text, expected);
+        if label.contains('/') {
+            assert_eq!(item.filter_text.as_deref(), Some(expected.trim_end_matches(';')));
+        }
+    }
+    assert!(items("use physics;\nuse ph§").is_empty());
+    assert!(items("struct Scene()\nuse ph§").iter().all(|item| item.label != "physics"));
+    assert!(items("struct Scene()\nmut s = \"./sub/rè§\";").is_empty());
+
+    let source = "use physics;\nuse \"./sub/règles.ecs\";";
+    let ix = index::build(Some(&entry), source, None);
+    for (target, path) in [("physics", library), ("règles", rules)] {
+        let destination = nav::definition(&ix, source.find(target).unwrap() as u32);
+        assert!(matches!(destination, Some(Destination::Import(file, _)) if file == path));
+    }
+
+    std::fs::remove_file(root.join("recs.toml")).unwrap();
+    assert!(items("use ph§").is_empty());
+    assert!(items("use \"./sub/rè§").iter().any(|item| item.label == "./sub/règles.ecs"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn labels(case: &str) -> Vec<String> {
     completions(case, true).into_iter().map(|item| item.label).collect()
 }

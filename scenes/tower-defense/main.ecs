@@ -1,12 +1,12 @@
 use ui;
-use board;
-use enemies;
-use towers;
-use effects;
-use combat;
-use waves;
-use visuals;
-use hud;
+use "./board.ecs";
+use "./enemies.ecs";
+use "./towers.ecs";
+use "./effects.ecs";
+use "./combat.ecs";
+use "./waves.ecs";
+use "./visuals.ecs";
+use "./hud.ecs";
 
 state Game { Building, Playing, Paused, Victory, Defeat }
 phase Battle every 100ms after Update

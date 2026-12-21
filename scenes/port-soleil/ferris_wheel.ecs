@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 // Twelve loading stops per revolution. Use the same absolute phase for
 // the rim, level cabins and passengers, including after a long frame.

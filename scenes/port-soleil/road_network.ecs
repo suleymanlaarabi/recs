@@ -1,4 +1,4 @@
-use traffic_light;
+use "./traffic_light.ecs";
 
 // Directions run clockwise from east. The canal replaces row 6.
 enum Dir { East, South, West, North }

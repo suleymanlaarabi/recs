@@ -89,7 +89,13 @@ fn editor_index(source: &Source<'_>, linked: &Linked, cursor: Option<u32>) -> In
         return Index::default();
     };
     let hir = catch_unwind(AssertUnwindSafe(|| recs::check(source, &ast).0)).ok();
-    walk(source, &ast, hir.as_ref(), cursor, &linked.imports())
+    let mut ix = walk(source, &ast, hir.as_ref(), cursor, &linked.imports());
+    if let Some(program) = &linked.0 {
+        ix.direct_imports = program.direct_imports().iter()
+            .map(|(span, path)| (sp(*span), path.clone()))
+            .collect();
+    }
+    ix
 }
 
 fn walk(
@@ -1749,6 +1755,7 @@ impl<'a, 's> Walk<'a, 's> {
                 index,
                 start,
                 end,
+                partition,
                 body,
             } => {
                 let u32_ty = Type::Int {
@@ -1757,6 +1764,11 @@ impl<'a, 's> Walk<'a, 's> {
                 };
                 self.header_expr(start, u32_ty, true);
                 self.header_expr(end, u32_ty, true);
+                if let Some(args) = partition {
+                    for arg in args {
+                        self.expr(arg, Ctx::value(Type::Error));
+                    }
+                }
                 let mark = self.scope.len();
                 let scope = sp(self.ast.block(body).span);
                 self.declare_local(index, LocalKind::Let, scope, u32_ty);

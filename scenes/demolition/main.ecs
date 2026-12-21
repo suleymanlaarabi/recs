@@ -1,6 +1,6 @@
 use ui;
 use physique;
-use yard;
+use "./yard.ecs";
 
 const MUZZLE = Vec3 {0, 1.65, 12};
 const FLIGHT: f32 = 0.46;

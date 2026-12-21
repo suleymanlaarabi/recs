@@ -23,6 +23,14 @@ pub(super) enum Value {
 }
 
 impl Value {
+    fn append_text(&self, hir: &Hir, output: &mut String, ty: Type) {
+        use std::fmt::Write;
+        match self {
+            Self::Entity(handle) => write!(output, "{}", handle.0).unwrap(),
+            _ => eval::append(hir, output, self.scalar(), ty).unwrap(),
+        }
+    }
+
     fn scalar(&self) -> &Constant {
         match self {
             Self::Scalar(value) => value,
@@ -630,7 +638,7 @@ impl<'a> Machine<'a> {
             Operation::Print { input, newline } => {
                 let ty = self.hir.values[input.index()].ty;
                 let value = self.value(*input)?;
-                eval::append(self.hir, &mut self.stdout, value.scalar(), ty).unwrap();
+                value.append_text(self.hir, &mut self.stdout, ty);
                 if *newline {
                     self.stdout.push('\n');
                 }
@@ -641,7 +649,7 @@ impl<'a> Machine<'a> {
                 let hir = self.hir;
                 for (arg, value) in parts.clone().zip(self.arguments(parts.clone())?) {
                     let ty = hir.values[hir.operands[arg as usize].index()].ty;
-                    eval::append(hir, &mut text, value.scalar(), ty).unwrap();
+                    value.append_text(hir, &mut text, ty);
                 }
                 Value::Scalar(Constant::String(text.into()))
             }

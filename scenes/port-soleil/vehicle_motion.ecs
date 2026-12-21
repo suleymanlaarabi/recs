@@ -1,4 +1,4 @@
-use traffic;
+use "./traffic.ecs";
 
 const CITY_SCALE: f32 = 0.36;
 const DETAIL_COUNT = 96u32;

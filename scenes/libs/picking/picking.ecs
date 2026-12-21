@@ -1,0 +1,108 @@
+use "./pointer.ecs";
+use "../spatial/spatial.ecs";
+use "./raycast.ecs";
+
+tag Pickable()
+phase Picking before Update
+query PickTargets(id: entity, Pickable, Transform3d) {
+    local leaf: u32 = PHY_END;
+}
+mut pickLeaves: Buffer<u32> = [];
+// Membership exit has no query row. Chain stable leaves by owner so a
+// single despawn never has to scan the entire scene.
+mut pickBuckets: Buffer<u32> = [];
+
+fn pickLink(node: u32) {
+    let bucket = hash(spatialOwner[node]) % pickBuckets.count;
+    phyTree[node].head = pickBuckets[bucket];
+    pickBuckets[bucket] = node;
+}
+
+fn pickRelease(node: u32) {
+    let bucket = hash(spatialOwner[node]) % pickBuckets.count;
+    mut link = pickBuckets[bucket];
+    if link == node { pickBuckets[bucket] = phyTree[node].head; }
+    else {
+        while phyTree[link].head != node { link = phyTree[link].head; }
+        phyTree[link].head = phyTree[node].head;
+    }
+    phyDetach(PICK_TREE,node);
+    let last = pickLeaves.count-1;
+    let slot = phyTree[node].row;
+    let moved = pickLeaves[last];
+    pickLeaves[slot] = moved;
+    phyTree[moved].row = slot;
+    pickLeaves.truncate(last);
+    phyFree.push(node);
+}
+
+fn pickShape(id: entity, t: Transform3d) -> Collider {
+    if let c = id[Collider] { return copy(c); }
+    return cuboid(phyAbs(t.scale));
+}
+
+fn pickSync(id: entity) {
+    let i = PickTargets.index(id);
+    if i == PHY_END { return; }
+    if let t = id[Transform3d] {
+        let c = pickShape(id,copy(t));
+        let ext = spatialExtent(phyUnit(t.rotation),spatialHalf(c),c.radius);
+        let box = PhyBox {t.position-ext,t.position+ext};
+        mut node = PickTargets.leaf[i];
+        let body = SpatialBodies.index(id);
+        if body != PHY_END {
+            let shared = SpatialBodies.node[body];
+            if shared != PHY_END {
+                let b = phyTree[shared].box;
+                // Interpolation may put a fast body outside its simulation bounds.
+                if box.lo.x >= b.lo.x && box.lo.y >= b.lo.y && box.lo.z >= b.lo.z
+                    && box.hi.x <= b.hi.x && box.hi.y <= b.hi.y && box.hi.z <= b.hi.z {
+                    if node != PHY_END { pickRelease(node); PickTargets.leaf[i] = PHY_END; }
+                    return;
+                }
+            }
+        }
+        if node == PHY_END {
+            node = phyAllocate(id);
+            PickTargets.leaf[i] = node;
+            phyTree[node].row = pickLeaves.count;
+            if pickLeaves.count >= pickBuckets.count {
+                let capacity = max(PickTargets.count,max(16u32,pickBuckets.count*2));
+                pickBuckets.clear();
+                pickBuckets.reserve(capacity);
+                while pickBuckets.count < capacity { pickBuckets.push(PHY_END); }
+                mut k: u32 = 0;
+                while k < pickLeaves.count { pickLink(pickLeaves[k]); k += 1; }
+            }
+            pickLink(node);
+            pickLeaves.push(node);
+        } else {
+            let b = phyTree[node].box;
+            if box.lo.x == b.lo.x && box.lo.y == b.lo.y && box.lo.z == b.lo.z
+                && box.hi.x == b.hi.x && box.hi.y == b.hi.y && box.hi.z == b.hi.z { return; }
+            phyDetach(PICK_TREE,node);
+        }
+        phyInsert(PICK_TREE,node,box);
+    }
+}
+
+on leave PickTargets(id) as PickRemoved in Picking before PickAdded {
+    if pickBuckets.count > 0 {
+        mut node = pickBuckets[hash(id) % pickBuckets.count];
+        while node != PHY_END {
+            if spatialOwner[node] == id { pickRelease(node); break; }
+            node = phyTree[node].head;
+        }
+    }
+}
+on enter PickTargets(id) as PickAdded in Picking before IndexPicks { pickSync(id); }
+on SpatialBodyChanged(e) in Picking before IndexPicks { pickSync(e.target); }
+query PickColliders(id: entity, Pickable, Collider, Transform3d)
+on leave PickColliders(id) in Picking before IndexPicks { pickSync(id); }
+mut pickInitial = true;
+system IndexPicks in Picking {
+    // Initial membership already supplied every transform and collider.
+    for id: entity, Pickable, t: changed Transform3d { if !pickInitial { pickSync(id); } }
+    for id: entity, Pickable, c: changed Collider { if !pickInitial { pickSync(id); } }
+    pickInitial = false;
+}

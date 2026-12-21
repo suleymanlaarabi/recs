@@ -1,0 +1,3 @@
+[dependencies]
+physique = "scenes/libs/physique/physique.ecs"
+picking = "scenes/libs/picking/picking.ecs"

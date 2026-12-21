@@ -1,5 +1,5 @@
-use floating;
-use drawbridge;
+use "./floating.ecs";
+use "./drawbridge.ecs";
 
 // Each direction has 12 crossings and a 12-second turn outside the seawall.
 // Four departures are staggered by a quarter of the 312-second round trip.

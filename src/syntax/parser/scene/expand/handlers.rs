@@ -18,40 +18,86 @@ struct EventRoute {
 
 impl<T: TokenStream> Parser<'_, T> {
     // Fixed owners need only a handle comparison. A handler in a template
-    // shares one private tag and one body across all its instances.
+    // shares one private component and one body across all its instances.
     pub(super) fn collect_handlers(
         &mut self,
         expansion: &mut Expansion,
         scene: &Scene,
         owner: Name,
-        shared: bool,
+        bindings: Option<&Bindings>,
         entries: &mut Vec<Entry>,
     ) {
         if scene.handlers.is_empty() {
             return;
         }
-        let owner = if shared {
+        let owner = if let Some(bindings) = bindings {
             let span = scene.name.span;
-            if let Some(&tag) = expansion.tags.get(&span) {
-                entries.push(Entry {
-                    span,
-                    key: WorldKey::Component(tag),
-                    value: None,
-                });
-                return;
-            }
-            let tag = self.fresh(span);
-            expansion.tags.insert(span, tag);
-            self.ast.declarations.push(Node {
-                span,
-                kind: Decl::Tag { name: tag },
+            let existing = expansion.handler_components.get(&span).copied();
+            let (component, fields) = existing.unwrap_or_else(|| {
+                let name = self.fresh(span);
+                // Replace the routing tag with a record, keeping a single
+                // membership probe and one copy of each captured argument.
+                let fields: Vec<_> = self
+                    .ast
+                    .fields(scene.params)
+                    .iter()
+                    .copied()
+                    .filter(|param| {
+                        scene.handlers.iter().any(|h| {
+                            self.ast
+                                .fields(h.captures)
+                                .iter()
+                                .any(|f| f.name.symbol == param.name.symbol)
+                        })
+                    })
+                    .map(|f| Field {
+                        default: None,
+                        constant: false,
+                        ..f
+                    })
+                    .collect();
+                let fields = self.ast.fields.store(fields);
+                let kind = if self.ast.fields(fields).is_empty() {
+                    Decl::Tag { name }
+                } else {
+                    Decl::Struct { name, fields }
+                };
+                self.ast.declarations.push(Node { span, kind });
+                expansion.handler_components.insert(span, (name, fields));
+                (name, fields)
             });
+            let value = if self.ast.fields(fields).is_empty() {
+                None
+            } else {
+                let values: Vec<_> = self
+                    .ast
+                    .fields(fields)
+                    .iter()
+                    .filter_map(|f| {
+                        bindings.get(&f.name.symbol).map(|&value| ValueField {
+                            name: Some(f.name),
+                            value,
+                        })
+                    })
+                    .collect();
+                let fields = self.ast.values.store(values);
+                Some(self.node(
+                    span,
+                    Expr::Record {
+                        ty: Some(component),
+                        fields,
+                    },
+                ))
+            };
             entries.push(Entry {
                 span,
-                key: WorldKey::Component(tag),
-                value: None,
+                key: WorldKey::Component(component),
+                value,
             });
-            HandlerOwner::Template(tag)
+            if existing.is_some() {
+                return;
+            }
+            HandlerOwner::Template(component)
         } else {
             HandlerOwner::Fixed(owner)
         };
@@ -153,6 +199,21 @@ impl<T: TokenStream> Parser<'_, T> {
                     },
                 ));
             }
+            let storage = self.fresh(span);
+            for param in self.ast.fields(handler.captures).to_vec() {
+                let name = param.name;
+                let base = self.node(name.span, Expr::Name(storage));
+                let value = self.node(name.span, Expr::Member { base, field: name });
+                body.push(self.handler_stmt(
+                    name.span,
+                    Stmt::Bind {
+                        mutable: false,
+                        name,
+                        ty: None,
+                        value,
+                    },
+                ));
+            }
             body.push(self.handler_stmt(span, Stmt::Block(handler.body)));
             let body = self.handler_block(span, body);
             match owner {
@@ -165,8 +226,8 @@ impl<T: TokenStream> Parser<'_, T> {
                         },
                     );
                     let condition = Condition::Let {
-                        binding: self.fresh(span),
-                        borrow: None,
+                        binding: storage,
+                        borrow: Some(PassMode::Shared),
                         value,
                     };
                     route.shared.push(self.handler_stmt(

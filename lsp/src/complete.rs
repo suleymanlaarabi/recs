@@ -5,6 +5,7 @@
 //! the cursor provide context when the parser cannot recover a declaration.
 
 pub(crate) mod animation;
+mod imports;
 
 use std::collections::HashMap;
 
@@ -39,6 +40,9 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     if !text.is_char_boundary(offset as usize) {
         return Vec::new();
     }
+    if let Some(items) = imports::complete(request, &source, offset) {
+        return items;
+    }
     let tokens = recs::syntax::tokens(&source);
     if in_comment_or_string(text, offset, &tokens) {
         return Vec::new();
@@ -69,7 +73,6 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     };
     let mut c = Collector {
         ix: &ix,
-        path: request.path,
         text: &patched,
         offset,
         completion,
@@ -508,7 +511,6 @@ struct Item {
 
 struct Collector<'a> {
     ix: &'a Index,
-    path: Option<&'a std::path::Path>,
     text: &'a str,
     offset: u32,
     completion: &'a Completion,
@@ -671,63 +673,21 @@ impl Collector<'_> {
             return false;
         };
         let tokens = recs::syntax::tokens(&source);
-        let tokens = &tokens[..tokens.len() - 1];
-        tokens.len() % 3 == 0
-            && tokens.chunks(3).all(|t| {
-                t[0].kind == K::Name
-                    && &self.text[t[0].start as usize..t[0].end as usize] == "use"
-                    && t[1].kind == K::Name
-                    && t[2].kind == K::Semicolon
-            })
+        let imports = recs::syntax::imports(&source);
+        tokens.len() == 1 || imports.last().is_some_and(|import| {
+            tokens.get(tokens.len().saturating_sub(2))
+                .is_some_and(|token| token.kind == K::Semicolon && token.start >= import.span.end)
+                && tokens.iter().rev().nth(2).is_some_and(|token| token.end == import.span.end)
+        })
     }
 
-    /// The engine modules and the sibling files not imported yet.
+    /// The built-in modules may also be imported after declarations.
     fn imports(&mut self) {
-        let Ok(source) = Source::new(FileId(0), "", self.text) else {
-            return;
-        };
-        let tokens = recs::syntax::tokens(&source);
-        let imported: Vec<&str> = tokens
-            .windows(3)
-            .filter(|w| {
-                w[0].kind == K::Name
-                    && &self.text[w[0].start as usize..w[0].end as usize] == "use"
-                    && w[1].kind == K::Name
-                    && w[2].kind == K::Semicolon
-                    // The directive being edited does not count.
-                    && !(w[1].start <= self.offset && self.offset <= w[1].end)
-            })
-            .map(|w| &self.text[w[1].start as usize..w[1].end as usize])
-            .collect();
-        let directive = self.text[..self.completion.span.start as usize]
-            .trim_end()
-            .strip_suffix("use")
-            .map_or(0, str::len);
-        // Local modules are imported before any other declaration.
-        let path = self.path.filter(|_| self.in_imports(directive));
-        let own = path.and_then(|path| path.file_stem()).and_then(|stem| stem.to_str());
-        let mut modules: Vec<(String, &str, i32)> =
-            vec![("engine".into(), "engine", 990), ("ui".into(), "engine with UI", 980)];
-        if let Some(entries) = path.and_then(|path| std::fs::read_dir(path.parent()?).ok()) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().is_some_and(|ext| ext == "ecs")
-                    && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
-                    && Some(stem) != own
-                {
-                    modules.push((stem.to_owned(), "local module", 900));
-                }
-            }
-        }
         let semicolon = self.followed_by(';');
-        for (name, description, score) in modules {
-            if imported.contains(&name.as_str()) {
-                continue;
-            }
-            let insert = (!semicolon).then(|| format!("{name};"));
+        for (name, description, score) in [("engine", "engine", 990), ("ui", "engine with UI", 980)] {
             let item = self.add(name, CompletionItemKind::MODULE, score);
             item.description = Some(description.into());
-            item.insert = insert;
+            item.insert = (!semicolon).then(|| format!("{name};"));
         }
     }
 

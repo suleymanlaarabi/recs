@@ -1,6 +1,6 @@
-use footpaths;
-use vehicle_motion;
-use ferris_wheel;
+use "./footpaths.ecs";
+use "./vehicle_motion.ecs";
+use "./ferris_wheel.ecs";
 
 struct Circuit(route: WalkRoute, count: u32, at: Vec2, first: entity = road_end,
                last: entity = road_end, placed: u32 = 0, nodes: [entity; Dir] = [road_end; 4])

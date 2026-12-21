@@ -2,7 +2,8 @@
 ; by what they resolve to (semantic tokens).
 
 (identifier) @variable
-(use_directive "use" @keyword module: (identifier) @namespace)
+(use_directive "use" @keyword)
+(use_directive module: (identifier) @namespace)
 
 ; ----- declarations ----------------------------------------------------------
 

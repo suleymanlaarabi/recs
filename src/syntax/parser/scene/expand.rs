@@ -20,7 +20,7 @@ struct Expansion {
     prefabs: HashMap<Symbol, Rc<Scene>>,
     paths: HashMap<(Symbol, Symbol), Name>,
     handlers: Vec<(SceneHandler, HandlerOwner)>,
-    tags: HashMap<Span, Name>,
+    handler_components: HashMap<Span, (Name, List<Field>)>,
     parent: Option<Name>,
     active: Vec<Symbol>,
     count: usize,
@@ -673,7 +673,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 Self::overlay(&mut inherited, entries);
             }
-            self.collect_handlers(expansion, &prefab, root, true, &mut instance.entries);
+            self.collect_handlers(
+                expansion,
+                &prefab,
+                root,
+                Some(&bindings),
+                &mut instance.entries,
+            );
             if !prefab.children.is_empty() {
                 let mut bindings = bindings;
                 // `self` in a prefab's descendants names the instance root.
@@ -1138,7 +1144,13 @@ impl<T: TokenStream> Parser<'_, T> {
             || !expansion.active.is_empty()
             || !scope.bindings.is_empty()
             || expansion.in_set;
-        self.collect_handlers(expansion, scene, name, shared, &mut instance.entries);
+        self.collect_handlers(
+            expansion,
+            scene,
+            name,
+            shared.then_some(&scope.bindings),
+            &mut instance.entries,
+        );
         let mut kind = ParentKind::Other;
         if self.ast.ui.is_some() {
             let mut cursor = base;
@@ -2151,7 +2163,8 @@ impl<T: TokenStream> Parser<'_, T> {
         let root_name = root.name;
         // Short constructors are already cheaper to emit inline.
         #[cfg(feature = "native")]
-        let batch_candidate = !self.partial && constructor.params.is_empty() && entities.len() >= 16;
+        let batch_candidate =
+            !self.partial && constructor.params.is_empty() && entities.len() >= 16;
         if entities.len() == 1 && constructor.params.is_empty() && constructor.statements.is_empty()
         {
             let entries = self.ast.entries.store(root.entries.iter().copied());

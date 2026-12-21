@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 // A bridge root drives its parts with its lift, in seconds of the 0..4
 // reservation ramp. The deck rises over its last three seconds.

@@ -1,13 +1,14 @@
 use ui;
 use physique;
+use picking;
 
-const LAYERS: u32 = 120;
+const LAYERS: u32 = 60;
 const BLOCK_COUNT: u32 = LAYERS * (LAYERS + 1u32) / 2u32;
 const BLOCK_W: f32 = 1.04;
 const BLOCK_H: f32 = 1.0;
 const BLOCK_D: f32 = 1.15;
 const GAP: f32 = 0.04;
-const BALL_SPEED: f32 = 38.0;
+const BALL_SPEED: f32 = 58.0;
 const BALL_RADIUS: f32 = 0.6;
 const BALL_MASS: f32 = 12.0;
 const KEY_F: u16 = 9u16;
@@ -29,7 +30,6 @@ struct Block(origin: Vec3, counted: bool = false)
 mut yaw: f32 = 24deg;
 mut pitch: f32 = -10deg;
 mut camera_drag = false;
-mut shots: u32 = 0;
 mut shoot_cooldown: f32 = 0;
 
 sun : DirectionalLight {
@@ -40,7 +40,7 @@ sun : DirectionalLight {
     ambient: 0.42
 }
 
-ground : PhysicsBox(at: {0, -0.5, 0}, size: {240, 1, 240}, kind: BodyType.Static) {
+ground : PhysicsBox(at: {0, -0.5, 0}, size: {500, 1, 500}, kind: BodyType.Static) {
     friction: 0.85
     color: #5f7482
 }
@@ -65,8 +65,25 @@ screen : Window {
 
 prefab Brick(at: Vec3, paint: Color) : PhysicsBox(at: at, size: {BLOCK_W, BLOCK_H, BLOCK_D}, mass: 1.0) {
     Block: {at}
+    Pickable
     friction: 0.75
     color: paint
+
+    on PointerClick {
+        println("{self}");
+    }
+
+    on PointerEnter {
+        if let color = self[Color] {
+            color = Color {255, 255, 255};
+        }
+    }
+
+    on PointerLeave {
+        if let color = self[Color] {
+            color = paint;
+        }
+    }
 }
 
 prefab Pyramid : Spatial {
@@ -95,7 +112,6 @@ prefab Ball(at: Vec3, speed: Vec3) : PhysicsBall(at: at, radius: BALL_RADIUS, ve
 fn rebuild() {
     for id: entity, RoundPiece { despawn_tree(id); }
     spawn Pyramid {};
-    shots = 0u32;
     shoot_cooldown = 0;
 }
 
@@ -143,11 +159,10 @@ system FlyAndShoot {
             pose.position += rotation_y(yaw) * motion * speed;
         }
 
-        if shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_pressed(KEY_F)) {
+        if shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_down(KEY_F)) {
             let forward = pose.rotation * Vec3 {0, 0, -1};
             spawn Ball(at: pose.position + forward * 1.6, speed: forward * BALL_SPEED) {};
-            shots += 1u32;
-            shoot_cooldown = 0.14;
+            shoot_cooldown = 0.05;
         }
     }
 }

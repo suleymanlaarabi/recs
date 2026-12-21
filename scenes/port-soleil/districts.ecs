@@ -1,8 +1,8 @@
-use swimming;
+use "./swimming.ecs";
 use engine;
-use leisure;
-use football;
-use basketball;
+use "./leisure.ecs";
+use "./football.ecs";
+use "./basketball.ecs";
 
 // Sports courts, plazas and the city districts.
 // Tangent segments keep the paint thin at every radius.

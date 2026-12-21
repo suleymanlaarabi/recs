@@ -1,4 +1,4 @@
-use leisure;
+use "./leisure.ecs";
 
 struct Possession(offset: f32, index: u32 = 0, t: f32 = 0, direction: f32 = 1, ball: Vec3 = Vec3 {0,0,0})
 struct Hooper(team: f32, lane: u32, stride: f32 = 0, control: f32 = 0, push: f32 = 0, shoot: f32 = 0, block: f32 = 0)

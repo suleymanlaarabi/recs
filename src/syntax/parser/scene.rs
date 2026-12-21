@@ -34,6 +34,7 @@ pub struct Scene {
 #[derive(Clone, Copy)]
 pub struct SceneHandler {
     pub event: Name,
+    pub captures: List<Field>,
     pub binding: Option<Name>,
     pub body: BlockId,
 }
@@ -207,8 +208,25 @@ impl<T: TokenStream> Parser<'_, T> {
                     } else {
                         None
                     };
+                    let start = p.ast.expressions.len();
                     let body = p.block()?;
+                    // Only retain parameters referenced by this handler. The event
+                    // binding and self take precedence over prefab arguments.
+                    let captures: Vec<_> = p
+                        .ast
+                        .fields(params)
+                        .iter()
+                        .copied()
+                        .filter(|param| {
+                            !p.is(param.name, "self")
+                            && binding.is_none_or(|b| b.symbol != param.name.symbol)
+                            && p.ast.expressions[start..].iter().any(|expr| {
+                                matches!(expr.kind, Expr::Name(n) if n.symbol == param.name.symbol)
+                            })
+                        })
+                        .collect();
                     handlers.push(SceneHandler {
+                        captures: p.ast.fields.store(captures),
                         event,
                         binding,
                         body,

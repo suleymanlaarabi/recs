@@ -1,4 +1,4 @@
-use floating;
+use "./floating.ecs";
 
 // Four cubic arcs form a rounded coastal circuit. Invert arc length with
 // a symmetric quarter-arc approximation baked for the common 2:1 ellipse.

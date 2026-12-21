@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 // World wind is sampled once, including the slow change of bearing.
 mut wind_speed: f32 = 6;

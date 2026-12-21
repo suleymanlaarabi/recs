@@ -1,4 +1,4 @@
-use residents;
+use "./residents.ecs";
 
 // Seat coordinates are the top of the cushion. Fixed legs and a shared
 // shoulder pivot keep seated crowds out of the walking and skeleton queries.

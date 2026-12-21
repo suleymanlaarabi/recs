@@ -1,24 +1,11 @@
-use broadphase;
+use "../spatial/spatial.ecs";
+use "./broadphase.ecs";
 use engine;
-use solver;
-use events;
-use collision;
-use islands;
-use support;
-
-// World space, metres, kg, radians, seconds. Forces last one physics step.
-enum BodyType { Dynamic, Static, Kinematic }
-struct RigidBody(
-    kind: BodyType = BodyType.Dynamic,
-    position: Vec3 = Vec3 {}, rotation: Quat = Quat {},
-    velocity: Vec3 = Vec3 {}, angular: Vec3 = Vec3 {},
-    mass: f32 = 1, gravity_scale: f32 = 1,
-    force: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {}
-)
-struct Collider(half: Vec3, radius: f32 = 0, friction: f32 = 0.6,
-                restitution: f32 = 0, sensor: bool = false)
-const fn cuboid(size: Vec3) -> Collider { return Collider {half: size * 0.5}; }
-const fn sphere(radius: f32) -> Collider { return Collider {Vec3 {radius, radius, radius}, radius}; }
+use "./solver.ecs";
+use "./events.ecs";
+use "./collision.ecs";
+use "./islands.ecs";
+use "./support.ecs";
 
 prefab PhysicsBox(at: Vec3, size: Vec3, kind: BodyType = BodyType.Dynamic, mass: f32 = 1) : Cube {
     position: at
@@ -58,7 +45,6 @@ const PHY_STEPS: u32 = 4;
 const PHY_REST_SPEED2: f32 = 0.0009; // 3 cm/s at the body extremities
 phase Physics every 16666667ns after Update
 
-const PHY_END: u32 = 4294967295;
 struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {},
              c: Collider = Collider {Vec3 {}}, extent: Vec3 = Vec3 {},
              inv: f32 = 0, inertia: Vec3 = Vec3 {})
@@ -124,11 +110,6 @@ fn phyInertia(h: Vec3, radius: f32, inv: f32) -> Vec3 {
     }
     let d = phyMul(h, h);
     return Vec3 {3*inv/(d.y+d.z), 3*inv/(d.x+d.z), 3*inv/(d.x+d.y)};
-}
-fn phyUnit(q: Quat) -> Quat {
-    let l = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
-    if l < 0.000001 { return Quat {}; }
-    return Quat {q.x/l, q.y/l, q.z/l, q.w/l};
 }
 // RECS keeps a sparse change cursor per query. Even idle worlds observe
 // external impulses, teleports, collider edits and structural departures.
@@ -208,7 +189,7 @@ fn phyStep(dt: f32, departed: bool, globalWake: bool) {
             if let c = id[Collider] {
                 let old = Bodies.proxy[row];
                 let ready = Bodies.ready[row];
-                let h = if c.radius > 0 { Vec3 {c.radius, c.radius, c.radius} } else { c.half };
+                let h = spatialHalf(copy(c));
                 if c.radius < 0 || min(h.x, min(h.y, h.z)) <= 0 || (b.kind == BodyType.Dynamic && b.mass <= 0) {
                     println("Physique requires positive size and dynamic mass");
                     stop;
@@ -240,10 +221,7 @@ fn phyStep(dt: f32, departed: bool, globalWake: bool) {
                     || Bodies.gravityScale[row] != b.gravity_scale;
                 mut extent = old.extent;
                 if !ready || shapeChanged || !phySameRotation(Bodies.boundsRotation[row], q) {
-                    extent = h;
-                    if c.radius == 0 {
-                        extent = phyAbs(q * Vec3 {h.x, 0, 0}) + phyAbs(q * Vec3 {0, h.y, 0}) + phyAbs(q * Vec3 {0, 0, h.z});
-                    }
+                    extent = spatialExtent(q,h,c.radius);
                     Bodies.boundsRotation[row] = q;
                 }
                 mut inertia = Vec3 {};

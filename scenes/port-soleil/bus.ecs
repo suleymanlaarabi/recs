@@ -1,4 +1,4 @@
-use road_network;
+use "./road_network.ecs";
 
 struct Service(line: i32, wait: f32 = 0, dwell: f32 = 0, served: bool = false)
 struct Station(x: i32, z: i32, dir: Dir, line: i32, last: f64 = -300)

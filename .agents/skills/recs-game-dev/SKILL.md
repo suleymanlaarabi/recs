@@ -60,7 +60,7 @@ Before coding, sketch: components/tags (with units), relations, and each system'
 ## 2. Language essentials
 
 ```ecs
-use engine;                      // or `use ui;` (UI + engine), `use physique;` (physics + engine). Sibling: `use rules;`
+use engine;                      // or `use ui;` (UI + engine), `use physique;` (physics + engine). Sibling: `use "./rules.ecs";`
 struct Health(value: u32 = 100, max: u32 = 100)   // component/record; fields without defaults are required
 tag Player()                                      // zero-size marker
 enum Mode { Idle, Chase, Flee }                   // 1 byte; `Mode.Chase`, checked `as` casts

@@ -1,6 +1,6 @@
-use bus;
-use traffic_light;
-use drawbridge;
+use "./bus.ecs";
+use "./traffic_light.ecs";
+use "./drawbridge.ecs";
 
 struct Departure(x: i32, z: i32, dir: Dir)
 struct Driver(half: f32, cruise: f32, power: f32, seed: u32 = 0, reaction: u8 = 0, spacing: f32 = 0)

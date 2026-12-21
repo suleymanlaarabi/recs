@@ -200,7 +200,7 @@ fn persistent_contacts_survive_sleep_and_row_changes_until_separation() {
     fs::write(
         fixture.0.join("game/main.ecs"),
         r#"
-use physique;
+use "../libs/physique/physique.ecs";
 tag Charge()
 sensor { RigidBody: {kind: BodyType.Static, position: {10,0,0}} Collider: {half: {1,1,1}, sensor: true} }
 probe { RigidBody: {kind: BodyType.Kinematic, position: {9.9,0,0}} Collider: sphere(0.5) }
@@ -419,7 +419,7 @@ fn sliding_box_refreshes_corner_offsets_and_depth() {
     )
     .unwrap();
     fs::write(fixture.0.join("game/main.ecs"), r#"
-use physique;
+use "../libs/physique/physique.ecs";
 floorBody { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}, sensor: true} }
 slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
 mut frames: u32 = 0;
@@ -465,7 +465,7 @@ fn pivoting_box_reclips_before_the_opposite_corners_sink() {
     fs::write(
         fixture.0.join("game/main.ecs"),
         r#"
-use physique;
+use "../libs/physique/physique.ecs";
 floorBody : PhysicsBox(at: {0,-0.5,0}, size: {240,1,240}, kind: BodyType.Static) {}
 box { RigidBody: {position: {0,2,0}, rotation: rotation_euler(0,0,0.3)}
       Collider: {half: {0.52,0.5,0.575}} }
@@ -509,7 +509,7 @@ fn overflow_colors_reuse_the_same_destination_row() {
     fs::write(
         fixture.0.join("game/main.ecs"),
         r#"
-use physique;
+use "../libs/physique/physique.ecs";
 hub { RigidBody: {velocity: {0,0,0.2}, gravity_scale: 0} Collider: {half: {40,0.5,0.5}} }
 for i in 0..70 {
     PhysicsBox(at: {i as f32 - 35, -1, 0}, size: {0.5,1,1}, kind: BodyType.Static) {}
@@ -540,7 +540,7 @@ fn candidate_survives_tight_separation_and_recycled_rows() {
     fs::write(
         fixture.0.join("game/main.ecs"),
         r#"
-use physique;
+use "../libs/physique/physique.ecs";
 prefab Probe {
     RigidBody: {kind: BodyType.Kinematic, position: {0.99,0,0}}
     Collider: sphere(0.5)
@@ -584,7 +584,7 @@ fn off_center_load_uses_compressive_support_until_removal() {
     fs::write(
         fixture.0.join("game/main.ecs"),
         r#"
-use physique;
+use "../libs/physique/physique.ecs";
 base : PhysicsBox(at: {0,-0.5,0}, size: {2,1,2}, kind: BodyType.Static) {}
 plate : PhysicsBox(at: {0,0.5,0}, size: {2,1,2}) {}
 weight : PhysicsBox(at: {0.75,1.625,0.75}, size: {0.25,1.25,0.25}, mass: 10) {}
@@ -611,5 +611,203 @@ system Check in Physics after SyncPhysics {
     assert_eq!(
         stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "2", "--tick-period", "16666667ns"])),
         b"rest 0\nfall 2\n"
+    );
+}
+
+#[test]
+fn picking_shares_physics_leaves_and_tracks_removals() {
+    let fixture = physics_fixture("test-picking");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use "../libs/physique/physique.ecs";
+use "../libs/picking/picking.ecs";
+ball : PhysicsBall(at: {0,0,-6}, radius: 1, kind: BodyType.Static) { Pickable }
+nearBox : Cube { Pickable position: {0,0,-2} RenderLayers: {2} }
+for i in 0..30 { Cube { Pickable position: {i as f32 + 3,0,-2} } }
+mut frame: u32 = 0;
+system Check {
+    frame += 1;
+    let h = raycast(Vec3 {},Vec3 {0,0,-2},20);
+    let far = raycastLayers(Vec3 {},Vec3 {0,0,-1},0,20,1);
+    println("{frame} {pickLeaves.count} {phyLeaves.count} {h.target == nearBox} {h.distance} {far.target == ball} {far.distance} {h.normal.z}");
+    if frame == 1 { nearBox.remove(Pickable); }
+    if frame == 2 { nearBox.add(Pickable); }
+    if frame == 3 {
+        if let t = nearBox[Transform3d] { t.position.x = 9; }
+        ball.remove(RigidBody);
+    }
+    if frame == 4 { despawn ball; }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "5",
+            "--tick-period",
+            "17ms",
+        ])),
+        b"1 32 0 true 1.5 true 5 1\n2 30 1 false 5 true 5 1\n3 31 1 true 1.5 true 5 1\n4 32 0 false 5 true 5 1\n5 31 0 false 20 false 20 0\n"
+    );
+}
+
+#[test]
+fn picking_viewport_click_drag_and_focus_loss() {
+    let fixture = physics_fixture("pointertest-picking");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use "../libs/picking/picking.ecs";
+targetBox : Cube {
+    Pickable
+    position: {0,0,-5}
+    on PointerClick(e) { println("clicked {e.distance}"); }
+}
+mut entered: u32 = 0;
+mut left: u32 = 0;
+mut downs: u32 = 0;
+mut ups: u32 = 0;
+mut starts: u32 = 0;
+mut drags: u32 = 0;
+mut ends: u32 = 0;
+mut cancels: u32 = 0;
+on PointerEnter(e) { entered += 1; }
+on PointerLeave(e) { left += 1; }
+on PointerDown(e) { downs += 1; }
+on PointerUp(e) { ups += 1; }
+on PointerDragStart(e) { starts += 1; }
+on PointerDrag(e) { drags += 1; }
+on PointerDragEnd(e) { ends += 1; }
+on PointerCancel(e) { cancels += 1; }
+system Check in Picking after IndexPicks {
+    let center = Vec2 {600,200};
+    let size = WindowSize {400,200,800,400};
+    let view = View {x: 0.5,width: 0.5};
+    let h = pointerRay(center,size,view,Transform3d {},Camera3d {});
+    let miss = pointerRay(Vec2 {100,200},size,view,Transform3d {},Camera3d {});
+    mut s = PointerState {RayHit {noPick,0},noPick,RayHit {noPick,0},noPick};
+    pointerStep(noPick,noPick,h,center,false,true,1,true,&mut s);
+    pointerStep(noPick,noPick,h,center,false,true,1,false,&mut s);
+    pointerStep(noPick,noPick,miss,Vec2 {},true,true,0,true,&mut s);
+    pointerStep(noPick,noPick,h,center,false,true,1,false,&mut s);
+    pointerStep(noPick,noPick,miss,center,false,false,0,false,&mut s);
+}
+system Report in Shutdown {
+    println("{entered} {left} {downs} {ups} {starts} {drags} {ends} {cancels}");
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "1",
+            "--tick-period",
+            "17ms",
+        ])),
+        b"clicked 4.5\n2 2 3 2 1 1 1 1\n"
+    );
+}
+
+#[test]
+fn picking_tracks_fast_interpolated_bodies_outside_simulation_bounds() {
+    let fixture = physics_fixture("interpolated-picking");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use "../libs/picking/picking.ecs";
+use "../libs/physique/physique.ecs";
+ball : PhysicsBall(at: {0,0,-6}, radius: 0.25, velocity: {120,0,0}) {
+    Pickable
+    gravity_scale: 0
+}
+// Force traversal through a branch. A lone root bypasses the slab test.
+for i in 0..15 {
+    PhysicsBox(at: {i as f32 * 3,30,-6},size: {1,1,1},kind: BodyType.Static) {}
+}
+system Check {
+    if let t = ball[Transform3d] {
+        let h = raycast(Vec3 {t.position.x,0,0},Vec3 {0,0,-1},10);
+        println("{h.target == ball} {h.distance}");
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "6",
+            "--tick-period",
+            "17ms",
+        ])),
+        b"true 5.75\n".repeat(6)
+    );
+}
+
+#[test]
+fn prefab_pointer_handlers_restore_each_instances_paint() {
+    let fixture = physics_fixture("prefab-paint");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use "../libs/picking/picking.ecs";
+prefab Brick(at: Vec3, paint: Color = #110000) : Cube {
+    Pickable
+    position: at
+    color: paint
+    on PointerClick(e) { println("{self} {e.target}"); }
+    on PointerEnter(e) {
+        if let color = e.target[Color] { color = Color {255,255,255}; }
+    }
+    on PointerLeave(e) {
+        if let color = e.target[Color] { color = paint; }
+    }
+}
+first : Brick(at: {}) {}
+mut second: entity = noPick;
+mut frame: u32 = 0;
+system Create in Startup {
+    let tint = Color {34,0,0};
+    second = spawn Brick(at: {1,0,0}, paint: tint) {};
+}
+system Check in Picking {
+    if frame == 0 {
+        emit PointerClick(first,noPick,noPick,Vec2 {},1,Vec3 {},Vec3 {},0);
+        emit PointerEnter(first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+        emit PointerEnter(second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+    } else {
+        if let a = first[Color] { println("{a.r}"); }
+        if let b = second[Color] { println("{b.r}"); }
+        emit PointerLeave(second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+        emit PointerLeave(first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+    }
+    frame += 1;
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "3",
+            "--tick-period",
+            "17ms",
+        ])),
+        b"4294967296 4294967296\n255\n255\n17\n34\n"
     );
 }

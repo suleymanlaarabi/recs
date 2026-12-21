@@ -1,0 +1,127 @@
+// Set on a window while an overlay owns the mouse.
+tag PointerBlocked()
+event PointerEnter(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerLeave(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerMove(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerDown(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerUp(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerClick(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerDragStart(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerDrag(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerDragEnd(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+event PointerCancel(target: entity, window: entity, camera: entity, screen: Vec2, button: u16, position: Vec3, normal: Vec3, distance: f32)
+
+struct PointerState(hover: RayHit, camera: entity, capture: RayHit, source: entity,
+                    button: u16 = 0, origin: Vec2 = Vec2 {}, dragging: bool = false)
+query PointerWindows(id: entity, Window) {
+    local state3d: PointerState = PointerState {RayHit {noPick,0},noPick,RayHit {noPick,0},noPick};
+}
+query PointerViews(win: entity, rect: (View, as cam))
+
+fn pointerRay(pos: Vec2, size: WindowSize, rect: View, t: Transform3d, lens: Camera3d) -> RayHit {
+    let w = size.pixel_width as f32;
+    let h = size.pixel_height as f32;
+    let x = floor(rect.x*w);
+    let y = floor(rect.y*h);
+    let width = floor((rect.x+rect.width)*w)-x;
+    let height = floor((rect.y+rect.height)*h)-y;
+    if width <= 0 || height <= 0 || pos.x < x || pos.x >= x+width || pos.y < y || pos.y >= y+height {
+        return RayHit {noPick,-1};
+    }
+    let half = lens.fov_y_degrees * 0.00872664626;
+    let scale = sin(half)/cos(half);
+    let local = Vec3 {(2*(pos.x-x)-width)*scale/height,(height-2*(pos.y-y))*scale/height,-1};
+    let factor = length(local);
+    return raycastLayers(t.position,phyUnit(t.rotation)*local,lens.near*factor,lens.far*factor,rect.layers);
+}
+
+fn pointerStep(win: entity, cam: entity, hit: RayHit, pos: Vec2, moved: bool, focused: bool,
+               pressed: u16, released: bool, s: &mut PointerState) {
+    let old = s.hover;
+    if old.target != hit.target || cam != s.camera {
+        if old.target != noPick {
+            emit PointerLeave(old.target,win,s.camera,pos,0,old.position,old.normal,old.distance);
+        }
+        if hit.target != noPick {
+            emit PointerEnter(hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance);
+        }
+    }
+    s.hover = hit;
+    s.camera = cam;
+    if moved && hit.target != noPick {
+        emit PointerMove(hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance);
+    }
+    if s.button == 0 && pressed != 0 && hit.target != noPick && focused {
+        s.button = pressed;
+        s.origin = pos;
+        s.capture = hit;
+        s.source = cam;
+        emit PointerDown(hit.target,win,cam,pos,pressed,hit.position,hit.normal,hit.distance);
+    }
+    if s.button == 0 { return; }
+    let button = s.button;
+    let same = hit.target == s.capture.target && cam == s.source;
+    if same { s.capture = hit; }
+    let c = s.capture;
+    if !focused || PickTargets.index(c.target) == PHY_END {
+        emit PointerCancel(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        s.button = 0;
+        s.dragging = false;
+        return;
+    }
+    let dx = pos.x-s.origin.x;
+    let dy = pos.y-s.origin.y;
+    if !s.dragging && dx*dx+dy*dy >= 16 {
+        s.dragging = true;
+        emit PointerDragStart(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+    }
+    if s.dragging && moved {
+        emit PointerDrag(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+    }
+    if released {
+        emit PointerUp(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        if s.dragging {
+            emit PointerDragEnd(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        } else if same {
+            emit PointerClick(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        }
+        s.button = 0;
+        s.dragging = false;
+    }
+}
+
+system PickPointer in Picking after IndexPicks {
+    if PointerEnter.subscribed || PointerLeave.subscribed || PointerMove.subscribed ||
+        PointerDown.subscribed || PointerUp.subscribed || PointerClick.subscribed ||
+        PointerDragStart.subscribed || PointerDrag.subscribed || PointerDragEnd.subscribed || PointerCancel.subscribed {
+        for win, row: index in PointerWindows {
+            let input = window_input(win);
+            let size = window_size(win);
+            mut focused = input.focused && size.width > 0 && size.height > 0;
+            if let blocked = win[PointerBlocked] { focused = false; }
+            mut cam = noPick;
+            mut hit = RayHit {noPick,0};
+            mut order: i32 = 0;
+            if focused {
+                let px = Vec2 {input.x*(size.pixel_width as f32)/(size.width as f32),
+                               input.y*(size.pixel_height as f32)/(size.height as f32)};
+                for window, rect, camera in PointerViews {
+                    if window != win || !rect.enabled || (cam != noPick && rect.order < order) { continue; }
+                    if let t, lens = camera[Transform3d,Camera3d] {
+                        let next = pointerRay(px,size,copy(rect),copy(t),copy(lens));
+                        if next.distance >= 0 { hit = next; cam = camera; order = rect.order; }
+                    }
+                }
+            }
+            mut pressed: u16 = 0;
+            if mouse_pressed(win,MouseButton.Left) { pressed = MouseButton.Left; }
+            else if mouse_pressed(win,MouseButton.Middle) { pressed = MouseButton.Middle; }
+            else if mouse_pressed(win,MouseButton.Right) { pressed = MouseButton.Right; }
+            let active = PointerWindows.state3d[row].button;
+            let button = if active != 0 { active } else { pressed };
+            let released = button != 0 && mouse_released(win,button);
+            pointerStep(win,cam,hit,Vec2 {input.x,input.y},input.dx != 0 || input.dy != 0,
+                        focused,pressed,released,&mut PointerWindows.state3d[row]);
+        }
+    }
+}

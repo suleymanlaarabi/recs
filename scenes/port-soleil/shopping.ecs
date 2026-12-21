@@ -1,5 +1,5 @@
-use pedestrian_motion;
-use parking;
+use "./pedestrian_motion.ecs";
+use "./parking.ecs";
 
 // Every store has its own pair of beams. A trailing hold covers the cart
 // and keeps the leaves apart when the next shopper is close behind.

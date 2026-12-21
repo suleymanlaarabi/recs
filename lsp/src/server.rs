@@ -90,7 +90,7 @@ pub fn capabilities(encoding: Encoding) -> ServerCapabilities {
             trigger_characters: Some(
                 (b'a'..=b'z')
                     .chain(b'A'..=b'Z')
-                    .chain(b"_.:([&!? ,{".iter().copied())
+                    .chain(b"_.:([&!? ,{\"/".iter().copied())
                     .map(|byte| char::from(byte).to_string())
                     .collect(),
             ),

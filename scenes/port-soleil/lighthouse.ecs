@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 // The lamp sweeps 24 degrees each side of the sea every 42 seconds.
 prefab Lighthouse(const offset: f32) : Spatial {

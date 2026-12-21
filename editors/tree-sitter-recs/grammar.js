@@ -107,7 +107,7 @@ module.exports = grammar({
         $.projection_declaration,
       ),
 
-    use_directive: ($) => seq('use', field('module', $.identifier), ';'),
+    use_directive: ($) => seq('use', field('module', choice($.identifier, $.string)), ';'),
 
     // ----- types and names ---------------------------------------------------
 

@@ -1,4 +1,7 @@
-use super::{Diagnostic, FileId, MAX_SOURCE_BYTES, Source, SourceFile, Span, render_diagnostics};
+use super::{
+    Diagnostic, FileId, ImportResolver, MAX_SOURCE_BYTES, Source, SourceFile, Span,
+    render_diagnostics,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
@@ -11,6 +14,7 @@ pub struct Program {
     text: String,
     files: Vec<SourceFile>,
     paths: Vec<PathBuf>,
+    direct_imports: Vec<(Span, PathBuf)>,
 }
 
 impl Program {
@@ -35,10 +39,18 @@ impl Program {
             .map(|(path, file)| (path.as_path(), file.start))
     }
 
+    /// Resolved targets of the first file's import directives in editor mode.
+    pub fn direct_imports(&self) -> &[(Span, PathBuf)] {
+        &self.direct_imports
+    }
+
     pub fn load(entry: impl AsRef<Path>) -> Result<Self, String> {
-        Self::link(vec![entry.as_ref().to_owned()], None, &mut |_, source, diagnostic| {
-            Err(render(source, diagnostic))
-        })
+        Self::link(
+            vec![entry.as_ref().to_owned()],
+            None,
+            &ImportResolver::new(entry.as_ref()),
+            &mut |_, source, diagnostic| Err(render(source, diagnostic)),
+        )
     }
 
     /// Links an editor buffer first, so its offsets stay unchanged, then the
@@ -46,9 +58,10 @@ impl Program {
     /// resolve are returned and left out; those of other files are left out.
     pub fn open(path: &Path, text: String) -> Result<(Self, Vec<Diagnostic>), String> {
         let mut paths = vec![path.to_owned()];
-        paths.extend(entry_of(path));
+        let resolver = ImportResolver::new(path);
+        paths.extend(entry_of(path, &resolver));
         let mut unresolved = Vec::new();
-        let program = Self::link(paths, Some(text), &mut |file, _, diagnostic| {
+        let program = Self::link(paths, Some(text), &resolver, &mut |file, _, diagnostic| {
             if file == 0 {
                 unresolved.push(diagnostic);
             }
@@ -61,10 +74,16 @@ impl Program {
     fn link(
         mut paths: Vec<PathBuf>,
         mut first: Option<String>,
+        resolver: &ImportResolver,
         unresolved: &mut dyn FnMut(usize, &Source<'_>, Diagnostic) -> Result<(), String>,
     ) -> Result<Self, String> {
+        let editor = first.is_some();
+        let mut direct_imports = Vec::new();
         let mut files = Vec::new();
-        let mut seen: HashSet<_> = paths.iter().filter_map(|path| path.canonicalize().ok()).collect();
+        let mut seen: HashSet<_> = paths
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
         let mut text = String::new();
         let mut first_line = 0;
         while files.len() < paths.len() {
@@ -80,21 +99,28 @@ impl Program {
                 return Err(size_error(&name));
             }
             let mut imports_end = start;
-            for span in crate::syntax::imports(&source) {
-                imports_end = start + span.end as usize;
-                let target = module_path(&path, &part[span.range()]);
-                match target.canonicalize() {
-                    Ok(key) => {
+            for import in crate::syntax::imports(&source) {
+                imports_end = start + import.span.end as usize;
+                if import.builtin(&part) {
+                    continue;
+                }
+                let resolved = resolver.resolve(&path, import, &part).and_then(|target| {
+                    let key = target
+                        .canonicalize()
+                        .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
+                    Ok((target, key))
+                });
+                match resolved {
+                    Ok((target, key)) => {
+                        if editor && files.is_empty() {
+                            direct_imports.push((import.span, key.clone()));
+                        }
                         if seen.insert(key) {
                             paths.push(target);
                         }
                     }
                     Err(error) => {
-                        let diagnostic = Diagnostic::new(
-                            "E208",
-                            span,
-                            format!("cannot resolve {}: {error}", target.display()),
-                        );
+                        let diagnostic = Diagnostic::new("E208", import.span, error);
                         unresolved(files.len(), &source, diagnostic)?;
                     }
                 }
@@ -115,33 +141,25 @@ impl Program {
                 text.push_str(&part);
             }
         }
-        Ok(Self { text, files, paths })
+        Ok(Self {
+            text,
+            files,
+            paths,
+            direct_imports,
+        })
     }
-}
-
-fn module_path(importer: &Path, name: &str) -> PathBuf {
-    let file = format!("{name}.ecs");
-    let local = importer.with_file_name(&file);
-    if matches!(local.try_exists(), Ok(false)) {
-        let shared = importer.with_file_name("../libs").join(name).join(file);
-        if !matches!(shared.try_exists(), Ok(false)) {
-            return shared;
-        }
-    }
-    local
 }
 
 /// The sibling that imports `path`, directly or not, and that no sibling
 /// imports: the entry file of the program `path` belongs to.
-fn entry_of(path: &Path) -> Option<PathBuf> {
-    let module = path.file_stem()?.to_str()?;
-    let mut importers: HashMap<String, Vec<String>> = HashMap::new();
+fn entry_of(path: &Path, resolver: &ImportResolver) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    let module = path.canonicalize().ok()?;
+    let mut siblings = HashMap::new();
+    let mut importers: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for entry in std::fs::read_dir(path.parent()?).ok()?.flatten() {
         let sibling = entry.path();
-        let Some(name) = sibling.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if sibling.extension() != Some("ecs".as_ref()) || name == module {
+        if sibling.extension() != Some("ecs".as_ref()) || sibling == path {
             continue;
         }
         let Ok(text) = read_text(&sibling) else {
@@ -150,25 +168,40 @@ fn entry_of(path: &Path) -> Option<PathBuf> {
         let Ok(source) = Source::new(FILE, "", &text) else {
             continue;
         };
-        for span in crate::syntax::imports(&source) {
-            importers
-                .entry(text[span.range()].to_owned())
-                .or_default()
-                .push(name.to_owned());
+        let mut imports = crate::syntax::imports(&source)
+            .filter(|import| !import.builtin(&text))
+            .peekable();
+        if imports.peek().is_none() {
+            continue;
         }
+        let Ok(key) = sibling.canonicalize() else {
+            continue;
+        };
+        for import in imports {
+            if let Ok(target) = resolver.resolve(&sibling, import, &text)
+                && let Ok(target) = target.canonicalize()
+            {
+                importers.entry(target).or_default().push(key.clone());
+            }
+        }
+        siblings.entry(key).or_insert(sibling);
     }
-    let mut seen = HashSet::from([module.to_owned()]);
-    let mut queue = vec![module.to_owned()];
+    let mut seen = HashSet::from([module.clone()]);
+    let mut queue = vec![module.clone()];
     let mut entries = Vec::new();
     while let Some(name) = queue.pop() {
         match importers.get(&name) {
-            Some(names) => queue.extend(names.iter().filter(|n| seen.insert((*n).clone())).cloned()),
+            Some(names) => {
+                queue.extend(names.iter().filter(|n| seen.insert((*n).clone())).cloned())
+            }
             None if name != module => entries.push(name),
             None => {}
         }
     }
-    let entry = entries.into_iter().min()?;
-    Some(path.with_file_name(format!("{entry}.ecs")))
+    entries
+        .into_iter()
+        .filter_map(|entry| siblings.remove(&entry))
+        .min()
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
@@ -237,27 +270,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_library_imports_are_local_first_and_deduplicated() {
+    fn resolves_manifest_and_relative_imports_and_links_canonical_files_once() {
         let root = std::env::temp_dir().join(format!("recs-import-{}", std::process::id()));
         let game = root.join("game");
-        let lib = root.join("libs/kit");
-        std::fs::create_dir_all(&game).unwrap();
+        let nested = game.join("nested");
+        let lib = root.join("different-directory");
+        std::fs::create_dir_all(&nested).unwrap();
         std::fs::create_dir_all(&lib).unwrap();
         let entry = game.join("main.ecs");
-        let text = "use kit; use level;";
+        let text = r#"use kit; use "./nested/level.ecs";"#;
         std::fs::write(&entry, text).unwrap();
-        std::fs::write(game.join("level.ecs"), "use kit;").unwrap();
-        std::fs::write(lib.join("kit.ecs"), "use shapes;").unwrap();
+        std::fs::write(game.join("kit.ecs"), "struct Unrelated()").unwrap();
+        std::fs::write(
+            root.join("recs.toml"),
+            "[dependencies]\nkit = \"different-directory/start.ecs\"",
+        )
+        .unwrap();
+        std::fs::write(nested.join("level.ecs"), r#"use "../main.ecs"; use kit;"#).unwrap();
+        std::fs::write(lib.join("start.ecs"), r#"use "./shapes.ecs";"#).unwrap();
         std::fs::write(lib.join("shapes.ecs"), "struct Shape()").unwrap();
         let program = Program::load(&entry).unwrap();
         assert_eq!(program.paths().len(), 4);
+        assert!(program.paths()[1].ends_with("different-directory/start.ecs"));
         let (buffer, errors) = Program::open(&entry, text.into()).unwrap();
         assert!(errors.is_empty());
-        assert_eq!(program.paths(), buffer.paths());
-        std::fs::write(game.join("kit.ecs"), "struct Local()").unwrap();
-        let program = Program::load(&entry).unwrap();
-        assert_eq!(program.paths().len(), 3);
-        assert_eq!(program.paths()[1], game.join("kit.ecs"));
+        assert_eq!(buffer.direct_imports().len(), 2);
+
+        std::fs::remove_file(root.join("recs.toml")).unwrap();
+        assert!(
+            Program::load(&entry)
+                .err()
+                .unwrap()
+                .contains("requires a recs.toml")
+        );
+        std::fs::write(&entry, r#"use "./kit.ecs";"#).unwrap();
+        assert_eq!(Program::load(&entry).unwrap().paths().len(), 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

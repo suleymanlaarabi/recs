@@ -1,4 +1,4 @@
-use leisure;
+use "./leisure.ecs";
 
 // The lane starts at the near coping and runs along local +Z.
 // Visitors walk in from the deck between lengths.

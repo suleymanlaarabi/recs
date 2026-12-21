@@ -1,6 +1,8 @@
 //! UTF-8 source positions and frontend diagnostics.
 
+mod imports;
 mod program;
+pub use imports::{ImportResolver, decode_import_path};
 pub use program::Program;
 
 use std::fmt::{self, Write};

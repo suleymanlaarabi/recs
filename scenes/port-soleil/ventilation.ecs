@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 prefab Condenser(const speed: u32 = 1) : Spatial {
     Cube { position: {0, 0.1, 0} scale: {1.46, 0.2, 1.64} color: #435062 }

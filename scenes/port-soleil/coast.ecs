@@ -1,4 +1,4 @@
-use swimming;
+use "./swimming.ecs";
 use engine;
 
 // Resort, beaches, boats, jetties and the freight harbor.

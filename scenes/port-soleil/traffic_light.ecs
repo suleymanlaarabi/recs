@@ -1,4 +1,4 @@
-use kit;
+use "./kit.ecs";
 
 // Each incoming lane publishes its own phase to the three lenses.
 const SIGNAL_CYCLE: f32 = 24;

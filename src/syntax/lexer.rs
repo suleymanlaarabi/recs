@@ -126,16 +126,24 @@ impl Token {
 /// Tokenize a whole source for tooling. Lexical errors are dropped: an
 /// invalid character or literal becomes a `Kind::Invalid` token.
 pub fn tokens(source: &Source<'_>) -> Vec<Token> {
+    let mut tokens = Vec::with_capacity(source.text().len() / 4 + 1);
+    tokens.extend(token_iter(source));
+    tokens
+}
+
+/// Lex on demand, including a final EOF token.
+pub fn token_iter<'a>(source: &'a Source<'a>) -> impl Iterator<Item = Token> + 'a {
     let mut lexer = Lexer::new(source);
     let mut diagnostics = Diagnostics::default();
-    let mut tokens = Vec::with_capacity(source.text().len() / 4 + 1);
-    loop {
-        let token = lexer.next(&mut diagnostics);
-        tokens.push(token);
-        if token.kind == Kind::Eof {
-            return tokens;
+    let mut eof = false;
+    std::iter::from_fn(move || {
+        if eof {
+            return None;
         }
-    }
+        let token = lexer.next(&mut diagnostics);
+        eof = token.kind == Kind::Eof;
+        Some(token)
+    })
 }
 
 enum Mode {
@@ -530,7 +538,7 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-pub(super) fn escape(byte: u8) -> Option<u8> {
+pub(crate) fn escape(byte: u8) -> Option<u8> {
     Some(match byte {
         b'\\' | b'"' | b'{' | b'}' => byte,
         b'n' => b'\n',
@@ -538,6 +546,10 @@ pub(super) fn escape(byte: u8) -> Option<u8> {
         b't' => b'\t',
         _ => return None,
     })
+}
+
+pub(crate) fn is_name(text: &str) -> bool {
+    keyword(text.as_bytes()) == Kind::Name
 }
 
 fn keyword(bytes: &[u8]) -> Kind {
@@ -590,25 +602,54 @@ fn keyword(bytes: &[u8]) -> Kind {
     }
 }
 
+/// A syntactically complete leading import.
+#[derive(Clone, Copy)]
+pub struct Import {
+    pub span: Span,
+    pub quoted: bool,
+}
+
+impl Import {
+    pub fn target(self, text: &str) -> &str {
+        let target = &text[self.span.range()];
+        if self.quoted {
+            &target[1..target.len() - 1]
+        } else {
+            target
+        }
+    }
+
+    pub fn builtin(self, text: &str) -> bool {
+        !self.quoted && matches!(self.target(text), "engine" | "ui")
+    }
+}
+
 /// Read the leading directives only. The parser diagnoses malformed syntax.
-pub fn imports(source: &Source<'_>) -> Vec<Span> {
+pub fn imports<'a>(source: &'a Source<'a>) -> impl Iterator<Item = Import> + 'a {
     let mut lexer = Lexer::new(source);
     let mut diagnostics = Diagnostics::default();
-    let mut names = Vec::new();
-    loop {
+    std::iter::from_fn(move || {
         let keyword = lexer.next(&mut diagnostics);
         if keyword.kind != Kind::Name || &source.text()[keyword.span(source.id()).range()] != "use"
         {
-            break;
+            return None;
         }
         let name = lexer.next(&mut diagnostics);
-        if name.kind != Kind::Name || lexer.next(&mut diagnostics).kind != Kind::Semicolon {
-            break;
+        let mut span = name.span(source.id());
+        let quoted = name.kind == Kind::Quote;
+        if quoted {
+            let mut end = lexer.next(&mut diagnostics);
+            if end.kind == Kind::Text {
+                end = lexer.next(&mut diagnostics);
+            }
+            if end.kind != Kind::Quote {
+                return None;
+            }
+            span.end = end.end;
+        } else if name.kind != Kind::Name {
+            return None;
         }
-        let span = name.span(source.id());
-        if !matches!(&source.text()[span.range()], "engine" | "ui") {
-            names.push(span);
-        }
-    }
-    names
+        (lexer.next(&mut diagnostics).kind == Kind::Semicolon).then_some(Import { span, quoted })
+    })
+    .fuse()
 }

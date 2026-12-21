@@ -1,5 +1,5 @@
 use engine;
-use leisure;
+use "./leisure.ecs";
 
 // Roof gardens, glasshouses, fields and orchards.
 prefab SkyGardens(const levels: u32, glass: Color) : Block {

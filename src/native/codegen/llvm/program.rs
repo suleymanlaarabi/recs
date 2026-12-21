@@ -1698,12 +1698,12 @@ impl Gen<'_> {
                     let length = self.select(v, self.size(4), self.size(5));
                     self.record(piece, &[("data", data), ("length", length)])
                 }
-                Type::Int { signed, .. } => {
+                Type::Int { .. } | Type::Entity => {
                     let buffer = self.array(I8, 24);
                     let text = self.temp(buffer);
                     let text = self.decay(text);
                     let v = self.tv(part);
-                    let name = if signed {
+                    let name = if matches!(ty, Type::Int { signed: true, .. }) {
                         "recs_text_signed"
                     } else {
                         "recs_text_unsigned"

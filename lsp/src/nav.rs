@@ -21,6 +21,9 @@ pub fn definition(ix: &Index, offset: u32) -> Option<Destination> {
     if ix.engine_import.is_some_and(|span| span.contains(offset)) {
         return Some(Destination::Engine(None));
     }
+    if let Some((_, path)) = ix.direct_imports.iter().find(|(span, _)| span.contains(offset)) {
+        return Some(Destination::Import(path.clone(), Span { start: 0, end: 0 }));
+    }
     match symbol_at(ix, offset)?.0 {
         Target::Def(def) => Some(location(ix, def)),
         Target::Local(local) => Some(Destination::Source(ix.local(local).span)),

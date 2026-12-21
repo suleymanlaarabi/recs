@@ -1,4 +1,4 @@
-use leisure;
+use "./leisure.ecs";
 
 // Five-a-side. Each player owns a lane in the formation, including when
 // the two teams advance together. The keeper starts the next attack.

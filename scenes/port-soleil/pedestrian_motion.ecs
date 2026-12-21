@@ -1,5 +1,5 @@
-use basketball;
-use residents;
+use "./basketball.ecs";
+use "./residents.ecs";
 
 query WalkPoses(w: Walker, g: Gesture, p: Transform3d, c: Circuit of ChildOf, origin: PoolOrigin of ChildOf)
 

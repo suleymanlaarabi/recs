@@ -1,191 +1,8 @@
-// Stable node indices survive query swap-removals. Only leaves have a row.
-struct PhyBox(lo: Vec3 = Vec3 {}, hi: Vec3 = Vec3 {})
-struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
-               lane: u32 = 0, count: u32 = 0, height: u32 = 0,
-               row: u32 = PHY_END, root: u32 = PHY_END, member: u32 = PHY_END, dirty: bool = false, head: u32 = PHY_END)
-mut phyTree: Buffer<PhyNode> = [];
-// One vector per slab, four children tested together. The parent lane
-// makes removal and bottom-up refits independent of sibling searches.
-struct PhyBranch(child: [u32; 4] = [PHY_END; 4],
-    lx: f32x4 = f32x4(0), ly: f32x4 = f32x4(0), lz: f32x4 = f32x4(0),
-    hx: f32x4 = f32x4(0), hy: f32x4 = f32x4(0), hz: f32x4 = f32x4(0))
-mut phyBranches: Buffer<PhyBranch> = [];
-mut phyTreeRoot: u32 = PHY_END;
 struct PhyHits(rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
 mut phyHits: Buffer<PhyHits> = [];
 mut phyUpdates: Buffer<u32> = [];
 
-inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
-    return PhyBox {Vec3 {min(a.lo.x,b.lo.x), min(a.lo.y,b.lo.y), min(a.lo.z,b.lo.z)},
-                   Vec3 {max(a.hi.x,b.hi.x), max(a.hi.y,b.hi.y), max(a.hi.z,b.hi.z)}};
-}
-inline fn phyArea(a: PhyBox) -> f32 {
-    let d = a.hi - a.lo;
-    return d.x*d.y + d.y*d.z + d.z*d.x;
-}
-inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
-    return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
-        && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
-}
-inline fn phySlab(parent: u32, lane: u32, box: PhyBox) {
-    phyBranches[parent].lx[lane] = box.lo.x;
-    phyBranches[parent].ly[lane] = box.lo.y;
-    phyBranches[parent].lz[lane] = box.lo.z;
-    phyBranches[parent].hx[lane] = box.hi.x;
-    phyBranches[parent].hy[lane] = box.hi.y;
-    phyBranches[parent].hz[lane] = box.hi.z;
-}
-fn phyAttach(parent: u32, lane: u32, child: u32) {
-    if parent == PHY_END { phyTreeRoot = child; }
-    else {
-        phyBranches[parent].child[lane] = child;
-        phySlab(parent,lane,phyTree[child].box);
-    }
-    phyTree[child].parent = parent;
-    phyTree[child].lane = lane;
-}
-// Area-first insertion keeps neighbouring leaves together. Lift the
-// tallest grandchild when sorted insertions would form a long chain.
-// The two exchanged subtrees keep their node identities and leaf links.
-fn phyBalanceBranch(parent: u32) {
-    mut high: u32 = 0;
-    mut low: u32 = 0;
-    mut lane: u32 = 1;
-    while lane < phyTree[parent].count {
-        let h = phyTree[phyBranches[parent].child[lane]].height;
-        if h > phyTree[phyBranches[parent].child[high]].height { high = lane; }
-        if h < phyTree[phyBranches[parent].child[low]].height { low = lane; }
-        lane += 1;
-    }
-    let child = phyBranches[parent].child[high];
-    if phyTree[child].height <= phyTree[phyBranches[parent].child[low]].height+2 { return; }
-    // Prefer a nearby sibling so balancing does not inflate search bounds.
-    mut cost = phyArea(phyUnion(phyTree[child].box,phyTree[phyBranches[parent].child[low]].box));
-    lane = 0;
-    while lane < phyTree[parent].count {
-        let candidate = phyBranches[parent].child[lane];
-        if phyTree[candidate].height+2 < phyTree[child].height {
-            let area = phyArea(phyUnion(phyTree[child].box,phyTree[candidate].box));
-            if area < cost { low = lane; cost = area; }
-        }
-        lane += 1;
-    }
-    let other = phyBranches[parent].child[low];
-    mut lift: u32 = 0;
-    lane = 1;
-    while lane < phyTree[child].count {
-        if phyTree[phyBranches[child].child[lane]].height > phyTree[phyBranches[child].child[lift]].height {
-            lift = lane;
-        }
-        lane += 1;
-    }
-    let raised = phyBranches[child].child[lift];
-    phyAttach(parent,low,raised);
-    phyAttach(child,lift,other);
-    phyRefitBranch(child);
-}
-
-fn phyRefitBranch(k: u32) -> bool {
-    let first = phyBranches[k].child[0];
-    mut box = phyTree[first].box;
-    mut height = phyTree[first].height;
-    mut lane: u32 = 1;
-    while lane < phyTree[k].count {
-        let child = phyBranches[k].child[lane];
-        box = phyUnion(box,phyTree[child].box);
-        height = max(height,phyTree[child].height);
-        lane += 1;
-    }
-    let old = phyTree[k].box;
-    if phyTree[k].height == height+1 && old.lo.x == box.lo.x && old.lo.y == box.lo.y
-        && old.lo.z == box.lo.z && old.hi.x == box.hi.x && old.hi.y == box.hi.y && old.hi.z == box.hi.z { return false; }
-    phyTree[k].box = box;
-    phyTree[k].height = height+1;
-    let parent = phyTree[k].parent;
-    if parent != PHY_END { phySlab(parent,phyTree[k].lane,box); }
-    return true;
-}
-fn phyRefit(start: u32) {
-    mut k = start;
-    while k != PHY_END {
-        phyBalanceBranch(k);
-        if !phyRefitBranch(k) { break; }
-        k = phyTree[k].parent;
-    }
-}
-mut phyFree: Buffer<u32> = [];
 mut phyLeaves: Buffer<u32> = [];
-fn phyAllocate() -> u32 {
-    if phyFree.count > 0 {
-        let index = phyFree.count - 1;
-        let slot = phyFree[index];
-        phyFree.truncate(index);
-        phyTree[slot] = PhyNode {};
-        return slot;
-    }
-    phyTree.push(PhyNode {});
-    phyBranches.push(PhyBranch {});
-    return phyTree.count - 1;
-}
-fn phyDetach(i: u32) {
-    let branch = phyTree[i].parent;
-    if branch == PHY_END { phyTreeRoot = PHY_END; return; }
-    let lane = phyTree[i].lane;
-    let last = phyTree[branch].count-1;
-    if last == 1 {
-        let parent = phyTree[branch].parent;
-        phyAttach(parent,phyTree[branch].lane,phyBranches[branch].child[1-lane]);
-        phyFree.push(branch);
-        phyRefit(parent);
-    } else {
-        if lane != last { phyAttach(branch,lane,phyBranches[branch].child[last]); }
-        phyTree[branch].count = last;
-        phyRefit(branch);
-    }
-    phyTree[i].parent = PHY_END;
-}
-fn phyInsert(i: u32, box: PhyBox) {
-    phyTree[i].box = box;
-    if phyTreeRoot == PHY_END { phyTreeRoot = i; return; }
-    mut k = phyTreeRoot;
-    while phyTree[k].count == 4 {
-        mut best = PHY_END;
-        mut cost: f32 = 0;
-        mut height = PHY_END;
-        mut lane: u32 = 0;
-        while lane < 4 {
-            let child = phyBranches[k].child[lane];
-            let h = phyTree[child].height;
-            let bounds = phyTree[child].box;
-            let area = phyArea(phyUnion(bounds,box))-phyArea(bounds);
-            if best == PHY_END || area < cost || (area == cost && h < height) {
-                cost = area;
-                height = h;
-                best = child;
-            }
-            lane += 1;
-        }
-        k = best;
-    }
-    if phyTree[k].count == 0 {
-        let branch = phyAllocate();
-        phyAttach(phyTree[k].parent,phyTree[k].lane,branch);
-        phyAttach(branch,0,k);
-        phyTree[branch].count = 1;
-        k = branch;
-    }
-    phyAttach(k,phyTree[k].count,i);
-    phyTree[k].count += 1;
-    phyRefit(k);
-}
-
-inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {
-    let b = phyBranches[node];
-    let x = max(b.lx-f32x4(box.hi.x),f32x4(box.lo.x)-b.hx);
-    let y = max(b.ly-f32x4(box.hi.y),f32x4(box.lo.y)-b.hy);
-    let z = max(b.lz-f32x4(box.hi.z),f32x4(box.lo.z)-b.hz);
-    return max(max(x,y),z);
-}
 
 // Keep face anchors in both local frames. Refresh clipped points while
 // their tangential drift is small. A separating corner requires a new clip.
@@ -245,8 +62,9 @@ fn phyDepart() {
     while k < phyLeaves.count {
         let leaf = phyLeaves[k];
         if phyTree[leaf].row == PHY_END {
+            if SpatialBodyChanged.subscribed { emit SpatialBodyChanged(spatialOwner[leaf]); }
             phyCut(leaf);
-            phyDetach(leaf);
+            phyDetach(BODY_TREE,leaf);
             phyFree.push(leaf);
         }
         k += 1;
@@ -376,7 +194,12 @@ fn phyDetect(departed: bool) {
         cursorRow += 1;
         let fresh = Bodies.leaf[i] == PHY_END;
         if fresh {
-            let node = phyAllocate();
+            let owner = Bodies.nth(i);
+            let node = phyAllocate(owner);
+            if SpatialBodyChanged.subscribed {
+                SpatialBodies.node[SpatialBodies.index(owner)] = node;
+                emit SpatialBodyChanged(owner);
+            }
             Bodies.leaf[i] = node;
             phyTree[node].root = node;
             phyTree[node].member = node;
@@ -391,9 +214,9 @@ fn phyDetect(departed: bool) {
             || tight.hi.x > fat.hi.x || tight.hi.y > fat.hi.y || tight.hi.z > fat.hi.z;
         Bodies.reinsert[i] = update;
         if update {
-            if !fresh { phyDetach(leaf); }
+            if !fresh { phyDetach(BODY_TREE,leaf); }
             let margin = (tight.hi - tight.lo) * 0.05;
-            phyInsert(leaf, PhyBox {tight.lo - margin, tight.hi + margin});
+            phyInsert(BODY_TREE,leaf, PhyBox {tight.lo - margin, tight.hi + margin});
             phyUpdates.push(i);
         }
         if update || Bodies.material[i] || Bodies.refresh[i] || Bodies.translated[i] { phyMarkNeighbors(leaf); }
@@ -447,7 +270,7 @@ fn phyDetect(departed: bool) {
     if phyOrder.count / 2 > phyManifolds.count - phyUnused.count { phyCompact(); }
     while phyHits.count < phyUpdates.count { phyHits.push(PhyHits {}); }
     parallel for cursor in 0..phyUpdates.count {
-        phyHits[cursor] = phySearch(phyUpdates[cursor],phyTreeRoot);
+        phyHits[cursor] = phySearch(phyUpdates[cursor],spatialRoots[BODY_TREE]);
     }
     mut cursor: u32 = 0;
     while cursor < phyUpdates.count {

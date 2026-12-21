@@ -1,4 +1,4 @@
-use pedestrians;
+use "./pedestrians.ecs";
 
 enum Outfit { Cap, Pack, Sailor, Sunhat, Bun, Courier, Scarf, Shades }
 struct Look(skin: Color, hair: Color, top: Color, trousers: Color, accent: Color, outfit: Outfit,
