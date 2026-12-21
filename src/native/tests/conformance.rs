@@ -499,3 +499,39 @@ system Read after UI {
         check(text, ticks, period, expected);
     });
 }
+
+#[test]
+fn filtered_pair_batches_match_both_orientations_and_evaluate_arguments_once() {
+    check(
+        r#"
+tag Charge()
+tag Body()
+brick { Body }
+one { Charge Body }
+two { Charge Body }
+event Hit(a: entity, b: entity, speed: i32)
+event Unused()
+mut calls = 0;
+fn speed() -> i32 { calls += 1; return calls; }
+system Fire in Startup {
+    if Hit.subscribed && !Unused.subscribed {
+        emit Hit(brick, brick, speed());
+        emit Hit(brick, one, speed());
+        emit Hit(one, two, speed());
+        emit Hit(two, two, speed());
+    }
+}
+on Hit(hit, charge: Charge, other: Body) as React {
+    if charge == one { println("one {hit.speed}"); }
+    if charge == two { println("two {hit.speed}"); }
+    if hit.a == brick && other == brick { println("reverse"); }
+}
+on Hit(charge: Charge, other: Body) as Mirror after React { println("copy"); }
+on Hit(a: Body, b: Body) as Same after Mirror { println("pair"); }
+system Report in Shutdown { println(calls); }
+"#,
+        1,
+        1,
+        "one 2\nreverse\none 3\ntwo 3\ntwo 4\ncopy\ncopy\ncopy\ncopy\npair\npair\npair\npair\n4\n",
+    );
+}

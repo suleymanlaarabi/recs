@@ -192,10 +192,14 @@ fn detonate(id: entity) {
         }
     }
 }
-on Collision(hit) as Ignite in Physics after SyncPhysics {
-    if hit.speed > 3 { detonate(hit.a); detonate(hit.b); }
+on CollisionStarted(hit, charge: Charge, other: RigidBody) as Ignite in Physics after SyncPhysics {
+    if hit.speed > 3 { detonate(charge); }
 }
-system Tally in Physics after Ignite {
+// An existing contact can accelerate past the threshold without separating.
+on CollisionStayed(hit, charge: Charge, other: RigidBody) as Reimpact in Physics after Ignite {
+    if hit.speed > 3 { detonate(charge); }
+}
+system Tally in Physics after Reimpact {
     for tile: Block, b: RigidBody {
         let d = b.position - tile.origin;
         if !tile.counted && dot(d,d) > 1 {

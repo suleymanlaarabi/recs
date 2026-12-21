@@ -302,12 +302,16 @@ module.exports = grammar({
         field('body', $.block),
       ),
 
+    event_filter: ($) => seq(field('name', $.identifier), ':', field('component', $._type_name)),
+
     handler_declaration: ($) =>
       seq(
         'on',
         choice(field('event', $._type_name), seq(field('trigger', choice('enter', 'leave')), field('query', $._type_name))),
         '(',
-        field('binding', $.identifier),
+        choice(field('binding', $.identifier),
+          seq(optional(seq(field('binding', $.identifier), ',')),
+            $.event_filter, ',', $.event_filter)),
         ')',
         optional($.handler_name),
         optional($.phase_clause),

@@ -3,6 +3,7 @@ use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
 mod handlers;
+mod pairs;
 mod rows;
 use handlers::HandlerOwner;
 
@@ -140,6 +141,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 .iter()
                 .any(|(i, _)| matches!(self.ast.declarations[*i].kind, Decl::Prefab { .. }))
         {
+            self.route_pairs();
             return scenes;
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
@@ -223,6 +225,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         self.install_handlers(&expansion.handlers);
+        self.route_pairs();
         self.resolve_paths(&expansion, &scenes.paths, &mut scenes.resolved);
         if self.partial {
             scenes.children = expansion.paths;

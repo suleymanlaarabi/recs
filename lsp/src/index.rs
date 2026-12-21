@@ -940,7 +940,15 @@ impl<'a, 's> Walk<'a, 's> {
             } => {
                 let scope = sp(node.span);
                 match trigger {
-                    Trigger::Event { event, binding } => {
+                    Trigger::Event {
+                        event,
+                        binding,
+                        filters,
+                    } => {
+                        for filter in self.ast.groups(filters) {
+                            self.global(filter.component, Want::Component, |_| Role::Term);
+                            self.declare_local(filter.name, LocalKind::Event, scope, Type::Entity);
+                        }
                         let target = self.global(event, Want::Event, |_| Role::OnTrigger);
                         let event_text = self.name_text(event).to_owned();
                         self.note(binding, |_| Role::EventBinding { event: event_text });

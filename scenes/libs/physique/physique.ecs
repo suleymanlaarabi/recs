@@ -1,5 +1,6 @@
 use engine;
 use solver;
+use events;
 use collision;
 use islands;
 
@@ -16,7 +17,6 @@ struct Collider(half: Vec3, radius: f32 = 0, friction: f32 = 0.6,
                 restitution: f32 = 0, sensor: bool = false)
 const fn cuboid(size: Vec3) -> Collider { return Collider {half: size * 0.5}; }
 const fn sphere(radius: f32) -> Collider { return Collider {Vec3 {radius, radius, radius}, radius}; }
-event Collision(a: entity, b: entity, normal: Vec3, speed: f32)
 
 prefab PhysicsBox(at: Vec3, size: Vec3, kind: BodyType = BodyType.Dynamic, mass: f32 = 1) : Cube {
     position: at
@@ -71,6 +71,7 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local boundsRotation: Quat = Quat {};
     local quiet: u32 = 0;
     local head: u32 = PHY_END;
+    local pairHead: u32 = PHY_END;
     local parent: u32 = 0;
     local rest: u32 = 60;
     local anchored: bool = false;
@@ -240,6 +241,7 @@ system StepPhysics in Physics {
         Bodies.ready[row] = true;
         Bodies.gravityScale[row] = b.gravity_scale;
         Bodies.parent[row] = row;
+        if PHY_TRACK { Bodies.pairHead[row] = PHY_END; }
         Bodies.rest[row] = 60;
         Bodies.anchored[row] = false;
         b.force = Vec3 {};
@@ -253,8 +255,10 @@ system StepPhysics in Physics {
         if supportsDirty || topologyChanged { phyInvalidateSupports(); }
         phySupports.clear();
         if topologyChanged { phyRepairOrder(); }
+        if PHY_TRACK { phyIndexPairs(); }
         phyDetect();
         phyIslands();
+        if PHY_TRACK { phyFinishPairs(); }
         phyWarmStart();
         phySolve();
         phySave();

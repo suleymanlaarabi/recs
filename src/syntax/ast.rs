@@ -255,6 +255,7 @@ pub enum Trigger {
     Event {
         event: Name,
         binding: Name,
+        filters: List<GroupBinding>,
     },
     State {
         entering: bool,
@@ -688,6 +689,7 @@ pub struct Ast<'source> {
     pub editor_tracks: std::collections::HashMap<ExprId, (Vec<Name>, Option<Name>)>,
     /// Compiled timeline length in nanoseconds and distinct destination count.
     pub editor_clips: std::collections::HashMap<DeclId, (u64, usize)>,
+    pub(crate) subscriptions: std::collections::HashSet<Symbol>,
     pub(crate) animations: Vec<DeclId>,
     pub(crate) tweens: Vec<Tween>,
     pub(crate) curves: Vec<[f64; 3]>,

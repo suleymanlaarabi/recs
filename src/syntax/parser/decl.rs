@@ -486,9 +486,37 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => {
                 let event = self.name()?;
                 self.require(Kind::LParen, "expected ( before the event binding")?;
-                let binding = self.name()?;
+                let first = self.name()?;
+                let (binding, filters) =
+                    if self.at(Kind::Colon) || self.at(Kind::Comma) {
+                        let (binding, left) = if self.eat(Kind::Comma) {
+                            (first, self.name()?)
+                        } else {
+                            (self.fresh(event.span), first)
+                        };
+                        self.require(Kind::Colon, "expected : before the component")?;
+                        let a = self.name()?;
+                        self.require(Kind::Comma, "expected a second entity filter")?;
+                        let right = self.name()?;
+                        self.require(Kind::Colon, "expected : before the component")?;
+                        let b = self.name()?;
+                        let filters = self.ast.groups.store([(left, a), (right, b)].map(
+                            |(name, component)| GroupBinding {
+                                name,
+                                component,
+                                borrow: None,
+                            },
+                        ));
+                        (binding, filters)
+                    } else {
+                        (first, List::default())
+                    };
                 self.require(Kind::RParen, "expected ) after the event binding")?;
-                Trigger::Event { event, binding }
+                Trigger::Event {
+                    event,
+                    binding,
+                    filters,
+                }
             }
         };
         let name = if self.eat(Kind::As) {

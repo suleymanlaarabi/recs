@@ -1039,6 +1039,37 @@ Like hooks, handlers accept a name with `as` and `before` / `after` constraints.
 
 Two `Hit(player, 10)` in the same batch remove 10 health in turn. If the first event requests `despawn player`, the second can still read `Health`: the despawn happens at the end of the batch. To make the structural effects of one event visible to the next, emit them from two ordered systems: they create two separate publications.
 
+### Component filters on entity pairs
+
+An event whose first two fields are scalar entities accepts two component
+filters. The bindings are entity handles. An optional first binding gives
+the payload in its original orientation.
+
+```ecs
+event Impact(a: entity, b: entity, speed: f32)
+on Impact(charge: Charge, other: RigidBody) { detonate(charge); }
+on Impact(hit, charge: Charge, other: RigidBody) {
+    if hit.speed > 3 { detonate(charge); }
+}
+```
+
+Arguments evaluate once. At `emit`, the dispatcher checks published component
+membership before queuing a match. Pending commands do not affect that test.
+Dead handles cannot match. A handler can still receive a handle that has
+since died. Unfiltered handlers receive the original event once.
+
+Each distinct matching assignment produces one delivery, in forward then
+reverse order. Equal component filters use only the forward order. A pair
+with identical handles matches at most once per subscription. Consumers with
+the same ordered filters share a batch. Filtered batches follow ordinary
+batches for guard evaluation, in source event declaration order and then
+order of first subscription to each filter combination.
+
+`Impact.subscribed` is a compile-time boolean. It is true when the program
+declares any handler for `Impact`, including filtered and entity-scoped
+handlers, independently of runtime guards. Producers can use it to skip
+work needed only for event tracking.
+
 ### Entity-scoped events
 
 An entity or prefab can handle any event that declares a `target: entity`

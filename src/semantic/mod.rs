@@ -1785,7 +1785,7 @@ impl Checker<'_, '_> {
                 self.step_owner = owner;
                 if let Decl::Handler { trigger, .. } = node.kind {
                     self.hir.declarations[index].trigger = match trigger {
-                        ast::Trigger::Event { event, binding } => self
+                        ast::Trigger::Event { event, binding, .. } => self
                             .expect_decl(event, "an event", |kind| {
                                 matches!(kind, Decl::Event { .. })
                             })

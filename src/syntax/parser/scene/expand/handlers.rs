@@ -230,7 +230,11 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ast.declarations.push(Node {
                 span,
                 kind: Decl::Handler {
-                    trigger: Trigger::Event { event, binding },
+                    trigger: Trigger::Event {
+                        event,
+                        binding,
+                        filters: List::default(),
+                    },
                     name: None,
                     schedule: Schedule::default(),
                     body,

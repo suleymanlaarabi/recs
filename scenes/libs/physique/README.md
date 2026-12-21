@@ -49,14 +49,36 @@ crate {
 - Kinematic bodies follow prescribed velocities. Static bodies stay fixed.
   Set `gravity` in m/s², per-body `gravity_scale`, or `physicsSpeed` (0.1–1).
 - Set `sensor: true` on a prefab for overlap events without response.
-  `on Collision(hit) as React in Physics after SyncPhysics` receives one event
-  per touching pair per step. The normal points from `hit.a` to `hit.b`.
-  `hit.speed` is the closing speed at the first contact in m/s. Check both
-  handles and guard one-shot effects. Two non-dynamic solids skip collision.
+  Two non-dynamic solids skip collision.
 - Boxes use oriented face and edge tests. The solver uses warm-started
-  sequential impulses with 12 passes. Sleeping islands still report contacts.
-  Collision detection is discrete. Keep travel per step small compared with
-  the thinnest obstacle.
-- Scratch storage is fixed at 512 bodies and 4096 contact points per step,
-  including sleeping contacts. Exceeding either prints a diagnostic and stops.
-  Adjust `BODY_LIMIT` and `CONTACT_LIMIT` together for denser scenes.
+  sequential impulses with 12 passes. Collision detection is discrete.
+  Keep travel per step small compared with the thinnest obstacle.
+
+## Contact events
+
+```ecs
+on CollisionStarted(hit) as Begin in Physics after SyncPhysics {}
+on CollisionStayed(hit) as Stay in Physics after Begin {}
+on CollisionEnded(hit) as EndContact in Physics after Stay {}
+```
+
+A touching pair starts once, regardless of the number of manifold points.
+Each subsequent active step reports a stay. Sleeping pairs retain their
+contact without stays. Waking resumes stays. Separation or removal ends
+the pair once, using its last contact data. Either handle may then be stale.
+The normal points from `hit.a` to `hit.b`. The first point's pre-solve
+closing speed is `hit.speed` in m/s.
+
+Use component filters to receive just the matching pairs in either order.
+For example, Demolition checks both starts and stays because an existing
+contact can become a fast impact. The payload retains the original normal.
+
+```ecs
+on CollisionStayed(hit, charge: Charge, other: RigidBody) as Reimpact in Physics after SyncPhysics {
+    if hit.speed > 3 { detonate(charge); }
+}
+```
+
+Filters test current membership at emission. Use an unfiltered end handler
+to observe removal of a required component or entity. With no contact
+subscribers, Physique skips contact history entirely.

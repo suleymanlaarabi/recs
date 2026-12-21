@@ -8350,6 +8350,32 @@
     }
   },
   {
+    "type": "event_filter",
+    "named": true,
+    "fields": {
+      "component": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "expression_statement",
     "named": true,
     "fields": {
@@ -13282,7 +13308,7 @@
     "fields": {
       "binding": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "identifier",
@@ -13341,6 +13367,10 @@
       "types": [
         {
           "type": "condition",
+          "named": true
+        },
+        {
+          "type": "event_filter",
           "named": true
         },
         {

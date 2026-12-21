@@ -1,0 +1,71 @@
+event CollisionStarted(a: entity, b: entity, normal: Vec3, speed: f32)
+event CollisionStayed(a: entity, b: entity, normal: Vec3, speed: f32)
+event CollisionEnded(a: entity, b: entity, normal: Vec3, speed: f32)
+const PHY_TRACK = CollisionStarted.subscribed || CollisionStayed.subscribed || CollisionEnded.subscribed;
+
+// Independent of solver points and warm starting. Sensors and sleeping pairs
+// remain in this table until the narrow phase stops finding them.
+struct PhyPair(a: entity, b: entity, i: u32, j: u32, normal: Vec3, speed: f32,
+               next: u32 = PHY_END, seen: bool = false, started: bool = false)
+mut phyPairs: Buffer<PhyPair> = [];
+
+inline fn phyBucket(i: u32, j: u32) -> u32 {
+    return ((hash(i) as u64 + hash(j) as u64) % (bodyCount as u64)) as u32;
+}
+
+fn phyIndexPairs() {
+    mut k: u32 = 0;
+    while k < phyPairs.count {
+        let p = phyPairs[k];
+        let i = phyFind(p.a, p.i);
+        let j = phyFind(p.b, p.j);
+        if i != PHY_END && j != PHY_END {
+            let key = phyBucket(i, j);
+            phyPairs[k].next = Bodies.pairHead[key];
+            Bodies.pairHead[key] = k;
+        }
+        k += 1;
+    }
+}
+
+fn phyTouch(a: entity, b: entity, i: u32, j: u32, n: Vec3, speed: f32) {
+    mut k = Bodies.pairHead[phyBucket(i, j)];
+    while k != PHY_END {
+        let p = phyPairs[k];
+        if (p.a == a && p.b == b) || (p.a == b && p.b == a) {
+            phyPairs[k] = PhyPair {a, b, i, j, n, speed, p.next, true};
+            return;
+        }
+        k = p.next;
+    }
+    phyPairs.push(PhyPair {a, b, i, j, n, speed, PHY_END, true, true});
+    emit CollisionStarted(a, b, n, speed);
+}
+
+inline fn phyPairAwake(i: u32, j: u32) -> bool {
+    // A stationary support must not keep a sleeping dynamic body active.
+    let a = Bodies.proxy[i].inv > 0;
+    let b = Bodies.proxy[j].inv > 0;
+    return (!a && !b) || (a && Bodies.quiet[i] < 60) || (b && Bodies.quiet[j] < 60)
+        || Bodies.moved[i] || Bodies.moved[j];
+}
+
+// Island sleep is final only after every support has been visited.
+fn phyFinishPairs() {
+    mut k: u32 = 0;
+    mut used: u32 = 0;
+    while k < phyPairs.count {
+        let p = phyPairs[k];
+        if p.seen {
+            if CollisionStayed.subscribed && !p.started && phyPairAwake(p.i, p.j) {
+                emit CollisionStayed(p.a, p.b, p.normal, p.speed);
+            }
+            phyPairs[used] = PhyPair {p.a, p.b, p.i, p.j, p.normal, p.speed};
+            used += 1;
+        } else {
+            emit CollisionEnded(p.a, p.b, p.normal, p.speed);
+        }
+        k += 1;
+    }
+    phyPairs.truncate(used);
+}

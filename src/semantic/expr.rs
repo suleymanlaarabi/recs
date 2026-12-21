@@ -1118,6 +1118,19 @@ impl Checker<'_, '_> {
         if let Expr::Name(name) = self.ast.expression(base).kind
             && self.scope.get(name.symbol).is_none()
         {
+            if self.spelling(field) == "subscribed"
+                && let Some(id) = self.find(name)
+                && matches!(self.ast.declaration(id).kind, Decl::Event { .. })
+            {
+                return self.value(
+                    span,
+                    Type::Bool,
+                    Place::Owned,
+                    Operation::Literal(Constant::Bool(
+                        self.ast.subscriptions.contains(&name.symbol),
+                    )),
+                );
+            }
             if self.spelling(name) == "time" && self.spelling(field) == "step" {
                 let Some(owner) = self.step_owner else {
                     self.error(

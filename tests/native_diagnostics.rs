@@ -181,3 +181,62 @@ system Report in Shutdown { println(sum); }
     assert!(counts.contains("\"yielded_rows\":65"), "{counts}");
     assert!(counts.contains("\"published_row_changes\":2"), "{counts}");
 }
+
+#[test]
+fn persistent_contacts_survive_sleep_and_row_changes_until_separation() {
+    let path = std::env::temp_dir().join(format!("recs-contacts-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::create_dir(fixture.0.join("game")).unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        fixture.0.join("libs"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use physique;
+tag Charge()
+sensor { RigidBody: {kind: BodyType.Static, position: {10,0,0}} Collider: {half: {1,1,1}, sensor: true} }
+probe { RigidBody: {kind: BodyType.Kinematic, position: {9.9,0,0}} Collider: sphere(0.5) }
+ground { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}} }
+ball { Charge RigidBody: {position: {0,0.499,0}} Collider: sphere(0.5) }
+mut step: u32 = 0;
+mut stays: u32 = 0;
+system Drive in Physics before StepPhysics {
+    step += 1;
+    if step == 2 { if let b = probe[RigidBody] { b.position.x = 10.1; } }
+    if step == 5 { despawn sensor; }
+    if step == 90 { if let b = ball[RigidBody] { b.velocity.y = -5; } }
+    if step == 100 { if let b = ball[RigidBody] { b.position.y = 3; } }
+    if step == 110 { if let b = ball[RigidBody] { b.position.y = 0.499; } }
+    if step == 120 { despawn ball; }
+}
+on CollisionStarted(hit) as AllStarts in Physics after SyncPhysics { println("all {step}"); }
+on CollisionStarted(charge: Charge, other: RigidBody) as Start in Physics after AllStarts {
+    if charge == ball && other == ground { println("start {step}"); }
+}
+on CollisionStayed(hit, charge: Charge, other: RigidBody) as Stay in Physics after Start {
+    stays += 1;
+    if hit.speed > 3 { println("fast {step}"); }
+    if step >= 70 && step < 90 { println("asleep"); }
+}
+on CollisionEnded(hit) as EndContact in Physics after Stay { println("end {step}"); }
+system Report in Shutdown { println("stays {stays}"); }
+"#,
+    )
+    .unwrap();
+    let output = stdout(fixture.run(&[
+        "run",
+        "game/main.ecs",
+        "--ticks",
+        "70",
+        "--tick-period",
+        "16ms",
+    ]));
+    assert_eq!(
+        output,
+        b"all 1\nall 1\nstart 1\nend 5\nfast 90\nend 100\nall 110\nstart 110\nend 120\nstays 78\n"
+    );
+}

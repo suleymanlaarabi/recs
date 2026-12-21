@@ -31,7 +31,7 @@ fn phyContact(i: u32, j: u32, n: Vec3, point: Vec3, depth: f32, first: bool) {
     if first {
         let idA = Bodies.nth(i);
         let idB = Bodies.nth(j);
-        emit Collision(idA, idB, n, speed);
+        if PHY_TRACK { phyTouch(idA, idB, i, j, n, speed); }
         if responds { phySupports.push(PhySupport {idA, idB, i, j}); }
     }
     if !responds { return; }
