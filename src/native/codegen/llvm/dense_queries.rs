@@ -1,14 +1,7 @@
 use super::{Gen, cg::*};
 use crate::ir::Type;
-use crate::native::{low::DenseQuery, world::Table};
+use crate::native::low::DenseQuery;
 use crate::syntax::ast::DeclId;
-
-impl DenseQuery {
-    fn matches(&self, table: &Table) -> bool {
-        self.required.iter().all(|&id| table.contains(id))
-            && self.excluded.iter().all(|&id| !table.contains(id))
-    }
-}
 
 impl Gen<'_> {
     pub(super) fn dense_query_storage(&mut self) {
@@ -25,7 +18,7 @@ impl Gen<'_> {
             &[("storage", PVOID), ("initial", PVOID), ("stride", SIZE)],
         );
         let row_pointer = self.ptr(U32);
-        let pages = self.ptr(row_pointer);
+
         let query = self.struct_ty(
             "recs_dense_query",
             &[
@@ -33,8 +26,8 @@ impl Gen<'_> {
                 ("columns", PVOID),
                 ("column_count", SIZE),
                 ("touched", buffer),
-                ("pages", pages),
-                ("page_count", U32),
+                ("rows", row_pointer),
+                ("slots", U32),
                 ("matches", PVOID),
                 ("enter", PVOID),
                 ("leave", PVOID),
@@ -42,7 +35,7 @@ impl Gen<'_> {
             ],
         );
         let pointer = self.ptr(query);
-        self.runtime("recs_dense_add", VOID, &[pointer, U64]);
+        self.runtime("recs_dense_seed", VOID, &[pointer, base, U32, U32]);
         self.runtime("recs_dense_index", U32, &[pointer, U64]);
         self.runtime("recs_dense_touch", VOID, &[pointer, U64]);
         self.runtime("recs_dense_publish", VOID, &[]);
@@ -65,7 +58,11 @@ impl Gen<'_> {
                     Some(init),
                 );
                 self.constant(init);
-                let stride = self.size(self.module.layouts.get(element).size);
+                let stride = self.size(if self.module.buffers.packed.contains(&column) {
+                    0
+                } else {
+                    self.module.layouts.get(element).size.max(1)
+                });
                 let storage = self.g(&format!("g{}", column.index()));
                 columns.push(self.const_struct(descriptor, &mut [storage.p, init.p, stride.v]));
             }
@@ -82,7 +79,7 @@ impl Gen<'_> {
             };
             let empty = self.zero(buffer);
             let mut callbacks = [default.v; 3];
-            if self.module.world.dynamic {
+            if !plan.fixed {
                 self.dense_query_predicate(id, plan);
                 callbacks[0] = self.fn_addr(&format!("recs_dense_match_{id}")).v;
             }
@@ -109,45 +106,110 @@ impl Gen<'_> {
                 ],
             );
             self.global(&name, query, Some(initial));
+            if plan.count == 0 {
+                continue;
+            }
+            let world = &self.module.world;
+            let mut image = Vec::with_capacity(plan.count as usize * 8);
+            let mut rows = if plan.fixed && plan.first.is_none() {
+                vec![0xff; plan.slots as usize * 4]
+            } else {
+                Vec::new()
+            };
+            for table in world.tables.iter().filter(|t| plan.matches(t)) {
+                for &entity in &table.entities {
+                    let location = world.location(entity);
+                    if !rows.is_empty() {
+                        let offset = location.index as usize * 4;
+                        rows[offset..offset + 4]
+                            .copy_from_slice(&((image.len() / 8) as u32).to_le_bytes());
+                    }
+                    image.extend_from_slice(&location.handle().to_le_bytes());
+                }
+            }
+            if !rows.is_empty() {
+                self.table_image(&format!("recs_dense_rows_{id}"), U32, rows.into(), true);
+            }
+            self.table_image(&format!("recs_dense_seed_{id}"), U64, image.into(), true);
         }
     }
 
-    pub(super) fn dense_index(&mut self, query: usize, entity: V) -> V {
-        let state = self.g(&format!("recs_dense_query_{query}"));
+    pub(super) fn dense_index(&mut self, query: usize, entity: V, member: bool) -> V {
+        let plan = &self.module.dense_queries[&query];
         let missing = self.u32(u32::MAX.into());
+        if let Some(first) = plan.first {
+            let delta = self.sub(entity, self.u64(first));
+            let row = self.cast(delta, U32);
+            return if member {
+                row
+            } else {
+                self.select(self.lt(delta, self.u64(plan.count.into())), row, missing)
+            };
+        }
         let slot = self.cast(entity, U32);
-        let page = self.shr(slot, self.u32(8));
-        let page_count = self.load(self.member(state, "page_count"));
-        let exists = self.lt(page, page_count);
-        self.ternary(
-            exists,
-            |g| {
-                let pages = g.load(g.member(state, "pages"));
-                let rows = g.load(g.index(pages, page));
-                let exists = g.ne(rows, g.null(rows.t));
-                g.ternary(
-                    exists,
-                    |g| {
-                        let key = g.band(slot, g.u32(255));
-                        let next = g.load(g.index(rows, key));
-                        let row = g.sub(next, g.u32(1));
-                        let entities = g.member(state, "entities");
-                        let count = g.load(g.member(entities, "count"));
-                        let inside = g.lt(row, count);
-                        g.ternary(
-                            inside,
-                            |g| {
-                                let stored = g.load(g.elem(g.member(entities, "base"), row));
-                                g.select(g.eq(stored, entity), row, missing)
-                            },
-                            |_| missing,
-                        )
-                    },
-                    |_| missing,
-                )
-            },
-            |_| missing,
-        )
+        if plan.fixed {
+            if plan.count == 0 {
+                return missing;
+            }
+            let rows = self.g(&format!("recs_dense_rows_{query}"));
+            if member {
+                return self.load(self.elem(rows, slot));
+            }
+            let delta = self.sub(entity, self.u64(crate::native::world::STATIC_HANDLE_BASE));
+            let valid = self.lt(delta, self.u64(plan.slots.into()));
+            return self.ternary(valid, |g| g.load(g.elem(rows, slot)), |_| missing);
+        }
+        let state = self.g(&format!("recs_dense_query_{query}"));
+        if member {
+            let rows = self.load(self.member(state, "rows"));
+            self.load(self.index(rows, slot))
+        } else {
+            let ptr = self.addr(state);
+            self.call("recs_dense_index", &[ptr, entity])
+        }
+    }
+
+    pub(super) fn dense_buffer(&self, base: crate::native::low::PlaceId) -> Option<usize> {
+        let crate::native::low::Address::Global(id) = self.module.places[base.0].address else {
+            return None;
+        };
+        self.module.buffers.columns.get(&id).copied()
+    }
+
+    pub(super) fn dense_count(&self, query: usize) -> V {
+        let plan = &self.module.dense_queries[&query];
+        if plan.fixed {
+            self.u32(plan.count.into())
+        } else {
+            self.load(self.member(self.dense_entities(query), "count"))
+        }
+    }
+
+    pub(super) fn dense_entities(&self, query: usize) -> L {
+        self.member(self.g(&format!("recs_dense_query_{query}")), "entities")
+    }
+
+    // Global writes are serialized by the system schedule. Address-taken
+    // columns keep byte storage so references retain distinct addresses.
+    pub(super) fn dense_bit(&mut self, place: crate::native::low::PlaceId) -> Option<(L, V)> {
+        use crate::native::low::Address;
+        let Address::Index(base, index) = self.module.places[place.0].address else {
+            return None;
+        };
+        let Address::Global(id) = self.module.places[base.0].address else {
+            return None;
+        };
+        if !self.module.buffers.packed.contains(&id) {
+            return None;
+        }
+        let storage = self.g(&format!("g{}", id.index()));
+        let bytes = self.ptr(U8);
+        let ptr = self.cast(self.load(self.member(storage, "base")), bytes);
+        let i = self.tv(index);
+        let byte = self.shr(i, self.u32(3));
+        let shift = self.band(i, self.u32(7));
+        let mask = self.shl(self.u32(1), shift);
+        Some((self.index(ptr, byte), mask))
     }
 
     pub(super) fn dense_query_events(&mut self) {
@@ -203,21 +265,20 @@ impl Gen<'_> {
     pub(super) fn initialize_dense_queries(&mut self) {
         for (&id, plan) in &self.module.dense_queries {
             let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
-            for (table, storage) in self.module.world.tables.iter().enumerate() {
-                if storage.entities.is_empty() || !plan.matches(storage) {
-                    continue;
-                }
-                let length = self.size(storage.entities.len() as u64);
-                let image =
-                    self.entity_image(table, &format!("recs_dense_seed_{id}_{table}"), true);
-                self.range("row", SIZE, self.size(0), length, |g| {
-                    let entity = g.load(g.elem(image, g.get("row")));
-                    g.call("recs_dense_add", &[state, entity]);
-                    if let Some(event) = plan.events[0] {
-                        g.call(&format!("recs_dense_event_{}", event.index()), &[entity]);
-                    }
-                });
+            if plan.count == 0 {
+                continue;
             }
+            let seed = self.g(&format!("recs_dense_seed_{id}"));
+            let ptr = self.decay(seed);
+            self.call(
+                "recs_dense_seed",
+                &[
+                    state,
+                    ptr,
+                    self.u32(plan.count.into()),
+                    self.u32(plan.slots.into()),
+                ],
+            );
         }
     }
 

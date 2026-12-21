@@ -480,21 +480,22 @@ impl Gen<'_> {
             self.record_query_membership(id);
         }
         if module.dense_queries.contains_key(&query.index()) {
-            let state = self.g(&format!("recs_dense_query_{}", query.index()));
-            let entities = self.member(state, "entities");
-            let count = self.load(self.member(entities, "count"));
+            let entities = self.dense_entities(query.index());
             if let Some(index) = index {
-                let index = self.tv(index);
-                self.fail_if(
-                    self.ge(index, count),
-                    "N105",
-                    "query index out of bounds",
-                    span,
-                );
-                let handle = self.load(self.elem(self.member(entities, "base"), index));
+                let row = self.tv(index);
+                if module.buffers.valid.get(&index.0) != Some(&query.index()) {
+                    let count = self.dense_count(query.index());
+                    self.fail_if(
+                        self.ge(row, count),
+                        "N105",
+                        "query index out of bounds",
+                        span,
+                    );
+                }
+                let handle = self.load(self.elem(self.member(entities, "base"), row));
                 self.assign(out, handle);
             } else {
-                self.assign(out, count);
+                self.assign(out, self.dense_count(query.index()));
             }
             return;
         }

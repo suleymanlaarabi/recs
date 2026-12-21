@@ -421,7 +421,8 @@ module.exports = grammar({
 
     for_statement: ($) => seq('for', choice($.loop_bindings, commaSep1($.query_term)), field('body', $.block)),
 
-    loop_bindings: ($) => seq(commaSep1(seq(optional($.borrow), field('binding', $.identifier))), 'in', field('query', $._type_name)),
+    loop_bindings: ($) => seq(commaSep1(choice(seq(optional($.borrow), field('binding', $.identifier)),
+      seq(field('binding', $.identifier), ':', field('column', $.identifier)))), 'in', field('query', $._type_name)),
 
     return_statement: ($) => seq('return', optional($._expression), ';'),
     break_statement: (_) => seq('break', ';'),

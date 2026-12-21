@@ -1765,11 +1765,49 @@ impl<'a, 's> Walk<'a, 's> {
                             Target::Def(def) => self.query_binding_types(def),
                             _ => Vec::new(),
                         };
-                        let numbered = self.ast.terms(terms).len() == bindings.len() + 1
+                        let numbered = self
+                            .ast
+                            .terms(terms)
+                            .iter()
+                            .filter(|term| term.binding.is_none())
+                            .count()
+                            == bindings.len() + 1
                             && matches!(target, Target::Def(_));
-                        for (index, term) in self.ast.terms(terms).to_vec().into_iter().enumerate()
-                        {
+                        let mut position = 0;
+                        for term in self.ast.terms(terms).to_vec() {
                             if let Selector::Name(name) = term.selector {
+                                if let Some(alias) = term.binding {
+                                    self.note(alias, |_| Role::NewName);
+                                    self.note(name, |_| Role::QueryMember);
+                                    let local = self.declare_local(
+                                        alias,
+                                        LocalKind::Binding,
+                                        scope,
+                                        Type::Int {
+                                            signed: false,
+                                            bits: 32,
+                                        },
+                                    );
+                                    if let Target::Def(query) = target
+                                        && let Some(column) =
+                                            self.ix.member(query, self.name_text(name))
+                                    {
+                                        self.push(
+                                            sp(name.span),
+                                            Target::Def(column),
+                                            Access::Read,
+                                            Want::Member,
+                                        );
+                                        if let Type::Buffer(id) = self.ix.def(column).ty
+                                            && let Some(array) = self.ix.arrays.get(id.index())
+                                        {
+                                            self.ix.locals[local as usize].ty = array.element;
+                                        }
+                                    }
+                                    continue;
+                                }
+                                let index = position;
+                                position += 1;
                                 self.note(name, |_| Role::NewName);
                                 let fallback = if numbered && index == 0 {
                                     Type::Int {

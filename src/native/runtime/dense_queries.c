@@ -9,15 +9,13 @@ typedef struct {
     size_t stride;
 } recs_dense_column;
 
-enum { RECS_DENSE_PAGE_BITS = 8, RECS_DENSE_PAGE_SIZE = 1 << RECS_DENSE_PAGE_BITS };
-
 typedef struct recs_dense_query {
     recs_dense_buffer entities;
     const recs_dense_column *columns;
     size_t column_count;
     recs_dense_buffer touched;
-    uint32_t **pages;
-    uint32_t page_count;
+    uint32_t *rows;
+    uint32_t slots;
     bool (*matches)(uint64_t);
     void (*enter)(uint64_t);
     void (*leave)(uint64_t);
@@ -39,37 +37,25 @@ static void recs_dense_reserve(recs_dense_buffer *buffer, uint32_t count, size_t
     buffer->capacity = next;
 }
 
-static uint32_t *recs_dense_reverse(recs_dense_query *query, uint64_t entity, bool create)
+// A scan already proves membership. Other lookups must validate the generation.
+static void recs_dense_map(recs_dense_query *query, uint64_t entity, uint32_t row)
 {
     uint32_t slot = (uint32_t)entity;
-    uint32_t page = slot >> RECS_DENSE_PAGE_BITS;
-    if (page >= query->page_count) {
-        if (!create)
-            return NULL;
-        uint32_t count = (uint32_t)recs_capacity(query->page_count, page + 1,
-            (UINT32_MAX >> RECS_DENSE_PAGE_BITS) + 1);
-        query->pages = RECS_GROW(query->pages, NULL, 0, count, "query reverse map");
-        memset(query->pages + query->page_count, 0,
-            (size_t)(count - query->page_count) * sizeof(*query->pages));
-        query->page_count = count;
+    if (slot >= query->slots) {
+        uint32_t count = (uint32_t)recs_capacity(query->slots, (size_t)slot + 1, UINT32_MAX);
+        query->rows = RECS_GROW(query->rows, NULL, 0, count, "query rows");
+        memset(query->rows + query->slots, 0xff, (count - query->slots) * sizeof(*query->rows));
+        query->slots = count;
     }
-    uint32_t *rows = query->pages[page];
-    if (!rows && create) {
-        rows = calloc(RECS_DENSE_PAGE_SIZE, sizeof(*rows));
-        if (!rows)
-            recs_storage_error("query reverse map page");
-        query->pages[page] = rows;
-    }
-    return rows ? &rows[slot & (RECS_DENSE_PAGE_SIZE - 1)] : NULL;
+    query->rows[slot] = row;
 }
 
 RECS_API uint32_t recs_dense_index(const recs_dense_query *query, uint64_t entity)
 {
     uint32_t slot = (uint32_t)entity;
-    uint32_t page = slot >> RECS_DENSE_PAGE_BITS;
-    if (page >= query->page_count || !query->pages[page])
+    if (slot >= query->slots)
         return UINT32_MAX;
-    uint32_t row = query->pages[page][slot & (RECS_DENSE_PAGE_SIZE - 1)] - 1;
+    uint32_t row = query->rows[slot];
     const uint64_t *entities = query->entities.base;
     return row < query->entities.count && entities[row] == entity ? row : UINT32_MAX;
 }
@@ -81,21 +67,88 @@ static uint32_t recs_dense_next(uint32_t count)
     return count + 1;
 }
 
-RECS_API void recs_dense_add(recs_dense_query *query, uint64_t entity)
+// Zero stride denotes packed flags. Only membership owns the logical length.
+static size_t recs_dense_bytes(uint32_t count)
+{
+    return ((size_t)count + 7) / 8;
+}
+
+static void recs_dense_resize(recs_dense_query *query, uint32_t capacity)
+{
+    uint32_t old = query->entities.capacity;
+    query->entities.base = recs_buffer_grow(query->entities.base, old, capacity,
+        sizeof(uint64_t), "query entities");
+    for (size_t i = 0; i < query->column_count; ++i) {
+        const recs_dense_column *column = &query->columns[i];
+        recs_dense_buffer *buffer = column->storage;
+        if (column->stride) {
+            buffer->base = recs_buffer_grow(buffer->base, old, capacity, column->stride, "query locals");
+        } else if (recs_dense_bytes(old) != recs_dense_bytes(capacity)) {
+            buffer->base = recs_buffer_grow(buffer->base, recs_dense_bytes(old),
+                recs_dense_bytes(capacity), 1, "query flags");
+            memset((uint8_t *)buffer->base + recs_dense_bytes(old), 0,
+                recs_dense_bytes(capacity) - recs_dense_bytes(old));
+        }
+    }
+    query->entities.capacity = capacity;
+}
+
+RECS_API void recs_dense_seed(recs_dense_query *query, const uint64_t *entities, uint32_t count, uint32_t slots)
+{
+    recs_dense_resize(query, count);
+    memcpy(query->entities.base, entities, count * sizeof(*entities));
+    for (size_t i = 0; i < query->column_count; ++i) {
+        const recs_dense_column *column = &query->columns[i];
+        char *base = column->storage->base;
+        size_t stride = column->stride;
+        if (!stride) {
+            memset(base, *(const uint8_t *)column->initial ? 0xff : 0, recs_dense_bytes(count));
+        } else {
+            memcpy(base, column->initial, stride);
+            for (size_t filled = 1; filled < count; filled *= 2) {
+                size_t n = count - filled < filled ? count - filled : filled;
+                memcpy(base + filled * stride, base, n * stride);
+            }
+        }
+    }
+    query->entities.count = count;
+    if (query->matches) {
+        query->slots = slots;
+        query->rows = RECS_GROW(query->rows, NULL, 0, slots, "query rows");
+        memset(query->rows, 0xff, slots * sizeof(*query->rows));
+        for (uint32_t row = 0; row < count; ++row)
+            query->rows[(uint32_t)entities[row]] = row;
+    }
+    if (query->enter)
+        for (uint32_t row = 0; row < count; ++row)
+            query->enter(entities[row]);
+}
+
+static void recs_dense_write(const recs_dense_column *column, uint32_t row, uint32_t source)
+{
+    uint8_t *base = column->storage->base;
+    size_t stride = column->stride;
+    if (stride) {
+        const void *value = source == UINT32_MAX ? column->initial : base + source * stride;
+        memcpy(base + row * stride, value, stride);
+    } else {
+        bool value = source == UINT32_MAX ? *(const uint8_t *)column->initial
+            : (base[source / 8] >> (source % 8)) & 1;
+        uint8_t mask = 1u << (row % 8);
+        base[row / 8] = (base[row / 8] & ~mask) | (value ? mask : 0);
+    }
+}
+
+static void recs_dense_add(recs_dense_query *query, uint64_t entity)
 {
     uint32_t row = query->entities.count;
     uint32_t next = recs_dense_next(row);
-    recs_dense_reserve(&query->entities, next, sizeof(entity));
-    for (size_t i = 0; i < query->column_count; ++i) {
-        const recs_dense_column *column = &query->columns[i];
-        recs_dense_reserve(column->storage, next, column->stride);
-        char *base = column->storage->base;
-        memcpy(base + (size_t)row * column->stride, column->initial, column->stride);
-    }
-    ((uint64_t *)query->entities.base)[row] = entity;
-    *recs_dense_reverse(query, entity, true) = next;
+    if (row == query->entities.capacity)
+        recs_dense_resize(query, recs_capacity(row, next, UINT32_MAX));
     for (size_t i = 0; i < query->column_count; ++i)
-        query->columns[i].storage->count = next;
+        recs_dense_write(&query->columns[i], row, UINT32_MAX);
+    ((uint64_t *)query->entities.base)[row] = entity;
+    recs_dense_map(query, entity, row);
     query->entities.count = next;
 }
 
@@ -103,19 +156,12 @@ static void recs_dense_remove(recs_dense_query *query, uint32_t row)
 {
     uint32_t last = query->entities.count - 1;
     uint64_t *entities = query->entities.base;
-    *recs_dense_reverse(query, entities[row], false) = 0;
+    query->rows[(uint32_t)entities[row]] = UINT32_MAX;
     if (row != last) {
-        uint64_t moved = entities[last];
-        entities[row] = moved;
-        *recs_dense_reverse(query, moved, false) = row + 1;
-    }
-    for (size_t i = 0; i < query->column_count; ++i) {
-        const recs_dense_column *column = &query->columns[i];
-        char *base = column->storage->base;
-        if (row != last)
-            memcpy(base + (size_t)row * column->stride, base + (size_t)last * column->stride,
-                column->stride);
-        column->storage->count = last;
+        entities[row] = entities[last];
+        query->rows[(uint32_t)entities[row]] = row;
+        for (size_t i = 0; i < query->column_count; ++i)
+            recs_dense_write(&query->columns[i], row, last);
     }
     query->entities.count = last;
 }
@@ -176,9 +222,7 @@ RECS_API void recs_dense_publish(void)
 
 RECS_API void recs_dense_drop(recs_dense_query *query)
 {
-    for (uint32_t i = 0; i < query->page_count; ++i)
-        free(query->pages[i]);
-    free(query->pages);
+    free(query->rows);
     free(query->entities.base);
     free(query->touched.base);
 }

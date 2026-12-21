@@ -24,7 +24,7 @@ fn phySpherePair(i: u32, j: u32) {
         if l2 > r*r { return; }
         let l = sqrt(l2);
         let n = if l > 0.000001 { d / l } else { Vec3 {0, 1, 0} };
-        phyContact(j, i, n, b.p + n * (b.c.radius - 0.5 * (r-l)), r-l, true);
+        phyContact(phyPair(j, i, b, a), n, b.p + n * (b.c.radius - 0.5 * (r-l)), r-l, true);
         return;
     }
     let h = b.c.half;
@@ -35,14 +35,14 @@ fn phySpherePair(i: u32, j: u32) {
     if l2 > a.c.radius * a.c.radius { return; }
     if l2 > 0.00000001 {
         let l = sqrt(l2);
-        phyContact(j, i, b.q * (delta / l), b.p + b.q * closest, a.c.radius - l, true);
+        phyContact(phyPair(j, i, b, a), b.q * (delta / l), b.p + b.q * closest, a.c.radius - l, true);
     } else {
         // Centre inside the box. Push towards the nearest face.
         let gap = h - phyAbs(local);
         let axis = if gap.x <= min(gap.y, gap.z) { Vec3 {1, 0, 0} }
                    else if gap.y <= gap.z { Vec3 {0, 1, 0} } else { Vec3 {0, 0, 1} };
         let n = b.q * (axis * phySign(dot(local, axis)));
-        phyContact(j, i, n, a.p - n * a.c.radius, a.c.radius + dot(gap, axis), true);
+        phyContact(phyPair(j, i, b, a), n, a.p - n * a.c.radius, a.c.radius + dot(gap, axis), true);
     }
 }
 
@@ -96,12 +96,13 @@ fn phyFace(i: u32, j: u32, n: Vec3, axis: u32) {
     }
     let plane = dot(phyBasis(axis), a.c.half);
     k = 0;
+    let pair = phyPair(i, j, a, b);
     mut first = true;
     while k < poly.count {
         let p = poly.points[k];
         let depth = plane - dot(p, n);
         if depth >= -0.00001 {
-            phyContact(i, j, n, a.p + p + n * (0.5 * depth), depth, first);
+            phyContact(pair, n, a.p + p + n * (0.5 * depth), depth, first);
             first = false;
         }
         k += 1;
@@ -118,16 +119,18 @@ fn phyBoxes(i: u32, j: u32) {
     let b = Bodies.proxy[j];
     let d = b.p - a.p;
     // Separating axes: both face bases followed by the nine edge cross products.
+    let axesA = [a.q * phyBasis(0), a.q * phyBasis(1), a.q * phyBasis(2)];
+    let axesB = [b.q * phyBasis(0), b.q * phyBasis(1), b.q * phyBasis(2)];
     mut depth: f32 = 1e20;
     mut best: u32 = 0;
     mut n = Vec3 {};
     mut k: u32 = 0;
     while k < 15 {
         mut axis = Vec3 {};
-        if k < 3 { axis = a.q * phyBasis(k); }
-        else if k < 6 { axis = b.q * phyBasis(k-3); }
+        if k < 3 { axis = axesA[k]; }
+        else if k < 6 { axis = axesB[k-3]; }
         else {
-            axis = cross(a.q * phyBasis((k-6)/3), b.q * phyBasis(k%3));
+            axis = cross(axesA[(k-6)/3], axesB[k%3]);
             let l2 = dot(axis, axis);
             if l2 < 0.000001 { k += 1; continue; }
             axis = axis / sqrt(l2);
@@ -152,11 +155,11 @@ fn phyBoxes(i: u32, j: u32) {
         let y = best%3;
         let p = phyEdgeCentre(a, n, x);
         let r = phyEdgeCentre(b, n * -1, y);
-        let u = a.q * phyBasis(x);
-        let v = b.q * phyBasis(y);
+        let u = axesA[x];
+        let v = axesB[y];
         let uv = dot(u, v);
         let t = (dot(r-p, u) - uv * dot(r-p, v)) / max(0.000001, 1 - uv*uv);
         let half = dot(phyBasis(x), a.c.half);
-        phyContact(i, j, n, p + u * clamp(t, -half, half), depth, true);
+        phyContact(phyPair(i, j, a, b), n, p + u * clamp(t, -half, half), depth, true);
     }
 }

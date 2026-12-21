@@ -628,6 +628,7 @@ enum Initial {
 type ScopedLocal = (LocalId, usize);
 
 struct Scope {
+    columns: HashMap<LocalId, DeclId>,
     names: Vec<Option<ScopedLocal>>,
     changes: Vec<(Symbol, LocalId, Option<ScopedLocal>)>,
     floor: usize,
@@ -637,6 +638,7 @@ struct Scope {
 impl Scope {
     fn new(symbols: usize) -> Self {
         Self {
+            columns: HashMap::new(),
             names: vec![None; symbols],
             changes: Vec::new(),
             marks: Vec::new(),

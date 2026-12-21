@@ -41,16 +41,15 @@ fn phyIslands() {
         if Bodies.quiet[k] >= 60 { Bodies.motion[k] = Motion {}; }
         k += 1;
     }
-    mut active: u32 = 0;
+    contacts.clear();
     k = 0;
-    while k < contacts.count {
-        let a = contacts[k].a;
-        let dynamic = if Bodies.proxy[a].inv > 0 { a } else { contacts[k].b };
+    while k < phyPending.count {
+        let point = phyPending[k];
+        let dynamic = if Bodies.proxy[point.a].inv > 0 { point.a } else { point.b };
         if Bodies.quiet[dynamic] < 60 {
-            contacts[active] = phyPrepare(contacts[k]);
-            active += 1;
+            if point.slot == PHY_END { contacts.push(phyPrepare(point)); }
+            else { phyWakeManifold(point.slot, point.a, point.b); }
         }
         k += 1;
     }
-    contacts.truncate(active);
 }

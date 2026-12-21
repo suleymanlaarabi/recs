@@ -444,3 +444,114 @@ system Motion {
     });
     assert_eq!(success(output), b"81 3 79\n81 4 79\n80 0 79\n80 0 79\n");
 }
+
+#[test]
+fn dense_bindings_follow_swapped_rows_and_preserve_borrowed_flags() {
+    let text = r#"
+struct Data(value: u32)
+tag Extra()
+prefab Row(n: u32) { Data: {n} }
+first : Row(n: 0) {}
+for i in 1..10 { Row(n: i) {} }
+last : Row(n: 10) { Extra }
+query Rows(id: entity, d: Data) {
+    local flag: bool = true;
+    local score: u32 = 0;
+    local borrowed: bool = false;
+}
+fn flip(v: &mut bool) { v = !v; }
+mut tick: u32 = 0;
+system Check {
+    mut valid = true;
+    for ordinal, e, d, row: index, flag: flag, n: score in Rows {
+        if Rows.nth(row) != e || row != Rows.index(e) { valid = false; }
+        if tick == 0 {
+            if !flag { valid = false; }
+            flag = d.value % 2 == 1;
+            n = d.value;
+            flip(&mut Rows.borrowed[row]);
+        } else if d.value == 11 {
+            if !flag || n != 0 || Rows.borrowed[row] { valid = false; }
+        } else if flag != (d.value % 2 == 1) || n != d.value || !Rows.borrowed[row] { valid = false; }
+    }
+    println("{valid} {Rows.count} {Rows.index(first)} {Rows.index(last)}");
+    if tick == 0 { despawn first; spawn Row(n: 11) {}; }
+    tick += 1;
+}
+"#;
+    let input = source(text);
+    let hir = crate::lower(&input).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    assert_eq!(low.buffers.packed.len(), 1);
+    assert_eq!(low.buffers.members.len(), 2);
+    for output in run_llvm(text, &["--ticks", "2"]) {
+        assert_eq!(success(output), b"true 11 0 10\ntrue 11 4294967295 0\n");
+    }
+}
+
+#[test]
+fn dense_bounds_cover_the_guarded_row_only() {
+    let text = r#"
+struct Data(x: u32)
+first { Data: {5} }
+other {}
+last { Data: {7} }
+query Rows(id: entity, d: Data) {
+    local flag: bool = false;
+    local score: u32 = 1;
+}
+system Test in Startup {
+    mut i: u32 = 0;
+    while i < Rows.count {
+        Rows.flag[i] = true;
+        Rows.score[i] += 1;
+        i += 1;
+    }
+    println("{Rows.index(other)} {Rows.index(last)}");
+}
+"#;
+    let code = unoptimized(&source(text));
+    assert!(!code.contains("buffer index out of bounds"));
+    assert!(!code.contains("call i32 @recs_dense_index"));
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"4294967295 1\n");
+    }
+    let invalid = text.replace("i += 1;", "i = Rows.count; Rows.flag[i] = false;");
+    for output in run_llvm(&invalid, &["--ticks", "1"]) {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("N111"));
+    }
+}
+
+#[test]
+fn reserve_covers_one_push_per_source_row() {
+    let text = r#"
+mut a: Buffer<u32> = [];
+mut b: Buffer<u32> = [];
+system Init in Startup {
+    a.push(7);
+    b.clear();
+    b.reserve(a.count);
+    mut i: u32 = 0;
+    while i < a.count {
+        b.push(a[i]);
+        i += 1;
+    }
+    println(b.count);
+}
+"#;
+    for (body, expected) in [
+        ("b.push(a[i]);", 1),
+        ("b.push(a[i]); b.push(i);", 0),
+        ("a.push(i); b.push(i);", 0),
+        ("b.push(i); i = 0;", 0),
+    ] {
+        let program = text.replace("b.push(a[i]);", body);
+        let input = source(&program);
+        let hir = crate::lower(&input).unwrap();
+        let module = ecs::Module::from_hir(&hir);
+        let low = lower::lower(&module).unwrap();
+        assert_eq!(low.buffers.reserved.len(), expected, "{body}");
+    }
+}

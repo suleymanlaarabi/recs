@@ -441,9 +441,20 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
 `Bodies.quiet[i]` reads or writes the column at dense offset `i` and
 `Bodies.nth(i)` returns the handle at that offset. `Bodies.index(id)`
 returns the current dense offset or `4294967295u32` when the handle is
-absent. A normal named query loop follows ECS table order. Use the
-handle with `.index` to access the corresponding dense local. Treat
-offsets as temporary and use full handles for persistent identities.
+absent. A normal named query loop follows ECS table order. A query
+with an entity binding and locals also accepts named dense bindings.
+
+```ecs
+for id, body, collider, row: index, ticks: quiet in Bodies {
+    ticks += 1;
+}
+```
+
+`row: index` binds the immutable `u32` offset `Bodies.index(id)` for the
+current member. `ticks: quiet` aliases the writable place `Bodies.quiet[row]`.
+Each binding is optional. Only positional bindings participate in the
+loop arity and the optional leading ordinal still counts ECS visits.
+Treat offsets as temporary and use full handles for persistent identities.
 Optional terms do not determine membership. Required and excluded terms
 do. A query local cannot be observed by a reactive change source.
 

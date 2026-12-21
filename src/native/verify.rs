@@ -198,6 +198,10 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'a>, module: &'a Module<'a>) -> Resul
         super::loans::Plan::bind(hir, module) == module.loans,
         "loan comparison plan",
     )?;
+    require(
+        super::lower::buffers::plan(hir, module) == module.buffers,
+        "buffer layout and bounds proofs",
+    )?;
     storage::plans(hir, module)?;
     require(
         super::publication::Plan::bind(ecs, module) == module.host,

@@ -332,7 +332,7 @@ impl<T: TokenStream> Parser<'_, T> {
         )?;
         let query = if self.eat(Kind::In) {
             for term in self.ast.terms(terms) {
-                if term.binding.is_some()
+                if (term.binding.is_some() && term.borrow.is_some())
                     || term.filter != Filter::Required
                     || !matches!(term.selector, Selector::Name(_))
                 {

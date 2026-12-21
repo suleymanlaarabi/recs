@@ -17132,6 +17132,16 @@
           }
         ]
       },
+      "column": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
       "query": {
         "multiple": false,
         "required": true,

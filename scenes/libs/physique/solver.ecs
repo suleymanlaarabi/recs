@@ -3,7 +3,7 @@ struct AxisMass(axis: Vec3 = Vec3 {}, wa: Vec3 = Vec3 {}, wb: Vec3 = Vec3 {}, ma
 struct Contact(
     a: u32 = 0, b: u32 = 0, ra: Vec3 = Vec3 {}, rb: Vec3 = Vec3 {},
     n: AxisMass = AxisMass {}, u: AxisMass = AxisMass {}, v: AxisMass = AxisMass {},
-    bias: f32 = 0, friction: f32 = 0, normal: f32 = 0, tx: f32 = 0, ty: f32 = 0
+    ia: f32 = 0, ib: f32 = 0, bias: f32 = 0, friction: f32 = 0, normal: f32 = 0, tx: f32 = 0, ty: f32 = 0
 )
 mut contacts: Buffer<Contact> = [];
 
@@ -21,37 +21,98 @@ fn phyAxis(a: Proxy, b: Proxy, ra: Vec3, rb: Vec3, axis: Vec3) -> AxisMass {
 inline fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
     return b.v - a.v + cross(b.w, rb) - cross(a.w, ra);
 }
-fn phyContact(i: u32, j: u32, n: Vec3, point: Vec3, depth: f32, first: bool) {
-    let a = Bodies.proxy[i];
-    let b = Bodies.proxy[j];
-    let ra = point - a.p;
-    let rb = point - b.p;
-    let speed = max(0, -dot(n, phyRelative(Bodies.motion[i], Bodies.motion[j], ra, rb)));
-    let responds = !a.c.sensor && !b.c.sensor && a.inv + b.inv > 0;
+// A still sweep candidate owns at most the eight vertices of a clipped
+// face. Store geometry only. Motion, wake propagation and events stay live.
+struct PhyPoint(p: Vec3 = Vec3 {}, depth: f32 = 0)
+struct PhyManifold(i: u32, j: u32, support: PhySupport, responds: bool = false,
+                   n: Vec3 = Vec3 {}, count: u32 = 0, points: [PhyPoint; 8] = [PhyPoint {}; 8])
+mut phyManifolds: Buffer<PhyManifold> = [];
+mut phyRecording: u32 = PHY_END;
+
+struct PhyContactPair(i: u32, j: u32, a: Vec3, b: Vec3, ma: Motion, mb: Motion,
+                      responds: bool, restitution: f32)
+inline fn phyPair(i: u32, j: u32, a: Proxy, b: Proxy) -> PhyContactPair {
+    return PhyContactPair {i, j, a.p, b.p, Bodies.motion[i], Bodies.motion[j],
+        !a.c.sensor && !b.c.sensor && a.inv + b.inv > 0, clamp(max(a.c.restitution, b.c.restitution), 0, 1)};
+}
+// A cached pair takes one queue entry until island wake-up is known.
+struct PhyPending(a: u32, b: u32, slot: u32 = PHY_END, ra: Vec3 = Vec3 {}, rb: Vec3 = Vec3 {},
+                  n: Vec3 = Vec3 {}, bias: f32 = 0)
+mut phyPending: Buffer<PhyPending> = [];
+
+fn phyReplay(slot: u32) {
+    if phyManifolds[slot].count == 0 { return; }
+    let support = phyManifolds[slot].support;
+    let i = support.aRow;
+    let j = support.bRow;
+    if PHY_TRACK {
+        let n = phyManifolds[slot].n;
+        let p = phyManifolds[slot].points[0].p;
+        let rel = phyRelative(Bodies.motion[i], Bodies.motion[j], p - Bodies.proxy[i].p, p - Bodies.proxy[j].p);
+        phyTouch(support.a, support.b, i, j, n, max(0, -dot(n, rel)));
+    }
+    if phyManifolds[slot].responds {
+        phySupports.push(support);
+        phyPending.push(PhyPending {i, j, slot});
+    }
+}
+inline fn phyPoint(pair: PhyContactPair, n: Vec3, ra: Vec3, rb: Vec3, speed: f32, depth: f32) -> PhyPending {
+    let bounce = if speed > 1 { speed * pair.restitution } else { 0 };
+    let bias = max(bounce, clamp((depth - 0.002) * 25, 0, 3));
+    return PhyPending {pair.i, pair.j, PHY_END, ra, rb, n, bias};
+}
+fn phyContact(pair: PhyContactPair, n: Vec3, point: Vec3, depth: f32, first: bool) {
+    let i = pair.i;
+    let j = pair.j;
+    if phyRecording != PHY_END {
+        let slot = phyRecording;
+        let k = phyManifolds[slot].count;
+        phyManifolds[slot].points[k] = PhyPoint {point, depth};
+        phyManifolds[slot].count += 1;
+    }
+    let ra = point - pair.a;
+    let rb = point - pair.b;
+    let speed = max(0, -dot(n, phyRelative(pair.ma, pair.mb, ra, rb)));
+    let responds = pair.responds;
     if first {
         let idA = Bodies.nth(i);
         let idB = Bodies.nth(j);
         if PHY_TRACK { phyTouch(idA, idB, i, j, n, speed); }
-        if responds { phySupports.push(PhySupport {idA, idB, i, j}); }
+        let support = PhySupport {idA, idB, i, j};
+        if responds { phySupports.push(support); }
+        if phyRecording != PHY_END {
+            phyManifolds[phyRecording].support = support;
+            phyManifolds[phyRecording].n = n;
+            phyManifolds[phyRecording].responds = responds;
+        }
     }
-    if !responds { return; }
-    let bounce = if speed > 1 { speed * clamp(max(a.c.restitution, b.c.restitution), 0, 1) } else { 0 };
-    let bias = max(bounce, clamp((depth - 0.002) * 25, 0, 3));
-    contacts.push(Contact {a: i, b: j, ra: ra, rb: rb, n: AxisMass {n}, bias: bias});
+    if responds { phyPending.push(phyPoint(pair, n, ra, rb, speed, depth)); }
 }
 
-// Sleeping islands only need contact connectivity, so defer the expensive
-// effective mass and friction basis calculations until after compaction.
-fn phyPrepare(c: Contact) -> Contact {
+fn phyWakeManifold(slot: u32, i: u32, j: u32) {
+    let pair = phyPair(i, j, Bodies.proxy[i], Bodies.proxy[j]);
+    let n = phyManifolds[slot].n;
+    mut k: u32 = 0;
+    while k < phyManifolds[slot].count {
+        let point = phyManifolds[slot].points[k];
+        let ra = point.p - pair.a;
+        let rb = point.p - pair.b;
+        let speed = max(0, -dot(n, phyRelative(pair.ma, pair.mb, ra, rb)));
+        contacts.push(phyPrepare(phyPoint(pair, n, ra, rb, speed, point.depth)));
+        k += 1;
+    }
+}
+
+fn phyPrepare(c: PhyPending) -> Contact {
     let a = Bodies.proxy[c.a];
     let b = Bodies.proxy[c.b];
-    let n = c.n.axis;
+    let n = c.n;
     let seed = if abs(n.y) < 0.9 { Vec3 {0, 1, 0} } else { Vec3 {1, 0, 0} };
     let u = normalize(cross(seed, n));
     let v = cross(n, u);
     return Contact {c.a, c.b, c.ra, c.rb,
         phyAxis(a, b, c.ra, c.rb, n), phyAxis(a, b, c.ra, c.rb, u), phyAxis(a, b, c.ra, c.rb, v),
-        c.bias, sqrt(max(0, a.c.friction) * max(0, b.c.friction))};
+        a.inv, b.inv, c.bias, sqrt(max(0, a.c.friction) * max(0, b.c.friction))};
 }
 fn phySolve() {
     mut pass: u32 = 0;
@@ -61,8 +122,8 @@ fn phySolve() {
             let c = contacts[k];
             mut a = Bodies.motion[c.a];
             mut b = Bodies.motion[c.b];
-            let ia = Bodies.proxy[c.a].inv;
-            let ib = Bodies.proxy[c.b].inv;
+            let ia = c.ia;
+            let ib = c.ib;
             let speed = dot(phyRelative(a, b, c.ra, c.rb), c.n.axis);
             let normal = max(0, c.normal + (c.bias - speed) * c.n.mass);
             let dn = normal - c.normal;
@@ -112,9 +173,7 @@ fn phyWarmStart() {
         let c = contacts[k];
         let idA = Bodies.nth(c.a);
         let idB = Bodies.nth(c.b);
-        let a = Bodies.proxy[c.a];
-        let b = Bodies.proxy[c.b];
-        let key = if a.inv > 0 { c.a } else { c.b };
+        let key = if c.ia > 0 { c.a } else { c.b };
         mut slot = Bodies.head[key];
         mut best = PHY_END;
         mut gap: f32 = 0.0025;
@@ -140,8 +199,8 @@ fn phyWarmStart() {
             let push = c.n.axis * dn + c.u.axis * dx + c.v.axis * dy;
             mut ma = Bodies.motion[c.a];
             mut mb = Bodies.motion[c.b];
-            ma.v -= push * a.inv;
-            mb.v += push * b.inv;
+            ma.v -= push * c.ia;
+            mb.v += push * c.ib;
             ma.w -= c.n.wa * dn + c.u.wa * dx + c.v.wa * dy;
             mb.w += c.n.wb * dn + c.u.wb * dx + c.v.wb * dy;
             Bodies.motion[c.a] = ma;
@@ -150,17 +209,25 @@ fn phyWarmStart() {
         k += 1;
     }
 }
+mut phyHeads: Buffer<PhySweep> = [];
 fn phySave() {
     mut k: u32 = 0;
-    while k < bodyCount { Bodies.head[k] = PHY_END; k += 1; }
+    while k < phyHeads.count {
+        let item = phyHeads[k];
+        let row = phyFind(item.id, item.row);
+        if row != PHY_END { Bodies.head[row] = PHY_END; }
+        k += 1;
+    }
+    phyHeads.clear();
     phyCache.clear();
     phyCache.reserve(contacts.count);
     k = 0;
     while k < contacts.count {
         let c = contacts[k];
         let push = c.n.axis * c.normal + c.u.axis * c.tx + c.v.axis * c.ty;
-        let key = if Bodies.proxy[c.a].inv > 0 { c.a } else { c.b };
+        let key = if c.ia > 0 { c.a } else { c.b };
         phyCache.push(PhyCached {Bodies.nth(c.a), Bodies.nth(c.b), c.ra, push, Bodies.head[key]});
+        if Bodies.head[key] == PHY_END { phyHeads.push(PhySweep {Bodies.nth(key), key}); }
         Bodies.head[key] = k;
         k += 1;
     }

@@ -858,6 +858,11 @@ impl Gen<'_> {
                     self.put_constant(*out, value);
                 }
                 Op::Read { out, place, .. } => {
+                    if let Some((byte, mask)) = self.dense_bit(*place) {
+                        let bit = self.band(self.cast(self.load(byte), U32), mask);
+                        self.put(*out, self.ne(bit, self.u32(0)));
+                        continue;
+                    }
                     self.refresh_projection_read(*place, &mut refreshed);
                     let site = Site::Value(self.module.places[place.0].origin);
                     let place = self.address(*place);
@@ -1027,7 +1032,11 @@ impl Gen<'_> {
                     }
                 }
                 Op::QueryIndex(out, query, entity, ..) => {
-                    let index = self.dense_index(*query, self.tv(*entity));
+                    let index = self.dense_index(
+                        *query,
+                        self.tv(*entity),
+                        self.module.buffers.members.get(&out.0) == Some(query),
+                    );
                     self.put(*out, index);
                 }
                 Op::QueryRows {
@@ -1043,8 +1052,16 @@ impl Gen<'_> {
                     self.fail_if(outside, "N111", "array index out of bounds", step.span);
                 }
                 Op::BufferSubscript(base, index) => {
-                    let base = self.address(*base);
-                    self.check_buffer_index(base, self.tv(*index), step.span);
+                    let count = if let Some(query) = self.dense_buffer(*base) {
+                        if self.module.buffers.valid.get(&index.0) == Some(&query) {
+                            continue;
+                        }
+                        self.dense_count(query)
+                    } else {
+                        let storage = self.address(*base);
+                        self.load(self.member(storage, "count"))
+                    };
+                    self.check_buffer_index(count, self.tv(*index), step.span);
                 }
                 Op::Buffer {
                     out,
@@ -1090,6 +1107,13 @@ impl Gen<'_> {
                     self.assign_temp(self.lp(local.index()), *temp);
                 }
                 Op::Store(place, temp) => {
+                    if let Some((byte, mask)) = self.dense_bit(*place) {
+                        let keep = self.band(self.cast(self.load(byte), U32), self.compl(mask));
+                        let bits = self.select(self.tv(*temp), mask, self.u32(0));
+                        let value = self.bor(keep, bits);
+                        self.assign(byte, value);
+                        continue;
+                    }
                     let site = Site::Value(self.module.places[place.0].origin);
                     let id = place.0;
                     let target = self.address(*place);
@@ -1366,7 +1390,13 @@ impl Gen<'_> {
                     if matches!(self.module.places[base.0].ty, Type::Buffer(_)) {
                         // An assignment RHS can change the length after the LHS check.
                         let span = self.module.places[base.0].span;
-                        self.check_buffer_index(result, i, span);
+                        if self.dense_buffer(base).is_none() {
+                            self.check_buffer_index(
+                                self.load(self.member(result, "count")),
+                                i,
+                                span,
+                            );
+                        }
                         self.elem(self.member(result, "base"), i)
                     } else {
                         self.elem(result, i)
@@ -1377,8 +1407,7 @@ impl Gen<'_> {
         result
     }
 
-    fn check_buffer_index(&mut self, buffer: L, index: V, span: Span) {
-        let count = self.load(self.member(buffer, "count"));
+    fn check_buffer_index(&mut self, count: V, index: V, span: Span) {
         self.fail_if(
             self.ge(index, count),
             "N111",
@@ -1397,8 +1426,11 @@ impl Gen<'_> {
     ) {
         use crate::ir::BufferOp;
         let buffer = self.address(base);
-        let count = self.member(buffer, "count");
-        let capacity = self.member(buffer, "capacity");
+        let metadata = self
+            .dense_buffer(base)
+            .map_or(buffer, |query| self.dense_entities(query));
+        let count = self.member(metadata, "count");
+        let capacity = self.member(metadata, "capacity");
         let data = self.member(buffer, "base");
         let value = match op {
             BufferOp::Count => self.load(count),
@@ -1421,37 +1453,39 @@ impl Gen<'_> {
                 } else {
                     value
                 };
-                let available = self.load(capacity);
-                let grow = if op == BufferOp::Push {
-                    self.eq(length, available)
-                } else {
-                    self.gt(needed, available)
-                };
-                self.if_(grow, |g| {
-                    if op == BufferOp::Push {
-                        g.fail_if(
-                            g.eq(length, g.u32(u32::MAX.into())),
-                            "N107",
-                            "buffer length exhausted",
-                            span,
+                if !self.module.buffers.reserved.contains(&out.0) {
+                    let available = self.load(capacity);
+                    let grow = if op == BufferOp::Push {
+                        self.eq(length, available)
+                    } else {
+                        self.gt(needed, available)
+                    };
+                    self.if_(grow, |g| {
+                        if op == BufferOp::Push {
+                            g.fail_if(
+                                g.eq(length, g.u32(u32::MAX.into())),
+                                "N107",
+                                "buffer length exhausted",
+                                span,
+                            );
+                        }
+                        let size = g.size_of(g.pointee(data.t));
+                        let pointer = g.load(data);
+                        let site = g.location(span);
+                        let limit = g.size((u32::MAX as u64).min(i64::MAX as u64 / size));
+                        let next = g.call(
+                            "recs_capacity",
+                            &[g.cast(available, SIZE), g.cast(needed, SIZE), limit],
                         );
-                    }
-                    let size = g.size_of(g.pointee(data.t));
-                    let pointer = g.load(data);
-                    let site = g.location(span);
-                    let limit = g.size((u32::MAX as u64).min(i64::MAX as u64 / size));
-                    let next = g.call(
-                        "recs_capacity",
-                        &[g.cast(available, SIZE), g.cast(needed, SIZE), limit],
-                    );
-                    let next = g.cast(next, U32);
-                    let grown = g.call(
-                        "recs_buffer_grow",
-                        &[pointer, available, next, g.size(size), site],
-                    );
-                    g.assign(data, grown);
-                    g.assign(capacity, next);
-                });
+                        let next = g.cast(next, U32);
+                        let grown = g.call(
+                            "recs_buffer_grow",
+                            &[pointer, available, next, g.size(size), site],
+                        );
+                        g.assign(data, grown);
+                        g.assign(capacity, next);
+                    });
+                }
                 if op == BufferOp::Push {
                     let slot = self.elem(data, length);
                     self.assign(slot, value);

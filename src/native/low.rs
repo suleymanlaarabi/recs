@@ -283,14 +283,36 @@ pub(super) struct Projection {
     pub fields: Vec<(FieldId, Expression)>,
 }
 
+#[derive(Default, PartialEq)]
+pub(super) struct BufferFacts {
+    pub columns: std::collections::HashMap<DeclId, usize>,
+    pub packed: std::collections::HashSet<DeclId>,
+    pub members: BTreeMap<usize, usize>,
+    pub valid: BTreeMap<usize, usize>,
+    pub reserved: std::collections::BTreeSet<usize>,
+}
+
 pub(super) struct DenseQuery {
+    /// Fixed membership permits arithmetic or a constant slot-to-row image.
+    pub fixed: bool,
+    pub first: Option<u64>,
+    pub count: u32,
+    pub slots: u32,
     pub required: Vec<DeclId>,
     pub excluded: Vec<DeclId>,
     pub columns: Vec<(DeclId, ConstantId)>,
     pub events: [Option<DeclId>; 2],
 }
 
+impl DenseQuery {
+    pub(in crate::native) fn matches(&self, table: &super::world::Table) -> bool {
+        self.required.iter().all(|&id| table.contains(id))
+            && self.excluded.iter().all(|&id| !table.contains(id))
+    }
+}
+
 pub(super) struct Module<'a> {
+    pub buffers: BufferFacts,
     pub dense_queries: BTreeMap<usize, DenseQuery>,
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,

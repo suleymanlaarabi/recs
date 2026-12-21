@@ -1053,6 +1053,19 @@ impl Checker<'_, '_> {
                 descriptor.place,
                 Operation::Local(local),
             );
+            if let Some(&column) = self.scope.columns.get(&local) {
+                let ty = self.result(column);
+                let base = self.value(
+                    name.span,
+                    ty,
+                    Place::Addressable {
+                        mutable: true,
+                        alias: false,
+                    },
+                    Operation::Global(column),
+                );
+                return self.index_value(name.span, base, |_, _| value);
+            }
             if let Origin::Event(event) = descriptor.origin
                 && matches!(
                     self.ast.declaration(event).kind,

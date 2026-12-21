@@ -1,3 +1,4 @@
+pub(super) mod buffers;
 use super::commands::Payload;
 use super::{
     ecs, guards,
@@ -539,6 +540,7 @@ fn lower_bodies<'a, 'p>(
         place_path: Vec::new(),
         spine: Vec::new(),
         module: Module {
+            buffers: Default::default(),
             dense_queries: Default::default(),
             engine: hir.engine.as_ref(),
             engine_graphics,
@@ -664,6 +666,10 @@ fn lower_bodies<'a, 'p>(
             continue;
         }
         let mut plan = DenseQuery {
+            fixed: false,
+            first: None,
+            count: 0,
+            slots: 0,
             required: Vec::new(),
             excluded: Vec::new(),
             columns,
@@ -679,8 +685,40 @@ fn lower_bodies<'a, 'p>(
                 }
             }
         }
+        let world = &lower.module.world;
+        use super::commands::Action;
+        plan.fixed = !lower
+            .module
+            .commands
+            .commands
+            .iter()
+            .any(|cmd| match cmd.action {
+                Action::Spawn { table, .. } => plan.matches(&world.tables[table]),
+                Action::Mutate { component, .. } => {
+                    plan.required.contains(&component) || plan.excluded.contains(&component)
+                }
+                Action::Despawn { .. } => true,
+                _ => false,
+            });
+        let mut contiguous = plan.fixed;
+        for table in &world.tables {
+            if !plan.matches(table) {
+                continue;
+            }
+            for &id in &table.entities {
+                let location = world.location(id);
+                plan.slots = plan.slots.max(location.index + 1);
+                let handle = location.handle();
+                contiguous &= *plan.first.get_or_insert(handle) + u64::from(plan.count) == handle;
+                plan.count += 1;
+            }
+        }
+        if !contiguous {
+            plan.first = None;
+        }
         lower.module.dense_queries.insert(query, plan);
     }
+    lower.module.buffers = buffers::plan(hir, &lower.module);
     lower.module.pose_tables = pose_tables(ecs, &lower.module);
     if lower.module.pose_tables.is_some()
         && let Some(color) = lower.module.engine.and_then(|e| e.color)

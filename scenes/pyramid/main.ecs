@@ -1,0 +1,198 @@
+use ui;
+use physique;
+
+const LAYERS: u32 = 40;
+const BLOCK_COUNT: u32 = LAYERS * (LAYERS + 1u32) / 2u32;
+const BLOCK_W: f32 = 1.04;
+const BLOCK_H: f32 = 1.0;
+const BLOCK_D: f32 = 1.15;
+const GAP: f32 = 0.04;
+const BALL_SPEED: f32 = 38.0;
+const BALL_RADIUS: f32 = 0.6;
+const BALL_MASS: f32 = 12.0;
+const KEY_F: u16 = 9u16;
+
+const PALETTE: [Color; 8] = [
+    #e63946,
+    #f47a20,
+    #ffca3a,
+    #8ac926,
+    #2a9d8f,
+    #1982c4,
+    #6a4c93,
+    #ff5d8f,
+];
+
+tag RoundPiece()
+struct Block(origin: Vec3, counted: bool = false)
+
+mut yaw: f32 = 24deg;
+mut pitch: f32 = -10deg;
+mut camera_drag = false;
+mut score: u32 = 0;
+mut shots: u32 = 0;
+mut shoot_cooldown: f32 = 0;
+
+sun : DirectionalLight {
+    rotation: {-46deg, -34deg, 0}
+    intensity: 1.15
+    shadows: true
+    shadow_distance: 80
+    ambient: 0.42
+}
+
+ground : PhysicsBox(at: {0, -0.5, 0}, size: {120, 1, 120}, kind: BodyType.Static) {
+    friction: 0.85
+    color: #5f7482
+}
+
+for i in 0..11 {
+    Cube { position: {(i as f32 - 5.0) * 4.0, 0.004, 0} scale: {0.08, 0.008, 60} color: #718998 }
+    Cube { position: {0, 0.004, (i as f32 - 5.0) * 4.0} scale: {60, 0.008, 0.08} color: #718998 }
+}
+
+camera : Camera3d {
+    position: {16, 12, 34}
+    rotation: {-10deg, 24deg, 0}
+    fov_y_degrees: 50
+}
+
+screen : Window {
+    title: "Pyramid"
+    size: {1280, 800}
+    clear: #a4ddec
+    (View, camera)
+    hud : Root {
+        background: #00000000 padding: {20, 26}
+        Row {
+            justify: SpaceBetween align: Center
+            Row { background: #102537ed radius: 8 padding: {10, 18} gap: 16 align: Center
+                Text { value: "PYRAMID" size: 19 weight: 800 color: #ffca53 }
+                Text { value: bind "BLOCKS   {score} / {BLOCK_COUNT}" size: 16 weight: 700 color: #ffffff }
+            }
+            Row { background: #102537ed radius: 8 padding: {10, 18}
+                Text { value: bind "SHOTS   {shots}" size: 16 weight: 700 color: #ffca53 }
+            }
+        }
+        Column { position: Absolute left: 26 bottom: 22 gap: 4 background: #102537ed radius: 8 padding: {12, 18}
+            Text { value: "LMB drag   /   Look around" color: #ffffff }
+            Text { value: "WASD / Space / Ctrl   /   Fly    (Shift: 3x)" color: #ffffff }
+            Text { value: "RMB or F   /   Shoot ball       N   /   Reset" color: #ffffff }
+        }
+        Node {
+            position: Absolute
+            top: 50%
+            left: 50%
+            width: 8
+            height: 8
+            margin: {-4, 0, 0, -4}
+            radius: 4
+            background: #ffffffd9
+            border: {1, #102537cc}
+        }
+    }
+}
+
+prefab Brick(at: Vec3, paint: Color) : PhysicsBox(at: at, size: {BLOCK_W, BLOCK_H, BLOCK_D}, mass: 1.0) {
+    Block: {at}
+    friction: 0.75
+    color: paint
+}
+
+prefab Pyramid : Spatial {
+    RoundPiece
+    for row in 0..LAYERS {
+        for col in 0..(LAYERS - row as u32) {
+            Brick(
+                at: {
+                    (col as f32 - (LAYERS as i32 - row - 1) as f32 * 0.5) * (BLOCK_W + GAP),
+                    row as f32 * BLOCK_H + BLOCK_H * 0.5,
+                    0,
+                },
+                paint: PALETTE[(row + col) % 8]
+            ) {}
+        }
+    }
+}
+
+prefab Ball(at: Vec3, speed: Vec3) : PhysicsBall(at: at, radius: BALL_RADIUS, velocity: speed, mass: BALL_MASS) {
+    RoundPiece
+    color: #2b3445
+    restitution: 0.25
+    Trail { color: #ffd05c lifetime: 0.35 width: 0.32 end_width: 0.02 spacing: 0.08 }
+}
+
+fn rebuild() {
+    for id: entity, RoundPiece { despawn_tree(id); }
+    spawn Pyramid {};
+    score = 0u32;
+    shots = 0u32;
+    shoot_cooldown = 0;
+}
+
+system BuildScene in Startup {
+    rebuild();
+}
+
+inline fn key_held(key: u16) -> f32 {
+    return if key_down(key) { 1 } else { 0 };
+}
+
+inline fn shift_down() -> bool {
+    return key_down(Key.LeftShift) || key_down(Key.RightShift);
+}
+
+system FlyAndShoot {
+    let dt = time.delta.seconds() as f32;
+    shoot_cooldown = max(0, shoot_cooldown - dt);
+
+    if key_pressed(Key.Escape) { stop; }
+    if key_pressed(Key.N) { rebuild(); }
+
+    if let pose = camera[Transform3d] {
+        if let input = screen[WindowInput] {
+            if !input.focused || !mouse_down(screen, MouseButton.Left) {
+                camera_drag = false;
+            } else if mouse_pressed(screen, MouseButton.Left) {
+                camera_drag = true;
+            } else if camera_drag {
+                yaw -= input.dx * 0.005;
+                pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);
+                pose.rotation = rotation_euler(pitch, yaw, 0);
+            }
+        }
+        // Local motion: +X strafes right, +Y rises and -Z moves forward.
+        let motion = Vec3 {
+            key_held(Key.D) - key_held(Key.A),
+            key_held(Key.Space) - max(key_held(Key.LeftCtrl), key_held(Key.RightCtrl)),
+            key_held(Key.S) - key_held(Key.W),
+        };
+        let length_squared = dot(motion, motion);
+        if length_squared > 0 {
+            let speed = 8 * dt * (if shift_down() { 3 } else { 1 }) / max(1, sqrt(length_squared));
+            // Use the heading from this frame, even when looking straight down.
+            pose.position += rotation_y(yaw) * motion * speed;
+        }
+
+        if shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_pressed(KEY_F)) {
+            let forward = pose.rotation * Vec3 {0, 0, -1};
+            spawn Ball(at: pose.position + forward * 1.6, speed: forward * BALL_SPEED) {};
+            shots += 1u32;
+            shoot_cooldown = 0.14;
+        }
+    }
+}
+
+system Tally in Physics after SyncPhysics {
+    for tile: Block, b: RigidBody {
+        let d = b.position - tile.origin;
+        if !tile.counted && dot(d, d) > 1 {
+            tile.counted = true;
+            score += 1u32;
+        }
+    }
+}
+
+system Report in Shutdown {
+    println("Pyramid: {score} / {BLOCK_COUNT} blocks displaced, {shots} shots fired");
+}

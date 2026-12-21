@@ -405,6 +405,72 @@ impl Checker<'_, '_> {
         }
     }
 
+    // Each alias holds the same immutable row. Name resolution projects
+    // column aliases through it, preserving ordinary indexing and loan rules.
+    fn bind_dense(
+        &mut self,
+        query: QueryId,
+        locals: &std::ops::Range<u32>,
+        dense: Vec<(Name, Name)>,
+        span: Span,
+        mut start: FlowId,
+    ) -> FlowId {
+        let source = locals
+            .clone()
+            .next()
+            .map(|i| self.hir.local_lists[i as usize])
+            .filter(|id| self.hir.locals[id.index()].ty == Type::Entity);
+        if let Some(source) = source
+            && let Some(columns) = self.hir.query_locals.get(&query.index()).cloned()
+        {
+            let mut first = None;
+            for (alias, field) in dense {
+                let column = columns.clone().map(|i| DeclId::from_index(i as usize)).find(|&id| {
+                    matches!(self.ast.declaration(id).kind, Decl::QueryLocal { name, .. } if name.symbol == field.symbol)
+                });
+                if column.is_none() && self.spelling(field) != "index" {
+                    self.error("E308", field.span, "expected index or a query local");
+                    continue;
+                }
+                let place = Place::Addressable {
+                    mutable: false,
+                    alias: false,
+                };
+                let row = self.bind(alias, U32, place, Origin::Owned);
+                if let Some(column) = column {
+                    self.scope.columns.insert(row, column);
+                }
+                let value = if let Some(id) = first {
+                    self.value(alias.span, U32, place, Operation::Local(id))
+                } else {
+                    first = Some(row);
+                    let entity = self.value(
+                        alias.span,
+                        Type::Entity,
+                        self.hir.locals[source.index()].place,
+                        Operation::Local(source),
+                    );
+                    self.value(
+                        alias.span,
+                        U32,
+                        Place::Owned,
+                        Operation::QueryIndex { query, entity },
+                    )
+                };
+                let next = self.flow(span, Flow::End);
+                self.patch(start, Flow::Bind(row, value, next));
+                start = next;
+            }
+        } else {
+            self.error(
+                "E306",
+                span,
+                "dense bindings require a query with an entity binding and locals",
+            );
+        }
+        start
+    }
+
     fn statement(&mut self, id: StmtId, at: FlowId, after: FlowId) {
         let node = *self.ast.statement(id);
         let span = node.span;
@@ -566,6 +632,7 @@ impl Checker<'_, '_> {
                 let mut scopes = self.scope.marks.len();
                 self.scope.enter();
                 let mut ordinal = None;
+                let mut dense = Vec::new();
                 let mut end = after;
                 let (query, locals, lookups) = match query {
                     Some(name) => {
@@ -583,7 +650,14 @@ impl Checker<'_, '_> {
                             .terms(terms)
                             .iter()
                             .filter_map(|term| match term.selector {
-                                Selector::Name(name) => Some((name, term.borrow)),
+                                Selector::Name(name) => {
+                                    if let Some(alias) = term.binding {
+                                        dense.push((alias, name));
+                                        None
+                                    } else {
+                                        Some((name, term.borrow))
+                                    }
+                                }
                                 _ => None,
                             })
                             .collect();
@@ -670,17 +744,15 @@ impl Checker<'_, '_> {
                 // Skipping releases the row like `continue`.
                 let mut start = start;
                 let until = self.scope.point(self.scope.marks[scopes]);
+                if !dense.is_empty() {
+                    start = self.bind_dense(query, &locals, dense, span, start);
+                }
                 for (value, alias) in lookups {
                     let yes = self.flow(span, Flow::End);
                     let no = match self.hir.locals[alias.index()].previous {
-                        Some(from) if Some(from) != until => self.flow(
-                            span,
-                            Flow::Leave {
-                                from,
-                                until,
-                                next,
-                            },
-                        ),
+                        Some(from) if Some(from) != until => {
+                            self.flow(span, Flow::Leave { from, until, next })
+                        }
                         _ => next,
                     };
                     self.patch(
