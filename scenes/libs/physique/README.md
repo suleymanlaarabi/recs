@@ -60,10 +60,18 @@ A dynamic AABB tree keeps padded bounds for each body. Pairs remain candidates
 until a leaf is reinserted. A membership change rebuilds the tree because
 dense query offsets can change. Bodies translating together can reuse contact
 geometry while their relative displacement, orientations and shapes stay fixed.
+For small relative translations of unrotated boxes, the detector can update
+four face contacts from the new overlap rectangle. It checks the separating
+axes and falls back to clipping when the supporting face changes or the
+rectangle is too narrow.
 
 Box contacts retain up to four points. The warm-started solver groups points
 by pair and runs 3 to 12 passes per connected island. It stops early when
-linear impulse corrections fall below 0.002 m/s across a pass. Contact order
+normal and friction corrections, measured with the effective mass at each
+point, fall below 0.002 m/s across a pass. After three passes, a pair can
+skip a pass when neither dynamic body has received a correction of at least
+0.0002 m/s in the previous or current pass. A correction wakes neighbouring
+pairs through the shared body. Contact order
 and convergence can affect trajectories in stacks and impacts.
 
 When the entire world sleeps, RECS change queries watch for body and collider

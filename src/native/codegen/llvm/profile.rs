@@ -5,10 +5,11 @@ use crate::native::diagnostics::declaration;
 use crate::syntax::ast::DeclId;
 use std::collections::HashMap;
 
-pub(in crate::native::codegen) const ABI: &[u8] = b"profile-v1";
+pub(in crate::native::codegen) const ABI: &[u8] = b"profile-v2";
 
 pub(super) struct Plan<'a> {
     hir: &'a Hir,
+    pub(super) caller: Option<DeclId>,
     indices: HashMap<Series, u32>,
 }
 
@@ -16,6 +17,7 @@ impl<'a> Plan<'a> {
     pub fn new(hir: &'a Hir) -> Self {
         Self {
             hir,
+            caller: None,
             indices: HashMap::new(),
         }
     }
@@ -30,6 +32,7 @@ pub(super) enum Series {
     Step(DeclId),
     Cadence(DeclId),
     Work(DeclId),
+    Function(DeclId, crate::source::Span, Option<DeclId>),
     Fused(DeclId, DeclId),
     Publication(DeclId),
 }
@@ -63,6 +66,14 @@ impl Gen<'_> {
                 Series::Phase(Some(id)) => format!(r#""kind":"phase","source":{}"#, at(id)),
                 Series::Step(id) => format!(r#""kind":"step","source":{}"#, at(id)),
                 Series::Cadence(id) => format!(r#""kind":"cadence_step","source":{}"#, at(id)),
+                Series::Function(id, span, caller) => {
+                    let caller = caller.map_or_else(|| "null".into(), at);
+                    let site = crate::native::diagnostics::site(self.source, span);
+                    format!(
+                        r#""kind":"function","source":{},"call_site":{{{site}}},"caller":{caller}"#,
+                        at(id)
+                    )
+                }
                 Series::Work(id) => format!(r#""kind":"invocation","source":{}"#, at(id)),
                 Series::Publication(id) => format!(r#""kind":"publication","source":{}"#, at(id)),
                 Series::Fused(first, second) => format!(

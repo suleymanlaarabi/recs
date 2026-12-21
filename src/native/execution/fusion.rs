@@ -86,7 +86,7 @@ impl Fusions {
 }
 
 impl Loop {
-    fn plan(module: &Module<'_>, work: DeclId) -> Result<Self, &'static str> {
+    pub(in crate::native) fn plan(module: &Module<'_>, work: DeclId) -> Result<Self, &'static str> {
         let index = work.index();
         let function = module.functions[index]
             .as_ref()

@@ -76,6 +76,7 @@ impl Object {
         let workers = (blocks / 2000)
             .min(8)
             .min(std::thread::available_parallelism().map_or(1, usize::from));
+        self.prepare(opt)?;
         if workers < 2 {
             return Ok(vec![self.code(opt)?]);
         }

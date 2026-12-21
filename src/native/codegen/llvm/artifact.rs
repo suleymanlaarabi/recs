@@ -152,6 +152,7 @@ pub(super) fn link_objects(
                 "--target=x86_64-pc-linux-gnu",
                 "-fuse-ld=lld",
                 "-pie",
+                "-pthread",
                 "-Wl,--as-needed,--gc-sections,--lto-O3",
             ]);
             (cmd, "game")

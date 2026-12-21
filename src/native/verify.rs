@@ -933,6 +933,10 @@ impl<'a> Verifier<'a, '_> {
                 } => {
                     use crate::ir::{BufferOp, U32};
                     self.sequence.see(Event::Buffer(*site))?;
+                    if *op == BufferOp::CheckedEnd {
+                        self.sequence
+                            .see(Event::Check(crate::ir::Site::Value(*site), step.span))?;
+                    }
                     let value = get(&self.ecs.hir.values, site.index())?;
                     let place = get(&self.module.places, base.0)?;
                     let (Type::Buffer(id), Address::Global(global)) = (place.ty, place.address)
@@ -952,7 +956,7 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                     let expected = match op {
                         BufferOp::Push => Some(shape.element),
-                        BufferOp::Reserve | BufferOp::Truncate => Some(U32),
+                        BufferOp::CheckedEnd | BufferOp::Reserve | BufferOp::Truncate => Some(U32),
                         _ => None,
                     };
                     let actual = argument.map(|arg| self.take(arg)).transpose()?;

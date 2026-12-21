@@ -18,7 +18,7 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
             matches!(
                 s.op,
                 Op::Buffer {
-                    op: BufferOp::Reserve,
+                    op: BufferOp::Reserve | BufferOp::Count | BufferOp::CheckedEnd,
                     ..
                 }
             )
@@ -48,9 +48,35 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
     let mut rows = HashMap::new();
     let mut counts = HashMap::new();
     let mut guards = HashMap::new();
+    let mut limits = HashMap::new();
+    let mut invalidations = std::collections::BTreeSet::new();
     let mut borrowed = std::collections::HashSet::new();
     for step in &m.steps {
         match step.op {
+            // Include nested expression steps. A saved end is usable only
+            // in a function that cannot shorten the buffer.
+            Op::Buffer {
+                out,
+                op: BufferOp::Truncate | BufferOp::Clear,
+                ..
+            }
+            | Op::Observe(out, _)
+            | Op::Derived(out, ..) => {
+                invalidations.insert(out.0);
+            }
+            Op::Call(out, callee, ..) if !hir.declarations[callee.index()].constant_function => {
+                invalidations.insert(out.0);
+            }
+            Op::Buffer {
+                out,
+                base,
+                op: BufferOp::CheckedEnd,
+                ..
+            } => {
+                if let Some(id) = global(m, base) {
+                    counts.insert(out.0, Bound::Range(id));
+                }
+            }
             Op::Borrow(_, p, _) => match m.places[p.0].address {
                 Address::Index(base, _) => {
                     if let Some(id) = global(m, base) {
@@ -91,16 +117,35 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
                     );
                 }
             }
-            Op::Compute {
-                out,
-                scalar: Scalar::Binary(Binary::Less, a, b),
-                ..
-            } => {
-                if let (Some(&local), Some(&bound)) = (reads.get(&a.0), counts.get(&b.0)) {
-                    guards.insert(out.0, (local, bound));
-                }
-            }
             _ => {}
+        }
+    }
+    for step in &m.steps {
+        if let Op::Bind(id, value) = step.op
+            && m.stable_locals[id.index()]
+            && let Some(&bound) = counts.get(&value.0)
+        {
+            limits.insert(
+                id,
+                match bound {
+                    Bound::Buffer(src) => Bound::Range(src),
+                    other => other,
+                },
+            );
+        }
+    }
+    for step in &m.steps {
+        if let Op::Compute {
+            out,
+            scalar: Scalar::Binary(Binary::Less, a, b),
+            ..
+        } = step.op
+            && let Some(&local) = reads.get(&a.0)
+            && let Some(&bound) = counts
+                .get(&b.0)
+                .or_else(|| reads.get(&b.0).and_then(|l| limits.get(l)))
+        {
+            guards.insert(out.0, (local, bound));
         }
     }
     for step in &m.steps {
@@ -134,8 +179,12 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
             pred[next.0].push(i);
         }
     }
+    let mut stable = vec![false; m.blocks.len()];
     for function in m.functions.iter().flatten() {
         pred[function.entry.0].push(usize::MAX);
+        if invalidations.range(function.temps.clone()).next().is_none() {
+            stable[function.blocks.clone()].fill(true);
+        }
     }
     for (header, block) in m.blocks.iter().enumerate() {
         let Exit::Branch(cond, yes, _) = block.exit else {
@@ -147,39 +196,46 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
         if borrowed.contains(&id) {
             continue;
         }
-        match bound {
-            Bound::Query(q) => {
-                // At a join every predecessor must carry the same proof.
-                let mut incoming = HashMap::new();
-                let mut pending = vec![yes];
-                while let Some(next) = pending.pop() {
-                    let left = incoming.entry(next.0).or_insert(pred[next.0].len());
-                    *left -= 1;
-                    if *left != 0 {
-                        continue;
-                    }
-                    let block = &m.blocks[next.0];
-                    for step in &m.steps[block.code.clone()] {
-                        if let Op::Read { out, .. } = step.op
-                            && reads.get(&out.0) == Some(&id)
-                        {
+        if let Bound::Buffer(src) = bound
+            && pred[header].len() == 2
+            && let Some(push) = reserved_push(hir, m, &pred, header, yes, id, src)
+        {
+            facts.reserved.insert(push.0);
+        }
+        if !matches!(bound, Bound::Query(_)) && !stable[header] {
+            continue;
+        }
+        // At a join every predecessor must carry the same proof.
+        let mut incoming = HashMap::new();
+        let mut pending = vec![yes];
+        while let Some(next) = pending.pop() {
+            let left = incoming.entry(next.0).or_insert(pred[next.0].len());
+            *left -= 1;
+            if *left != 0 {
+                continue;
+            }
+            let block = &m.blocks[next.0];
+            let mut unchanged = true;
+            for step in &m.steps[block.code.clone()] {
+                if writes(m, &step.op, id) {
+                    unchanged = false;
+                    break;
+                }
+                if let Op::Read { out, .. } = step.op
+                    && reads.get(&out.0) == Some(&id)
+                {
+                    match bound {
+                        Bound::Query(q) => {
                             facts.valid.insert(out.0, q);
                         }
-                    }
-                    if !m.steps[block.code.clone()]
-                        .iter()
-                        .any(|s| writes(m, &s.op, id))
-                    {
-                        pending.extend(block.exit.targets().into_iter().flatten());
+                        Bound::Buffer(src) | Bound::Range(src) => {
+                            facts.in_range.insert(out.0, src);
+                        }
                     }
                 }
             }
-            Bound::Buffer(src) => {
-                if pred[header].len() == 2
-                    && let Some(push) = reserved_push(hir, m, &pred, header, yes, id, src)
-                {
-                    facts.reserved.insert(push.0);
-                }
+            if unchanged {
+                pending.extend(block.exit.targets().into_iter().flatten());
             }
         }
     }
@@ -188,6 +244,7 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
 
 #[derive(Clone, Copy)]
 enum Bound {
+    Range(DeclId),
     Query(usize),
     Buffer(DeclId),
 }

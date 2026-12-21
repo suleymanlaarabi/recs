@@ -171,6 +171,19 @@ Both retain capacity. Buffers cannot be copied or used as reactive
 change sources. An element borrow prevents structural writes through
 the buffer for the duration of the loan.
 
+`buffer.checked_end(n)` takes and returns a `u32`. It raises N111 if
+`n > buffer.count`. A saved end is an ordinary value. The compiler can
+reuse the check for indices below that end as long as it proves the
+buffer cannot shrink and the index has not changed since the comparison.
+After a possible shrink, an access still checks the current length.
+
+A call can borrow multiple whole elements of one buffer, including dense
+query columns. For example, `exchange(&mut items[i], &mut items[j])`
+reserves each element until the call returns. Each index must be in bounds.
+Equal literal indices with an exclusive borrow cause E320. If distinctness
+is unknown, overlapping arguments cause N105 before the call. Guard the
+call with `if i != j` when equal indices should skip the operation.
+
 ## Bodies and control flow
 
 ```ecs
@@ -1155,7 +1168,12 @@ still goes to stdout. Timing has separate distributions for startup, the
 first 64 frames, later frames and shutdown. An admitted fixed step gets
 its own sample, including each step executed during catch-up. Invocation
 samples combine the two systems in a fused kernel. An event handler is
-sampled once per processed batch.
+sampled once per processed batch. A direct call to a function without an
+explicit `inline` declaration has a function series per source call site.
+The series records the callee, call site and enclosing declaration when
+available. Argument evaluation belongs to the caller. Explicitly inlined
+work stays in the enclosing sample. Timing frequent small calls can add
+substantial overhead.
 
 Inclusive time covers nested samples. Exclusive time subtracts their
 elapsed intervals. Both include some measurement overhead. Percentiles use
@@ -1180,7 +1198,18 @@ The allocator may move data during reallocation. Its internal copy volume
 and the peak live allocation are unmeasured.
 
 `recs build FILE -O3 --explain PATH` writes a versioned JSON report of the
-RECS compiler's fusion, query and storage decisions. When the linker emits
+RECS compiler's fusion, query, parallel execution and storage decisions.
+Function entries count buffer checks, proven subscripts and indexed stores
+in lowered blocks before LLVM optimization. The report lists the number of
+compilation partitions. For an executable, `machine` describes surviving
+function and row kernel symbols in the linked ELF, including addresses,
+sizes, direct calls and jumps to explicitly inline functions, transfers to
+`recs_fail` and packed SSE floating-point adds, subtracts, multiplies and
+divides. These instruction counts describe static sites. A failure site
+may serve multiple checks of any kind. Packed operations can also occur
+within one iteration. Counts are partial when `decoded` is false.
+Machine data is null for other artifacts or when unavailable.
+When the linker emits
 vectorization remarks, the report includes them as YAML in its LLVM section.
 The section reports `unknown` when remarks are unavailable, including cache
 hits where the backend does not rerun. The RECS decisions remain available
@@ -2046,6 +2075,13 @@ Entity compositions can change during execution. A table describes a composition
 `Movable` binds its `Position` and `Velocity` columns before the row loop. Optional column presence and other table-invariant filters are resolved at the same boundary. The loop walks contiguous slices with no per-row column lookup or allocation for traversal. Where composition is proven, the executable can address the column directly. A dynamic handle can require its table's column map. That map answers where the component is stored in the current table.
 
 Bound the number of generated variants. Share typed kernels that accept bound columns when cloning a loop would cost more in code size or compilation time. RECS can split fields when access patterns benefit and preserve full-value and migration semantics. Use proved alignment, alias and range facts during native code generation. Apply fusion, SIMD and parallel execution when they preserve effects, errors and numerical rules. Small batches use a local path when worker dispatch would cost more.
+
+The native backend may split a fixed table into contiguous row ranges for
+a single scan or two fused scans with independent, infallible row bodies.
+Within each row the original system order holds. All ranges finish before
+the next scheduled work. The runtime shares a worker pool across eligible
+scans. Scans with shared writes, observable ordering or early exits stay
+sequential.
 
 For a compact mutable group, derive initial handles and internal relation
 targets from the group's slot range and template offsets. An intact slot

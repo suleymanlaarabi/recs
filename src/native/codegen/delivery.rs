@@ -107,7 +107,20 @@ fn publish(
     let stage = Stage::new(&parent.canonicalize()?)?;
     let staged = unit.stage(&stage)?;
     let explanation = explain
-        .map(|plan| linked_explanation(&stage, plan))
+        .map(|plan| {
+            let machine = if unit.inline.is_empty() {
+                None
+            } else {
+                super::machine::report(&fs::read(&staged)?, &unit.inline)
+            };
+            linked_explanation(
+                &stage,
+                &format!(
+                    r#"{plan},"machine":{}"#,
+                    machine.as_deref().unwrap_or("null")
+                ),
+            )
+        })
         .transpose()?;
     check()?;
     fs::rename(staged, destination)?;

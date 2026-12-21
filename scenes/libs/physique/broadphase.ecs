@@ -73,6 +73,44 @@ fn phyInsert(i: u32, box: PhyBox) {
     phyRefit(branch);
 }
 
+// For unrotated boxes the three coordinate overlaps are the complete SAT.
+// Reproject each corner onto the new intersection rectangle, preserving its
+// position in the solver order. A face change requires a fresh clip.
+fn phyRefreshFace(slot: u32, a: Proxy, b: Proxy, d: Vec3, delta: Vec3) -> bool {
+    if phyManifolds[slot].count != 4 || a.c.radius > 0 || b.c.radius > 0
+        || !phySameRotation(a.q, Quat {}) || !phySameRotation(b.q, Quat {})
+        || dot(delta, delta) > 0.0001 { return false; }
+    let overlap = a.c.half + b.c.half - phyAbs(d);
+    if min(overlap.x, min(overlap.y, overlap.z)) <= 0 { return false; }
+    let axis = if overlap.x <= min(overlap.y, overlap.z) { 0u32 }
+        else if overlap.y <= overlap.z { 1u32 } else { 2u32 };
+    let normal = phyBasis(axis);
+    let n = normal * phySign(dot(d, normal));
+    if dot(n, phyManifolds[slot].n) != 1 { return false; }
+    let depth = dot(overlap, normal);
+    let centre = n * (dot(a.c.half, normal) - 0.5 * depth);
+    let u = phyBasis((axis + 1) % 3);
+    let v = phyBasis((axis + 2) % 3);
+    let lo = d - b.c.half;
+    let hi = d + b.c.half;
+    let left = max(-dot(a.c.half, u), dot(lo, u));
+    let right = min(dot(a.c.half, u), dot(hi, u));
+    let bottom = max(-dot(a.c.half, v), dot(lo, v));
+    let top = min(dot(a.c.half, v), dot(hi, v));
+    // The drift bound must leave each old corner unambiguously on its side.
+    if right - left <= 0.02 || top - bottom <= 0.02 { return false; }
+    mut k: u32 = 0;
+    while k < 4 {
+        let p = phyManifolds[slot].points[k].p;
+        let x = if dot(p, u) < 0.5 * (left + right) { left } else { right };
+        let y = if dot(p, v) < 0.5 * (bottom + top) { bottom } else { top };
+        phyManifolds[slot].points[k] = PhyPoint {centre + u * x + v * y, depth};
+        k += 1;
+    }
+    phyManifolds[slot].offset = d;
+    return true;
+}
+
 fn phyDetect(rebuild: bool) {
     if rebuild {
         phyTreeRoot = PHY_END;
@@ -143,7 +181,8 @@ fn phyDetect(rebuild: bool) {
         let d = Bodies.proxy[b].p - Bodies.proxy[a].p;
         let delta = d - phyManifolds[phyRecording].offset;
         if !phyManifolds[phyRecording].valid || Bodies.refresh[a] || Bodies.refresh[b]
-            || delta.x != 0 || delta.y != 0 || delta.z != 0 {
+            || ((delta.x != 0 || delta.y != 0 || delta.z != 0)
+                && !phyRefreshFace(phyRecording, Bodies.proxy[a], Bodies.proxy[b], d, delta)) {
             phyManifolds[phyRecording].valid = true;
             phyManifolds[phyRecording].offset = d;
             phyManifolds[phyRecording].count = 0;

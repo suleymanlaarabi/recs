@@ -89,7 +89,7 @@ impl Verify<'_, '_> {
                 let expected = match op {
                     BufferOp::Count | BufferOp::Capacity | BufferOp::Clear => None,
                     BufferOp::Push => Some(at.get(&hir.arrays, id.index())?.element),
-                    BufferOp::Reserve | BufferOp::Truncate => Some(U32),
+                    BufferOp::CheckedEnd | BufferOp::Reserve | BufferOp::Truncate => Some(U32),
                 };
                 let actual = argument.map(|id| input(id).map(|arg| arg.ty)).transpose()?;
                 matches!(base.operation, Operation::Global(_))

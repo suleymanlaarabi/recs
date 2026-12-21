@@ -49,8 +49,9 @@ tag Missing()
 first { Number: {5} }
 second { Number: {5} }
 event Burst(value: u32)
+fn show(n: u32) { println("{n}"); }
 system Scan {
-    for number: Number { println("{number.value}"); break; }
+    for number: Number { show(number.value); break; }
     for Missing { println("unexpected"); }
     emit Burst(1);
     emit Burst(2);
@@ -69,6 +70,9 @@ on Burst(e) as Second after First { println("second {e.value}"); }
         assert_eq!(stdout(fixture.run(&arguments)), normal);
         assert_eq!(stdout(fixture.run(&base)), normal);
         let report = fixture.read(destination);
+        assert!(report.contains(r#""kind":"function","source":"#));
+        assert!(report.contains(r#""caller":{"file":"game.ecs""#));
+        assert!(report.contains(r#""declaration":"show"},"call_site":"#));
         let warmup = report.split_once("\"warmup\":").unwrap().1;
         let counts = warmup.split_once(",\"series\":").unwrap().0;
         assert!(counts.contains("\"candidate_rows\":1"), "{counts}");
@@ -238,5 +242,207 @@ system Report in Shutdown { println("stays {stays}"); }
     assert_eq!(
         output,
         b"all 1\nall 1\nstart 1\nend 5\nfast 90\nend 100\nall 110\nstart 110\nend 120\nstays 78\n"
+    );
+}
+
+#[test]
+fn pyramid_inlines_math_in_linked_code() {
+    let path = std::env::temp_dir().join(format!("recs-inlining-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/pyramid/main.ecs");
+    for level in ["-O0", "-O1", "-O3"] {
+        stdout(fixture.run(&[
+            "build",
+            source,
+            level,
+            "--explain",
+            "plan.json",
+            "-o",
+            "game",
+        ]));
+        let report = fixture.read("plan.json");
+        let (plan, machine) = report.split_once(r#","machine":["#).unwrap();
+        if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+            assert!(!plan.ends_with(r#""partitions":1"#), "{level}");
+        }
+        let pair = plan
+            .split_once(r#""declaration":"phySolvePair"},"symbol":""#)
+            .unwrap()
+            .1
+            .split('}')
+            .next()
+            .unwrap();
+        assert!(
+            pair.contains(r#""lowered_buffer_checks":1,"proved_buffer_indices":4"#),
+            "{pair}"
+        );
+        let solver = plan
+            .split_once(r#""declaration":"phySolve"},"symbol":""#)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let code = machine.split_once("],\"llvm\"").unwrap().0;
+        assert!(code.contains(&format!(r#""symbol":"{solver}""#)), "{level}");
+        for entry in code.split("},{") {
+            assert!(
+                entry.contains(r#""decoded":true,"direct_inline_calls":0,"#),
+                "{level} {entry}"
+            );
+        }
+    }
+}
+
+#[test]
+fn independent_rows_cover_vector_tails_and_join_before_publication() {
+    let path = std::env::temp_dir().join(format!("recs-rows-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::write(
+        fixture.0.join("rows.ecs"),
+        r#"
+struct Number(value: f64)
+struct Delta(value: f64)
+prefab Row { Number: {5.0} Delta: {1.0} }
+for i in 0..65539 { Row {} }
+system Increment { for n: Number { n.value += 1.0; } }
+system Inspect after Increment { for n: Number, d: Delta { d.value = n.value; } }
+system Scale after Inspect { for d: Delta { d.value *= 2.0; } }
+system Report in Shutdown {
+    mut sum: f64 = 0.0;
+    for d: Delta { sum += d.value; }
+    println(sum);
+}
+"#,
+    )
+    .unwrap();
+    stdout(fixture.run(&[
+        "build",
+        "rows.ecs",
+        "-O3",
+        "--explain",
+        "plan.json",
+        "-o",
+        "game",
+    ]));
+    let plan = fixture.read("plan.json");
+    assert_eq!(
+        plan.matches(r#""reason":"independent row ranges""#).count(),
+        3
+    );
+    assert!(plan.contains(r#""symbol":"recs_rows_"#));
+    assert!(
+        plan.split(r#""packed_fp_arithmetic":"#)
+            .skip(1)
+            .any(|s| !s.starts_with('0'))
+    );
+    let result = Command::new(fixture.0.join("game"))
+        .args(["--ticks", "12"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(result), b"2228326\n");
+}
+
+#[test]
+fn buffer_range_and_pair_proofs_preserve_faults() {
+    let path = std::env::temp_dir().join(format!("recs-ranges-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    for (body, expected) in [
+        ("exchange(&mut xs[0], &mut xs[1]);", ""),
+        ("exchange(&mut xs[i], &mut xs[j]);", ""),
+        ("exchange(&mut xs[i], &mut xs[i]);", "N105"),
+        ("exchange(&mut xs[1], &mut xs[1]);", "E320"),
+        ("let end = xs.checked_end(3);", "N111"),
+        (
+            "let end = xs.checked_end(2); shrink(); while k < end { xs[k].x += 1; k += 1; }",
+            "N111",
+        ),
+        (
+            "let end = xs.checked_end(2); xs.truncate(1); while k < end { xs[k].x += 1; k += 1; }",
+            "N111",
+        ),
+        (
+            "let end = xs.checked_end(2); while k < end { k += 2; xs[k].x += 1; }",
+            "N111",
+        ),
+        (
+            "let end = xs.checked_end(2); while k < end { xs[k].x += 1; k += 1; }",
+            "",
+        ),
+    ] {
+        let scene = r#"
+struct X(x: u32)
+mut xs: Buffer<X> = [];
+fn shrink() { xs.clear(); }
+inline fn exchange(a: &mut X, b: &mut X) { a.x += 1; b.x += 1; }
+system Test {
+    xs.push(X {1});
+    xs.push(X {2});
+    let i = xs.count - 2;
+    let j = xs.count - 1;
+    mut k: u32 = 0;
+    BODY
+    println("{xs[0].x} {xs[1].x}");
+}
+"#
+        .replace("BODY", body);
+        fs::write(fixture.0.join("buffer.ecs"), scene).unwrap();
+        let result = fixture.run(&["run", "buffer.ecs", "-O3", "--ticks", "1"]);
+        if expected.is_empty() {
+            assert_eq!(stdout(result), b"2 3\n");
+        } else {
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && error.contains(expected),
+                "{body} {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sliding_box_refreshes_corner_offsets_and_depth() {
+    let path = std::env::temp_dir().join(format!("recs-slide-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::create_dir(fixture.0.join("game")).unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        fixture.0.join("libs"),
+    )
+    .unwrap();
+    fs::write(fixture.0.join("game/main.ecs"), r#"
+use physique;
+floorBody { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}, sensor: true} }
+slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
+mut frames: u32 = 0;
+system CheckContacts in Physics after StepPhysics {
+    let m = phyManifolds[0];
+    let dt = frames as f32 * 0.008;
+    if m.count == 4 && abs(m.points[0].depth - (0.001 + dt * 0.25)) < 0.00001
+        && abs(m.points[0].p.x - (-0.5 + dt * 0.5)) < 0.00001 { println("ok"); }
+    frames += 1;
+}
+"#).unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "--ticks",
+            "3",
+            "--tick-period",
+            "8ms",
+            "--profile",
+            "profile.json"
+        ])),
+        b"ok\nok\nok\n"
+    );
+    assert!(
+        fixture
+            .read("profile.json")
+            .contains(r#""declaration":"phyRefreshFace""#)
     );
 }

@@ -1489,6 +1489,7 @@ impl Checker<'_, '_> {
             return self.bad(span);
         };
         let (op, argument_type) = match self.spelling(field) {
+            "checked_end" => (BufferOp::CheckedEnd, Some(U32)),
             "clear" => (BufferOp::Clear, None),
             "push" => (BufferOp::Push, Some(self.hir.arrays[shape.index()].element)),
             "reserve" => (BufferOp::Reserve, Some(U32)),
@@ -1505,7 +1506,7 @@ impl Checker<'_, '_> {
             .map(|(&argument, ty)| self.owned(argument, Some(ty), true));
         self.value(
             span,
-            Type::Unit,
+            if op.writes() { Type::Unit } else { U32 },
             Place::Owned,
             Operation::Buffer { base, op, argument },
         )

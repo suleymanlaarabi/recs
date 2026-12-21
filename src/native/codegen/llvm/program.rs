@@ -177,6 +177,9 @@ impl Gen<'_> {
             if self.fusions.contains(index) {
                 continue;
             }
+            if let Some(profile) = &mut self.profile {
+                profile.caller = Some(crate::syntax::ast::DeclId::from_index(index));
+            }
             if let Some(expr) = &function.expression
                 && !self.module.host.activation_handles_condition(index)
                 && !self
@@ -191,6 +194,9 @@ impl Gen<'_> {
             if !function.blocks.is_empty() {
                 self.function(index, function);
             }
+        }
+        if let Some(profile) = &mut self.profile {
+            profile.caller = None;
         }
         self.fused_functions();
         self.host_helpers();
@@ -349,7 +355,15 @@ impl Gen<'_> {
             names.push("recs_observe_rows".into());
             types.push(BOOL);
         }
+        let mut exclusive = Vec::new();
         for local in function.parameters.clone() {
+            // Derived reads may reborrow a source through its global address.
+            if self.module.storage[local as usize] == Storage::Exclusive
+                && self.module.host.derives.is_empty()
+                && self.module.projections.is_empty()
+            {
+                exclusive.push(types.len());
+            }
             let ty = self.module.local_types[local as usize];
             names.push(format!("l{local}"));
             types.push(self.declaration(ty, self.module.storage[local as usize]));
@@ -381,7 +395,12 @@ impl Gen<'_> {
         } else {
             0
         };
-        self.func(&name, result, &types, flags);
+        let f = self.func(&name, result, &types, flags);
+        // Borrow checking reserves exclusive arguments for the entire call.
+        // Internal parameters each occupy one slot, following any sret pointer.
+        for parameter in exclusive {
+            self.param_attr(f, parameter + usize::from(self.indirect(result)), "noalias");
+        }
         (name, names)
     }
 
@@ -470,7 +489,15 @@ impl Gen<'_> {
     fn function(&mut self, index: usize, function: &Function) {
         let (name, params) = self.signature(index, function);
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
-        self.define(&name, &params, |g| g.function_body(index, function));
+        self.define(&name, &params, |g| {
+            if let Some(kernel) = g.module.execution.parallel.get(&index) {
+                for &table in g.module.scans[kernel.scan].tables.iter() {
+                    g.row_kernel(table, &[kernel]);
+                }
+            } else {
+                g.function_body(index, function);
+            }
+        });
     }
 
     fn function_body(&mut self, index: usize, function: &Function) {
@@ -997,16 +1024,27 @@ impl Gen<'_> {
                         self.loan_argument(&mut values, *site, param);
                     }
                     let name = format!("f{}", func.index());
+                    let sample = self.profile.is_some()
+                        && !self.module.functions[func.index()].as_ref().unwrap().inline;
+                    if sample {
+                        let caller = self.profile.as_ref().and_then(|p| p.caller);
+                        self.profile_begin(super::profile::Series::Function(
+                            *func, step.span, caller,
+                        ));
+                    }
                     if self.indirect(self.temp_type(*out)) {
                         let dest = self.output_slot(*out);
                         self.call_into(&name, &values, dest);
-                        continue;
-                    }
-                    let result = self.call(&name, &values);
-                    if self.module.ty(*out) == Type::Unit {
-                        self.put(*out, self.u8(0));
                     } else {
-                        self.put(*out, result);
+                        let result = self.call(&name, &values);
+                        if self.module.ty(*out) == Type::Unit {
+                            self.put(*out, self.u8(0));
+                        } else {
+                            self.put(*out, result);
+                        }
+                    }
+                    if sample {
+                        self.profile_end();
                     }
                 }
                 Op::Print {
@@ -1058,10 +1096,12 @@ impl Gen<'_> {
                     self.fail_if(outside, "N111", "array index out of bounds", step.span);
                 }
                 Op::BufferSubscript(base, index) => {
+                    if let Address::Global(id) = self.module.places[base.0].address
+                        && self.module.buffers.proves_index(id, *index)
+                    {
+                        continue;
+                    }
                     let count = if let Some(query) = self.dense_buffer(*base) {
-                        if self.module.buffers.valid.get(&index.0) == Some(&query) {
-                            continue;
-                        }
                         self.dense_count(query)
                     } else {
                         let storage = self.address(*base);
@@ -1439,6 +1479,17 @@ impl Gen<'_> {
         let capacity = self.member(metadata, "capacity");
         let data = self.member(buffer, "base");
         let value = match op {
+            BufferOp::CheckedEnd => {
+                let end = self.tv(argument.expect("exclusive end"));
+                let length = self.load(count);
+                self.fail_if(
+                    self.gt(end, length),
+                    "N111",
+                    "buffer range out of bounds",
+                    span,
+                );
+                end
+            }
             BufferOp::Count => self.load(count),
             BufferOp::Capacity => self.load(capacity),
             BufferOp::Clear => {

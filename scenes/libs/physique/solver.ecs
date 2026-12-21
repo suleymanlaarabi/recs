@@ -28,7 +28,7 @@ inline fn phyAxis(a: PhyTensor, b: PhyTensor, inv: f32, ra: Vec3, rb: Vec3, axis
     let wb = phyApply(b, tb);
     return AxisMass {wa, wb, 1 / (inv + dot(ta, wa) + dot(tb, wb))};
 }
-inline fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
+inline const fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
     return b.v - a.v + cross(b.w, rb) - cross(a.w, ra);
 }
 // Cache offsets from the first body. Common translations preserve the manifold.
@@ -116,6 +116,53 @@ fn phyWakeManifold(slot: u32, i: u32, j: u32) {
         k += 1;
     }
 }
+inline fn phySolvePair(batch: PhyBatch, first: &mut Motion, second: &mut Motion) -> f32 {
+    mut a = first;
+    mut b = second;
+    mut correction: f32 = 0;
+    let ia = batch.ia;
+    let ib = batch.ib;
+    mut k = batch.first;
+    let end = contacts.checked_end(batch.end);
+    while k < end {
+        let c = contacts[k];
+        let rel = phyRelative(a, b, c.ra, c.rb);
+        let speed = dot(rel, batch.n);
+        let normal = max(0, c.normal + (c.bias - speed) * c.n.mass);
+        if normal == 0 && c.normal == 0 && c.tx == 0 && c.ty == 0 {
+            k += 1;
+            continue;
+        }
+        let dn = normal - c.normal;
+        // Apply the normal correction before projecting onto the friction disk.
+        mut x = c.tx - (dot(rel, batch.u) + c.nu * dn) * c.u.mass;
+        mut y = c.ty - (dot(rel, batch.v) + c.nv * dn) * c.v.mass;
+        let limit = normal * batch.friction;
+        let mag = x*x + y*y;
+        if mag > limit*limit {
+            let scale = limit / sqrt(mag);
+            x *= scale;
+            y *= scale;
+        }
+        let dx = x - c.tx;
+        let dy = y - c.ty;
+        let impulse = batch.n * dn + batch.u * dx + batch.v * dy;
+        a.v -= impulse * ia;
+        b.v += impulse * ib;
+        a.w -= c.n.wa * dn + c.u.wa * dx + c.v.wa * dy;
+        b.w += c.n.wb * dn + c.u.wb * dx + c.v.wb * dy;
+        // Effective masses include the angular response at the point.
+        correction = max(correction, max(abs(dn) / c.n.mass,
+            max(abs(dx) / c.u.mass, abs(dy) / c.v.mass)));
+        contacts[k].normal = normal;
+        contacts[k].tx = x;
+        contacts[k].ty = y;
+        k += 1;
+    }
+    first = a;
+    second = b;
+    return correction;
+}
 fn phySolve() {
     mut island: u32 = 0;
     while island < phyRoots.count {
@@ -125,48 +172,18 @@ fn phySolve() {
             mut slot = phyRoots[island];
             while slot != PHY_END {
                 let batch = phyBatches[slot];
-                mut a = Bodies.motion[batch.a];
-                mut b = Bodies.motion[batch.b];
-                let ia = batch.ia;
-                let ib = batch.ib;
-                mut k = batch.first;
-                while k < batch.end {
-                    let c = contacts[k];
-                    let rel = phyRelative(a, b, c.ra, c.rb);
-                    let speed = dot(rel, batch.n);
-                    let normal = max(0, c.normal + (c.bias - speed) * c.n.mass);
-                    if normal == 0 && c.normal == 0 && c.tx == 0 && c.ty == 0 {
-                        k += 1;
-                        continue;
-                    }
-                    let dn = normal - c.normal;
-                    // Apply the normal correction before projecting onto the friction disk.
-                    mut x = c.tx - (dot(rel, batch.u) + c.nu * dn) * c.u.mass;
-                    mut y = c.ty - (dot(rel, batch.v) + c.nv * dn) * c.v.mass;
-                    let limit = normal * batch.friction;
-                    let mag = x*x + y*y;
-                    if mag > limit*limit {
-                        let scale = limit / sqrt(mag);
-                        x *= scale;
-                        y *= scale;
-                    }
-                    let dx = x - c.tx;
-                    let dy = y - c.ty;
-                    let impulse = batch.n * dn + batch.u * dx + batch.v * dy;
-                    a.v -= impulse * ia;
-                    b.v += impulse * ib;
-                    a.w -= c.n.wa * dn + c.u.wa * dx + c.v.wa * dy;
-                    b.w += c.n.wb * dn + c.u.wb * dx + c.v.wb * dy;
-                    // Track linear velocity corrections across this island.
-                    error = max(error, max(abs(dn) * (ia + ib), max(abs(dx), abs(dy)) * (ia + ib)));
-                    contacts[k].normal = normal;
-                    contacts[k].tx = x;
-                    contacts[k].ty = y;
-                    k += 1;
-                }
-                Bodies.motion[batch.a] = a;
-                Bodies.motion[batch.b] = b;
+                // Pass stamps propagate activity to earlier and later neighbours
+                // without letting a shared static floor wake unrelated pairs.
                 slot = batch.next;
+                if pass >= 3 && Bodies.solveUntil[batch.a] < pass && Bodies.solveUntil[batch.b] < pass {
+                    continue;
+                }
+                let correction = phySolvePair(batch, &mut Bodies.motion[batch.a], &mut Bodies.motion[batch.b]);
+                error = max(error, correction);
+                if correction >= 0.0002 {
+                    if batch.ia > 0 { Bodies.solveUntil[batch.a] = pass + 1; }
+                    if batch.ib > 0 { Bodies.solveUntil[batch.b] = pass + 1; }
+                }
             }
             pass += 1;
             if pass >= 3 && error < 0.002 { break; }
@@ -199,7 +216,8 @@ fn phyWarmStart() {
         mut ma = Bodies.motion[batch.a];
         mut mb = Bodies.motion[batch.b];
         mut k = batch.first;
-        while k < batch.end {
+        let end = contacts.checked_end(batch.end);
+        while k < end {
             let c = contacts[k];
             mut best = PHY_END;
             mut gap: f32 = 0.0025;
@@ -243,7 +261,8 @@ fn phySave() {
         phyPrevious.push(PhyCachedPair {Bodies.nth(batch.a), Bodies.nth(batch.b), batch.first, batch.end, Bodies.head[key]});
         Bodies.head[key] = group;
         mut k = batch.first;
-        while k < batch.end {
+        let end = contacts.checked_end(batch.end);
+        while k < end {
             let c = contacts[k];
             let push = batch.n * c.normal + batch.u * c.tx + batch.v * c.ty;
             phyCache.push(PhyCached {c.ra, push});

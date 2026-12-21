@@ -3,14 +3,27 @@ pub(super) mod fusion;
 pub(super) mod state_dispatch;
 
 use super::low::Module;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Plan {
+    pub parallel: BTreeMap<usize, fusion::Loop>,
     pub fusions: fusion::Fusions,
     pub state_dispatch: state_dispatch::StateDispatch,
     pub feedback_scans: Vec<usize>,
     pub feedback_projections: BTreeSet<usize>,
+}
+
+// Keep at least 32K rows per participant. The fixed-world row proof
+// excludes shared writes, publication, early exits and fallible operations.
+pub(super) const ROW_GRAIN: usize = 32768;
+
+pub(super) fn parallel_table(module: &Module<'_>, table: usize) -> bool {
+    !module.world.dynamic
+        && module.engine.is_none()
+        && module.changes.is_empty()
+        && module.loans.checks.is_empty()
+        && module.world.tables[table].entities.len() >= 2 * ROW_GRAIN
 }
 
 impl Plan {
@@ -18,8 +31,24 @@ impl Plan {
         let mut feedback_scans = module.feedback_scans().collect::<Vec<_>>();
         feedback_scans.sort_unstable();
         let feedback_projections = module.feedback_projections(&feedback_scans);
+        let fusions = fusion::Fusions::plan(module);
+        let mut parallel = BTreeMap::new();
+        if (0..module.world.tables.len()).any(|table| parallel_table(module, table)) {
+            for work in module.schedule.work() {
+                if !fusions.contains(work.index())
+                    && let Ok(kernel) = fusion::Loop::plan(module, work)
+                    && module.scans[kernel.scan]
+                        .tables
+                        .iter()
+                        .any(|&t| parallel_table(module, t))
+                {
+                    parallel.insert(work.index(), kernel);
+                }
+            }
+        }
         Self {
-            fusions: fusion::Fusions::plan(module),
+            parallel,
+            fusions,
             state_dispatch: state_dispatch::StateDispatch::plan(module),
             feedback_scans,
             feedback_projections,

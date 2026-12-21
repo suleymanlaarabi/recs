@@ -51,7 +51,7 @@ fn relative_name(entry: &str, name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn site(source: &Source<'_>, span: Span) -> String {
+pub(super) fn site(source: &Source<'_>, span: Span) -> String {
     let index = source
         .files
         .partition_point(|file| file.start <= span.start as usize);
@@ -118,14 +118,105 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         write!(json, r#"{separator}{{"source":{{{source}}},"plan_index":{id},"selected":"{selected}","initial_tables":{tables:?}}}"#).unwrap();
         separator = ",";
     }
+    json.push_str("],\"parallel\":[");
+    let mut separator = "";
+    for work in module.schedule.work() {
+        let id = work.index();
+        let Some(function) = &module.functions[id] else {
+            continue;
+        };
+        let source = declaration(source, hir, work);
+        let mut kernels = Vec::new();
+        if module.execution.parallel.contains_key(&id) || module.execution.fusions.contains(id) {
+            for scan in &module.scans[function.scans.clone()] {
+                for &table in scan
+                    .tables
+                    .iter()
+                    .filter(|&&t| super::execution::parallel_table(module, t))
+                {
+                    let owner = module
+                        .execution
+                        .fusions
+                        .groups
+                        .values()
+                        .find(|f| {
+                            f.second.work == work
+                                && module.scans[f.first.scan].tables.contains(&table)
+                        })
+                        .map_or(id, |f| f.first.work.index());
+                    kernels.push(format!("recs_rows_{owner}_{table}"));
+                }
+            }
+        }
+        let reason = if !kernels.is_empty() {
+            "independent row ranges"
+        } else if module.world.dynamic {
+            "dynamic world"
+        } else if module.engine.is_some() {
+            "engine program"
+        } else if !module.changes.is_empty() {
+            "change tracking"
+        } else if !module.loans.checks.is_empty() {
+            "runtime loan checks"
+        } else if module.execution.fusions.contains(id) {
+            "below dispatch threshold"
+        } else {
+            super::execution::fusion::Loop::plan(module, work)
+                .err()
+                .unwrap_or("below dispatch threshold")
+        };
+        write!(
+            json,
+            r#"{separator}{{"source":{source},"kernels":{kernels:?},"reason":{}}}"#,
+            quote(reason)
+        )
+        .unwrap();
+        separator = ",";
+    }
     json.push_str("],\"functions\":[");
     let mut separator = "";
     for (id, function) in module.functions.iter().enumerate() {
-        if function.is_none() || module.execution.fusions.contains(id) {
+        let Some(function) = function else { continue };
+        if module.execution.fusions.contains(id) {
             continue;
         }
         let source = declaration(source, hir, DeclId::from_index(id));
-        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}"}}"#).unwrap();
+        let mut checks = 0;
+        let mut proved = 0;
+        let mut indexed_writes = 0;
+        for block in &module.blocks[function.blocks.clone()] {
+            for step in &module.steps[block.code.clone()] {
+                use super::low::{Address, Op};
+                match step.op {
+                    Op::BufferSubscript(base, index) => {
+                        let Address::Global(buffer) = module.places[base.0].address else {
+                            continue;
+                        };
+                        if module.buffers.proves_index(buffer, index) {
+                            proved += 1;
+                        } else {
+                            checks += 1;
+                        }
+                    }
+                    Op::Buffer {
+                        op: crate::ir::BufferOp::CheckedEnd,
+                        ..
+                    } => checks += 1,
+                    Op::Store(mut place, _) => loop {
+                        match module.places[place.0].address {
+                            Address::Field(base, _) => place = base,
+                            Address::Index(..) => {
+                                indexed_writes += 1;
+                                break;
+                            }
+                            _ => break,
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        }
+        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"lowered_buffer_checks":{checks},"proved_buffer_indices":{proved},"indexed_stores":{indexed_writes}}}"#, function.inline).unwrap();
         separator = ",";
     }
     json.push(']');

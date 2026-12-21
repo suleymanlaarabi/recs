@@ -285,11 +285,22 @@ pub(super) struct Projection {
 
 #[derive(Default, PartialEq)]
 pub(super) struct BufferFacts {
+    pub in_range: BTreeMap<usize, DeclId>,
     pub columns: std::collections::HashMap<DeclId, usize>,
     pub packed: std::collections::HashSet<DeclId>,
     pub members: BTreeMap<usize, usize>,
     pub valid: BTreeMap<usize, usize>,
     pub reserved: std::collections::BTreeSet<usize>,
+}
+
+impl BufferFacts {
+    pub fn proves_index(&self, buffer: DeclId, index: Temp) -> bool {
+        self.in_range.get(&index.0) == Some(&buffer)
+            || self
+                .columns
+                .get(&buffer)
+                .is_some_and(|q| self.valid.get(&index.0) == Some(q))
+    }
 }
 
 pub(super) struct DenseQuery {

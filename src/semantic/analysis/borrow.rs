@@ -467,7 +467,44 @@ impl Pass<'_> {
         {
             return;
         }
-        match overlap(left, right) {
+        // Whole buffer elements have stable addresses during argument
+        // evaluation. Structural effects still conflict with the entire loan.
+        let element_index = |loan: Loan| {
+            let Site::Value(site) = loan.start else {
+                return None;
+            };
+            let Operation::Unary(Unary::Borrow | Unary::BorrowMut, target) =
+                self.hir.values[site.index()].operation
+            else {
+                return None;
+            };
+            let Operation::Index { base, index, .. } = self.hir.values[target.index()].operation
+            else {
+                return None;
+            };
+            matches!(self.hir.values[base.index()].ty, Type::Buffer(_)).then_some(index)
+        };
+        let mut relation = overlap(left, right);
+        if relation == Overlap::Same
+            && through_call.is_none()
+            && let Some(a) = element_index(first)
+            && let Some(b) = element_index(second)
+        {
+            relation = match (
+                &self.hir.values[a.index()].operation,
+                &self.hir.values[b.index()].operation,
+            ) {
+                (Operation::Literal(Constant::Int(i)), Operation::Literal(Constant::Int(j))) => {
+                    if i == j {
+                        Overlap::Same
+                    } else {
+                        Overlap::Disjoint
+                    }
+                }
+                _ => Overlap::Dynamic,
+            };
+        }
+        match relation {
             Overlap::Disjoint => {}
             Overlap::Same
                 if !through_call

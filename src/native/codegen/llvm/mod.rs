@@ -8,7 +8,6 @@ mod cadences;
 mod cg;
 mod changes;
 mod commands;
-mod spawn_batches;
 mod dense_queries;
 mod dynamic_world;
 mod engine;
@@ -26,6 +25,7 @@ mod pair_queries;
 mod partitions;
 mod profile;
 mod program;
+mod spawn_batches;
 pub(super) use profile::ABI as PROFILE_ABI;
 mod projections;
 mod publication;
@@ -107,6 +107,7 @@ impl Object {
             LLVMInitializeX86Target();
             LLVMInitializeX86TargetMC();
             LLVMInitializeX86AsmPrinter();
+            LLVMInitializeX86Disassembler();
         });
         unsafe {
             let triple = c"x86_64-pc-linux-gnu";
@@ -197,14 +198,28 @@ impl Object {
         }
     }
 
-    fn optimize(&self, opt: Optimization, thin: bool) -> Result<()> {
+    // Direct callees must still have bodies when LLVM enforces the inline
+    // contract. Scalarize both arguments and the temporaries exposed by inlining.
+    fn prepare(&self, opt: Optimization) -> Result<()> {
         self.verify()?;
+        self.run_passes(match opt {
+            Optimization::O0 => c"always-inline",
+            Optimization::O1 | Optimization::O3 =>
+                c"function(sroa),always-inline,function(sroa,early-cse,sccp,instsimplify,simplifycfg)",
+        })
+    }
+
+    fn optimize(&self, opt: Optimization, thin: bool) -> Result<()> {
         let passes = match opt {
             Optimization::O0 => c"default<O0>",
             Optimization::O1 => c"default<O1>",
             Optimization::O3 if thin => c"thinlto-pre-link<O3>",
             Optimization::O3 => c"default<O3>",
         };
+        self.run_passes(passes)
+    }
+
+    fn run_passes(&self, passes: &CStr) -> Result<()> {
         unsafe {
             let options = LLVMCreatePassBuilderOptions();
             let error = LLVMRunPasses(self.module, passes.as_ptr(), self.machine, options);
@@ -440,6 +455,7 @@ fn lower(
     opt: Optimization,
 ) -> Result<Object> {
     let object = generate(source, verified, catch_up, opt, false)?;
+    object.prepare(opt)?;
     object.optimize(opt, false)?;
     Ok(object)
 }
@@ -450,6 +466,7 @@ pub use artifact::LinkError;
 /// The program object and the exact runtime requirements for this build.
 pub struct Unit {
     explanation: Option<String>,
+    pub(super) inline: Vec<bool>,
     link_remarks: bool,
     artifact: Artifact,
     objects: Vec<Vec<u8>>,
@@ -478,6 +495,7 @@ pub(in crate::native) fn emit(
     let engine = object.engine.take();
     let tables = object.tables.take();
     let (objects, data) = if matches!(artifact, Artifact::LlvmIr) {
+        object.prepare(opt)?;
         object.optimize(opt, false)?;
         (vec![object.inspect().into_bytes()], None)
     } else {
@@ -488,7 +506,19 @@ pub(in crate::native) fn emit(
             Ok((objects, job.map(|j| j.join().unwrap())))
         })?
     };
+    let explanation = explanation.map(|plan| format!(r#"{plan},"partitions":{}"#, objects.len()));
+    let inline = if explanation.is_some() && matches!(artifact, Artifact::Executable) {
+        module
+            .module()
+            .functions
+            .iter()
+            .map(|f| f.as_ref().is_some_and(|f| f.inline))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(Unit {
+        inline,
         explanation,
         link_remarks: diagnostics == Diagnostics::Explain && matches!(opt, Optimization::O3),
         artifact,

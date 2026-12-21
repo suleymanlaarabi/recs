@@ -77,6 +77,7 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local quiet: u32 = 0;
     local head: u32 = PHY_END;
     local pairHead: u32 = PHY_END;
+    local solveUntil: u32 = 0;
     local lastBatch: u32 = PHY_END;
     local parent: u32 = 0;
     local rest: u32 = 60;
@@ -204,6 +205,7 @@ fn phyStep(dt: f32) {
         bounds = PhyBox {b.position - extent, b.position + extent};
         ready = true;
         Bodies.gravityScale[row] = b.gravity_scale;
+        Bodies.solveUntil[row] = 2;
         Bodies.lastBatch[row] = PHY_END;
         Bodies.parent[row] = row;
         if PHY_TRACK { Bodies.pairHead[row] = PHY_END; }

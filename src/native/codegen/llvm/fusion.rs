@@ -1,5 +1,6 @@
 use super::Gen;
 use super::cg::*;
+use crate::native::execution::{ROW_GRAIN, fusion::Loop, parallel_table};
 
 impl Gen<'_> {
     pub(super) fn fused_functions(&mut self) {
@@ -7,43 +8,61 @@ impl Gen<'_> {
             let name = format!("recs_fused_{}", group.first.work.index());
             self.func(&name, VOID, &[], 0);
             self.define(&name, &[], |g| {
-                if g.profile.is_some() {
-                    let visits = group
-                        .tables
-                        .iter()
-                        .map(|&(table, first, second)| {
-                            let count = g.module.world.tables[table].entities.len() as u64;
-                            count * (u64::from(first) + u64::from(second))
-                        })
-                        .sum();
-                    let visits = g.u64(visits);
-                    g.call("recs_profile_query_counts", &[visits, visits, g.u64(0)]);
-                }
-                for kernel in [&group.first, &group.second] {
-                    let index = kernel.work.index();
-                    let f = g.module.functions[index].as_ref().unwrap();
-                    g.function_locals(index, f);
-                    g.temps(f.temps.clone());
-                    g.scan_locals(kernel.scan);
-                }
                 for &(table, first, second) in &group.tables {
-                    let kernels = [(first, &group.first), (second, &group.second)];
-                    for (_, kernel) in kernels.iter().filter(|(matches, _)| *matches) {
-                        g.scan_table(kernel.scan, table);
-                    }
-                    let count = g.module.world.tables[table].entities.len();
-                    g.range("row", U32, g.u32(0), g.u32(count as u64), |g| {
-                        for (_, kernel) in kernels.iter().filter(|(matches, _)| *matches) {
-                            let row = g.get("row");
-                            g.set(&format!("q{}_row", kernel.scan), row);
-                            g.bind_scan_row(kernel.scan, None);
-                            for block in &kernel.body {
-                                g.steps(g.module.blocks[block.0].code.clone());
-                            }
-                        }
-                    });
+                    let kernels: Vec<_> = [
+                        first.then_some(&group.first),
+                        second.then_some(&group.second),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    g.row_kernel(table, &kernels);
                 }
             });
         }
+    }
+
+    pub(super) fn row_kernel(&mut self, table: usize, kernels: &[&Loop]) {
+        let count = self.module.world.tables[table].entities.len();
+        if self.profile.is_some() {
+            let visits = self.u64((count * kernels.len()) as u64);
+            self.call("recs_profile_query_counts", &[visits, visits, self.u64(0)]);
+        }
+        let count = self.u32(count as u64);
+        if parallel_table(self.module, table) {
+            let name = format!("recs_rows_{}_{}", kernels[0].work.index(), table);
+            self.func(&name, VOID, &[U32, U32], 0);
+            self.define(&name, &["first", "end"], |g| {
+                g.row_range(table, kernels, g.get("first"), g.get("end"));
+            });
+            self.runtime("recs_parallel_rows", VOID, &[PVOID, U32, U32]);
+            self.call(
+                "recs_parallel_rows",
+                &[self.fn_addr(&name), count, self.u32(ROW_GRAIN as u64)],
+            );
+        } else {
+            self.scope(|g| g.row_range(table, kernels, g.u32(0), count));
+        }
+    }
+
+    fn row_range(&mut self, table: usize, kernels: &[&Loop], first: V, end: V) {
+        for kernel in kernels {
+            let index = kernel.work.index();
+            let f = self.module.functions[index].as_ref().unwrap();
+            self.function_locals(index, f);
+            self.temps(f.temps.clone());
+            self.scan_locals(kernel.scan);
+            self.scan_table(kernel.scan, table);
+        }
+        self.range("row", U32, first, end, |g| {
+            for kernel in kernels {
+                let row = g.get("row");
+                g.set(&format!("q{}_row", kernel.scan), row);
+                g.bind_scan_row(kernel.scan, None);
+                for block in &kernel.body {
+                    g.steps(g.module.blocks[block.0].code.clone());
+                }
+            }
+        });
     }
 }

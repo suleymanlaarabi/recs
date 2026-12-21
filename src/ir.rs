@@ -172,6 +172,7 @@ pub struct Entry {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BufferOp {
+    CheckedEnd,
     Count,
     Capacity,
     Reserve,
@@ -182,7 +183,7 @@ pub enum BufferOp {
 
 impl BufferOp {
     pub fn writes(self) -> bool {
-        !matches!(self, Self::Count | Self::Capacity)
+        !matches!(self, Self::Count | Self::Capacity | Self::CheckedEnd)
     }
 }
 
@@ -934,7 +935,11 @@ impl Value {
             {
                 Some(RuntimeCheck::NumericConversion)
             }
-            Operation::Index { checked: true, .. }
+            Operation::Buffer {
+                op: BufferOp::CheckedEnd,
+                ..
+            }
+            | Operation::Index { checked: true, .. }
             | Operation::QueryRows { index: Some(_), .. } => Some(RuntimeCheck::IndexBounds),
             Operation::Add(..) => Some(RuntimeCheck::AddAtPublication),
             Operation::Spawn(..) => Some(RuntimeCheck::SpawnAtPublication),
