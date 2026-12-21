@@ -97,14 +97,48 @@ fn phyFace(i: u32, j: u32, n: Vec3, axis: u32) {
     let plane = dot(phyBasis(axis), a.c.half);
     k = 0;
     let pair = phyPair(i, j, a, b);
-    mut first = true;
+    // Keep the deepest point, then spread the remaining supports over the face.
+    mut count: u32 = 0;
+    mut deepest: u32 = 0;
+    mut depths: [f32; 8] = [0.0; 8];
     while k < poly.count {
         let p = poly.points[k];
         let depth = plane - dot(p, n);
         if depth >= -0.00001 {
-            phyContact(pair, n, a.p + p + n * (0.5 * depth), depth, first);
-            first = false;
+            poly.points[count] = p;
+            depths[count] = depth;
+            if depth > depths[deepest] { deepest = count; }
+            count += 1;
         }
+        k += 1;
+    }
+    k = 0;
+    while k < min(count, 4u32) {
+        mut pick = k;
+        if count > 4 {
+            if k == 0 { pick = deepest; }
+            else {
+                mut best: f32 = -1;
+                mut candidate = k;
+                while candidate < count {
+                    mut distance: f32 = 1e30;
+                    mut selected: u32 = 0;
+                    while selected < k {
+                        let d = poly.points[candidate] - poly.points[selected];
+                        distance = min(distance, dot(d, d));
+                        selected += 1;
+                    }
+                    if distance > best { best = distance; pick = candidate; }
+                    candidate += 1;
+                }
+            }
+        }
+        let p = poly.points[pick];
+        let depth = depths[pick];
+        poly.points[pick] = poly.points[k];
+        depths[pick] = depths[k];
+        poly.points[k] = p;
+        phyContact(pair, n, a.p + p + n * (0.5 * depth), depth, k == 0);
         k += 1;
     }
 }
@@ -118,36 +152,53 @@ fn phyBoxes(i: u32, j: u32) {
     let a = Bodies.proxy[i];
     let b = Bodies.proxy[j];
     let d = b.p - a.p;
-    // Separating axes: both face bases followed by the nine edge cross products.
-    let axesA = [a.q * phyBasis(0), a.q * phyBasis(1), a.q * phyBasis(2)];
-    let axesB = [b.q * phyBasis(0), b.q * phyBasis(1), b.q * phyBasis(2)];
+    // Columns map B to A. Rows map A to B. Test face normals first.
+    let rotation = conj(a.q) * b.q;
+    let x = rotation * Vec3 {1, 0, 0};
+    let y = rotation * Vec3 {0, 1, 0};
+    let z = rotation * Vec3 {0, 0, 1};
+    let cols = [x, y, z];
+    let rows = [Vec3 {x.x, y.x, z.x}, Vec3 {x.y, y.y, z.y}, Vec3 {x.z, y.z, z.z}];
+    let delta = conj(a.q) * d;
     mut depth: f32 = 1e20;
     mut best: u32 = 0;
-    mut n = Vec3 {};
+    mut local = Vec3 {};
     mut k: u32 = 0;
-    while k < 15 {
-        mut axis = Vec3 {};
-        if k < 3 { axis = axesA[k]; }
-        else if k < 6 { axis = axesB[k-3]; }
-        else {
-            axis = cross(axesA[(k-6)/3], axesB[k%3]);
-            let l2 = dot(axis, axis);
-            if l2 < 0.000001 { k += 1; continue; }
-            axis = axis / sqrt(l2);
-        }
-        let spanA = dot(phyAbs(conj(a.q) * axis), a.c.half);
-        let spanB = dot(phyAbs(conj(b.q) * axis), b.c.half);
-        let offset = dot(axis, d);
-        let overlap = spanA + spanB - abs(offset);
-        if overlap < 0 { return; }
-        // Prefer a stable face manifold when axes nearly tie.
-        if overlap + (if k >= 6 { 0.001 } else { 0 }) < depth {
-            n = axis * phySign(offset);
-            best = k;
-            depth = overlap;
+    while k < 3 {
+        let axis = phyBasis(k);
+        let da = dot(delta, axis);
+        let sa = dot(axis, a.c.half) + dot(phyAbs(rows[k]), b.c.half) - abs(da);
+        if sa < 0 { return; }
+        if sa < depth { depth = sa; best = k; local = axis * phySign(da); }
+        let db = dot(delta, cols[k]);
+        let sb = dot(axis, b.c.half) + dot(phyAbs(cols[k]), a.c.half) - abs(db);
+        if sb < 0 { return; }
+        if sb < depth { depth = sb; best = k + 3; local = cols[k] * phySign(db); }
+        k += 1;
+    }
+    // Project on unnormalized edge axes. Only normalize a winning axis.
+    k = 0;
+    while k < 9 {
+        let iAxis = k/3;
+        let jAxis = k%3;
+        let axis = cross(phyBasis(iAxis), cols[jAxis]);
+        let l2 = dot(axis, axis);
+        if l2 >= 0.000001 {
+            let other = cross(rows[iAxis], phyBasis(jAxis));
+            let offset = dot(axis, delta);
+            let overlap = dot(phyAbs(axis), a.c.half) + dot(phyAbs(other), b.c.half) - abs(offset);
+            if overlap < 0 { return; }
+            let limit = depth - 0.001;
+            if limit > 0 && overlap*overlap < limit*limit*l2 {
+                let invLength = 1 / sqrt(l2);
+                depth = overlap * invLength;
+                best = k + 6;
+                local = axis * (phySign(offset) * invLength);
+            }
         }
         k += 1;
     }
+    let n = a.q * local;
     if best < 3 { phyFace(i, j, n, best); }
     else if best < 6 { phyFace(j, i, n * -1, best-3); }
     else {
@@ -155,8 +206,8 @@ fn phyBoxes(i: u32, j: u32) {
         let y = best%3;
         let p = phyEdgeCentre(a, n, x);
         let r = phyEdgeCentre(b, n * -1, y);
-        let u = axesA[x];
-        let v = axesB[y];
+        let u = a.q * phyBasis(x);
+        let v = b.q * phyBasis(y);
         let uv = dot(u, v);
         let t = (dot(r-p, u) - uv * dot(r-p, v)) / max(0.000001, 1 - uv*uv);
         let half = dot(phyBasis(x), a.c.half);

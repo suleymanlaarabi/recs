@@ -10,8 +10,8 @@ fn phyRoot(slot: u32) -> u32 {
 }
 fn phyIslands() {
     mut k: u32 = 0;
-    while k < phySupports.count {
-        let pair = phySupports[k];
+    while k < phyActivePairs.count {
+        let pair = phyManifolds[phyActivePairs[k]].support;
         let a = pair.aRow;
         let b = pair.bRow;
         if Bodies.proxy[a].inv == 0 {
@@ -36,19 +36,21 @@ fn phyIslands() {
     }
     k = 0;
     while k < bodyCount {
-        let root = Bodies.parent[k];
+        let root = phyRoot(k);
         Bodies.quiet[k] = if Bodies.anchored[root] { Bodies.rest[root] } else { 0 };
         if Bodies.quiet[k] >= 60 { Bodies.motion[k] = Motion {}; }
         k += 1;
     }
     contacts.clear();
+    phyBatches.clear();
+    phyRoots.clear();
     k = 0;
-    while k < phyPending.count {
-        let point = phyPending[k];
-        let dynamic = if Bodies.proxy[point.a].inv > 0 { point.a } else { point.b };
+    while k < phyActivePairs.count {
+        let slot = phyActivePairs[k];
+        let point = phyManifolds[slot].support;
+        let dynamic = if Bodies.proxy[point.aRow].inv > 0 { point.aRow } else { point.bRow };
         if Bodies.quiet[dynamic] < 60 {
-            if point.slot == PHY_END { contacts.push(phyPrepare(point)); }
-            else { phyWakeManifold(point.slot, point.a, point.b); }
+            phyWakeManifold(slot, point.aRow, point.bRow);
         }
         k += 1;
     }

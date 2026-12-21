@@ -41,7 +41,8 @@ crate {
 ```
 
 - Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
-  bodies, use a root or identity parent. Sync copies the pose to `Transform3d`.
+  bodies, use a root or identity parent. `SyncPhysics` copies the pose to
+  `Transform3d` when `RigidBody` changes.
   Render scale is independent. The prefabs set both sizes at creation.
 - Dynamic bodies integrate `velocity` (m/s), `angular` (rad/s), `force` (N)
   and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
@@ -50,9 +51,24 @@ crate {
   Set `gravity` in m/s², per-body `gravity_scale`, or `physicsSpeed` (0.1–1).
 - Set `sensor: true` on a prefab for overlap events without response.
   Two non-dynamic solids skip collision.
-- Boxes use oriented face and edge tests. The solver uses warm-started
-  sequential impulses with 12 passes. Collision detection is discrete.
-  Keep travel per step small compared with the thinnest obstacle.
+- Collision detection is discrete. Keep travel per step small compared
+  with the thinnest obstacle.
+
+## Simulation cost
+
+A dynamic AABB tree keeps padded bounds for each body. Pairs remain candidates
+until a leaf is reinserted. A membership change rebuilds the tree because
+dense query offsets can change. Bodies translating together can reuse contact
+geometry while their relative displacement, orientations and shapes stay fixed.
+
+Box contacts retain up to four points. The warm-started solver groups points
+by pair and runs 3 to 12 passes per connected island. It stops early when
+linear impulse corrections fall below 0.002 m/s across a pass. Contact order
+and convergence can affect trajectories in stacks and impacts.
+
+When the entire world sleeps, RECS change queries watch for body and collider
+edits. Gravity and membership changes also resume simulation. Fixed sensor
+pairs with stay subscribers keep stepping to deliver their events.
 
 ## Contact events
 

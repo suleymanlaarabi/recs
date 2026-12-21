@@ -1,0 +1,156 @@
+// Leaves occupy [0, bodyCount). A moving leaf reuses its detached parent.
+// A membership change can renumber dense query rows, so rebuild at that boundary.
+struct PhyBox(lo: Vec3 = Vec3 {}, hi: Vec3 = Vec3 {})
+struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
+               left: u32 = PHY_END, right: u32 = PHY_END, height: u32 = 0)
+mut phyTree: Buffer<PhyNode> = [];
+mut phyTreeRoot: u32 = PHY_END;
+mut phyStack: Buffer<u32> = [];
+mut phyUpdates: Buffer<u32> = [];
+
+inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
+    return PhyBox {Vec3 {min(a.lo.x,b.lo.x), min(a.lo.y,b.lo.y), min(a.lo.z,b.lo.z)},
+                   Vec3 {max(a.hi.x,b.hi.x), max(a.hi.y,b.hi.y), max(a.hi.z,b.hi.z)}};
+}
+inline fn phyArea(a: PhyBox) -> f32 {
+    let d = a.hi - a.lo;
+    return d.x*d.y + d.y*d.z + d.z*d.x;
+}
+inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
+    return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
+        && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
+}
+fn phyReplace(parent: u32, old: u32, child: u32) {
+    if parent == PHY_END { phyTreeRoot = child; }
+    else if phyTree[parent].left == old { phyTree[parent].left = child; }
+    else { phyTree[parent].right = child; }
+    phyTree[child].parent = parent;
+}
+fn phyRefit(start: u32) {
+    mut k = start;
+    while k != PHY_END {
+        let l = phyTree[k].left;
+        let r = phyTree[k].right;
+        phyTree[k].box = phyUnion(phyTree[l].box, phyTree[r].box);
+        phyTree[k].height = 1 + max(phyTree[l].height, phyTree[r].height);
+        k = phyTree[k].parent;
+    }
+}
+fn phyInsert(i: u32, box: PhyBox) {
+    mut branch = phyTree[i].parent;
+    if branch != PHY_END {
+        let node = phyTree[branch];
+        let sibling = if node.left == i { node.right } else { node.left };
+        phyReplace(node.parent, branch, sibling);
+        phyRefit(node.parent);
+    }
+    phyTree[i] = PhyNode {box};
+    if phyTreeRoot == PHY_END || phyTreeRoot == i { phyTreeRoot = i; return; }
+    if branch == PHY_END {
+        branch = phyTree.count;
+        phyTree.push(PhyNode {});
+    }
+    mut k = phyTreeRoot;
+    while k >= bodyCount {
+        let l = phyTree[k].left;
+        let r = phyTree[k].right;
+        let a = phyTree[l];
+        let b = phyTree[r];
+        // Limit height skew for sorted insertions and coincident bodies.
+        if a.height > b.height + 1 { k = r; }
+        else if b.height > a.height + 1 { k = l; }
+        else {
+            let leftCost = phyArea(phyUnion(a.box, box)) - phyArea(a.box);
+            let rightCost = phyArea(phyUnion(b.box, box)) - phyArea(b.box);
+            k = if leftCost < rightCost || (leftCost == rightCost && a.height < b.height) { l } else { r };
+        }
+    }
+    let parent = phyTree[k].parent;
+    phyReplace(parent, k, branch);
+    phyTree[branch] = PhyNode {PhyBox {}, parent, k, i};
+    phyTree[k].parent = branch;
+    phyTree[i].parent = branch;
+    phyRefit(branch);
+}
+
+fn phyDetect(rebuild: bool) {
+    if rebuild {
+        phyTreeRoot = PHY_END;
+        phyTree.clear();
+        phyManifolds.clear();
+        mut k: u32 = 0;
+        while k < bodyCount { phyTree.push(PhyNode {}); k += 1; }
+    }
+    phyUpdates.clear();
+    mut i: u32 = 0;
+    while i < bodyCount {
+        let tight = Bodies.bounds[i];
+        let fat = phyTree[i].box;
+        let update = rebuild || Bodies.reinsert[i] || tight.lo.x < fat.lo.x || tight.lo.y < fat.lo.y || tight.lo.z < fat.lo.z
+            || tight.hi.x > fat.hi.x || tight.hi.y > fat.hi.y || tight.hi.z > fat.hi.z;
+        Bodies.reinsert[i] = update;
+        if update {
+            let margin = (tight.hi - tight.lo) * 0.05;
+            phyInsert(i, PhyBox {tight.lo - margin, tight.hi + margin});
+            phyUpdates.push(i);
+        }
+        i += 1;
+    }
+    // A pair persists until either leaf exits its padded bounds.
+    if phyUpdates.count > 0 {
+        mut k: u32 = 0;
+        mut used: u32 = 0;
+        while k < phyManifolds.count {
+            if !Bodies.reinsert[phyManifolds[k].i] && !Bodies.reinsert[phyManifolds[k].j] {
+                if k != used { phyManifolds[used] = phyManifolds[k]; }
+                used += 1;
+            }
+            k += 1;
+        }
+        phyManifolds.truncate(used);
+    }
+    mut cursor: u32 = 0;
+    while cursor < phyUpdates.count {
+        let row = phyUpdates[cursor];
+        let box = phyTree[row].box;
+        phyStack.push(phyTreeRoot);
+        while phyStack.count > 0 {
+            let j = phyStack[phyStack.count-1];
+            phyStack.truncate(phyStack.count-1);
+            if j == row || !phyOverlaps(box, phyTree[j].box) { continue; }
+            if j >= bodyCount {
+                phyStack.push(phyTree[j].right);
+                phyStack.push(phyTree[j].left);
+            } else if (row < j || !Bodies.reinsert[j]) && !(Bodies.fixed[row] && Bodies.fixed[j]) {
+                let a = min(row, j);
+                let b = max(row, j);
+                phyManifolds.push(PhyManifold {a, b, PhySupport {Bodies.nth(a), Bodies.nth(b), a, b}});
+            }
+        }
+        cursor += 1;
+    }
+    mut slot: u32 = 0;
+    while slot < phyManifolds.count {
+        let a = phyManifolds[slot].i;
+        let b = phyManifolds[slot].j;
+        phyRecording = slot;
+        slot += 1;
+        if (Bodies.fixed[a] && Bodies.fixed[b]) || !phyOverlaps(Bodies.bounds[a], Bodies.bounds[b]) {
+            phyManifolds[phyRecording].valid = false;
+            phyManifolds[phyRecording].count = 0;
+            continue;
+        }
+        let d = Bodies.proxy[b].p - Bodies.proxy[a].p;
+        let delta = d - phyManifolds[phyRecording].offset;
+        if !phyManifolds[phyRecording].valid || Bodies.refresh[a] || Bodies.refresh[b]
+            || delta.x != 0 || delta.y != 0 || delta.z != 0 {
+            phyManifolds[phyRecording].valid = true;
+            phyManifolds[phyRecording].offset = d;
+            phyManifolds[phyRecording].count = 0;
+            if Bodies.proxy[a].c.radius > 0 { phySpherePair(a, b); }
+            else if Bodies.proxy[b].c.radius > 0 { phySpherePair(b, a); }
+            else { phyBoxes(a, b); }
+        }
+        phyReplay(phyRecording);
+    }
+}

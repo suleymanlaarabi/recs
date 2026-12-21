@@ -57,6 +57,10 @@ fn phyFinishPairs() {
     while k < phyPairs.count {
         let p = phyPairs[k];
         if p.seen {
+            // Fixed sensor pairs still publish stays while everything else sleeps.
+            if CollisionStayed.subscribed && Bodies.proxy[p.i].inv == 0 && Bodies.proxy[p.j].inv == 0 {
+                phyIdle = false;
+            }
             if CollisionStayed.subscribed && !p.started && phyPairAwake(p.i, p.j) {
                 emit CollisionStayed(p.a, p.b, p.normal, p.speed);
             }
