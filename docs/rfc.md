@@ -145,6 +145,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - `time.since(Target)`: sim time since last deadline (or activation) of periodic system/phase.
 - **Cadences (`every D`, positive const `duration`)**:
   - First deadline = activation + `D`. Catches up in deadline order; default max **8 steps** per system or periodic phase per frame (when earliest hits cap, later deadlines in same phase wait and carry over).
+  - In a real-time graphics loop each due periodic phase gets its first step. Before each additional due step, the host defers it to the next frame if the elapsed wall time since frame start has reached the configured tick period. The deadline stays armed. Finite virtual ticks and non-graphics loops retain the count limit alone.
   - Pause/resume: evaluated at publications; deactivation clears pending deadlines; reactivation sets next deadline to `frame_start_sim_time + D`; pause+resume within one publication preserves deadline.
   - Ordinary phases have one indivisible cadence group slot (splitting via constraints is a compile error; internal `before`/`after` breaks deadline ties; publishes after each invocation).
   - Combined `every D when Cond && changed X`: due deadline with no pending change skips body; pending change persists.

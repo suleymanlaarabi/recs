@@ -41,8 +41,9 @@ crate {
 ```
 
 - Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
-  bodies, use a root or identity parent. `SyncPhysics` records changed bodies and
-  `PresentPhysics` interpolates their poses each render frame.
+  bodies, use a root or identity parent. `SyncPhysics` captures both endpoints
+  of each changed pose and selects the shortest rotation arc. `PresentPhysics`
+  interpolates the snapshot on the CPU each render frame.
   Render scale is independent. The prefabs set both sizes at creation.
 - Dynamic bodies integrate `velocity` (m/s), `angular` (rad/s), `force` (N)
   and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
@@ -68,8 +69,9 @@ when another corner reaches the surface. Sensors use exact overlap tests.
 
 New stationary stacks distribute weight down gravity-aligned contact faces.
 Each body must balance the incoming force and torque with nonnegative
-pressures before its island can start asleep. Those pressures seed the
-first solver step when an impact wakes the stack.
+pressures before its island can start asleep. If a point requires tension,
+the solver removes it from the pressure fit and checks the remaining
+footprint. The accepted pressures seed the first active solver step.
 
 Resting bodies retain a separate equilibrium reference. A changed load
 enters a queue through the incident contacts. A planar support can pass
@@ -78,8 +80,10 @@ balances both force and torque. Losing the base can wake the whole stack
 in one step. Sensors never transmit loads.
 
 A failed sleeping boundary grows the active set and replays the step from
-its original poses and velocities. Repeated failures charge work to the
-affected island. The solver publishes contact events after acceptance.
+its original poses and velocities. The solver wakes unsupported columns
+together, restores accumulated impulses and reuses unchanged Jacobians.
+Pressure checks and rejected constraints count toward the affected island's
+replay budget. Exhausting it can wake the whole connected region. The solver publishes contact events after acceptance.
 Sleeping bodies keep their BVH leaves and leave the dense integration list.
 For headless measurements, read `phyAwake.count`, `phyVisits`, `phyRetries`
 and `phyConstraints` after `StepPhysics`. The counters report queue visits,

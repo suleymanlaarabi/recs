@@ -25,3 +25,5 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
 - Start at the affected symbols. Reuse existing tests, diagnostics and measurements. Choose the smallest check that exercises the changed behavior.
 - Track the requested outcomes and finish every unblocked item. When a task may span sessions, record what works, what was verified and the next action in the existing plan or session handoff.
+
+POUR PARLER A L'UTILISATEUR C'EST EN FRANCAIS !

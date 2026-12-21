@@ -215,6 +215,10 @@ impl Gen<'_> {
         });
     }
 
+    pub(super) fn budget_periodic_phases(&self) -> bool {
+        self.module.engine_graphics && !self.module.host.phase_groups.is_empty()
+    }
+
     fn host_tick(&mut self) {
         let plan = &self.module.host;
         let mut params = vec![U64, U64];
@@ -222,6 +226,10 @@ impl Gen<'_> {
         if plan.time_delta {
             params.push(U64);
             names.push("delta");
+        }
+        if self.budget_periodic_phases() {
+            params.extend([U64, U64]);
+            names.extend(["frame_start", "frame_period"]);
         }
         self.func("recs_tick", VOID, &params, 0);
         self.define("recs_tick", &names, |g| {
@@ -372,6 +380,9 @@ impl Gen<'_> {
                     if g.module.host.time_delta {
                         args.push(period);
                     }
+                    if g.budget_periodic_phases() {
+                        args.extend([g.u64(0), g.u64(0)]);
+                    }
                     g.call("recs_tick", &args);
                 },
             );
@@ -421,6 +432,9 @@ impl Gen<'_> {
                 let mut args = vec![s, real];
                 if g.module.host.time_delta {
                     args.push(delta);
+                }
+                if g.budget_periodic_phases() {
+                    args.extend([start, period]);
                 }
                 g.call("recs_tick", &args);
             },

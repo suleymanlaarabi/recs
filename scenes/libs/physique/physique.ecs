@@ -331,9 +331,10 @@ fn phyStep(dt: f32, departed: bool, globalWake: bool) {
     }
 }
 
-// Retain handles across publications. Contact handlers may remove a body
-// between the last physics step and presentation.
-mut phyVisible: Buffer<entity> = [];
+// Publish both endpoints together. Presentation needs no contact data
+// and never looks up an interpolated pose in a mutable solver proxy.
+struct PhySnapshot(id: entity, previous: Vec3, current: Vec3, from: Quat, to: Quat)
+mut phyVisible: Buffer<PhySnapshot> = [];
 system SyncPhysics in Physics after StepPhysics {
     phyVisible.clear();
     for id: entity, b: changed RigidBody, t: Transform3d {
@@ -342,7 +343,14 @@ system SyncPhysics in Physics after StepPhysics {
             t.position = b.position;
             t.rotation = b.rotation;
         } else {
-            phyVisible.push(id);
+            let a = Bodies.orientation[row];
+            let p = Bodies.proxy[row];
+            let q = p.q;
+            // Keep the shortest quaternion arc for the entire interval.
+            let end = if a.x*q.x+a.y*q.y+a.z*q.z+a.w*q.w < 0 {
+                Quat {-q.x,-q.y,-q.z,-q.w}
+            } else { q };
+            phyVisible.push(PhySnapshot {id,Bodies.previous[row],p.p,a,end});
         }
     }
 }
@@ -351,18 +359,17 @@ system PresentPhysics after Physics {
     let alpha = min(1.0, time.since(Physics).seconds() / PHY_PERIOD.seconds()) as f32;
     mut k: u32 = 0;
     while k < phyVisible.count {
-        let id = phyVisible[k];
+        let pose = phyVisible[k];
+        let id = pose.id;
         k += 1;
         let i = Bodies.index(id);
         if i == PHY_END || !Bodies.ready[i] || Bodies.active[i] == PHY_END { continue; }
         if let t = id[Transform3d] {
-            let p = Bodies.proxy[i];
-            t.position = lerp(Bodies.previous[i], p.p, alpha);
-            let a = Bodies.orientation[i];
-            let b = p.q;
-            let f = if a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w < 0 { -alpha } else { alpha };
-            t.rotation = phyUnit(Quat {a.x*(1-alpha)+b.x*f, a.y*(1-alpha)+b.y*f,
-                a.z*(1-alpha)+b.z*f, a.w*(1-alpha)+b.w*f});
+            t.position = lerp(pose.previous,pose.current,alpha);
+            let a = pose.from;
+            let b = pose.to;
+            t.rotation = phyUnit(Quat {a.x*(1-alpha)+b.x*alpha, a.y*(1-alpha)+b.y*alpha,
+                a.z*(1-alpha)+b.z*alpha, a.w*(1-alpha)+b.w*alpha});
         }
     }
 }

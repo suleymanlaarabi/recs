@@ -167,7 +167,7 @@ inline fn phyReaction(i: u32, f: Vec3, t: Vec3) -> f32 {
     return dot(v,v)+dot(w,w)*dot(r,r);
 }
 
-struct PhyPatch(slot: u32, reaction: PhyState)
+struct PhyPatch(slot: u32, reaction: PhyState, released: u32 = 0)
 mut phyPatches: Buffer<PhyPatch> = [];
 fn phyCertify(i: u32, initial: bool) -> bool {
     let g = length(gravity);
@@ -239,8 +239,8 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     }
     if count == 0 { return false; }
     center = center/count;
-    let cx = dot(center,u);
-    let cy = dot(center,v);
+    mut cx = dot(center,u);
+    mut cy = dot(center,v);
     xx -= count*cx*cx;
     xy -= count*cx*cy;
     yy -= count*cy*cy;
@@ -251,10 +251,53 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     // A sphere on a plane has a unique reaction through its center.
     // The wrench check below rejects any unbalanced rolling torque.
     let spherePoint = !initial && count == 1 && body.c.radius > 0;
-    let plane = if spherePoint { PhyPressure {weight,0,0,weight > 0} } else {
+    mut plane = if spherePoint { PhyPressure {weight,0,0,weight > 0} } else {
         phyPressure(xx,xy,yy,cx,cy,count,weight,dot(target,u),dot(target,v))
     };
     if !plane.valid { return false; }
+    // A linear pressure distribution over the entire footprint can
+    // require tension even when the center of pressure is inside it.
+    // Drop the most tensile point and refit on the remaining contacts.
+    mut remaining = count;
+    while !spherePoint {
+        mut lowest: f32 = 0;
+        mut patchIndex: u32 = 0;
+        mut point: u32 = 0;
+        mut removed = Vec3 {};
+        mut index: u32 = 0;
+        while index < phyPatches.count {
+            let patch = phyPatches[index];
+            let a = phyManifolds[patch.slot].support.aRow == i;
+            mut k: u32 = 0;
+            while k < patch.reaction.count {
+                let offset = patch.reaction.points[k].offset;
+                let r = if a { offset } else { offset+patch.reaction.delta };
+                let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
+                if (patch.released & (1u32 << k)) == 0 && pressure < lowest {
+                    lowest = pressure;
+                    patchIndex = index;
+                    point = k;
+                    removed = r;
+                }
+                k += 1;
+            }
+            index += 1;
+        }
+        if lowest == 0 { break; }
+        if remaining <= 3 { return false; }
+        phyPatches[patchIndex].released |= 1u32 << point;
+        remaining -= 1;
+        let dx = dot(removed,u)-cx;
+        let dy = dot(removed,v)-cy;
+        let scale = (remaining+1)/remaining;
+        xx -= dx*dx*scale;
+        xy -= dx*dy*scale;
+        yy -= dy*dy*scale;
+        cx -= dx/remaining;
+        cy -= dy/remaining;
+        plane = phyPressure(xx,xy,yy,cx,cy,remaining,weight,dot(target,u),dot(target,v));
+        if !plane.valid { return false; }
+    }
     // Distribute shear in proportion to pressure. A couple around the
     // center of pressure supplies the remaining yaw without net force.
     let cop = target/weight + down*dot(center,down);
@@ -272,6 +315,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
                 let offset = patch.reaction.points[k].offset;
                 let r = if a { offset } else { offset+patch.reaction.delta };
                 let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
+                if (patch.released & (1u32 << k)) != 0 { k += 1; continue; }
                 let arm = cross(down,r-cop);
                 polar += pressure*dot(arm,arm);
                 k += 1;
@@ -296,6 +340,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
             let offset = phyPatches[p].reaction.points[k].offset;
             let r = if a { offset } else { offset+phyPatches[p].reaction.delta };
             let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
+            if (phyPatches[p].released & (1u32 << k)) != 0 { reserve = 0; k += 1; continue; }
             let push = (down + shear + cross(down,r-cop)*twist)*pressure;
             let normal = dot(push,n);
             let tangent = push-n*normal;
@@ -355,19 +400,23 @@ fn phyWithinReserve(i: u32) -> bool {
     return supported && phyReaction(i,f,t) < limit*limit;
 }
 
-fn phyWakeLoads(provisional: bool) {
-    let start = phyAwake.count;
-    let front = phyWork.count;
+fn phyWakeLoads(trial: bool) {
     mut k: u32 = 0;
     while k < phyWork.count {
         let i = phyWork[k];
         k += 1;
         Bodies.queued[i] = 0;
-        // A failed solve will discard its redistributed loads. Finish
-        // checking direct boundaries, then recompute with the new masses.
-        if provisional && k > front && start != phyAwake.count { continue; }
         if !Bodies.settled[i] { continue; }
         phyVisits += 1;
+        // A pressure test walks the incident contacts even when the
+        // active packet set is small. Budget this work per island.
+        if trial {
+            let root = phyTree[phyRoot(Bodies.leaf[i])].row;
+            if Bodies.replay[root].generation != phyGeneration {
+                Bodies.replay[root] = PhyReplayCost {phyGeneration};
+            }
+            Bodies.replay[root].spent += 1;
+        }
         if phyWithinReserve(i) { continue; }
         if !phyCertify(i,false) {
             phyWake(i);
@@ -397,6 +446,22 @@ fn phyWakeLoads(provisional: bool) {
     phyWork.clear();
 }
 
+// A sleeping body with no stationary support cannot pass phyCertify.
+// Close this dependency before replay so a whole unsupported column
+// costs one retry. A second resting support must still get a pressure test.
+fn phyHasSupport(i: u32) -> bool {
+    mut edge = Bodies.incident[i];
+    while edge != PHY_END {
+        let slot = edge >> 1;
+        edge = phyLink(edge).next;
+        let j = phyOther(slot,i);
+        if !Bodies.settled[j] && (Bodies.proxy[j].inv > 0 || Bodies.moved[j]) { continue; }
+        let sign: f32 = if phyManifolds[slot].support.aRow == i { 1 } else { -1 };
+        if dot(gravity,phyManifolds[slot].n)*sign > 0 { return true; }
+    }
+    return false;
+}
+
 // Charge failed constraints to their own dynamic island. An unrelated
 // active pile must not spend a small stack's replay budget.
 struct PhyReplayCost(generation: u64 = 0, total: u32 = 0, spent: u64 = 0)
@@ -419,11 +484,19 @@ fn phyExpand(start: u32) {
     }
     k = 0;
     while k < phyBatches.count {
+        mut point: u32 = 0;
+        while point < phyPackets[k].count {
+            let seed = phySeeds[k][point];
+            phyPackets[k].points[point].normal = seed.normal;
+            phyPackets[k].points[point].tx = seed.tx;
+            phyPackets[k].points[point].ty = seed.ty;
+            point += 1;
+        }
         mut lane: u32 = 0;
         while lane < phyBatches[k].lanes {
             let slot = phyBatches[k].slots[lane];
-            // Reconstruct impulses from the last accepted cache on retry.
-            phyManifolds[slot].prepared = false;
+            // phyUpdateLane invalidates endpoints that change writable mass.
+            phyManifolds[slot].prepared = true;
             let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
             let root = phyTree[phyRoot(Bodies.leaf[row])].row;
             Bodies.replay[root].spent += 1;
@@ -436,13 +509,13 @@ fn phyExpand(start: u32) {
         let i = phyAwake[k];
         k += 1;
         let cost = Bodies.replay[phyTree[phyRoot(Bodies.leaf[i])].row];
-        if cost.spent < cost.total as u64 { continue; }
+        let expand = cost.spent >= cost.total as u64;
         mut edge = Bodies.incident[i];
         while edge != PHY_END {
             let slot = edge >> 1;
             edge = phyLink(edge).next;
             let j = phyOther(slot,i);
-            if Bodies.settled[j] { phyWake(j); }
+            if Bodies.settled[j] && (expand || !phyHasSupport(j)) { phyWake(j); }
         }
     }
 }

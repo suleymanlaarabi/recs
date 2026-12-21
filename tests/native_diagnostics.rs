@@ -575,3 +575,39 @@ on CollisionEnded(hit) as EndContact in Physics after Stay { println("end {step}
         b"start 1\nend 2\nstart 3\nstart 4\nend 4\nstay 5\n"
     );
 }
+
+#[test]
+fn off_center_load_uses_compressive_support_until_removal() {
+    let fixture = physics_fixture("corner-load");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use physique;
+base : PhysicsBox(at: {0,-0.5,0}, size: {2,1,2}, kind: BodyType.Static) {}
+plate : PhysicsBox(at: {0,0.5,0}, size: {2,1,2}) {}
+weight : PhysicsBox(at: {0.75,1.625,0.75}, size: {0.25,1.25,0.25}, mass: 10) {}
+other : PhysicsBox(at: {5,-0.5,0}, size: {1,1,1}, kind: BodyType.Static) {}
+independent : PhysicsBox(at: {5,0.5,0}, size: {1,1,1}) {}
+mut step: u32 = 0;
+system Check in Physics after SyncPhysics {
+    step += 1;
+    if step == 1 {
+        println("rest {phyAwake.count}");
+        despawn base;
+    }
+    if step == 2 {
+        if let a = plate[RigidBody] {
+            if let b = weight[RigidBody] {
+                if a.velocity.y < -0.15 && b.velocity.y < -0.15 { println("fall {phyAwake.count}"); }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "2", "--tick-period", "16666667ns"])),
+        b"rest 0\nfall 2\n"
+    );
+}

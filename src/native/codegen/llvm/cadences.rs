@@ -231,6 +231,8 @@ impl Gen<'_> {
                 let timer = g.var(&format!("recs_timer_{work}"));
                 g.addr(timer)
             });
+            let ran = (slots.is_some() && g.budget_periodic_phases())
+                .then(|| g.let_("ran_step", g.bool(false)));
             let body = |g: &mut Self| {
                 let timer = match (fixed, queue) {
                     (Some(timer), _) => timer,
@@ -245,6 +247,19 @@ impl Gen<'_> {
                 let deadline = g.load(g.arrow(timer, "deadline"));
                 let later = g.gt(deadline, simulation);
                 g.if_(later, |g| g.brk());
+                // Always make progress. Only sample the wall clock for an
+                // additional due step in a real window. Keep its deadline
+                // armed if the current frame has exhausted its budget.
+                if let Some(ran) = ran {
+                    let period = g.get("frame_period");
+                    let check = g.band(g.load(ran), g.ne(period, g.u64(0)));
+                    g.if_(check, |g| {
+                        let now = g.call("recs_now", &[]);
+                        let elapsed = g.sub(now, g.get("frame_start"));
+                        g.if_(g.ge(elapsed, period), |g| g.brk());
+                    });
+                    g.store(ran, g.bool(true));
+                }
                 let lag = g.get("recs_report_lag");
                 let ok = g.call("recs_catch_up", &[timer, simulation, lag]);
                 g.if_(g.not(ok), |g| g.brk());

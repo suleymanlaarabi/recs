@@ -44,27 +44,73 @@ fn phyAttach(parent: u32, lane: u32, child: u32) {
     phyTree[child].parent = parent;
     phyTree[child].lane = lane;
 }
+// Area-first insertion keeps neighbouring leaves together. Lift the
+// tallest grandchild when sorted insertions would form a long chain.
+// The two exchanged subtrees keep their node identities and leaf links.
+fn phyBalanceBranch(parent: u32) {
+    mut high: u32 = 0;
+    mut low: u32 = 0;
+    mut lane: u32 = 1;
+    while lane < phyTree[parent].count {
+        let h = phyTree[phyBranches[parent].child[lane]].height;
+        if h > phyTree[phyBranches[parent].child[high]].height { high = lane; }
+        if h < phyTree[phyBranches[parent].child[low]].height { low = lane; }
+        lane += 1;
+    }
+    let child = phyBranches[parent].child[high];
+    if phyTree[child].height <= phyTree[phyBranches[parent].child[low]].height+2 { return; }
+    // Prefer a nearby sibling so balancing does not inflate search bounds.
+    mut cost = phyArea(phyUnion(phyTree[child].box,phyTree[phyBranches[parent].child[low]].box));
+    lane = 0;
+    while lane < phyTree[parent].count {
+        let candidate = phyBranches[parent].child[lane];
+        if phyTree[candidate].height+2 < phyTree[child].height {
+            let area = phyArea(phyUnion(phyTree[child].box,phyTree[candidate].box));
+            if area < cost { low = lane; cost = area; }
+        }
+        lane += 1;
+    }
+    let other = phyBranches[parent].child[low];
+    mut lift: u32 = 0;
+    lane = 1;
+    while lane < phyTree[child].count {
+        if phyTree[phyBranches[child].child[lane]].height > phyTree[phyBranches[child].child[lift]].height {
+            lift = lane;
+        }
+        lane += 1;
+    }
+    let raised = phyBranches[child].child[lift];
+    phyAttach(parent,low,raised);
+    phyAttach(child,lift,other);
+    phyRefitBranch(child);
+}
+
+fn phyRefitBranch(k: u32) -> bool {
+    let first = phyBranches[k].child[0];
+    mut box = phyTree[first].box;
+    mut height = phyTree[first].height;
+    mut lane: u32 = 1;
+    while lane < phyTree[k].count {
+        let child = phyBranches[k].child[lane];
+        box = phyUnion(box,phyTree[child].box);
+        height = max(height,phyTree[child].height);
+        lane += 1;
+    }
+    let old = phyTree[k].box;
+    if phyTree[k].height == height+1 && old.lo.x == box.lo.x && old.lo.y == box.lo.y
+        && old.lo.z == box.lo.z && old.hi.x == box.hi.x && old.hi.y == box.hi.y && old.hi.z == box.hi.z { return false; }
+    phyTree[k].box = box;
+    phyTree[k].height = height+1;
+    let parent = phyTree[k].parent;
+    if parent != PHY_END { phySlab(parent,phyTree[k].lane,box); }
+    return true;
+}
 fn phyRefit(start: u32) {
     mut k = start;
     while k != PHY_END {
-        let first = phyBranches[k].child[0];
-        mut box = phyTree[first].box;
-        mut height = phyTree[first].height;
-        mut lane: u32 = 1;
-        while lane < phyTree[k].count {
-            let child = phyBranches[k].child[lane];
-            box = phyUnion(box,phyTree[child].box);
-            height = max(height,phyTree[child].height);
-            lane += 1;
-        }
-        let old = phyTree[k].box;
-        if phyTree[k].height == height+1 && old.lo.x == box.lo.x && old.lo.y == box.lo.y
-            && old.lo.z == box.lo.z && old.hi.x == box.hi.x && old.hi.y == box.hi.y && old.hi.z == box.hi.z { break; }
-        phyTree[k].box = box;
-        phyTree[k].height = height+1;
-        let parent = phyTree[k].parent;
-        if parent != PHY_END { phySlab(parent,phyTree[k].lane,box); }
-        k = parent;
+        phyBalanceBranch(k);
+        if !phyRefitBranch(k) { break; }
+        k = phyTree[k].parent;
     }
 }
 mut phyFree: Buffer<u32> = [];
@@ -112,7 +158,7 @@ fn phyInsert(i: u32, box: PhyBox) {
             let h = phyTree[child].height;
             let bounds = phyTree[child].box;
             let area = phyArea(phyUnion(bounds,box))-phyArea(bounds);
-            if best == PHY_END || h+1 < height || (h <= height+1 && (area < cost || (area == cost && h < height))) {
+            if best == PHY_END || area < cost || (area == cost && h < height) {
                 cost = area;
                 height = h;
                 best = child;

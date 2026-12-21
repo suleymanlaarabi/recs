@@ -155,14 +155,30 @@ fn phyLayout() {
     phyRows.truncate(phyBatches.count);
 }
 
+// Save only mutable solver accumulators while a boundary can fail.
+// Geometry stays in the packet until a lane relocates or changes mass.
+struct PhySeed(normal: f32x8 = f32x8(0), tx: f32x8 = f32x8(0), ty: f32x8 = f32x8(0))
+mut phySeeds: Buffer<[PhySeed; 4]> = [];
+
 fn phyPrepare() {
     if phyLayoutDirty {
         phyBins();
         phyLayout();
         phyLayoutDirty = false;
     }
+    if phyBoundary.count > 0 {
+        while phySeeds.count < phyBatches.count { phySeeds.push([PhySeed {}; 4]); }
+    }
     parallel for group in 0..phyBatches.count {
         phyPackBatch(&mut phyPackets[group],phyBatches[group],&mut phyRows[group]);
+        if phyBoundary.count > 0 {
+            mut k: u32 = 0;
+            while k < phyPackets[group].count {
+                let c = phyPackets[group].points[k];
+                phySeeds[group][k] = PhySeed {c.normal,c.tx,c.ty};
+                k += 1;
+            }
+        }
     }
 }
 

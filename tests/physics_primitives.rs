@@ -596,3 +596,21 @@ system Test in Startup {
         assert!(!out.status.success() && error.contains(code), "{to}: {error}");
     }
 }
+
+#[test]
+fn virtual_window_retains_every_due_step() {
+    let fixture = Fixture::new("virtual-deadlines");
+    fixture.write(
+        "game.ecs",
+        r#"
+use engine;
+screen : Window {}
+phase Fixed every 1ms after Update
+mut steps: u32 = 0;
+system Step in Fixed { steps += 1; }
+system Draw after Fixed { println("{steps} {time.since(Fixed)}"); }
+"#,
+    );
+    let out = stdout(fixture.run(&["run", "game.ecs", "--ticks", "2", "--tick-period", "5500us"]));
+    assert_eq!(out, "5 500000ns\n11 0ns\n");
+}
