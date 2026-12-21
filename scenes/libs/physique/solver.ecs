@@ -5,10 +5,7 @@ struct Contact(
     n: AxisMass = AxisMass {}, u: AxisMass = AxisMass {}, v: AxisMass = AxisMass {},
     bias: f32 = 0, friction: f32 = 0, normal: f32 = 0, tx: f32 = 0, ty: f32 = 0
 )
-const CONTACT_LIMIT: u32 = 4096;
-mut contacts: [Contact; CONTACT_LIMIT] = [Contact {}; CONTACT_LIMIT];
-mut contactCount: u32 = 0;
-mut physicsOverflow = false;
+mut contacts: Buffer<Contact> = [];
 
 inline fn phyMul(a: Vec3, b: Vec3) -> Vec3 { return Vec3 {a.x*b.x, a.y*b.y, a.z*b.z}; }
 inline fn phyTorque(p: Proxy, torque: Vec3) -> Vec3 {
@@ -25,25 +22,29 @@ inline fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
     return b.v - a.v + cross(b.w, rb) - cross(a.w, ra);
 }
 fn phyContact(i: u32, j: u32, n: Vec3, point: Vec3, depth: f32, first: bool) {
-    let a = proxies[i];
-    let b = proxies[j];
+    let a = Bodies.proxy[i];
+    let b = Bodies.proxy[j];
     let ra = point - a.p;
     let rb = point - b.p;
-    let speed = max(0, -dot(n, phyRelative(motions[i], motions[j], ra, rb)));
-    if first { emit Collision(a.id, b.id, n, speed); }
-    if a.c.sensor || b.c.sensor || a.inv + b.inv == 0 { return; }
-    if contactCount >= CONTACT_LIMIT { physicsOverflow = true; return; }
+    let speed = max(0, -dot(n, phyRelative(Bodies.motion[i], Bodies.motion[j], ra, rb)));
+    let responds = !a.c.sensor && !b.c.sensor && a.inv + b.inv > 0;
+    if first {
+        let idA = Bodies.nth(i);
+        let idB = Bodies.nth(j);
+        emit Collision(idA, idB, n, speed);
+        if responds { phySupports.push(PhySupport {idA, idB, i, j}); }
+    }
+    if !responds { return; }
     let bounce = if speed > 1 { speed * clamp(max(a.c.restitution, b.c.restitution), 0, 1) } else { 0 };
     let bias = max(bounce, clamp((depth - 0.002) * 25, 0, 3));
-    contacts[contactCount] = Contact {a: i, b: j, ra: ra, rb: rb, n: AxisMass {n}, bias: bias};
-    contactCount += 1;
+    contacts.push(Contact {a: i, b: j, ra: ra, rb: rb, n: AxisMass {n}, bias: bias});
 }
 
 // Sleeping islands only need contact connectivity, so defer the expensive
 // effective mass and friction basis calculations until after compaction.
 fn phyPrepare(c: Contact) -> Contact {
-    let a = proxies[c.a];
-    let b = proxies[c.b];
+    let a = Bodies.proxy[c.a];
+    let b = Bodies.proxy[c.b];
     let n = c.n.axis;
     let seed = if abs(n.y) < 0.9 { Vec3 {0, 1, 0} } else { Vec3 {1, 0, 0} };
     let u = normalize(cross(seed, n));
@@ -56,12 +57,12 @@ fn phySolve() {
     mut pass: u32 = 0;
     while pass < 12 {
         mut k: u32 = 0;
-        while k < contactCount {
+        while k < contacts.count {
             let c = contacts[k];
-            mut a = motions[c.a];
-            mut b = motions[c.b];
-            let ia = proxies[c.a].inv;
-            let ib = proxies[c.b].inv;
+            mut a = Bodies.motion[c.a];
+            mut b = Bodies.motion[c.b];
+            let ia = Bodies.proxy[c.a].inv;
+            let ib = Bodies.proxy[c.b].inv;
             let speed = dot(phyRelative(a, b, c.ra, c.rb), c.n.axis);
             let normal = max(0, c.normal + (c.bias - speed) * c.n.mass);
             let dn = normal - c.normal;
@@ -88,8 +89,8 @@ fn phySolve() {
             b.v += impulse * ib;
             a.w -= c.u.wa * dx + c.v.wa * dy;
             b.w += c.u.wb * dx + c.v.wb * dy;
-            motions[c.a] = a;
-            motions[c.b] = b;
+            Bodies.motion[c.a] = a;
+            Bodies.motion[c.b] = b;
             contacts[k].normal = normal;
             contacts[k].tx = x;
             contacts[k].ty = y;
@@ -101,34 +102,35 @@ fn phySolve() {
 
 // Previous contact impulses, chained by body slot. Validate handles too,
 // because archetype moves and despawns can change the gather order.
-struct PhyCached(a: entity = physicsNull, b: entity = physicsNull,
-                 offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {}, next: u32 = CONTACT_LIMIT)
-mut phyCache: [PhyCached; CONTACT_LIMIT] = [PhyCached {}; CONTACT_LIMIT];
-mut phyHead: [u32; BODY_LIMIT] = [CONTACT_LIMIT; BODY_LIMIT];
+struct PhyCached(a: entity, b: entity,
+                 offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {}, next: u32 = PHY_END, used: bool = false)
+mut phyCache: Buffer<PhyCached> = [];
 
 fn phyWarmStart() {
     mut k: u32 = 0;
-    while k < contactCount {
+    while k < contacts.count {
         let c = contacts[k];
-        let a = proxies[c.a];
-        let b = proxies[c.b];
+        let idA = Bodies.nth(c.a);
+        let idB = Bodies.nth(c.b);
+        let a = Bodies.proxy[c.a];
+        let b = Bodies.proxy[c.b];
         let key = if a.inv > 0 { c.a } else { c.b };
-        mut slot = phyHead[key];
-        mut best = CONTACT_LIMIT;
+        mut slot = Bodies.head[key];
+        mut best = PHY_END;
         mut gap: f32 = 0.0025;
-        while slot < CONTACT_LIMIT {
+        while slot != PHY_END {
             let item = phyCache[slot];
             let delta = item.offset - c.ra;
             let d = dot(delta, delta);
-            if item.a == a.id && item.b == b.id && d < gap {
+            if !item.used && item.a == idA && item.b == idB && d < gap {
                 gap = d;
                 best = slot;
             }
             slot = item.next;
         }
-        if best < CONTACT_LIMIT {
+        if best != PHY_END {
             let impulse = phyCache[best].impulse * 0.92;
-            phyCache[best].a = physicsNull;
+            phyCache[best].used = true;
             let dn = max(0, dot(c.n.axis, impulse));
             let dx = dot(c.u.axis, impulse);
             let dy = dot(c.v.axis, impulse);
@@ -136,28 +138,30 @@ fn phyWarmStart() {
             contacts[k].tx = dx;
             contacts[k].ty = dy;
             let push = c.n.axis * dn + c.u.axis * dx + c.v.axis * dy;
-            mut ma = motions[c.a];
-            mut mb = motions[c.b];
+            mut ma = Bodies.motion[c.a];
+            mut mb = Bodies.motion[c.b];
             ma.v -= push * a.inv;
             mb.v += push * b.inv;
             ma.w -= c.n.wa * dn + c.u.wa * dx + c.v.wa * dy;
             mb.w += c.n.wb * dn + c.u.wb * dx + c.v.wb * dy;
-            motions[c.a] = ma;
-            motions[c.b] = mb;
+            Bodies.motion[c.a] = ma;
+            Bodies.motion[c.b] = mb;
         }
         k += 1;
     }
 }
 fn phySave() {
     mut k: u32 = 0;
-    while k < bodyCount { phyHead[k] = CONTACT_LIMIT; k += 1; }
+    while k < bodyCount { Bodies.head[k] = PHY_END; k += 1; }
+    phyCache.clear();
+    phyCache.reserve(contacts.count);
     k = 0;
-    while k < contactCount {
+    while k < contacts.count {
         let c = contacts[k];
         let push = c.n.axis * c.normal + c.u.axis * c.tx + c.v.axis * c.ty;
-        let key = if proxies[c.a].inv > 0 { c.a } else { c.b };
-        phyCache[k] = PhyCached {proxies[c.a].id, proxies[c.b].id, c.ra, push, phyHead[key]};
-        phyHead[key] = k;
+        let key = if Bodies.proxy[c.a].inv > 0 { c.a } else { c.b };
+        phyCache.push(PhyCached {Bodies.nth(c.a), Bodies.nth(c.b), c.ra, push, Bodies.head[key]});
+        Bodies.head[key] = k;
         k += 1;
     }
 }

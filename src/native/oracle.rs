@@ -543,6 +543,9 @@ impl<'a> Machine<'a> {
                 }
                 Value::Scalar(Constant::String(text.into()))
             }
+            Operation::Buffer { .. } | Operation::QueryIndex { .. } => {
+                unimplemented!("dense storage is exercised through native compilation")
+            }
             Operation::Access(..) => unreachable!("optional accesses use presence evaluation"),
             Operation::Error => unreachable!("verified HIR contains an error"),
             Operation::Local(_) | Operation::Global(_) => unreachable!("invalid storage place"),

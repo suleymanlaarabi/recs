@@ -350,9 +350,46 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     checker.collect();
     checker.collect_projections();
     for (id, node) in ast.declarations() {
-        if let Decl::Query { terms, .. } = node.kind {
+        if let Decl::Query { terms, locals, .. } = node.kind {
             let query = checker.query(terms, false);
             checker.hir.declarations[id.index()].query = Some(query);
+            if locals.start != locals.end {
+                if !checker.dense_query_domain(query) {
+                    checker.error("E305", node.span, "query locals require a single-entity query without changed, relation or projection terms");
+                }
+                let mut names = std::collections::HashSet::new();
+                for index in locals.start..locals.end {
+                    let Decl::QueryLocal { name, .. } =
+                        ast.declaration(DeclId::from_index(index as usize)).kind
+                    else {
+                        unreachable!();
+                    };
+                    if !names.insert(name.symbol)
+                        || matches!(checker.spelling(name), "count" | "nth" | "index")
+                    {
+                        checker.error("E301", name.span, "duplicate or reserved query local name");
+                    }
+                }
+                checker
+                    .hir
+                    .query_locals
+                    .insert(query.index(), locals.start..locals.end);
+            }
+        }
+    }
+    for (event, node) in ast.declarations() {
+        if let Decl::MembershipEvent { query, entering } = node.kind
+            && let Some(id) = checker.expect_decl(query, "a named query", |kind| {
+                matches!(kind, Decl::Query { .. })
+            })
+            && let Some(id) = checker.hir.declarations[id.index()].query
+        {
+            if checker.dense_query_domain(id) {
+                checker.hir.membership_events.entry(id.index()).or_default()
+                    [usize::from(!entering)] = Some(event);
+            } else {
+                checker.error("E305", query.span, "membership handlers require a single-entity query without changed, relation or projection terms");
+            }
         }
     }
     for index in checker.dependency_order() {
@@ -556,8 +593,9 @@ fn declaration_kind(decl: Decl) -> DeclarationKind {
         Decl::Relation {
             exclusive, acyclic, ..
         } => DeclarationKind::Relation { exclusive, acyclic },
-        Decl::Event { .. } => DeclarationKind::Event,
+        Decl::Event { .. } | Decl::MembershipEvent { .. } => DeclarationKind::Event,
         Decl::Global { mutable, .. } => DeclarationKind::Global { mutable },
+        Decl::QueryLocal { .. } => DeclarationKind::Global { mutable: true },
         Decl::Entity { .. } => DeclarationKind::Entity,
         Decl::Prefab { .. } => DeclarationKind::Prefab,
         Decl::Function { .. } => DeclarationKind::Function,
@@ -813,6 +851,18 @@ impl Checker<'_, '_> {
     }
 
     fn type_ref(&mut self, ty: TypeRef, allow_reference: bool) -> Type {
+        if ty.buffer {
+            self.error(
+                "E304",
+                ty.span,
+                "Buffer is only allowed on a mutable global",
+            );
+            return Type::Error;
+        }
+        self.value_type_ref(ty, allow_reference)
+    }
+
+    fn value_type_ref(&mut self, ty: TypeRef, allow_reference: bool) -> Type {
         if !allow_reference && !matches!(ty.mode, PassMode::Value) {
             self.error(
                 "E304",
@@ -829,6 +879,34 @@ impl Checker<'_, '_> {
             result = self.array_type(ty.span, result, length, index);
         }
         result
+    }
+
+    fn buffer_type(&mut self, span: Span, element: Type) -> Type {
+        match self.array_type(span, element, 1, None) {
+            Type::Array(shape) => Type::Buffer(shape),
+            _ => Type::Error,
+        }
+    }
+
+    fn plain_buffer_element(&self, ty: Type) -> bool {
+        let mut pending = vec![ty];
+        let mut records = std::collections::HashSet::new();
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Type::Unit | Type::String | Type::Buffer(_) | Type::Error => return false,
+                Type::Array(id) => pending.push(self.hir.arrays[id.index()].element),
+                Type::Record(id) if records.insert(id) => {
+                    let fields = self.hir.declarations[id.index()].fields.clone();
+                    pending.extend(
+                        self.hir.fields[fields.start as usize..fields.end as usize]
+                            .iter()
+                            .map(|f| f.ty),
+                    );
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     /// The value of an integer constant. Array types are resolved before the
@@ -1203,12 +1281,26 @@ impl Checker<'_, '_> {
                 Decl::Function { result, .. } | Decl::Global { ty: result, .. }
                     if self.hir.declarations[id.index()].result.is_none() =>
                 {
-                    self.hir.declarations[id.index()].result =
-                        result.map(|ty| self.type_ref(ty, false));
+                    self.hir.declarations[id.index()].result = result.map(|ty| {
+                        if ty.buffer && matches!(node.kind, Decl::Global { mutable: true, .. }) {
+                            let element = self.value_type_ref(ty, false);
+                            self.buffer_type(ty.span, element)
+                        } else {
+                            self.type_ref(ty, false)
+                        }
+                    });
                 }
                 _ => {}
             }
+            if let Decl::MembershipEvent { query, .. } = node.kind {
+                self.field(id, query, Type::Entity);
+            }
             self.hir.declarations[id.index()].fields = start..self.hir.fields.len() as u32;
+            if let Decl::QueryLocal { name, ty, .. } = node.kind {
+                let element = self.type_ref(ty, false);
+                self.hir.declarations[id.index()].name = Some(name.span);
+                self.hir.declarations[id.index()].result = Some(self.buffer_type(ty.span, element));
+            }
         }
         for (id, node) in ast.declarations() {
             if let Decl::Function {
@@ -1433,6 +1525,11 @@ impl Checker<'_, '_> {
             Type::Record(id) | Type::Enum(id) => self
                 .spelling(decl_name(self.ast.declaration(id).kind).unwrap())
                 .into(),
+            Type::Buffer(id) => format!(
+                "Buffer<{}>",
+                self.type_label(self.hir.arrays[id.index()].element)
+            )
+            .into(),
             Type::Array(id) => {
                 let array = self.hir.arrays[id.index()];
                 let element = self.type_label(array.element);
@@ -1487,6 +1584,7 @@ fn decl_name(decl: Decl) -> Option<Name> {
         | Decl::Derive { name, .. }
         | Decl::Projection { name, .. } => name,
         Decl::Handler { name, .. } => return name,
+        Decl::QueryLocal { .. } | Decl::MembershipEvent { .. } => return None,
     })
 }
 
@@ -1608,13 +1706,58 @@ impl Checker<'_, '_> {
                 self.hir.declarations[index].root = Some(start);
                 self.hir.declarations[index].result = Some(self.returns.unwrap_or(Type::Unit));
             }
+            Decl::QueryLocal { default, .. } => {
+                self.initial = Initial::Const;
+                if let Some(ty @ Type::Buffer(shape)) = self.hir.declarations[index].result {
+                    let element = self.hir.arrays[shape.index()].element;
+                    if !self.plain_buffer_element(element) {
+                        self.error(
+                            "E304",
+                            node.span,
+                            "query local values must have a fixed layout without owned values",
+                        );
+                    }
+                    let default = self.owned(default, Some(element), true);
+                    self.hir.declarations[index].query_local_default = Some(default);
+                    let empty = self.value(
+                        node.span,
+                        ty,
+                        Place::Owned,
+                        Operation::Literal(Constant::EmptyBuffer),
+                    );
+                    self.hir.declarations[index].value = Some(empty);
+                }
+            }
             Decl::Global { value, mutable, .. } => {
                 self.initial = if mutable {
                     Initial::Static
                 } else {
                     Initial::Const
                 };
-                let value = self.owned(value, self.hir.declarations[index].result, true);
+                let value = if let Some(ty @ Type::Buffer(shape)) =
+                    self.hir.declarations[index].result
+                {
+                    let span = self.ast.expression(value).span;
+                    if !matches!(self.ast.expression(value).kind, Expr::Array(items) if self.ast.args(items).is_empty())
+                    {
+                        self.error("E304", span, "a buffer must start with []");
+                    }
+                    if !self.plain_buffer_element(self.hir.arrays[shape.index()].element) {
+                        self.error(
+                            "E304",
+                            span,
+                            "buffer elements must have a fixed layout without owned values",
+                        );
+                    }
+                    self.value(
+                        span,
+                        ty,
+                        Place::Owned,
+                        Operation::Literal(Constant::EmptyBuffer),
+                    )
+                } else {
+                    self.owned(value, self.hir.declarations[index].result, true)
+                };
                 self.hir.declarations[index].result = Some(self.get(value).ty);
                 self.hir.declarations[index].value = Some(value);
             }
@@ -1658,6 +1801,18 @@ impl Checker<'_, '_> {
                                 );
                                 ir::Trigger::Event(event, local)
                             }),
+                        ast::Trigger::Membership { event, binding, .. } => {
+                            let local = self.bind(
+                                binding,
+                                Type::Record(event),
+                                Place::Addressable {
+                                    mutable: false,
+                                    alias: false,
+                                },
+                                Origin::Event(event),
+                            );
+                            Some(ir::Trigger::Event(event, local))
+                        }
                         ast::Trigger::State {
                             state,
                             variant,

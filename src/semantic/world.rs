@@ -159,12 +159,16 @@ impl Checker<'_, '_> {
             eval::Evaluator::new(self.hir.values.len(), self.has_constant_functions);
         for (id, node) in self.ast.declarations() {
             let constant = match node.kind {
-                Decl::Global { .. } => self.hir.declarations[id.index()]
+                Decl::Global { .. } | Decl::QueryLocal { .. } => self.hir.declarations[id.index()]
                     .value
                     .and_then(|value| evaluator.evaluate(self, value)),
                 _ => None,
             };
             self.hir.declarations[id.index()].initial_value = constant;
+            if let Some(default) = self.hir.declarations[id.index()].query_local_default {
+                self.hir.declarations[id.index()].prepared_query_local =
+                    evaluator.evaluate(self, default);
+            }
             if let Some(period) = self.hir.declarations[id.index()].period {
                 let prepared = evaluator.evaluate(self, period);
                 self.hir.declarations[id.index()].prepared_period = prepared;

@@ -62,6 +62,7 @@ pub enum Type {
     Enum(DeclId),
     /// Inline fixed-length storage, see `Hir::arrays`.
     Array(ArrayId),
+    Buffer(ArrayId),
     Error,
 }
 
@@ -119,6 +120,7 @@ impl Place {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Constant {
     Unit,
+    EmptyBuffer,
     Bool(bool),
     Int(i128),
     F32(f32),
@@ -168,6 +170,22 @@ pub struct Entry {
     pub span: Span,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BufferOp {
+    Count,
+    Capacity,
+    Reserve,
+    Push,
+    Clear,
+    Truncate,
+}
+
+impl BufferOp {
+    pub fn writes(self) -> bool {
+        !matches!(self, Self::Count | Self::Capacity)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Operation {
     Error,
@@ -191,6 +209,11 @@ pub enum Operation {
         index: ValueId,
         checked: bool,
     },
+    Buffer {
+        base: ValueId,
+        op: BufferOp,
+        argument: Option<ValueId>,
+    },
     Access(ValueId, Key),
     Unary(Unary, ValueId),
     Binary(Binary, ValueId, ValueId),
@@ -204,6 +227,10 @@ pub enum Operation {
     QueryRows {
         query: QueryId,
         index: Option<ValueId>,
+    },
+    QueryIndex {
+        query: QueryId,
+        entity: ValueId,
     },
     Cast(ValueId),
     Call(DeclId, std::ops::Range<u32>),
@@ -462,6 +489,8 @@ pub struct Declaration {
     pub order: std::ops::Range<u32>,
     pub value: Option<ValueId>,
     pub initial_value: Option<ConstantId>,
+    pub query_local_default: Option<ValueId>,
+    pub prepared_query_local: Option<ConstantId>,
     pub query: Option<QueryId>,
     pub row_locals: std::ops::Range<u32>,
     pub base: Option<DeclId>,
@@ -551,6 +580,8 @@ pub struct Hir {
     pub bindings: Vec<Binding>,
     pub lookups: Vec<Lookup>,
     pub queries: Vec<Query>,
+    pub query_locals: std::collections::BTreeMap<usize, std::ops::Range<u32>>,
+    pub membership_events: std::collections::BTreeMap<usize, [Option<DeclId>; 2]>,
     pub entries: Vec<Entry>,
     pub initial_entries: Vec<InitialEntry>,
     pub constants: Vec<Constant>,

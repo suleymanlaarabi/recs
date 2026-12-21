@@ -1,6 +1,6 @@
 //! The host lifecycle and the fixed-step deadline loop.
-use super::Gen;
 use super::cg::*;
+use super::{Gen, profile::Series};
 use crate::ir::Engine;
 use crate::native::ecs::Stage;
 
@@ -82,6 +82,8 @@ impl Gen<'_> {
                     g.unreachable();
                 });
             }
+            g.profile_call("recs_profile_init");
+            g.profile_begin(Series::Startup);
             let finite = g.load(g.member(options, "finite"));
             let now = g.ternary(finite, |g| g.u64(0), |g| g.call("recs_now", &[]));
             g.let_("initial", now);
@@ -97,6 +99,7 @@ impl Gen<'_> {
                     g.unreachable();
                 });
             }
+            g.initialize_dense_queries();
             g.initialize_change_addresses();
             g.initialize_derivation();
             g.publish_row_observations();
@@ -106,7 +109,9 @@ impl Gen<'_> {
                     g.set("recs_transition_hook", site);
                 }
                 g.begin_changes(*id);
-                g.call(&format!("f{}", id.index()), &[]);
+                g.profile_work(*id, |g| {
+                    g.call(&format!("f{}", id.index()), &[]);
+                });
                 g.ack_changes(*id);
                 if plan.cascading_hooks.contains_key(&id.index()) {
                     g.set("recs_transition_hook", g.null(PCHAR));
@@ -133,6 +138,7 @@ impl Gen<'_> {
                     g.engine_snapshots();
                 });
             }
+            g.profile_end();
             g.test_boundary(0, g.u64(0), g.u64(0));
             let simulation = g.let_("simulation", g.u64(0));
             let real = g.let_("real", g.u64(0));
@@ -147,6 +153,8 @@ impl Gen<'_> {
                 },
                 |g| g.real_ticks(),
             );
+            g.profile_call("recs_profile_shutdown");
+            g.profile_begin(Series::Shutdown);
             for slots in g.module.schedule.stage_slots(Stage::Shutdown) {
                 g.run_slots(slots);
             }
@@ -169,6 +177,7 @@ impl Gen<'_> {
                 let notes = g.get("recs_transition_notes");
                 g.call("free", &[notes]);
             }
+            g.drop_dense_queries();
             g.world_drop();
             if g.module.world.dynamic && !g.module.commands.owns_payloads() {
                 g.release_command_buffers();
@@ -176,11 +185,22 @@ impl Gen<'_> {
             for (index, global) in g.module.globals.iter().enumerate() {
                 if let Some(global) = global.as_ref().filter(|global| global.mutable) {
                     let place = g.g(&format!("g{index}"));
-                    g.drop_value(global.ty, place);
+                    if matches!(global.ty, crate::ir::Type::Buffer(_)) {
+                        let data = g.load(g.member(place, "base"));
+                        g.call("free", &[data]);
+                    } else {
+                        g.drop_value(global.ty, place);
+                    }
                 }
             }
             g.drop_derivation();
-            g.ret(Some(g.i32(0)));
+            g.profile_end();
+            let status = if g.profile.is_some() {
+                g.call("recs_profile_write", &[])
+            } else {
+                g.i32(0)
+            };
+            g.ret(Some(status));
         });
     }
 
@@ -194,6 +214,8 @@ impl Gen<'_> {
         }
         self.func("recs_tick", VOID, &params, 0);
         self.define("recs_tick", &names, |g| {
+            g.profile_call("recs_profile_next_frame");
+            g.profile_begin(Series::Frame);
             if g.has_state_cadences() {
                 let simulation = g.get("simulation");
                 g.set("recs_simulation", simulation);
@@ -273,6 +295,7 @@ impl Gen<'_> {
             }
             let (s, r) = (g.get("simulation"), g.get("real"));
             g.test_boundary(1, s, r);
+            g.profile_end();
         });
     }
 

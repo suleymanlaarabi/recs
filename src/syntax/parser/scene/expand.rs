@@ -903,6 +903,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 name: ty,
                 mode: PassMode::Value,
                 dims: Default::default(),
+                buffer: false,
             },
             value,
         );
@@ -2156,6 +2157,7 @@ impl<T: TokenStream> Parser<'_, T> {
             name: self.known_name("entity", span),
             mode: PassMode::Value,
             dims: Default::default(),
+            buffer: false,
         };
         let params = self.ast.fields.store(constructor.params);
         let mut statements = constructor.statements;

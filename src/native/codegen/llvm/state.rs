@@ -238,6 +238,13 @@ impl Gen<'_> {
         let bytes = self.mul(capacity, self.size(size));
         let grown = self.call("recs_grow", &[base, image, used, bytes, site]);
         self.assign(pointer, grown);
+        if self.profile.is_some() {
+            use super::profile::{GROWTH, GROWTH_BYTES, GROWTH_STATIC_COPY};
+            let copied = self.select(self.eq(base, image), used, self.size(0));
+            self.profile_add(GROWTH, self.u64(1));
+            self.profile_add(GROWTH_BYTES, bytes);
+            self.profile_add(GROWTH_STATIC_COPY, copied);
+        }
     }
 
     fn request_state(&mut self, config: StateConfig) {

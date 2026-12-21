@@ -66,6 +66,7 @@ pub(super) enum Address {
 pub(super) struct Place {
     pub address: Address,
     pub origin: ValueId,
+    pub span: Span,
     pub ty: Type,
     pub align: u64,
 }
@@ -118,6 +119,14 @@ pub(super) enum Op {
     /// Consume an index for addressing. With a length, fail unless
     /// `0 <= index < length`; without one, the index is proved in range.
     Subscript(Temp, Option<u32>),
+    BufferSubscript(PlaceId, Temp),
+    Buffer {
+        out: Temp,
+        base: PlaceId,
+        op: crate::ir::BufferOp,
+        argument: Option<Temp>,
+        site: ValueId,
+    },
     Array(Temp, Range<usize>),
     Repeat(Temp, Temp),
     Borrow(Temp, PlaceId, ValueId),
@@ -142,6 +151,7 @@ pub(super) enum Op {
         index: Option<Temp>,
         site: ValueId,
     },
+    QueryIndex(Temp, usize, Temp, ValueId),
     Call(Temp, DeclId, Range<usize>, ValueId),
     Interpolate(Temp, Range<usize>),
     Print {
@@ -273,7 +283,15 @@ pub(super) struct Projection {
     pub fields: Vec<(FieldId, Expression)>,
 }
 
+pub(super) struct DenseQuery {
+    pub required: Vec<DeclId>,
+    pub excluded: Vec<DeclId>,
+    pub columns: Vec<(DeclId, ConstantId)>,
+    pub events: [Option<DeclId>; 2],
+}
+
 pub(super) struct Module<'a> {
+    pub dense_queries: BTreeMap<usize, DenseQuery>,
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
     pub engine_cells: super::instances::RenderPlan,

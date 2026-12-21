@@ -446,11 +446,15 @@ impl<'a, 's> Walk<'a, 's> {
                     let (ns, count) = self.ast.editor_clips[&id];
                     let time = std::time::Duration::from_nanos(ns);
                     let unit = if count == 1 { "track" } else { "tracks" };
-                    self.ix.clips.insert(id.index() as DefId, format!("{time:?} · {count} {unit}"));
+                    self.ix
+                        .clips
+                        .insert(id.index() as DefId, format!("{time:?} · {count} {unit}"));
                     (DefKind::Animation, Some(name))
                 }
                 Decl::Function { name, .. } => (DefKind::Function, Some(name)),
                 Decl::Query { name, .. } => (DefKind::Query, Some(name)),
+                Decl::QueryLocal { name, .. } => (DefKind::Field, Some(name)),
+                Decl::MembershipEvent { .. } => (DefKind::Event, None),
                 Decl::State { name, .. } => (DefKind::State, Some(name)),
                 Decl::Enum { name, .. } => (DefKind::Enum, Some(name)),
                 Decl::Phase { name, .. } => (DefKind::Phase, Some(name)),
@@ -467,7 +471,11 @@ impl<'a, 's> Walk<'a, 's> {
             };
             let head = if kind == DefKind::Animation {
                 model::Span::new(full.start, name.unwrap().span.end)
-            } else if library { full } else { self.head(node) };
+            } else if library {
+                full
+            } else {
+                self.head(node)
+            };
             let (name_text, name_span) = match name {
                 Some(name) => (
                     self.name_text(name).to_owned(),
@@ -519,6 +527,7 @@ impl<'a, 's> Walk<'a, 's> {
                 }
             );
             if !name_text.is_empty()
+                && !matches!(node.kind, Decl::QueryLocal { .. })
                 && !operator
                 && !(library && name_text.starts_with("__engine_"))
                 && (!generated || name_text == "ChildOf")
@@ -696,6 +705,13 @@ impl<'a, 's> Walk<'a, 's> {
                     ))
                 })
                 .collect(),
+            Decl::Query { locals, .. } => {
+                self.ix.defs[owner as usize].members = (locals.start..locals.end).collect();
+                for index in locals.start..locals.end {
+                    self.ix.defs[index as usize].parent = Some(owner);
+                }
+                return;
+            }
             Decl::State { variants, .. } | Decl::Enum { variants, .. } => {
                 for &variant in self.ast.variants(variants) {
                     let def = self.member_def(
@@ -874,7 +890,14 @@ impl<'a, 's> Walk<'a, 's> {
                     self.block(body);
                 }
             }
-            Decl::Query { name, terms } => {
+            Decl::MembershipEvent { .. } => {}
+            Decl::QueryLocal { name, ty, default } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                let expected = self.type_ref(ty, false);
+                self.expr_record(default, Ctx::value(expected), self.record_def(ty.name));
+            }
+            Decl::Query { name, terms, .. } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.terms(terms, None);
@@ -926,6 +949,10 @@ impl<'a, 's> Walk<'a, 's> {
                             _ => Type::Error,
                         };
                         self.declare_local(binding, LocalKind::Event, scope, fallback);
+                    }
+                    Trigger::Membership { query, binding, .. } => {
+                        self.global(query, Want::Query, |_| Role::OnTrigger);
+                        self.declare_local(binding, LocalKind::Event, scope, Type::Entity);
                     }
                     Trigger::State { state, variant, .. } => self.state_variant(state, variant),
                 }
@@ -1047,6 +1074,16 @@ impl<'a, 's> Walk<'a, 's> {
                     array.element == result && array.length == length && array.index == index
                 })
                 .map_or(Type::Error, |id| Type::Array(recs::ir::ArrayId::new(id)));
+        }
+        if ty.buffer {
+            result = self
+                .ix
+                .arrays
+                .iter()
+                .position(|shape| {
+                    shape.element == result && shape.length == 1 && shape.index.is_none()
+                })
+                .map_or(Type::Error, |id| Type::Buffer(recs::ir::ArrayId::new(id)));
         }
         result
     }
@@ -2064,7 +2101,9 @@ impl<'a, 's> Walk<'a, 's> {
                 self.expr(base, Ctx::value(Type::Error));
                 match key {
                     // An array indexed by a name, not a component access.
-                    WorldKey::Component(name) if matches!(self.type_of(base), Type::Array(_)) => {
+                    WorldKey::Component(name)
+                        if matches!(self.type_of(base), Type::Array(_) | Type::Buffer(_)) =>
+                    {
                         self.value_name(name, &Ctx::value(Type::Error))
                     }
                     _ => self.key(key),
@@ -2076,7 +2115,7 @@ impl<'a, 's> Walk<'a, 's> {
             }
             Expr::Array(items) => {
                 let expect = match ctx.expect {
-                    Type::Array(id) => self
+                    Type::Array(id) | Type::Buffer(id) => self
                         .ix
                         .arrays
                         .get(id.index())
@@ -2196,17 +2235,35 @@ impl<'a, 's> Walk<'a, 's> {
             let mut owner = self.ix.lookup(self.name_text(path[0]));
             for (i, &part) in path.iter().enumerate() {
                 if i > 0 {
-                    owner = self.ix.record(ty).and_then(|d| self.ix.member(d, self.name_text(part)));
+                    owner = self
+                        .ix
+                        .record(ty)
+                        .and_then(|d| self.ix.member(d, self.name_text(part)));
                     ty = owner.map_or(Type::Error, |d| self.ix.def(d).ty);
                 }
-                let access = if i + 1 == path.len() { Access::Write } else { Access::Read };
-                self.push(sp(part.span), owner.map_or(Target::Unresolved, Target::Def), access,
-                    if i == 0 { Want::Component } else { Want::Member });
+                let access = if i + 1 == path.len() {
+                    Access::Write
+                } else {
+                    Access::Read
+                };
+                self.push(
+                    sp(part.span),
+                    owner.map_or(Target::Unresolved, Target::Def),
+                    access,
+                    if i == 0 {
+                        Want::Component
+                    } else {
+                        Want::Member
+                    },
+                );
             }
             if let Some(mix) = mix {
                 self.resolve_value(*mix, Want::Function);
             }
-            if self.def.is_none_or(|d| self.ix.def(d).kind != DefKind::Animation) {
+            if self
+                .def
+                .is_none_or(|d| self.ix.def(d).kind != DefKind::Animation)
+            {
                 self.expr(args[0], Ctx::value(Type::Entity));
             }
             self.expr(args[1], Ctx::value(ty));
@@ -2362,7 +2419,10 @@ impl<'a, 's> Walk<'a, 's> {
                 let target = match self.name_text(field) {
                     "count" => Target::Builtin(Builtin::QueryCount),
                     "nth" => Target::Builtin(Builtin::QueryNth),
-                    _ => Target::Unresolved,
+                    _ => self
+                        .ix
+                        .member(query, self.name_text(field))
+                        .map_or(Target::Unresolved, Target::Def),
                 };
                 self.push(sp(field.span), target, Access::Read, Want::Member);
                 return;

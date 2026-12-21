@@ -8,6 +8,16 @@ The Rust frontend exposes parsing, semantic checks and verified typed HIR. `recs
 
 The four phases are sequential. Each phase is complete when its exit criteria pass. The checklists track implementation status.
 
+## Demolition and Physique
+
+The [performance plan](../PLAN.md) tracks this work. The native CLI now
+supports [profile and explain reports](rfc.md#native-diagnostics). The
+reports cover host, work and publication timing, query and publication
+counts, native plan decisions and linker vectorization remarks when
+available. The comparative performance gate, typed buffers, dense query
+locals and membership subscriptions remain open.
+
+
 ## Target architecture
 
 ```text

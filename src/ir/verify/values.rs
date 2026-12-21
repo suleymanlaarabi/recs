@@ -58,8 +58,20 @@ impl Verify<'_, '_> {
                     !*checked || matches!(index.ty, Type::Int { .. }),
                     "checked index type",
                 )?;
-                let Type::Array(id) = base.ty else {
-                    return Err(at.error("indexing a value that is not an array"));
+                let id = match base.ty {
+                    Type::Array(id) => id,
+                    Type::Buffer(id) => {
+                        let array = at.get(&hir.arrays, id.index())?;
+                        return at.check(
+                            *checked
+                                && index.ty == crate::ir::U32
+                                && value.ty == array.element
+                                && matches!(base.operation, Operation::Global(_))
+                                && value.place == base.place,
+                            "buffer index types",
+                        );
+                    }
+                    _ => return Err(at.error("index receiver type")),
                 };
                 let array = at.get(&hir.arrays, id.index())?;
                 let key = match array.index {
@@ -67,6 +79,23 @@ impl Verify<'_, '_> {
                     None => matches!(index.ty, Type::Int { .. }),
                 };
                 key && value.ty == array.element && readable(base) && readable(index)
+            }
+            Operation::Buffer { base, op, argument } => {
+                use crate::ir::{BufferOp, U32};
+                let base = input(*base)?;
+                let Type::Buffer(id) = base.ty else {
+                    return Err(at.error("buffer operation receiver type"));
+                };
+                let expected = match op {
+                    BufferOp::Count | BufferOp::Capacity | BufferOp::Clear => None,
+                    BufferOp::Push => Some(at.get(&hir.arrays, id.index())?.element),
+                    BufferOp::Reserve | BufferOp::Truncate => Some(U32),
+                };
+                let actual = argument.map(|id| input(id).map(|arg| arg.ty)).transpose()?;
+                matches!(base.operation, Operation::Global(_))
+                    && matches!(base.place, Place::Addressable { mutable: true, .. })
+                    && expected == actual
+                    && value.ty == if op.writes() { Type::Unit } else { U32 }
             }
             Operation::Array(range) => {
                 let Type::Array(id) = value.ty else {
@@ -153,6 +182,11 @@ impl Verify<'_, '_> {
                     && [right, alternative]
                         .into_iter()
                         .all(|arg| arg.ty == value.ty && readable(arg))
+            }
+            Operation::QueryIndex { query, entity } => {
+                hir.query_locals.contains_key(&query.index())
+                    && input(*entity)?.ty == Type::Entity
+                    && value.ty == U32
             }
             Operation::QueryRows { query, index } => {
                 let query = at.get(&hir.queries, query.index())?;

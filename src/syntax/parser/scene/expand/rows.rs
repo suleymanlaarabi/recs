@@ -225,6 +225,7 @@ impl<T: TokenStream> Parser<'_, T> {
             name: self.known_name("UiRowSource", span),
             mode: PassMode::Value,
             dims: List::default(),
+            buffer: false,
         };
         let params = self.ast.fields.store([Field {
             name: link,
@@ -278,7 +279,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         }
         let Some(terms) = self.ast.declarations.iter().find_map(|d| match d.kind {
-            Decl::Query { name, terms } if name.symbol == query.symbol => Some(terms),
+            Decl::Query { name, terms, .. } if name.symbol == query.symbol => Some(terms),
             _ => None,
         }) else {
             self.issue(span, "expected a named query for repeated children");
@@ -581,6 +582,7 @@ impl<T: TokenStream> Parser<'_, T> {
             name: self.known_name("entity", span),
             mode: PassMode::Value,
             dims: List::default(),
+            buffer: false,
         };
         let src = self.fresh(span);
         let dst = self.fresh(span);

@@ -99,6 +99,11 @@ impl Gen<'_> {
                     g.lt(next, g.get("recs_command_count"))
                 },
             );
+            g.commit_dense_queries();
+            if g.profile.is_some() {
+                let applied = g.load(cursor);
+                g.profile_add(super::profile::COMMANDS, applied);
+            }
             if plan.owns_payloads() {
                 g.store(cursor, g.size(0));
             }
@@ -221,6 +226,7 @@ impl Gen<'_> {
                     }
                 }
                 self.apply_spawn_pairs(pairs);
+                self.touch_dense_spawn(*table, self.cmd("entity"));
             }
             Action::Pair { .. } => self.apply_pair_command(id, command),
             Action::Replace { tables, .. } => {
@@ -300,6 +306,7 @@ impl Gen<'_> {
                 let cmd = self.load(self.var("cmd"));
                 let slot = self.get("slot");
                 self.call(&format!("recs_apply_mutation_{id}"), &[cmd, slot]);
+                self.touch_dense_mutation(*component, self.cmd("entity"));
                 if module
                     .host
                     .projection_membership_components
@@ -414,6 +421,7 @@ impl Gen<'_> {
             self.call("recs_erase", &[table, row]);
         }
         let index = self.cast(entity, U32);
+        self.touch_dense_despawn(entity);
         self.call("recs_release_slot", &[slot, index]);
     }
 
@@ -729,6 +737,14 @@ impl Gen<'_> {
             for id in &stages.structure_derives {
                 g.invalidate_derivation(*id);
             }
+            let mut events: Vec<_> = g
+                .module
+                .dense_queries
+                .values()
+                .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index()))
+                .collect();
+            events.sort_unstable();
+            g.publish_events(&events);
         });
     }
 }

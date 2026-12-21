@@ -256,8 +256,13 @@ impl Gen<'_> {
             if let Some(first) = pending.take() {
                 self.run_ready(first..rank);
             }
-            if let Some(work) = self.fusions.start(rank) {
-                self.call(&format!("recs_fused_{work}"), &[]);
+            if let Some(group) = self.fusions.groups.get(&rank) {
+                self.profile_begin(super::profile::Series::Fused(
+                    group.first.work,
+                    group.second.work,
+                ));
+                self.call(&format!("recs_fused_{}", group.first.work.index()), &[]);
+                self.profile_end();
                 continue;
             }
             if let Some(group) = self.state_dispatch.groups.get(&rank) {

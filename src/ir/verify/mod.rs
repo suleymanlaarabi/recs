@@ -133,6 +133,13 @@ impl Verify<'_, '_> {
                     | DeclarationKind::Projection
             ),
             Type::Enum(id) => matches!(self.kind(at, id)?, DeclarationKind::Enum),
+            Type::Buffer(id) => {
+                let array = at.get(&self.hir.arrays, id.index())?;
+                self.ty(at, array.element)?;
+                array.length == 1
+                    && array.index.is_none()
+                    && !matches!(array.element, Type::Unit | Type::String | Type::Buffer(_))
+            }
             Type::Array(id) => {
                 let array = at.get(&self.hir.arrays, id.index())?;
                 self.ty(at, array.element)?;

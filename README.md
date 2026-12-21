@@ -19,8 +19,8 @@ make scene        # the Port Soleil demo scene
 
 ```
 recs check <file> [--emit=ast|--emit=hir]
-recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3]
-recs run   <file> [-O0|-O1|-O3] [--ticks N] [--tick-period D]
+recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--explain PATH]
+recs run   <file> [-O0|-O1|-O3] [--ticks N] [--tick-period D] [--profile PATH]
 ```
 
 Use `--emit=llvm-ir` to inspect the verified LLVM module (`.ll`). Binary tables of 4 KiB or more appear as external symbols. Use `--emit=obj` for a relocatable ELF object (`.o`) including the tables and runtime code. Large programs compile in parallel partitions. At `-O3` LLD performs ThinLTO across the program and runtime.

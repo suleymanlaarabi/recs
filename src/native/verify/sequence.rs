@@ -18,6 +18,8 @@ pub(super) enum Event {
     Store(ValueId),
     HostValue(ValueId),
     QueryRows(ValueId),
+    QueryIndex(ValueId),
+    Buffer(ValueId),
     Transition(DeclId, u32, Span),
     Command(Site),
     Emit(DeclId, Span),
@@ -225,6 +227,14 @@ impl Sequence {
                         Child(*left),
                     ]);
                 }
+            }
+            Operation::Buffer { argument, .. } => {
+                self.pending.push(Visit::Emit(Event::Buffer(id)));
+                self.pending.extend(argument.map(Child));
+            }
+            Operation::QueryIndex { entity, .. } => {
+                self.pending
+                    .extend([Visit::Emit(Event::QueryIndex(id)), Child(*entity)]);
             }
             Operation::QueryRows { index, .. } => {
                 self.pending.push(Visit::Emit(Event::QueryRows(id)));

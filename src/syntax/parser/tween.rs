@@ -441,6 +441,7 @@ impl<T: TokenStream> Parser<'_, T> {
             name: entity,
             mode: PassMode::Value,
             dims: List::default(),
+            buffer: false,
         };
         let params = self.ast.fields.store([Field {
             name: id,

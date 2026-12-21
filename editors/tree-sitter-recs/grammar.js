@@ -117,7 +117,9 @@ module.exports = grammar({
 
     primitive_type: (_) => choice(...PRIMITIVES),
 
-    _type: ($) => choice($.primitive_type, $._type_name, $.array_type),
+    _type: ($) => choice($.primitive_type, $._type_name, $.array_type, $.buffer_type),
+
+    buffer_type: ($) => seq('Buffer', '<', field('element', $._type), '>'),
 
     array_type: ($) => seq('[', field('element', $._type), ';', field('length', $._expression), ']'),
 
@@ -241,7 +243,11 @@ module.exports = grammar({
 
     // ----- queries -----------------------------------------------------------------
 
-    query_declaration: ($) => seq('query', field('name', $._type_name), field('terms', $.query_terms)),
+    query_declaration: ($) => seq('query', field('name', $._type_name), field('terms', $.query_terms),
+      optional(seq('{', repeat($.query_local), '}'))),
+
+    query_local: ($) => seq('local', field('name', alias($.identifier, $.field_identifier)),
+      ':', field('type', $._type), '=', field('value', $._expression), ';'),
 
     query_terms: ($) => seq('(', commaSep($.query_term), ')'),
 
@@ -299,7 +305,7 @@ module.exports = grammar({
     handler_declaration: ($) =>
       seq(
         'on',
-        field('event', $._type_name),
+        choice(field('event', $._type_name), seq(field('trigger', choice('enter', 'leave')), field('query', $._type_name))),
         '(',
         field('binding', $.identifier),
         ')',
@@ -453,13 +459,13 @@ module.exports = grammar({
       seq(field('pattern', $._pattern), repeat(seq('|', field('pattern', $._pattern))), '=>', field('value', $._expression)),
 
     array_expression: ($) =>
-      seq('[', choice(
+      seq('[', optional(choice(
         commaSep1($._expression),
         seq(field('value', $._expression), ';', field('count', $._expression)),
         seq('for', field('binding', $.identifier), 'in',
           field('start', $._header_expression), '..', field('end', $._header_expression),
           '{', field('value', $._expression), '}'),
-      ), ']'),
+      )), ']'),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

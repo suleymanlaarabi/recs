@@ -108,7 +108,35 @@ impl<T: TokenStream> Parser<'_, T> {
                         ));
                     }
                 }
-                Ok(Decl::Query { name, terms })
+                let start = self.ast.declarations.len() as u32;
+                if self.eat(Kind::LBrace) {
+                    let mut fields = Vec::new();
+                    while !self.at(Kind::RBrace) {
+                        let span = self.current.start;
+                        if self.source.get(self.current.span(self.file).range()) != Some("local") {
+                            return self.expected("expected a local column");
+                        }
+                        self.bump();
+                        let name = self.name()?;
+                        self.require(Kind::Colon, "expected : before the column type")?;
+                        let ty = self.type_ref(false)?;
+                        self.require(Kind::Equal, "expected = before the column default")?;
+                        let default = self.expr()?;
+                        self.statement_end("end the local column with ;")?;
+                        fields.push(Node {
+                            span: self.span_from(span),
+                            kind: Decl::QueryLocal { name, ty, default },
+                        });
+                    }
+                    self.bump();
+                    self.ast.declarations.extend(fields);
+                }
+                let end = self.ast.declarations.len() as u32;
+                Ok(Decl::Query {
+                    name,
+                    terms,
+                    locals: RangeDecls { start, end },
+                })
             }
             Kind::Enum => {
                 let name = self.name()?;
@@ -222,7 +250,16 @@ impl<T: TokenStream> Parser<'_, T> {
             None
         };
         self.require(Kind::Equal, "expected = before the initializer")?;
-        let value = self.expr()?;
+        let value = if ty.is_some_and(|ty| ty.buffer)
+            && self.at(Kind::LBracket)
+            && self.next.kind == Kind::RBracket
+        {
+            let start = self.bump().start;
+            self.bump();
+            self.expression_node(start, Expr::Array(Default::default()))
+        } else {
+            self.expr()?
+        };
         self.statement_end("end the declaration with ;")?;
         Ok((name, ty, value))
     }
@@ -267,6 +304,9 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         if self.eat(Kind::LBracket) {
             let inner = self.type_ref(false)?;
+            if inner.buffer {
+                return self.expected("a fixed array cannot contain buffers");
+            }
             self.require(Kind::Semicolon, "expected ; before the array length")?;
             let dim = self.expr()?;
             self.require(Kind::RBracket, "expected ] after the array length")?;
@@ -277,14 +317,30 @@ impl<T: TokenStream> Parser<'_, T> {
                 name: inner.name,
                 mode,
                 dims: self.ast.args.store(dims),
+                buffer: inner.buffer,
             });
         }
+        let is_buffer = self.source.get(self.current.span(self.file).range()) == Some("Buffer");
         let name = self.name()?;
+        if is_buffer && self.eat(Kind::Less) {
+            let inner = self.type_ref(false)?;
+            if inner.buffer {
+                return self.expected("buffers cannot be nested");
+            }
+            self.require(Kind::Greater, "expected > after the buffer element type")?;
+            return Ok(TypeRef {
+                span: self.span_from(start),
+                mode,
+                buffer: true,
+                ..inner
+            });
+        }
         Ok(TypeRef {
             span: self.span_from(start),
             name,
             mode,
             dims: Default::default(),
+            buffer: false,
         })
     }
 
@@ -373,14 +429,58 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn handler(&mut self) -> Parsed<Decl> {
+        let leaving = self.at(Kind::Name)
+            && self.source.get(self.current.span(self.file).range()) == Some("leave")
+            && self.next.kind == Kind::Name;
         let trigger = match self.current.kind {
-            Kind::Enter | Kind::Exit => {
-                let entering = self.bump().kind == Kind::Enter;
-                let (state, variant) = self.state_variant()?;
-                Trigger::State {
-                    entering,
-                    state,
-                    variant,
+            Kind::Enter | Kind::Exit | Kind::Name
+                if leaving || matches!(self.current.kind, Kind::Enter | Kind::Exit) =>
+            {
+                let keyword = self.bump();
+                let entering = keyword.kind == Kind::Enter;
+                let query = self.name()?;
+                if !leaving && self.eat(Kind::Dot) {
+                    Trigger::State {
+                        entering,
+                        state: query,
+                        variant: self.name()?,
+                    }
+                } else {
+                    if keyword.kind == Kind::Exit {
+                        return self.expected("use leave for a query membership handler");
+                    }
+                    self.require(
+                        Kind::LParen,
+                        "expected ( before the query membership binding",
+                    )?;
+                    let binding = self.name()?;
+                    self.require(
+                        Kind::RParen,
+                        "expected ) after the query membership binding",
+                    )?;
+                    let event = self
+                        .ast
+                        .declarations()
+                        .find_map(|(id, node)| match node.kind {
+                            Decl::MembershipEvent {
+                                query: name,
+                                entering: direction,
+                            } if name.symbol == query.symbol && direction == entering => Some(id),
+                            _ => None,
+                        });
+                    let event = event.unwrap_or_else(|| {
+                        let id = DeclId::from_index(self.ast.declarations.len());
+                        self.ast.declarations.push(Node {
+                            span: query.span,
+                            kind: Decl::MembershipEvent { query, entering },
+                        });
+                        id
+                    });
+                    Trigger::Membership {
+                        event,
+                        query,
+                        binding,
+                    }
                 }
             }
             _ => {
@@ -397,7 +497,7 @@ impl<T: TokenStream> Parser<'_, T> {
             None
         };
         let context = match trigger {
-            Trigger::Event { .. } => ScheduleContext::Event,
+            Trigger::Event { .. } | Trigger::Membership { .. } => ScheduleContext::Event,
             Trigger::State { .. } => ScheduleContext::Hook,
         };
         let schedule = self.schedule(context)?;

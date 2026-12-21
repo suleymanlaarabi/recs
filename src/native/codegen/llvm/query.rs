@@ -369,9 +369,11 @@ impl Gen<'_> {
             if self.mesh_runs.contains_key(&id) {
                 self.skip_mesh_runs(id);
             }
+            self.profile_query_row(super::profile::CANDIDATES);
             self.pair_scan_body(id);
             self.bind_scan_row(id, None);
             self.row_guard(id, &format!("b{}", repeat.0));
+            self.profile_query_row(super::profile::YIELDED);
             self.goto(&format!("b{}", row.0));
             self.label(&format!("q{id}_advance"));
             let table = self.var(&format!("q{id}_table"));
@@ -419,9 +421,11 @@ impl Gen<'_> {
             }
         }
         self.label(&format!("q{id}_body"));
+        self.profile_query_row(super::profile::CANDIDATES);
         self.pair_scan_body(id);
         self.bind_scan_row(id, None);
         self.row_guard(id, &format!("b{}", repeat.0));
+        self.profile_query_row(super::profile::YIELDED);
         self.goto(&format!("b{}", row.0));
         if let &[table] = scan.tables.as_ref()
             && module.world.dynamic
@@ -474,6 +478,25 @@ impl Gen<'_> {
         if self.has_row_access_feedback() && !plan.fixed {
             let id = module.scans.len() + 2 * query.index() + usize::from(index.is_some());
             self.record_query_membership(id);
+        }
+        if module.dense_queries.contains_key(&query.index()) {
+            let state = self.g(&format!("recs_dense_query_{}", query.index()));
+            let entities = self.member(state, "entities");
+            let count = self.load(self.member(entities, "count"));
+            if let Some(index) = index {
+                let index = self.tv(index);
+                self.fail_if(
+                    self.ge(index, count),
+                    "N105",
+                    "query index out of bounds",
+                    span,
+                );
+                let handle = self.load(self.elem(self.member(entities, "base"), index));
+                self.assign(out, handle);
+            } else {
+                self.assign(out, count);
+            }
+            return;
         }
         if let Some(index) = index {
             let index = self.tp(index);
@@ -619,6 +642,7 @@ impl Gen<'_> {
             }
             rows
         };
+        self.profile_count_scan(rows);
         let current = self.load(accumulator);
         let Kind::Int(bits, signed) = *self.kind(current.t) else {
             unreachable!()
@@ -652,10 +676,12 @@ impl Gen<'_> {
         let end_label = format!("b{}", end.0);
         self.advance_change_row(id, count);
         self.label(&format!("q{id}_body"));
+        self.profile_query_row(super::profile::CANDIDATES);
         self.filter_change_row(id);
         self.pair_scan_body(id);
         self.bind_scan_row(id, None);
         self.row_guard(id, &format!("b{}", repeat.0));
+        self.profile_query_row(super::profile::YIELDED);
         self.goto(&format!("b{}", row.0));
         self.label(&format!("q{id}_advance"));
         if module.commands.migrates() {
@@ -726,8 +752,10 @@ impl Gen<'_> {
             let count = self.u32(module.world.tables[table].entities.len() as u64);
             self.advance_row(id, count, &after);
             self.label(&format!("q{id}_{part}_body"));
+            self.profile_query_row(super::profile::CANDIDATES);
             self.bind_scan_row(id, Some(table));
             self.row_guard(id, &next);
+            self.profile_query_row(super::profile::YIELDED);
             self.goto(&clone.label(row));
             for &block in &plan.blocks {
                 self.label(&clone.label(block));

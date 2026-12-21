@@ -274,6 +274,10 @@ impl Gen<'_> {
                     g.set(&format!("recs_batch_build_{event}"), empty);
                     batch
                 };
+                if g.profile.is_some() {
+                    let count = g.load(g.arrow(batch, "count"));
+                    g.profile_add(super::profile::PUBLISHED_EVENTS, count);
+                }
                 if guard_feedback {
                     let reaction = g.load(g.arrow(batch, "reaction"));
                     let attributed = g.ne(reaction, g.u32(0));
@@ -488,8 +492,10 @@ impl Gen<'_> {
                         let reaction = g.load(g.arrow(batch, "reaction"));
                         g.set("recs_reacting", reaction);
                     }
+                    g.profile_begin(super::profile::Series::Work(handler));
                     g.begin_changes(handler);
                     let count = g.load(g.arrow(batch, "count"));
+                    g.profile_add(super::profile::EVENT_DELIVERIES, count);
                     let row_feedback = g.event_row_feedback(event);
                     g.range("i", SIZE, g.size(0), count, |g| {
                         let i = g.get("i");
@@ -522,6 +528,7 @@ impl Gen<'_> {
                         g.set("recs_reacting", g.u32(0));
                     }
                     g.call(&format!("recs_release_{event}"), &[batch]);
+                    g.profile_end();
                 },
             );
         });

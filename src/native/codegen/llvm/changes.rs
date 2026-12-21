@@ -777,6 +777,8 @@ impl Gen<'_> {
             let place = g.cstr("change tracking");
             g.fail_at(overflow, "R017", "change version overflow", place);
             let version = g.inc(g.g("recs_change_version"));
+            let published =
+                (dynamic && g.profile.is_some()).then(|| g.let_("profile_changes", g.size(0)));
             g.range("i", SIZE, f, count, |g| {
                 let i = g.get("i");
                 let change = g.index(changes, i);
@@ -784,6 +786,9 @@ impl Gen<'_> {
                 if dynamic {
                     let none = g.eq(column, g.null(column.t));
                     g.if_(none, |g| g.cont());
+                }
+                if let Some(published) = published {
+                    g.inc(published);
                 }
                 let index = g.load(g.member(change, "row"));
                 let rows = g.load(g.arrow(column, "rows"));
@@ -847,6 +852,10 @@ impl Gen<'_> {
                 });
                 g.inc(g.arrow(column, "recent"));
             });
+            if g.profile.is_some() {
+                let published = published.map_or(count, |published| g.load(published));
+                g.profile_add(super::profile::CHANGES, published);
+            }
             g.set("recs_changes_count", g.size(0));
         });
     }

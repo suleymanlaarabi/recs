@@ -1,6 +1,6 @@
 //! Bind phase steps and cadence groups to deadline queues and typed work.
-use super::Gen;
 use super::cg::*;
+use super::{Gen, profile::Series};
 use crate::ir::Phase;
 use crate::native::publication::{Activation, StateTest};
 use std::ops::Range;
@@ -186,20 +186,31 @@ impl Gen<'_> {
         let facts = module.schedule.facts;
         let mut adjacent = facts.adjacent.iter().peekable();
         for phase in &facts.phases {
+            let measures_phase = !matches!(phase.phase, Phase::Startup | Phase::Shutdown);
+            if measures_phase {
+                self.profile_phase_begin(phase.phase);
+            }
             if let Phase::Custom(id) = phase.phase
                 && let Some(&group) = plan.phase_groups.get(&id.index())
             {
-                self.cadence_group(group, Some(phase.slots.clone()));
+                self.cadence_group(group, Some((id, phase.slots.clone())));
             } else if phase.phase != Phase::Startup && phase.phase != Phase::Shutdown {
                 self.run_slots(phase.slots.clone());
             }
             if let Some((_, slots)) = adjacent.next_if(|entry| entry.0 == phase.phase) {
                 self.run_slots(slots.clone());
             }
+            if measures_phase {
+                self.profile_end();
+            }
         }
     }
 
-    pub(super) fn cadence_group(&mut self, group: usize, slots: Option<Range<u32>>) {
+    pub(super) fn cadence_group(
+        &mut self,
+        group: usize,
+        slots: Option<(crate::syntax::ast::DeclId, Range<u32>)>,
+    ) {
         let module = self.module;
         let plan = &module.host;
         let data = &plan.cadence_groups[group];
@@ -240,16 +251,22 @@ impl Gen<'_> {
                 if plan.time_elapsed {
                     g.set("recs_elapsed", deadline);
                 }
-                if let Some(slots) = slots.clone() {
+                if let Some((phase, slots)) = slots.clone() {
+                    g.profile_begin(Series::Step(phase));
                     g.run_slots(slots);
+                    g.profile_end();
                 } else if let [work] = data.timers.as_slice() {
+                    g.profile_begin(Series::Cadence(*work));
                     g.invocation(*work);
+                    g.profile_end();
                 } else {
                     let rank = g.load(g.arrow(timer, "rank"));
                     let s = g.switch(rank);
                     for (rank, &work) in data.timers.iter().enumerate() {
                         g.case(&s, rank as i128);
+                        g.profile_begin(Series::Cadence(work));
                         g.invocation(work);
+                        g.profile_end();
                         g.brk();
                     }
                     g.end_switch(s);

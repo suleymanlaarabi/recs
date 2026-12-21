@@ -60,6 +60,7 @@ fn main() {
         &out.join("tracked_edges.o"),
         &["-DRECS_MIGRATING_CHANGES".into()],
     );
+    compile(&runtime.join("profile.c"), &out.join("profile.o"), &[]);
     archive(
         &out.join("librecs.a"),
         &[
@@ -67,6 +68,7 @@ fn main() {
             out.join("tween.o"),
             out.join("edges.o"),
             out.join("tracked_edges.o"),
+            out.join("profile.o"),
         ],
     );
 

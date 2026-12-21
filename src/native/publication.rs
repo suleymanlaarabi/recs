@@ -578,7 +578,7 @@ impl Plan {
                 (event, local, hir.declaration_info[handler.index()].span),
             );
         }
-        let emitted_events: BTreeSet<_> = module
+        let mut emitted_events: BTreeSet<_> = module
             .steps
             .iter()
             .filter_map(|step| match step.op {
@@ -586,6 +586,12 @@ impl Plan {
                 _ => None,
             })
             .collect();
+        emitted_events.extend(
+            module
+                .dense_queries
+                .values()
+                .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
+        );
         for &(event, handler) in &hir.analysis.event_routes {
             if emitted_events.contains(&event.index()) {
                 plan.events.entry(event.index()).or_default().push(handler);
@@ -1055,6 +1061,11 @@ impl Plan {
                     }
                     plan.event_guard_stages.merge_observers(stages);
                 }
+            }
+        }
+        for query in module.dense_queries.values() {
+            if let Some(event) = query.events[0] {
+                insert(&mut plan.initial.events, event.index());
             }
         }
         for &id in &hir.analysis.initial_hooks {

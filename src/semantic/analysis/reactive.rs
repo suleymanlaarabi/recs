@@ -54,6 +54,19 @@ impl Pass<'_> {
             for &id in &self.summaries[owner].effects {
                 let effect = self.out.effects[id.index()];
                 let dependency = match effect.kind {
+                    EffectKind::Access(access, AccessMode::Read | AccessMode::Presence)
+                        if self.is_buffer_access(access) =>
+                    {
+                        self.diagnostics.push(self.witness(
+                            Diagnostic::new(
+                                "E325",
+                                effect.span,
+                                "a derivation cannot track buffer or query-local contents",
+                            ),
+                            id,
+                        ));
+                        None
+                    }
                     EffectKind::Access(access, AccessMode::Read | AccessMode::Presence) => {
                         let path = &self.out.accesses[access.index()];
                         self.calculations(path, &mut targets);

@@ -60,7 +60,7 @@ pub(super) fn link_engine(
     output: Output,
     engine: Option<&super::engine::EngineLink>,
 ) -> Result<PathBuf, LinkError> {
-    link_objects(stage, &[bytes], false, output, engine)
+    link_objects(stage, &[bytes], false, output, engine, false)
 }
 
 fn archive(
@@ -138,6 +138,7 @@ pub(super) fn link_objects(
     data: bool,
     output: Output,
     engine: Option<&super::engine::EngineLink>,
+    remarks: bool,
 ) -> Result<PathBuf, LinkError> {
     use super::super::cache;
     let dir = &stage.0;
@@ -162,6 +163,19 @@ pub(super) fn link_objects(
         }
     };
     command.current_dir(dir);
+    if remarks {
+        for arg in [
+            "--opt-remarks-filename",
+            "vectorization.yaml",
+            "--opt-remarks-passes",
+            "loop-vectorize|slp-vectorizer",
+        ] {
+            if matches!(output, Output::Executable) {
+                command.arg("-Xlinker");
+            }
+            command.arg(arg);
+        }
+    }
     if let Some(cache) = &cache {
         let path = cache.directory().join("thinlto");
         if fs::create_dir_all(&path).is_ok() {

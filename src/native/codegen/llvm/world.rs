@@ -483,6 +483,7 @@ impl Gen<'_> {
                 let s = self.tv(source);
                 let t = self.tv(target);
                 let exclusive = self.bool(self.module.relations[&id].exclusive);
+                self.profile_query_row(super::profile::POINT_PROBES);
                 let pair = self.call("recs_pair_find", &[relation, s, t, exclusive]);
                 let missing = self.eq(pair, self.u32(0));
                 self.goto_if(missing, no);
@@ -525,6 +526,7 @@ impl Gen<'_> {
                     let changed = self.ne(input, last);
                     self.if_(changed, |g| {
                         g.store(memo, input);
+                        g.profile_query_row(super::profile::POINT_PROBES);
                         let found = g.call(&format!("recs_find_{index}"), &[input]);
                         let found = g.cast(found, PVOID);
                         g.store(at, found);
@@ -549,10 +551,12 @@ impl Gen<'_> {
                     }
                     let mut args = vec![self.load(slot)];
                     args.extend(outputs);
+                    self.profile_query_row(super::profile::POINT_PROBES);
                     self.call(&format!("recs_at_{index}"), &args)
                 } else {
                     let mut args = vec![input];
                     args.extend(outputs);
+                    self.profile_query_row(super::profile::POINT_PROBES);
                     self.call(&format!("recs_find_{index}"), &args)
                 };
                 if address {

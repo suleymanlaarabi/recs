@@ -10,7 +10,7 @@ use crate::ir::{
     ValueId,
 };
 use crate::source::Span;
-use crate::syntax::ast::{Assign, Binary, DeclId, PassMode, Unary};
+use crate::syntax::ast::{Assign, Binary, DeclId, Filter, PassMode, Unary};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
@@ -518,10 +518,13 @@ fn lower_bodies<'a, 'p>(
             .chain(ecs.schedule.hooks())
             .filter(|id| {
                 ecs.engine_work_enabled(*id)
-                    && !matches!(
-                        hir.declarations[id.index()].trigger,
-                        Some(crate::ir::Trigger::Event(..))
-                    )
+                    && match hir.declarations[id.index()].trigger {
+                        Some(crate::ir::Trigger::Event(event, _)) => hir
+                            .membership_events
+                            .values()
+                            .any(|events| events.contains(&Some(event))),
+                        _ => true,
+                    }
             })
             .collect(),
         event_handlers,
@@ -536,6 +539,7 @@ fn lower_bodies<'a, 'p>(
         place_path: Vec::new(),
         spine: Vec::new(),
         module: Module {
+            dense_queries: Default::default(),
             engine: hir.engine.as_ref(),
             engine_graphics,
             engine_cells: Default::default(),
@@ -624,6 +628,58 @@ fn lower_bodies<'a, 'p>(
         } else {
             lower.function(id, &mut flows, &mut code);
         }
+    }
+    let dense: std::collections::BTreeSet<_> = hir
+        .query_locals
+        .keys()
+        .chain(hir.membership_events.keys())
+        .copied()
+        .collect();
+    for query in dense {
+        let columns = hir.query_locals.get(&query).cloned().unwrap_or_default();
+        let events = hir
+            .membership_events
+            .get(&query)
+            .copied()
+            .unwrap_or_default();
+        let used = lower.module.steps.iter().any(|step| match step.op {
+            Op::QueryRows { query: id, .. } => id.index() == query,
+            Op::QueryIndex(_, id, ..) => id == query,
+            _ => false,
+        });
+        let columns: Vec<_> = columns
+            .clone()
+            .filter_map(|raw| {
+                let id = DeclId::from_index(raw as usize);
+                lower.module.globals[id.index()].as_ref()?;
+                Some((
+                    id,
+                    hir.declarations[id.index()]
+                        .prepared_query_local
+                        .expect("prepared query local"),
+                ))
+            })
+            .collect();
+        if !used && columns.is_empty() && events.iter().all(Option::is_none) {
+            continue;
+        }
+        let mut plan = DenseQuery {
+            required: Vec::new(),
+            excluded: Vec::new(),
+            columns,
+            events,
+        };
+        for raw in hir.queries[query].terms.clone() {
+            let term = hir.terms[raw as usize];
+            if let crate::ir::Match::Component(id) = term.selector {
+                match term.filter {
+                    Filter::Required => plan.required.push(id),
+                    Filter::Excluded => plan.excluded.push(id),
+                    _ => {}
+                }
+            }
+        }
+        lower.module.dense_queries.insert(query, plan);
     }
     lower.module.pose_tables = pose_tables(ecs, &lower.module);
     if lower.module.pose_tables.is_some()
@@ -1134,7 +1190,7 @@ impl Lower<'_, '_> {
             let (id, step) = self.place_path.pop().unwrap();
             let address = match step {
                 PathStep::Field(field) => Address::Field(base, field),
-                PathStep::Index => Address::Index(base, self.index(id, code)),
+                PathStep::Index => Address::Index(base, self.index(id, Some(base), code)),
             };
             base = self.add_place(id, address);
         }
@@ -1143,7 +1199,7 @@ impl Lower<'_, '_> {
 
     /// Evaluate an index and check it unless its type or value proves it.
     /// Evaluate an index. The checker marks the indices that need a check.
-    fn index(&mut self, element: ValueId, code: &mut Vec<Step>) -> Temp {
+    fn index(&mut self, element: ValueId, place: Option<PlaceId>, code: &mut Vec<Step>) -> Temp {
         let Operation::Index {
             base,
             index,
@@ -1152,13 +1208,16 @@ impl Lower<'_, '_> {
         else {
             unreachable!("verified array index");
         };
-        let Type::Array(id) = self.hir.values[base.index()].ty else {
-            unreachable!("verified array index");
-        };
-        let length = self.hir.arrays[id.index()].length;
         let span = self.hir.values[index.index()].span;
         let temp = self.value(index, code);
-        push(code, span, Op::Subscript(temp, checked.then_some(length)));
+        let op = match self.hir.values[base.index()].ty {
+            Type::Array(id) => {
+                Op::Subscript(temp, checked.then_some(self.hir.arrays[id.index()].length))
+            }
+            Type::Buffer(_) => Op::BufferSubscript(place.expect("buffer storage"), temp),
+            _ => unreachable!("verified index receiver"),
+        };
+        push(code, span, op);
         temp
     }
 
@@ -1168,6 +1227,7 @@ impl Lower<'_, '_> {
         self.module.places.push(Place {
             address,
             origin: id,
+            span: self.hir.values[id.index()].span,
             ty,
             align: self.module.layouts.get(ty).align,
         });
@@ -1310,8 +1370,18 @@ impl Lower<'_, '_> {
             }
             Operation::Index { base, .. } => {
                 let base = self.value(*base, code);
-                let index = self.index(id, code);
+                let index = self.index(id, None, code);
                 Op::TakeIndex(out, base, index)
+            }
+            Operation::Buffer { base, op, argument } => {
+                let argument = argument.map(|arg| self.value(arg, code));
+                Op::Buffer {
+                    out,
+                    base: self.place(*base, code),
+                    op: *op,
+                    argument,
+                    site: id,
+                }
             }
             Operation::Array(items) => {
                 let items = self.arguments(items.clone(), code);
@@ -1369,6 +1439,9 @@ impl Lower<'_, '_> {
                     result,
                     otherwise,
                 }
+            }
+            Operation::QueryIndex { query, entity } => {
+                Op::QueryIndex(out, query.index(), self.value(*entity, code), id)
             }
             Operation::QueryRows { query, index } => Op::QueryRows {
                 out,

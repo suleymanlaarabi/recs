@@ -53,44 +53,109 @@ mut gravity = Vec3 {0, -9.81, 0};
 mut physicsSpeed: f32 = 1;
 phase Physics every 8ms after Update
 
-// Dense scratch space. Entity handles are valid only for this step.
-const BODY_LIMIT: u32 = 512;
-physicsNull {}
-struct Proxy(id: entity = physicsNull, p: Vec3 = Vec3 {}, q: Quat = Quat {},
+const PHY_END: u32 = 4294967295;
+struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {},
              c: Collider = Collider {Vec3 {}}, extent: Vec3 = Vec3 {},
              inv: f32 = 0, inertia: Vec3 = Vec3 {})
 struct Motion(v: Vec3 = Vec3 {}, w: Vec3 = Vec3 {})
-mut proxies: [Proxy; BODY_LIMIT] = [Proxy {}; BODY_LIMIT];
-mut motions: [Motion; BODY_LIMIT] = [Motion {}; BODY_LIMIT];
-mut bodyCount: u32 = 0;
+struct PhySupport(a: entity, b: entity, aRow: u32, bRow: u32)
+struct PhySweep(id: entity, row: u32)
 
-mut phyOrder: [u32; BODY_LIMIT] = [0; BODY_LIMIT];
-mut phyLower: [f32; BODY_LIMIT] = [0; BODY_LIMIT];
-mut phyUpper: [f32; BODY_LIMIT] = [0; BODY_LIMIT];
+query Bodies(id: entity, body: RigidBody, collider: Collider) {
+    local proxy: Proxy = Proxy {};
+    local motion: Motion = Motion {};
+    local ready: bool = false;
+    local moved: bool = false;
+    local ordered: bool = false;
+    local gravityScale: f32 = 0;
+    local boundsRotation: Quat = Quat {};
+    local quiet: u32 = 0;
+    local head: u32 = PHY_END;
+    local parent: u32 = 0;
+    local rest: u32 = 60;
+    local anchored: bool = false;
+    local lower: f32 = 0;
+    local upper: f32 = 0;
+}
+mut phySupports: Buffer<PhySupport> = [];
+mut phyOrder: Buffer<PhySweep> = [];
+mut bodyCount: u32 = 0;
+mut phyDepartures = false;
+
+on leave Bodies(removed) as PhysicsDeparture in Physics before StepPhysics {
+    phyDepartures = true;
+}
+
+inline fn phyFind(id: entity, previous: u32) -> u32 {
+    if previous < bodyCount && Bodies.nth(previous) == id { return previous; }
+    return Bodies.index(id);
+}
+
+fn phyInvalidateSupports() {
+    mut k: u32 = 0;
+    while k < phySupports.count {
+        let pair = phySupports[k];
+        let a = phyFind(pair.a, pair.aRow);
+        let b = phyFind(pair.b, pair.bRow);
+        if a != PHY_END && (b == PHY_END || Bodies.moved[b]) { Bodies.quiet[a] = 0; }
+        if b != PHY_END && (a == PHY_END || Bodies.moved[a]) { Bodies.quiet[b] = 0; }
+        k += 1;
+    }
+}
+
+fn phyRepairOrder() {
+    mut used: u32 = 0;
+    mut k: u32 = 0;
+    while k < phyOrder.count {
+        let item = phyOrder[k];
+        let row = phyFind(item.id, item.row);
+        if row != PHY_END {
+            phyOrder[used] = PhySweep {item.id, row};
+            Bodies.ordered[row] = true;
+            used += 1;
+        }
+        k += 1;
+    }
+    phyOrder.truncate(used);
+    phyOrder.reserve(bodyCount);
+    k = 0;
+    while k < bodyCount {
+        if !Bodies.ordered[k] {
+            phyOrder.push(PhySweep {Bodies.nth(k), k});
+            Bodies.ordered[k] = true;
+        }
+        k += 1;
+    }
+}
+
+inline fn phySameRotation(a: Quat, b: Quat) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
 
 // Sweep and prune. Retain the permutation across steps for nearly sorted input.
 fn phyDetect() {
-    contactCount = 0;
+    contacts.clear();
     mut k: u32 = 1;
     while k < bodyCount {
-        let i = phyOrder[k];
+        let item = phyOrder[k];
+        let i = item.row;
         mut slot = k;
-        while slot > 0 && phyLower[phyOrder[slot-1]] > phyLower[i] {
+        while slot > 0 && Bodies.lower[phyOrder[slot-1].row] > Bodies.lower[i] {
             phyOrder[slot] = phyOrder[slot-1];
             slot -= 1;
         }
-        phyOrder[slot] = i;
+        phyOrder[slot] = item;
         k += 1;
     }
     k = 0;
     while k < bodyCount {
-        let i = phyOrder[k];
-        let a = proxies[i];
+        let i = phyOrder[k].row;
+        let a = Bodies.proxy[i];
         mut l = k+1;
         while l < bodyCount {
-            let j = phyOrder[l];
-            if phyLower[j] > phyUpper[i] { break; }
-            let b = proxies[j];
+            let j = phyOrder[l].row;
+            if Bodies.lower[j] > Bodies.upper[i] { break; }
+            let b = Bodies.proxy[j];
             l += 1;
             if a.inv + b.inv == 0 && !a.c.sensor && !b.c.sensor { continue; }
             if abs(a.p.y-b.p.y) > a.extent.y+b.extent.y || abs(a.p.z-b.p.z) > a.extent.z+b.extent.z { continue; }
@@ -116,21 +181,22 @@ fn phyUnit(q: Quat) -> Quat {
 }
 system StepPhysics in Physics {
     let dt = time.step.seconds() as f32 * clamp(physicsSpeed, 0.1, 1);
-    let previous = bodyCount;
     let dg = gravity - phyOldGravity;
-    mut wake = previous == 0 || dot(dg, dg) > 0;
+    let globalWake = dot(dg, dg) > 0;
     phyOldGravity = gravity;
-    bodyCount = 0;
-    for id: entity, b: RigidBody, c: Collider {
-        if bodyCount >= BODY_LIMIT { println("Physique body capacity exceeded"); stop; break; }
+    bodyCount = Bodies.count;
+    mut topologyChanged = bodyCount != phyOrder.count;
+    mut valid = true;
+    mut supportsDirty = phyDepartures;
+    phyDepartures = false;
+    for id, b, c in Bodies {
+        let row = Bodies.index(id);
         let h = if c.radius > 0 { Vec3 {c.radius, c.radius, c.radius} } else { c.half };
         if c.radius < 0 || min(h.x, min(h.y, h.z)) <= 0 || (b.kind == BodyType.Dynamic && b.mass <= 0) {
-            println("Physique requires positive size and dynamic mass"); stop; break;
-        }
-        let q = phyUnit(b.rotation);
-        mut extent = h;
-        if c.radius == 0 {
-            extent = phyAbs(q * Vec3 {h.x, 0, 0}) + phyAbs(q * Vec3 {0, h.y, 0}) + phyAbs(q * Vec3 {0, 0, h.z});
+            println("Physique requires positive size and dynamic mass");
+            valid = false;
+            stop;
+            break;
         }
         mut inv: f32 = 0;
         mut m = Motion {b.velocity, b.angular};
@@ -138,65 +204,79 @@ system StepPhysics in Physics {
             inv = 1 / b.mass;
             m.v += (gravity * b.gravity_scale + b.force * inv) * dt + b.impulse * inv;
         } else if b.kind == BodyType.Static { m = Motion {}; }
-        let old = proxies[bodyCount];
+        let q = phyUnit(b.rotation);
+        let ready = Bodies.ready[row];
+        if !ready { topologyChanged = true; }
+        let old = Bodies.proxy[row];
         let delta = old.p - b.position;
         let shape = old.c.half - c.half;
-        let rotated = old.q.x != b.rotation.x || old.q.y != b.rotation.y || old.q.z != b.rotation.z || old.q.w != b.rotation.w;
-        let moved = old.id != id || dot(delta, delta) > 0 || old.inv != inv || rotated
-            || dot(shape, shape) > 0 || old.c.radius != c.radius || old.c.sensor != c.sensor;
-        if inv == 0 && (moved || dot(m.v, m.v) + dot(m.w, m.w) > 0) { wake = true; }
+        let shapeChanged = dot(shape, shape) > 0 || old.c.radius != c.radius;
+        let expectedRotation = if b.kind == BodyType.Static { q } else { b.rotation };
+        let moved = !ready || dot(delta, delta) > 0 || old.inv != inv
+            || !phySameRotation(old.q, expectedRotation) || shapeChanged || old.c.sensor != c.sensor
+            || old.c.friction != c.friction || old.c.restitution != c.restitution
+            || Bodies.gravityScale[row] != b.gravity_scale;
+        mut extent = old.extent;
+        if !ready || shapeChanged || !phySameRotation(Bodies.boundsRotation[row], q) {
+            extent = h;
+            if c.radius == 0 {
+                extent = phyAbs(q * Vec3 {h.x, 0, 0}) + phyAbs(q * Vec3 {0, h.y, 0}) + phyAbs(q * Vec3 {0, 0, h.z});
+            }
+            Bodies.boundsRotation[row] = q;
+        }
+        mut inertia = Vec3 {};
+        if inv > 0 {
+            inertia = if !ready || shapeChanged || old.inv != inv { phyInertia(h, c.radius, inv) } else { old.inertia };
+        }
         let driven = dot(b.force, b.force) + dot(b.impulse, b.impulse) > 0;
         let energy = dot(b.velocity, b.velocity) + dot(b.angular, b.angular);
-        let threshold: f32 = if phyQuiet[bodyCount] >= 60 { 0 } else { 0.036 };
-        if moved || driven || energy > threshold { phyQuiet[bodyCount] = 0; }
-        else { phyQuiet[bodyCount] = min(60u32, phyQuiet[bodyCount] + 1); }
-        phyParent[bodyCount] = bodyCount;
-        phyRest[bodyCount] = 60;
-        phyAnchored[bodyCount] = false;
+        let quiet = Bodies.quiet[row];
+        let threshold: f32 = if quiet >= 60 { 0 } else { 0.036 };
+        Bodies.quiet[row] = if globalWake || moved || driven || energy > threshold { 0 } else { min(60u32, quiet + 1) };
+        if moved { Bodies.head[row] = PHY_END; }
+        let movedSupport = moved || (inv == 0 && dot(m.v, m.v) + dot(m.w, m.w) > 0);
+        Bodies.moved[row] = movedSupport;
+        if movedSupport { supportsDirty = true; }
+        Bodies.ready[row] = true;
+        Bodies.gravityScale[row] = b.gravity_scale;
+        Bodies.parent[row] = row;
+        Bodies.rest[row] = 60;
+        Bodies.anchored[row] = false;
         b.force = Vec3 {};
         b.impulse = Vec3 {};
-        proxies[bodyCount] = Proxy {id, b.position, q, c, extent, inv, phyInertia(h, c.radius, inv)};
-        motions[bodyCount] = m;
-        phyLower[bodyCount] = b.position.x - extent.x;
-        phyUpper[bodyCount] = b.position.x + extent.x;
-        bodyCount += 1;
+        Bodies.proxy[row] = Proxy {b.position, q, c, extent, inv, inertia};
+        Bodies.motion[row] = m;
+        Bodies.lower[row] = b.position.x - extent.x;
+        Bodies.upper[row] = b.position.x + extent.x;
     }
-    mut i: u32 = 0;
-    if previous != bodyCount {
-        i = min(previous, bodyCount);
-        while i < bodyCount { phyHead[i] = CONTACT_LIMIT; i += 1; }
-        i = 0;
-        while i < bodyCount { phyOrder[i] = i; i += 1; }
-    }
-    if wake || previous != bodyCount {
-        i = 0;
-        while i < bodyCount { phyQuiet[i] = 0; i += 1; }
-    }
-    phyDetect();
-    phyIslands();
-    if physicsOverflow { println("Physique contact capacity exceeded"); stop; }
-    phyWarmStart();
-    phySolve();
-    phySave();
-    i = 0;
-    while i < bodyCount {
-        let p = proxies[i];
-        let m = motions[i];
-        proxies[i].p = p.p + m.v * dt;
-        if let b = p.id[RigidBody] {
+    if valid {
+        if supportsDirty || topologyChanged { phyInvalidateSupports(); }
+        phySupports.clear();
+        if topologyChanged { phyRepairOrder(); }
+        phyDetect();
+        phyIslands();
+        phyWarmStart();
+        phySolve();
+        phySave();
+        for id, b, _ in Bodies {
             if b.kind != BodyType.Static {
+                let i = Bodies.index(id);
+                let m = Bodies.motion[i];
+                let p = Bodies.proxy[i].p;
+                let q = Bodies.proxy[i].q;
                 b.velocity = m.v;
                 b.angular = m.w;
-                b.position = proxies[i].p;
+                b.position = p + m.v * dt;
                 let speed = length(m.w);
-                if speed > 0.000001 { b.rotation = phyUnit(axis_angle(m.w / speed, speed * dt) * p.q); }
-                else { b.rotation = p.q; }
-                proxies[i].q = b.rotation;
+                if speed > 0.000001 { b.rotation = phyUnit(axis_angle(m.w / speed, speed * dt) * q); }
+                else { b.rotation = q; }
+                Bodies.proxy[i].p = b.position;
+                Bodies.proxy[i].q = b.rotation;
             }
         }
-        i += 1;
     }
 }
+
 system SyncPhysics in Physics for (b: RigidBody, t: Transform3d) after StepPhysics {
     t.position = b.position;
     t.rotation = b.rotation;

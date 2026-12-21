@@ -103,6 +103,7 @@ impl Checker<'_, '_> {
                             .map(|param| Item::Name(param.ty.name)),
                     );
                 }
+                Decl::QueryLocal { default, .. } => pending.push(Item::Expr(default)),
                 Decl::Query { terms, .. } => pending.push(Item::Terms(terms)),
                 Decl::Projection { fields, query, .. } => {
                     pending.extend(

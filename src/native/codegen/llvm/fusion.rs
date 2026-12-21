@@ -7,6 +7,18 @@ impl Gen<'_> {
             let name = format!("recs_fused_{}", group.first.work.index());
             self.func(&name, VOID, &[], 0);
             self.define(&name, &[], |g| {
+                if g.profile.is_some() {
+                    let visits = group
+                        .tables
+                        .iter()
+                        .map(|&(table, first, second)| {
+                            let count = g.module.world.tables[table].entities.len() as u64;
+                            count * (u64::from(first) + u64::from(second))
+                        })
+                        .sum();
+                    let visits = g.u64(visits);
+                    g.call("recs_profile_query_counts", &[visits, visits, g.u64(0)]);
+                }
                 for kernel in [&group.first, &group.second] {
                     let index = kernel.work.index();
                     let f = g.module.functions[index].as_ref().unwrap();

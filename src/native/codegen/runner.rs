@@ -2,11 +2,12 @@ use super::Stage;
 use super::cache::{self, Cache};
 
 use super::{Artifact, BuildError, Optimization, Unit};
-use crate::native::{CompileError, compile_for};
+use crate::native::{CompileError, Diagnostics, compile_with_diagnostics};
 use crate::source::Source;
 use std::ffi::{OsString, c_int, c_ulong};
 use std::io;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 const SIGINT: c_int = 2;
@@ -108,6 +109,18 @@ impl Runner {
         waves: Option<NonZeroU32>,
         arguments: &[OsString],
     ) -> Result<ExitStatus, RunError> {
+        self.run_source_with_profile(source, optimization, catch_up, waves, arguments, None)
+    }
+
+    pub fn run_source_with_profile(
+        &self,
+        source: &Source<'_>,
+        optimization: Optimization,
+        catch_up: Option<NonZeroU32>,
+        waves: Option<NonZeroU32>,
+        arguments: &[OsString],
+        profile: Option<&Path>,
+    ) -> Result<ExitStatus, RunError> {
         let cache = Cache::open();
         let compiler = cache::compiler();
         let entry = cache
@@ -123,6 +136,11 @@ impl Runner {
                 let name = cache::key(&[
                     tools,
                     optimization.flag().as_bytes(),
+                    if profile.is_some() {
+                        super::llvm::PROFILE_ABI
+                    } else {
+                        b""
+                    },
                     &catch_up.map_or(0, NonZeroU32::get).to_le_bytes(),
                     &waves.map_or(0, NonZeroU32::get).to_le_bytes(),
                     source.name().as_bytes(),
@@ -134,24 +152,48 @@ impl Runner {
         if let Some((cache, name)) = &entry
             && let Some(path) = cache.get(name)
         {
-            return self.execute(&path, arguments).map_err(RunError::Build);
+            return self
+                .execute(&path, arguments, profile)
+                .map_err(RunError::Build);
         }
-        let unit = compile_for(source, catch_up, waves, Artifact::Executable, optimization)
-            .map_err(RunError::Compile)?;
+        let diagnostics = if profile.is_some() {
+            Diagnostics::Profile
+        } else {
+            Diagnostics::None
+        };
+        let unit = compile_with_diagnostics(
+            source,
+            catch_up,
+            waves,
+            Artifact::Executable,
+            optimization,
+            diagnostics,
+        )
+        .map_err(RunError::Compile)?;
         if let Some((cache, name)) = entry {
             let stage = Stage::new(cache.directory()).map_err(|e| RunError::Build(e.into()))?;
             let file = unit.stage(&stage).map_err(RunError::Build)?;
             let executable = cache
                 .insert(&name, &file)
                 .map_err(|e| RunError::Build(e.into()))?;
-            self.execute(&executable, arguments)
+            self.execute(&executable, arguments, profile)
                 .map_err(RunError::Build)
         } else {
-            self.run(&unit, arguments).map_err(RunError::Build)
+            self.run_unit(&unit, arguments, profile)
+                .map_err(RunError::Build)
         }
     }
 
     pub fn run(&self, unit: &Unit, arguments: &[OsString]) -> Result<ExitStatus, BuildError> {
+        self.run_unit(unit, arguments, None)
+    }
+
+    fn run_unit(
+        &self,
+        unit: &Unit,
+        arguments: &[OsString],
+        profile: Option<&Path>,
+    ) -> Result<ExitStatus, BuildError> {
         if !matches!(unit.artifact(), Artifact::Executable) {
             return Err(BuildError::Run(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -166,25 +208,28 @@ impl Runner {
                 let stage = Stage::new(cache.directory())?;
                 cache.insert(&key, &unit.stage(&stage)?)?
             };
-            return self.execute(&path, arguments);
+            return self.execute(&path, arguments, profile);
         }
         let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
         let file = unit.stage(&stage)?;
-        self.execute(&file, arguments)
+        self.execute(&file, arguments, profile)
     }
 
     fn execute(
         &self,
-        executable: &std::path::Path,
+        executable: &Path,
         arguments: &[OsString],
+        profile: Option<&Path>,
     ) -> Result<ExitStatus, BuildError> {
         // Keep the terminal's foreground process group and inherit the blocked
         // stop mask. The executable unblocks it after installing its handlers.
         // If the terminal also signals the child, both requests share its latch.
-        let mut child = Command::new(executable)
-            .args(arguments)
-            .spawn()
-            .map_err(BuildError::Run)?;
+        let mut command = Command::new(executable);
+        command.args(arguments);
+        if let Some(profile) = profile {
+            command.env("RECS_PROFILE_OUTPUT", profile);
+        }
+        let mut child = command.spawn().map_err(BuildError::Run)?;
         let mut forwarded = false;
         loop {
             if let Some(status) = child.try_wait().map_err(BuildError::Run)? {

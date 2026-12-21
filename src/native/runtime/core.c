@@ -39,6 +39,7 @@ extern const uint32_t recs_max_catch_up;
 #include "cadences.c"
 #include "relation_error.c"
 #include "storage.c"
+#include "dense_queries.c"
 #include "events.c"
 #include "derived_reads.c"
 #include "transition_limit.c"

@@ -71,6 +71,29 @@ pub fn publish_unit(
     destination: &Path,
     unit: &llvm::Unit,
 ) -> Result<(), BuildError> {
+    publish(inputs, destination, unit, None).map(|_| ())
+}
+
+pub fn publish_explained_unit(
+    inputs: &[impl AsRef<Path>],
+    destination: &Path,
+    unit: &llvm::Unit,
+) -> Result<String, BuildError> {
+    let plan = unit.explanation().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a unit with explain diagnostics",
+        )
+    })?;
+    Ok(publish(inputs, destination, unit, Some(plan))?.unwrap())
+}
+
+fn publish(
+    inputs: &[impl AsRef<Path>],
+    destination: &Path,
+    unit: &llvm::Unit,
+    explain: Option<&str>,
+) -> Result<Option<String>, BuildError> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -83,10 +106,37 @@ pub fn publish_unit(
     check()?;
     let stage = Stage::new(&parent.canonicalize()?)?;
     let staged = unit.stage(&stage)?;
+    let explanation = explain
+        .map(|plan| linked_explanation(&stage, plan))
+        .transpose()?;
     check()?;
     fs::rename(staged, destination)?;
-    Ok(())
+    Ok(explanation)
 }
+fn linked_explanation(stage: &Stage, plan: &str) -> io::Result<String> {
+    let mut files = fs::read_dir(&stage.0)?.collect::<io::Result<Vec<_>>>()?;
+    files.sort_unstable_by_key(|file| file.file_name());
+    let mut remarks = String::new();
+    for file in files {
+        if file
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"vectorization.yaml")
+        {
+            remarks.push_str(&fs::read_to_string(file.path())?);
+        }
+    }
+    let report = if remarks.is_empty() {
+        format!(r#"{plan},"llvm":{{"vectorization":"unknown"}}}}"#)
+    } else {
+        let remarks = crate::native::diagnostics::quote(&remarks);
+        format!(
+            r#"{plan},"llvm":{{"vectorization":"remarks","format":"yaml","remarks":{remarks}}}}}"#
+        )
+    };
+    Ok(report + "\n")
+}
+
 fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
     let source = fs::metadata(source)?;
     match fs::metadata(destination) {
@@ -95,5 +145,72 @@ fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
+    }
+}
+
+fn check_report_destination(destination: &Path) -> io::Result<()> {
+    match fs::metadata(destination) {
+        Ok(metadata) if !metadata.is_file() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "expected a regular report file at {}",
+                destination.display()
+            ),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Stage diagnostics next to their destination and replace it only on success.
+pub struct Report {
+    stage: Stage,
+    destination: PathBuf,
+}
+
+impl Report {
+    pub fn new(
+        inputs: &[impl AsRef<Path>],
+        destination: &Path,
+        artifact: Option<&Path>,
+    ) -> Result<Self, BuildError> {
+        fn absolute(path: &Path) -> io::Result<PathBuf> {
+            let name = path.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a report file")
+            })?;
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+            Ok(parent.unwrap_or(Path::new(".")).canonicalize()?.join(name))
+        }
+        let destination = absolute(destination)?;
+        check_report_destination(&destination)?;
+        for input in inputs {
+            reject_alias(input.as_ref(), &destination)?;
+        }
+        if let Some(artifact) = artifact {
+            let artifact = absolute(artifact)?;
+            if artifact == destination {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "artifact and diagnostics require separate paths",
+                )
+                .into());
+            }
+            if artifact.exists() {
+                reject_alias(&artifact, &destination)?;
+            }
+        }
+        let stage = Stage::new(destination.parent().unwrap())?;
+        Ok(Self { stage, destination })
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.stage.0.join("report.json")
+    }
+
+    pub fn publish(self) -> Result<(), BuildError> {
+        check_report_destination(&self.destination)?;
+        fs::rename(self.path(), &self.destination)?;
+        Ok(())
     }
 }

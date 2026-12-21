@@ -9,15 +9,20 @@ use std::ops::Range;
 
 type Result<T = ()> = std::result::Result<T, String>;
 
-pub(super) struct Verified<'a>(&'a Module<'a>);
+#[derive(Clone, Copy)]
+pub(super) struct Verified<'a>(&'a Module<'a>, &'a crate::ir::Hir);
 
 impl<'a> Verified<'a> {
     pub fn module(self) -> &'a Module<'a> {
         self.0
     }
+
+    pub fn hir(self) -> &'a crate::ir::Hir {
+        self.1
+    }
 }
 
-pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Result<Verified<'a>> {
+pub(super) fn verify<'a>(ecs: &ecs::Module<'a>, module: &'a Module<'a>) -> Result<Verified<'a>> {
     let hir = ecs.hir;
     require(
         module.views.len() == module.temps.len() && module.references.len() == module.temps.len(),
@@ -92,13 +97,15 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
                     matches!(source.operation, Operation::Index { base: receiver, .. } if receiver == base.origin),
                     "index address origin",
                 )?;
-                let Type::Array(id) = base.ty else {
-                    return Err("index receiver type".into());
+                let id = match base.ty {
+                    Type::Array(id) | Type::Buffer(id) => id,
+                    _ => return Err("index receiver type".into()),
                 };
                 let array = *get(&module.layouts.arrays, id.index())?;
                 let key = *get(&module.temps, temp.0)?;
                 require(
                     match array.index {
+                        _ if matches!(base.ty, Type::Buffer(_)) => key == crate::ir::U32,
                         Some(owner) => key == Type::Enum(owner),
                         None => matches!(key, Type::Int { .. }),
                     },
@@ -204,7 +211,7 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'_>, module: &'a Module<'a>) -> Resul
         super::execution::Plan::bind(module) == module.execution,
         "execution routes, scan fusion or state dispatch",
     )?;
-    Ok(Verified(module))
+    Ok(Verified(module, hir))
 }
 
 fn verify_schedule(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Result {
@@ -895,6 +902,64 @@ impl<'a> Verifier<'a, '_> {
                     let ty = self.take(*index)?;
                     require(matches!(ty, Type::Int { .. } | Type::Enum(_)), "index type")?;
                 }
+                Op::QueryIndex(out, query, entity, site) => {
+                    self.sequence.see(Event::QueryIndex(*site))?;
+                    require(
+                        self.module.dense_queries.contains_key(query)
+                            && self.take(*entity)? == Type::Entity
+                            && self.define(*out)? == crate::ir::U32,
+                        "query index types",
+                    )?;
+                }
+                Op::BufferSubscript(base, index) => {
+                    let place = get(&self.module.places, base.0)?;
+                    require(
+                        matches!(place.address, Address::Global(_))
+                            && matches!(place.ty, Type::Buffer(_)),
+                        "buffer index receiver",
+                    )?;
+                    require(self.take(*index)? == crate::ir::U32, "buffer index type")?;
+                }
+                Op::Buffer {
+                    out,
+                    base,
+                    op,
+                    argument,
+                    site,
+                } => {
+                    use crate::ir::{BufferOp, U32};
+                    self.sequence.see(Event::Buffer(*site))?;
+                    let value = get(&self.ecs.hir.values, site.index())?;
+                    let place = get(&self.module.places, base.0)?;
+                    let (Type::Buffer(id), Address::Global(global)) = (place.ty, place.address)
+                    else {
+                        return Err("buffer receiver type".into());
+                    };
+                    let shape = get(&self.module.layouts.arrays, id.index())?;
+                    let layout = self.module.layouts.get(shape.element);
+                    require(
+                        layout.size > 0
+                            && layout.align <= 8
+                            && !layout.owned
+                            && self.module.globals[global.index()]
+                                .as_ref()
+                                .is_some_and(|global| global.mutable),
+                        "buffer element layout or ownership",
+                    )?;
+                    let expected = match op {
+                        BufferOp::Push => Some(shape.element),
+                        BufferOp::Reserve | BufferOp::Truncate => Some(U32),
+                        _ => None,
+                    };
+                    let actual = argument.map(|arg| self.take(arg)).transpose()?;
+                    require(
+                        actual == expected
+                            && self.define(*out)? == value.ty
+                            && matches!(value.operation, Operation::Buffer { base, op: expected, .. }
+                            if base == place.origin && expected == *op),
+                        "buffer operation differs from HIR",
+                    )?;
+                }
                 Op::TakeIndex(out, from, index) => {
                     let Type::Array(id) = self.take(*from)? else {
                         return Err("indexed value type".into());
@@ -1341,7 +1406,8 @@ fn field_type(module: &Module<'_>, ty: Type, field: crate::ir::FieldId) -> Resul
 
 fn constant_matches(value: &Constant, ty: Type) -> bool {
     match (value, ty) {
-        (Constant::Unit, Type::Unit)
+        (Constant::EmptyBuffer, Type::Buffer(_))
+        | (Constant::Unit, Type::Unit)
         | (Constant::Bool(_), Type::Bool)
         | (Constant::String(_), Type::String)
         | (Constant::F32(_), Type::Float { bits: 32 })

@@ -137,7 +137,7 @@ impl<'a> Encoder<'a> {
                 }
             }
             Constant::Unit => bytes[0] = 0,
-            Constant::String(_) => unreachable!("plain column"),
+            Constant::String(_) | Constant::EmptyBuffer => unreachable!("plain column"),
         }
     }
 }

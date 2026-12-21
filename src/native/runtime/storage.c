@@ -30,3 +30,11 @@ RECS_API size_t recs_capacity(size_t capacity, size_t needed, size_t limit)
     return next >= needed ? next : needed;
 }
 
+
+RECS_API __attribute__((cold, noinline)) void *recs_buffer_grow(
+    void *base, uint32_t previous, uint32_t capacity, size_t stride, const char *site)
+{
+    if (capacity <= previous || capacity > PTRDIFF_MAX / stride)
+        recs_storage_error(site);
+    return recs_grow(base, NULL, 0, (size_t)capacity * stride, site);
+}

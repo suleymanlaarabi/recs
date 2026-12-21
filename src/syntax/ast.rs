@@ -142,6 +142,7 @@ pub struct TypeRef {
     /// Array dimensions, innermost first: `[[f32; 3]; Dir]` stores `3, Dir`.
     /// Each is a constant integer or an enum name.
     pub dims: List<ExprId>,
+    pub buffer: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -246,6 +247,11 @@ pub struct Schedule {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Trigger {
+    Membership {
+        event: DeclId,
+        query: Name,
+        binding: Name,
+    },
     Event {
         event: Name,
         binding: Name,
@@ -255,6 +261,12 @@ pub enum Trigger {
         state: Name,
         variant: Name,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RangeDecls {
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -305,6 +317,16 @@ pub enum Decl {
     Query {
         name: Name,
         terms: List<QueryTerm>,
+        locals: RangeDecls,
+    },
+    MembershipEvent {
+        query: Name,
+        entering: bool,
+    },
+    QueryLocal {
+        name: Name,
+        ty: TypeRef,
+        default: ExprId,
     },
     State {
         name: Name,

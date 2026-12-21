@@ -722,6 +722,7 @@ impl Gen<'_> {
             && !self.state_dispatch.contains(index);
         let publish_after_guard = guarded && plan.guard_publishes[index];
         let run = |g: &mut Self| {
+            g.profile_begin(super::profile::Series::Work(id));
             if plan.row_reactions.contains_key(&index) {
                 g.call(&format!("f{index}"), &[g.bool(false)]);
                 g.reset_row_feedback();
@@ -745,6 +746,7 @@ impl Gen<'_> {
             if !publish_after_guard {
                 g.publish(id);
             }
+            g.profile_end();
         };
         let core = |g: &mut Self| {
             g.begin_changes(id);
@@ -794,7 +796,14 @@ impl Gen<'_> {
     pub(super) fn publish(&mut self, id: DeclId) {
         let module = self.module;
         let stages = module.host.for_work(&module.schedule, id);
+        let profile = self.profile.is_some() && *stages != Stages::default();
+        if profile {
+            self.profile_begin(super::profile::Series::Publication(id));
+        }
         self.publish_stages(stages, true);
+        if profile {
+            self.profile_end();
+        }
     }
 
     pub(super) fn publish_stages(&mut self, stages: &Stages, events: bool) {

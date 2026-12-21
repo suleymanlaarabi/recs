@@ -47,6 +47,7 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 | `entity` | Opaque handle made of an index and a generation. |
 | `enum Name { A, B }` | A closed set of named values, stored in one byte. |
 | `[T; N]`, `[T; Enum]` | A fixed array of plain data, stored inline. |
+| `Buffer<T>` | Contiguous growable storage for plain values in a mutable global. |
 
 - Literals without context: integer `i32`, decimal `f64`. A typed context fixes their type; suffixes such as `0u32` make it explicit.
 - No implicit change between different numeric types; `value as Type` converts with a range check. Float to integer: truncation toward zero, NaN and infinities rejected.
@@ -158,6 +159,17 @@ system Step {
 - A number literal takes the numeric operand type of the only overload that fits, so `2 * v` needs no suffix.
 - `a op= b` on a struct calls `op` and assigns the result. The target is a plain variable, field or global.
 - An operator follows the rules of a function, including `inline` and `const`.
+
+A mutable global `mut contacts: Buffer<Contact> = [];` owns a growable
+sequence. Elements have a fixed layout and may contain entity handles,
+arrays and plain records. Index with a `u32`. Only elements below
+`.count` are accessible. `.capacity` reports reserved slots.
+`.reserve(n)` ensures total capacity for at least `n` elements.
+`.push(value)` appends an already evaluated value. `.clear()` removes
+all elements and `.truncate(n)` reduces the count to at most `n`.
+Both retain capacity. Buffers cannot be copied or used as reactive
+change sources. An element borrow prevents structural writes through
+the buffer for the duration of the loan.
 
 ## Bodies and control flow
 
@@ -416,6 +428,46 @@ the entity at zero-based index `i: u32` in traversal order. An index at or
 beyond the count is a runtime error. Both operations require a named query
 without `changed`, relation or projection terms. They use the sizes of
 matching tables and membership changes only at publication.
+
+A named single-entity query can declare private columns initialized
+from constants.
+
+```ecs
+query Bodies(id: entity, body: RigidBody, collider: Collider) {
+    local quiet: u32 = 0;
+}
+```
+
+`Bodies.quiet[i]` reads or writes the column at dense offset `i` and
+`Bodies.nth(i)` returns the handle at that offset. `Bodies.index(id)`
+returns the current dense offset or `4294967295u32` when the handle is
+absent. A normal named query loop follows ECS table order. Use the
+handle with `.index` to access the corresponding dense local. Treat
+offsets as temporary and use full handles for persistent identities.
+Optional terms do not determine membership. Required and excluded terms
+do. A query local cannot be observed by a reactive change source.
+
+Structural publication keeps values for entities that remain in the
+query. A published exit removes the row and can move the final row into
+its place. An entry initializes all columns from their declared values.
+Initial members receive their defaults before Startup.
+
+```ecs
+on enter Bodies(id) as Register in Physics before StepPhysics {
+    // Look up current membership if needed.
+}
+on leave Bodies(id) as Unregister in Physics before StepPhysics {
+    // The full old handle remains suitable for clearing external caches.
+}
+```
+
+Each handler is scheduled like an event handler. The payload is an
+entity handle. Membership is compared before and after the structural
+publication, so removing and restoring a required component in one
+publication preserves the row and produces no notification. Entry
+handlers also receive the initial members. The world can change before
+the handler's slot. Use a checked lookup when accessing a member from a
+notification.
 
 `name: Component of Relation` binds a component of the target of the
 source's `Relation` pair, as in `query Balls(p: Transform3d, game: Match of
@@ -1051,6 +1103,48 @@ on Quit(message) { stop; }
 - `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the inputs, compiler, runtime, toolchain identity and options match.
 - On Linux x86-64, `recs build` emits a native executable by default. `--emit=obj` produces an ELF relocatable object including the required runtime members. `--emit=llvm-ir` writes the verified LLVM module for inspection. The default extensions are `.o` and `.ll` respectively.
 - With identical parameters, this mode fixes clock advances. Results and effect order are reproducible if the program is insensitive to the orders that the [Guarantees section](#guarantees) leaves free.
+
+### Native diagnostics
+
+`recs run FILE -O3 --profile PATH` writes a versioned JSON report after
+Shutdown. It measures elapsed nanoseconds with the host's monotonic clock,
+including when the game runs on a virtual clock. Output from the program
+still goes to stdout. Timing has separate distributions for startup, the
+first 64 frames, later frames and shutdown. An admitted fixed step gets
+its own sample, including each step executed during catch-up. Invocation
+samples combine the two systems in a fused kernel. An event handler is
+sampled once per processed batch.
+
+Inclusive time covers nested samples. Exclusive time subtracts their
+elapsed intervals. Both include some measurement overhead. Percentiles use
+histogram bucket upper bounds capped at the observed maximum. Durations
+through 7 ns use exact buckets. Longer durations use four buckets per power
+of two. Sample counts and totals saturate at the unsigned 64-bit limit.
+The report counts discarded samples when the 64-level timing stack or a
+distribution's sample count is full. The numeric series ID is local to the
+report. Source identities use the declaration and its file-local byte span. Paths
+are relative to the entry file's directory.
+
+The report counts commands consumed, archetype migrations, versioned row
+updates, published event rows and handler deliveries. Query counts include
+visited scan candidates and rows passed to the body. A cardinality kernel
+adds its logical row count. A relation join can yield several results from
+one source candidate. Point probes count component and relation lookups
+for dynamic presence tests in compiled bodies. The total for each stage
+includes all recorded work. Each timing series lists counters attributed
+to its own scope. Storage growth counters cover emitted LLVM growth
+sites and report allocations requested and bytes copied from static images.
+The allocator may move data during reallocation. Its internal copy volume
+and the peak live allocation are unmeasured.
+
+`recs build FILE -O3 --explain PATH` writes a versioned JSON report of the
+RECS compiler's fusion, query and storage decisions. When the linker emits
+vectorization remarks, the report includes them as YAML in its LLVM section.
+The section reports `unknown` when remarks are unavailable, including cache
+hits where the backend does not rerun. The RECS decisions remain available
+in those builds. Profile and explain destinations must be different from the
+source files and the build artifact. Only profiled executables link the
+profiling runtime.
 
 ## Phases
 

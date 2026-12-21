@@ -279,6 +279,18 @@ impl Pass<'_> {
                 tasks.push(Task::Access(id, mode));
                 self.address_tasks(id, tasks);
             }
+            Operation::Buffer { base, op, argument } => {
+                let mode = if op.writes() {
+                    AccessMode::Write
+                } else {
+                    AccessMode::Read
+                };
+                tasks.push(Task::Access(base, mode));
+                tasks.extend(argument.map(|id| Task::Value(id, AccessMode::Read)));
+            }
+            Operation::QueryIndex { entity, .. } => {
+                tasks.push(Task::Value(entity, AccessMode::Read))
+            }
             Operation::QueryRows { index, .. } => {
                 tasks.extend(index.map(|id| Task::Value(id, AccessMode::Read)));
             }
@@ -413,7 +425,15 @@ impl Pass<'_> {
                 for &source in slice(&self.hir.operands, sources.clone()) {
                     let site = Site::Value(source);
                     if let Some(access) = self.path(source) {
-                        self.direct(owner, EffectKind::Observe(access), site);
+                        if self.is_buffer_access(access) {
+                            self.diagnostics.push(Diagnostic::new(
+                                "E327",
+                                self.span(site),
+                                "buffer and query-local changes cannot be observed",
+                            ));
+                        } else {
+                            self.direct(owner, EffectKind::Observe(access), site);
+                        }
                     } else {
                         self.diagnostics.push(Diagnostic::new(
                             "E327",
@@ -426,7 +446,7 @@ impl Pass<'_> {
             }
             Operation::Variant { state, .. } => EffectKind::State(state),
             Operation::Time { elapsed, .. } => EffectKind::Time { elapsed },
-            Operation::QueryRows { query, .. } => {
+            Operation::QueryIndex { query, .. } | Operation::QueryRows { query, .. } => {
                 self.scan(owner, query, site);
                 if let Some(check) = value.runtime_check() {
                     self.direct(owner, EffectKind::Check(check), site);
@@ -619,6 +639,11 @@ impl Pass<'_> {
         })
     }
 
+    pub(super) fn is_buffer_access(&self, access: AccessId) -> bool {
+        matches!(self.out.accesses[access.index()].root, AccessRoot::Global(id)
+            if matches!(self.hir.declarations[id.index()].result, Some(Type::Buffer(_))))
+    }
+
     pub(super) fn path(&mut self, id: ValueId) -> Option<AccessId> {
         if let Some(path) = self.access_cache[id.index()] {
             return Some(path);
@@ -634,10 +659,12 @@ impl Pass<'_> {
                     }
                     root = base;
                 }
-                // An element is tracked as its whole array.
                 Operation::Index { base, .. } => {
-                    first = None;
-                    fields.clear();
+                    // Unknown buffer indices can alias, but distinct fields cannot.
+                    if !matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
+                        first = None;
+                        fields.clear();
+                    }
                     root = base;
                 }
                 Operation::Local(local) => {

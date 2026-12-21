@@ -177,7 +177,7 @@ impl Verify<'_, '_> {
                 match effect.kind {
                     EffectKind::Check(check) => value.runtime_check() == Some(check),
                     EffectKind::Scan(query) => {
-                        matches!(value.operation, Operation::QueryRows { query: actual, .. } if actual == query)
+                        matches!(value.operation, Operation::QueryRows { query: actual, .. } | Operation::QueryIndex { query: actual, .. } if actual == query)
                     }
                     EffectKind::Access(..) | EffectKind::Observe(_) => true,
                     EffectKind::Acquire(_, mode, None) => matches!(
@@ -351,6 +351,9 @@ impl Verify<'_, '_> {
                 Type::Record(data)
             }
         };
+        if let Type::Buffer(shape) = ty {
+            ty = at.get(&hir.arrays, shape.index())?.element;
+        }
         for id in path.fields.iter() {
             let field = at.get(&hir.fields, id.index())?;
             at.check(

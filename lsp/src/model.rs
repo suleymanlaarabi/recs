@@ -134,15 +134,18 @@ impl Def {
     pub fn head_text<'a>(&'a self, text: &'a str) -> &'a str {
         match &self.origin {
             Some(origin) => &origin.head,
-            None => text.get(self.head.start as usize..self.head.end as usize).unwrap_or(""),
+            None => text
+                .get(self.head.start as usize..self.head.end as usize)
+                .unwrap_or(""),
         }
     }
 
     /// The end of the name within `head_text`.
     pub fn name_end(&self) -> u32 {
-        self.origin
-            .as_ref()
-            .map_or(self.name_span.end.saturating_sub(self.head.start), |origin| origin.name_end)
+        self.origin.as_ref().map_or(
+            self.name_span.end.saturating_sub(self.head.start),
+            |origin| origin.name_end,
+        )
     }
 }
 
@@ -607,6 +610,10 @@ impl Index {
                 }
                 None => "array".into(),
             },
+            Type::Buffer(id) => self.arrays.get(id.index()).map_or_else(
+                || "Buffer".into(),
+                |shape| format!("Buffer<{}>", self.display(shape.element)),
+            ),
             Type::Error => "_".into(),
         }
     }

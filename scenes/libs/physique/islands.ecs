@@ -1,58 +1,56 @@
 // Dynamic contacts form islands. A shared floor never joins unrelated stacks.
-mut phyParent: [u32; BODY_LIMIT] = [0; BODY_LIMIT];
-mut phyQuiet: [u32; BODY_LIMIT] = [0; BODY_LIMIT];
-mut phyRest: [u32; BODY_LIMIT] = [0; BODY_LIMIT];
-mut phyAnchored: [bool; BODY_LIMIT] = [false; BODY_LIMIT];
 mut phyOldGravity = Vec3 {};
 fn phyRoot(slot: u32) -> u32 {
     mut k = slot;
-    while k != phyParent[k] {
-        phyParent[k] = phyParent[phyParent[k]];
-        k = phyParent[k];
+    while k != Bodies.parent[k] {
+        Bodies.parent[k] = Bodies.parent[Bodies.parent[k]];
+        k = Bodies.parent[k];
     }
     return k;
 }
 fn phyIslands() {
     mut k: u32 = 0;
-    while k < contactCount {
-        let c = contacts[k];
-        if proxies[c.a].inv > 0 && proxies[c.b].inv > 0 {
-            let a = phyRoot(c.a);
-            let b = phyRoot(c.b);
-            phyParent[max(a, b)] = min(a, b);
+    while k < phySupports.count {
+        let pair = phySupports[k];
+        let a = pair.aRow;
+        let b = pair.bRow;
+        if Bodies.proxy[a].inv == 0 {
+            Bodies.anchored[b] = true;
+            if Bodies.moved[a] { Bodies.quiet[b] = 0; }
+        } else if Bodies.proxy[b].inv == 0 {
+            Bodies.anchored[a] = true;
+            if Bodies.moved[b] { Bodies.quiet[a] = 0; }
+        } else {
+            let rootA = phyRoot(a);
+            let rootB = phyRoot(b);
+            Bodies.parent[max(rootA, rootB)] = min(rootA, rootB);
         }
-        k += 1;
-    }
-    k = 0;
-    while k < contactCount {
-        let c = contacts[k];
-        if proxies[c.a].inv == 0 { phyAnchored[phyRoot(c.b)] = true; }
-        if proxies[c.b].inv == 0 { phyAnchored[phyRoot(c.a)] = true; }
         k += 1;
     }
     k = 0;
     while k < bodyCount {
         let root = phyRoot(k);
-        phyRest[root] = min(phyRest[root], phyQuiet[k]);
+        Bodies.rest[root] = min(Bodies.rest[root], Bodies.quiet[k]);
+        if Bodies.anchored[k] { Bodies.anchored[root] = true; }
         k += 1;
     }
     k = 0;
     while k < bodyCount {
-        let root = phyParent[k];
-        phyQuiet[k] = if phyAnchored[root] { phyRest[root] } else { 0 };
-        if phyQuiet[k] >= 60 { motions[k] = Motion {}; }
+        let root = Bodies.parent[k];
+        Bodies.quiet[k] = if Bodies.anchored[root] { Bodies.rest[root] } else { 0 };
+        if Bodies.quiet[k] >= 60 { Bodies.motion[k] = Motion {}; }
         k += 1;
     }
     mut active: u32 = 0;
     k = 0;
-    while k < contactCount {
-        let c = contacts[k];
-        let dynamic = if proxies[c.a].inv > 0 { c.a } else { c.b };
-        if phyQuiet[dynamic] < 60 {
-            contacts[active] = phyPrepare(c);
+    while k < contacts.count {
+        let a = contacts[k].a;
+        let dynamic = if Bodies.proxy[a].inv > 0 { a } else { contacts[k].b };
+        if Bodies.quiet[dynamic] < 60 {
+            contacts[active] = phyPrepare(contacts[k]);
             active += 1;
         }
         k += 1;
     }
-    contactCount = active;
+    contacts.truncate(active);
 }

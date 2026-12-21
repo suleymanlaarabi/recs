@@ -66,6 +66,10 @@ impl Checker<'_, '_> {
 
     pub(super) fn check_owned(&mut self, result: ValueId) {
         let value = self.get(result);
+        if matches!(value.ty, Type::Buffer(_)) {
+            self.error("E306", value.span, "a buffer cannot be copied or moved");
+            return;
+        }
         match value.place {
             Place::Reference { .. } => self.error(
                 "E306",
@@ -92,7 +96,8 @@ impl Checker<'_, '_> {
     pub(super) fn writable(&mut self, id: ValueId) {
         let value = self.get(id);
         if value.ty != Type::Error
-            && !matches!(value.place, Place::Addressable { mutable: true, .. })
+            && (matches!(value.ty, Type::Buffer(_))
+                || !matches!(value.place, Place::Addressable { mutable: true, .. }))
         {
             self.error("E306", value.span, "expected a mutable place");
         }
@@ -367,7 +372,7 @@ impl Checker<'_, '_> {
             }
             Expr::Access { base, key } => {
                 let base = self.expression(base, None);
-                if let Type::Array(_) = self.get(base).ty
+                if matches!(self.get(base).ty, Type::Array(_) | Type::Buffer(_))
                     && let WorldKey::Component(name) = key
                 {
                     return self.index_value(span, base, |checker, expected| {
@@ -880,6 +885,23 @@ impl Checker<'_, '_> {
     ) -> ValueId {
         self.readable(base);
         let input = self.get(base);
+        if let Type::Buffer(id) = input.ty {
+            let element = self.hir.arrays[id.index()].element;
+            let place = input.place;
+            let index = index(self, Some(U32));
+            let key = self.get(index);
+            self.require(key.span, key.ty, U32);
+            return self.value(
+                span,
+                element,
+                place,
+                Operation::Index {
+                    base,
+                    index,
+                    checked: true,
+                },
+            );
+        }
         let Type::Array(id) = input.ty else {
             if input.ty != Type::Error {
                 let label = self.type_label(input.ty).into_owned();
@@ -1025,12 +1047,27 @@ impl Checker<'_, '_> {
                 );
             }
             let descriptor = self.hir.locals[local.index()];
-            return self.value(
+            let value = self.value(
                 name.span,
                 descriptor.ty,
                 descriptor.place,
                 Operation::Local(local),
             );
+            if let Origin::Event(event) = descriptor.origin
+                && matches!(
+                    self.ast.declaration(event).kind,
+                    Decl::MembershipEvent { .. }
+                )
+            {
+                let field = FieldId(self.hir.declarations[event.index()].fields.start);
+                return self.value(
+                    name.span,
+                    Type::Entity,
+                    descriptor.place,
+                    Operation::Field(value, field),
+                );
+            }
+            return value;
         }
         if let Some(id) = self.find(name) {
             let (ty, place) = match self.ast.declaration(id).kind {
@@ -1115,10 +1152,32 @@ impl Checker<'_, '_> {
                 );
             }
             if let Some(id) = self.find(name)
-                && matches!(self.ast.declaration(id).kind, Decl::Query { .. })
-                && self.spelling(field) == "count"
+                && let Decl::Query { locals, .. } = self.ast.declaration(id).kind
             {
-                return self.query_rows(span, field, id, None);
+                if self.spelling(field) == "count" {
+                    return self.query_rows(span, field, id, None);
+                }
+                for index in locals.start..locals.end {
+                    let column = DeclId::from_index(index as usize);
+                    let Decl::QueryLocal { name, .. } = self.ast.declaration(column).kind else {
+                        unreachable!()
+                    };
+                    if name.symbol == field.symbol {
+                        if self.initial != Initial::Runtime {
+                            self.world_read(span);
+                        }
+                        let ty = self.result(column);
+                        return self.value(
+                            span,
+                            ty,
+                            Place::Addressable {
+                                mutable: true,
+                                alias: false,
+                            },
+                            Operation::Global(column),
+                        );
+                    }
+                }
             }
             if let Some(id) = self.find(name)
                 && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
@@ -1156,6 +1215,25 @@ impl Checker<'_, '_> {
         self.readable(base);
         let ty = self.get(base).ty;
         let place = self.get(base).place;
+        if matches!(ty, Type::Buffer(_)) {
+            let op = match self.spelling(field) {
+                "count" => Some(ir::BufferOp::Count),
+                "capacity" => Some(ir::BufferOp::Capacity),
+                _ => None,
+            };
+            if let Some(op) = op {
+                return self.value(
+                    span,
+                    U32,
+                    Place::Owned,
+                    Operation::Buffer {
+                        base,
+                        op,
+                        argument: None,
+                    },
+                );
+            }
+        }
         if let Type::Record(owner) = ty
             && let Some(&index) = self.members.get(&(owner, field.symbol))
         {
@@ -1378,6 +1456,35 @@ impl Checker<'_, '_> {
         Some((candidates[0].0, values))
     }
 
+    fn buffer_call(&mut self, span: Span, base: ExprId, field: Name, args: &[ExprId]) -> ValueId {
+        use ir::BufferOp;
+        let base = self.expression(base, None);
+        let Type::Buffer(shape) = self.get(base).ty else {
+            return self.bad(span);
+        };
+        let (op, argument_type) = match self.spelling(field) {
+            "clear" => (BufferOp::Clear, None),
+            "push" => (BufferOp::Push, Some(self.hir.arrays[shape.index()].element)),
+            "reserve" => (BufferOp::Reserve, Some(U32)),
+            "truncate" => (BufferOp::Truncate, Some(U32)),
+            _ => {
+                self.error("E308", field.span, "unknown buffer method");
+                return self.bad(span);
+            }
+        };
+        self.arity(span, args.len(), usize::from(argument_type.is_some()));
+        let argument = args
+            .first()
+            .zip(argument_type)
+            .map(|(&argument, ty)| self.owned(argument, Some(ty), true));
+        self.value(
+            span,
+            Type::Unit,
+            Place::Owned,
+            Operation::Buffer { base, op, argument },
+        )
+    }
+
     fn call(
         &mut self,
         span: Span,
@@ -1386,6 +1493,29 @@ impl Checker<'_, '_> {
         expected: Option<Type>,
     ) -> ValueId {
         match self.ast.expression(callee).kind {
+            Expr::Member { base, field }
+                if self.spelling(field) == "index"
+                    && let Expr::Name(name) = self.ast.expression(base).kind
+                    && self.scope.get(name.symbol).is_none()
+                    && let Some(id) = self.find(name)
+                    && let Some(query) = self.hir.declarations[id.index()].query
+                    && self.hir.query_locals.contains_key(&query.index()) =>
+            {
+                if self.initial != Initial::Runtime {
+                    self.world_read(span);
+                }
+                self.arity(span, args.len(), 1);
+                let Some(&arg) = args.first() else {
+                    return self.bad(span);
+                };
+                let entity = self.owned(arg, Some(Type::Entity), false);
+                return self.value(
+                    span,
+                    U32,
+                    Place::Owned,
+                    Operation::QueryIndex { query, entity },
+                );
+            }
             Expr::Member { base, field }
                 if self.spelling(field) == "nth"
                     && let Expr::Name(name) = self.ast.expression(base).kind
@@ -1398,6 +1528,17 @@ impl Checker<'_, '_> {
                     return self.bad(span);
                 };
                 return self.query_rows(span, field, id, Some(index));
+            }
+            Expr::Member { base, field }
+                if let Expr::Name(name) = self.ast.expression(base).kind
+                    && self.scope.get(name.symbol).is_none()
+                    && let Some(id) = self.find(name)
+                    && matches!(
+                        self.hir.declarations[id.index()].result,
+                        Some(Type::Buffer(_))
+                    ) =>
+            {
+                return self.buffer_call(span, base, field, args);
             }
             Expr::Name(name) if self.scope.get(name.symbol).is_none() => {
                 let spelling = self.spelling(name);
@@ -1620,17 +1761,7 @@ impl Checker<'_, '_> {
         let Some(query) = self.hir.declarations[id.index()].query else {
             return self.bad(span);
         };
-        let info = &self.hir.queries[query.index()];
-        let terms = &self.hir.terms[info.terms.start as usize..info.terms.end as usize];
-        if info.changed
-            || terms.iter().any(|term| match term.selector {
-                Match::Pair { .. } => true,
-                Match::Component(id) => {
-                    matches!(self.ast.declaration(id).kind, Decl::Projection { .. })
-                }
-                Match::Source => false,
-            })
-        {
+        if !self.dense_query_domain(query) {
             self.error(
                 "E305",
                 field.span,
@@ -1646,6 +1777,20 @@ impl Checker<'_, '_> {
             Place::Owned,
             Operation::QueryRows { query, index },
         )
+    }
+
+    pub(super) fn dense_query_domain(&self, query: QueryId) -> bool {
+        let info = &self.hir.queries[query.index()];
+        !info.changed
+            && self.hir.terms[info.terms.start as usize..info.terms.end as usize]
+                .iter()
+                .all(|term| match term.selector {
+                    Match::Pair { .. } => false,
+                    Match::Component(id) => {
+                        !matches!(self.ast.declaration(id).kind, Decl::Projection { .. })
+                    }
+                    Match::Source => true,
+                })
     }
 
     fn clamp_call(&mut self, span: Span, args: &[ExprId], expected: Option<Type>) -> ValueId {

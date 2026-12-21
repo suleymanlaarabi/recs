@@ -15,30 +15,83 @@ Build one shared membership mechanism in milestone 3. Milestone 4 exposes its de
 
 ## Establish a baseline before changing code
 
-- [ ] Record the commit, working tree diff including untracked scene sources, compiler and LLVM versions, CPU, affinity, optimization level, allocator, clock and sample counts. Save the original executable and a deterministic input fixture outside timed regions.
-- [ ] Build with `cargo build --release`. Check with `target/release/recs check scenes/demolition/main.ecs`. Run the neutral smoke test with `target/release/recs run scenes/demolition/main.ecs -O3 --ticks 350 --tick-period 16ms`. Neutral input never fires. Keep compilation and launch outside simulation timings.
+- [x] Record the commit, working tree diff including untracked scene sources, compiler and LLVM versions, CPU, affinity, optimization level, allocator, clock and sample counts. Save the original executable and a deterministic input fixture outside timed regions.
+- [x] Build with `cargo build --release`. Check with `target/release/recs check scenes/demolition/main.ecs`. Run the neutral smoke test with `target/release/recs run scenes/demolition/main.ecs -O3 --ticks 350 --tick-period 16ms`. Neutral input never fires. Keep compilation and launch outside simulation timings.
 - [ ] In a test fixture, fire exactly once from the initial aim in Update after physics step 400. Count actual 8 ms steps, including catch-up. Record contact pairs, contact points before and after island compaction, solver visits, cache hits, wake reasons, score and live handles. Capture counters in memory and print after measurement.
 - [ ] Add cases for a missed shot, direct charge hit, removal of a supporting body, a moving platform, repeated rebuilds, a migration that keeps both required components, and a dense pile beyond the old limits. Test the physics library separately from rendering.
 - [ ] Keep a small deterministic reference solver trace for fixed ordering. For different legal iteration orders compare physical invariants, tolerances and gameplay outcomes. A matching final score alone cannot establish equivalence.
 
 The exploratory shot used 104 initial bodies. At step 400 there were 103 touching pairs, 457 contact points and zero active points. At step 401 the extra shell woke all 457 points. Steps 401–448 accumulated 267,936 solver visits with 12 passes. Removing the count-based wake in a temporary copy gave zero visits in that interval. Both runs scored 39 blocks by step 700. Reproduce these counts before using them as a comparison. They measure work, not elapsed time. Simply deleting the wake condition can leave a stack asleep after its support disappears.
 
+### Reference measurements
+
+The original compiler and headless executables were saved from commit
+`f5f5930` with a clean tree. The reference used Rust 1.102.0-nightly,
+LLVM and Clang 23.1.7, glibc 2.44, and an Intel Core Ultra 9 185H. The
+virtual clock advanced 16 ms per frame and admitted two 8 ms physics
+steps per frame. The neutral run completed 350 frames with all five shots
+remaining. The deterministic shot fixture fired after step 400. It
+reproduced 103 touching pairs, 457 contact points and zero active points
+at step 400. At step 401 all 457 points became active. Steps 401–448
+reproduced 267,936 visits. The complete 700-step trace matched across
+`-O0`, `-O3` and profiled `-O3`, with 39 blocks and 3,900 points at shutdown.
+
+Additional baseline probes covered a miss, one direct detonation, repeated
+rebuilds, support removal with and without a replacement spawn, movement of
+a kinematic platform and an unrelated archetype migration. The dense
+52-body fixture reached the current 4,096-contact limit as expected. Keep
+the fixture outcomes when replacing the library's storage and wake logic.
+
+The ordinary candidate and original executable had byte-identical
+`.text` sections and the same 1,073,848-byte total size. The ordinary
+candidate had no linked `recs_profile_*` symbols. In 16 paired neutral runs
+pinned to CPU 2 after three warm-ups, whole-process medians were 81.97 ms
+original, 82.09 ms ordinary candidate and 82.96 ms profiled candidate. The
+paired median change for profiling was +1.16%, with a bootstrap 95%
+interval of +0.29% to +1.58%. These process timings include startup and
+report writing. The ordinary candidate's timing difference was
+inconclusive. A phase-by-phase benchmark and the solver comparisons
+required for the exit gate are still pending.
+
 ## 1. Profiling and optimization diagnostics
 
 ### Interface and instrumentation
 
-- [ ] Add `recs run FILE -O3 --profile PATH` for a versioned JSON report and `recs build FILE -O3 --explain PATH` for compiler decisions. Validate arguments in `src/main.rs`. Explain must work on a cache hit. Include instrumentation and its ABI in relevant cache keys, exclude report destinations, and test alternating ordinary and instrumented builds.
+- [x] Add `recs run FILE -O3 --profile PATH` for a versioned JSON report and `recs build FILE -O3 --explain PATH` for compiler decisions. Validate arguments in `src/main.rs`. Explain must work on a cache hit. Include instrumentation and its ABI in relevant cache keys, exclude report destinations, and test alternating ordinary and instrumented builds.
 - [ ] Assign stable source identifiers from relative file, span, declaration and specialization. Preserve them through HIR, native lowering and fusion. Report the generated kernel and its constituent systems together when fusion makes individual timings meaningless. Never split a fused loop to attribute time.
-- [ ] Instrument outer phase, work item and publication boundaries in `src/native/codegen/llvm/{program,cadences,publication,events}.rs`. Use a monotonic host clock independent of virtual game time. Label elapsed time accurately. Report frame, phase, step and invocation distributions separately. Track nested inclusive and exclusive time without double counting.
+- [x] Instrument outer phase, work item and publication boundaries in `src/native/codegen/llvm/{program,cadences,publication,events}.rs`. Use a monotonic host clock independent of virtual game time. Label elapsed time accurately. Report frame, phase, step and invocation distributions separately. Track nested inclusive and exclusive time without double counting.
 - [ ] In query, command and event lowering count candidate rows, yielded rows, actual point probes, commands applied, migrations, events emitted and deliveries. Count change notifications only where tracking exists. Distinguish missing metrics from zeros. Derive counts from range lengths when valid, accumulate sparse counts locally, and flush once per kernel. No per-row clocks, atomics, formatting or allocation.
-- [ ] Preallocate counters and bounded histograms by generated ID. Document histogram precision, saturation and discarded samples. Report sample count, total, p50, p95, p99 and maximum. Separate Startup, warm-up, steady state and Shutdown. Collect capacity, peak live bytes, growth count and bytes relocated for the next milestones when available. Mark estimates explicitly.
-- [ ] Emit the report once after the last measured publication. Keep the game's stdout unchanged. Diagnose write failures. Never instrument normal builds or retain unused report strings, branches or runtime symbols. Verify via LLVM IR and linked symbols.
+- [x] Preallocate counters and bounded histograms by generated ID. Document histogram precision, saturation and discarded samples. Report sample count, total, p50, p95, p99 and maximum. Separate Startup, warm-up, steady state and Shutdown. Collect capacity, peak live bytes, growth count and bytes relocated for the next milestones when available. Mark estimates explicitly.
+- [x] Emit the report once after the last measured publication. Keep the game's stdout unchanged. Diagnose write failures. Never instrument normal builds or retain unused report strings, branches or runtime symbols. Verify via LLVM IR and linked symbols.
 
 ### Explain what actually happened
 
 - [ ] Capture decisions where the compiler makes them, starting with `src/native/execution/fusion.rs`, query planning, sparse change traversal, storage selection and LLVM emission. Record source site, decision, reason, relevant proof or blocking dependency, and selected layout. Group repeated failures by source site.
-- [ ] Distinguish RECS eligibility from LLVM results. Obtain optimization remarks for vectorization and missed opportunities when available. Otherwise report unknown. Inspect optimized machine code for remaining bounds checks, aggregate copies, indirect calls and repeated location resolution in `phySolve`. An unoptimized IR dump cannot prove a final cost.
-- [ ] Test known fused and unfused systems, early loop exits, empty queries, event fan-out, reused artifacts and sparse windows. Compare counts against hand-computed fixtures. Check identical virtual-clock outputs with profiling enabled and disabled. Measure instrumentation overhead separately. Use ordinary binaries for speed claims.
+- [x] Distinguish RECS eligibility from LLVM results. Obtain optimization remarks for vectorization and missed opportunities when available. Otherwise report unknown. Inspect optimized machine code for remaining bounds checks, aggregate copies, indirect calls and repeated location resolution in `phySolve`. An unoptimized IR dump cannot prove a final cost.
+- [x] Test known fused and unfused systems, early loop exits, empty queries, event fan-out, reused artifacts and sparse windows. Compare counts against hand-computed fixtures. Check identical virtual-clock outputs with profiling enabled and disabled. Measure instrumentation overhead separately. Use ordinary binaries for speed claims.
+
+The shot profile attributes more than 99% of sampled physics-step elapsed
+time to `StepPhysics`. In the ordinary linked executable, `phySolve`
+retains bounds checks against the fixed body capacity and direct calls to
+vector arithmetic helpers. The inner solver uses the gathered arrays
+without entity-location lookups or indirect calls. Contact fields and
+motion aggregates spill into a 584-byte stack frame, with scalar and
+vector moves in the contact loop. The disassembly does not establish
+the latency attributable to those moves.
+
+A separate CPU sample on 25 headless replays per fixture retained the
+ordinary LLVM inlining decisions. At rest the largest named physics
+functions were `phyBoxes` (58 samples), `phyClip` (41) and `phyFace`
+(23) out of 295 executable-text samples. During flight before impact
+`phySolve` led with 216 of 464 samples, followed by `phyIslands` (21)
+and `phyBoxes` (15) among named physics functions. During impact
+`phySolve` led with 258 of 659, followed by `phyBoxes` (59) and
+`phyClip` (28). Samples attributed to a function exclude time in its
+outlined callees. A separate burst fixture rebuilt every ten physics
+steps from step 400 across 50 runs. In 631 samples from the rebuild
+windows, the largest named physics costs were `phySolve` (253),
+`phyBoxes` (30) and `phyIslands` (24). These windows include physics as
+well as the rebuild publication and exclude shutdown printing.
 
 **Exit gate** — Produce a ranked breakdown for idle, flight, impact and rebuild. If StepPhysics dominates, isolate detection, islands, warm start, solve and save with fixture counters or external sampling. Preserve inlining in the measured build. Identify which costs belong to the library before modifying compiler code.
 
@@ -154,6 +207,22 @@ on leave Bodies(id) as Unregister in Physics before StepPhysics {
 - [ ] Preserve Physique's existing Collision contract of one event per touching pair per step including sleepers. Reusing resting contact geometry requires validating both endpoints, refreshing any observable speed and invalidating stale manifolds. Skip this optimization if correctness or a measurable gain is missing.
 - [ ] Independently evaluate `SyncPhysics` with `when changed (b.position, b.rotation)` and `Guide` with `when changed (aim, flightTime, gravity, shots, finished)`. Verify first run, resets, new matches, and external Transform3d writes. An unchanged body will not repair an externally overwritten transform under a pose-only trigger. Keep the required ownership semantics.
 - [ ] Replay the shot, then remove a supporting block with and without a simultaneous unrelated spawn. Require zero solver visits for undisturbed sleeping stacks during free flight, immediate physical response at impact and correct falling behavior after support removal. Verify no duplicate charge effects or leaked state after rebuild.
+
+### Implemented in the compiler and Physique
+
+Typed global buffers now hold contacts, warm-start impulses and the sweep
+order. Physique stores body data in dense `Bodies` query columns. Structural
+publication maintains membership and queues entry and exit notifications
+through event delivery. Previous support pairs retain full endpoint handles.
+A removed or moved support invalidates its neighbors, and current dynamic
+contacts propagate wake-up within each island. The solver still uses twelve
+passes. Island connectivity is evaluated once per touching pair.
+
+The current query loop still traverses ECS tables, so mixed loops use
+`Bodies.index(id)` to reach dense locals. Buffer indexing and ordinary
+element loans are available. Dedicated borrowed iteration, checked pair
+borrowing and scoped query index types remain open. No new replay or
+performance measurements accompany this implementation.
 
 ## Performance acceptance and release
 

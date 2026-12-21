@@ -40,7 +40,7 @@ impl Fusions {
                         pending = None;
                         continue;
                     };
-                    let Some(current) = Loop::plan(module, work) else {
+                    let Ok(current) = Loop::plan(module, work) else {
                         pending = None;
                         continue;
                     };
@@ -67,19 +67,30 @@ impl Fusions {
         result
     }
 
-    pub fn contains(&self, work: usize) -> bool {
-        self.members.contains(&work)
+    pub fn unfused_reason(module: &Module<'_>, work: DeclId) -> &'static str {
+        if module.world.dynamic {
+            return "dynamic world";
+        }
+        if !module.loans.checks.is_empty() {
+            return "runtime loan checks";
+        }
+        match Loop::plan(module, work) {
+            Ok(_) => "no adjacent eligible partner within fusion bounds",
+            Err(reason) => reason,
+        }
     }
 
-    pub fn start(&self, slot: u32) -> Option<usize> {
-        self.groups.get(&slot).map(|group| group.first.work.index())
+    pub fn contains(&self, work: usize) -> bool {
+        self.members.contains(&work)
     }
 }
 
 impl Loop {
-    fn plan(module: &Module<'_>, work: DeclId) -> Option<Self> {
+    fn plan(module: &Module<'_>, work: DeclId) -> Result<Self, &'static str> {
         let index = work.index();
-        let function = module.functions[index].as_ref()?;
+        let function = module.functions[index]
+            .as_ref()
+            .ok_or("no native function")?;
         if function.expression.is_some()
             || module
                 .engine_changes
@@ -95,7 +106,9 @@ impl Loop {
             || module.host.handlers.contains_key(&index)
             || module.host.for_work(&module.schedule, work) != &Default::default()
         {
-            return None;
+            return Err(
+                "work has guards, engine effects, publications or an unsupported loop shape",
+            );
         }
         let scan = function.scans.start;
         let query = &module.scans[scan];
@@ -109,18 +122,18 @@ impl Loop {
             || plan.small.is_some()
             || module.host.changed_scans.contains_key(&scan)
         {
-            return None;
+            return Err("query requires unsupported traversal or exceeds fusion table bounds");
         }
         let entry = &module.blocks[function.blocks.start];
         let Exit::ScanStart { next, .. } = entry.exit else {
-            return None;
+            return Err("function does work before traversal");
         };
         let iter = &module.blocks[next.0];
         let Exit::ScanNext { mut row, end, .. } = iter.exit else {
-            return None;
+            return Err("query control flow is not a single scan");
         };
         if !entry.code.is_empty() || !iter.code.is_empty() {
-            return None;
+            return Err("scan entry includes extra work");
         }
 
         let mut result = Self {
@@ -132,7 +145,7 @@ impl Loop {
         while row != next {
             let block = &module.blocks[row.0];
             let Exit::Jump(target) = block.exit else {
-                return None;
+                return Err("row body has control flow");
             };
             result.steps += block.code.len();
             if result.steps > 32
@@ -141,7 +154,7 @@ impl Loop {
                     .iter()
                     .all(|step| result.row_op(module, &step.op))
             {
-                return None;
+                return Err("row body has unsupported effects or exceeds the instruction budget");
             }
             result.body.push(row);
             row = target;
@@ -150,15 +163,15 @@ impl Loop {
         for _ in function.blocks.clone() {
             let block = &module.blocks[tail.0];
             if !block.code.is_empty() {
-                return None;
+                return Err("function does work after traversal");
             }
             match block.exit {
                 Exit::Jump(target) => tail = target,
-                Exit::Return(None) => return Some(result),
-                _ => return None,
+                Exit::Return(None) => return Ok(result),
+                _ => return Err("loop exit has control flow"),
             }
         }
-        None
+        Err("loop exit does not reach return")
     }
 
     fn row_op(&self, module: &Module<'_>, op: &Op) -> bool {

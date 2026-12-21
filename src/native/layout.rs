@@ -28,6 +28,11 @@ impl Layout {
                     owned: false,
                 }
             }
+            Type::Buffer(_) => Self {
+                size: 16,
+                align: 8,
+                owned: false,
+            },
             Type::Unit | Type::Bool | Type::Enum(_) => Self::plain(1),
             Type::Duration | Type::Entity => Self::plain(8),
             Type::Int { bits, .. } | Type::Float { bits } => Self::plain(u64::from(bits) / 8),

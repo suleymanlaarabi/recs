@@ -367,8 +367,15 @@ fn inspection_and_standalone_relocatable() {
             .any(|line| line.starts_with("define") && line.contains(" @main(i32"))
     );
     let unit = with_program(&source, None, None, |module, limit| {
-        emit(&source, module, limit, Artifact::Object, Optimization::O3)
-            .map_err(CompileError::Defect)
+        emit(
+            &source,
+            module,
+            limit,
+            Artifact::Object,
+            Optimization::O3,
+            crate::native::Diagnostics::None,
+        )
+        .map_err(CompileError::Defect)
     })
     .unwrap();
     let stage = Stage::new(&std::env::temp_dir()).unwrap();

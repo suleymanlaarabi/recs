@@ -374,7 +374,8 @@ impl Verify<'_, '_> {
 
     pub(super) fn constant_type(&self, at: Row, constant: &Constant, ty: Type) -> Result {
         let valid = match (constant, ty) {
-            (Constant::Unit, Type::Unit)
+            (Constant::EmptyBuffer, Type::Buffer(_))
+            | (Constant::Unit, Type::Unit)
             | (Constant::Bool(_), Type::Bool)
             | (Constant::F32(_), Type::Float { bits: 32 })
             | (Constant::F64(_), Type::Float { bits: 64 })

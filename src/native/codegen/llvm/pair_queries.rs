@@ -45,6 +45,7 @@ impl Gen<'_> {
             let at = self.load(slot);
             let done = self.eq(at, self.u32(count));
             self.goto_if(done, &end_label);
+            self.profile_query_row(super::profile::CANDIDATES);
             let target = self.target_at(relation, at);
             self.set(&pair, target);
             let absent = self.eq(target, self.u32(0));
@@ -62,6 +63,7 @@ impl Gen<'_> {
                 }
             }
             self.row_guard(id, &repeat_label);
+            self.profile_query_row(super::profile::YIELDED);
             self.goto(&format!("b{}", row.0));
             return;
         }
@@ -95,6 +97,7 @@ impl Gen<'_> {
             let past = self.gt(p, count);
             self.goto_if(past, &end_label);
         }
+        self.profile_query_row(super::profile::CANDIDATES);
         for &(local, binding) in &scan.bindings {
             if !module.world_use.locals[local.index()] {
                 continue;
@@ -108,6 +111,7 @@ impl Gen<'_> {
             }
         }
         self.row_guard(id, &repeat_label);
+        self.profile_query_row(super::profile::YIELDED);
         self.goto(&format!("b{}", row.0));
     }
 

@@ -302,6 +302,7 @@ impl Gen<'_> {
         );
         self.store(self.arrow(slot, "row"), to);
         self.store(self.arrow(slot, "table"), self.u32(*target as u64));
+        self.profile_add(super::profile::MIGRATIONS, self.u64(1));
         self.ret(Some(to));
     }
 
@@ -358,6 +359,7 @@ impl Gen<'_> {
                     "recs_migrate",
                     &[edge, source, slot, entity, g.bool(m.add), drop, fill, site],
                 );
+                g.profile_add(super::profile::MIGRATIONS, g.u64(1));
                 write(g, target, row, false);
             },
             |g| write(g, source, g.slot_field("row"), true),

@@ -16,7 +16,9 @@ mod stage;
 use crate::source::{Source, Span};
 use stage::Stage;
 
-pub use delivery::{Artifact, BuildError, Optimization, publish_unit};
+pub use delivery::{
+    Artifact, BuildError, Optimization, Report, publish_explained_unit, publish_unit,
+};
 pub use llvm::Unit;
 pub(super) use llvm::emit;
 

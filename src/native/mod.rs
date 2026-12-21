@@ -1,6 +1,7 @@
 //! Native compilation. Only verified low-level modules reach LLVM emission.
 mod codegen;
 mod commands;
+mod diagnostics;
 mod ecs;
 mod execution;
 mod guards;
@@ -22,7 +23,10 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use codegen::{Artifact, BuildError, Optimization, RunError, Runner, Unit, publish_unit};
+pub use codegen::{
+    Artifact, BuildError, Optimization, Report, RunError, Runner, Unit, publish_explained_unit,
+    publish_unit,
+};
 
 use crate::{
     ir::Hir,
@@ -54,8 +58,34 @@ pub fn compile_for(
     artifact: Artifact,
     optimization: Optimization,
 ) -> Result<Unit, CompileError> {
+    compile_with_diagnostics(
+        source,
+        catch_up,
+        waves,
+        artifact,
+        optimization,
+        Diagnostics::None,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Diagnostics {
+    None,
+    Profile,
+    Explain,
+}
+
+pub fn compile_with_diagnostics(
+    source: &Source<'_>,
+    catch_up: Option<std::num::NonZeroU32>,
+    waves: Option<std::num::NonZeroU32>,
+    artifact: Artifact,
+    optimization: Optimization,
+    diagnostics: Diagnostics,
+) -> Result<Unit, CompileError> {
     with_program(source, catch_up, waves, |verified, limit| {
-        codegen::emit(source, verified, limit, artifact, optimization).map_err(CompileError::Defect)
+        codegen::emit(source, verified, limit, artifact, optimization, diagnostics)
+            .map_err(CompileError::Defect)
     })
 }
 

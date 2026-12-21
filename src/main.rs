@@ -5,12 +5,12 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use recs::native::{self, Artifact, CompileError, Optimization};
+use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag]";
+const USAGE: &str = "Usage: recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH]";
 const FILE: FileId = FileId(0);
 
 fn main() -> ExitCode {
@@ -38,6 +38,7 @@ enum Action {
         max_catch_up: Option<NonZeroU32>,
         max_transition_waves: Option<NonZeroU32>,
         run: Option<Vec<OsString>>,
+        report: Option<OsString>,
     },
 }
 
@@ -69,6 +70,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut max_catch_up = None;
             let mut max_transition_waves = None;
             let mut destination = None;
+            let mut report = None;
             let mut artifact = None;
             let mut optimization = None;
             while let Some(flag) = args.next() {
@@ -79,6 +81,15 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                             return None;
                         }
                         destination = Some(output);
+                    }
+                    mode @ ("--profile" | "--explain")
+                        if report.is_none() && (mode == "--profile") == run =>
+                    {
+                        let output = args.next()?;
+                        if output.is_empty() || output.as_encoded_bytes().starts_with(b"-") {
+                            return None;
+                        }
+                        report = Some(output);
                     }
                     "--emit=llvm-ir" if !run && artifact.is_none() => {
                         artifact = Some(Artifact::LlvmIr)
@@ -121,6 +132,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 max_catch_up,
                 max_transition_waves,
                 run: run.then_some(runtime_args),
+                report,
             }
         }
         _ => return None,
@@ -152,6 +164,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             max_catch_up,
             max_transition_waves,
             run,
+            report: report_path,
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| match error {
@@ -162,35 +175,63 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                     eprintln!("error[N010] — native compiler defect: {error}")
                 }
             };
+            let destination = run
+                .is_none()
+                .then(|| destination.map_or_else(|| artifact.destination(input), Into::into));
+            let report = report_path
+                .map(|path| {
+                    native::Report::new(program.paths(), Path::new(&path), destination.as_deref())
+                })
+                .transpose()
+                .map_err(|error| eprintln!("{error}"))?;
             if let (Some(runner), Some(arguments)) = (runner, run) {
                 let status = runner
-                    .run_source(
+                    .run_source_with_profile(
                         &source,
                         optimization,
                         max_catch_up,
                         max_transition_waves,
                         &arguments,
+                        report.as_ref().map(native::Report::path).as_deref(),
                     )
                     .map_err(|error| match error {
                         native::RunError::Build(error) => eprintln!("{error}"),
                         native::RunError::Compile(error) => diagnostic(error),
                     })?;
+                if status.success()
+                    && let Some(report) = report
+                {
+                    report.publish().map_err(|error| eprintln!("{error}"))?;
+                }
                 Ok(status
                     .code()
                     .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
             } else {
-                let destination =
-                    destination.map_or_else(|| artifact.destination(input), Into::into);
-                let unit = native::compile_for(
+                let destination = destination.unwrap();
+                let unit = native::compile_with_diagnostics(
                     &source,
                     max_catch_up,
                     max_transition_waves,
                     artifact,
                     optimization,
+                    if report.is_some() {
+                        Diagnostics::Explain
+                    } else {
+                        Diagnostics::None
+                    },
                 )
                 .map_err(diagnostic)?;
-                native::publish_unit(program.paths(), &destination, &unit)
-                    .map_err(|error| eprintln!("{error}"))?;
+                if let Some(report) = report {
+                    let explanation =
+                        native::publish_explained_unit(program.paths(), &destination, &unit)
+                            .map_err(|error| eprintln!("{error}"))?;
+                    std::fs::write(report.path(), explanation)
+                        .map_err(|error| eprintln!("cannot write explain report: {error}"))?;
+                    report.publish().map_err(|error| eprintln!("{error}"))?;
+                } else {
+                    native::publish_unit(program.paths(), &destination, &unit)
+                        .map_err(|error| eprintln!("{error}"))?;
+                }
                 Ok(0)
             }
         }

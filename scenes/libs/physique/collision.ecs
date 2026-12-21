@@ -15,8 +15,8 @@ inline fn phyClamp(v: Vec3, h: Vec3) -> Vec3 {
     return Vec3 {clamp(v.x, -h.x, h.x), clamp(v.y, -h.y, h.y), clamp(v.z, -h.z, h.z)};
 }
 fn phySpherePair(i: u32, j: u32) {
-    let a = proxies[i];
-    let b = proxies[j];
+    let a = Bodies.proxy[i];
+    let b = Bodies.proxy[j];
     let d = a.p - b.p;
     if b.c.radius > 0 {
         let r = a.c.radius + b.c.radius;
@@ -72,8 +72,8 @@ fn phyClip(poly: PhyPolygon, axis: Vec3, bound: f32) -> PhyPolygon {
     return result;
 }
 fn phyFace(i: u32, j: u32, n: Vec3, axis: u32) {
-    let a = proxies[i];
-    let b = proxies[j];
+    let a = Bodies.proxy[i];
+    let b = Bodies.proxy[j];
     let local = conj(b.q) * n;
     let face = phyMajor(local);
     let z = phyBasis(face);
@@ -114,8 +114,8 @@ fn phyEdgeCentre(a: Proxy, n: Vec3, axis: u32) -> Vec3 {
     return a.p + a.q * phyMul(a.c.half, signs - u * dot(u, signs));
 }
 fn phyBoxes(i: u32, j: u32) {
-    let a = proxies[i];
-    let b = proxies[j];
+    let a = Bodies.proxy[i];
+    let b = Bodies.proxy[j];
     let d = b.p - a.p;
     // Separating axes: both face bases followed by the nine edge cross products.
     mut depth: f32 = 1e20;

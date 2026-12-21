@@ -8,6 +8,7 @@ mod cadences;
 mod cg;
 mod changes;
 mod commands;
+mod dense_queries;
 mod dynamic_world;
 mod engine;
 mod engine_cells;
@@ -22,7 +23,9 @@ mod migration;
 mod pair_commands;
 mod pair_queries;
 mod partitions;
+mod profile;
 mod program;
+pub(super) use profile::ABI as PROFILE_ABI;
 mod projections;
 mod publication;
 mod query;
@@ -398,6 +401,8 @@ struct Gen<'a> {
     pub fixed_parent: Option<usize>,
     pub max_catch_up: u32,
     pub services: program::Services,
+    pub profile: Option<profile::Plan<'a>>,
+    pub profile_function: bool,
 }
 
 fn generate(
@@ -405,11 +410,18 @@ fn generate(
     verified: Verified<'_>,
     catch_up: u32,
     opt: Optimization,
+    profile: bool,
 ) -> Result<Object> {
     let m = verified.module();
     let mut object = Object::new(opt)?;
     object.check_layouts(m)?;
-    object.engine = program::emit(&object, source, m, catch_up)?;
+    object.engine = program::emit(
+        &object,
+        source,
+        m,
+        catch_up,
+        profile.then(|| profile::Plan::new(verified.hir())),
+    )?;
     #[cfg(test)]
     if TEST_HOOKS.get().export {
         object.export_program();
@@ -424,7 +436,7 @@ fn lower(
     catch_up: u32,
     opt: Optimization,
 ) -> Result<Object> {
-    let object = generate(source, verified, catch_up, opt)?;
+    let object = generate(source, verified, catch_up, opt, false)?;
     object.optimize(opt, false)?;
     Ok(object)
 }
@@ -434,6 +446,8 @@ pub use artifact::LinkError;
 
 /// The program object and the exact runtime requirements for this build.
 pub struct Unit {
+    explanation: Option<String>,
+    link_remarks: bool,
     artifact: Artifact,
     objects: Vec<Vec<u8>>,
     data: Option<super::data::DataObject>,
@@ -446,8 +460,18 @@ pub(in crate::native) fn emit(
     catch_up: u32,
     artifact: Artifact,
     opt: Optimization,
+    diagnostics: crate::native::Diagnostics,
 ) -> Result<Unit> {
-    let mut object = generate(source, module, catch_up, opt)?;
+    use crate::native::Diagnostics;
+    let explanation = (diagnostics == Diagnostics::Explain)
+        .then(|| crate::native::diagnostics::explain(source, module, opt.flag()));
+    let mut object = generate(
+        source,
+        module,
+        catch_up,
+        opt,
+        diagnostics == Diagnostics::Profile,
+    )?;
     let engine = object.engine.take();
     let tables = object.tables.take();
     let (objects, data) = if matches!(artifact, Artifact::LlvmIr) {
@@ -462,6 +486,8 @@ pub(in crate::native) fn emit(
         })?
     };
     Ok(Unit {
+        explanation,
+        link_remarks: diagnostics == Diagnostics::Explain && matches!(opt, Optimization::O3),
         artifact,
         objects,
         data,
@@ -470,6 +496,10 @@ pub(in crate::native) fn emit(
 }
 
 impl Unit {
+    pub(in crate::native::codegen) fn explanation(&self) -> Option<&str> {
+        self.explanation.as_deref()
+    }
+
     pub(super) fn cache_key(&self, tools: &[u8]) -> String {
         let variant = self.engine.as_ref().map_or(255, |e| e.variant as u8);
         let id = [variant];
@@ -506,6 +536,7 @@ impl Unit {
             self.data.is_some(),
             output,
             self.engine.as_ref(),
+            self.link_remarks,
         )
         .map_err(BuildError::Link)
     }

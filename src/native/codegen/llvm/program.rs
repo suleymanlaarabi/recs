@@ -24,6 +24,7 @@ pub(super) fn emit(
     source: &Source<'_>,
     module: &Module<'_>,
     catch_up: u32,
+    profile: Option<super::profile::Plan<'_>>,
 ) -> Result<Option<super::engine::EngineLink>> {
     let lines = std::iter::once(0)
         .chain(
@@ -48,6 +49,8 @@ pub(super) fn emit(
         fixed_parent: None,
         max_catch_up: catch_up,
         services: Services::default(),
+        profile,
+        profile_function: false,
     };
     g.runtime_types();
     g.program();
@@ -88,6 +91,15 @@ impl Gen<'_> {
         );
         self.func("recs_storage_error", VOID, &[PCHAR], flags);
         self.runtime("recs_grow", PVOID, &[PVOID, PVOID, size, size, PCHAR]);
+        if self
+            .module
+            .globals
+            .iter()
+            .flatten()
+            .any(|global| matches!(global.ty, Type::Buffer(_)))
+        {
+            self.runtime("recs_buffer_grow", PVOID, &[PVOID, U32, U32, size, PCHAR]);
+        }
         self.runtime("recs_capacity", size, &[size, size, size]);
         self.runtime("recs_print", VOID, &[ppiece, size, BOOL, PCHAR, PCHAR]);
         self.runtime("recs_join", string, &[ppiece, size, PCHAR]);
@@ -108,6 +120,7 @@ impl Gen<'_> {
     }
 
     pub(super) fn program(&mut self) {
+        self.profile_declarations();
         self.engine_runtime();
         if self.module.host.uses_subscriptions() {
             self.derived_reads();
@@ -123,21 +136,26 @@ impl Gen<'_> {
         self.relation_storage();
         self.row_reaction_storage();
         self.changes_storage();
-        if self.module.world.dynamic {
-            self.command_helpers();
-        }
         let construct = self.world_constructor();
         for (index, global) in self.module.globals.iter().enumerate() {
             let Some(global) = global else {
                 continue;
             };
             let ty = self.rty(global.ty);
-            let value = self.prepared(global.initial, global.ty);
+            let value = if matches!(global.ty, Type::Buffer(_)) {
+                self.zero(ty)
+            } else {
+                self.prepared(global.initial, global.ty)
+            };
             let init = self.const_init(global.ty, value);
             let place = self.global(&format!("g{index}"), ty, Some(init));
             if !global.mutable {
                 self.constant(place);
             }
+        }
+        self.dense_query_storage();
+        if self.module.world.dynamic {
+            self.command_helpers();
         }
         for (index, function) in self.module.functions.iter().enumerate() {
             if let Some(function) = function
@@ -148,6 +166,7 @@ impl Gen<'_> {
         }
         self.host_storage();
         self.event_storage();
+        self.dense_query_events();
         self.projection_helpers();
         for (index, function) in self.module.functions.iter().enumerate() {
             let Some(function) = function else {
@@ -183,6 +202,7 @@ impl Gen<'_> {
         self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
+        self.profile_storage();
     }
 
     /// The read logs of the runtime archive.
@@ -510,6 +530,25 @@ impl Gen<'_> {
         for scan in function.scans.clone() {
             self.scan_locals(scan);
         }
+        let counts = self.profile.is_some()
+            && (!function.scans.is_empty()
+                || self.module.blocks[function.blocks.clone()]
+                    .iter()
+                    .any(|block| {
+                        matches!(
+                            block.exit,
+                            Exit::Present {
+                                input: Presence::Dynamic(_) | Presence::Pair { .. },
+                                ..
+                            }
+                        )
+                    }));
+        self.profile_function = counts;
+        if counts {
+            for counter in super::profile::LOCAL_COUNTERS {
+                self.let_(counter, self.u64(0));
+            }
+        }
         let mut cloned = vec![false; function.blocks.len()];
         for id in function.scans.clone() {
             if let Some(count) = &self.module.world_use.scans[id].cardinality {
@@ -534,6 +573,7 @@ impl Gen<'_> {
             let next = Some(BlockId(index + 1));
             self.emit_block(BlockId(index), function.result, next, None);
         }
+        self.profile_function = false;
     }
 
     pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {
@@ -658,6 +698,9 @@ impl Gen<'_> {
     ) {
         let block = &self.module.blocks[id.0];
         self.steps(block.code.clone());
+        if self.profile_function && matches!(block.exit, Exit::Return(_)) {
+            self.profile_flush_function();
+        }
         let label = |id: BlockId| Self::block_label(id, clone);
         match block.exit {
             Exit::Jump(target) if Some(target) == next && clone.is_none() => {}
@@ -983,6 +1026,10 @@ impl Gen<'_> {
                         self.put(*out, self.load(slot));
                     }
                 }
+                Op::QueryIndex(out, query, entity, ..) => {
+                    let index = self.dense_index(*query, self.tv(*entity));
+                    self.put(*out, index);
+                }
                 Op::QueryRows {
                     out, query, index, ..
                 } => {
@@ -994,6 +1041,19 @@ impl Gen<'_> {
                     let i = self.cast(i, U64);
                     let outside = self.ge(i, self.u64((*length).into()));
                     self.fail_if(outside, "N111", "array index out of bounds", step.span);
+                }
+                Op::BufferSubscript(base, index) => {
+                    let base = self.address(*base);
+                    self.check_buffer_index(base, self.tv(*index), step.span);
+                }
+                Op::Buffer {
+                    out,
+                    base,
+                    op,
+                    argument,
+                    ..
+                } => {
+                    self.buffer_op(*out, *base, *op, *argument, step.span);
                 }
                 Op::Array(out, range) => {
                     let out = self.output_slot(*out);
@@ -1293,7 +1353,7 @@ impl Gen<'_> {
                     id = base;
                 }
                 Address::Index(base, index) => {
-                    path.push(Err(index));
+                    path.push(Err((index, base)));
                     id = base;
                 }
             }
@@ -1301,13 +1361,106 @@ impl Gen<'_> {
         for step in path.into_iter().rev() {
             result = match step {
                 Ok(field) => self.member(result, &format!("m{}", field.index())),
-                Err(index) => {
+                Err((index, base)) => {
                     let i = self.tv(index);
-                    self.elem(result, i)
+                    if matches!(self.module.places[base.0].ty, Type::Buffer(_)) {
+                        // An assignment RHS can change the length after the LHS check.
+                        let span = self.module.places[base.0].span;
+                        self.check_buffer_index(result, i, span);
+                        self.elem(self.member(result, "base"), i)
+                    } else {
+                        self.elem(result, i)
+                    }
                 }
             };
         }
         result
+    }
+
+    fn check_buffer_index(&mut self, buffer: L, index: V, span: Span) {
+        let count = self.load(self.member(buffer, "count"));
+        self.fail_if(
+            self.ge(index, count),
+            "N111",
+            "buffer index out of bounds",
+            span,
+        );
+    }
+
+    fn buffer_op(
+        &mut self,
+        out: Temp,
+        base: PlaceId,
+        op: crate::ir::BufferOp,
+        argument: Option<Temp>,
+        span: Span,
+    ) {
+        use crate::ir::BufferOp;
+        let buffer = self.address(base);
+        let count = self.member(buffer, "count");
+        let capacity = self.member(buffer, "capacity");
+        let data = self.member(buffer, "base");
+        let value = match op {
+            BufferOp::Count => self.load(count),
+            BufferOp::Capacity => self.load(capacity),
+            BufferOp::Clear => {
+                self.assign(count, self.u32(0));
+                self.u8(0)
+            }
+            BufferOp::Truncate => {
+                let requested = self.tv(argument.expect("length"));
+                let old = self.load(count);
+                self.assign(count, self.select(self.lt(requested, old), requested, old));
+                self.u8(0)
+            }
+            BufferOp::Reserve | BufferOp::Push => {
+                let value = self.tv(argument.expect("buffer argument"));
+                let length = self.load(count);
+                let needed = if op == BufferOp::Push {
+                    self.add(length, self.u32(1))
+                } else {
+                    value
+                };
+                let available = self.load(capacity);
+                let grow = if op == BufferOp::Push {
+                    self.eq(length, available)
+                } else {
+                    self.gt(needed, available)
+                };
+                self.if_(grow, |g| {
+                    if op == BufferOp::Push {
+                        g.fail_if(
+                            g.eq(length, g.u32(u32::MAX.into())),
+                            "N107",
+                            "buffer length exhausted",
+                            span,
+                        );
+                    }
+                    let size = g.size_of(g.pointee(data.t));
+                    let pointer = g.load(data);
+                    let site = g.location(span);
+                    let limit = g.size((u32::MAX as u64).min(i64::MAX as u64 / size));
+                    let next = g.call(
+                        "recs_capacity",
+                        &[g.cast(available, SIZE), g.cast(needed, SIZE), limit],
+                    );
+                    let next = g.cast(next, U32);
+                    let grown = g.call(
+                        "recs_buffer_grow",
+                        &[pointer, available, next, g.size(size), site],
+                    );
+                    g.assign(data, grown);
+                    g.assign(capacity, next);
+                });
+                if op == BufferOp::Push {
+                    let slot = self.elem(data, length);
+                    self.assign(slot, value);
+                    self.assign(count, needed);
+                }
+                self.u8(0)
+            }
+        };
+        self.put(out, value);
     }
 
     /// The C type of a RECS type.
@@ -1342,6 +1495,14 @@ impl Gen<'_> {
                 let array = self.module.layouts.arrays[id.index()];
                 let element = self.rty(array.element);
                 self.array(element, array.length.into())
+            }
+            Type::Buffer(id) => {
+                let element = self.rty(self.module.layouts.arrays[id.index()].element);
+                let pointer = self.ptr(element);
+                self.struct_ty(
+                    &format!("buffer{}", id.index()),
+                    &[("base", pointer), ("count", U32), ("capacity", U32)],
+                )
             }
             Type::Error => unreachable!("verified C type"),
         }
