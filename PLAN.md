@@ -10,6 +10,13 @@ Keep the fixed 16,666,667 ns physics period, four substeps, contact points, fric
 
 ## Establish a comparable baseline
 
+Use the [performance workflow](docs/performance.md) for the reusable three-shot comparison. The specialized workloads below answer narrower questions about support, contact churn and solver scaling.
+
+- [x] Add a scripted benchmark using the playable Pyramid and shared physics library.
+- [x] Provide compact summaries of existing profiler and compiler plans.
+- [ ] Record a reference and a candidate from matching headless and window runs with idle machine conditions.
+- [ ] Verify the 240 FPS target during the scripted destruction sequence.
+
 The initial headless observation was one awake projectile followed by 11,326 awake bodies at physics step 57. At least 11,323 remained awake through step 240. Only 569 bricks crossed the one-metre scoring threshold. That score does not establish which bodies can safely sleep. The ten-shot instrumented run attributed roughly 51% of step time to solving, 30% to detection and 15% to island management. Reproduce these figures with a compiler built from the current checkout before using them to prioritize individual kernels.
 
 - Build the compiler once. Compile both baseline and candidate scenes with the same target and `-O3`. Preserve the working scene. In a temporary copy replace only the firing input with a shot counter limit. Keep the original camera, aim, speed and cooldown. Run one shot and ten shots separately for 960 ticks at 4,166,667 ns per tick. Include an idle run. Record the impact step.
@@ -49,6 +56,10 @@ Audit `StepPhysics`, `PhyBodyEdits`, `PhyShapeEdits`, `SyncPhysics` and `Present
 
 ## 2. Compile and schedule independent constraint batches
 
+- [x] Trace the failed reverse-map proof. The first motion gather used a global constant sentinel where lowering expected a literal. The partitioned sweep now emits separate Warm, Soft and Relax callbacks with zero motion claims.
+- [x] Validate compact row groups and dispatch dependency blocks. A nine-group runtime replay matched serial results across 128 sweeps with both four cores and the default worker pool, including row permutations.
+- [ ] Reduce graph maintenance during churn. Current construction runs on the dispatcher and rebuilds the graph after a membership change. Use the profile's partition counters to track this cost and worker idle time.
+
 **Outcome.** Reduce cost per constraint when the entire scene moves. Preserve the existing order of operations on each writable body. Four substeps currently require one warm sweep, four soft sweeps and four relaxation sweeps. Nine colors produce 81 range submissions, including ranges small enough to execute locally.
 
 ### 2.1 Recover the existing ownership proof first
@@ -80,6 +91,9 @@ Keep eight-wide packets. Separate frequently accessed velocities, effective mass
 **Acceptance.** Replay identical fully active inputs. Require identical per-body results for scheduling-only changes and stable results across worker completion orders. Verify no missing constraints or repeated writes. Target half the baseline solver time including preparation and scheduling. Track peak bytes per active constraint and reject a dense bodies-times-colors allocation.
 
 ## 3. Maintain collision pairs, manifolds and packets incrementally
+
+- [x] Maintain candidate links, cut sets and persistent packet bins. Targeted coverage includes sliding, pivoting, sleeping contacts, sensors, immediate row reuse and overflow colors.
+- [ ] Verify the remaining collapse and geometry tolerances against the reference. Record penetration, drift and presentation intervals under matched load.
 
 **Outcome.** Charge detection and preparation to changed bodies and contacts. Preserve exact contact lifecycle behavior even when nothing needs solving.
 

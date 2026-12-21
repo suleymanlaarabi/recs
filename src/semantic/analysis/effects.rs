@@ -3,9 +3,20 @@ use super::*;
 impl Pass<'_> {
     pub(super) fn check_parallel_calls(&mut self) {
         let mut parallel_flows = Vec::new();
+        let mut parallel_values = vec![false; self.hir.values.len()];
         let mut seen = vec![false; self.hir.flows.len()];
-        for flow in &self.hir.flows {
-            if let Flow::ParallelFor { body, .. } = flow.kind {
+        for pos in 0..self.hir.flows.len() {
+            if let Flow::ParallelFor {
+                body,
+                partition,
+                index,
+                ..
+            } = self.hir.flows[pos].kind
+            {
+                let proof = partition
+                    .and_then(|args| self.hir.partition_shape(args))
+                    .map(|(ids, _)| (ids, index));
+                parallel_flows.clear();
                 let mut stack = vec![body];
                 while let Some(id) = stack.pop() {
                     if std::mem::replace(&mut seen[id.index()], true) {
@@ -15,23 +26,52 @@ impl Pass<'_> {
                     if matches!(self.hir.flows[id.index()].kind, Flow::ParallelEnd) {
                         continue;
                     }
-                    for next in self.hir.flows[id.index()].kind.successors().into_iter().flatten() {
+                    for next in self.hir.flows[id.index()]
+                        .kind
+                        .successors()
+                        .into_iter()
+                        .flatten()
+                    {
                         stack.push(next);
                     }
                 }
+                self.check_parallel_body(&parallel_flows, &mut parallel_values, proof);
             }
         }
-        if parallel_flows.is_empty() {
-            return;
-        }
-        let mut parallel_values = vec![false; self.hir.values.len()];
+    }
+
+    fn check_parallel_body(
+        &mut self,
+        parallel_flows: &[FlowId],
+        parallel_values: &mut [bool],
+        proof: Option<([DeclId; 3], LocalId)>,
+    ) {
+        let frozen = |mut id: ValueId| loop {
+            let Some(([rows, ends, _], _)) = proof else {
+                break false;
+            };
+            match self.hir.values[id.index()].operation {
+                Operation::Index { base, .. } | Operation::Field(base, _) => id = base,
+                Operation::Global(g) => break g == rows || g == ends,
+                _ => break false,
+            }
+        };
         let mut value_stack = Vec::new();
         for id in parallel_flows {
             match self.hir.flows[id.index()].kind {
                 Flow::Evaluate(v, _) | Flow::Bind(_, v, _) | Flow::Return(Some(v), _) => {
                     value_stack.push(v)
                 }
-                Flow::Assign { target, value, .. } => value_stack.extend([target, value]),
+                Flow::Assign { target, value, .. } => {
+                    if frozen(target) {
+                        self.diagnostics.push(Diagnostic::new(
+                            "E315",
+                            self.hir.flows[id.index()].span,
+                            "partition tables are immutable",
+                        ));
+                    }
+                    value_stack.extend([target, value]);
+                }
                 Flow::Branch { condition, .. } => value_stack.push(condition),
                 Flow::Present { value, .. } => value_stack.push(value),
                 Flow::ParallelFor { start, end, .. } => value_stack.extend([start, end]),
@@ -44,6 +84,28 @@ impl Pass<'_> {
                 continue;
             }
             let val = &self.hir.values[id.index()];
+            if let Some(([rows, _, dst], iter)) = proof {
+                match val.operation {
+                    Operation::Index { base, index, .. }
+                        if matches!(self.hir.values[base.index()].operation, Operation::Global(g) if g==dst)
+                            && !self.hir.partition_row(index, rows, iter) =>
+                    {
+                        self.diagnostics.push(Diagnostic::new(
+                            "E315",
+                            val.span,
+                            "destination indices must use rows[iteration][lane]",
+                        ))
+                    }
+                    Operation::Unary(crate::syntax::ast::Unary::BorrowMut, arg) if frozen(arg) => {
+                        self.diagnostics.push(Diagnostic::new(
+                            "E315",
+                            val.span,
+                            "partition tables are immutable",
+                        ))
+                    }
+                    _ => {}
+                }
+            }
             match &val.operation {
                 Operation::Call(callee, args) => {
                     calls.push((*callee, val.span));
@@ -110,6 +172,7 @@ impl Pass<'_> {
                     | EffectKind::Print
                     | EffectKind::ChangedQuery(_)
                     | EffectKind::EngineInput => true,
+                    EffectKind::Access(path, _) if matches!(self.out.accesses[path.index()].root, AccessRoot::Global(id) if proof.is_some_and(|([_,_,dst],_)| id==dst)) => true,
                     EffectKind::Access(path, AccessMode::Write) => !matches!(
                         self.out.accesses[path.index()].root,
                         AccessRoot::Parameter(_) | AccessRoot::Local(_)

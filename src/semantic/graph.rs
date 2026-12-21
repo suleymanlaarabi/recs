@@ -298,8 +298,15 @@ impl Item {
                     pending.extend([Self::Expr(condition), Self::Block(body)])
                 }
                 Stmt::ParallelFor {
-                    start, end, body, ..
-                } => pending.extend([Self::Expr(start), Self::Expr(end), Self::Block(body)]),
+                    start,
+                    end,
+                    body,
+                    partition,
+                    ..
+                } => {
+                    pending.extend(partition.into_iter().flatten().map(Self::Expr));
+                    pending.extend([Self::Expr(start), Self::Expr(end), Self::Block(body)]);
+                }
                 Stmt::Match {
                     scrutinee, arms, ..
                 } => {

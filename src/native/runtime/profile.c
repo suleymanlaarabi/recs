@@ -204,6 +204,21 @@ static void write_counts(FILE *file, const uint64_t counts[METRICS])
     fputc('}', file);
 }
 
+static struct {
+    uint64_t builds, maintenance, idle, depth, writers, slots;
+} partitions[STAGES];
+
+API void recs_profile_partition(uint64_t built, uint64_t cost, uint64_t idle,
+                                uint64_t depth, uint64_t writers, uint64_t slots)
+{
+    partitions[stage].builds = add(partitions[stage].builds, built);
+    partitions[stage].maintenance = add(partitions[stage].maintenance, cost);
+    partitions[stage].idle = add(partitions[stage].idle, idle);
+    if (partitions[stage].depth < depth) partitions[stage].depth = depth;
+    partitions[stage].writers = add(partitions[stage].writers, writers);
+    partitions[stage].slots = add(partitions[stage].slots, slots);
+}
+
 API int recs_profile_write(void)
 {
     static const char *const stages[] = {"startup", "warmup", "steady", "shutdown"};
@@ -219,6 +234,12 @@ API int recs_profile_write(void)
     for (stage = 0; stage < STAGES; ++stage) {
         fprintf(file, "%s\"%s\":{\"counts\":", stage ? "," : "", stages[stage]);
         write_counts(file, metrics[stage]);
+        if (partitions[stage].slots)
+            fprintf(file, ",\"partition\":{\"builds\":%" PRIu64 ",\"maintenance_ns\":%" PRIu64
+                    ",\"idle_ns\":%" PRIu64 ",\"max_chain\":%" PRIu64
+                    ",\"writers\":%" PRIu64 ",\"slots\":%" PRIu64 "}",
+                    partitions[stage].builds, partitions[stage].maintenance, partitions[stage].idle,
+                    partitions[stage].depth, partitions[stage].writers, partitions[stage].slots);
         fputs(",\"series\":[", file);
         const char *separator = "";
         for (uint32_t i = 0; i < series_count; ++i) {

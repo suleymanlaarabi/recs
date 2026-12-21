@@ -66,8 +66,18 @@ impl Verify<'_, '_> {
                 }
                 Flow::QueryNext { query, locals, .. } => self.query_locals(at, *query, locals)?,
                 Flow::ParallelFor {
-                    index, start, end, ..
+                    index,
+                    start,
+                    end,
+                    partition,
+                    ..
                 } => {
+                    if let Some(args) = partition {
+                        at.check(
+                            hir.partition_shape(*args).is_some(),
+                            "invalid partition buffers",
+                        )?;
+                    }
                     let local = at.get(&hir.locals, index.index())?;
                     at.check(
                         local.ty == crate::ir::U32 && matches!(local.origin, Origin::Owned),

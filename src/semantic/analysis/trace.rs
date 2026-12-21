@@ -185,7 +185,15 @@ impl Pass<'_> {
                 }
             }
             Flow::QueryStart { query, .. } => self.scan(owner, query, site),
-            Flow::ParallelFor { start, end, .. } => {
+            Flow::ParallelFor {
+                start,
+                end,
+                partition,
+                ..
+            } => {
+                for arg in partition.into_iter().flatten() {
+                    value(self, arg, AccessMode::Read);
+                }
                 value(self, start, AccessMode::Read);
                 value(self, end, AccessMode::Read);
             }

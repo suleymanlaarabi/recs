@@ -654,6 +654,7 @@ impl Checker<'_, '_> {
                 }
             }
             Stmt::ParallelFor {
+                partition,
                 index,
                 start,
                 end,
@@ -665,6 +666,15 @@ impl Checker<'_, '_> {
                 let end = self.owned(end, Some(U32), false);
                 let ev = self.get(end);
                 self.require(ev.span, ev.ty, U32);
+                if self.parallel_depth > 0 {
+                    self.error("E315", span, "parallel loops cannot nest");
+                }
+                let partition = partition.map(|args| args.map(|arg| self.typed(arg, None)));
+                if let Some(args) = partition
+                    && self.hir.partition_shape(args).is_none()
+                {
+                    self.error("E315",span,"partition requires distinct global buffers of [u32; W], u32 and destination elements");
+                }
                 let outer_scopes = self.scope.marks.len();
                 self.scope.enter();
                 let index_local = self.bind(
@@ -694,6 +704,7 @@ impl Checker<'_, '_> {
                 self.parallel_local_floor = old_floor;
                 self.scope.leave();
                 Flow::ParallelFor {
+                    partition,
                     index: index_local,
                     start,
                     end,

@@ -862,6 +862,7 @@ impl Lower<'_, '_> {
                 Flow::End => Exit::Return(None),
                 Flow::ParallelEnd => Exit::ParallelEnd,
                 Flow::ParallelFor {
+                    partition,
                     index,
                     start,
                     end,
@@ -870,9 +871,12 @@ impl Lower<'_, '_> {
                 } => {
                     let start = self.value(start, code);
                     let end = self.value(end, code);
-                    let (body_flows, captures, claims) = self.analyze_parallel(index, body);
+                    let partition = partition.and_then(|args| self.hir.partition_shape(args));
+                    let (body_flows, captures, claims) =
+                        self.analyze_parallel(index, body, partition);
                     let loop_id = self.module.parallel_loops.len();
                     self.module.parallel_loops.push(ParallelLoop {
+                        partition,
                         index,
                         captures,
                         claims,
@@ -1320,6 +1324,7 @@ impl Lower<'_, '_> {
         &self,
         index: LocalId,
         body: FlowId,
+        partition: Option<([DeclId; 3], u32)>,
     ) -> (Vec<FlowId>, Box<[LocalId]>, Box<[DeclId]>) {
         let mut body_flows = Vec::new();
         let mut seen = HashSet::new();
@@ -1473,13 +1478,35 @@ impl Lower<'_, '_> {
             if !written.contains(&global) || !matches!(receiver.ty, Type::Buffer(_)) {
                 continue;
             }
+            if let Some(([rows, ends, dst], _)) = partition
+                && global == dst
+                && !written.contains(&rows)
+                && !written.contains(&ends)
+                && self.hir.partition_row(idx, rows, index)
+            {
+                continue;
+            }
             let owner = match self.hir.values[idx.index()].operation {
                 Operation::Local(l) if l == index => None,
                 _ => match buffers::checked_owner(self.hir, idx, index) {
-                    Some((map, offset))
-                        if !written.contains(&map) && captured.contains(&offset) =>
+                    Some((map, key))
+                        if !written.contains(&map)
+                            && match key {
+                                buffers::OwnerKey::Dense(base) => captured.contains(&base),
+                                buffers::OwnerKey::Ranked {
+                                    offsets,
+                                    masks,
+                                    lower,
+                                    start,
+                                } => {
+                                    !written.contains(&offsets)
+                                        && !written.contains(&masks)
+                                        && captured.contains(&lower)
+                                        && captured.contains(&start)
+                                }
+                            } =>
                     {
-                        Some((map, offset))
+                        Some((map, key))
                     }
                     _ => {
                         claims.insert(global);

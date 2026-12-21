@@ -447,3 +447,152 @@ system S in Startup {
         );
     }
 }
+
+fn check_owner_trap(fixture: &Fixture, source: &str, code: &str) {
+    fixture.write("map.ecs", source);
+    stdout(fixture.run(&["build", "map.ecs", "--emit=llvm-ir", "-o", "map.ll"]));
+    let ir = fixture.read("map.ll");
+    assert_eq!(
+        ir.contains("call void @recs_claims_check"),
+        code == "N105",
+        "{source}"
+    );
+    let output = fixture.run(&["run", "map.ecs", "-O3", "--ticks", "0"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains(code),
+        "{source}\n{error}"
+    );
+}
+
+#[test]
+fn reverse_map_requires_one_immutable_owner_for_every_access() {
+    let fixture = Fixture::new("reverse-map");
+    let source = r#"
+const END: u32 = 4294967295;
+mut owners: Buffer<u32> = [];
+mut others: Buffer<u32> = [];
+mut dst: Buffer<u32> = [];
+system Run in Startup {
+    owners.push(0);
+    owners.push(1);
+    others.push(1);
+    dst.push(0);
+    let base = 0u32;
+    let second = 1u32;
+    parallel for k in 0..2 {
+        let row = 0u32;
+        if k == 0 {
+            dst[if owners[base + row] == k { row } else { END }] = 1;
+        } else {
+            dst[if LOOKUP == k { row } else { END }] = 2;
+        }
+    }
+}
+"#;
+    for (lookup, code) in [
+        ("owners[base + row]", "N111"),
+        ("others[base + row]", "N105"),
+        ("owners[second + row]", "N105"),
+        ("owners[base + k]", "N105"),
+    ] {
+        check_owner_trap(&fixture, &source.replace("LOOKUP", lookup), code);
+    }
+    let dense = source.replace("LOOKUP", "owners[base + row]");
+    let overflow = dense
+        .replace("let base = 0u32", "let base = END")
+        .replace("let row = 0u32", "let row = 1u32");
+    check_owner_trap(&fixture, &overflow, "N101");
+    let mutable = dense.replace("const END: u32 = 4294967295", "mut END: u32 = 0");
+    check_owner_trap(&fixture, &mutable, "N105");
+}
+
+#[test]
+fn ranked_reverse_map_requires_identical_read_only_inputs() {
+    let fixture = Fixture::new("ranked-map");
+    let source = r#"
+mut owners: Buffer<u32> = [];
+mut offsets: Buffer<u32> = [];
+mut masks: Buffer<u64> = [];
+mut other: Buffer<u64> = [];
+mut dst: Buffer<u32> = [];
+system Run in Startup {
+    owners.push(0);
+    owners.push(1);
+    offsets.push(0);
+    masks.push(0);
+    other.push(1);
+    dst.push(0);
+    let start = 3u32;
+    let lower = 1u64;
+    parallel for k in start..5 {
+        let row = 0u32;
+        if k == start {
+            dst[if owners[offsets[row] + count_ones(masks[row] & lower)] == k-start { row } else { 4294967295u32 }] = 3;
+        } else {
+            dst[if owners[offsets[row] + count_ones(MAP[row] & lower)] == k-start { row } else { 4294967295u32 }] = 4;
+        }
+    }
+}
+"#;
+    for (map, code) in [("masks", "N111"), ("other", "N105")] {
+        check_owner_trap(&fixture, &source.replace("MAP", map), code);
+    }
+    let overflow = source
+        .replace("MAP", "masks")
+        .replace("offsets.push(0)", "offsets.push(4294967295)")
+        .replace("masks.push(0)", "masks.push(1)");
+    check_owner_trap(&fixture, &overflow, "N101");
+}
+
+#[test]
+fn partitions_validate_membership_and_order_shared_rows() {
+    let fixture = Fixture::new("partition");
+    let source = r#"
+mut rows: Buffer<[u32; 2]> = [];
+mut ends: Buffer<u32> = [];
+mut dst: Buffer<u32> = [];
+fn peek() -> u32 { return dst[0]; }
+fn sweep() {
+    parallel for i in 0..rows.count partition(rows,ends,dst) {
+        dst[rows[i][0]] = dst[rows[i][0]] * 3 + i;
+    }
+}
+system Test in Startup {
+    mut k: u32 = 0;
+    while k < 128 {
+        dst.push(0);
+        rows.push([k,4294967295u32]);
+        k += 1;
+    }
+    ends.push(128);
+    while k < 256 {
+        rows.push([255u32-k,4294967295u32]);
+        k += 1;
+    }
+    ends.push(256);
+    sweep();
+    sweep();
+    rows[128][0] = 0;
+    rows[255][0] = 127;
+    sweep();
+    println("{dst[0]} {dst[127]}");
+}
+"#;
+    fixture.write("graph.ecs", source);
+    let output = stdout(fixture.run(&["run", "graph.ecs", "-O3", "--ticks", "0"]));
+    assert_eq!(output, "23078 46446\n");
+    for (from, to, code) in [
+        ("rows[255][0] = 127;", "", "N105"),
+        ("rows[255][0] = 127;", "rows[255][0] = 128;", "N111"),
+        ("ends.push(256)", "ends.push(255)", "N111"),
+        ("dst[rows[i][0]] =", "dst[i] =", "E315"),
+        ("* 3 + i", "* 3 + peek()", "E315"),
+        ("dst[rows[i][0]] =", "rows[i][0] = i; dst[rows[i][0]] =", "E315"),
+    ] {
+        fixture.write("bad.ecs", &source.replace(from, to));
+        let out = fixture.run(&["run", "bad.ecs", "-O3", "--ticks", "0"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(code), "{to}: {error}");
+    }
+}

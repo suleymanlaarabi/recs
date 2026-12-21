@@ -242,6 +242,7 @@ impl<'a> Machine<'a> {
                     return Ok(unit());
                 }
                 Flow::ParallelFor {
+                    partition: _,
                     index,
                     start,
                     end,

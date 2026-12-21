@@ -245,6 +245,7 @@ pub(super) enum Exit {
 
 #[derive(Debug)]
 pub(super) struct ParallelLoop {
+    pub partition: Option<([DeclId; 3], u32)>,
     pub index: LocalId,
     pub captures: Box<[LocalId]>,
     pub claims: Box<[DeclId]>,

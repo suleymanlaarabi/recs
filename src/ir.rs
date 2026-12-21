@@ -415,6 +415,7 @@ pub enum Flow {
         index: LocalId,
         start: ValueId,
         end: ValueId,
+        partition: Option<[ValueId; 3]>,
         body: FlowId,
         next: FlowId,
     },
@@ -1007,6 +1008,38 @@ impl Flow {
 }
 
 impl Hir {
+    pub fn partition_shape(&self, args: [ValueId; 3]) -> Option<([DeclId; 3], u32)> {
+        let mut buffers = Vec::new();
+        for arg in args {
+            let v = self.values.get(arg.index())?;
+            let Operation::Global(id) = v.operation else {
+                return None;
+            };
+            let Type::Buffer(shape) = v.ty else {
+                return None;
+            };
+            buffers.push((id, self.arrays.get(shape.index())?.element));
+        }
+        let [(rows, Type::Array(array)), (ends, U32), (dst, _)] = buffers[..] else {
+            return None;
+        };
+        let shape = self.arrays.get(array.index())?;
+        (shape.element == U32 && shape.length > 0 && rows != ends && rows != dst && ends != dst)
+            .then_some(([rows, ends, dst], shape.length))
+    }
+
+    pub fn partition_row(&self, id: ValueId, rows: DeclId, iter: LocalId) -> bool {
+        let op = |id: ValueId| &self.values[id.index()].operation;
+        let Operation::Index { base, .. } = *op(id) else {
+            return false;
+        };
+        let Operation::Index { base, index, .. } = *op(base) else {
+            return false;
+        };
+        matches!(*op(base),Operation::Global(g) if g==rows)
+            && matches!(*op(index),Operation::Local(i) if i==iter)
+    }
+
     pub fn is_snapshot(&self, id: DeclId) -> bool {
         self.engine
             .as_ref()

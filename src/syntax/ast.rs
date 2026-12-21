@@ -467,6 +467,7 @@ pub enum Stmt {
         index: Name,
         start: ExprId,
         end: ExprId,
+        partition: Option<[ExprId; 3]>,
         body: BlockId,
     },
     Match {

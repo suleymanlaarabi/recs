@@ -277,15 +277,17 @@ fn pyramid_inlines_math_in_linked_code() {
             pair.contains(r#""parallel_claims":0"#),
             "{pair}"
         );
-        let solver = plan
-            .split_once(r#""declaration":"phySolve"},"symbol":""#)
-            .unwrap()
-            .1
-            .split('"')
-            .next()
-            .unwrap();
+        // LLVM can inline phySolve into phyStep while retaining the
+        // substep loop in phyAdvance. Inspect the surviving solver code.
         let code = machine.split_once("],\"llvm\"").unwrap().0;
-        assert!(code.contains(&format!(r#""symbol":"{solver}""#)), "{level}");
+        assert!(
+            ["phySolve", "phyAdvance"].iter().any(|name| {
+                let key = format!(r#""declaration":"{name}"}},"symbol":""#);
+                let symbol = plan.split_once(&key).unwrap().1.split('"').next().unwrap();
+                code.contains(&format!(r#""symbol":"{symbol}""#))
+            }),
+            "{level}"
+        );
         for entry in code.split("},{") {
             assert!(
                 entry.contains(r#""decoded":true,"direct_inline_calls":0,"#),
@@ -483,5 +485,93 @@ system Check in Physics after SyncPhysics {
     assert_eq!(
         stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "190", "--tick-period", "16666667ns"])),
         b"rest\nfell\n"
+    );
+}
+
+fn physics_fixture(name: &str) -> Fixture {
+    let path = std::env::temp_dir().join(format!("recs-{name}-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::create_dir(fixture.0.join("game")).unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        fixture.0.join("libs"),
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn overflow_colors_reuse_the_same_destination_row() {
+    let fixture = physics_fixture("overflow-colors");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use physique;
+hub { RigidBody: {velocity: {0,0,0.2}, gravity_scale: 0} Collider: {half: {40,0.5,0.5}} }
+for i in 0..70 {
+    PhysicsBox(at: {i as f32 - 35, -1, 0}, size: {0.5,1,1}, kind: BodyType.Static) {}
+}
+system Check in Physics after SyncPhysics {
+    println("{phyConstraints} {phyColors.count} {phyRows.count} {phyBatches.count}");
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "3",
+            "--tick-period",
+            "16666667ns",
+        ])),
+        b"70 70 70 70\n".repeat(3)
+    );
+}
+
+#[test]
+fn candidate_survives_tight_separation_and_recycled_rows() {
+    let fixture = physics_fixture("candidate");
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use physique;
+prefab Probe {
+    RigidBody: {kind: BodyType.Kinematic, position: {0.99,0,0}}
+    Collider: sphere(0.5)
+}
+probe: Probe {}
+sensor { RigidBody: {kind: BodyType.Static} Collider: {half: {0.5,0.5,0.5}, sensor: true} }
+mut step: u32 = 0;
+system Drive in Physics before StepPhysics {
+    step += 1;
+    if step == 2 { if let b = probe[RigidBody] { b.position.x = 1.01; } }
+    if step == 3 { if let b = probe[RigidBody] { b.position.x = 0.99; } }
+    if step == 4 { despawn probe; spawn Probe {}; }
+}
+system Inspect in Physics after SyncPhysics {
+    if phyManifolds.count != 1 || phyUnused.count != 0 { println("bad slot"); }
+    if (step == 2 || step == 3) && phyUpdates.count != 0 { println("unexpected search"); }
+}
+on CollisionStarted(hit) as Start in Physics after Inspect { println("start {step}"); }
+on CollisionStayed(hit) as Stay in Physics after Start { println("stay {step}"); }
+on CollisionEnded(hit) as EndContact in Physics after Stay { println("end {step}"); }
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "-O3",
+            "--ticks",
+            "5",
+            "--tick-period",
+            "16666667ns",
+        ])),
+        b"start 1\nend 2\nstart 3\nstart 4\nend 4\nstay 5\n"
     );
 }

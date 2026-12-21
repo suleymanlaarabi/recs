@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <time.h>
 
 extern __attribute__((cold, noreturn)) void recs_fail(
     const char *code, const char *location, const char *message);
@@ -268,4 +269,215 @@ void recs_claims_drop(recs_claims *claims)
     claims->stamps = NULL;
     claims->capacity = 0;
     claims->gen = 0;
+}
+
+// A partition describes all writable rows of each iteration. Only the
+// dispatcher rebuilds the plan, between joins. Keep one bounded high-water
+// cache, comparing the actual input bytes even if storage was recycled.
+typedef struct {
+    uint32_t first, end, incoming, head, last_successor, depth;
+    _Atomic uint32_t pending;
+    uint32_t next;
+} partition_block;
+
+typedef struct { uint32_t to, next; } partition_edge;
+typedef struct { uint32_t group, block; } partition_owner;
+typedef struct { _Alignas(64) _Atomic uint32_t head; uint64_t idle; } ready_queue;
+
+extern __attribute__((weak)) void recs_profile_partition(uint64_t, uint64_t, uint64_t,
+                                                          uint64_t, uint64_t, uint64_t);
+static uint64_t partition_time(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + t.tv_nsec;
+}
+
+static struct {
+    uint32_t *rows, *ends;
+    partition_owner *owners;
+    partition_block *blocks;
+    partition_edge *edges;
+    size_t slots_cap, groups_cap, owners_cap, blocks_cap;
+    uint32_t count, width, groups, length, size, parts, depth, writers;
+    recs_range_kernel body;
+    void *ctx;
+    ready_queue ready[LIMIT];
+    _Alignas(64) _Atomic uint32_t remaining;
+} plan;
+
+static void *partition_storage(void *old, size_t count, size_t stride)
+{
+    void *p = reallocarray(old, count, stride);
+    if (!p) recs_fail("N107", "partition", "partition storage capacity exhausted");
+    return p;
+}
+
+static bool build_partition(uint32_t count, const uint32_t *rows, uint32_t width,
+                            const uint32_t *ends, uint32_t groups, uint32_t length)
+{
+    size_t slots = (size_t)count * width;
+    if (slots > UINT32_MAX)
+        recs_fail("N107", "partition", "partition has too many entries");
+    if (plan.count == count && plan.width == width && plan.groups == groups &&
+        plan.length == length && !memcmp(plan.ends, ends, groups * sizeof(*ends)) &&
+        !memcmp(plan.rows, rows, slots * sizeof(*rows))) return false;
+
+    if (slots > plan.slots_cap) {
+        plan.slots_cap = slots + slots / 4;
+        plan.rows = partition_storage(plan.rows, plan.slots_cap, sizeof(*rows));
+        plan.edges = partition_storage(plan.edges, plan.slots_cap, sizeof(*plan.edges));
+    }
+    if (groups > plan.groups_cap) {
+        plan.groups_cap = groups + groups / 4ull;
+        plan.ends = partition_storage(plan.ends, plan.groups_cap, sizeof(*ends));
+    }
+    if (length > plan.owners_cap) {
+        plan.owners_cap = length + length / 4ull;
+        plan.owners = partition_storage(plan.owners, plan.owners_cap, sizeof(*plan.owners));
+    }
+    if (length) memset(plan.owners, 0, (size_t)length * sizeof(*plan.owners));
+    const uint32_t grain = 8;
+    size_t bound = (size_t)groups + count / grain;
+    if (bound > plan.blocks_cap) {
+        plan.blocks_cap = bound + bound / 4;
+        plan.blocks = partition_storage(plan.blocks, plan.blocks_cap, sizeof(*plan.blocks));
+    }
+    uint32_t first = 0, edges = 0;
+    plan.size = plan.depth = plan.writers = 0;
+    for (uint32_t g = 0; g < groups; ++g) {
+        uint32_t end = ends[g];
+        if (end <= first || end > count)
+            recs_fail("N111", "partition", "invalid group end");
+        while (first < end) {
+            uint32_t id = plan.size++;
+            partition_block *b = &plan.blocks[id];
+            b->first = first;
+            b->end = end - first > grain ? first + grain : end;
+            b->incoming = 0;
+            b->depth = 1;
+            b->head = b->last_successor = UINT32_MAX;
+            for (size_t lane = (size_t)first * width; lane < (size_t)b->end * width; ++lane) {
+                uint32_t row = rows[lane];
+                if (row == UINT32_MAX) continue;
+                if (row >= length) recs_fail("N111", "partition", "row out of bounds");
+                ++plan.writers;
+                partition_owner *prev = &plan.owners[row];
+                if (prev->group == g + 1)
+                    recs_fail("N105", "partition", "duplicate writer in group");
+                if (prev->group) {
+                    partition_block *p = &plan.blocks[prev->block];
+                    if (p->last_successor != id) {
+                        p->last_successor = id;
+                        plan.edges[edges] = (partition_edge){id, p->head};
+                        p->head = edges++;
+                        ++b->incoming;
+                        if (b->depth <= p->depth) b->depth = p->depth + 1;
+                    }
+                }
+                *prev = (partition_owner){g + 1, id};
+            }
+            if (plan.depth < b->depth) plan.depth = b->depth;
+            first = b->end;
+        }
+    }
+    if (first != count) recs_fail("N111", "partition", "incomplete group coverage");
+    memcpy(plan.rows, rows, slots * sizeof(*rows));
+    memcpy(plan.ends, ends, groups * sizeof(*ends));
+    plan.count = count;
+    plan.groups = groups;
+    plan.width = width;
+    plan.length = length;
+    return true;
+}
+
+// Each block enters a stack exactly once per dispatch. Its next link stays
+// immutable until join, so a failed steal cannot encounter a reused node.
+static void publish_block(unsigned q, uint32_t id)
+{
+    _Atomic uint32_t *head = &plan.ready[q].head;
+    uint32_t old = atomic_load_explicit(head, memory_order_relaxed);
+    do {
+        plan.blocks[id].next = old;
+    } while (!atomic_compare_exchange_weak_explicit(head, &old, id,
+                memory_order_release, memory_order_relaxed));
+}
+
+static void consume_blocks(uint32_t me, uint32_t end, void *ctx)
+{
+    (void)end;
+    (void)ctx;
+    // A briefly empty queue can precede a wide fan-out. Stay available
+    // until the last block completes, including when a slow core owns it.
+    uint64_t idle = 0, since = 0;
+    while (atomic_load_explicit(&plan.remaining, memory_order_acquire)) {
+        uint32_t id = UINT32_MAX;
+        for (unsigned i = 0; i < plan.parts; ++i) {
+            unsigned q = me + i;
+            if (q >= plan.parts) q -= plan.parts;
+            _Atomic uint32_t *head = &plan.ready[q].head;
+            id = atomic_load_explicit(head, memory_order_acquire);
+            while (id != UINT32_MAX && !atomic_compare_exchange_weak_explicit(
+                head, &id, plan.blocks[id].next, memory_order_acquire, memory_order_acquire)) {}
+            if (id != UINT32_MAX) break;
+        }
+        if (id == UINT32_MAX) {
+            if (recs_profile_partition && !since) since = partition_time();
+            cpu_pause();
+            continue;
+        }
+        if (since) {
+            idle += partition_time() - since;
+            since = 0;
+        }
+        partition_block *b = &plan.blocks[id];
+        plan.body(b->first, b->end, plan.ctx);
+        for (uint32_t e = b->head; e != UINT32_MAX; e = plan.edges[e].next) {
+            uint32_t to = plan.edges[e].to;
+            if (atomic_fetch_sub_explicit(&plan.blocks[to].pending, 1, memory_order_acq_rel) == 1)
+                publish_block(me, to);
+        }
+        atomic_fetch_sub_explicit(&plan.remaining, 1, memory_order_release);
+    }
+    if (recs_profile_partition)
+        plan.ready[me].idle = idle + (since ? partition_time() - since : 0);
+}
+
+void recs_parallel_partition(recs_range_kernel body, uint32_t start, uint32_t end,
+    void *ctx, const uint32_t *rows, uint32_t count, uint32_t width,
+    const uint32_t *ends, uint32_t groups, uint32_t length)
+{
+    if (start || end != count || (!count != !groups))
+        recs_fail("N111", "partition", "range does not cover partition");
+    if (!count) return;
+    if (in_worker) recs_fail("N105", "partition", "nested partition");
+    uint64_t start_ns = recs_profile_partition ? partition_time() : 0;
+    bool rebuilt = build_partition(count, rows, width, ends, groups, length);
+    uint64_t cost = recs_profile_partition ? partition_time() - start_ns : 0;
+    unsigned parts = count / 32;
+    if (parts < 2 || plan.size == plan.depth) {
+        body(0, count, ctx);
+        if (recs_profile_partition)
+            recs_profile_partition(rebuilt, cost, 0, plan.depth, plan.writers, (uint64_t)count * width);
+        return;
+    }
+    ensure_workers(parts);
+    plan.parts = parts < threads ? parts : threads;
+    plan.body = body;
+    plan.ctx = ctx;
+    for (unsigned q = 0; q < plan.parts; ++q)
+        atomic_store_explicit(&plan.ready[q].head, UINT32_MAX, memory_order_relaxed);
+    unsigned q = 0;
+    for (uint32_t i = plan.size; i-- > 0;) {
+        partition_block *b = &plan.blocks[i];
+        atomic_store_explicit(&b->pending, b->incoming, memory_order_relaxed);
+        if (!b->incoming) publish_block(q++ % plan.parts, i);
+    }
+    atomic_store_explicit(&plan.remaining, plan.size, memory_order_relaxed);
+    recs_parallel_range(consume_blocks, 0, plan.parts, 1, NULL);
+    if (recs_profile_partition) {
+        uint64_t idle = 0;
+        for (unsigned i = 0; i < plan.parts; ++i) idle += plan.ready[i].idle;
+        recs_profile_partition(rebuilt, cost, idle, plan.depth, plan.writers, (uint64_t)count * width);
+    }
 }

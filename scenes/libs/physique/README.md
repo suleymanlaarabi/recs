@@ -58,7 +58,10 @@ crate {
 
 A four-way AABB tree tests four child bounds together. Workers search
 updated leaves and refresh changed pairs. The main thread publishes results
-in a fixed order. Compact candidate records point into stable contact slots.
+in a fixed order. Each leaf links to all its fat-box neighbours, including separated pairs.
+A dirty bit per candidate deduplicates work from both endpoints. Separate
+touching and active bits preserve event delivery while bodies sleep.
+Island roots keep circular member lists so cuts revisit only affected islands.
 Box faces retain local anchors on both bodies. Partial faces also track
 relative rotation so a box pivoting about an edge gets a new contact patch
 when another corner reaches the surface. Sensors use exact overlap tests.
@@ -85,9 +88,13 @@ failed attempts and accepted manifolds for the step.
 Soft Step runs four substeps per detection pass. Each substep applies forces,
 warm starts the contacts, solves damped constraints, advances poses and
 relaxes velocities. Each color groups independent contacts into eight-lane
-packets by point count and body type. A reverse map checks which packet
-owns each dynamic body. Static and kinematic supports are read-only.
-Unchanged packets can retain their Jacobians and impulses between ticks.
+packets by point count and writable endpoints. Bins retain full pages and
+one partial tail. Deleting a contact fills its lane from the tail and repairs
+the reverse lookup. Each changed lane refreshes its Jacobians and impulses.
+The partition lists two rows per lane, with sentinels for static, kinematic,
+sleeping and unused endpoints. A block depends on the previous block for
+each writable row. The same validated graph serves all nine passes until
+membership, group ends or destination length changes.
 Removing a dynamic edge marks its island for reconnection.
 
 When the entire world sleeps, RECS change queries watch for body and collider

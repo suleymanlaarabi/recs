@@ -73,13 +73,13 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local load: PhyLoad = PhyLoad {};
     local leaf: u32 = PHY_END;
     local colors: u64 = 0;
-    local split: bool = false;
-    local join: bool = false;
+    local join: u64 = 0;
     local previous: Vec3 = Vec3 {};
     local orientation: Quat = Quat {};
     local acceleration: Vec3 = Vec3 {};
     local turn: Quat = Quat {};
     local ready: bool = false;
+    local material: bool = false;
     local edited: bool = false;
     local moved: bool = false;
     local bounds: PhyBox = PhyBox {};
@@ -99,7 +99,6 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local saved: Motion = Motion {};
     local replay: PhyReplayCost = PhyReplayCost {};
     local quiet: u32 = 0;
-    local head: u32 = PHY_END;
     local pairHead: u32 = PHY_END;
 }
 mut bodyCount: u32 = 0;
@@ -143,6 +142,7 @@ fn phyInclude(i: u32) {
     if Bodies.active[i] == PHY_END {
         Bodies.active[i] = phyAwake.count;
         phyAwake.push(i);
+        if Bodies.incident[i] != PHY_END { phyLayoutDirty = true; phyActivateLinks(i); }
     }
 }
 fn phyExclude(i: u32) {
@@ -166,6 +166,7 @@ system StepPhysics in Physics {
     while phyMotion.count < bodyCount { phyMotion.push(Motion {}); }
     // Query locals follow entity swaps. Rebuild only the external row indices.
     if structural || globalWake {
+        phyLayoutDirty = true;
         phyAwake.clear();
         mut i: u32 = 0;
         while i < bodyCount {
@@ -260,9 +261,9 @@ fn phyStep(dt: f32, departed: bool, globalWake: bool) {
 
                 let movedSupport = moved || (inv == 0 && dot(m.v, m.v) + dot(m.w, m.w) > 0);
                 Bodies.moved[row] = movedSupport;
-                Bodies.edited[row] = moved;
-
-                Bodies.refresh[row] = moved || !sameInput;
+                Bodies.material[row] = old.inv != inv || old.c.friction != c.friction || old.c.restitution != c.restitution;
+                Bodies.edited[row] = !ready || shapeChanged || old.c.sensor != c.sensor || (old.inv > 0) != (inv > 0);
+                Bodies.refresh[row] = Bodies.edited[row] || !sameInput;
                 let fixed = inv == 0 && !c.sensor;
                 Bodies.reinsert[row] = Bodies.fixed[row] != fixed || shapeChanged;
                 Bodies.fixed[row] = fixed;
@@ -318,6 +319,7 @@ fn phyStep(dt: f32, departed: bool, globalWake: bool) {
         }
         Bodies.lost[i] = false;
         Bodies.moved[i] = false;
+        Bodies.material[i] = false;
         Bodies.edited[i] = false;
         Bodies.refresh[i] = false;
         Bodies.translated[i] = false;

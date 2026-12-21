@@ -58,8 +58,22 @@ impl<T: TokenStream> Parser<'_, T> {
                 let start = self.header_expr(false)?;
                 self.require(Kind::DotDot, "expected .. in the parallel loop range")?;
                 let end = self.header_expr(false)?;
+                let partition = if self.word("partition") {
+                    self.bump();
+                    self.require(Kind::LParen, "expected ( after partition")?;
+                    let rows = self.expr()?;
+                    self.require(Kind::Comma, "expected group ends")?;
+                    let ends = self.expr()?;
+                    self.require(Kind::Comma, "expected destination")?;
+                    let dst = self.expr()?;
+                    self.require(Kind::RParen, "expected ) after destination")?;
+                    Some([rows, ends, dst])
+                } else {
+                    None
+                };
                 let body = self.block()?;
                 Stmt::ParallelFor {
+                    partition,
                     index,
                     start,
                     end,

@@ -626,7 +626,7 @@ impl<'a> Verifier<'a, '_> {
                             && self.take(end)? == crate::ir::U32
                             && matches!(
                                 hir.flows[block.origin.index()].kind,
-                                Flow::ParallelFor { index, .. } if index == ploop.index
+                                Flow::ParallelFor { index, partition, .. } if index == ploop.index && partition.and_then(|args| hir.partition_shape(args)) == ploop.partition
                             ),
                         "parallel for origin",
                     )?;

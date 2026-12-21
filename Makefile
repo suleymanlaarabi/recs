@@ -20,13 +20,14 @@ ZED_SOURCE := editors/zed
 ZED_WASM_BUILD := $(CURDIR)/target/zed-extension-rust
 RECS_GRAMMAR := editors/tree-sitter-recs/src
 
-.PHONY: help check test scene install-zed lsp
+.PHONY: help check test scene bench-pyramid install-zed lsp
 
 help:
 	@printf '%s\n' \
 		'make check          Check compiler and LSP compilation' \
 		'make test           Full test suite (release)' \
 		'make scene          Run the Port Soleil demo scene' \
+		'make bench-pyramid  Profile the scripted Pyramid collapse (MODE=window for frame intervals)' \
 		'make lsp            Build the language server (target/release/recs-lsp)' \
 		'make install-zed    Build and install the RECS extension and language server for Zed'
 
@@ -38,6 +39,11 @@ test:
 
 scene:
 	cargo run --release -- run scenes/port-soleil/main.ecs -O3
+
+MODE ?= headless
+bench-pyramid:
+	cargo build --release --bin recs
+	python3 tools/recs-perf.py pyramid --mode "$(MODE)" $(BENCH_ARGS)
 
 lsp:
 	cargo build --locked --release -p recs-lsp

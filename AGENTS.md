@@ -13,7 +13,9 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 | `src/main.rs` | CLI: `recs check`, `recs build`, `recs run` |
 | `lsp/`, `editors/` | Language server, Tree-sitter grammar and Zed extension |
 | `examples/`, `scenes/port-soleil/` | Small programs and the demo scene |
-| `docs/rfc.md`, `docs/roadmap.md` | Language specification, implementation status |
+| `docs/rfc.md` | Language specification |
+| [Development guide](docs/development.md) | Focused checks by subsystem and resuming interrupted work |
+| [Performance guide](docs/performance.md) | Profiling, compiled plans and comparable measurements |
 
 ## Working
 
@@ -21,3 +23,5 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 - Write in English. Update the RFC when the language contract changes.
 - One implementation per behavior: no toggles, experimental modes or compatibility paths.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
+- Start at the affected symbols. Reuse existing tests, diagnostics and measurements. Choose the smallest check that exercises the changed behavior.
+- Track the requested outcomes and finish every unblocked item. When a task may span sessions, record what works, what was verified and the next action in the existing plan or session handoff.

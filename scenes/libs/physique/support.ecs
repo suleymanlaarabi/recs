@@ -402,14 +402,19 @@ fn phyWakeLoads(provisional: bool) {
 struct PhyReplayCost(generation: u64 = 0, total: u32 = 0, spent: u64 = 0)
 fn phyExpand(start: u32) {
     mut k: u32 = 0;
-    while phyRetries == 1 && k < phyActivePairs.count {
-        let slot = phyActivePairs[k];
-        let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
-        let root = phyTree[phyRoot(Bodies.leaf[row])].row;
-        if Bodies.replay[root].generation != phyGeneration {
-            Bodies.replay[root] = PhyReplayCost {phyGeneration};
+    while phyRetries == 1 && k < phyPairWork.count {
+        mut mask = phyPairWork[k].touching;
+        while mask != 0 {
+            let slot = phyOrder[k*64 + trailing_zeros(mask)];
+            mask &= mask-1;
+            if !phyManifolds[slot].responds { continue; }
+            let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
+            let root = phyTree[phyRoot(Bodies.leaf[row])].row;
+            if Bodies.replay[root].generation != phyGeneration {
+                Bodies.replay[root] = PhyReplayCost {phyGeneration};
+            }
+            Bodies.replay[root].total += 1;
         }
-        Bodies.replay[root].total += 1;
         k += 1;
     }
     k = 0;

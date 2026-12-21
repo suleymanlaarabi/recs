@@ -415,6 +415,17 @@ fn reserved_push(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnerKey {
+    Dense(LocalId),
+    Ranked {
+        offsets: DeclId,
+        masks: DeclId,
+        lower: LocalId,
+        start: LocalId,
+    },
+}
+
 // buf[if owners[base + row] == iter { row } else { u32::MAX }]
 // The false arm always fails the ordinary bounds check. Two successful
 // accesses to the same row therefore have the same iteration number.
@@ -422,7 +433,7 @@ pub(super) fn checked_owner(
     hir: &crate::ir::Hir,
     idx: crate::ir::ValueId,
     iter: LocalId,
-) -> Option<(DeclId, LocalId)> {
+) -> Option<(DeclId, OwnerKey)> {
     use crate::ir::{Operation::*, ValueId};
     let op = |v: ValueId| &hir.values[v.index()].operation;
     let ShortCircuit {
@@ -444,15 +455,56 @@ pub(super) fn checked_owner(
     let Binary(crate::syntax::ast::Binary::Add, offset, key) = *op(index) else {
         return None;
     };
-    let (Local(start), Local(row)) = (op(offset), op(key)) else {
-        return None;
+    let Local(row) = *op(right) else { return None };
+    let lookup = match (op(offset), op(key), op(owner)) {
+        (Local(start), Local(r), Local(i)) if *r == row && *i == iter => OwnerKey::Dense(*start),
+        // A compressed reverse map uses a row's prefix and the rank of the
+        // selected bit. Equal rows must compute identical addresses. Checked
+        // subtraction of a captured start is injective on successful iterations.
+        (
+            Index { .. },
+            Builtin(crate::ir::Builtin::CountOnes, args),
+            Binary(crate::syntax::ast::Binary::Subtract, i, start),
+        ) => {
+            let at_row = |v| {
+                let Index { base, index, .. } = *op(v) else {
+                    return None;
+                };
+                let Global(id) = *op(base) else { return None };
+                matches!(*op(index), Local(r) if r == row).then_some(id)
+            };
+            let mask = hir.operands[args.start as usize];
+            let Binary(crate::syntax::ast::Binary::BitAnd, masks, lower) = *op(mask) else {
+                return None;
+            };
+            let (Local(i), Local(start), Local(lower)) = (op(*i), op(*start), op(lower)) else {
+                return None;
+            };
+            if *i != iter {
+                return None;
+            }
+            OwnerKey::Ranked {
+                offsets: at_row(offset)?,
+                masks: at_row(masks)?,
+                lower: *lower,
+                start: *start,
+            }
+        }
+        _ => return None,
     };
-    if matches!(*op(owner), Local(i) if i == iter)
-        && matches!(*op(right), Local(r) if r == *row)
-        && matches!(*op(other), Literal(Constant::Int(4294967295)))
-    {
-        Some((map, *start))
-    } else {
-        None
-    }
+    // Inspect the sentinel without rewriting the index. The checked addition,
+    // map lookup and destination bounds check still execute in source order.
+    let sentinel = match op(other) {
+        Literal(value) => value,
+        Global(id)
+            if matches!(
+                hir.declaration_info[id.index()].kind,
+                crate::ir::DeclarationKind::Global { mutable: false }
+            ) =>
+        {
+            &hir.constants[hir.declarations[id.index()].initial_value?.index()]
+        }
+        _ => return None,
+    };
+    matches!(sentinel, Constant::Int(4294967295)).then_some((map, lookup))
 }

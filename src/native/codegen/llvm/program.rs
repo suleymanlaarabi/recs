@@ -134,9 +134,18 @@ impl Gen<'_> {
                 &[("stamps", PVOID), ("capacity", U32), ("gen", U32)],
             );
             let pclaims = self.ptr(claims);
+            self.runtime(
+                "recs_parallel_partition",
+                VOID,
+                &[PVOID, U32, U32, PVOID, PVOID, U32, U32, PVOID, U32, U32],
+            );
             self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
             self.runtime("recs_claims_begin", U64, &[pclaims, U32]);
-            self.runtime("recs_claims_check", VOID, &[pclaims, U32, U64, U32, U32, PCHAR]);
+            self.runtime(
+                "recs_claims_check",
+                VOID,
+                &[pclaims, U32, U64, U32, U32, PCHAR],
+            );
             self.runtime("recs_claims_drop", VOID, &[pclaims]);
         }
     }
@@ -702,82 +711,111 @@ impl Gen<'_> {
         if field_specs.is_empty() {
             field_specs.push(("empty".into(), U8));
         }
-        let field_refs: Vec<(&str, Ty)> = field_specs
-            .iter()
-            .map(|(n, t)| (n.as_str(), *t))
-            .collect();
+        let field_refs: Vec<(&str, Ty)> =
+            field_specs.iter().map(|(n, t)| (n.as_str(), *t)).collect();
         let ctx_name = format!("recs_pfor_ctx_{fn_index}_{loop_id}");
         let ctx_ty = self.struct_ty(&ctx_name, &field_refs);
         let pctx_ty = self.ptr(ctx_ty);
 
-        let worker_name = format!("recs_pfor_{fn_index}_{loop_id}");
-        self.func(&worker_name, VOID, &[U32, U32, PVOID], 0);
+        // A callback through the worker pool hides constant arguments from
+        // LLVM. Specialize one small by-value enum at dispatch so its branches
+        // fold inside the loop, even when the caller has been inlined.
+        let mode = captures.iter().find_map(|cap| {
+            let i = cap.index();
+            let Type::Enum(id) = self.module.local_types[i] else {
+                return None;
+            };
+            let count = self.module.enum_variants[id.index()].len();
+            (ploop.partition.is_some()
+                && function.parameters.contains(&(i as u32))
+                && self.module.storage[i] == Storage::Value
+                && (2..=4).contains(&count))
+            .then_some((i, count))
+        });
+        let mut worker = None;
         let captured_set: std::collections::BTreeSet<usize> =
             captures.iter().map(|l| l.index()).collect();
         let prev_done = self.parallel_done.take();
         let prev_profile = self.profile_function;
         self.profile_function = false;
-        self.define(&worker_name, &["first", "end", "raw_ctx"], |g| {
-            let ctx = g.cast(g.get("raw_ctx"), pctx_ty);
-            for &cap in captures.iter() {
-                let p = g.load(g.arrow(ctx, &format!("cap_{}", cap.index())));
-                let ty = g.pointee(p.t);
-                g.bind_place(&format!("l{}", cap.index()), L::new(p.v, ty));
-            }
-            for &id in claims.iter() {
-                let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
-                g.let_(&format!("pgen_{}", id.index()), epoch);
-            }
-            let inputs = function.parameters.len()
-                + usize::from(g.module.host.handlers.contains_key(&fn_index));
-            for local in function.locals.iter().skip(inputs) {
-                let li = local.index();
-                if captured_set.contains(&li) {
-                    continue;
+        for variant in 0..mode.map_or(1, |(_, count)| count) {
+            let worker_name = format!("recs_pfor_{fn_index}_{loop_id}_{variant}");
+            self.func(&worker_name, VOID, &[U32, U32, PVOID], 0);
+            self.define(&worker_name, &["first", "end", "raw_ctx"], |g| {
+                let ctx = g.cast(g.get("raw_ctx"), pctx_ty);
+                for &cap in captures.iter() {
+                    if mode.is_some_and(|(i, _)| i == cap.index()) {
+                        let local = g.local(&format!("l{}", cap.index()), U8);
+                        g.assign(local, g.u8(variant as u64));
+                        continue;
+                    }
+                    let p = g.load(g.arrow(ctx, &format!("cap_{}", cap.index())));
+                    let ty = g.pointee(p.t);
+                    g.bind_place(&format!("l{}", cap.index()), L::new(p.v, ty));
                 }
-                if g.module.world_use.shared_slots.get(local) == Some(local) {
-                    let slot = g.named("recs_slot");
-                    let ty = g.ptr(slot);
-                    g.local(&format!("slot_{li}"), ty);
+                for &id in claims.iter() {
+                    let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
+                    g.let_(&format!("pgen_{}", id.index()), epoch);
                 }
-                if g.module.world_use.point_fields.contains_key(local) {
-                    g.local(&format!("l{li}"), U32);
-                    continue;
+                let inputs = function.parameters.len()
+                    + usize::from(g.module.host.handlers.contains_key(&fn_index));
+                for local in function.locals.iter().skip(inputs) {
+                    let li = local.index();
+                    if captured_set.contains(&li) {
+                        continue;
+                    }
+                    if g.module.world_use.shared_slots.get(local) == Some(local) {
+                        let slot = g.named("recs_slot");
+                        let ty = g.ptr(slot);
+                        g.local(&format!("slot_{li}"), ty);
+                    }
+                    if g.module.world_use.point_fields.contains_key(local) {
+                        g.local(&format!("l{li}"), U32);
+                        continue;
+                    }
+                    if g.module.world_use.field_scan(*local).is_some() {
+                        continue;
+                    }
+                    if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
+                        continue;
+                    }
+                    let ty = g.module.local_types[li];
+                    let mut storage = g.module.storage[li];
+                    if storage == Storage::Exclusive
+                        && let Type::Record(component) = ty
+                        && g.module.world_use.read_only(component)
+                    {
+                        storage = Storage::Shared;
+                    }
+                    let ty = g.declaration(ty, storage);
+                    g.local(&format!("l{li}"), ty);
                 }
-                if g.module.world_use.field_scan(*local).is_some() {
-                    continue;
-                }
-                if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
-                    continue;
-                }
-                let ty = g.module.local_types[li];
-                let mut storage = g.module.storage[li];
-                if storage == Storage::Exclusive
-                    && let Type::Record(component) = ty
-                    && g.module.world_use.read_only(component)
-                {
-                    storage = Storage::Shared;
-                }
-                let ty = g.declaration(ty, storage);
-                g.local(&format!("l{li}"), ty);
-            }
-            g.temps(function.temps.clone());
-            let done_label = format!("pfor_done_{loop_id}");
-            g.parallel_done = Some(done_label.clone());
-            let first = g.get("first");
-            let end = g.get("end");
-            g.range("pfor_iter", U32, first, end, |g| {
-                let iter_val = g.get("pfor_iter");
-                g.assign(g.lp(index_local.index()), iter_val);
-                g.goto(&format!("b{}", body.0));
-                for (pos, &b) in body_blocks.iter().enumerate() {
-                    g.label(&format!("b{}", b.0));
-                    let fallthrough = body_blocks.get(pos + 1).copied();
-                    g.emit_block(b, result, fallthrough, None);
-                }
-                g.label(&done_label);
+                g.temps(function.temps.clone());
+                let done_label = format!("pfor_done_{loop_id}");
+                g.parallel_done = Some(done_label.clone());
+                let first = g.get("first");
+                let end = g.get("end");
+                g.range("pfor_iter", U32, first, end, |g| {
+                    let iter_val = g.get("pfor_iter");
+                    g.assign(g.lp(index_local.index()), iter_val);
+                    g.goto(&format!("b{}", body.0));
+                    for (pos, &b) in body_blocks.iter().enumerate() {
+                        g.label(&format!("b{}", b.0));
+                        let fallthrough = body_blocks.get(pos + 1).copied();
+                        g.emit_block(b, result, fallthrough, None);
+                    }
+                    g.label(&done_label);
+                });
             });
-        });
+            let addr = self.fn_addr(&worker_name);
+            worker = Some(match (mode, worker) {
+                (Some((i, _)), Some(prev)) => {
+                    let hit = self.eq(self.load(self.lp(i)), self.u8(variant as u64));
+                    self.select(hit, addr, prev)
+                }
+                _ => addr,
+            });
+        }
         self.parallel_done = prev_done;
         self.profile_function = prev_profile;
 
@@ -801,10 +839,37 @@ impl Gen<'_> {
         let e = self.tv(end);
         let ctx_ptr = self.addr(ctx);
         let raw_ctx = self.cast(ctx_ptr, PVOID);
-        self.call(
-            "recs_parallel_range",
-            &[self.fn_addr(&worker_name), s, e, self.u32(if claims.is_empty() { 16 } else { 48 }), raw_ctx],
-        );
+        if let Some(([rows, ends, dst], width)) = ploop.partition {
+            let buffer = |id: crate::syntax::ast::DeclId| self.g(&format!("g{}", id.index()));
+            let data = |id| self.cast(self.load(self.member(buffer(id), "base")), PVOID);
+            let count = |id| self.load(self.member(buffer(id), "count"));
+            self.call(
+                "recs_parallel_partition",
+                &[
+                    worker.unwrap(),
+                    s,
+                    e,
+                    raw_ctx,
+                    data(rows),
+                    count(rows),
+                    self.u32(width.into()),
+                    data(ends),
+                    count(ends),
+                    count(dst),
+                ],
+            );
+        } else {
+            self.call(
+                "recs_parallel_range",
+                &[
+                    worker.unwrap(),
+                    s,
+                    e,
+                    self.u32(if claims.is_empty() { 16 } else { 48 }),
+                    raw_ctx,
+                ],
+            );
+        }
         self.goto(&format!("b{}", next.0));
     }
 
