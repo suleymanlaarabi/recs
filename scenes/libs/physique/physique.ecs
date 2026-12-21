@@ -55,6 +55,7 @@ mut gravity = Vec3 {0, -9.81, 0};
 mut physicsSpeed: f32 = 1;
 const PHY_PERIOD = 16666667ns;
 const PHY_STEPS: u32 = 4;
+const PHY_REST_SPEED2: f32 = 0.0009; // 3 cm/s at the body extremities
 phase Physics every 16666667ns after Update
 
 const PHY_END: u32 = 4294967295;
@@ -83,15 +84,23 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local moved: bool = false;
     local bounds: PhyBox = PhyBox {};
     local fixed: bool = false;
+    local translated: bool = false;
     local refresh: bool = false;
     local reinsert: bool = false;
     local gravityScale: f32 = 0;
     local boundsRotation: Quat = Quat {};
+    // A settled body carries its own contact reactions across local wakes.
+    local settled: bool = false;
+    local cluster: u32 = 0;
+    local reserve: f32 = 0;
+    local frontier: bool = false;
+    local residual: Motion = Motion {};
     local quiet: u32 = 0;
     local head: u32 = PHY_END;
     local pairHead: u32 = PHY_END;
     local rest: u32 = 60;
     local anchored: bool = false;
+    local supported: bool = false;
 }
 mut bodyCount: u32 = 0;
 mut phyDepartures = false;
@@ -128,6 +137,7 @@ query PhyBodyEdits(body: changed RigidBody, collider: Collider)
 query PhyShapeEdits(body: RigidBody, collider: changed Collider)
 mut phyIdle = false;
 
+mut phyOldDt: f32 = 0;
 system StepPhysics in Physics {
     mut run = !phyIdle || phyDepartures || bodyCount != Bodies.count;
     if !run {
@@ -135,12 +145,14 @@ system StepPhysics in Physics {
         for body, shape in PhyShapeEdits { run = true; break; }
     }
     let dg = gravity - phyOldGravity;
-    if run || dot(dg, dg) > 0 { phyStep(time.step.seconds() as f32 * clamp(physicsSpeed, 0.1, 1)); }
+    let dt = time.step.seconds() as f32 * clamp(physicsSpeed, 0.1, 1);
+    if run || dot(dg, dg) > 0 || dt != phyOldDt { phyStep(dt); }
 }
 fn phyStep(dt: f32) {
     phyIdle = true;
     let dg = gravity - phyOldGravity;
-    let globalWake = dot(dg, dg) > 0;
+    let globalWake = dot(dg, dg) > 0 || dt != phyOldDt;
+    phyOldDt = dt;
     phyOldGravity = gravity;
     let departed = phyDepartures;
     let hStep = dt / PHY_STEPS as f32;
@@ -170,6 +182,8 @@ fn phyStep(dt: f32) {
         let sameInput = ready && phySameRotation(Bodies.inputRotation[row], b.rotation);
         let q = if sameInput { Bodies.boundsRotation[row] } else { phyUnit(b.rotation) };
         if !sameInput { Bodies.inputRotation[row] = b.rotation; }
+        let travel = b.position - Bodies.previous[row];
+        Bodies.translated[row] = travel.x != 0 || travel.y != 0 || travel.z != 0;
         Bodies.previous[row] = b.position;
         Bodies.orientation[row] = q;
         Bodies.turn[row] = Quat {};
@@ -194,12 +208,12 @@ fn phyStep(dt: f32) {
             inertia = if !ready || shapeChanged || old.inv != inv { phyInertia(h, c.radius, inv) } else { old.inertia };
         }
         let driven = dot(b.force, b.force) + dot(b.impulse, b.impulse) > 0;
-        let energy = dot(b.velocity, b.velocity) + dot(b.angular, b.angular);
+        let energy = dot(b.velocity,b.velocity) + dot(extent,extent)*dot(b.angular,b.angular);
         let fresh = !ready && inv > 0 && !driven && energy == 0;
         Bodies.load[row].eligible = fresh;
         if fresh { phyNew = true; }
         let quiet = Bodies.quiet[row];
-        let threshold: f32 = if quiet >= 60 { 0 } else { 0.036 };
+        let threshold: f32 = if quiet >= 60 { 0 } else { PHY_REST_SPEED2 };
         Bodies.quiet[row] = if globalWake || moved || driven || energy > threshold { 0 } else { min(60u32, quiet + 1) };
 
         let movedSupport = moved || (inv == 0 && dot(m.v, m.v) + dot(m.w, m.w) > 0);
@@ -215,7 +229,10 @@ fn phyStep(dt: f32) {
         Bodies.gravityScale[row] = b.gravity_scale;
         if PHY_TRACK { Bodies.pairHead[row] = PHY_END; }
         Bodies.rest[row] = 60;
+        Bodies.frontier[row] = false;
+        if !Bodies.settled[row] { Bodies.reserve[row] = 0; }
         Bodies.anchored[row] = false;
+        Bodies.supported[row] = false;
         b.force = Vec3 {};
         b.impulse = Vec3 {};
         proxy = Proxy {b.position, q, c, extent, inv, inertia};
@@ -235,6 +252,20 @@ fn phyStep(dt: f32) {
         phySolve(hStep);
         for id, b, _, row: index, proxy: proxy, quiet: quiet in Bodies {
             if b.kind == BodyType.Static { continue; }
+            if Bodies.settled[row] {
+                b.velocity = Vec3 {};
+                b.angular = Vec3 {};
+                if !Bodies.frontier[row] { continue; }
+                let error = Bodies.residual[row];
+                let arm = proxy.extent;
+                let speed2 = dot(error.v,error.v) + dot(error.w,error.w)*dot(arm,arm);
+                let limit = min(PHY_SLOP / dt, PHY_SLOP * 0.25 / dt + Bodies.reserve[row]);
+                if speed2 > limit*limit {
+                    quiet = 0;
+                    phyIdle = false;
+                }
+                continue;
+            }
             let m = phyMotion[row];
             if (b.kind == BodyType.Dynamic && quiet < 60)
                 || dot(m.v,m.v) + dot(m.w,m.w) > 0 { phyIdle = false; }

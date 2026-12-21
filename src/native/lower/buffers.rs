@@ -414,3 +414,45 @@ fn reserved_push(
         before = prev;
     }
 }
+
+// buf[if owners[base + row] == iter { row } else { u32::MAX }]
+// The false arm always fails the ordinary bounds check. Two successful
+// accesses to the same row therefore have the same iteration number.
+pub(super) fn checked_owner(
+    hir: &crate::ir::Hir,
+    idx: crate::ir::ValueId,
+    iter: LocalId,
+) -> Option<(DeclId, LocalId)> {
+    use crate::ir::{Operation::*, ValueId};
+    let op = |v: ValueId| &hir.values[v.index()].operation;
+    let ShortCircuit {
+        left,
+        right,
+        evaluate_right_on: true,
+        otherwise: Some(other),
+    } = *op(idx)
+    else {
+        return None;
+    };
+    let Binary(crate::syntax::ast::Binary::Equal, lookup, owner) = *op(left) else {
+        return None;
+    };
+    let Index { base, index, .. } = *op(lookup) else {
+        return None;
+    };
+    let Global(map) = *op(base) else { return None };
+    let Binary(crate::syntax::ast::Binary::Add, offset, key) = *op(index) else {
+        return None;
+    };
+    let (Local(start), Local(row)) = (op(offset), op(key)) else {
+        return None;
+    };
+    if matches!(*op(owner), Local(i) if i == iter)
+        && matches!(*op(right), Local(r) if r == *row)
+        && matches!(*op(other), Literal(Constant::Int(4294967295)))
+    {
+        Some((map, *start))
+    } else {
+        None
+    }
+}

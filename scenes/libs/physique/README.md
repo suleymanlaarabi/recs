@@ -56,24 +56,31 @@ crate {
 
 ## Simulation cost
 
-A dynamic AABB tree keeps padded bounds for each body. Pairs remain candidates
-while padded bounds overlap. Stable leaf slots survive dense query row
-changes. Departures recycle detached nodes and preserve unrelated manifolds.
-Four-point box contacts keep anchors in both bodies' local frames. The solver
-allows 1 mm of separation before reclipping a resting face. Sensors use the
-exact overlap test.
+A four-way AABB tree tests four child bounds together. Workers search
+updated leaves and refresh changed pairs. The main thread publishes results
+in a fixed order. Compact candidate records point into stable contact slots.
+Box faces retain local anchors on both bodies. Partial faces also track
+relative rotation so a box pivoting about an edge gets a new contact patch
+when another corner reaches the surface. Sensors use exact overlap tests.
 
 New stationary stacks distribute weight down gravity-aligned contact faces.
 Each body must balance the incoming force and torque with nonnegative
 pressures before its island can start asleep. Those pressures seed the
 first solver step when an impact wakes the stack.
 
-Box contacts retain up to four points and their cached impulses. Soft Step
-runs four substeps per detection pass. Each substep applies forces, warm
-starts the contacts, solves damped constraints, advances poses and relaxes
-velocities. Each color groups independent manifolds in four SIMD lanes.
-Static and kinematic supports are read-only and never connect dynamic
-islands. Removing a dynamic edge marks its island for reconnection.
+A resting stack wakes along contacts carrying load. Neighbours touching
+without pressure can stay asleep. At a sleeping boundary the solver measures
+the change in force and torque against the cached equilibrium. A sufficiently
+large residual wakes that body. Quiet bodies can settle on stationary
+supports while the rest of the island is moving.
+
+Soft Step runs four substeps per detection pass. Each substep applies forces,
+warm starts the contacts, solves damped constraints, advances poses and
+relaxes velocities. Each color groups independent contacts into eight-lane
+packets by point count and body type. A reverse map checks which packet
+owns each dynamic body. Static and kinematic supports are read-only.
+Unchanged packets can retain their Jacobians and impulses between ticks.
+Removing a dynamic edge marks its island for reconnection.
 
 When the entire world sleeps, RECS change queries watch for body and collider
 edits. Gravity and membership changes also resume simulation. Fixed sensor

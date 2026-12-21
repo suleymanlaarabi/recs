@@ -235,9 +235,9 @@ system Report in Shutdown { println("stays {stays}"); }
         "run",
         "game/main.ecs",
         "--ticks",
-        "70",
+        "120",
         "--tick-period",
-        "16ms",
+        "16666667ns",
     ]));
     assert_eq!(
         output,
@@ -267,14 +267,14 @@ fn pyramid_inlines_math_in_linked_code() {
             assert!(!plan.ends_with(r#""partitions":1"#), "{level}");
         }
         let pair = plan
-            .split_once(r#""declaration":"phySolvePair"},"symbol":""#)
+            .split_once(r#""declaration":"phySweep"},"symbol":""#)
             .unwrap()
             .1
             .split('}')
             .next()
             .unwrap();
         assert!(
-            pair.contains(r#""lowered_buffer_checks":1,"proved_buffer_indices":4"#),
+            pair.contains(r#""parallel_claims":0"#),
             "{pair}"
         );
         let solver = plan
@@ -421,7 +421,7 @@ slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: 
 mut frames: u32 = 0;
 system CheckContacts in Physics after StepPhysics {
     let m = phyManifolds[0];
-    let dt = frames as f32 * 0.008;
+    let dt = frames as f32 * time.step.seconds() as f32;
     if m.count == 4 && abs(m.points[0].depth - (0.001 + dt * 0.25)) < 0.00001
         && abs(m.points[0].p.x - (-0.5 + dt * 0.5)) < 0.00001 { println("ok"); }
     frames += 1;
@@ -434,7 +434,7 @@ system CheckContacts in Physics after StepPhysics {
             "--ticks",
             "3",
             "--tick-period",
-            "8ms",
+            "16666667ns",
             "--profile",
             "profile.json"
         ])),
@@ -444,5 +444,44 @@ system CheckContacts in Physics after StepPhysics {
         fixture
             .read("profile.json")
             .contains(r#""declaration":"phyRefreshFace""#)
+    );
+}
+
+#[test]
+fn pivoting_box_reclips_before_the_opposite_corners_sink() {
+    let path = std::env::temp_dir().join(format!("recs-pivot-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::create_dir(fixture.0.join("game")).unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        fixture.0.join("libs"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("game/main.ecs"),
+        r#"
+use physique;
+floorBody : PhysicsBox(at: {0,-0.5,0}, size: {240,1,240}, kind: BodyType.Static) {}
+box { RigidBody: {position: {0,2,0}, rotation: rotation_euler(0,0,0.3)}
+      Collider: {half: {0.52,0.5,0.575}} }
+mut tick: u32 = 0;
+system Check in Physics after SyncPhysics {
+    tick += 1;
+    if let b = box[RigidBody] {
+        if tick >= 70 && tick < 180 && b.position.y < 0.48 { println("sank"); }
+        if tick == 180 {
+            if abs(b.position.y-0.5) < 0.002 && length(b.angular) == 0 { println("rest"); }
+            despawn floorBody;
+        }
+        if tick == 190 && b.position.y < 0.4 { println("fell"); }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "190", "--tick-period", "16666667ns"])),
+        b"rest\nfell\n"
     );
 }

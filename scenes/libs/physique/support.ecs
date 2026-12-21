@@ -103,12 +103,15 @@ fn phyBalance() {
         let bx = (yy*mx-xy*my)/det;
         let by = (xx*my-xy*mx)/det;
         let base = load.weight/count-bx*cx-by*cy;
+        mut least = load.weight;
+        mut friction = Bodies.proxy[a].c.friction;
         slot = load.first;
         while slot != PHY_END {
             let pair = phyManifolds[slot].support;
             let b = if pair.aRow == a { pair.bRow } else { pair.aRow };
             let d = Bodies.proxy[pair.aRow].p - Bodies.proxy[a].p;
             let offset = Bodies.proxy[a].p - Bodies.proxy[b].p;
+            friction = min(friction,Bodies.proxy[b].c.friction);
             mut moment = Vec3 {};
             mut weight: f32 = 0;
             k = 0;
@@ -117,6 +120,7 @@ fn phyBalance() {
                 let r = point.p + d;
                 let pressure = base + bx*dot(r,u) + by*dot(r,v);
                 if pressure < 0 { valid = false; }
+                least = min(least,pressure);
                 weight += pressure;
                 moment += (r + offset)*pressure;
                 phyManifolds[slot].cache[k] = PhyCache {point.p,phyManifolds[slot].n*max(0,pressure)};
@@ -134,6 +138,11 @@ fn phyBalance() {
             }
             slot = phyManifolds[slot].next;
         }
-        if valid { Bodies.quiet[a] = 60; }
+        if valid {
+            Bodies.quiet[a] = 60;
+            // Small changes in load can be carried by redistribution of
+            // contact pressure. Limit the reserve by slip and lift-off.
+            Bodies.reserve[a] = min(least*count,load.weight*clamp(friction,0,1))*Bodies.proxy[a].inv;
+        }
     }
 }

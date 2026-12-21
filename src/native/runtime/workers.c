@@ -25,12 +25,15 @@ typedef void (*recs_row_kernel)(uint32_t, uint32_t);
 typedef void (*recs_range_kernel)(uint32_t, uint32_t, void *);
 
 static unsigned threads, available;
-static unsigned job_active;
+// Give each participant one block and let fast cores take the remaining
+// blocks. Keep the work queue off the completion counter's cache line.
+static unsigned job_blocks;
+static _Alignas(64) _Atomic unsigned next_block;
 static uint32_t job_start, job_count;
 static recs_range_kernel job_fn;
 static void *job_ctx;
 
-static _Atomic uint32_t job_gen;
+static _Alignas(64) _Atomic uint32_t job_gen;
 static _Atomic uint32_t job_remaining;
 static _Atomic uint32_t workers_sleeping;
 static _Atomic uint32_t main_sleeping;
@@ -55,10 +58,14 @@ static inline void futex_wake(_Atomic uint32_t *addr, int count)
 
 static void run_chunk(unsigned id)
 {
-    uint32_t first = job_start + (uint32_t)((uint64_t)job_count * id / job_active);
-    uint32_t end = job_start + (uint32_t)((uint64_t)job_count * (id + 1) / job_active);
-    if (first < end)
+    do {
+        uint32_t first = job_start + (uint32_t)((uint64_t)job_count * id / job_blocks);
+        uint32_t end = job_start + (uint32_t)((uint64_t)job_count * (id + 1) / job_blocks);
         job_fn(first, end, job_ctx);
+        if (atomic_load_explicit(&next_block, memory_order_relaxed) >= job_blocks)
+            break;
+        id = atomic_fetch_add_explicit(&next_block, 1, memory_order_relaxed);
+    } while (id < job_blocks);
 }
 
 static void *worker_main(void *arg)
@@ -86,7 +93,7 @@ static void *worker_main(void *arg)
         }
         seen = cur;
         // A late worker must test membership in the generation it saw.
-        // Reading job_active here races with publication of the next range.
+        // Reading job_blocks here races with publication of the next range.
         if (id >= (cur & 31u))
             continue;
         run_chunk(id);
@@ -149,7 +156,10 @@ void recs_parallel_range(
 
     job_start = start;
     job_count = count;
-    job_active = parts;
+    job_blocks = count / grain;
+    if (job_blocks > parts * 8)
+        job_blocks = parts * 8;
+    atomic_store_explicit(&next_block, parts, memory_order_relaxed);
     job_fn = body;
     job_ctx = ctx;
     atomic_store_explicit(&job_remaining, parts - 1, memory_order_relaxed);

@@ -169,7 +169,8 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Auto-parallelism**: field-level and disjoint-query analysis preserving publication order/effects. Worker pool splits contiguous row ranges for independent, infallible single or fused scans (small batches run locally).
 - **Explicit parallel loop (`parallel for i in start..end { ... }`)**: `u32` bounds eval'd once (empty if `start >= end`).
   - Forbidden (`E310`/`E315`): structural commands, `emit`, `transition`, `stop`, `print`/`println`, buffer structural ops (`push/clear/truncate/reserve`), `break`, `return`, mutating outer locals/non-indexed globals, or calling fns with those effects.
-  - `buf[i]` writes statically disjoint (0 overhead). Non-`i` writes to buffers/dense query columns use per-element atomic generation stamps -> deterministic `N105` on cross-iteration write-read/write-write conflict (concurrent reads allowed).
+  - Direct `buf[i]` accesses are statically disjoint. A read-only reverse map can also prove exclusivity when every access to the written buffer uses `buf[if owners[base + row] == i { row } else { 4294967295u32 }]` with the same captured base. A failed owner check takes the ordinary out-of-bounds trap.
+  - Other indirect accesses to written buffers and dense query columns use per-element atomic generation stamps. Cross-iteration write-read or write-write conflicts trap with `N105`. Concurrent reads are allowed.
 - **Reductions & Fusion**: Auto-parallel reductions require proof of identical results across permutations incl. overflow/effects. Auto-fusion merges adjacent scans over shared tables when row-local, intermediate pub unobserved, and error/effect order preserved (also executes non-shared tables).
 - **Stop & Execution**:
   - `stop;`: normal stop after current body/batch/tick -> `Shutdown` -> free world (`Startup`: skips ticks; `Shutdown`: no-op; `derive`: forbidden; SIGINT/SIGTERM: normal stop; fatal error: skips `Shutdown`).

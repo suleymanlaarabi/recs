@@ -1441,32 +1441,60 @@ impl Lower<'_, '_> {
                 _ => {}
             }
         }
-        let mut claims = Vec::new();
-        let mut claimed = HashSet::new();
+        let mut written = HashSet::new();
         for mut target in writes {
             loop {
                 match self.hir.values[target.index()].operation {
-                    Operation::Field(base, _) => target = base,
-                    Operation::Index { base, index: idx, .. } => {
-                        if matches!(self.hir.values[base.index()].ty, Type::Buffer(_))
-                            && let Operation::Global(global) =
-                                self.hir.values[base.index()].operation
-                        {
-                            let direct = matches!(
-                                self.hir.values[idx.index()].operation,
-                                Operation::Local(l) if l == index
-                            );
-                            if !direct && claimed.insert(global) {
-                                claims.push(global);
-                            }
-                            break;
-                        }
-                        target = base;
+                    Operation::Field(base, _) | Operation::Index { base, .. } => target = base,
+                    Operation::Global(global) => {
+                        written.insert(global);
+                        break;
                     }
                     _ => break,
                 }
             }
         }
+        // Every access must agree, including reads mixed with direct writes.
+        // A checked reverse map is a proof of exclusive ownership, provided
+        // the map and its base are constant throughout this dispatch.
+        let mut owners = HashMap::new();
+        let mut claims = HashSet::new();
+        for vid in vseen {
+            let Operation::Index {
+                base, index: idx, ..
+            } = self.hir.values[vid.index()].operation
+            else {
+                continue;
+            };
+            let receiver = &self.hir.values[base.index()];
+            let Operation::Global(global) = receiver.operation else {
+                continue;
+            };
+            if !written.contains(&global) || !matches!(receiver.ty, Type::Buffer(_)) {
+                continue;
+            }
+            let owner = match self.hir.values[idx.index()].operation {
+                Operation::Local(l) if l == index => None,
+                _ => match buffers::checked_owner(self.hir, idx, index) {
+                    Some((map, offset))
+                        if !written.contains(&map) && captured.contains(&offset) =>
+                    {
+                        Some((map, offset))
+                    }
+                    _ => {
+                        claims.insert(global);
+                        continue;
+                    }
+                },
+            };
+            if owners
+                .insert(global, owner)
+                .is_some_and(|prev| prev != owner)
+            {
+                claims.insert(global);
+            }
+        }
+        let mut claims: Vec<_> = claims.into_iter().collect();
         captures.sort_by_key(|l| l.index());
         claims.sort_by_key(|g| g.index());
         (

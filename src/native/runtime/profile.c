@@ -26,14 +26,26 @@ static const char *const *labels;
 static histogram *histograms;
 static uint64_t (*series_metrics)[METRICS];
 static uint32_t series_count;
-static unsigned stage, frame_count, depth, suppressed;
-static sample stack[STACK_LIMIT];
+static unsigned stage, frame_count;
+// Workers can enter profiled callees concurrently. Only the aggregate
+// counters are shared. A worker's stack never contains the host frame.
+static _Thread_local unsigned depth, suppressed;
+static _Thread_local sample stack[STACK_LIMIT];
 static uint64_t metrics[STAGES][METRICS];
 
 static uint64_t add(uint64_t a, uint64_t b)
 {
     uint64_t sum;
     return __builtin_add_overflow(a, b, &sum) ? UINT64_MAX : sum;
+}
+
+static uint64_t accumulate(uint64_t *value, uint64_t increment)
+{
+    uint64_t old = __atomic_load_n(value, __ATOMIC_RELAXED), next;
+    do {
+        next = add(old, increment);
+    } while (!__atomic_compare_exchange_n(value, &old, next, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return next;
 }
 
 static uint64_t now(void)
@@ -80,7 +92,7 @@ API void recs_profile_begin(uint32_t series)
         ++suppressed;
         for (unsigned i = 0; i < 2; ++i) {
             histogram *stats = distribution(series, i);
-            stats->discarded = add(stats->discarded, 1);
+            accumulate(&stats->discarded, 1);
         }
         return;
     }
@@ -105,15 +117,18 @@ static uint64_t upper_bound(unsigned slot)
 
 static void record(histogram *stats, uint64_t duration)
 {
-    if (stats->count == UINT64_MAX) {
-        stats->discarded = add(stats->discarded, 1);
-        return;
-    }
-    stats->total = add(stats->total, duration);
-    stats->saturated_total = stats->total == UINT64_MAX;
-    if (duration > stats->maximum) stats->maximum = duration;
-    ++stats->count;
-    ++stats->buckets[bucket(duration)];
+    uint64_t old = __atomic_load_n(&stats->count, __ATOMIC_RELAXED);
+    do {
+        if (old == UINT64_MAX) {
+            accumulate(&stats->discarded, 1);
+            return;
+        }
+    } while (!__atomic_compare_exchange_n(&stats->count, &old, old + 1, 1,
+                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    if (accumulate(&stats->total, duration) == UINT64_MAX)
+        __atomic_store_n(&stats->saturated_total, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_max(&stats->maximum, duration, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&stats->buckets[bucket(duration)], 1, __ATOMIC_RELAXED);
 }
 
 API void recs_profile_end(void)
@@ -133,11 +148,11 @@ API void recs_profile_end(void)
 
 API void recs_profile_add(uint32_t metric, uint64_t count)
 {
-    metrics[stage][metric] = add(metrics[stage][metric], count);
+    accumulate(&metrics[stage][metric], count);
     if (depth && !suppressed) {
         const size_t series = stack[depth - 1].series;
         uint64_t *value = &series_metrics[series * STAGES + stage][metric];
-        *value = add(*value, count);
+        accumulate(value, count);
     }
 }
 

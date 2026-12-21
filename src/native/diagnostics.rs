@@ -184,10 +184,12 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         let mut checks = 0;
         let mut proved = 0;
         let mut indexed_writes = 0;
+        let mut claims = 0;
         for block in &module.blocks[function.blocks.clone()] {
             for step in &module.steps[block.code.clone()] {
                 use super::low::{Address, Op};
                 match step.op {
+                    Op::ParallelClaim { .. } => claims += 1,
                     Op::BufferSubscript(base, index) => {
                         let Address::Global(buffer) = module.places[base.0].address else {
                             continue;
@@ -216,7 +218,7 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
                 }
             }
         }
-        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"lowered_buffer_checks":{checks},"proved_buffer_indices":{proved},"indexed_stores":{indexed_writes}}}"#, function.inline).unwrap();
+        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"lowered_buffer_checks":{checks},"proved_buffer_indices":{proved},"indexed_stores":{indexed_writes},"parallel_claims":{claims}}}"#, function.inline).unwrap();
         separator = ",";
     }
     json.push(']');

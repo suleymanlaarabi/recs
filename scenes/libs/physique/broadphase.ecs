@@ -1,11 +1,18 @@
 // Stable node indices survive query swap-removals. Only leaves have a row.
 struct PhyBox(lo: Vec3 = Vec3 {}, hi: Vec3 = Vec3 {})
 struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
-               left: u32 = PHY_END, right: u32 = PHY_END, height: u32 = 0,
+               lane: u32 = 0, count: u32 = 0, height: u32 = 0,
                row: u32 = PHY_END, root: u32 = PHY_END, dirty: bool = false)
 mut phyTree: Buffer<PhyNode> = [];
+// One vector per slab, four children tested together. The parent lane
+// makes removal and bottom-up refits independent of sibling searches.
+struct PhyBranch(child: [u32; 4] = [PHY_END; 4],
+    lx: f32x4 = f32x4(0), ly: f32x4 = f32x4(0), lz: f32x4 = f32x4(0),
+    hx: f32x4 = f32x4(0), hy: f32x4 = f32x4(0), hz: f32x4 = f32x4(0))
+mut phyBranches: Buffer<PhyBranch> = [];
 mut phyTreeRoot: u32 = PHY_END;
-mut phyStack: Buffer<u32> = [];
+struct PhyHits(rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
+mut phyHits: Buffer<PhyHits> = [];
 mut phyUpdates: Buffer<u32> = [];
 
 inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
@@ -20,20 +27,44 @@ inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
     return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
         && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
 }
-fn phyReplace(parent: u32, old: u32, child: u32) {
+inline fn phySlab(parent: u32, lane: u32, box: PhyBox) {
+    phyBranches[parent].lx[lane] = box.lo.x;
+    phyBranches[parent].ly[lane] = box.lo.y;
+    phyBranches[parent].lz[lane] = box.lo.z;
+    phyBranches[parent].hx[lane] = box.hi.x;
+    phyBranches[parent].hy[lane] = box.hi.y;
+    phyBranches[parent].hz[lane] = box.hi.z;
+}
+fn phyAttach(parent: u32, lane: u32, child: u32) {
     if parent == PHY_END { phyTreeRoot = child; }
-    else if phyTree[parent].left == old { phyTree[parent].left = child; }
-    else { phyTree[parent].right = child; }
+    else {
+        phyBranches[parent].child[lane] = child;
+        phySlab(parent,lane,phyTree[child].box);
+    }
     phyTree[child].parent = parent;
+    phyTree[child].lane = lane;
 }
 fn phyRefit(start: u32) {
     mut k = start;
     while k != PHY_END {
-        let l = phyTree[k].left;
-        let r = phyTree[k].right;
-        phyTree[k].box = phyUnion(phyTree[l].box, phyTree[r].box);
-        phyTree[k].height = 1 + max(phyTree[l].height, phyTree[r].height);
-        k = phyTree[k].parent;
+        let first = phyBranches[k].child[0];
+        mut box = phyTree[first].box;
+        mut height = phyTree[first].height;
+        mut lane: u32 = 1;
+        while lane < phyTree[k].count {
+            let child = phyBranches[k].child[lane];
+            box = phyUnion(box,phyTree[child].box);
+            height = max(height,phyTree[child].height);
+            lane += 1;
+        }
+        let old = phyTree[k].box;
+        if phyTree[k].height == height+1 && old.lo.x == box.lo.x && old.lo.y == box.lo.y
+            && old.lo.z == box.lo.z && old.hi.x == box.hi.x && old.hi.y == box.hi.y && old.hi.z == box.hi.z { break; }
+        phyTree[k].box = box;
+        phyTree[k].height = height+1;
+        let parent = phyTree[k].parent;
+        if parent != PHY_END { phySlab(parent,phyTree[k].lane,box); }
+        k = parent;
     }
 }
 mut phyFree: Buffer<u32> = [];
@@ -47,66 +78,97 @@ fn phyAllocate() -> u32 {
         return slot;
     }
     phyTree.push(PhyNode {});
+    phyBranches.push(PhyBranch {});
     return phyTree.count - 1;
 }
 fn phyDetach(i: u32) {
     let branch = phyTree[i].parent;
     if branch == PHY_END { phyTreeRoot = PHY_END; return; }
-    let node = phyTree[branch];
-    let sibling = if node.left == i { node.right } else { node.left };
-    phyReplace(node.parent, branch, sibling);
-    phyRefit(node.parent);
-    phyFree.push(branch);
+    let lane = phyTree[i].lane;
+    let last = phyTree[branch].count-1;
+    if last == 1 {
+        let parent = phyTree[branch].parent;
+        phyAttach(parent,phyTree[branch].lane,phyBranches[branch].child[1-lane]);
+        phyFree.push(branch);
+        phyRefit(parent);
+    } else {
+        if lane != last { phyAttach(branch,lane,phyBranches[branch].child[last]); }
+        phyTree[branch].count = last;
+        phyRefit(branch);
+    }
     phyTree[i].parent = PHY_END;
 }
 fn phyInsert(i: u32, box: PhyBox) {
     phyTree[i].box = box;
     if phyTreeRoot == PHY_END { phyTreeRoot = i; return; }
-    let branch = phyAllocate();
     mut k = phyTreeRoot;
-    while phyTree[k].left != PHY_END {
-        let l = phyTree[k].left;
-        let r = phyTree[k].right;
-        let a = phyTree[l];
-        let b = phyTree[r];
-        // Limit height skew for sorted insertions and coincident bodies.
-        if a.height > b.height + 1 { k = r; }
-        else if b.height > a.height + 1 { k = l; }
-        else {
-            let leftCost = phyArea(phyUnion(a.box, box)) - phyArea(a.box);
-            let rightCost = phyArea(phyUnion(b.box, box)) - phyArea(b.box);
-            k = if leftCost < rightCost || (leftCost == rightCost && a.height < b.height) { l } else { r };
+    while phyTree[k].count == 4 {
+        mut best = PHY_END;
+        mut cost: f32 = 0;
+        mut height = PHY_END;
+        mut lane: u32 = 0;
+        while lane < 4 {
+            let child = phyBranches[k].child[lane];
+            let h = phyTree[child].height;
+            let bounds = phyTree[child].box;
+            let area = phyArea(phyUnion(bounds,box))-phyArea(bounds);
+            if best == PHY_END || h+1 < height || (h <= height+1 && (area < cost || (area == cost && h < height))) {
+                cost = area;
+                height = h;
+                best = child;
+            }
+            lane += 1;
         }
+        k = best;
     }
-    let parent = phyTree[k].parent;
-    phyReplace(parent, k, branch);
-    phyTree[branch] = PhyNode {PhyBox {}, parent, k, i};
-    phyTree[k].parent = branch;
-    phyTree[i].parent = branch;
-    phyRefit(branch);
+    if phyTree[k].count == 0 {
+        let branch = phyAllocate();
+        phyAttach(phyTree[k].parent,phyTree[k].lane,branch);
+        phyAttach(branch,0,k);
+        phyTree[branch].count = 1;
+        k = branch;
+    }
+    phyAttach(k,phyTree[k].count,i);
+    phyTree[k].count += 1;
+    phyRefit(k);
 }
 
-// Keep face anchors in both local frames. Refresh all four points while
+inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {
+    let b = phyBranches[node];
+    let x = max(b.lx-f32x4(box.hi.x),f32x4(box.lo.x)-b.hx);
+    let y = max(b.ly-f32x4(box.hi.y),f32x4(box.lo.y)-b.hy);
+    let z = max(b.lz-f32x4(box.hi.z),f32x4(box.lo.z)-b.hz);
+    return max(max(x,y),z);
+}
+
+// Keep face anchors in both local frames. Refresh clipped points while
 // their tangential drift is small. A separating corner requires a new clip.
-fn phyRefreshFace(slot: u32) -> bool {
-    if phyManifolds[slot].count != 4 || !phyManifolds[slot].responds { return false; }
-    let pair = phyManifolds[slot].support;
+fn phyRefreshFace(m: &mut PhyManifold) -> bool {
+    if m.count < 2 || !m.responds { return false; }
+    let pair = m.support;
     let a = Bodies.proxy[pair.aRow];
     let b = Bodies.proxy[pair.bRow];
+    // A box can pivot around a retained edge without moving either
+    // anchor. Bound the motion of the *other* corners since the last clip.
+    if m.count < 4 {
+        let turn = conj(m.relative) * (conj(a.q)*b.q);
+        let sin2 = turn.x*turn.x + turn.y*turn.y + turn.z*turn.z;
+        if 4*sin2*dot(b.c.half,b.c.half) > PHY_SLOP*PHY_SLOP { return false; }
+    }
     let d = b.p - a.p;
-    let n = a.q * phyManifolds[slot].face;
+    let n = a.q * m.face;
     mut k: u32 = 0;
-    while k < 4 {
-        let local = phyManifolds[slot].anchors[k];
+    while k < m.count {
+        let local = m.anchors[k];
         let ra = a.q * local.a;
         let delta = ra - (d + b.q * local.b);
         let depth = dot(delta,n);
         let drift = delta - n*depth;
         if depth < -PHY_SLOP || dot(drift,drift) > 0.000025 { return false; }
-        phyManifolds[slot].points[k] = PhyPoint {ra - delta*0.5,depth};
+        m.points[k] = PhyPoint {ra - delta*0.5,depth};
         k += 1;
     }
-    phyManifolds[slot].n = n;
+    m.n = n;
     return true;
 }
 
@@ -136,6 +198,54 @@ fn phyDepart() {
     }
     phyLeaves.clear();
     phySplit();
+}
+
+// Keep the candidate stream compact. Contact geometry and impulses stay
+// in stable slots across deletions and dense query row swaps.
+struct PhyEdge(i: u32, j: u32, slot: u32, next: u32 = PHY_END)
+mut phyEdges: Buffer<PhyEdge> = [];
+mut phyUnused: Buffer<u32> = [];
+mut phyChanged: Buffer<u32> = [];
+
+// Parent lanes let a query resume at any depth without a worker-local
+// traversal stack. The hit batch bounds scratch memory, never the contacts.
+fn phySearch(row: u32, start: u32) -> PhyHits {
+    let box = phyTree[Bodies.leaf[row]].box;
+    mut hits = PhyHits {};
+    mut node = start;
+    mut lane: u32 = 0;
+    while node != PHY_END {
+        let j = phyTree[node].row;
+        if j == PHY_END {
+            let gaps = phyGaps(node,box);
+            while lane < phyTree[node].count && gaps[lane] > 0 { lane += 1; }
+            if lane < phyTree[node].count {
+                node = phyBranches[node].child[lane];
+                lane = 0;
+                continue;
+            }
+        } else if j != row && (row < j || !Bodies.reinsert[j]) && !(Bodies.fixed[row] && Bodies.fixed[j]) {
+            let a = min(row,j);
+            let b = max(row,j);
+            mut link = Bodies.head[row];
+            while link != PHY_END {
+                let edge = phyEdges[link];
+                if (edge.i == a && edge.j == b) || (edge.i == b && edge.j == a) { break; }
+                link = edge.next;
+            }
+            if link == PHY_END {
+                if hits.count == 8 {
+                    hits.resume = node;
+                    break;
+                }
+                hits.rows[hits.count] = j;
+                hits.count += 1;
+            }
+        }
+        lane = phyTree[node].lane + 1;
+        node = phyTree[node].parent;
+    }
+    return hits;
 }
 
 fn phyDetect(departed: bool) {
@@ -172,111 +282,137 @@ fn phyDetect(departed: bool) {
     if departed || phyUpdates.count > 0 {
         mut k: u32 = 0;
         mut used: u32 = 0;
-        while k < phyManifolds.count {
-            let old = phyManifolds[k].support;
-            let x = if departed { phyFind(old.a,old.aRow) } else { old.aRow };
-            let y = if departed { phyFind(old.b,old.bRow) } else { old.bRow };
-            if !departed && !Bodies.reinsert[x] && !Bodies.reinsert[y] {
-                if k != used { phyManifolds[used] = phyManifolds[k]; }
-                used += 1;
-                k += 1;
-                continue;
+        while k < phyEdges.count {
+            let edge = phyEdges[k];
+            let slot = edge.slot;
+            k += 1;
+            mut a = edge.i;
+            mut b = edge.j;
+            if departed {
+                let old = phyManifolds[slot].support;
+                let x = phyFind(old.a,old.aRow);
+                let y = phyFind(old.b,old.bRow);
+                let forward = a == old.aRow;
+                a = if forward { x } else { y };
+                b = if forward { y } else { x };
+                phyManifolds[slot].prepared = false;
+                phyManifolds[slot].support = PhySupport {old.a,old.b,x,y};
+                phyManifolds[slot].i = a;
+                phyManifolds[slot].j = b;
             }
-            if x == PHY_END || y == PHY_END || (Bodies.fixed[x] && Bodies.fixed[y])
-                || !phyOverlaps(phyTree[Bodies.leaf[x]].box, phyTree[Bodies.leaf[y]].box) {
-                let forward = phyManifolds[k].i == old.aRow;
-                phyUnlink(k, if forward { x } else { y }, if forward { y } else { x });
-            } else {
-                if k != used { phyManifolds[used] = phyManifolds[k]; }
-                if departed {
-                    phyManifolds[used].support = PhySupport {old.a, old.b, x, y};
-                    let forward = phyManifolds[used].i == old.aRow;
-                    phyManifolds[used].i = if forward { x } else { y };
-                    phyManifolds[used].j = if forward { y } else { x };
+            mut next = PHY_END;
+            if departed || Bodies.reinsert[a] || Bodies.reinsert[b] {
+                if a == PHY_END || b == PHY_END || (Bodies.fixed[a] && Bodies.fixed[b])
+                    || !phyOverlaps(phyTree[Bodies.leaf[a]].box, phyTree[Bodies.leaf[b]].box) {
+                    phyUnlink(slot,a,b);
+                    phyUnused.push(slot);
+                    continue;
                 }
-                let a = phyManifolds[used].i;
-                let b = phyManifolds[used].j;
                 if Bodies.reinsert[a] || Bodies.reinsert[b] {
                     let key = if Bodies.reinsert[a] && (!Bodies.reinsert[b] || a < b) { a } else { b };
-                    phyManifolds[used].next = Bodies.head[key];
+                    next = Bodies.head[key];
                     Bodies.head[key] = used;
                 }
-                used += 1;
             }
-            k += 1;
+            phyEdges[used] = PhyEdge {a,b,slot,next};
+            used += 1;
         }
-        phyManifolds.truncate(used);
+        phyEdges.truncate(used);
+    }
+    let existing = phyEdges.count;
+    while phyHits.count < phyUpdates.count { phyHits.push(PhyHits {}); }
+    parallel for cursor in 0..phyUpdates.count {
+        phyHits[cursor] = phySearch(phyUpdates[cursor],phyTreeRoot);
     }
     mut cursor: u32 = 0;
     while cursor < phyUpdates.count {
         let row = phyUpdates[cursor];
-        let box = phyTree[Bodies.leaf[row]].box;
-        phyStack.push(phyTreeRoot);
-        while phyStack.count > 0 {
-            let node = phyStack[phyStack.count-1];
-            phyStack.truncate(phyStack.count-1);
-            let j = phyTree[node].row;
-            if j == row || !phyOverlaps(box, phyTree[node].box) { continue; }
-            if j == PHY_END {
-                phyStack.push(phyTree[node].right);
-                phyStack.push(phyTree[node].left);
-            } else if (row < j || !Bodies.reinsert[j]) && !(Bodies.fixed[row] && Bodies.fixed[j]) {
-                mut link = Bodies.head[row];
-                while link != PHY_END && phyManifolds[link].i != j && phyManifolds[link].j != j {
-                    link = phyManifolds[link].next;
-                }
-                if link == PHY_END {
-                    let a = min(row, j);
-                    let b = max(row, j);
-                    phyManifolds.push(PhyManifold {a, b, PhySupport {Bodies.nth(a), Bodies.nth(b), a, b}});
-                }
+        mut hits = phyHits[cursor];
+        mut entry: u32 = 0;
+        while entry < hits.count {
+            let j = hits.rows[entry];
+            let a = min(row, j);
+            let b = max(row, j);
+            let m = PhyManifold {a,b,PhySupport {Bodies.nth(a),Bodies.nth(b),a,b}};
+            mut slot = phyManifolds.count;
+            if phyUnused.count > 0 {
+                let last = phyUnused.count-1;
+                slot = phyUnused[last];
+                phyUnused.truncate(last);
+                phyManifolds[slot] = m;
+            } else { phyManifolds.push(m); }
+            phyEdges.push(PhyEdge {a,b,slot});
+            entry += 1;
+            if entry == hits.count && hits.resume != PHY_END {
+                hits = phySearch(row,hits.resume);
+                entry = 0;
             }
         }
         cursor += 1;
     }
-    mut slot: u32 = 0;
-    while slot < phyManifolds.count {
-        let a = phyManifolds[slot].i;
-        let b = phyManifolds[slot].j;
-        phyRecording = slot;
-        slot += 1;
-        if Bodies.edited[a] || Bodies.edited[b] { phyUnlink(phyRecording, a, b); }
-        let retained = phyManifolds[phyRecording].count == 4 && phyManifolds[phyRecording].responds
-            && !Bodies.edited[a] && !Bodies.edited[b];
-        if (Bodies.fixed[a] && Bodies.fixed[b]) || (!retained && !phyOverlaps(Bodies.bounds[a], Bodies.bounds[b])) {
-            phyUnlink(phyRecording, a, b);
-            phyManifolds[phyRecording].valid = false;
-            phyManifolds[phyRecording].count = 0;
-            continue;
+    phyChanged.clear();
+    mut k: u32 = 0;
+    while k < phyEdges.count {
+        let edge = phyEdges[k];
+        if k >= existing || Bodies.refresh[edge.i] || Bodies.refresh[edge.j]
+            || Bodies.translated[edge.i] || Bodies.translated[edge.j] {
+            phyChanged.push(edge.slot);
         }
-        let d = Bodies.proxy[b].p - Bodies.proxy[a].p;
-        let delta = d - phyManifolds[phyRecording].offset;
-        let shifted = Bodies.refresh[a] || Bodies.refresh[b] || delta.x != 0 || delta.y != 0 || delta.z != 0;
-        if !phyManifolds[phyRecording].valid || (shifted && (Bodies.edited[a] || Bodies.edited[b]
-            || !phyRefreshFace(phyRecording))) {
-            phyManifolds[phyRecording].valid = true;
-            phyManifolds[phyRecording].count = 0;
-            if Bodies.proxy[a].c.radius > 0 { phySpherePair(a, b); }
-            else if Bodies.proxy[b].c.radius > 0 { phySpherePair(b, a); }
-            else { phyBoxes(a, b); }
-            if phyManifolds[phyRecording].count == 4 && phyManifolds[phyRecording].responds {
-                let pair = phyManifolds[phyRecording].support;
-                let x = Bodies.proxy[pair.aRow];
-                let y = Bodies.proxy[pair.bRow];
-                let n = phyManifolds[phyRecording].n;
-                phyManifolds[phyRecording].face = conj(x.q)*n;
-                mut k: u32 = 0;
-                while k < 4 {
-                    let p = phyManifolds[phyRecording].points[k];
-                    let half = n*(0.5*p.depth);
-                    phyManifolds[phyRecording].anchors[k] = PhyAnchors {
-                        conj(x.q)*(p.p+half),conj(y.q)*(p.p+(x.p-y.p)-half)};
-                    k += 1;
-                }
+        k += 1;
+    }
+    parallel for task in 0..phyChanged.count {
+        phyNarrow(&mut phyManifolds[phyChanged[task]]);
+    }
+    // Publish events and connectivity in stable order after all workers join.
+    k = 0;
+    while k < phyEdges.count {
+        let edge = phyEdges[k];
+        let slot = edge.slot;
+        if Bodies.edited[edge.i] || Bodies.edited[edge.j] || phyManifolds[slot].count == 0 {
+            phyUnlink(slot,edge.i,edge.j);
+        }
+        phyReplay(slot);
+        k += 1;
+    }
+}
+
+fn phyNarrow(m: &mut PhyManifold) {
+    let a = m.i;
+    let b = m.j;
+    m.prepared = false;
+    let retained = m.count >= 2 && m.responds
+        && !Bodies.edited[a] && !Bodies.edited[b];
+    if (Bodies.fixed[a] && Bodies.fixed[b]) || (!retained && !phyOverlaps(Bodies.bounds[a], Bodies.bounds[b])) {
+        m.valid = false;
+        m.count = 0;
+        return;
+    }
+    let d = Bodies.proxy[b].p - Bodies.proxy[a].p;
+    let delta = d - m.offset;
+    let shifted = Bodies.refresh[a] || Bodies.refresh[b] || delta.x != 0 || delta.y != 0 || delta.z != 0;
+    if !m.valid || (shifted && (Bodies.edited[a] || Bodies.edited[b]
+        || !phyRefreshFace(&mut m))) {
+        m.valid = true;
+        m.count = 0;
+        if Bodies.proxy[a].c.radius > 0 { phySpherePair(&mut m, a, b); }
+        else if Bodies.proxy[b].c.radius > 0 { phySpherePair(&mut m, b, a); }
+        else { phyBoxes(&mut m, a, b); }
+        if m.count >= 2 && m.responds {
+            let pair = m.support;
+            let x = Bodies.proxy[pair.aRow];
+            let y = Bodies.proxy[pair.bRow];
+            let n = m.n;
+            m.face = conj(x.q)*n;
+            m.relative = conj(x.q)*y.q;
+            mut k: u32 = 0;
+            while k < m.count {
+                let p = m.points[k];
+                let half = n*(0.5*p.depth);
+                m.anchors[k] = PhyAnchors {
+                    conj(x.q)*(p.p+half),conj(y.q)*(p.p+(x.p-y.p)-half)};
+                k += 1;
             }
         }
-        phyManifolds[phyRecording].offset = d;
-        if phyManifolds[phyRecording].count == 0 { phyUnlink(phyRecording, a, b); }
-        else { phyReplay(phyRecording); }
     }
+    m.offset = d;
 }
