@@ -335,7 +335,8 @@ void recs_claims_drop(recs_claims *claims)
 
 // A partition describes all writable rows of each iteration. Only the
 // dispatcher rebuilds the plan, between joins. Keep one bounded high-water
-// cache, comparing the actual input bytes even if storage was recycled.
+// cache. Generated code clears a table's validation stamp before mutation.
+// Stamp addresses identify global buffers independently of backing storage.
 typedef struct {
     uint32_t first, end, incoming, head, last_successor, depth;
     _Atomic uint32_t pending;
@@ -356,11 +357,11 @@ static uint64_t partition_time(void)
 }
 
 static struct {
-    uint32_t *rows, *ends;
+    uint64_t *row_stamp, *end_stamp, version;
     partition_owner *owners;
     partition_block *blocks;
     partition_edge *edges;
-    size_t slots_cap, groups_cap, owners_cap, blocks_cap;
+    size_t slots_cap, owners_cap, blocks_cap;
     uint32_t count, width, groups, length, size, parts, depth, writers, sinks;
     recs_range_kernel body;
     void *ctx;
@@ -376,23 +377,20 @@ static void *partition_storage(void *old, size_t count, size_t stride)
 }
 
 static bool build_partition(uint32_t count, const uint32_t *rows, uint32_t width,
-                            const uint32_t *ends, uint32_t groups, uint32_t length)
+                            const uint32_t *ends, uint32_t groups, uint32_t length,
+                            uint64_t *row_stamp, uint64_t *end_stamp)
 {
     size_t slots = (size_t)count * width;
     if (slots > UINT32_MAX)
         recs_fail("N107", "partition", "partition has too many entries");
-    if (plan.count == count && plan.width == width && plan.groups == groups &&
-        plan.length == length && !memcmp(plan.ends, ends, groups * sizeof(*ends)) &&
-        !memcmp(plan.rows, rows, slots * sizeof(*rows))) return false;
+    if (plan.row_stamp == row_stamp && plan.end_stamp == end_stamp &&
+        *row_stamp == plan.version && *end_stamp == plan.version &&
+        plan.count == count && plan.width == width && plan.groups == groups &&
+        plan.length == length) return false;
 
     if (slots > plan.slots_cap) {
         plan.slots_cap = slots + slots / 4;
-        plan.rows = partition_storage(plan.rows, plan.slots_cap, sizeof(*rows));
         plan.edges = partition_storage(plan.edges, plan.slots_cap, sizeof(*plan.edges));
-    }
-    if (groups > plan.groups_cap) {
-        plan.groups_cap = groups + groups / 4ull;
-        plan.ends = partition_storage(plan.ends, plan.groups_cap, sizeof(*ends));
     }
     if (length > plan.owners_cap) {
         plan.owners_cap = length + length / 4ull;
@@ -446,8 +444,10 @@ static bool build_partition(uint32_t count, const uint32_t *rows, uint32_t width
         }
     }
     if (first != count) recs_fail("N111", "partition", "incomplete group coverage");
-    memcpy(plan.rows, rows, slots * sizeof(*rows));
-    memcpy(plan.ends, ends, groups * sizeof(*ends));
+    plan.row_stamp = row_stamp;
+    plan.end_stamp = end_stamp;
+    if (!++plan.version) ++plan.version;
+    *row_stamp = *end_stamp = plan.version;
     plan.count = count;
     plan.groups = groups;
     plan.width = width;
@@ -516,14 +516,16 @@ static void consume_blocks(uint32_t me, uint32_t end, void *ctx)
 
 void recs_parallel_partition(recs_range_kernel body, uint32_t start, uint32_t end,
     void *ctx, const uint32_t *rows, uint32_t count, uint32_t width,
-    const uint32_t *ends, uint32_t groups, uint32_t length)
+    const uint32_t *ends, uint32_t groups, uint32_t length,
+    uint64_t *row_stamp, uint64_t *end_stamp)
 {
     if (start || end != count || (!count != !groups))
         recs_fail("N111", "partition", "range does not cover partition");
     if (!count) return;
     if (in_worker) recs_fail("N105", "partition", "nested partition");
     uint64_t start_ns = recs_profile_partition ? partition_time() : 0;
-    bool rebuilt = build_partition(count, rows, width, ends, groups, length);
+    bool rebuilt = build_partition(count, rows, width, ends, groups, length,
+                                   row_stamp, end_stamp);
     uint64_t cost = recs_profile_partition ? partition_time() - start_ns : 0;
     unsigned parts = count / 32;
     if (parts < 2 || plan.size == plan.depth) {

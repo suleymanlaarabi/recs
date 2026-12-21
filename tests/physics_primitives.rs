@@ -553,6 +553,7 @@ mut rows: Buffer<[u32; 2]> = [];
 mut ends: Buffer<u32> = [];
 mut dst: Buffer<u32> = [];
 fn peek() -> u32 { return dst[0]; }
+fn change(row: &mut u32) { row = 128; }
 fn sweep() {
     parallel for i in 0..rows.count partition(rows,ends,dst) {
         dst[rows[i][0]] = dst[rows[i][0]] * 3 + i;
@@ -580,10 +581,20 @@ system Test in Startup {
 }
 "#;
     fixture.write("graph.ecs", source);
-    let output = stdout(fixture.run(&["run", "graph.ecs", "-O3", "--ticks", "0"]));
+    let output = stdout(fixture.run(&[
+        "run", "graph.ecs", "-O3", "--ticks", "0", "--profile", "profile.json",
+    ]));
     assert_eq!(output, "23078 46446\n");
+    // Three sweeps, with one edit between the second and third.
+    assert!(fixture.read("profile.json").contains(r#""partition":{"builds":2,"#));
     for (from, to, code) in [
         ("rows[255][0] = 127;", "", "N105"),
+        ("rows[128][0] = 0;", "change(&mut rows[255][0]); sweep();", "N111"),
+        ("rows[128][0] = 0;", "ends[0] = 0; sweep();", "N111"),
+        ("rows[128][0] = 0;", "dst.truncate(127); sweep();", "N111"),
+        ("rows[128][0] = 0;", "rows.truncate(255); rows.push([128u32,0u32]); sweep();", "N111"),
+        ("rows[128][0] = 0;", "parallel for j in 0..rows.count { rows[j][0] = 128; } sweep();", "N111"),
+        ("dst[rows[i][0]] =", "dst[rows[i][1]] =", "N111"),
         ("rows[255][0] = 127;", "rows[255][0] = 128;", "N111"),
         ("ends.push(256)", "ends.push(255)", "N111"),
         ("dst[rows[i][0]] =", "dst[i] =", "E315"),

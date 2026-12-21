@@ -137,7 +137,7 @@ impl Gen<'_> {
             self.runtime(
                 "recs_parallel_partition",
                 VOID,
-                &[PVOID, U32, U32, PVOID, PVOID, U32, U32, PVOID, U32, U32],
+                &[PVOID, U32, U32, PVOID, PVOID, U32, U32, PVOID, U32, U32, PVOID, PVOID],
             );
             self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
             self.runtime("recs_claims_begin", U64, &[pclaims, U32]);
@@ -183,6 +183,9 @@ impl Gen<'_> {
             if !global.mutable {
                 self.constant(place);
             }
+        }
+        for id in &self.module.buffers.versioned {
+            self.global(&format!("partition_stamp_{id}"), U64, None);
         }
         self.dense_query_storage();
         if !self.module.parallel_loops.is_empty() {
@@ -819,6 +822,10 @@ impl Gen<'_> {
         self.parallel_done = prev_done;
         self.profile_function = prev_profile;
 
+        // Invalidate once on the dispatcher, never concurrently per row.
+        for id in &ploop.writes {
+            self.invalidate_table(*id);
+        }
         let ctx = self.local(&format!("pfor_ctx_{loop_id}"), ctx_ty);
         for &cap in captures.iter() {
             let ptr = self.addr(self.lp(cap.index()));
@@ -840,6 +847,8 @@ impl Gen<'_> {
         let ctx_ptr = self.addr(ctx);
         let raw_ctx = self.cast(ctx_ptr, PVOID);
         if let Some(([rows, ends, dst], width)) = ploop.partition {
+            let row_stamp = self.addr(self.g(&format!("partition_stamp_{}", rows.index())));
+            let end_stamp = self.addr(self.g(&format!("partition_stamp_{}", ends.index())));
             let buffer = |id: crate::syntax::ast::DeclId| self.g(&format!("g{}", id.index()));
             let data = |id| self.cast(self.load(self.member(buffer(id), "base")), PVOID);
             let count = |id| self.load(self.member(buffer(id), "count"));
@@ -856,6 +865,8 @@ impl Gen<'_> {
                     data(ends),
                     count(ends),
                     count(dst),
+                    self.cast(row_stamp, PVOID),
+                    self.cast(end_stamp, PVOID),
                 ],
             );
         } else {
@@ -1141,6 +1152,7 @@ impl Gen<'_> {
 
     pub(super) fn steps(&mut self, range: std::ops::Range<usize>) {
         let mut refreshed = Vec::new();
+        let mut table_loans = Vec::new();
         for index in range {
             let step = &self.module.steps[index];
             // These operations can change a source, enter a different capture
@@ -1198,6 +1210,12 @@ impl Gen<'_> {
                     }
                 }
                 Op::Borrow(out, place, site) => {
+                    if self.module.references[out.0] == Storage::Exclusive
+                        && !self.module.buffers.versioned.is_empty()
+                        && self.parallel_done.is_none()
+                    {
+                        table_loans.push((*out, *place));
+                    }
                     let target = self.address(*place);
                     let pointer = self.addr(target);
                     self.put(*out, pointer);
@@ -1326,6 +1344,13 @@ impl Gen<'_> {
                     if sample {
                         self.profile_end();
                     }
+                    // Other arguments may dispatch a partition before the
+                    // callee writes through the borrowed table element.
+                    for &(arg, place) in &table_loans {
+                        if args.contains(&arg) {
+                            self.invalidate_place(place);
+                        }
+                    }
                 }
                 Op::Print {
                     out,
@@ -1390,6 +1415,14 @@ impl Gen<'_> {
                     if let Address::Global(id) = self.module.places[base.0].address
                         && self.module.buffers.proves_index(id, *index)
                     {
+                        continue;
+                    }
+                    if self.module.buffers.partition_entries.contains(&index.0) {
+                        // The dispatcher validated all non-sentinel entries.
+                        self.fail_if(
+                            self.eq(self.tv(*index), self.u32(u32::MAX.into())),
+                            "N111", "buffer index out of bounds", step.span,
+                        );
                         continue;
                     }
                     let count = if let Some(query) = self.dense_buffer(*base) {
@@ -1492,6 +1525,7 @@ impl Gen<'_> {
                     self.assign_temp(self.lp(local.index()), *temp);
                 }
                 Op::Store(place, temp) => {
+                    self.invalidate_place(*place);
                     if let Some((byte, mask)) = self.dense_bit(*place) {
                         let keep = self.band(self.cast(self.load(byte), U32), self.compl(mask));
                         let bits = self.select(self.tv(*temp), mask, self.u32(0));
@@ -1775,7 +1809,10 @@ impl Gen<'_> {
                     if matches!(self.module.places[base.0].ty, Type::Buffer(_)) {
                         // An assignment RHS can change the length after the LHS check.
                         let span = self.module.places[base.0].span;
-                        if self.dense_buffer(base).is_none() {
+                        if self.dense_buffer(base).is_none()
+                            && !self.module.buffers.stable_shape.contains(&index.0)
+                            && self.parallel_done.is_none()
+                        {
                             self.check_buffer_index(
                                 self.load(self.member(result, "count")),
                                 i,
@@ -1790,6 +1827,25 @@ impl Gen<'_> {
             };
         }
         result
+    }
+
+    fn invalidate_table(&mut self, id: crate::syntax::ast::DeclId) {
+        if self.module.buffers.versioned.contains(&id.index()) {
+            self.store(self.g(&format!("partition_stamp_{}", id.index())), self.u64(0));
+        }
+    }
+
+    fn invalidate_place(&mut self, mut place: PlaceId) {
+        if self.parallel_done.is_some() || self.module.buffers.versioned.is_empty() {
+            return;
+        }
+        loop {
+            match self.module.places[place.0].address {
+                Address::Global(id) => return self.invalidate_table(id),
+                Address::Field(base, _) | Address::Index(base, _) => place = base,
+                Address::Local(_) => return,
+            }
+        }
     }
 
     fn check_buffer_index(&mut self, count: V, index: V, span: Span) {
@@ -1810,6 +1866,9 @@ impl Gen<'_> {
         span: Span,
     ) {
         use crate::ir::BufferOp;
+        if matches!(op, BufferOp::Push | BufferOp::Clear | BufferOp::Truncate) {
+            self.invalidate_place(base);
+        }
         let buffer = self.address(base);
         let metadata = self
             .dense_buffer(base)

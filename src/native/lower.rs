@@ -872,7 +872,7 @@ impl Lower<'_, '_> {
                     let start = self.value(start, code);
                     let end = self.value(end, code);
                     let partition = partition.and_then(|args| self.hir.partition_shape(args));
-                    let (body_flows, captures, claims) =
+                    let (body_flows, captures, claims, writes) =
                         self.analyze_parallel(index, body, partition);
                     let loop_id = self.module.parallel_loops.len();
                     self.module.parallel_loops.push(ParallelLoop {
@@ -880,6 +880,7 @@ impl Lower<'_, '_> {
                         index,
                         captures,
                         claims,
+                        writes,
                     });
                     for bf in body_flows {
                         self.flow_parallel[bf.index()] = Some(loop_id);
@@ -1325,7 +1326,7 @@ impl Lower<'_, '_> {
         index: LocalId,
         body: FlowId,
         partition: Option<([DeclId; 3], u32)>,
-    ) -> (Vec<FlowId>, Box<[LocalId]>, Box<[DeclId]>) {
+    ) -> (Vec<FlowId>, Box<[LocalId]>, Box<[DeclId]>, Box<[DeclId]>) {
         let mut body_flows = Vec::new();
         let mut seen = HashSet::new();
         let mut stack = vec![body];
@@ -1522,12 +1523,15 @@ impl Lower<'_, '_> {
             }
         }
         let mut claims: Vec<_> = claims.into_iter().collect();
+        let mut writes: Vec<_> = written.into_iter().collect();
+        writes.sort_by_key(|g| g.index());
         captures.sort_by_key(|l| l.index());
         claims.sort_by_key(|g| g.index());
         (
             body_flows,
             captures.into_boxed_slice(),
             claims.into_boxed_slice(),
+            writes.into_boxed_slice(),
         )
     }
 

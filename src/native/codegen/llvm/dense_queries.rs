@@ -17,7 +17,7 @@ impl Gen<'_> {
             "recs_dense_column",
             &[("storage", PVOID), ("initial", PVOID), ("stride", SIZE)],
         );
-        let row_pointer = self.ptr(U32);
+        let row_pointer = self.ptr(U64);
 
         let query = self.struct_ty(
             "recs_dense_query",
@@ -162,7 +162,7 @@ impl Gen<'_> {
         let state = self.g(&format!("recs_dense_query_{query}"));
         if member {
             let rows = self.load(self.member(state, "rows"));
-            self.load(self.index(rows, slot))
+            self.cast(self.load(self.index(rows, slot)), U32)
         } else {
             let ptr = self.addr(state);
             self.call("recs_dense_index", &[ptr, entity])

@@ -69,6 +69,15 @@ Audit `StepPhysics`, `PhyBodyEdits`, `PhyShapeEdits`, `SyncPhysics` and `Present
 
 ## 2. Compile and schedule independent constraint batches
 
+### 2026-12-21 validated indices and buffer versions
+
+- [x] Dynamic dense queries retain the generation and row in one 64-bit entry per entity slot, up from 32 bits. Guarded immutable lookup results can index columns of the same query until publication. Row swaps and recycled generations have regression coverage.
+- [x] The dispatcher reuses validation for unchanged global partition tables in constant time. Generated writes, mutable calls and parallel writers invalidate stamps. The plan checks lengths and width and retains sentinel traps. Conservative invalidation can rebuild after an idempotent write.
+- [x] Prove parallel range and partition indices and omit duplicate checks when the shape is stable. The pre-LLVM plan for `phySweep` went from 24 checks to 8, with 16 proved indices. Release build and 113 tests passed, with one ignored.
+- [x] Compare against `2d6b755` using the current 7,260-brick workload (`b6d02b6b764b`), three shots, 180 physics steps, native `-O3`, virtual 4,166,667 ns ticks. After one warmup per executable, four runs each in ABBA order repeated twice gave median elapsed times of 1.423 and 1.399 s. Ranges overlapped and all outputs matched, including 91 displaced bricks. See `target/indices-after/interleaved.log`. Earlier runs under concurrent load were excluded.
+- [x] Fresh profiles in `target/indices-reference` and `target/indices-final` showed 181 versus 188 builds and 23.87 versus 18.89 ms cumulative partition maintenance. Step P50 was 16.78 ms for both and P95 increased from 20.97 to 25.17 ms. These samples do not establish a sustained speedup or window FPS.
+- [ ] Next measure whether unchanged writes in packet preparation account for the additional graph rebuilds and isolate worker idle time during the slowest steps.
+
 - [x] Trace the failed reverse-map proof. The first motion gather used a global constant sentinel where lowering expected a literal. The partitioned sweep now emits separate Warm, Soft and Relax callbacks with zero motion claims.
 - [x] Validate compact row groups and dispatch dependency blocks. A nine-group runtime replay matched serial results across 128 sweeps with both four cores and the default worker pool, including row permutations.
 - [ ] Reduce graph maintenance during churn. Current construction runs on the dispatcher and rebuilds the graph after a membership change. Use the profile's partition counters to track this cost and worker idle time.

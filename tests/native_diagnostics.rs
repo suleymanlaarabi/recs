@@ -358,6 +358,7 @@ fn buffer_range_and_pair_proofs_preserve_faults() {
         ("exchange(&mut xs[i], &mut xs[i]);", "N105"),
         ("exchange(&mut xs[1], &mut xs[1]);", "E320"),
         ("let end = xs.checked_end(3);", "N111"),
+        ("xs[i].x = shrink_rhs();", "N111"),
         (
             "let end = xs.checked_end(2); shrink(); while k < end { xs[k].x += 1; k += 1; }",
             "N111",
@@ -379,6 +380,7 @@ fn buffer_range_and_pair_proofs_preserve_faults() {
 struct X(x: u32)
 mut xs: Buffer<X> = [];
 fn shrink() { xs.clear(); }
+fn shrink_rhs() -> u32 { xs.clear(); return 4; }
 inline fn exchange(a: &mut X, b: &mut X) { a.x += 1; b.x += 1; }
 system Test {
     xs.push(X {1});

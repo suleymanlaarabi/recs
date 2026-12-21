@@ -808,6 +808,7 @@ impl Gen<'_> {
             | "recs_sample_unsigned" => 0,
             // LLVM 23 has six memory locations, with two ModRef bits each.
             "memcmp"
+            | "recs_dense_index"
             | "recs_sample_tint"
             | "recs_has_row_notice"
             | "recs_reads_overlap"

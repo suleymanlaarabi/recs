@@ -14,7 +14,7 @@ typedef struct recs_dense_query {
     const recs_dense_column *columns;
     size_t column_count;
     recs_dense_buffer touched;
-    uint32_t *rows;
+    uint64_t *rows;
     uint32_t slots;
     bool (*matches)(uint64_t);
     void (*enter)(uint64_t);
@@ -37,7 +37,13 @@ static void recs_dense_reserve(recs_dense_buffer *buffer, uint32_t count, size_t
     buffer->capacity = next;
 }
 
-// A scan already proves membership. Other lookups must validate the generation.
+// Publish a row together with its generation. A lookup needs one indexed
+// load, even after swap removal. UINT64_MAX always decodes to a missing row.
+static uint64_t recs_dense_entry(uint64_t entity, uint32_t row)
+{
+    return (entity & UINT64_C(0xffffffff00000000)) | row;
+}
+
 static void recs_dense_map(recs_dense_query *query, uint64_t entity, uint32_t row)
 {
     uint32_t slot = (uint32_t)entity;
@@ -47,7 +53,7 @@ static void recs_dense_map(recs_dense_query *query, uint64_t entity, uint32_t ro
         memset(query->rows + query->slots, 0xff, (count - query->slots) * sizeof(*query->rows));
         query->slots = count;
     }
-    query->rows[slot] = row;
+    query->rows[slot] = recs_dense_entry(entity, row);
 }
 
 RECS_API uint32_t recs_dense_index(const recs_dense_query *query, uint64_t entity)
@@ -55,9 +61,8 @@ RECS_API uint32_t recs_dense_index(const recs_dense_query *query, uint64_t entit
     uint32_t slot = (uint32_t)entity;
     if (slot >= query->slots)
         return UINT32_MAX;
-    uint32_t row = query->rows[slot];
-    const uint64_t *entities = query->entities.base;
-    return row < query->entities.count && entities[row] == entity ? row : UINT32_MAX;
+    uint64_t entry = query->rows[slot];
+    return (entry >> 32) == (entity >> 32) ? (uint32_t)entry : UINT32_MAX;
 }
 
 static uint32_t recs_dense_next(uint32_t count)
@@ -117,7 +122,7 @@ RECS_API void recs_dense_seed(recs_dense_query *query, const uint64_t *entities,
         query->rows = RECS_GROW(query->rows, NULL, 0, slots, "query rows");
         memset(query->rows, 0xff, slots * sizeof(*query->rows));
         for (uint32_t row = 0; row < count; ++row)
-            query->rows[(uint32_t)entities[row]] = row;
+            query->rows[(uint32_t)entities[row]] = recs_dense_entry(entities[row], row);
     }
     if (query->enter)
         for (uint32_t row = 0; row < count; ++row)
@@ -156,10 +161,10 @@ static void recs_dense_remove(recs_dense_query *query, uint32_t row)
 {
     uint32_t last = query->entities.count - 1;
     uint64_t *entities = query->entities.base;
-    query->rows[(uint32_t)entities[row]] = UINT32_MAX;
+    query->rows[(uint32_t)entities[row]] = UINT64_MAX;
     if (row != last) {
         entities[row] = entities[last];
-        query->rows[(uint32_t)entities[row]] = row;
+        query->rows[(uint32_t)entities[row]] = recs_dense_entry(entities[row], row);
         for (size_t i = 0; i < query->column_count; ++i)
             recs_dense_write(&query->columns[i], row, last);
     }

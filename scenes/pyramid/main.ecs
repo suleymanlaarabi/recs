@@ -29,7 +29,6 @@ struct Block(origin: Vec3, counted: bool = false)
 mut yaw: f32 = 24deg;
 mut pitch: f32 = -10deg;
 mut camera_drag = false;
-mut score: u32 = 0;
 mut shots: u32 = 0;
 mut shoot_cooldown: f32 = 0;
 
@@ -62,35 +61,6 @@ screen : Window {
     size: {1280, 800}
     clear: #a4ddec
     (View, camera)
-    hud : Root {
-        background: #00000000 padding: {20, 26}
-        Row {
-            justify: SpaceBetween align: Center
-            Row { background: #102537ed radius: 8 padding: {10, 18} gap: 16 align: Center
-                Text { value: "PYRAMID" size: 19 weight: 800 color: #ffca53 }
-                Text { value: bind "BLOCKS   {score} / {BLOCK_COUNT}" size: 16 weight: 700 color: #ffffff }
-            }
-            Row { background: #102537ed radius: 8 padding: {10, 18}
-                Text { value: bind "SHOTS   {shots}" size: 16 weight: 700 color: #ffca53 }
-            }
-        }
-        Column { position: Absolute left: 26 bottom: 22 gap: 4 background: #102537ed radius: 8 padding: {12, 18}
-            Text { value: "LMB drag   /   Look around" color: #ffffff }
-            Text { value: "WASD / Space / Ctrl   /   Fly    (Shift: 3x)" color: #ffffff }
-            Text { value: "RMB or F   /   Shoot ball       N   /   Reset" color: #ffffff }
-        }
-        Node {
-            position: Absolute
-            top: 50%
-            left: 50%
-            width: 8
-            height: 8
-            margin: {-4, 0, 0, -4}
-            radius: 4
-            background: #ffffffd9
-            border: {1, #102537cc}
-        }
-    }
 }
 
 prefab Brick(at: Vec3, paint: Color) : PhysicsBox(at: at, size: {BLOCK_W, BLOCK_H, BLOCK_D}, mass: 1.0) {
@@ -125,7 +95,6 @@ prefab Ball(at: Vec3, speed: Vec3) : PhysicsBall(at: at, radius: BALL_RADIUS, ve
 fn rebuild() {
     for id: entity, RoundPiece { despawn_tree(id); }
     spawn Pyramid {};
-    score = 0u32;
     shots = 0u32;
     shoot_cooldown = 0;
 }
@@ -181,18 +150,4 @@ system FlyAndShoot {
             shoot_cooldown = 0.14;
         }
     }
-}
-
-system Tally in Physics after SyncPhysics {
-    for tile: Block, b: RigidBody {
-        let d = b.position - tile.origin;
-        if !tile.counted && dot(d, d) > 1 {
-            tile.counted = true;
-            score += 1u32;
-        }
-    }
-}
-
-system Report in Shutdown {
-    println("Pyramid: {score} / {BLOCK_COUNT} blocks displaced, {shots} shots fired");
 }

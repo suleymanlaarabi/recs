@@ -249,6 +249,7 @@ pub(super) struct ParallelLoop {
     pub index: LocalId,
     pub captures: Box<[LocalId]>,
     pub claims: Box<[DeclId]>,
+    pub writes: Box<[DeclId]>,
 }
 
 impl Exit {
@@ -314,6 +315,9 @@ pub(super) struct Projection {
 
 #[derive(Default, PartialEq)]
 pub(super) struct BufferFacts {
+    pub versioned: std::collections::BTreeSet<usize>,
+    pub stable_shape: std::collections::HashSet<usize>,
+    pub partition_entries: std::collections::HashSet<usize>,
     pub in_range: BTreeMap<usize, DeclId>,
     pub columns: std::collections::HashMap<DeclId, usize>,
     pub packed: std::collections::HashSet<DeclId>,

@@ -525,6 +525,100 @@ system Test in Startup {
 }
 
 #[test]
+fn dense_lookup_rejects_recycled_entity_generations() {
+    let text = r#"
+struct Data(x: u32)
+first { Data: {5} }
+query Rows(id: entity, d: Data) { local score: u32 = 1; }
+mut tick: u32 = 0;
+system Test {
+    if tick == 0 { despawn first; }
+    if tick == 1 { spawn { Data: {8} }; }
+    if tick == 2 {
+        let row = Rows.index(first);
+        println("{row} {Rows.count}");
+    }
+    tick += 1;
+}
+"#;
+    for output in run_llvm(text, &["--ticks", "3"]) {
+        assert_eq!(success(output), b"4294967295 1\n");
+    }
+}
+
+#[test]
+fn dense_lookup_proof_is_scoped_to_the_non_missing_branch() {
+    let text = r#"
+struct Data(x: u32)
+first { Data: {5} }
+other {}
+query Rows(id: entity, d: Data) { local score: u32 = 1; }
+fn score(id: entity) -> u32 {
+    let row = Rows.index(id);
+    if row == 4294967295u32 || Rows.score[row] == 0 { return 0; }
+    Rows.score[row] += 1;
+    return Rows.score[row];
+}
+system Test in Startup {
+    println("{score(first)} {score(other)}");
+}
+"#;
+    let code = unoptimized(&source(text));
+    assert!(!code.contains("buffer index out of bounds"));
+    for output in run_llvm(text, &["--ticks", "0"]) {
+        assert_eq!(success(output), b"2 0\n");
+    }
+    let invalid = text.replace("return 0;", "return Rows.score[row];");
+    for output in run_llvm(&invalid, &["--ticks", "0"]) {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("N111"));
+    }
+}
+
+#[test]
+fn parallel_range_proves_only_the_matching_buffer() {
+    let text = r#"
+mut xs: Buffer<u32> = [];
+mut ys: Buffer<u32> = [];
+system Test in Startup {
+    xs.push(1);
+    parallel for i in 0..xs.count { xs[i] += 1; }
+}
+"#;
+    assert!(!unoptimized(&source(text)).contains("buffer index out of bounds"));
+    let invalid = text.replace("xs[i] += 1", "ys[i] += 1");
+    for output in run_llvm(&invalid, &["--ticks", "0"]) {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("N111"));
+    }
+}
+
+#[test]
+fn partition_preserves_both_row_and_interval_bounds() {
+    let text = r#"
+mut xs: Buffer<u32> = [];
+mut rows: Buffer<[u32; 1]> = [];
+mut ends: Buffer<u32> = [];
+mut dst: Buffer<u32> = [];
+system Test in Startup {
+    xs.push(3);
+    rows.push([0u32]);
+    ends.push(1);
+    dst.push(0);
+    parallel for i in 0..xs.count partition(rows,ends,dst) {
+        dst[rows[i][0]] = xs[i];
+    }
+}
+"#;
+    let input = source(text);
+    let hir = crate::lower(&input).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    assert_eq!(low.buffers.in_range.len(), 2);
+    assert_eq!(low.buffers.partition_entries.len(), 1);
+}
+
+#[test]
 fn reserve_covers_one_push_per_source_row() {
     let text = r#"
 mut a: Buffer<u32> = [];
