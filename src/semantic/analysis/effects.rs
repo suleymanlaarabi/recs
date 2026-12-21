@@ -83,9 +83,13 @@ impl Pass<'_> {
                     }
                 }
                 Operation::QueryRows { index: Some(i), .. } => value_stack.push(*i),
+                Operation::Record(fields) => {
+                    for field in fields.clone() {
+                        value_stack.push(self.hir.record_fields[field as usize].1);
+                    }
+                }
                 Operation::Builtin(_, args)
                 | Operation::String(args)
-                | Operation::Record(args)
                 | Operation::Array(args)
                 | Operation::Simd(args)
                 | Operation::Changed(args) => {
@@ -280,6 +284,20 @@ impl Pass<'_> {
             unreachable!()
         };
         let base = self.path(argument)?;
+        // Fixed-array indices collapse to the containing array in path().
+        // Appending fields of the element would produce an invalid path.
+        let mut place = argument;
+        loop {
+            match self.hir.values[place.index()].operation {
+                Operation::Field(parent, _) => place = parent,
+                Operation::Index { base: parent, .. }
+                    if !matches!(self.hir.values[parent.index()].ty, Type::Buffer(_)) =>
+                {
+                    return Some(base);
+                }
+                _ => break,
+            }
+        }
         let callee_fields = &self.out.accesses[access.index()].fields;
         if callee_fields.is_empty() {
             return Some(base);

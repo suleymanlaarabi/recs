@@ -226,7 +226,7 @@ system Inspect {
 | `while condition { ... }` | Boolean condition reevaluated before each iteration. |
 | `match value { A => ..., B \| C => { ... } _ => ... }` | Run the first arm whose pattern equals the value. |
 | `for bindings in Query { ... }` | ECS traversal; local form `for typed bindings { ... }`. |
-| `parallel for i in start..end { ... }` | Parallel loop over a `u32` range; iterations run on the worker pool with checked disjoint indirect buffer accesses. |
+| `parallel for i in start..end { ... }` | Parallel loop over a `u32` range; iterations run on the worker pool with checked indirect buffer accesses. |
 | `break;` / `continue;` | Leave the nearest loop / go to its next iteration; error outside a loop (`break` and `return` are forbidden inside `parallel for`). |
 | `return expression;` / `return;` | Leave a function with a value / `unit`; error outside a function. |
 
@@ -1343,7 +1343,7 @@ parallel for k in start..end {
 - `parallel for i in start..end { ... }` evaluates `start` and `end` as `u32` once and runs iterations `start..end` in parallel across the worker pool (empty when `start >= end`).
 - Structural commands (`spawn`, `despawn`, `add`, `remove`), `emit`, `transition`, `stop`, `print`/`println`, buffer structural mutations (`push`, `clear`, `truncate`, `reserve`), `break`, `return`, mutations of outer locals, mutations of non-indexed globals and calls to functions with such effects are rejected at compile time (`E310` / `E315`).
 - Direct writes to `buffer[i]` (indexed by the loop variable `i`) are proved disjoint at compile time with zero runtime overhead.
-- Indirect accesses to a buffer or dense query column written at a non-`i` index are guarded by per-element atomic generation stamps and trap deterministically with `N105` if two distinct iterations touch the same element.
+- Indirect accesses to a buffer or dense query column written at a non-`i` index are guarded by per-element atomic generation stamps and trap deterministically with `N105` if two distinct iterations access the same element and at least one writes it. Multiple iterations may read a shared element.
 
 ## Reductions
 

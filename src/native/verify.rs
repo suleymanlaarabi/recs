@@ -961,6 +961,7 @@ impl<'a> Verifier<'a, '_> {
                     global: id,
                     index,
                     iter,
+                    ..
                 } => {
                     let entry = global(self.module, *id)?;
                     require(

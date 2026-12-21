@@ -299,7 +299,7 @@ impl Pass<'_> {
                 tasks.extend(index.map(|id| Task::Value(id, AccessMode::Read)));
             }
             Operation::Repeat(item) => tasks.push(Task::Value(item, AccessMode::Read)),
-            Operation::Array(ref range) => {
+            Operation::Array(ref range) | Operation::Simd(ref range) => {
                 Self::push_values(tasks, slice(&self.hir.operands, range.clone()));
             }
             Operation::Unary(_, input) | Operation::Cast(input) => {

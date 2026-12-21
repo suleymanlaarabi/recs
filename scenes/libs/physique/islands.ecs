@@ -1,56 +1,134 @@
-// Dynamic contacts form islands. A shared floor never joins unrelated stacks.
+// Only dynamic endpoints participate in connectivity and color conflicts.
 mut phyOldGravity = Vec3 {};
+mut phyDirty = false;
 fn phyRoot(slot: u32) -> u32 {
     mut k = slot;
-    while k != Bodies.parent[k] {
-        Bodies.parent[k] = Bodies.parent[Bodies.parent[k]];
-        k = Bodies.parent[k];
+    while k != phyTree[k].root {
+        phyTree[k].root = phyTree[phyTree[k].root].root;
+        k = phyTree[k].root;
     }
     return k;
 }
+
+// Mark all members before cutting any links, including paths through a
+// departed root. Surviving edges in these components are joined again.
+fn phySplit() {
+    mut i: u32 = 0;
+    while i < bodyCount {
+        let leaf = Bodies.leaf[i];
+        Bodies.split[i] = leaf != PHY_END && phyTree[phyRoot(leaf)].dirty;
+        i += 1;
+    }
+    i = 0;
+    while i < bodyCount {
+        if Bodies.split[i] {
+            let leaf = Bodies.leaf[i];
+            phyTree[leaf].root = leaf;
+            phyTree[leaf].dirty = false;
+            Bodies.join[i] = true;
+        }
+        i += 1;
+    }
+    phyDirty = false;
+}
+
+struct PhyColor(first: u32 = PHY_END, last: u32 = PHY_END)
+mut phyColors: Buffer<PhyColor> = [];
+mut phyFreeColors: Buffer<u32> = [];
+
+fn phyUnlink(slot: u32, a: u32, b: u32) {
+    let color = phyManifolds[slot].color;
+    if color == PHY_END { return; }
+    if color >= 64 { phyFreeColors.push(color); }
+    mut side: u32 = 0;
+    while side < 2 {
+        let row = if side == 0 { a } else { b };
+        let dynamic = if side == 0 { phyManifolds[slot].dynamicI } else { phyManifolds[slot].dynamicJ };
+        if row != PHY_END && dynamic {
+            if color < 64 { Bodies.colors[row] &= ~(1u64 << (color as u64)); }
+            Bodies.quiet[row] = 0;
+            if phyManifolds[slot].dynamicI && phyManifolds[slot].dynamicJ {
+                phyTree[phyRoot(Bodies.leaf[row])].dirty = true;
+                phyDirty = true;
+            }
+        }
+        side += 1;
+    }
+    phyManifolds[slot].color = PHY_END;
+    phyManifolds[slot].cached = 0;
+}
+
 fn phyIslands() {
+    if phyDirty { phySplit(); }
     mut k: u32 = 0;
     while k < phyActivePairs.count {
-        let pair = phyManifolds[phyActivePairs[k]].support;
-        let a = pair.aRow;
-        let b = pair.bRow;
-        if Bodies.proxy[a].inv == 0 {
+        let slot = phyActivePairs[k];
+        let a = phyManifolds[slot].i;
+        let b = phyManifolds[slot].j;
+        let da = Bodies.proxy[a].inv > 0;
+        let db = Bodies.proxy[b].inv > 0;
+        let fresh = phyManifolds[slot].color == PHY_END;
+        if fresh {
+            mut color = trailing_zeros(~(Bodies.colors[a] | Bodies.colors[b]));
+            if color < 64 {
+                if da { Bodies.colors[a] |= 1u64 << (color as u64); }
+                if db { Bodies.colors[b] |= 1u64 << (color as u64); }
+            } else if phyFreeColors.count > 0 {
+                color = phyFreeColors[phyFreeColors.count-1];
+                phyFreeColors.truncate(phyFreeColors.count-1);
+            } else { color = phyColors.count; }
+            if color == phyColors.count { phyColors.push(PhyColor {}); }
+            phyManifolds[slot].color = color;
+            phyManifolds[slot].dynamicI = da;
+            phyManifolds[slot].dynamicJ = db;
+        }
+        if !da {
             Bodies.anchored[b] = true;
             if Bodies.moved[a] { Bodies.quiet[b] = 0; }
-        } else if Bodies.proxy[b].inv == 0 {
+        } else if !db {
             Bodies.anchored[a] = true;
             if Bodies.moved[b] { Bodies.quiet[a] = 0; }
-        } else {
-            let rootA = phyRoot(a);
-            let rootB = phyRoot(b);
-            Bodies.parent[max(rootA, rootB)] = min(rootA, rootB);
+        } else if fresh || Bodies.join[a] || Bodies.join[b] {
+            let x = phyRoot(Bodies.leaf[a]);
+            let y = phyRoot(Bodies.leaf[b]);
+            phyTree[max(x,y)].root = min(x,y);
         }
         k += 1;
     }
+    if phyNew { phyBalance(); }
     k = 0;
     while k < bodyCount {
-        let root = phyRoot(k);
+        let root = phyTree[phyRoot(Bodies.leaf[k])].row;
+        Bodies.join[k] = false;
         Bodies.rest[root] = min(Bodies.rest[root], Bodies.quiet[k]);
         if Bodies.anchored[k] { Bodies.anchored[root] = true; }
         k += 1;
     }
     k = 0;
     while k < bodyCount {
-        let root = phyRoot(k);
+        let root = phyTree[phyRoot(Bodies.leaf[k])].row;
         Bodies.quiet[k] = if Bodies.anchored[root] { Bodies.rest[root] } else { 0 };
-        if Bodies.quiet[k] >= 60 { Bodies.motion[k] = Motion {}; }
+        if Bodies.quiet[k] >= 60 { phyMotion[k] = Motion {}; }
+        else if Bodies.proxy[k].inv > 0 || Bodies.moved[k] { phyAwake.push(k); }
         k += 1;
     }
-    contacts.clear();
-    phyBatches.clear();
-    phyRoots.clear();
+    k = 0;
+    while k < phyColors.count {
+        phyColors[k] = PhyColor {};
+        k += 1;
+    }
     k = 0;
     while k < phyActivePairs.count {
         let slot = phyActivePairs[k];
-        let point = phyManifolds[slot].support;
-        let dynamic = if Bodies.proxy[point.aRow].inv > 0 { point.aRow } else { point.bRow };
+        let i = phyManifolds[slot].i;
+        let dynamic = if Bodies.proxy[i].inv > 0 { i } else { phyManifolds[slot].j };
         if Bodies.quiet[dynamic] < 60 {
-            phyWakeManifold(slot, point.aRow, point.bRow);
+            let color = phyManifolds[slot].color;
+            let last = phyColors[color].last;
+            if last == PHY_END { phyColors[color].first = slot; }
+            else { phyManifolds[last].next = slot; }
+            phyColors[color].last = slot;
+            phyManifolds[slot].next = PHY_END;
         }
         k += 1;
     }

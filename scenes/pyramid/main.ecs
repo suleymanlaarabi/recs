@@ -1,7 +1,7 @@
 use ui;
 use physique;
 
-const LAYERS: u32 = 80;
+const LAYERS: u32 = 90;
 const BLOCK_COUNT: u32 = LAYERS * (LAYERS + 1u32) / 2u32;
 const BLOCK_W: f32 = 1.04;
 const BLOCK_H: f32 = 1.0;
@@ -41,7 +41,7 @@ sun : DirectionalLight {
     ambient: 0.42
 }
 
-ground : PhysicsBox(at: {0, -0.5, 0}, size: {120, 1, 120}, kind: BodyType.Static) {
+ground : PhysicsBox(at: {0, -0.5, 0}, size: {240, 1, 240}, kind: BodyType.Static) {
     friction: 0.85
     color: #5f7482
 }

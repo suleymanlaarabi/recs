@@ -1,0 +1,139 @@
+// Initial static equilibrium for stacks created in contact. Route the
+// weight of each body and its incoming loads to the supporting points.
+// A solution must balance both force and torque using compression only.
+// Unsupported or moving islands continue through the ordinary solver.
+mut phyNew = false;
+struct PhyLoad(first: u32 = PHY_END, above: u32 = 0,
+               weight: f32 = 0, moment: Vec3 = Vec3 {}, eligible: bool = false)
+mut phyQueue: Buffer<u32> = [];
+
+fn phyBalance() {
+    let g = length(gravity);
+    if g < 0.00001 { return; }
+    let down = gravity / g;
+    let seed = if abs(down.x) < 0.9 { Vec3 {1,0,0} } else { Vec3 {0,1,0} };
+    let u = normalize(cross(seed,down));
+    let v = cross(down,u);
+    phyQueue.clear();
+    mut i: u32 = 0;
+    while i < bodyCount {
+        let inv = Bodies.proxy[i].inv;
+        let m = phyMotion[i];
+        let dv = Bodies.acceleration[i];
+        let weight = dot(dv,down);
+        let side = dv - down*weight;
+        let eligible = Bodies.load[i].eligible && weight > 0 && dot(side,side) < 1e-14
+            && dot(m.v,m.v) + dot(m.w,m.w) == 0;
+        Bodies.load[i] = PhyLoad {eligible: eligible, weight: if eligible { weight/inv } else { 0 }};
+        i += 1;
+    }
+    mut k: u32 = 0;
+    while k < phyActivePairs.count {
+        let slot = phyActivePairs[k];
+        let pair = phyManifolds[slot].support;
+        let alignment = dot(down,phyManifolds[slot].n);
+        let a = if alignment > 0 { pair.aRow } else { pair.bRow };
+        let b = if alignment > 0 { pair.bRow } else { pair.aRow };
+        if abs(alignment) < 0.999999 {
+            // A lateral penetration or moving support needs the full solver.
+            mut t: u32 = 0;
+            while t < phyManifolds[slot].count {
+                if phyManifolds[slot].points[t].depth > 0.0001 {
+                    Bodies.load[a].eligible = false;
+                    Bodies.load[b].eligible = false;
+                }
+                t += 1;
+            }
+        } else if Bodies.load[a].eligible {
+            phyManifolds[slot].next = Bodies.load[a].first;
+            Bodies.load[a].first = slot;
+            if Bodies.load[b].eligible { Bodies.load[b].above += 1; }
+        }
+        k += 1;
+    }
+    i = 0;
+    while i < bodyCount {
+        if Bodies.load[i].eligible && Bodies.load[i].above == 0 { phyQueue.push(i); }
+        i += 1;
+    }
+    while phyQueue.count > 0 {
+        let a = phyQueue[phyQueue.count-1];
+        phyQueue.truncate(phyQueue.count-1);
+        let load = Bodies.load[a];
+        if load.first == PHY_END { continue; }
+        // Minimum-norm pressures are affine in the two coordinates of
+        // the support plane. Solve the centered 2x2 moment equations.
+        mut sx: f32 = 0;
+        mut sy: f32 = 0;
+        mut xx: f32 = 0;
+        mut xy: f32 = 0;
+        mut yy: f32 = 0;
+        mut count: f32 = 0;
+        mut slot = load.first;
+        mut valid = true;
+        while slot != PHY_END {
+            let pair = phyManifolds[slot].support;
+            let d = Bodies.proxy[pair.aRow].p - Bodies.proxy[a].p;
+            k = 0;
+            while k < phyManifolds[slot].count {
+                let point = phyManifolds[slot].points[k];
+                if abs(point.depth) > 0.0001 { valid = false; }
+                let r = point.p + d;
+                let x = dot(r,u);
+                let y = dot(r,v);
+                sx += x;
+                sy += y;
+                xx += x*x;
+                xy += x*y;
+                yy += y*y;
+                count += 1;
+                k += 1;
+            }
+            slot = phyManifolds[slot].next;
+        }
+        let cx = sx/count;
+        let cy = sy/count;
+        xx -= sx*cx;
+        xy -= sx*cy;
+        yy -= sy*cy;
+        let det = xx*yy-xy*xy;
+        if !valid || det <= 0.000001 { continue; }
+        let mx = dot(load.moment,u)-cx*load.weight;
+        let my = dot(load.moment,v)-cy*load.weight;
+        let bx = (yy*mx-xy*my)/det;
+        let by = (xx*my-xy*mx)/det;
+        let base = load.weight/count-bx*cx-by*cy;
+        slot = load.first;
+        while slot != PHY_END {
+            let pair = phyManifolds[slot].support;
+            let b = if pair.aRow == a { pair.bRow } else { pair.aRow };
+            let d = Bodies.proxy[pair.aRow].p - Bodies.proxy[a].p;
+            let offset = Bodies.proxy[a].p - Bodies.proxy[b].p;
+            mut moment = Vec3 {};
+            mut weight: f32 = 0;
+            k = 0;
+            while k < phyManifolds[slot].count {
+                let point = phyManifolds[slot].points[k];
+                let r = point.p + d;
+                let pressure = base + bx*dot(r,u) + by*dot(r,v);
+                if pressure < 0 { valid = false; }
+                weight += pressure;
+                moment += (r + offset)*pressure;
+                phyManifolds[slot].cache[k] = PhyCache {point.p,phyManifolds[slot].n*max(0,pressure)};
+                k += 1;
+            }
+            if !valid { break; }
+            phyManifolds[slot].cached = k;
+            if Bodies.load[b].eligible {
+                Bodies.load[b].weight += weight;
+                Bodies.load[b].moment = Bodies.load[b].moment + moment;
+                Bodies.load[b].above -= 1;
+                if Bodies.load[b].above == 0 { phyQueue.push(b); }
+            } else if Bodies.proxy[b].inv > 0 || dot(phyMotion[b].v,phyMotion[b].v)+dot(phyMotion[b].w,phyMotion[b].w)>0 {
+                valid = false;
+            }
+            slot = phyManifolds[slot].next;
+        }
+        if valid { Bodies.quiet[a] = 60; }
+    }
+}

@@ -136,7 +136,7 @@ impl Gen<'_> {
             let pclaims = self.ptr(claims);
             self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
             self.runtime("recs_claims_begin", U64, &[pclaims, U32]);
-            self.runtime("recs_claims_check", VOID, &[pclaims, U32, U64, U32, PCHAR]);
+            self.runtime("recs_claims_check", VOID, &[pclaims, U32, U64, U32, U32, PCHAR]);
             self.runtime("recs_claims_drop", VOID, &[pclaims]);
         }
     }
@@ -803,7 +803,7 @@ impl Gen<'_> {
         let raw_ctx = self.cast(ctx_ptr, PVOID);
         self.call(
             "recs_parallel_range",
-            &[self.fn_addr(&worker_name), s, e, self.u32(16), raw_ctx],
+            &[self.fn_addr(&worker_name), s, e, self.u32(if claims.is_empty() { 16 } else { 48 }), raw_ctx],
         );
         self.goto(&format!("b{}", next.0));
     }
@@ -1339,13 +1339,14 @@ impl Gen<'_> {
                     global,
                     index,
                     iter,
+                    write,
                 } => {
                     let claims = self.addr(self.g(&format!("recs_claims_{}", global.index())));
                     let idx = self.tv(*index);
                     let epoch = self.get(&format!("pgen_{}", global.index()));
                     let k = self.load(self.lp(iter.index()));
                     let site = self.location(step.span);
-                    self.call("recs_claims_check", &[claims, idx, epoch, k, site]);
+                    self.call("recs_claims_check", &[claims, idx, epoch, k, self.u32(*write as u64), site]);
                 }
                 Op::Buffer {
                     out,

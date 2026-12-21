@@ -125,6 +125,7 @@ pub(super) enum Op {
         global: DeclId,
         index: Temp,
         iter: LocalId,
+        write: bool,
     },
     Buffer {
         out: Temp,

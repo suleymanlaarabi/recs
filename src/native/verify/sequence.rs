@@ -80,6 +80,10 @@ impl Sequence {
                 self.finish_walk(hir);
                 return;
             }
+            Flow::ParallelFor { start, end, .. } => {
+                self.pending.push(Visit::Expression(end));
+                start
+            }
             Flow::Present { value, .. } => value,
             Flow::Branch { condition, .. } if hir.known_bool(condition).is_none() => condition,
             Flow::Despawn(entity, _) => {

@@ -1671,6 +1671,7 @@ impl Checker<'_, '_> {
         let old_return_floor =
             std::mem::replace(&mut self.return_floor, self.pending_returns.len());
         let old_loops = std::mem::take(&mut self.loops);
+        let old_parallel = std::mem::take(&mut self.parallel_depth);
         let old_initial = std::mem::replace(&mut self.initial, Initial::Runtime);
         self.scope.enter();
         let result = work(self);
@@ -1682,6 +1683,7 @@ impl Checker<'_, '_> {
         self.step_owner = old_step_owner;
         self.return_floor = old_return_floor;
         self.loops = old_loops;
+        self.parallel_depth = old_parallel;
         self.initial = old_initial;
         result
     }

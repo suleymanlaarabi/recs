@@ -4,6 +4,7 @@ use solver;
 use events;
 use collision;
 use islands;
+use support;
 
 // World space, metres, kg, radians, seconds. Forces last one physics step.
 enum BodyType { Dynamic, Static, Kinematic }
@@ -52,7 +53,9 @@ prefab PhysicsBall(at: Vec3, radius: f32, velocity: Vec3 = Vec3 {}, mass: f32 = 
 
 mut gravity = Vec3 {0, -9.81, 0};
 mut physicsSpeed: f32 = 1;
-phase Physics every 8ms after Update
+const PHY_PERIOD = 16666667ns;
+const PHY_STEPS: u32 = 4;
+phase Physics every 16666667ns after Update
 
 const PHY_END: u32 = 4294967295;
 struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {},
@@ -65,8 +68,18 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local dynamicMass: f32 = 0;
     local proxy: Proxy = Proxy {};
     local tensor: PhyTensor = PhyTensor {};
-    local motion: Motion = Motion {};
+    local freeMotion: Motion = Motion {};
+    local load: PhyLoad = PhyLoad {};
+    local leaf: u32 = PHY_END;
+    local colors: u64 = 0;
+    local split: bool = false;
+    local join: bool = false;
+    local previous: Vec3 = Vec3 {};
+    local orientation: Quat = Quat {};
+    local acceleration: Vec3 = Vec3 {};
+    local turn: Quat = Quat {};
     local ready: bool = false;
+    local edited: bool = false;
     local moved: bool = false;
     local bounds: PhyBox = PhyBox {};
     local fixed: bool = false;
@@ -77,9 +90,6 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local quiet: u32 = 0;
     local head: u32 = PHY_END;
     local pairHead: u32 = PHY_END;
-    local solveUntil: u32 = 0;
-    local lastBatch: u32 = PHY_END;
-    local parent: u32 = 0;
     local rest: u32 = 60;
     local anchored: bool = false;
 }
@@ -93,18 +103,6 @@ on leave Bodies(removed) as PhysicsDeparture in Physics before StepPhysics {
 inline fn phyFind(id: entity, previous: u32) -> u32 {
     if previous < bodyCount && Bodies.nth(previous) == id { return previous; }
     return Bodies.index(id);
-}
-
-fn phyInvalidateSupports() {
-    mut k: u32 = 0;
-    while k < phyActivePairs.count {
-        let pair = phyManifolds[phyActivePairs[k]].support;
-        let a = phyFind(pair.a, pair.aRow);
-        let b = phyFind(pair.b, pair.bRow);
-        if a != PHY_END && (b == PHY_END || Bodies.moved[b]) { Bodies.quiet[a] = 0; }
-        if b != PHY_END && (a == PHY_END || Bodies.moved[a]) { Bodies.quiet[b] = 0; }
-        k += 1;
-    }
 }
 
 inline fn phySameRotation(a: Quat, b: Quat) -> bool {
@@ -144,12 +142,15 @@ fn phyStep(dt: f32) {
     let dg = gravity - phyOldGravity;
     let globalWake = dot(dg, dg) > 0;
     phyOldGravity = gravity;
-    mut topologyChanged = bodyCount != Bodies.count || phyDepartures;
+    let departed = phyDepartures;
+    let hStep = dt / PHY_STEPS as f32;
+    phyNew = false;
+    phyAwake.clear();
+    while phyMotion.count < Bodies.count { phyMotion.push(Motion {}); }
     bodyCount = Bodies.count;
     mut valid = true;
-    mut supportsDirty = phyDepartures;
     phyDepartures = false;
-    for id, b, c, row: index, proxy: proxy, motion: motion, ready: ready, bounds: bounds in Bodies {
+    for id, b, c, row: index, proxy: proxy, ready: ready, bounds: bounds in Bodies {
         let h = if c.radius > 0 { Vec3 {c.radius, c.radius, c.radius} } else { c.half };
         if c.radius < 0 || min(h.x, min(h.y, h.z)) <= 0 || (b.kind == BodyType.Dynamic && b.mass <= 0) {
             println("Physique requires positive size and dynamic mass");
@@ -162,13 +163,16 @@ fn phyStep(dt: f32) {
         mut m = Motion {b.velocity, b.angular};
         if b.kind == BodyType.Dynamic {
             inv = if Bodies.dynamicMass[row] == b.mass { old.inv } else { 1 / b.mass };
-            m.v += (gravity * b.gravity_scale + b.force * inv) * dt + b.impulse * inv;
+            Bodies.acceleration[row] = (gravity * b.gravity_scale + b.force * inv) * hStep;
+            m.v += b.impulse * inv;
         } else if b.kind == BodyType.Static { m = Motion {}; }
         Bodies.dynamicMass[row] = if b.kind == BodyType.Dynamic { b.mass } else { 0 };
         let sameInput = ready && phySameRotation(Bodies.inputRotation[row], b.rotation);
         let q = if sameInput { Bodies.boundsRotation[row] } else { phyUnit(b.rotation) };
         if !sameInput { Bodies.inputRotation[row] = b.rotation; }
-        if !ready { topologyChanged = true; }
+        Bodies.previous[row] = b.position;
+        Bodies.orientation[row] = q;
+        Bodies.turn[row] = Quat {};
         let delta = old.p - b.position;
         let shape = old.c.half - c.half;
         let shapeChanged = shape.x != 0 || shape.y != 0 || shape.z != 0 || old.c.radius != c.radius;
@@ -191,13 +195,17 @@ fn phyStep(dt: f32) {
         }
         let driven = dot(b.force, b.force) + dot(b.impulse, b.impulse) > 0;
         let energy = dot(b.velocity, b.velocity) + dot(b.angular, b.angular);
+        let fresh = !ready && inv > 0 && !driven && energy == 0;
+        Bodies.load[row].eligible = fresh;
+        if fresh { phyNew = true; }
         let quiet = Bodies.quiet[row];
         let threshold: f32 = if quiet >= 60 { 0 } else { 0.036 };
         Bodies.quiet[row] = if globalWake || moved || driven || energy > threshold { 0 } else { min(60u32, quiet + 1) };
-        if moved { Bodies.head[row] = PHY_END; }
+
         let movedSupport = moved || (inv == 0 && dot(m.v, m.v) + dot(m.w, m.w) > 0);
         Bodies.moved[row] = movedSupport;
-        if movedSupport { supportsDirty = true; }
+        Bodies.edited[row] = moved;
+
         Bodies.refresh[row] = moved || !sameInput;
         let fixed = inv == 0 && !c.sensor;
         Bodies.reinsert[row] = Bodies.fixed[row] != fixed || shapeChanged;
@@ -205,9 +213,6 @@ fn phyStep(dt: f32) {
         bounds = PhyBox {b.position - extent, b.position + extent};
         ready = true;
         Bodies.gravityScale[row] = b.gravity_scale;
-        Bodies.solveUntil[row] = 2;
-        Bodies.lastBatch[row] = PHY_END;
-        Bodies.parent[row] = row;
         if PHY_TRACK { Bodies.pairHead[row] = PHY_END; }
         Bodies.rest[row] = 60;
         Bodies.anchored[row] = false;
@@ -219,45 +224,60 @@ fn phyStep(dt: f32) {
                 PhyTensor {phyTorque(proxy, Vec3 {1,0,0}), phyTorque(proxy, Vec3 {0,1,0}), phyTorque(proxy, Vec3 {0,0,1})}
             };
         }
-        motion = m;
+        phyMotion[row] = m;
     }
     if valid {
-        if supportsDirty || topologyChanged { phyInvalidateSupports(); }
         phyActivePairs.clear();
         if PHY_TRACK { phyIndexPairs(); }
-        phyDetect(topologyChanged);
+        phyDetect(departed);
         phyIslands();
         if PHY_TRACK { phyFinishPairs(); }
-        phyWarmStart();
-        phySolve();
-        for id, b, _, m: motion, proxy: proxy, head: head, quiet: quiet in Bodies {
-            head = PHY_END;
-            if b.kind == BodyType.Dynamic {
-                if quiet < 60 { phyIdle = false; }
-                else if dot(b.velocity, b.velocity) + dot(b.angular, b.angular) == 0
-                    && phySameRotation(proxy.q, b.rotation) { continue; }
-            }
-            if b.kind == BodyType.Kinematic && dot(m.v,m.v) + dot(m.w,m.w) > 0 { phyIdle = false; }
-            if b.kind != BodyType.Static {
-                let p = proxy.p;
-                let q = proxy.q;
-                b.velocity = m.v;
-                b.angular = m.w;
-                b.position = p + m.v * dt;
-                let speed = length(m.w);
-                if speed > 0.000001 { b.rotation = phyUnit(axis_angle(m.w / speed, speed * dt) * q); }
-                else { b.rotation = q; }
-                proxy.p = b.position;
-                proxy.q = b.rotation;
-            }
+        phySolve(hStep);
+        for id, b, _, row: index, proxy: proxy, quiet: quiet in Bodies {
+            if b.kind == BodyType.Static { continue; }
+            let m = phyMotion[row];
+            if (b.kind == BodyType.Dynamic && quiet < 60)
+                || dot(m.v,m.v) + dot(m.w,m.w) > 0 { phyIdle = false; }
+            b.velocity = m.v;
+            b.angular = m.w;
+            b.position = proxy.p;
+            b.rotation = proxy.q;
         }
-        phySave();
     }
 }
 
+// Retain handles across publications. Contact handlers may remove a body
+// between the last physics step and presentation.
+mut phyVisible: Buffer<entity> = [];
 system SyncPhysics in Physics after StepPhysics {
-    for b: changed RigidBody, t: Transform3d {
-        t.position = b.position;
-        t.rotation = b.rotation;
+    phyVisible.clear();
+    for id: entity, b: changed RigidBody, t: Transform3d {
+        let row = Bodies.index(id);
+        if row == PHY_END || !Bodies.ready[row] || b.kind == BodyType.Static || Bodies.quiet[row] >= 60 {
+            t.position = b.position;
+            t.rotation = b.rotation;
+        } else {
+            phyVisible.push(id);
+        }
+    }
+}
+
+system PresentPhysics after Physics {
+    let alpha = min(1.0, time.since(Physics).seconds() / PHY_PERIOD.seconds()) as f32;
+    mut k: u32 = 0;
+    while k < phyVisible.count {
+        let id = phyVisible[k];
+        k += 1;
+        let i = Bodies.index(id);
+        if i == PHY_END || !Bodies.ready[i] { continue; }
+        if let t = id[Transform3d] {
+            let p = Bodies.proxy[i];
+            t.position = lerp(Bodies.previous[i], p.p, alpha);
+            let a = Bodies.orientation[i];
+            let b = p.q;
+            let f = if a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w < 0 { -alpha } else { alpha };
+            t.rotation = phyUnit(Quat {a.x*(1-alpha)+b.x*f, a.y*(1-alpha)+b.y*f,
+                a.z*(1-alpha)+b.z*f, a.w*(1-alpha)+b.w*f});
+        }
     }
 }

@@ -18,7 +18,7 @@ extern __attribute__((cold, noreturn)) void recs_fail(
 
 enum {
     LIMIT = 16,
-    SPIN_ITERS = 256,
+    SPIN_ITERS = 2048,
 };
 
 typedef void (*recs_row_kernel)(uint32_t, uint32_t);
@@ -85,7 +85,9 @@ static void *worker_main(void *arg)
             cur = atomic_load_explicit(&job_gen, memory_order_acquire);
         }
         seen = cur;
-        if (id >= job_active)
+        // A late worker must test membership in the generation it saw.
+        // Reading job_active here races with publication of the next range.
+        if (id >= (cur & 31u))
             continue;
         run_chunk(id);
         if (atomic_fetch_sub_explicit(&job_remaining, 1, memory_order_acq_rel) == 1) {
@@ -151,7 +153,8 @@ void recs_parallel_range(
     job_fn = body;
     job_ctx = ctx;
     atomic_store_explicit(&job_remaining, parts - 1, memory_order_relaxed);
-    atomic_fetch_add_explicit(&job_gen, 1, memory_order_release);
+    uint32_t generation = atomic_load_explicit(&job_gen, memory_order_relaxed);
+    atomic_store_explicit(&job_gen, ((generation & ~31u) + 32u) | parts, memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
     if (atomic_load_explicit(&workers_sleeping, memory_order_relaxed) > 0)
         futex_wake(&job_gen, INT_MAX);
@@ -214,7 +217,7 @@ uint64_t recs_claims_begin(recs_claims *claims, uint32_t count)
         claims->gen = 0;
     }
     claims->gen += 1;
-    if (claims->gen == 0) {
+    if (claims->gen == (1u << 30)) {
         if (claims->stamps && claims->capacity)
             memset(claims->stamps, 0, (size_t)claims->capacity * sizeof(uint64_t));
         claims->gen = 1;
@@ -223,18 +226,26 @@ uint64_t recs_claims_begin(recs_claims *claims, uint32_t count)
 }
 
 void recs_claims_check(
-    recs_claims *claims, uint32_t index, uint64_t gen_shifted, uint32_t iter, const char *site)
+    recs_claims *claims, uint32_t index, uint64_t gen_shifted, uint32_t iter, uint32_t write,
+    const char *site)
 {
-    uint64_t want = gen_shifted | (uint64_t)iter;
+    // One reader can upgrade its own claim. Multiple readers exclude all writers.
+    const uint64_t writer = UINT64_C(1) << 63;
+    const uint64_t shared = UINT64_C(1) << 62;
     _Atomic uint64_t *slot = &claims->stamps[index];
     uint64_t cur = atomic_load_explicit(slot, memory_order_relaxed);
-    if (cur == want)
-        return;
     for (;;) {
-        if (cur == want)
-            return;
-        if ((cur & UINT64_C(0xffffffff00000000)) == gen_shifted)
-            recs_fail("N105", site, "conflicting indirect access across parallel iterations");
+        uint64_t want = gen_shifted | iter | (write ? writer : 0);
+        if ((cur & UINT64_C(0x3fffffff00000000)) == gen_shifted) {
+            if (!(cur & shared) && (uint32_t)cur == iter) {
+                if (!write || (cur & writer)) return;
+            } else {
+                if (write || (cur & writer))
+                    recs_fail("N105", site, "conflicting indirect access across parallel iterations");
+                if (cur & shared) return;
+                want = gen_shifted | shared;
+            }
+        }
         if (atomic_compare_exchange_weak_explicit(
                 slot, &cur, want, memory_order_acq_rel, memory_order_relaxed))
             return;

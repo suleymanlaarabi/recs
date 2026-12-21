@@ -909,7 +909,7 @@ impl Lower<'_, '_> {
                     value,
                     next,
                 } => {
-                    let place = self.place(target, code);
+                    let place = self.place(target, true, code);
                     let result = if let Some(binary) = assignment(op) {
                         let ty = self.module.places[place.0].ty;
                         let old = self.temp(ty);
@@ -1234,7 +1234,7 @@ impl Lower<'_, '_> {
     }
 
     /// Index values are evaluated in path order, from the root outward.
-    fn place(&mut self, mut id: ValueId, code: &mut Vec<Step>) -> PlaceId {
+    fn place(&mut self, mut id: ValueId, write: bool, code: &mut Vec<Step>) -> PlaceId {
         let mark = self.place_path.len();
         let mut base = loop {
             if let Some(place) = self.place_ids[id.index()] {
@@ -1265,7 +1265,7 @@ impl Lower<'_, '_> {
             let (id, step) = self.place_path.pop().unwrap();
             let address = match step {
                 PathStep::Field(field) => Address::Field(base, field),
-                PathStep::Index => Address::Index(base, self.index(id, Some(base), code)),
+                PathStep::Index => Address::Index(base, self.index(id, Some(base), write, code)),
             };
             base = self.add_place(id, address);
         }
@@ -1274,7 +1274,7 @@ impl Lower<'_, '_> {
 
     /// Evaluate an index and check it unless its type or value proves it.
     /// Evaluate an index. The checker marks the indices that need a check.
-    fn index(&mut self, element: ValueId, place: Option<PlaceId>, code: &mut Vec<Step>) -> Temp {
+    fn index(&mut self, element: ValueId, place: Option<PlaceId>, write: bool, code: &mut Vec<Step>) -> Temp {
         let Operation::Index {
             base,
             index,
@@ -1308,6 +1308,7 @@ impl Lower<'_, '_> {
                         global,
                         index: temp,
                         iter: ploop.index,
+                        write,
                     },
                 );
             }
@@ -1422,10 +1423,14 @@ impl Lower<'_, '_> {
                     }
                 }
                 Operation::QueryRows { index: Some(i), .. } => roots.push(*i),
+                Operation::Record(fields) => {
+                    for field in fields.clone() {
+                        roots.push(self.hir.record_fields[field as usize].1);
+                    }
+                }
                 Operation::Call(_, args)
                 | Operation::Builtin(_, args)
                 | Operation::String(args)
-                | Operation::Record(args)
                 | Operation::Array(args)
                 | Operation::Simd(args)
                 | Operation::Changed(args) => {
@@ -1614,20 +1619,20 @@ impl Lower<'_, '_> {
             {
                 Op::Read {
                     out,
-                    place: self.place(id, code),
+                    place: self.place(id, false, code),
                     old: false,
                 }
             }
             Operation::Index { base, .. } => {
                 let base = self.value(*base, code);
-                let index = self.index(id, None, code);
+                let index = self.index(id, None, false, code);
                 Op::TakeIndex(out, base, index)
             }
             Operation::Buffer { base, op, argument } => {
                 let argument = argument.map(|arg| self.value(arg, code));
                 Op::Buffer {
                     out,
-                    base: self.place(*base, code),
+                    base: self.place(*base, false, code),
                     op: *op,
                     argument,
                     site: id,
@@ -1651,7 +1656,7 @@ impl Lower<'_, '_> {
                 } else {
                     Storage::Exclusive
                 };
-                Op::Borrow(out, self.place(*input, code), id)
+                Op::Borrow(out, self.place(*input, *op == Unary::BorrowMut, code), id)
             }
             Operation::Unary(op, input) => Op::Compute {
                 out,

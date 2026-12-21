@@ -1,7 +1,7 @@
 # Physique
 
 In `scenes/<game>/main.ecs`, import the library once. It includes the engine,
-a fixed 8 ms phase named `Physics`, the solver and transform sync.
+a fixed 60 Hz phase named `Physics`, the solver and transform sync.
 
 ```ecs
 use physique;
@@ -41,8 +41,8 @@ crate {
 ```
 
 - Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
-  bodies, use a root or identity parent. `SyncPhysics` copies the pose to
-  `Transform3d` when `RigidBody` changes.
+  bodies, use a root or identity parent. `SyncPhysics` records changed bodies and
+  `PresentPhysics` interpolates their poses each render frame.
   Render scale is independent. The prefabs set both sizes at creation.
 - Dynamic bodies integrate `velocity` (m/s), `angular` (rad/s), `force` (N)
   and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
@@ -57,22 +57,23 @@ crate {
 ## Simulation cost
 
 A dynamic AABB tree keeps padded bounds for each body. Pairs remain candidates
-until a leaf is reinserted. A membership change rebuilds the tree because
-dense query offsets can change. Bodies translating together can reuse contact
-geometry while their relative displacement, orientations and shapes stay fixed.
-For small relative translations of unrotated boxes, the detector can update
-four face contacts from the new overlap rectangle. It checks the separating
-axes and falls back to clipping when the supporting face changes or the
-rectangle is too narrow.
+while padded bounds overlap. Stable leaf slots survive dense query row
+changes. Departures recycle detached nodes and preserve unrelated manifolds.
+Four-point box contacts keep anchors in both bodies' local frames. The solver
+allows 1 mm of separation before reclipping a resting face. Sensors use the
+exact overlap test.
 
-Box contacts retain up to four points. The warm-started solver groups points
-by pair and runs 3 to 12 passes per connected island. It stops early when
-normal and friction corrections, measured with the effective mass at each
-point, fall below 0.002 m/s across a pass. After three passes, a pair can
-skip a pass when neither dynamic body has received a correction of at least
-0.0002 m/s in the previous or current pass. A correction wakes neighbouring
-pairs through the shared body. Contact order
-and convergence can affect trajectories in stacks and impacts.
+New stationary stacks distribute weight down gravity-aligned contact faces.
+Each body must balance the incoming force and torque with nonnegative
+pressures before its island can start asleep. Those pressures seed the
+first solver step when an impact wakes the stack.
+
+Box contacts retain up to four points and their cached impulses. Soft Step
+runs four substeps per detection pass. Each substep applies forces, warm
+starts the contacts, solves damped constraints, advances poses and relaxes
+velocities. Each color groups independent manifolds in four SIMD lanes.
+Static and kinematic supports are read-only and never connect dynamic
+islands. Removing a dynamic edge marks its island for reconnection.
 
 When the entire world sleeps, RECS change queries watch for body and collider
 edits. Gravity and membership changes also resume simulation. Fixed sensor
