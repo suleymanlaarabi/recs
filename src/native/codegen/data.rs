@@ -105,7 +105,7 @@ impl<'a> Encoder<'a> {
         Some(())
     }
 
-    fn write(&self, bytes: &mut [u8], id: ConstantId, ty: Type) {
+    pub(super) fn write(&self, bytes: &mut [u8], id: ConstantId, ty: Type) {
         match &self.constants[id.index()] {
             Constant::Bool(value) => bytes[0] = u8::from(*value),
             Constant::Int(value) => {

@@ -234,6 +234,10 @@ impl<T: TokenStream> Parser<'_, T> {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
             let moved = original - self.ast.engine_start;
+            #[cfg(feature = "native")]
+            for constructor in &mut self.ast.spawn_constructors {
+                *constructor = DeclId::from_index(constructor.index() - moved);
+            }
             for track in &mut self.ast.tweens {
                 track.start = DeclId::from_index(track.start.index() + extra);
                 track.tick = DeclId::from_index(track.tick.index() + extra);
@@ -2145,6 +2149,9 @@ impl<T: TokenStream> Parser<'_, T> {
         let span = self.ast.expression(id).span;
         let Some(root) = entities.first() else { return };
         let root_name = root.name;
+        // Short constructors are already cheaper to emit inline.
+        #[cfg(feature = "native")]
+        let batch_candidate = !self.partial && constructor.params.is_empty() && entities.len() >= 16;
         if entities.len() == 1 && constructor.params.is_empty() && constructor.statements.is_empty()
         {
             let entries = self.ast.entries.store(root.entries.iter().copied());
@@ -2209,6 +2216,12 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             kind: self.ast.instructions.store(statements),
         });
+        #[cfg(feature = "native")]
+        if batch_candidate {
+            self.ast
+                .spawn_constructors
+                .push(DeclId::from_index(self.ast.declarations.len()));
+        }
         self.ast.declarations.push(Node {
             span,
             kind: Decl::Function {

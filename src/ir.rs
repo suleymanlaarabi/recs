@@ -563,6 +563,8 @@ impl SceneFloat {
 #[derive(Default)]
 pub struct Hir {
     pub(crate) instances: Vec<InstanceSet>,
+    #[cfg(feature = "native")]
+    pub(crate) spawn_batches: std::collections::BTreeMap<usize, Vec<SpawnRecipe>>,
     /// A set cannot be evaluated from one template. Expand the source instead.
     pub needs_expansion: bool,
     pub(crate) expansion_ranges: Vec<Span>,
@@ -593,6 +595,20 @@ pub struct Hir {
     pub arrays: Vec<ArrayType>,
     pub orders: Vec<Node<(crate::syntax::ast::Direction, OrderTarget)>>,
     pub call_groups: Vec<u32>,
+}
+
+#[cfg(feature = "native")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpawnInput {
+    Constant(ConstantId),
+    Root,
+}
+
+#[cfg(feature = "native")]
+pub(crate) struct SpawnRecipe {
+    pub site: ValueId,
+    /// Each pair's target precedes its optional value, in entry order.
+    pub inputs: Vec<SpawnInput>,
 }
 
 #[derive(Clone, Copy)]

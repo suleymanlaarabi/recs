@@ -23,6 +23,7 @@ pub(super) fn emit(
     o: &Object,
     source: &Source<'_>,
     module: &Module<'_>,
+    spawn_batches: super::spawn_batches::Batches,
     catch_up: u32,
     profile: Option<super::profile::Plan<'_>>,
 ) -> Result<Option<super::engine::EngineLink>> {
@@ -38,6 +39,7 @@ pub(super) fn emit(
         o,
         ir: Ir::new(),
         module,
+        spawn_batches,
         feedback_scans: &module.execution.feedback_scans,
         feedback_projections: &module.execution.feedback_projections,
         fusions: &module.execution.fusions,
@@ -478,6 +480,10 @@ impl Gen<'_> {
         if self.hooks().count == Some(index) {
             self.runtime("recs_test_count", VOID, &[]);
             self.call("recs_test_count", &[]);
+        }
+        if let Some(batch) = self.spawn_batches.remove(&index) {
+            self.spawn_batch(index, batch);
+            return;
         }
         if let Some(lookup) = self.module.world_use.lookups.get(&index) {
             let bytes: Vec<_> = lookup

@@ -1,6 +1,11 @@
 //! Evaluate typed expressions and constant function bodies on an explicit stack.
 use super::*;
 
+#[cfg(feature = "native")]
+mod spawns;
+#[cfg(feature = "native")]
+pub(in crate::semantic) use spawns::bake_spawns;
+
 const INSTRUCTION_LIMIT: u32 = 1_000_000;
 const TRIAL_LIMIT: u32 = 64;
 const CALL_LIMIT: usize = 256;
@@ -16,6 +21,14 @@ enum State {
 enum Scope {
     Shared,
     Call,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Initializer,
+    ScalarTrial,
+    #[cfg(feature = "native")]
+    Spawn,
 }
 
 enum Task {
@@ -55,7 +68,7 @@ pub(super) struct Calls {
     results: Vec<ConstantId>,
     frames: Vec<Frame>,
     remaining: u32,
-    scalar_trial: bool,
+    mode: Mode,
 }
 
 impl Calls {
@@ -67,7 +80,7 @@ impl Calls {
             results: Vec::new(),
             frames: Vec::new(),
             remaining: INSTRUCTION_LIMIT,
-            scalar_trial: false,
+            mode: Mode::Initializer,
         }
     }
 
@@ -85,7 +98,7 @@ impl Calls {
 
     pub fn evaluate(&mut self, checker: &mut Checker<'_, '_>, root: ValueId) -> Option<ConstantId> {
         self.remaining = INSTRUCTION_LIMIT;
-        self.scalar_trial = false;
+        self.mode = Mode::Initializer;
         self.evaluate_root(checker, root)
     }
 
@@ -95,7 +108,7 @@ impl Calls {
         root: ValueId,
     ) -> Option<ConstantId> {
         self.remaining = TRIAL_LIMIT;
-        self.scalar_trial = true;
+        self.mode = Mode::ScalarTrial;
         self.evaluate_root(checker, root)
     }
 
@@ -234,7 +247,40 @@ impl Calls {
     }
 
     fn enter(&mut self, checker: &mut Checker<'_, '_>, value: ValueId, scope: Scope) -> Option<()> {
-        if self.scalar_trial
+        #[cfg(feature = "native")]
+        if self.mode == Mode::Spawn {
+            match checker.get(value).operation {
+                Operation::Global(id) => {
+                    let value = match checker.hir.declaration_info[id.index()].kind {
+                        DeclarationKind::Global { mutable: false } => {
+                            checker.hir.declarations[id.index()].initial_value?
+                        }
+                        DeclarationKind::Entity => Self::store(checker, Constant::Entity(id)),
+                        _ => return None,
+                    };
+                    self.results.push(value);
+                    return Some(());
+                }
+                Operation::Default(id) => {
+                    self.results.push(checker.hir.fields[id.index()].prepared?);
+                    return Some(());
+                }
+                // Native engine calls can have a separate implementation.
+                Operation::Call(function, _)
+                    if !checker.hir.declarations[function.index()].constant_function
+                        || checker
+                            .hir
+                            .engine
+                            .as_ref()
+                            .and_then(|engine| engine.math(function))
+                            .is_some() =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if self.mode == Mode::ScalarTrial
             && !matches!(
                 checker.get(value).ty,
                 Type::Unit | Type::Bool | Type::Int { .. }
@@ -242,7 +288,7 @@ impl Calls {
         {
             return None;
         }
-        if self.scalar_trial
+        if self.mode == Mode::ScalarTrial
             && let Operation::Global(id) = checker.get(value).operation
             && matches!(
                 checker.hir.declaration_info[id.index()].kind,

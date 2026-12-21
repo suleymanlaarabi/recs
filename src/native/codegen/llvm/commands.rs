@@ -687,7 +687,6 @@ impl Gen<'_> {
         payload: &[(Payload, Temp)],
         span: Span,
     ) {
-        let command = &self.module.commands.commands[id.0];
         let site = self.location(span);
         let entity = if let Some(target) = target {
             if let Some(out) = out {
@@ -706,19 +705,25 @@ impl Gen<'_> {
             self.call("recs_append", &[kind, entity, offset, site]);
             return;
         }
-        let size = self.size(command.size);
-        let align = self.size(command.align);
-        let at = self.call("recs_enqueue", &[kind, entity, size, align, site]);
-        let ty = self.named(&format!("recs_payload_{}", id.0));
-        let pointer = self.ptr(ty);
-        let at = self.cast(at, pointer);
-        let place = self.deref(at);
+        let place = self.enqueue_payload(id, entity, site);
         self.clear(place);
         for &(key, value) in payload {
             let field = self.member(place, &key.name());
             let value = self.tv(value);
             self.assign(field, value);
         }
+    }
+
+    pub(super) fn enqueue_payload(&mut self, id: CommandId, entity: V, site: V) -> L {
+        let command = &self.module.commands.commands[id.0];
+        let size = self.size(command.size);
+        let align = self.size(command.align);
+        let kind = self.u32(id.0 as u64);
+        let at = self.call("recs_enqueue", &[kind, entity, size, align, site]);
+        let ty = self.named(&format!("recs_payload_{}", id.0));
+        let pointer = self.ptr(ty);
+        let at = self.cast(at, pointer);
+        self.deref(at)
     }
 
     pub(super) fn publish_commands(&mut self, id: DeclId) {

@@ -400,6 +400,8 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     checker.check_record_types();
     checker.prepare();
     eval::fold_calls(&mut checker);
+    #[cfg(feature = "native")]
+    eval::bake_spawns(&mut checker);
     engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
     (checker.hir, checker.diagnostics)
 }

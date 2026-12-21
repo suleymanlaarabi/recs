@@ -555,3 +555,48 @@ system Init in Startup {
         assert_eq!(low.buffers.reserved.len(), expected, "{body}");
     }
 }
+
+#[test]
+fn baked_spawns_preserve_payload_order_and_parent_lifetime() {
+    let text = r#"
+use engine;
+struct Item(value: u32)
+anchor: Spatial {}
+mut parent = anchor;
+mut frame = 0u32;
+
+prefab Part(value: u32) : Spatial { Item: {value} }
+prefab Batch : Spatial {
+    for i in 0..300 {
+        Part(value: i as u32) {}
+    }
+}
+
+system Build in Startup { parent = spawn Batch {}; }
+
+system Inspect before Reset {
+    mut index = 0u32;
+    mut ordered = true;
+    for part: Item {
+        ordered = ordered && part.value == index;
+        index += 1u32;
+    }
+    println("{index} {ordered}");
+}
+
+system Reset {
+    if frame == 0u32 {
+        for child: entity, (ChildOf, as target) {
+            if target == parent { despawn child; }
+        }
+        despawn parent;
+        parent = spawn Batch {};
+    }
+    frame += 1u32;
+}
+"#;
+    assert!(unoptimized(&source(text)).contains("@recs_spawn_"));
+    for output in run_llvm(text, &["--ticks", "2"]) {
+        assert_eq!(success(output), b"300 true\n300 true\n");
+    }
+}

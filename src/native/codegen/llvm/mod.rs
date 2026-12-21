@@ -8,6 +8,7 @@ mod cadences;
 mod cg;
 mod changes;
 mod commands;
+mod spawn_batches;
 mod dense_queries;
 mod dynamic_world;
 mod engine;
@@ -390,6 +391,7 @@ struct Gen<'a> {
     pub o: &'a Object,
     pub ir: Ir,
     pub module: &'a Module<'a>,
+    spawn_batches: spawn_batches::Batches,
     pub feedback_scans: &'a [usize],
     pub feedback_projections: &'a std::collections::BTreeSet<usize>,
     pub fusions: &'a crate::native::execution::fusion::Fusions,
@@ -419,6 +421,7 @@ fn generate(
         &object,
         source,
         m,
+        spawn_batches::plan(verified.hir(), m),
         catch_up,
         profile.then(|| profile::Plan::new(verified.hir())),
     )?;

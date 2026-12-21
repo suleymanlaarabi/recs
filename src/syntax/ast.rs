@@ -698,6 +698,8 @@ pub struct Ast<'source> {
     pub(crate) ui_sources: std::collections::HashSet<Symbol>,
     pub(crate) ui_bindings: Vec<(Symbol, Symbol, Symbol)>,
     pub(crate) instances: Vec<InstanceSet>,
+    #[cfg(feature = "native")]
+    pub(crate) spawn_constructors: Vec<DeclId>,
     pub(crate) expanded_ranges: Vec<Span>,
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
