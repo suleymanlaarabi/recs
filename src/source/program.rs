@@ -82,7 +82,7 @@ impl Program {
             let mut imports_end = start;
             for span in crate::syntax::imports(&source) {
                 imports_end = start + span.end as usize;
-                let target = path.with_file_name(format!("{}.ecs", &part[span.range()]));
+                let target = module_path(&path, &part[span.range()]);
                 match target.canonicalize() {
                     Ok(key) => {
                         if seen.insert(key) {
@@ -117,6 +117,18 @@ impl Program {
         }
         Ok(Self { text, files, paths })
     }
+}
+
+fn module_path(importer: &Path, name: &str) -> PathBuf {
+    let file = format!("{name}.ecs");
+    let local = importer.with_file_name(&file);
+    if matches!(local.try_exists(), Ok(false)) {
+        let shared = importer.with_file_name("../libs").join(name).join(file);
+        if !matches!(shared.try_exists(), Ok(false)) {
+            return shared;
+        }
+    }
+    local
 }
 
 /// The sibling that imports `path`, directly or not, and that no sibling
@@ -218,4 +230,34 @@ fn render(source: &Source<'_>, diagnostic: Diagnostic) -> String {
     let mut output = String::new();
     render_diagnostics(&mut output, source, &[diagnostic]).unwrap();
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_library_imports_are_local_first_and_deduplicated() {
+        let root = std::env::temp_dir().join(format!("recs-import-{}", std::process::id()));
+        let game = root.join("game");
+        let lib = root.join("libs/kit");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let entry = game.join("main.ecs");
+        let text = "use kit; use level;";
+        std::fs::write(&entry, text).unwrap();
+        std::fs::write(game.join("level.ecs"), "use kit;").unwrap();
+        std::fs::write(lib.join("kit.ecs"), "use shapes;").unwrap();
+        std::fs::write(lib.join("shapes.ecs"), "struct Shape()").unwrap();
+        let program = Program::load(&entry).unwrap();
+        assert_eq!(program.paths().len(), 4);
+        let (buffer, errors) = Program::open(&entry, text.into()).unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(program.paths(), buffer.paths());
+        std::fs::write(game.join("kit.ecs"), "struct Local()").unwrap();
+        let program = Program::load(&entry).unwrap();
+        assert_eq!(program.paths().len(), 3);
+        assert_eq!(program.paths()[1], game.join("kit.ecs"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

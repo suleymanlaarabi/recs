@@ -1,0 +1,162 @@
+inline fn phyAbs(v: Vec3) -> Vec3 { return Vec3 {abs(v.x), abs(v.y), abs(v.z)}; }
+inline fn phySign(x: f32) -> f32 { return if x < 0 { -1 } else { 1 }; }
+inline fn phyBasis(k: u32) -> Vec3 {
+    if k == 0 { return Vec3 {1, 0, 0}; }
+    if k == 1 { return Vec3 {0, 1, 0}; }
+    return Vec3 {0, 0, 1};
+}
+inline fn phyMajor(v: Vec3) -> u32 {
+    let a = phyAbs(v);
+    if a.x >= a.y && a.x >= a.z { return 0; }
+    if a.y >= a.z { return 1; }
+    return 2;
+}
+inline fn phyClamp(v: Vec3, h: Vec3) -> Vec3 {
+    return Vec3 {clamp(v.x, -h.x, h.x), clamp(v.y, -h.y, h.y), clamp(v.z, -h.z, h.z)};
+}
+fn phySpherePair(i: u32, j: u32) {
+    let a = proxies[i];
+    let b = proxies[j];
+    let d = a.p - b.p;
+    if b.c.radius > 0 {
+        let r = a.c.radius + b.c.radius;
+        let l2 = dot(d, d);
+        if l2 > r*r { return; }
+        let l = sqrt(l2);
+        let n = if l > 0.000001 { d / l } else { Vec3 {0, 1, 0} };
+        phyContact(j, i, n, b.p + n * (b.c.radius - 0.5 * (r-l)), r-l, true);
+        return;
+    }
+    let h = b.c.half;
+    let local = conj(b.q) * d;
+    let closest = phyClamp(local, h);
+    let delta = local - closest;
+    let l2 = dot(delta, delta);
+    if l2 > a.c.radius * a.c.radius { return; }
+    if l2 > 0.00000001 {
+        let l = sqrt(l2);
+        phyContact(j, i, b.q * (delta / l), b.p + b.q * closest, a.c.radius - l, true);
+    } else {
+        // Centre inside the box. Push towards the nearest face.
+        let gap = h - phyAbs(local);
+        let axis = if gap.x <= min(gap.y, gap.z) { Vec3 {1, 0, 0} }
+                   else if gap.y <= gap.z { Vec3 {0, 1, 0} } else { Vec3 {0, 0, 1} };
+        let n = b.q * (axis * phySign(dot(local, axis)));
+        phyContact(j, i, n, a.p - n * a.c.radius, a.c.radius + dot(gap, axis), true);
+    }
+}
+
+// Clip the incident quad against the reference face's four side planes.
+struct PhyPolygon(points: [Vec3; 8] = [Vec3 {}; 8], count: u32 = 0)
+fn phyClip(poly: PhyPolygon, axis: Vec3, bound: f32) -> PhyPolygon {
+    mut result = PhyPolygon {};
+    if poly.count == 0 { return result; }
+    mut prev = poly.points[poly.count - 1];
+    mut dist = dot(prev, axis) - bound;
+    mut k: u32 = 0;
+    while k < poly.count {
+        let p = poly.points[k];
+        let next = dot(p, axis) - bound;
+        if (dist > 0) != (next > 0) {
+            result.points[result.count] = prev + (p - prev) * (dist / (dist - next));
+            result.count += 1;
+        }
+        if next <= 0 {
+            result.points[result.count] = p;
+            result.count += 1;
+        }
+        prev = p;
+        dist = next;
+        k += 1;
+    }
+    return result;
+}
+fn phyFace(i: u32, j: u32, n: Vec3, axis: u32) {
+    let a = proxies[i];
+    let b = proxies[j];
+    let local = conj(b.q) * n;
+    let face = phyMajor(local);
+    let z = phyBasis(face);
+    let centre = b.p - a.p - b.q * phyMul(b.c.half, z) * phySign(dot(z, local));
+    let x = b.q * phyMul(b.c.half, phyBasis((face+1)%3));
+    let y = b.q * phyMul(b.c.half, phyBasis((face+2)%3));
+    mut poly = PhyPolygon {count: 4};
+    poly.points[0] = centre - x - y;
+    poly.points[1] = centre + x - y;
+    poly.points[2] = centre + x + y;
+    poly.points[3] = centre - x + y;
+    mut k: u32 = 1;
+    while k <= 2 {
+        let side = phyBasis((axis+k)%3);
+        let bound = dot(side, a.c.half);
+        let normal = a.q * side;
+        poly = phyClip(poly, normal, bound);
+        poly = phyClip(poly, normal * -1, bound);
+        k += 1;
+    }
+    let plane = dot(phyBasis(axis), a.c.half);
+    k = 0;
+    mut first = true;
+    while k < poly.count {
+        let p = poly.points[k];
+        let depth = plane - dot(p, n);
+        if depth >= -0.00001 {
+            phyContact(i, j, n, a.p + p + n * (0.5 * depth), depth, first);
+            first = false;
+        }
+        k += 1;
+    }
+}
+fn phyEdgeCentre(a: Proxy, n: Vec3, axis: u32) -> Vec3 {
+    let v = conj(a.q) * n;
+    let signs = Vec3 {phySign(v.x), phySign(v.y), phySign(v.z)};
+    let u = phyBasis(axis);
+    return a.p + a.q * phyMul(a.c.half, signs - u * dot(u, signs));
+}
+fn phyBoxes(i: u32, j: u32) {
+    let a = proxies[i];
+    let b = proxies[j];
+    let d = b.p - a.p;
+    // Separating axes: both face bases followed by the nine edge cross products.
+    mut depth: f32 = 1e20;
+    mut best: u32 = 0;
+    mut n = Vec3 {};
+    mut k: u32 = 0;
+    while k < 15 {
+        mut axis = Vec3 {};
+        if k < 3 { axis = a.q * phyBasis(k); }
+        else if k < 6 { axis = b.q * phyBasis(k-3); }
+        else {
+            axis = cross(a.q * phyBasis((k-6)/3), b.q * phyBasis(k%3));
+            let l2 = dot(axis, axis);
+            if l2 < 0.000001 { k += 1; continue; }
+            axis = axis / sqrt(l2);
+        }
+        let spanA = dot(phyAbs(conj(a.q) * axis), a.c.half);
+        let spanB = dot(phyAbs(conj(b.q) * axis), b.c.half);
+        let offset = dot(axis, d);
+        let overlap = spanA + spanB - abs(offset);
+        if overlap < 0 { return; }
+        // Prefer a stable face manifold when axes nearly tie.
+        if overlap + (if k >= 6 { 0.001 } else { 0 }) < depth {
+            n = axis * phySign(offset);
+            best = k;
+            depth = overlap;
+        }
+        k += 1;
+    }
+    if best < 3 { phyFace(i, j, n, best); }
+    else if best < 6 { phyFace(j, i, n * -1, best-3); }
+    else {
+        let x = (best-6)/3;
+        let y = best%3;
+        let p = phyEdgeCentre(a, n, x);
+        let r = phyEdgeCentre(b, n * -1, y);
+        let u = a.q * phyBasis(x);
+        let v = b.q * phyBasis(y);
+        let uv = dot(u, v);
+        let t = (dot(r-p, u) - uv * dot(r-p, v)) / max(0.000001, 1 - uv*uv);
+        let half = dot(phyBasis(x), a.c.half);
+        phyContact(i, j, n, p + u * clamp(t, -half, half), depth, true);
+    }
+}

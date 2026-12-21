@@ -4,6 +4,13 @@ RECS is an ECS language compiled ahead of time to native code. This RFC defines 
 
 The compiler prepares memory accesses, dependencies and system order. The programmer describes the behavior of the world with queries and ordinary accesses.
 
+## Source imports
+
+For a file import `use name;`, RECS looks for `name.ecs` beside the importing
+file, then `../libs/name/name.ecs` relative to that same directory. Local
+files take precedence. Each canonical file is linked once into the shared
+namespace. The built-in imports `engine` and `ui` remain reserved.
+
 ## First program
 
 ```ecs

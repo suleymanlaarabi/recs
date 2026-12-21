@@ -1,0 +1,163 @@
+// Projected Gauss-Seidel. Precompute angular responses once per contact.
+struct AxisMass(axis: Vec3 = Vec3 {}, wa: Vec3 = Vec3 {}, wb: Vec3 = Vec3 {}, mass: f32 = 0)
+struct Contact(
+    a: u32 = 0, b: u32 = 0, ra: Vec3 = Vec3 {}, rb: Vec3 = Vec3 {},
+    n: AxisMass = AxisMass {}, u: AxisMass = AxisMass {}, v: AxisMass = AxisMass {},
+    bias: f32 = 0, friction: f32 = 0, normal: f32 = 0, tx: f32 = 0, ty: f32 = 0
+)
+const CONTACT_LIMIT: u32 = 4096;
+mut contacts: [Contact; CONTACT_LIMIT] = [Contact {}; CONTACT_LIMIT];
+mut contactCount: u32 = 0;
+mut physicsOverflow = false;
+
+inline fn phyMul(a: Vec3, b: Vec3) -> Vec3 { return Vec3 {a.x*b.x, a.y*b.y, a.z*b.z}; }
+inline fn phyTorque(p: Proxy, torque: Vec3) -> Vec3 {
+    return p.q * phyMul(p.inertia, conj(p.q) * torque);
+}
+fn phyAxis(a: Proxy, b: Proxy, ra: Vec3, rb: Vec3, axis: Vec3) -> AxisMass {
+    let ta = cross(ra, axis);
+    let tb = cross(rb, axis);
+    let wa = phyTorque(a, ta);
+    let wb = phyTorque(b, tb);
+    return AxisMass {axis, wa, wb, 1 / (a.inv + b.inv + dot(ta, wa) + dot(tb, wb))};
+}
+inline fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
+    return b.v - a.v + cross(b.w, rb) - cross(a.w, ra);
+}
+fn phyContact(i: u32, j: u32, n: Vec3, point: Vec3, depth: f32, first: bool) {
+    let a = proxies[i];
+    let b = proxies[j];
+    let ra = point - a.p;
+    let rb = point - b.p;
+    let speed = max(0, -dot(n, phyRelative(motions[i], motions[j], ra, rb)));
+    if first { emit Collision(a.id, b.id, n, speed); }
+    if a.c.sensor || b.c.sensor || a.inv + b.inv == 0 { return; }
+    if contactCount >= CONTACT_LIMIT { physicsOverflow = true; return; }
+    let bounce = if speed > 1 { speed * clamp(max(a.c.restitution, b.c.restitution), 0, 1) } else { 0 };
+    let bias = max(bounce, clamp((depth - 0.002) * 25, 0, 3));
+    contacts[contactCount] = Contact {a: i, b: j, ra: ra, rb: rb, n: AxisMass {n}, bias: bias};
+    contactCount += 1;
+}
+
+// Sleeping islands only need contact connectivity, so defer the expensive
+// effective mass and friction basis calculations until after compaction.
+fn phyPrepare(c: Contact) -> Contact {
+    let a = proxies[c.a];
+    let b = proxies[c.b];
+    let n = c.n.axis;
+    let seed = if abs(n.y) < 0.9 { Vec3 {0, 1, 0} } else { Vec3 {1, 0, 0} };
+    let u = normalize(cross(seed, n));
+    let v = cross(n, u);
+    return Contact {c.a, c.b, c.ra, c.rb,
+        phyAxis(a, b, c.ra, c.rb, n), phyAxis(a, b, c.ra, c.rb, u), phyAxis(a, b, c.ra, c.rb, v),
+        c.bias, sqrt(max(0, a.c.friction) * max(0, b.c.friction))};
+}
+fn phySolve() {
+    mut pass: u32 = 0;
+    while pass < 12 {
+        mut k: u32 = 0;
+        while k < contactCount {
+            let c = contacts[k];
+            mut a = motions[c.a];
+            mut b = motions[c.b];
+            let ia = proxies[c.a].inv;
+            let ib = proxies[c.b].inv;
+            let speed = dot(phyRelative(a, b, c.ra, c.rb), c.n.axis);
+            let normal = max(0, c.normal + (c.bias - speed) * c.n.mass);
+            let dn = normal - c.normal;
+            a.v -= c.n.axis * (dn * ia);
+            b.v += c.n.axis * (dn * ib);
+            a.w -= c.n.wa * dn;
+            b.w += c.n.wb * dn;
+
+            // Project the accumulated tangential impulse onto the Coulomb disk.
+            let rel = phyRelative(a, b, c.ra, c.rb);
+            mut x = c.tx - dot(rel, c.u.axis) * c.u.mass;
+            mut y = c.ty - dot(rel, c.v.axis) * c.v.mass;
+            let limit = normal * c.friction;
+            let mag = x*x + y*y;
+            if mag > limit*limit {
+                let scale = limit / sqrt(mag);
+                x *= scale;
+                y *= scale;
+            }
+            let dx = x - c.tx;
+            let dy = y - c.ty;
+            let impulse = c.u.axis * dx + c.v.axis * dy;
+            a.v -= impulse * ia;
+            b.v += impulse * ib;
+            a.w -= c.u.wa * dx + c.v.wa * dy;
+            b.w += c.u.wb * dx + c.v.wb * dy;
+            motions[c.a] = a;
+            motions[c.b] = b;
+            contacts[k].normal = normal;
+            contacts[k].tx = x;
+            contacts[k].ty = y;
+            k += 1;
+        }
+        pass += 1;
+    }
+}
+
+// Previous contact impulses, chained by body slot. Validate handles too,
+// because archetype moves and despawns can change the gather order.
+struct PhyCached(a: entity = physicsNull, b: entity = physicsNull,
+                 offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {}, next: u32 = CONTACT_LIMIT)
+mut phyCache: [PhyCached; CONTACT_LIMIT] = [PhyCached {}; CONTACT_LIMIT];
+mut phyHead: [u32; BODY_LIMIT] = [CONTACT_LIMIT; BODY_LIMIT];
+
+fn phyWarmStart() {
+    mut k: u32 = 0;
+    while k < contactCount {
+        let c = contacts[k];
+        let a = proxies[c.a];
+        let b = proxies[c.b];
+        let key = if a.inv > 0 { c.a } else { c.b };
+        mut slot = phyHead[key];
+        mut best = CONTACT_LIMIT;
+        mut gap: f32 = 0.0025;
+        while slot < CONTACT_LIMIT {
+            let item = phyCache[slot];
+            let delta = item.offset - c.ra;
+            let d = dot(delta, delta);
+            if item.a == a.id && item.b == b.id && d < gap {
+                gap = d;
+                best = slot;
+            }
+            slot = item.next;
+        }
+        if best < CONTACT_LIMIT {
+            let impulse = phyCache[best].impulse * 0.92;
+            phyCache[best].a = physicsNull;
+            let dn = max(0, dot(c.n.axis, impulse));
+            let dx = dot(c.u.axis, impulse);
+            let dy = dot(c.v.axis, impulse);
+            contacts[k].normal = dn;
+            contacts[k].tx = dx;
+            contacts[k].ty = dy;
+            let push = c.n.axis * dn + c.u.axis * dx + c.v.axis * dy;
+            mut ma = motions[c.a];
+            mut mb = motions[c.b];
+            ma.v -= push * a.inv;
+            mb.v += push * b.inv;
+            ma.w -= c.n.wa * dn + c.u.wa * dx + c.v.wa * dy;
+            mb.w += c.n.wb * dn + c.u.wb * dx + c.v.wb * dy;
+            motions[c.a] = ma;
+            motions[c.b] = mb;
+        }
+        k += 1;
+    }
+}
+fn phySave() {
+    mut k: u32 = 0;
+    while k < bodyCount { phyHead[k] = CONTACT_LIMIT; k += 1; }
+    k = 0;
+    while k < contactCount {
+        let c = contacts[k];
+        let push = c.n.axis * c.normal + c.u.axis * c.tx + c.v.axis * c.ty;
+        let key = if proxies[c.a].inv > 0 { c.a } else { c.b };
+        phyCache[k] = PhyCached {proxies[c.a].id, proxies[c.b].id, c.ra, push, phyHead[key]};
+        phyHead[key] = k;
+        k += 1;
+    }
+}

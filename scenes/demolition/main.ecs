@@ -1,0 +1,211 @@
+use ui;
+use physique;
+use yard;
+
+const MUZZLE = Vec3 {0, 1.65, 12};
+const FLIGHT: f32 = 0.46;
+const GOAL: u32 = 75;
+const AMMO: u32 = 5;
+tag RoundPiece()
+struct Charge(spent: bool = false)
+struct Block(origin: Vec3, counted: bool = false)
+struct ArcDot(t: f32)
+struct Flash(life: f32 = 0.34)
+
+mut aim = Vec3 {0, 1.2, 0};
+mut shots = AMMO;
+mut fast = false;
+derive flightTime = if fast { 0.3f32 } else { FLIGHT };
+mut score: u32 = 0;
+mut reload: f32 = 0;
+mut settle: f32 = 0;
+mut pointer = Vec2 {-1, -1};
+derive won = score >= GOAL;
+derive finished = won || (shots == 0u32 && settle <= 0);
+derive points = score * 100u32 + (if won { shots * 500u32 } else { 0u32 });
+
+screen : Window {
+    title: "Demolition / Dock 07"
+    size: {1280, 800}
+    clear: #a4ddec
+    cam : Camera3d { position: {0, 7.5, 23} look_at: {0, 3.45, 0} fov_y_degrees: 42 }
+    hud : Root {
+        background: #00000000 padding: {22, 28}
+        Row {
+            justify: SpaceBetween align: Center
+            Row { background: #102537f5 radius: 8 align: Center
+                Text { value: "07" size: 24 weight: 800 background: #ffba37 padding: {12, 16} color: #102537 }
+                Column { padding: {8, 18}
+                    Text { value: "DEMOLITION" size: 19 weight: 800 color: #ffffff }
+                    Text { value: "SOUTH DOCK" size: 12 weight: 600 color: #a4c8dd }
+                }
+            }
+            Column { background: #102537f5 radius: 8 padding: {10, 18} gap: 5
+                Text { value: bind "BLOCKS   {score} / {GOAL}" size: 16 weight: 700 color: #ffffff }
+                Progress { value: bind score as f32 max: 75 width: 210 height: 7 }
+            }
+            Row { background: #102537f5 radius: 8 padding: {15, 20} gap: 20
+                Text { value: bind "SHOTS   {shots}" size: 18 weight: 700 color: #ffca53 }
+                Text { value: bind "{points} PTS" size: 18 weight: 700 color: #ffffff }
+            }
+        }
+        Column { position: Absolute left: 28 bottom: 24 gap: 4 background: #102537ed radius: 8 padding: {12, 18}
+            Text { value: "Mouse or arrows   /   Aim" color: #ffffff }
+            Text { value: "Shift   /   Slow motion       Ctrl   /   Swap shell" color: #ffffff }
+            Text { value: "Click or Space   /   Fire       N   /   Reset" color: #ffffff }
+        }
+        Text { position: Absolute right: 28 bottom: 24 padding: {12, 18} radius: 8
+            background: #102537ed color: #ffca53 weight: 700
+            value: bind if shots == 0u32 { "OUT OF AMMO" } else if reload > 0 { "RELOADING" } else if fast { "FAST   /   4 KG" } else { "HEAVY   /   8 KG     •     HIT THE RED CHARGES" }
+        }
+        Column { position: Absolute top: 37% left: 33% width: 34% align: Center
+            visibility: bind if finished { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            gap: 12 padding: 28 background: #102537fa radius: 12
+            Text { value: bind if won { "SITE CLEARED" } else { "TRY AGAIN" } color: #ffca53 size: 30 weight: 800 }
+            Text { value: bind "{score} blocks    /    {points} points" size: 19 color: #ffffff }
+            Text { value: "Press N to rebuild" color: #b6d5e5 }
+        }
+    }
+}
+
+prefab Masonry(at: Vec3, paint: Color, kg: f32) : PhysicsBox(at: at, size: {1, 1, 1.15}, mass: kg) {
+    Block: {at}
+    color: paint
+}
+prefab Powder(at: Vec3) : PhysicsBox(at: at, size: {0.86, 1.3, 0.86}, mass: 2) {
+    Charge: {}
+    color: #e72b21
+    for band in 0..2 {
+        Cube { position: {0, band * 0.60 - 0.30, 0} scale: {1.04, 0.09, 1.04} color: #472831 }
+    }
+    for stripe in 0..2 {
+        Cube { position: {0, 0, 0.51} rotation: {0, 0, stripe * 90deg - 45deg} scale: {0.10, 0.55, 0.03} color: #fff3a7 }
+    }
+}
+prefab Fortress : Spatial {
+    RoundPiece
+    for side in 0..2 {
+        for x in 0..4 {
+            for y in 0..8 {
+                Masonry(at: {side * 10.4 + x * 1.03 - 6.745, y + 0.5, 0},
+                    paint: if y == 7 { #164965 } else if (x+y)%2 == 0 { #f18a39 } else { #ffc260 }, kg: 1.3) {}
+            }
+        }
+    }
+    for x in 0..6 {
+        for y in 0..6 {
+            Masonry(at: {x * 1.03 - 2.575, y + 0.5, 0},
+                paint: if y == 5 { #164965 } else if (x+y)%2 == 0 { #45aba7 } else { #7ad0bd }, kg: 1) {}
+        }
+    }
+    for i in 0..3 { Powder(at: {i * 4.65 - 4.65, 0.65, 1.2}) {} }
+}
+prefab Shell(speed: Vec3, light: bool) : PhysicsBall(at: MUZZLE, radius: if light { 0.32 } else { 0.43 }, velocity: speed, mass: if light { 4 } else { 8 }) {
+    RoundPiece
+    color: if light { #d3452f } else { #30394f }
+    Trail { color: #ffd05c lifetime: 0.32 width: 0.24 end_width: 0.01 spacing: 0.08 }
+}
+prefab Explosion(at: Vec3) : Spatial {
+    RoundPiece
+    Flash: {}
+    position: at
+    PointLight { color: #ff9a37 intensity: 9 range: 6 }
+    ParticleEmitter { color: #ffac38 lifetime: 0.32 rise: 6 spread: 3 size: 1 end_size: 0.15 }
+}
+
+fn rebuild() {
+    for id: entity, RoundPiece { despawn_tree(id); }
+    spawn Fortress {};
+    shots = AMMO;
+    fast = false;
+    score = 0;
+    reload = 0;
+    settle = 0;
+    aim = Vec3 {0, 1.2, 0};
+}
+system BuildDock in Startup { rebuild(); }
+
+fn targetMouse() {
+    let input = window_input(screen);
+    let size = window_size(screen);
+    if size.width == 0 || size.height == 0 { return; }
+    if input.x == pointer.x && input.y == pointer.y { return; }
+    let initial = pointer.x < 0;
+    pointer = Vec2 {input.x, input.y};
+    if initial { return; }
+    if let &pose, &lens = screen.cam[Transform3d, Camera3d] {
+        let half = lens.fov_y_degrees * 0.5deg;
+        let t = sin(half) / cos(half);
+        let x = (2 * input.x - size.width as f32) / size.height as f32 * t;
+        let y = (1 - 2 * input.y / size.height as f32) * t;
+        let dir = pose.rotation * Vec3 {x, y, -1};
+        if dir.z < -0.001 { aim = pose.position - dir * (pose.position.z / dir.z); }
+    }
+}
+fn launchVelocity() -> Vec3 { return (aim - MUZZLE) / flightTime - gravity * (0.5 * flightTime); }
+system Controls {
+    let dt = time.delta.seconds() as f32;
+    physicsSpeed = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 0.25 } else { 1 };
+    reload = max(0, reload-dt * physicsSpeed);
+    settle = max(0, settle-dt * physicsSpeed);
+    if key_pressed(Key.Escape) { stop; }
+    if key_pressed(Key.N) { rebuild(); }
+    else if !finished && shots > 0 {
+        targetMouse();
+        if key_pressed(Key.LeftCtrl) || key_pressed(Key.RightCtrl) { fast = !fast; }
+        if key_down(Key.Left) || key_down(Key.A) { aim.x -= dt * 7; }
+        if key_down(Key.Right) || key_down(Key.D) { aim.x += dt * 7; }
+        if key_down(Key.Up) || key_down(Key.W) { aim.y += dt * 7; }
+        if key_down(Key.Down) || key_down(Key.S) { aim.y -= dt * 7; }
+        aim.x = clamp(aim.x, -8, 8);
+        aim.y = clamp(aim.y, 0.45, 9);
+        if reload <= 0 && (mouse_pressed(screen, MouseButton.Left) || key_pressed(Key.Space)) {
+            spawn Shell(speed: launchVelocity(), light: fast) {};
+            shots -= 1;
+            reload = 0.75;
+            settle = 4;
+        }
+    }
+}
+system Guide after Controls {
+    let v = launchVelocity();
+    for d: ArcDot, t: Transform3d {
+        let seconds = d.t * flightTime;
+        t.position = MUZZLE + v * seconds + gravity * (0.5 * seconds * seconds);
+        if shots == 0 || finished { t.position.y = -10; }
+    }
+    if let barrel = cannon[Transform3d] { barrel.rotation = look_along(v, Vec3 {0, 1, 0}); }
+}
+fn detonate(id: entity) {
+    if let &mut charge, &b = id[Charge, RigidBody] {
+        if charge.spent { return; }
+        charge.spent = true;
+        let centre = b.position;
+        despawn_tree(id);
+        spawn Explosion(at: centre) {};
+        for part: RigidBody, Block {
+            let d = part.position - centre;
+            let r = length(d);
+            if r < 4.5 {
+                part.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5-r) * 4 / max(0.6, r));
+            }
+        }
+    }
+}
+on Collision(hit) as Ignite in Physics after SyncPhysics {
+    if hit.speed > 3 { detonate(hit.a); detonate(hit.b); }
+}
+system Tally in Physics after Ignite {
+    for tile: Block, b: RigidBody {
+        let d = b.position - tile.origin;
+        if !tile.counted && dot(d,d) > 1 {
+            tile.counted = true;
+            score += 1;
+        }
+    }
+    for id: entity, flash: Flash {
+        flash.life -= time.step.seconds() as f32 * physicsSpeed;
+        if flash.life <= 0 { despawn_tree(id); }
+    }
+}
+system Report in Shutdown { println("Demolition: {score} blocks, {shots} shots left, {points} points"); }
