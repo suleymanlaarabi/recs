@@ -20,7 +20,7 @@ fn phyBalance() {
         mut edge = Bodies.incident[i];
         while edge != PHY_END {
             let slot = edge >> 1;
-            edge = phyLink(edge).next;
+            edge = phyLinks[edge].next;
             let j = phyOther(slot,i);
             let pair = phyManifolds[slot].support;
             let alignment = dot(down,phyManifolds[slot].n)*(if pair.aRow == i { 1.0 } else { -1.0 });
@@ -55,7 +55,7 @@ fn phyBalance() {
         mut edge = Bodies.incident[i];
         while edge != PHY_END {
             let slot = edge >> 1;
-            edge = phyLink(edge).next;
+            edge = phyLinks[edge].next;
             let j = phyOther(slot,i);
             if !Bodies.load[j].eligible || Bodies.quiet[j] == 60 { continue; }
             let pair = phyManifolds[slot].support;
@@ -130,12 +130,11 @@ fn phyEnqueue(i: u32) {
     }
 }
 fn phyWake(i: u32) {
-    if Bodies.proxy[i].inv == 0 { return; }
+    if Bodies.inverseMass[i] == 0 { return; }
     Bodies.quiet[i] = 0;
     if !Bodies.settled[i] { return; }
     Bodies.settled[i] = false;
     Bodies.turn[i] = Quat {};
-    Bodies.saved[i] = phyMotion[i];
     phyInclude(i);
 }
 
@@ -161,9 +160,9 @@ inline fn phyWrench(reaction: PhyState, first: bool) -> Motion {
     return Motion {f,t};
 }
 inline fn phyReaction(i: u32, f: Vec3, t: Vec3) -> f32 {
-    let v = f*Bodies.proxy[i].inv;
+    let v = f*Bodies.inverseMass[i];
     let w = phyApply(Bodies.tensor[i],t);
-    let r = Bodies.proxy[i].extent;
+    let r = Bodies.extent[i];
     return dot(v,v)+dot(w,w)*dot(r,r);
 }
 
@@ -175,7 +174,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     let down = gravity/g;
     let u = normalize(cross(if abs(down.x)<0.9 { Vec3 {1,0,0} } else { Vec3 {0,1,0} },down));
     let v = cross(down,u);
-    let body = Bodies.proxy[i];
+    let body = phyProxy(i);
     mut force = Bodies.acceleration[i]/body.inv;
     mut torque = Vec3 {};
     mut center = Vec3 {};
@@ -187,16 +186,16 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     mut edge = Bodies.incident[i];
     while edge != PHY_END {
         let slot = edge >> 1;
-        edge = phyLink(edge).next;
+        edge = phyLinks[edge].next;
         let j = phyOther(slot,i);
         let pair = phyManifolds[slot].support;
         let a = pair.aRow == i;
         let n = phyManifolds[slot].n;
         let alignment = dot(down,n)*(if a { 1.0 } else { -1.0 });
-        let fixed = Bodies.proxy[j].inv == 0;
-        let support = alignment > 0.99999 && (Bodies.settled[j] || fixed && !Bodies.moved[j]
-            || initial && (Bodies.load[j].eligible || fixed && dot(phyMotion[j].v,phyMotion[j].v)
-                + dot(phyMotion[j].w,phyMotion[j].w) == 0));
+        let fixed = Bodies.inverseMass[j] == 0;
+        let support = alignment > 0.99999 && (Bodies.settled[j] || fixed && !Bodies.flags[j].moved
+            || initial && (Bodies.load[j].eligible || fixed && dot(Bodies.motion[j].v,Bodies.motion[j].v)
+                + dot(Bodies.motion[j].w,Bodies.motion[j].w) == 0));
         if !support {
             if initial {
                 if alignment > 0.99999 { return false; }
@@ -333,7 +332,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
         let slot = phyPatches[p].slot;
         let j = phyOther(slot,i);
         let a = phyManifolds[slot].support.aRow == i;
-        let mu2 = max(0,body.c.friction)*max(0,Bodies.proxy[j].c.friction);
+        let mu2 = max(0,body.c.friction)*max(0,Bodies.shape[j].friction);
         let n = if a { phyPatches[p].reaction.n } else { phyPatches[p].reaction.n * -1 };
         mut k: u32 = 0;
         while k < phyPatches[p].reaction.count {
@@ -375,12 +374,12 @@ fn phyCertify(i: u32, initial: bool) -> bool {
 fn phyWithinReserve(i: u32) -> bool {
     if Bodies.quiet[i] < 60 || Bodies.reserve[i] <= 0 { return false; }
     mut edge = Bodies.incident[i];
-    mut f = Bodies.acceleration[i]/Bodies.proxy[i].inv;
+    mut f = Bodies.acceleration[i]/Bodies.inverseMass[i];
     mut t = Vec3 {};
     mut supported = false;
     while edge != PHY_END {
         let slot = edge >> 1;
-        edge = phyLink(edge).next;
+        edge = phyLinks[edge].next;
         let j = phyOther(slot,i);
         let first = phyManifolds[slot].i == i;
         let pending = phyPending[slot];
@@ -388,7 +387,7 @@ fn phyWithinReserve(i: u32) -> bool {
         let below = dot(gravity,old.n)*(if old.forward == first { 1.0 } else { -1.0 }) > 0;
         // Direct solver boundaries always get a full pressure test, even
         // when a slow push adds less than the rest tolerance per tick.
-        if !Bodies.settled[j] && Bodies.proxy[j].inv > 0 { return false; }
+        if !Bodies.settled[j] && Bodies.inverseMass[j] > 0 { return false; }
         if below && old.count > 0 { supported = true; }
         let load = if pending != PHY_END {
             phyWrench(phyTrials[pending],first)
@@ -426,7 +425,7 @@ fn phyWakeLoads(trial: bool) {
                 mut edge = Bodies.incident[i];
                 while edge != PHY_END {
                     let slot = edge >> 1;
-                    edge = phyLink(edge).next;
+                    edge = phyLinks[edge].next;
                     let j = phyOther(slot,i);
                     let pair = phyManifolds[slot].support;
                     let axis = dot(gravity,phyManifolds[slot].n);
@@ -453,9 +452,9 @@ fn phyHasSupport(i: u32) -> bool {
     mut edge = Bodies.incident[i];
     while edge != PHY_END {
         let slot = edge >> 1;
-        edge = phyLink(edge).next;
+        edge = phyLinks[edge].next;
         let j = phyOther(slot,i);
-        if !Bodies.settled[j] && (Bodies.proxy[j].inv > 0 || Bodies.moved[j]) { continue; }
+        if !Bodies.settled[j] && (Bodies.inverseMass[j] > 0 || Bodies.flags[j].moved) { continue; }
         let sign: f32 = if phyManifolds[slot].support.aRow == i { 1 } else { -1 };
         if dot(gravity,phyManifolds[slot].n)*sign > 0 { return true; }
     }
@@ -465,31 +464,33 @@ fn phyHasSupport(i: u32) -> bool {
 // Charge failed constraints to their own dynamic island. An unrelated
 // active pile must not spend a small stack's replay budget.
 struct PhyReplayCost(generation: u64 = 0, total: u32 = 0, spent: u64 = 0)
+// Count each constraint once, from its first dynamic endpoint. Walk
+// only the circular member list of an island that actually needs a retry.
+fn phyIslandSize(root: u32) -> u32 {
+    let first = Bodies.leaf[root];
+    mut node = first;
+    mut total: u32 = 0;
+    while true {
+        let row = phyTree[node].row;
+        mut edge = Bodies.incident[row];
+        while edge != PHY_END {
+            let slot = edge >> 1;
+            if edge & 1 == 0 || !phyPlacement[slot].dynamicI { total += 1; }
+            edge = phyLinks[edge].next;
+        }
+        node = phyTree[node].member;
+        if node == first { break; }
+    }
+    return total;
+}
+
 fn phyExpand(start: u32) {
     mut k: u32 = 0;
-    while phyRetries == 1 && k < phyPairWork.count {
-        mut mask = phyPairWork[k].touching;
-        while mask != 0 {
-            let slot = phyOrder[k*64 + trailing_zeros(mask)];
-            mask &= mask-1;
-            if !phyManifolds[slot].responds { continue; }
-            let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
-            let root = phyTree[phyRoot(Bodies.leaf[row])].row;
-            if Bodies.replay[root].generation != phyGeneration {
-                Bodies.replay[root] = PhyReplayCost {phyGeneration};
-            }
-            Bodies.replay[root].total += 1;
-        }
-        k += 1;
-    }
-    k = 0;
     while k < phyBatches.count {
+        if !phyBatches[k].trial { k += 1; continue; }
         mut point: u32 = 0;
         while point < phyPackets[k].count {
-            let seed = phySeeds[k][point];
-            phyPackets[k].points[point].normal = seed.normal;
-            phyPackets[k].points[point].tx = seed.tx;
-            phyPackets[k].points[point].ty = seed.ty;
+            phyPackets[k].impulses[point] = phySeeds[k][point];
             point += 1;
         }
         mut lane: u32 = 0;
@@ -497,8 +498,10 @@ fn phyExpand(start: u32) {
             let slot = phyBatches[k].slots[lane];
             // phyUpdateLane invalidates endpoints that change writable mass.
             phyManifolds[slot].prepared = true;
-            let row = if phyManifolds[slot].dynamicI { phyManifolds[slot].i } else { phyManifolds[slot].j };
-            let root = phyTree[phyRoot(Bodies.leaf[row])].row;
+            let root = phyIslandRow(slot);
+            if Bodies.replay[root].generation != phyGeneration {
+                Bodies.replay[root] = PhyReplayCost {phyGeneration};
+            }
             Bodies.replay[root].spent += 1;
             lane += 1;
         }
@@ -508,12 +511,14 @@ fn phyExpand(start: u32) {
     while k < phyAwake.count {
         let i = phyAwake[k];
         k += 1;
-        let cost = Bodies.replay[phyTree[phyRoot(Bodies.leaf[i])].row];
+        let root = phyTree[phyRoot(Bodies.leaf[i])].row;
+        if Bodies.replay[root].total == 0 { Bodies.replay[root].total = phyIslandSize(root); }
+        let cost = Bodies.replay[root];
         let expand = cost.spent >= cost.total as u64;
         mut edge = Bodies.incident[i];
         while edge != PHY_END {
             let slot = edge >> 1;
-            edge = phyLink(edge).next;
+            edge = phyLinks[edge].next;
             let j = phyOther(slot,i);
             if Bodies.settled[j] && (expand || !phyHasSupport(j)) { phyWake(j); }
         }

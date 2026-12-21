@@ -53,31 +53,23 @@ mut phyFreeColors: Buffer<u32> = [];
 // A half-edge stores the slot and endpoint bit, independent of dense rows
 // and of the narrow phase's choice of reference face.
 struct PhyLink(prev: u32 = PHY_END, next: u32 = PHY_END)
-mut phyLinksI: Buffer<PhyLink> = [];
-mut phyLinksJ: Buffer<PhyLink> = [];
-inline fn phyLink(edge: u32) -> PhyLink {
-    return if edge & 1 == 0 { phyLinksI[edge >> 1] } else { phyLinksJ[edge >> 1] };
-}
-inline fn phySetLink(edge: u32, link: PhyLink) {
-    if edge & 1 == 0 { phyLinksI[edge >> 1] = link; }
-    else { phyLinksJ[edge >> 1] = link; }
-}
+mut phyLinks: Buffer<PhyLink> = [];
 fn phyAttachLoad(row: u32, edge: u32) {
     let head = Bodies.incident[row];
-    if head != PHY_END { phySetLink(head,PhyLink {edge,phyLink(head).next}); }
-    phySetLink(edge,PhyLink {PHY_END,head});
+    if head != PHY_END { phyLinks[head].prev = edge; }
+    phyLinks[edge] = PhyLink {PHY_END,head};
     Bodies.incident[row] = edge;
 }
 fn phyDetachLoad(row: u32, edge: u32) {
-    let link = phyLink(edge);
+    let link = phyLinks[edge];
     if link.prev == PHY_END { Bodies.incident[row] = link.next; }
-    else { phySetLink(link.prev,PhyLink {phyLink(link.prev).prev,link.next}); }
-    if link.next != PHY_END { phySetLink(link.next,PhyLink {link.prev,phyLink(link.next).next}); }
-    phySetLink(edge,PhyLink {});
+    else { phyLinks[link.prev].next = link.next; }
+    if link.next != PHY_END { phyLinks[link.next].prev = link.prev; }
+    phyLinks[edge] = PhyLink {};
 }
 
 fn phyUnlink(slot: u32, a: u32, b: u32) {
-    let color = phyManifolds[slot].color;
+    let color = phyPlacement[slot].color;
     if color == PHY_END { return; }
     phyRemoveLane(slot);
     let loaded = phyLoaded(slot) || phyReference[slot].count > 0;
@@ -85,7 +77,7 @@ fn phyUnlink(slot: u32, a: u32, b: u32) {
     mut side: u32 = 0;
     while side < 2 {
         let row = if side == 0 { a } else { b };
-        let dynamic = if side == 0 { phyManifolds[slot].dynamicI } else { phyManifolds[slot].dynamicJ };
+        let dynamic = if side == 0 { phyPlacement[slot].dynamicI } else { phyPlacement[slot].dynamicJ };
         if row != PHY_END { phyDetachLoad(row,slot*2+side); }
         if row != PHY_END && dynamic {
             if color < 64 { Bodies.colors[row] &= ~(1u64 << (color as u64)); }
@@ -94,14 +86,14 @@ fn phyUnlink(slot: u32, a: u32, b: u32) {
                 Bodies.lost[row] = Bodies.settled[row];
                 phyEnqueue(row);
             }
-            if phyManifolds[slot].dynamicI && phyManifolds[slot].dynamicJ {
+            if phyPlacement[slot].dynamicI && phyPlacement[slot].dynamicJ {
                 phyCut(Bodies.leaf[row]);
             }
         }
         side += 1;
     }
     phyReference[slot].count = 0;
-    phyManifolds[slot].color = PHY_END;
+    phyPlacement[slot].color = PHY_END;
     phyManifolds[slot].cached = 0;
 }
 
@@ -121,20 +113,20 @@ fn phyIslands() {
         let slot = phyActivePairs[k];
         let a = phyManifolds[slot].i;
         let b = phyManifolds[slot].j;
-        let da = Bodies.proxy[a].inv > 0;
-        let db = Bodies.proxy[b].inv > 0;
-        let fresh = phyManifolds[slot].color == PHY_END;
-        if (Bodies.settled[a] && (db && !Bodies.settled[b] || Bodies.moved[b]))
-            || (Bodies.settled[b] && (da && !Bodies.settled[a] || Bodies.moved[a])) {
+        let da = Bodies.inverseMass[a] > 0;
+        let db = Bodies.inverseMass[b] > 0;
+        let fresh = phyPlacement[slot].color == PHY_END;
+        if (Bodies.settled[a] && (db && !Bodies.settled[b] || Bodies.flags[b].moved))
+            || (Bodies.settled[b] && (da && !Bodies.settled[a] || Bodies.flags[a].moved)) {
             let pair = phyManifolds[slot].support;
             let i = pair.aRow;
             let j = pair.bRow;
-            let d = Bodies.proxy[i].p - Bodies.proxy[j].p;
+            let d = Bodies.position[i] - Bodies.position[j];
             mut t: u32 = 0;
             while t < phyManifolds[slot].count {
                 let r = phyManifolds[slot].points[t].p;
-                let rel = phyRelative(phyMotion[i],phyMotion[j],r,r+d);
-                if -dot(rel,phyManifolds[slot].n) > 0.03 || (!da && Bodies.moved[a]) || (!db && Bodies.moved[b]) {
+                let rel = phyRelative(Bodies.motion[i],Bodies.motion[j],r,r+d);
+                if -dot(rel,phyManifolds[slot].n) > 0.03 || (!da && Bodies.flags[a].moved) || (!db && Bodies.flags[b].moved) {
                     phyWake(a);
                     phyWake(b);
                     break;
@@ -142,13 +134,13 @@ fn phyIslands() {
                 t += 1;
             }
         }
-        if fresh || phyManifolds[slot].packedCount != phyManifolds[slot].count {
+        if fresh || phyPlacement[slot].packedCount != phyManifolds[slot].count {
             phyMarkLane(slot);
         }
         if fresh {
-            while phyLinksI.count <= slot {
-                phyLinksI.push(PhyLink {});
-                phyLinksJ.push(PhyLink {});
+            while phyReference.count <= slot {
+                phyLinks.push(PhyLink {});
+                phyLinks.push(PhyLink {});
                 phyReference.push(PhyState {});
                 phyPending.push(PHY_END);
             }
@@ -163,9 +155,9 @@ fn phyIslands() {
                 phyFreeColors.truncate(phyFreeColors.count-1);
             } else { color = phyColors.count; }
             if color == phyColors.count { phyColors.push(PhyColor {}); }
-            phyManifolds[slot].color = color;
-            phyManifolds[slot].dynamicI = da;
-            phyManifolds[slot].dynamicJ = db;
+            phyPlacement[slot].color = color;
+            phyPlacement[slot].dynamicI = da;
+            phyPlacement[slot].dynamicJ = db;
         }
         if da && db && (fresh || Bodies.join[a] == phyGeneration || Bodies.join[b] == phyGeneration) {
             let x = phyRoot(Bodies.leaf[a]);
@@ -184,19 +176,14 @@ fn phyIslands() {
     k = 0;
     while k < phyAwake.count {
         let i = phyAwake[k];
-        if Bodies.proxy[i].inv > 0 && Bodies.quiet[i] >= 60 {
+        if Bodies.inverseMass[i] > 0 && Bodies.quiet[i] >= 60 {
             if Bodies.load[i].eligible || phyCertify(i,false) {
                 phyActivateLinks(i);
                 Bodies.settled[i] = true;
                 Bodies.freeMotion[i] = Motion {};
                 phyResting.push(i);
                 Bodies.load[i].eligible = false;
-                Bodies.refresh[i] = false;
-                Bodies.translated[i] = false;
-                Bodies.moved[i] = false;
-                Bodies.material[i] = false;
-                Bodies.edited[i] = false;
-                Bodies.reinsert[i] = false;
+                Bodies.flags[i] = PhyFlags {};
                 phyExclude(i);
                 continue;
             }
@@ -209,28 +196,29 @@ fn phyIslands() {
 
 // Each bin owns a chain of full packets and at most one partial tail.
 // Moving the last lane into a hole changes no body's color order.
-struct PhyPage(batch: PhyBatch = PhyBatch {}, previous: u32 = PHY_END, next: u32 = PHY_END, group: u32 = PHY_END)
+struct PhyPage(batch: PhyBatch = PhyBatch {}, previous: u32 = PHY_END, next: u32 = PHY_END)
 mut phyPages: Buffer<PhyPage> = [];
 mut phyFreePages: Buffer<u32> = [];
 
 fn phyMarkLane(slot: u32) {
     let pos = phyPosition[slot];
+    phyBlocks[pos >> 12].layout |= 1u64 << (((pos >> 6) & 63) as u64);
     phyPairWork[pos >> 6].layout |= 1u64 << ((pos & 63) as u64);
     phyLayoutDirty = true;
 }
 
 fn phyRemoveLane(slot: u32) {
-    let page = phyManifolds[slot].page;
+    let page = phyPlacement[slot].page;
     if page == PHY_END { return; }
-    let lane = phyManifolds[slot].lane;
-    let color = phyManifolds[slot].color;
-    let bin = phyManifolds[slot].bin;
+    let lane = phyPlacement[slot].lane;
+    let color = phyPlacement[slot].color;
+    let bin = phyPlacement[slot].bin;
     let tail = phyColors[color].bins[bin].last;
     let last = phyPages[tail].batch.lanes-1;
     let moved = phyPages[tail].batch.slots[last];
     phyPages[page].batch.slots[lane] = moved;
-    phyManifolds[moved].page = page;
-    phyManifolds[moved].lane = lane;
+    phyPlacement[moved].page = page;
+    phyPlacement[moved].lane = lane;
     phyPages[tail].batch.lanes = last;
     phyPages[tail].batch.slots[last] = PHY_END;
     if last == 0 {
@@ -240,31 +228,31 @@ fn phyRemoveLane(slot: u32) {
         phyColors[color].bins[bin].last = prev;
         phyFreePages.push(tail);
     }
-    phyManifolds[slot].page = PHY_END;
+    phyPlacement[slot].page = PHY_END;
     phyManifolds[slot].prepared = false;
     phyConstraints -= 1;
     phyLayoutDirty = true;
 }
 
 fn phyUpdateLane(slot: u32) {
-    let color = phyManifolds[slot].color;
+    let color = phyPlacement[slot].color;
     if color == PHY_END { return; }
     let i = phyManifolds[slot].i;
     let j = phyManifolds[slot].j;
-    let a = phyManifolds[slot].dynamicI && !Bodies.settled[i];
-    let b = phyManifolds[slot].dynamicJ && !Bodies.settled[j];
+    let a = phyPlacement[slot].dynamicI && !Bodies.settled[i];
+    let b = phyPlacement[slot].dynamicJ && !Bodies.settled[j];
     let count = phyManifolds[slot].count;
-    phyManifolds[slot].packedCount = count;
+    phyPlacement[slot].packedCount = count;
     if !a && !b {
         phyRemoveLane(slot);
         let pos = phyPosition[slot];
-        phyPairWork[pos >> 6].active &= ~(1u64 << ((pos & 63) as u64));
+        phyDeactivatePair(pos);
         return;
     }
     let boundary = Bodies.settled[i] || Bodies.settled[j];
     let pattern = if a && b { 0u32 } else { (if a { 1u32 } else { 2u32 }) + (if boundary { 2u32 } else { 0u32 }) };
     let bin = count-1 + pattern*4;
-    if phyManifolds[slot].page != PHY_END && phyManifolds[slot].bin == bin { return; }
+    if phyPlacement[slot].page != PHY_END && phyPlacement[slot].bin == bin { return; }
     phyRemoveLane(slot);
     mut page = phyColors[color].bins[bin].last;
     if page == PHY_END || phyPages[page].batch.lanes == 8 {
@@ -286,23 +274,29 @@ fn phyUpdateLane(slot: u32) {
     let lane = phyPages[page].batch.lanes;
     phyPages[page].batch.slots[lane] = slot;
     phyPages[page].batch.lanes += 1;
-    phyManifolds[slot].bin = bin;
-    phyManifolds[slot].page = page;
-    phyManifolds[slot].lane = lane;
+    phyPlacement[slot].bin = bin;
+    phyPlacement[slot].page = page;
+    phyPlacement[slot].lane = lane;
     phyManifolds[slot].prepared = false;
     phyConstraints += 1;
 }
 
 fn phyBins() {
-    mut k: u32 = 0;
-    while k < phyPairWork.count {
-        mut mask = phyPairWork[k].layout;
-        phyPairWork[k].layout = 0;
-        while mask != 0 {
-            let slot = phyOrder[k*64 + trailing_zeros(mask)];
-            mask &= mask-1;
-            if slot != PHY_END { phyUpdateLane(slot); }
+    mut block: u32 = 0;
+    while block < phyBlocks.count {
+        mut words = phyBlocks[block].layout;
+        phyBlocks[block].layout = 0;
+        while words != 0 {
+            let k = block*64 + trailing_zeros(words);
+            words &= words-1;
+            mut mask = phyPairWork[k].layout;
+            phyPairWork[k].layout = 0;
+            while mask != 0 {
+                let slot = phyOrder[k*64 + trailing_zeros(mask)];
+                mask &= mask-1;
+                if slot != PHY_END { phyUpdateLane(slot); }
+            }
         }
-        k += 1;
+        block += 1;
     }
 }
