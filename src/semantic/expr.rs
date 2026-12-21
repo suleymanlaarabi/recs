@@ -100,6 +100,51 @@ impl Checker<'_, '_> {
                 || !matches!(value.place, Place::Addressable { mutable: true, .. }))
         {
             self.error("E306", value.span, "expected a mutable place");
+            return;
+        }
+        if self.parallel_depth > 0 && value.ty != Type::Error {
+            let span = value.span;
+            let mut cur = id;
+            let mut indexed_buffer = false;
+            loop {
+                match self.hir.values[cur.index()].operation {
+                    Operation::Field(base, _) => cur = base,
+                    Operation::Index { base, .. } => {
+                        if matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
+                            indexed_buffer = true;
+                        }
+                        cur = base;
+                    }
+                    Operation::Local(local) => {
+                        if local.index() < self.parallel_local_floor {
+                            self.error(
+                                "E315",
+                                span,
+                                "cannot mutate an outer local variable inside a parallel for loop",
+                            );
+                        }
+                        break;
+                    }
+                    Operation::Global(_) => {
+                        if !indexed_buffer {
+                            self.error(
+                                "E315",
+                                span,
+                                "cannot mutate a non-indexed global inside a parallel for loop",
+                            );
+                        }
+                        break;
+                    }
+                    _ => {
+                        self.error(
+                            "E315",
+                            span,
+                            "cannot mutate this place inside a parallel for loop",
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -321,9 +366,18 @@ impl Checker<'_, '_> {
                     Unary::Negate => {
                         if !matches!(
                             ty,
-                            Type::Int { signed: true, .. } | Type::Float { .. } | Type::Error
+                            Type::Int { signed: true, .. }
+                                | Type::Float { .. }
+                                | Type::Simd { .. }
+                                | Type::Error
                         ) {
-                            self.error("E305", span, "negation needs a signed number");
+                            self.error("E305", span, "negation needs a signed number or SIMD vector");
+                        }
+                        Place::Owned
+                    }
+                    Unary::BitNot => {
+                        if ty != Type::Error && !ty.is_integer() {
+                            self.error("E305", span, "bitwise not needs an integer");
                         }
                         Place::Owned
                     }
@@ -372,8 +426,10 @@ impl Checker<'_, '_> {
             }
             Expr::Access { base, key } => {
                 let base = self.expression(base, None);
-                if matches!(self.get(base).ty, Type::Array(_) | Type::Buffer(_))
-                    && let WorldKey::Component(name) = key
+                if matches!(
+                    self.get(base).ty,
+                    Type::Array(_) | Type::Buffer(_) | Type::Simd { .. }
+                ) && let WorldKey::Component(name) = key
                 {
                     return self.index_value(span, base, |checker, expected| {
                         let value = checker.name_value(name);
@@ -430,6 +486,9 @@ impl Checker<'_, '_> {
                     None
                 };
                 let entries = self.world_entries(ast.entries(entries));
+                if self.parallel_depth > 0 {
+                    self.error("E315", span, "spawn is forbidden inside a parallel for loop");
+                }
                 (
                     Type::Entity,
                     Place::Owned,
@@ -571,6 +630,17 @@ impl Checker<'_, '_> {
                         self.error("E305", span, "unit has no equality operation");
                     }
                     Type::Bool
+                }
+                Binary::BitAnd | Binary::BitOr | Binary::BitXor | Binary::Shl | Binary::Shr => {
+                    if operand != Type::Error && !operand.is_integer() {
+                        self.error("E305", span, "bitwise operator needs integer operands");
+                    }
+                    operand
+                }
+                Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide
+                    if operand.is_simd() =>
+                {
+                    operand
                 }
                 _ => {
                     if operand != Type::Error && !operand.is_numeric() {
@@ -899,6 +969,41 @@ impl Checker<'_, '_> {
                     base,
                     index,
                     checked: true,
+                },
+            );
+        }
+        if let Type::Simd { lanes } = input.ty {
+            let place = input.place;
+            let index = index(self, None);
+            let key = self.get(index);
+            let mut checked = false;
+            match key.ty {
+                Type::Int { signed, bits } => {
+                    if let Operation::Literal(Constant::Int(value)) = key.operation {
+                        if !(0..i128::from(lanes)).contains(&value) {
+                            self.error(
+                                "E347",
+                                key.span,
+                                format!("lane index {value} is out of bounds for f32x{lanes}"),
+                            );
+                        }
+                    } else {
+                        checked = signed || bits >= 32 || (1u64 << bits) > u64::from(lanes);
+                    }
+                }
+                Type::Error => {}
+                _ => {
+                    self.error("E305", key.span, "SIMD lane index needs an integer");
+                }
+            }
+            return self.value(
+                span,
+                Type::Float { bits: 32 },
+                place,
+                Operation::Index {
+                    base,
+                    index,
+                    checked,
                 },
             );
         }
@@ -1499,6 +1604,13 @@ impl Checker<'_, '_> {
                 return self.bad(span);
             }
         };
+        if self.parallel_depth > 0 && op.writes() {
+            self.error(
+                "E315",
+                field.span,
+                "buffer structural mutation is forbidden inside a parallel for loop",
+            );
+        }
         self.arity(span, args.len(), usize::from(argument_type.is_some()));
         let argument = args
             .first()
@@ -1585,10 +1697,25 @@ impl Checker<'_, '_> {
                     "fract" => Some(Builtin::Fract),
                     "hash" => Some(Builtin::Hash),
                     "rand01" => Some(Builtin::Rand01),
+                    "trailing_zeros" => Some(Builtin::TrailingZeros),
+                    "leading_zeros" => Some(Builtin::LeadingZeros),
+                    "count_ones" => Some(Builtin::CountOnes),
                     _ => None,
                 };
+                if matches!(spelling, "f32x4" | "f32x8") {
+                    let lanes = if spelling == "f32x4" { 4 } else { 8 };
+                    return self.simd_call(span, lanes, args);
+                }
                 if spelling == "clamp" {
                     return self.clamp_call(span, args, expected);
+                }
+                if spelling == "fma" {
+                    return self.ternary_float_call(span, Builtin::Fma, args, expected);
+                }
+                let has_decl = self.symbols[name.symbol.index()].is_some()
+                    || self.overloads.contains_key(&name.symbol);
+                if spelling == "select" && !has_decl {
+                    return self.ternary_float_call(span, Builtin::Select, args, expected);
                 }
                 if let Some(builtin) = builtin {
                     return self.builtin_call(span, builtin, args, expected);
@@ -1694,18 +1821,27 @@ impl Checker<'_, '_> {
                     && self.scope.get(clock.symbol).is_none() =>
             {
                 self.arity(span, args.len(), 1);
-                let system = args.first().and_then(|&arg| {
+                let target = args.first().and_then(|&arg| {
                     match self.ast.expression(arg).kind {
-                    Expr::Name(name) => self.expect_decl(name, "a periodic system", |kind| {
-                        matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
-                    }),
+                    Expr::Name(name) => self.expect_decl(
+                        name,
+                        "a periodic system or phase",
+                        |kind| {
+                            matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
+                                || matches!(kind, Decl::Phase { cadence: Some(_), .. })
+                        },
+                    ),
                     _ => {
-                        self.error("E305", span, "time.since takes a periodic system name");
+                        self.error(
+                            "E305",
+                            span,
+                            "time.since takes a periodic system or phase name",
+                        );
                         None
                     }
                 }
                 });
-                let Some(system) = system else {
+                let Some(target) = target else {
                     return self.bad(span);
                 };
                 if self.initial != Initial::Runtime {
@@ -1717,7 +1853,7 @@ impl Checker<'_, '_> {
                     Place::Owned,
                     Operation::Time {
                         elapsed: true,
-                        since: Some(system),
+                        since: Some(target),
                     },
                 );
             }
@@ -1755,6 +1891,10 @@ impl Checker<'_, '_> {
         let [arg] = args else {
             return self.bad(span);
         };
+        if self.parallel_depth > 0 {
+            self.error("E315", span, "output is forbidden inside a parallel for loop");
+            return self.bad(span);
+        }
         if self.initial != Initial::Runtime {
             self.error("E311", span, "output is forbidden in an initializer");
             return self.bad(span);
@@ -1834,7 +1974,7 @@ impl Checker<'_, '_> {
         });
         let value = self.owned(*value, context, false);
         let ty = self.get(value).ty;
-        if ty != Type::Error && !ty.is_numeric() {
+        if ty != Type::Error && !ty.is_numeric() && !ty.is_simd() {
             self.error("E305", span, "invalid operand type for numeric builtin");
         }
         let low = self.owned(*low, Some(ty), false);
@@ -1850,6 +1990,65 @@ impl Checker<'_, '_> {
             Place::Owned,
             Operation::Builtin(Builtin::Clamp, operands),
         )
+    }
+
+    fn simd_call(&mut self, span: Span, lanes: u8, args: &[ExprId]) -> ValueId {
+        if args.len() != 1 && args.len() != usize::from(lanes) {
+            self.error(
+                "E305",
+                span,
+                format!("f32x{lanes} expects 1 splat argument or {lanes} lane arguments"),
+            );
+            return self.bad(span);
+        }
+        let f32_ty = Type::Float { bits: 32 };
+        let mut values = Vec::with_capacity(args.len());
+        for &arg in args {
+            let id = self.owned(arg, Some(f32_ty), false);
+            let value = self.get(id);
+            self.require(value.span, value.ty, f32_ty);
+            values.push(id);
+        }
+        let operands = self.operands(values);
+        self.value(
+            span,
+            Type::Simd { lanes },
+            Place::Owned,
+            Operation::Simd(operands),
+        )
+    }
+
+    fn ternary_float_call(
+        &mut self,
+        span: Span,
+        op: Builtin,
+        args: &[ExprId],
+        expected: Option<Type>,
+    ) -> ValueId {
+        self.arity(span, args.len(), 3);
+        let [a, b, c] = args else {
+            return self.bad(span);
+        };
+        let context = expected
+            .filter(|ty| ty.is_float_like())
+            .or_else(|| self.contextual_number(*a).map(|_| F64));
+        let first = self.owned(*a, context, false);
+        let ty = self.get(first).ty;
+        if ty != Type::Error && !ty.is_float_like() {
+            self.error(
+                "E305",
+                span,
+                "invalid operand type for floating-point builtin",
+            );
+        }
+        let second = self.owned(*b, Some(ty), false);
+        let third = self.owned(*c, Some(ty), false);
+        for item in [second, third] {
+            let v = self.get(item);
+            self.require(v.span, v.ty, ty);
+        }
+        let operands = self.operands([first, second, third]);
+        self.value(span, ty, Place::Owned, Operation::Builtin(op, operands))
     }
 
     fn builtin_call(
@@ -1871,40 +2070,43 @@ impl Checker<'_, '_> {
         let mut lowered_right = None;
         let context = match op {
             Builtin::Seconds => Some(Type::Duration),
-            Builtin::Sqrt
-            | Builtin::Sin
-            | Builtin::Cos
-            | Builtin::Atan2
-            | Builtin::Floor
-            | Builtin::Fract => expected
+            Builtin::Sqrt | Builtin::Floor | Builtin::Fract => expected
+                .filter(|ty| ty.is_float_like())
+                .or_else(|| self.contextual_number(first).map(|_| F64)),
+            Builtin::Sin | Builtin::Cos | Builtin::Atan2 => expected
                 .filter(|ty| matches!(ty, Type::Float { .. }))
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
-            Builtin::Abs => expected.filter(|ty| ty.is_numeric()),
-            Builtin::Hash | Builtin::Rand01 => Some(U32),
-            Builtin::Clamp => unreachable!("clamp uses three operands"),
-            Builtin::Min | Builtin::Max => expected.filter(|ty| ty.is_numeric()).or_else(|| {
-                lowered_right = args
-                    .get(1)
-                    .and_then(|&right| self.context_from_right(first, right));
-                lowered_right
-                    .map(|id| self.get(id).ty)
-                    .filter(|ty| ty.is_numeric())
-            }),
+            Builtin::Abs => expected.filter(|ty| ty.is_numeric() || ty.is_simd()),
+            Builtin::Hash => self.contextual_number(first).map(|_| U32),
+            Builtin::Rand01 => Some(U32),
+            Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => None,
+            Builtin::Clamp | Builtin::Fma | Builtin::Select => {
+                unreachable!("ternary builtins are handled separately")
+            }
+            Builtin::Min | Builtin::Max => expected
+                .filter(|ty| ty.is_numeric() || ty.is_simd())
+                .or_else(|| {
+                    lowered_right = args
+                        .get(1)
+                        .and_then(|&right| self.context_from_right(first, right));
+                    lowered_right
+                        .map(|id| self.get(id).ty)
+                        .filter(|ty| ty.is_numeric() || ty.is_simd())
+                }),
             Builtin::Copy => expected,
         };
         let left = self.owned(first, context, false);
         let ty = self.get(left).ty;
         if ty != Type::Error
             && match op {
-                Builtin::Sqrt
-                | Builtin::Sin
-                | Builtin::Cos
-                | Builtin::Atan2
-                | Builtin::Floor
-                | Builtin::Fract => !matches!(ty, Type::Float { .. }),
-                Builtin::Min | Builtin::Max => !ty.is_numeric(),
-                Builtin::Abs => !ty.is_numeric(),
-                Builtin::Hash | Builtin::Rand01 => ty != U32,
+                Builtin::Sqrt | Builtin::Floor | Builtin::Fract => !ty.is_float_like(),
+                Builtin::Sin | Builtin::Cos | Builtin::Atan2 => !matches!(ty, Type::Float { .. }),
+                Builtin::Min | Builtin::Max | Builtin::Abs => !ty.is_numeric() && !ty.is_simd(),
+                Builtin::Hash => ty != U32 && ty != Type::Entity,
+                Builtin::Rand01 => ty != U32,
+                Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
+                    !ty.is_integer()
+                }
                 _ => false,
             }
         {
@@ -1920,6 +2122,10 @@ impl Checker<'_, '_> {
         let operands = self.operands([left].into_iter().chain(right));
         let ty = match op {
             Builtin::Seconds => F64,
+            Builtin::Hash
+            | Builtin::TrailingZeros
+            | Builtin::LeadingZeros
+            | Builtin::CountOnes => U32,
             Builtin::Rand01 => Type::Float { bits: 32 },
             _ => ty,
         };

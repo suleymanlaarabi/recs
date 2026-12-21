@@ -71,6 +71,15 @@ impl Verify<'_, '_> {
                             "buffer index types",
                         );
                     }
+                    Type::Simd { .. } => {
+                        return at.check(
+                            matches!(index.ty, Type::Int { .. })
+                                && value.ty == Type::Float { bits: 32 }
+                                && readable(base)
+                                && readable(index),
+                            "SIMD lane index types",
+                        );
+                    }
                     _ => return Err(at.error("index receiver type")),
                 };
                 let array = at.get(&hir.arrays, id.index())?;
@@ -116,6 +125,24 @@ impl Verify<'_, '_> {
                 }
                 value.place == Place::Owned
             }
+            Operation::Simd(range) => {
+                let Type::Simd { lanes } = value.ty else {
+                    return Err(at.error("SIMD operation has no SIMD type"));
+                };
+                let items = at.slice(&hir.operands, range)?;
+                at.check(
+                    items.len() == 1 || items.len() == usize::from(lanes),
+                    "SIMD operand count mismatch",
+                )?;
+                for &item in items {
+                    let item = input(item)?;
+                    at.check(
+                        item.ty == Type::Float { bits: 32 } && readable(item),
+                        "invalid SIMD lane operand",
+                    )?;
+                }
+                value.place == Place::Owned
+            }
             Operation::Repeat(item) => {
                 let Type::Array(id) = value.ty else {
                     return Err(at.error("array operation has no array type"));
@@ -138,9 +165,14 @@ impl Verify<'_, '_> {
                     && match op {
                         Unary::Not => arg.ty == Type::Bool && readable(arg),
                         Unary::Negate => {
-                            matches!(arg.ty, Type::Int { signed: true, .. } | Type::Float { .. })
-                                && readable(arg)
+                            matches!(
+                                arg.ty,
+                                Type::Int { signed: true, .. }
+                                    | Type::Float { .. }
+                                    | Type::Simd { .. }
+                            ) && readable(arg)
                         }
+                        Unary::BitNot => arg.ty.is_integer() && readable(arg),
                         Unary::Borrow => {
                             matches!(arg.place, Place::Addressable { .. })
                                 && value.place == Place::Reference { mutable: false }
@@ -165,6 +197,14 @@ impl Verify<'_, '_> {
                         | Binary::LessEqual
                         | Binary::Greater
                         | Binary::GreaterEqual => left.ty.is_numeric() && value.ty == Type::Bool,
+                        Binary::BitAnd
+                        | Binary::BitOr
+                        | Binary::BitXor
+                        | Binary::Shl
+                        | Binary::Shr => left.ty.is_integer() && value.ty == left.ty,
+                        Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide => {
+                            (left.ty.is_numeric() || left.ty.is_simd()) && value.ty == left.ty
+                        }
                         _ => left.ty.is_numeric() && value.ty == left.ty,
                     }
             }
@@ -247,7 +287,7 @@ impl Verify<'_, '_> {
                     (Builtin::Min | Builtin::Max | Builtin::Atan2, [left, right]) => {
                         let left = input(*left)?;
                         let right = input(*right)?;
-                        value.ty.is_numeric()
+                        (value.ty.is_numeric() || value.ty.is_simd())
                             && (!matches!(op, Builtin::Atan2)
                                 || matches!(value.ty, Type::Float { .. }))
                             && left.ty == value.ty
@@ -257,7 +297,14 @@ impl Verify<'_, '_> {
                     }
                     (Builtin::Clamp, [arg, low, high]) => {
                         let operands = [input(*arg)?, input(*low)?, input(*high)?];
-                        value.ty.is_numeric()
+                        (value.ty.is_numeric() || value.ty.is_simd())
+                            && operands
+                                .into_iter()
+                                .all(|operand| operand.ty == value.ty && readable(operand))
+                    }
+                    (Builtin::Fma | Builtin::Select, [a, b, c]) => {
+                        let operands = [input(*a)?, input(*b)?, input(*c)?];
+                        value.ty.is_float_like()
                             && operands
                                 .into_iter()
                                 .all(|operand| operand.ty == value.ty && readable(operand))
@@ -269,6 +316,9 @@ impl Verify<'_, '_> {
                         | Builtin::Fract
                         | Builtin::Hash
                         | Builtin::Rand01
+                        | Builtin::TrailingZeros
+                        | Builtin::LeadingZeros
+                        | Builtin::CountOnes
                         | Builtin::Sin
                         | Builtin::Cos
                         | Builtin::Copy
@@ -278,16 +328,23 @@ impl Verify<'_, '_> {
                         let arg = input(*arg)?;
                         readable(arg)
                             && match op {
-                                Builtin::Abs => value.ty == arg.ty && arg.ty.is_numeric(),
-                                Builtin::Hash => value.ty == U32 && arg.ty == U32,
+                                Builtin::Abs => {
+                                    value.ty == arg.ty
+                                        && (arg.ty.is_numeric() || arg.ty.is_simd())
+                                }
+                                Builtin::Hash => {
+                                    value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)
+                                }
+                                Builtin::TrailingZeros
+                                | Builtin::LeadingZeros
+                                | Builtin::CountOnes => value.ty == U32 && arg.ty.is_integer(),
                                 Builtin::Rand01 => {
                                     value.ty == Type::Float { bits: 32 } && arg.ty == U32
                                 }
-                                Builtin::Sqrt
-                                | Builtin::Floor
-                                | Builtin::Fract
-                                | Builtin::Sin
-                                | Builtin::Cos => {
+                                Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
+                                    value.ty.is_float_like() && value.ty == arg.ty
+                                }
+                                Builtin::Sin | Builtin::Cos => {
                                     matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
                                 }
                                 Builtin::Copy => value.ty == arg.ty,

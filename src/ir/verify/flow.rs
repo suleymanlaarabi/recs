@@ -17,7 +17,7 @@ impl Verify<'_, '_> {
                 at.get(&hir.flows, id.index())?;
             }
             match &flow.kind {
-                Flow::End | Flow::Jump(_) | Flow::Stop(_) => {}
+                Flow::End | Flow::ParallelEnd | Flow::Jump(_) | Flow::Stop(_) => {}
                 Flow::Evaluate(id, _) => {
                     at.check(readable(self.value(at, *id)?), "invalid evaluated value")?;
                 }
@@ -38,7 +38,17 @@ impl Verify<'_, '_> {
                         target.ty == value.ty
                             && writable(target)
                             && by_value(value)
-                            && (*op == Assign::Set || target.ty.is_numeric()),
+                            && (*op == Assign::Set
+                                || (op.is_bitwise() && target.ty.is_integer())
+                                || (!op.is_bitwise() && target.ty.is_numeric())
+                                || (target.ty.is_simd()
+                                    && matches!(
+                                        *op,
+                                        Assign::Add
+                                            | Assign::Subtract
+                                            | Assign::Multiply
+                                            | Assign::Divide
+                                    ))),
                         "invalid assignment",
                     )?;
                 }
@@ -55,6 +65,17 @@ impl Verify<'_, '_> {
                         "query start must lead to its iterator")?;
                 }
                 Flow::QueryNext { query, locals, .. } => self.query_locals(at, *query, locals)?,
+                Flow::ParallelFor {
+                    index, start, end, ..
+                } => {
+                    let local = at.get(&hir.locals, index.index())?;
+                    at.check(
+                        local.ty == crate::ir::U32 && matches!(local.origin, Origin::Owned),
+                        "invalid parallel loop index",
+                    )?;
+                    self.value_type(at, *start, crate::ir::U32)?;
+                    self.value_type(at, *end, crate::ir::U32)?;
+                }
                 Flow::Leave { from, until, .. } => {
                     at.get(&hir.locals, from.index())?;
                     if let Some(until) = until {
@@ -122,6 +143,7 @@ impl Verify<'_, '_> {
                             "return violates body signature",
                         )?;
                     }
+                    Flow::ParallelEnd => {}
                     Flow::End => at.check(!function, "function reaches a non-return terminator")?,
                     _ => pending.extend(hir.reachable_successors(id).into_iter().flatten()),
                 }

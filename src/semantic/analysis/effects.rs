@@ -1,6 +1,128 @@
 use super::*;
 
 impl Pass<'_> {
+    pub(super) fn check_parallel_calls(&mut self) {
+        let mut parallel_flows = Vec::new();
+        let mut seen = vec![false; self.hir.flows.len()];
+        for flow in &self.hir.flows {
+            if let Flow::ParallelFor { body, .. } = flow.kind {
+                let mut stack = vec![body];
+                while let Some(id) = stack.pop() {
+                    if std::mem::replace(&mut seen[id.index()], true) {
+                        continue;
+                    }
+                    parallel_flows.push(id);
+                    if matches!(self.hir.flows[id.index()].kind, Flow::ParallelEnd) {
+                        continue;
+                    }
+                    for next in self.hir.flows[id.index()].kind.successors().into_iter().flatten() {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        if parallel_flows.is_empty() {
+            return;
+        }
+        let mut parallel_values = vec![false; self.hir.values.len()];
+        let mut value_stack = Vec::new();
+        for id in parallel_flows {
+            match self.hir.flows[id.index()].kind {
+                Flow::Evaluate(v, _) | Flow::Bind(_, v, _) | Flow::Return(Some(v), _) => {
+                    value_stack.push(v)
+                }
+                Flow::Assign { target, value, .. } => value_stack.extend([target, value]),
+                Flow::Branch { condition, .. } => value_stack.push(condition),
+                Flow::Present { value, .. } => value_stack.push(value),
+                Flow::ParallelFor { start, end, .. } => value_stack.extend([start, end]),
+                _ => {}
+            }
+        }
+        let mut calls = Vec::new();
+        while let Some(id) = value_stack.pop() {
+            if std::mem::replace(&mut parallel_values[id.index()], true) {
+                continue;
+            }
+            let val = &self.hir.values[id.index()];
+            match &val.operation {
+                Operation::Call(callee, args) => {
+                    calls.push((*callee, val.span));
+                    for arg in args.clone() {
+                        value_stack.push(self.hir.operands[arg as usize]);
+                    }
+                }
+                Operation::Field(a, _)
+                | Operation::Unary(_, a)
+                | Operation::Cast(a)
+                | Operation::Repeat(a)
+                | Operation::QueryIndex { entity: a, .. }
+                | Operation::Print { input: a, .. } => value_stack.push(*a),
+                Operation::Index { base, index, .. } => value_stack.extend([*base, *index]),
+                Operation::Buffer { base, argument, .. } => {
+                    value_stack.push(*base);
+                    if let Some(arg) = argument {
+                        value_stack.push(*arg);
+                    }
+                }
+                Operation::Access(base, key) => {
+                    value_stack.push(*base);
+                    if let Key::Pair { target, .. } = key {
+                        value_stack.push(*target);
+                    }
+                }
+                Operation::Binary(_, a, b) => value_stack.extend([*a, *b]),
+                Operation::ShortCircuit {
+                    left,
+                    right,
+                    otherwise,
+                    ..
+                } => {
+                    value_stack.extend([*left, *right]);
+                    if let Some(other) = otherwise {
+                        value_stack.push(*other);
+                    }
+                }
+                Operation::QueryRows { index: Some(i), .. } => value_stack.push(*i),
+                Operation::Builtin(_, args)
+                | Operation::String(args)
+                | Operation::Record(args)
+                | Operation::Array(args)
+                | Operation::Simd(args)
+                | Operation::Changed(args) => {
+                    for arg in args.clone() {
+                        value_stack.push(self.hir.operands[arg as usize]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (callee, span) in calls {
+            let forbidden = self.summaries[callee.index()].effects.iter().any(|&eff| {
+                match self.out.effects[eff.index()].kind {
+                    EffectKind::Emit(_)
+                    | EffectKind::Transition(..)
+                    | EffectKind::Structure(_)
+                    | EffectKind::Stop
+                    | EffectKind::Print
+                    | EffectKind::ChangedQuery(_)
+                    | EffectKind::EngineInput => true,
+                    EffectKind::Access(path, AccessMode::Write) => !matches!(
+                        self.out.accesses[path.index()].root,
+                        AccessRoot::Parameter(_) | AccessRoot::Local(_)
+                    ),
+                    _ => false,
+                }
+            });
+            if forbidden {
+                self.diagnostics.push(Diagnostic::new(
+                    "E315",
+                    span,
+                    "called function performs a side effect forbidden inside a parallel for loop",
+                ));
+            }
+        }
+    }
+
     pub(super) fn propagate(&mut self) {
         let count = self.summaries.len();
         let mut callers = Vec::new();

@@ -120,7 +120,12 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
         if let Some(field) = field.filter(|_| !record)
             && matches!(
                 module.field_types[field.index()],
-                Type::Bool | Type::Int { .. } | Type::Float { .. } | Type::Duration | Type::Entity
+                Type::Bool
+                | Type::Int { .. }
+                | Type::Float { .. }
+                | Type::Simd { .. }
+                | Type::Duration
+                | Type::Entity
             )
         {
             if !members.contains(&field) {

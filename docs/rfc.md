@@ -42,6 +42,7 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 | `bool` | `true`, `false`; conditions are strictly boolean. |
 | `i8`…`i64`, `u8`…`u64` | Signed or unsigned integers, with overflow and division checks. |
 | `f32`, `f64` | IEEE 754, round to nearest even; NaN and infinities preserved, no implicit reassociation. |
+| `f32x4`, `f32x8` | Fixed-width `f32` SIMD vectors (16-byte / 32-byte aligned); element-wise arithmetic and lane indexing. |
 | `string` | Owned UTF-8 text; interpolation `"Score: {score}"`. |
 | `duration` | Unsigned 64-bit nanoseconds; checked arithmetic. |
 | `entity` | Opaque handle made of an index and a generation. |
@@ -51,7 +52,11 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
 
 - Literals without context: integer `i32`, decimal `f64`. A typed context fixes their type; suffixes such as `0u32` make it explicit.
 - No implicit change between different numeric types; `value as Type` converts with a range check. Float to integer: truncation toward zero, NaN and infinities rejected.
-- Decreasing precedence: access/call, unary `!`/`-`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, comparisons, equality, `&&`, `||`. Binary operators of one level associate to the left; `&&` and `||` short-circuit.
+- Decreasing precedence: access/call, unary `!`/`-`/`~`/`&`/`&mut`, conversion `as`, `*`/`/`/`%`, `+`/`-`, `<<`/`>>`, `&`, `^`, `|`, comparisons, equality, `&&`, `||`. Binary operators of one level associate to the left; `&&` and `||` short-circuit.
+- Bitwise operators `~`, `&`, `|`, `^`, `<<`, `>>` (and compound assignments `&=`, `|=`, `^=`, `<<=`, `>>=`) operate on matching integer types. Shifts fail with `N101` when the shift count is negative or at least the operand's bit width; `>>` is arithmetic on signed integers and logical on unsigned integers.
+- `trailing_zeros(x)`, `leading_zeros(x)` and `count_ones(x)` accept any integer type and return `u32`. At zero, `trailing_zeros` and `leading_zeros` return the operand's bit width.
+- `f32x4` and `f32x8` construct vectors from one splat `f32` (`f32x8(0)`) or from 4 / 8 `f32` lanes. They support unary `-`, element-wise `+`, `-`, `*`, `/` (and `+=`, `-=`, `*=`, `/=`), equality `==`/`!=`, lane indexing `v[i]` (checked for dynamic integer indices), and lane-wise `min`, `max`, `clamp`, `abs`, `sqrt`, `floor`, `fract`, `fma` and `select`.
+- `fma(a, b, c)` computes fused multiply-add `a * b + c` with a single rounding for `f32`, `f64`, `f32x4` and `f32x8`. `select(cond, yes, no)` returns `yes` where `cond > 0` and `no` otherwise, lane-wise for SIMD vectors.
 - Arguments and operands are evaluated from left to right. Strings are compared by content; interpolation uses the canonical decimal format, independent of the host language.
 - Global declarations are visible in the whole file; names are unique per scope. `let` is immutable, `mut` allows assignment; a component borrow infers its mutability from its accesses.
 - `sin(x)`, `cos(x)` and `atan2(y, x)` accept matching `f32` or `f64` operands
@@ -65,8 +70,10 @@ The first tick of this program leaves the player with 90 health. [hit.ecs](../te
   and `x > high`, and `x` otherwise. A NaN input passes through.
 - `floor(x)` rounds toward negative infinity. `fract(x)` returns
   `x - floor(x)`. Both retain the float type of their argument.
-- `hash(seed: u32) -> u32` applies xor shifts of 16, 15 and 16 bits, with
-  wrapping multiplications by `0x7feb352d` and `0x846ca68b` between them.
+- `hash(value: u32 | entity) -> u32` applies xor shifts of 16, 15 and 16 bits,
+  with wrapping multiplications by `0x7feb352d` and `0x846ca68b` between them.
+  For an `entity`, it first folds the low 32-bit index and high 32-bit
+  generation as `index ^ (generation * 0x9e3779b1)`.
   `rand01(seed: u32) -> f32` scales the high 23 bits of the hash by
   2⁻²³ to give a deterministic value in [0, 1).
 - `if condition { value } else { other }` evaluates the condition once
@@ -219,7 +226,8 @@ system Inspect {
 | `while condition { ... }` | Boolean condition reevaluated before each iteration. |
 | `match value { A => ..., B \| C => { ... } _ => ... }` | Run the first arm whose pattern equals the value. |
 | `for bindings in Query { ... }` | ECS traversal; local form `for typed bindings { ... }`. |
-| `break;` / `continue;` | Leave the nearest loop / go to its next iteration; error outside a loop. |
+| `parallel for i in start..end { ... }` | Parallel loop over a `u32` range; iterations run on the worker pool with checked disjoint indirect buffer accesses. |
+| `break;` / `continue;` | Leave the nearest loop / go to its next iteration; error outside a loop (`break` and `return` are forbidden inside `parallel for`). |
 | `return expression;` / `return;` | Leave a function with a value / `unit`; error outside a function. |
 
 - `match` evaluates its value once and tests the arms in order. A pattern is an enum variant, `_`, or an expression compared with `==`. An arm body is a block, or one simple statement followed by a comma. A match on an enum covers every variant or ends with `_`; a match on an integer ends with `_`. A duplicate variant or an arm after `_` is an error.
@@ -639,10 +647,10 @@ system Autosave every 30s {
 - `time.elapsed` gives the current position on the simulation timeline. Inside a periodic phase or a system with a cadence it is the current deadline. Elsewhere it is the simulation time at the start of the frame. It is available everywhere, so animations need no clock of their own.
 - `time.step` gives the constant cadence period inside a periodic system or
   handler body, including a body scheduled in a periodic phase.
-- `time.since(System)` gives the simulation time since the last deadline of
-  a periodic system, or since its activation before its first deadline. It
-  stays below one period unless the cadence falls behind. A system that
-  draws state stepped by `System` uses it to interpolate between steps.
+- `time.since(Target)` gives the simulation time since the last deadline of
+  a periodic system or periodic phase, or since its activation before its first
+  deadline. It stays below one period unless the cadence falls behind. A system
+  that draws state stepped by `Target` uses it to interpolate between steps.
 - Durations use `ns`, `us`, `ms` or `s`. `duration.seconds()` returns an `f64`. Convert explicitly to `f32` when needed. A fixed-step calculation uses the cadence period as its integration step.
 
 An ordinary system can read the frame duration directly. For example, `system LogFrame { println(time.delta.seconds()); }` logs the duration in seconds on every frame.
@@ -1156,7 +1164,7 @@ on Quit(message) { stop; }
 - `stop` is a forbidden effect in `derive`. An interrupt or termination signal sent to the executable requests the same normal stop; a fatal error stops without running `Shutdown`.
 - `recs run file.ecs --ticks N --tick-period D` runs up to `N` frames on a virtual clock without waiting. Each frame sets `time.delta` to `D` and advances simulation time by `D`. Initialization and body execution take no virtual time. Zero frames run initialization, `Startup` and `Shutdown`. The generated executable accepts the same options.
 - `recs run` compiles with `-O1` by default and `recs build` with `-O3`. Both accept `-O0`, `-O1` and `-O3`. The level never changes program behavior. `recs run` can reuse a previous executable when the inputs, compiler, runtime, toolchain identity and options match.
-- On Linux x86-64, `recs build` emits a native executable by default. `--emit=obj` produces an ELF relocatable object including the required runtime members. `--emit=llvm-ir` writes the verified LLVM module for inspection. The default extensions are `.o` and `.ll` respectively.
+- On Linux x86-64 (`x86-64-v3`, enabling AVX2, FMA, BMI1/BMI2 and POPCNT), `recs build` emits a native executable by default. `--emit=obj` produces an ELF relocatable object including the required runtime members. `--emit=llvm-ir` writes the verified LLVM module for inspection. The default extensions are `.o` and `.ll` respectively.
 - With identical parameters, this mode fixes clock advances. Results and effect order are reproducible if the program is insensitive to the orders that the [Guarantees section](#guarantees) leaves free.
 
 ### Native diagnostics
@@ -1323,6 +1331,19 @@ system MoveOthers {
 ```
 
 Disjoint queries can also allow parallel writes to the same component.
+
+### Explicit parallel ranges
+
+```ecs
+parallel for k in start..end {
+    out[k] = fma(a[k], scale, b[k]);
+}
+```
+
+- `parallel for i in start..end { ... }` evaluates `start` and `end` as `u32` once and runs iterations `start..end` in parallel across the worker pool (empty when `start >= end`).
+- Structural commands (`spawn`, `despawn`, `add`, `remove`), `emit`, `transition`, `stop`, `print`/`println`, buffer structural mutations (`push`, `clear`, `truncate`, `reserve`), `break`, `return`, mutations of outer locals, mutations of non-indexed globals and calls to functions with such effects are rejected at compile time (`E310` / `E315`).
+- Direct writes to `buffer[i]` (indexed by the loop variable `i`) are proved disjoint at compile time with zero runtime overhead.
+- Indirect accesses to a buffer or dense query column written at a non-`i` index are guarded by per-element atomic generation stamps and trap deterministically with `N105` if two distinct iterations touch the same element.
 
 ## Reductions
 

@@ -36,6 +36,7 @@ impl Layout {
             Type::Unit | Type::Bool | Type::Enum(_) => Self::plain(1),
             Type::Duration | Type::Entity => Self::plain(8),
             Type::Int { bits, .. } | Type::Float { bits } => Self::plain(u64::from(bits) / 8),
+            Type::Simd { lanes } => Self::plain(u64::from(lanes) * 4),
             Type::String => Self {
                 size: 24,
                 align: 8,

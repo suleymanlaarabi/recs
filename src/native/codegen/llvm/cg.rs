@@ -19,6 +19,7 @@ pub(super) enum Kind {
     Bool,
     Int(u8, bool),
     Float(u8),
+    Simd(u8),
     Ptr(Ty),
     Array(Ty, u64),
     Struct(u32),
@@ -154,6 +155,8 @@ pub(super) const F64: Ty = Ty(11);
 pub(super) const PVOID: Ty = Ty(12);
 /// `const char *`
 pub(super) const PCHAR: Ty = Ty(13);
+pub(super) const F32X4: Ty = Ty(14);
+pub(super) const F32X8: Ty = Ty(15);
 pub(super) const SIZE: Ty = U64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,6 +201,8 @@ impl Ir {
             Kind::Float(64),
             Kind::Ptr(VOID),
             Kind::Ptr(I8),
+            Kind::Simd(4),
+            Kind::Simd(8),
         ] {
             cg.intern(kind);
         }
@@ -336,6 +341,9 @@ impl Gen<'_> {
                 Kind::Int(bits, _) => self.o.int(u32::from(*bits)),
                 Kind::Float(32) => LLVMFloatTypeInContext(self.o.context),
                 Kind::Float(_) => LLVMDoubleTypeInContext(self.o.context),
+                Kind::Simd(lanes) => {
+                    LLVMVectorType(LLVMFloatTypeInContext(self.o.context), u32::from(*lanes))
+                }
                 Kind::Ptr(_) | Kind::Func(..) => LLVMPointerTypeInContext(self.o.context, 0),
                 Kind::Array(t, n) => LLVMArrayType2(self.mem(*t), *n),
                 Kind::Struct(id) => self.ir.structs[*id as usize].raw,
@@ -371,7 +379,7 @@ impl Gen<'_> {
     }
 
     pub fn is_float(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), Kind::Float(_))
+        matches!(self.kind(ty), Kind::Float(_) | Kind::Simd(_))
     }
 
     pub fn is_ptr(&self, ty: Ty) -> bool {
@@ -727,6 +735,11 @@ impl Gen<'_> {
         match self.kind(ty) {
             Kind::Float(32) => out.push((at, Leaf::F32)),
             Kind::Float(_) => out.push((at, Leaf::F64)),
+            Kind::Simd(lanes) => {
+                for i in 0..u64::from(*lanes) {
+                    out.push((at + i * 4, Leaf::F32));
+                }
+            }
             Kind::Array(t, n) => {
                 let stride = self.size_of(*t);
                 for i in 0..*n {
@@ -940,12 +953,16 @@ impl Gen<'_> {
     pub fn local(&mut self, name: &str, ty: Ty) -> L {
         let p = self.slot(ty);
         let place = L::new(p, ty);
+        self.bind_place(name, place);
+        place
+    }
+
+    pub fn bind_place(&mut self, name: &str, place: L) {
         let frame = self.frame_mut();
         let old = frame.locals.insert(name.into(), place);
         if frame.depth != 0 {
             frame.undo.push((name.into(), old));
         }
-        place
     }
 
     /// An unnamed stack variable.
@@ -1407,6 +1424,14 @@ impl Gen<'_> {
                 };
                 L::new(p, element)
             }
+            Kind::Simd(_) => {
+                let i = self.convert(index, I64);
+                let p = unsafe {
+                    let mut i = i.v;
+                    LLVMBuildInBoundsGEP2(self.builder(), self.mem(F32), place.p, &mut i, 1, EMPTY)
+                };
+                L::new(p, F32)
+            }
             Kind::Ptr(_) => self.index(self.load(place), index),
             ref other => panic!("cannot index {other:?}"),
         }
@@ -1526,6 +1551,7 @@ impl Gen<'_> {
 
     fn common(&self, a: Ty, b: Ty) -> Ty {
         match (self.kind(a).clone(), self.kind(b).clone()) {
+            (Kind::Simd(x), Kind::Simd(y)) if x == y => a,
             (Kind::Float(x), Kind::Float(y)) => {
                 if x >= y {
                     a
@@ -1687,7 +1713,31 @@ impl Gen<'_> {
                 let t = self.common(a.t, b.t);
                 let x = self.convert(a, t).v;
                 let y = self.convert(b, t).v;
-                if self.is_float(t) {
+                if let Kind::Simd(lanes) = *self.kind(t) {
+                    let pred = match op {
+                        Cmp::Eq => LLVMRealOEQ,
+                        Cmp::Ne => LLVMRealUNE,
+                        _ => panic!("unsupported SIMD comparison {op:?}"),
+                    };
+                    let mask = LLVMBuildFCmp(builder, pred, x, y, EMPTY);
+                    let name = if op == Cmp::Ne {
+                        c"llvm.vector.reduce.or"
+                    } else {
+                        c"llvm.vector.reduce.and"
+                    };
+                    let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
+                    let mut vec_ty = LLVMVectorType(self.o.int(1), u32::from(lanes));
+                    let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut vec_ty, 1);
+                    let mut args = [mask];
+                    LLVMBuildCall2(
+                        builder,
+                        LLVMGlobalGetValueType(f),
+                        f,
+                        args.as_mut_ptr(),
+                        1,
+                        EMPTY,
+                    )
+                } else if self.is_float(t) {
                     let pred = match op {
                         Cmp::Eq => LLVMRealOEQ,
                         Cmp::Ne => LLVMRealUNE,
@@ -1795,7 +1845,10 @@ impl Gen<'_> {
     }
 
     fn is_arith(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), Kind::Int(..) | Kind::Bool | Kind::Float(_))
+        matches!(
+            self.kind(ty),
+            Kind::Int(..) | Kind::Bool | Kind::Float(_) | Kind::Simd(_)
+        )
     }
 
     fn promote_ty(&self, ty: Ty) -> Ty {

@@ -154,8 +154,8 @@ pub(super) fn dependency(
             },
             _ => None,
         },
-        Operation::Builtin(_, range) | Operation::String(range) => hir.operands
-            [range.start as usize..range.end as usize]
+        Operation::Builtin(_, range) | Operation::String(range) | Operation::Simd(range) => hir
+            .operands[range.start as usize..range.end as usize]
             .get(index)
             .copied(),
         Operation::Call(function, range)
@@ -225,15 +225,45 @@ pub(super) fn compute(
                 numeric::binary(*op, get(0, *left)?, get(1, *right)?, checker.get(*left).ty)
             }
         }
+        Operation::Simd(range) => {
+            let args = &hir.operands[range.start as usize..range.end as usize];
+            let mut lanes = Vec::with_capacity(args.len());
+            for (i, &arg) in args.iter().enumerate() {
+                let Constant::F32(n) = *get(i, arg)? else {
+                    return None;
+                };
+                lanes.push(n);
+            }
+            match value.ty {
+                Type::Simd { lanes: 4 } => Some(Constant::Simd4(if lanes.len() == 1 {
+                    [lanes[0]; 4]
+                } else {
+                    lanes.try_into().ok()?
+                })),
+                Type::Simd { lanes: 8 } => Some(Constant::Simd8(if lanes.len() == 1 {
+                    [lanes[0]; 8]
+                } else {
+                    lanes.try_into().ok()?
+                })),
+                _ => None,
+            }
+        }
         Operation::Builtin(op, range) => {
             let args = &hir.operands[range.start as usize..range.end as usize];
             let first = *args.first()?;
             if matches!(op, Builtin::Copy) {
                 return operand(0, first);
             }
-            let second = args.get(1).and_then(|&arg| get(1, arg));
-            let third = args.get(2).and_then(|&arg| get(2, arg));
-            numeric::builtin(*op, get(0, first)?, second, third, value.ty)
+            if matches!(
+                op,
+                Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes
+            ) {
+                numeric::bit_count(*op, get(0, first)?, hir.values[first.index()].ty)
+            } else {
+                let second = args.get(1).and_then(|&arg| get(1, arg));
+                let third = args.get(2).and_then(|&arg| get(2, arg));
+                numeric::builtin(*op, get(0, first)?, second, third, value.ty)
+            }
         }
         Operation::Call(function, range) => {
             let name = hir.engine.as_ref()?.math(*function)?;

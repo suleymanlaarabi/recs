@@ -188,8 +188,8 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "Returns the value minus its floor and keeps the float type.",
         ),
         Builtin::Hash => (
-            "fn hash(seed: u32) -> u32",
-            "Mixes a seed with wrapping arithmetic.",
+            "fn hash(value: u32 | entity) -> u32",
+            "Mixes a `u32` seed or an `entity` handle with wrapping arithmetic.",
         ),
         Builtin::QueryCount => (
             "count: u32",
@@ -202,6 +202,26 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
         Builtin::Rand01 => (
             "fn rand01(seed: u32) -> f32",
             "Returns a deterministic value in [0, 1) from a seed.",
+        ),
+        Builtin::TrailingZeros => (
+            "fn trailing_zeros(value: Int) -> u32",
+            "Number of trailing zero bits in an integer value (bit width if zero).",
+        ),
+        Builtin::LeadingZeros => (
+            "fn leading_zeros(value: Int) -> u32",
+            "Number of leading zero bits in an integer value (bit width if zero).",
+        ),
+        Builtin::CountOnes => (
+            "fn count_ones(value: Int) -> u32",
+            "Number of set bits in an integer value.",
+        ),
+        Builtin::Fma => (
+            "fn fma(a: T, b: T, c: T) -> T",
+            "Fused multiply-add `a * b + c` with a single rounding, for floats and SIMD vectors.",
+        ),
+        Builtin::Select => (
+            "fn select(cond: T, yes: T, no: T) -> T",
+            "Selects `yes` where `cond > 0` and `no` otherwise, lane-wise for SIMD vectors.",
         ),
         Builtin::Copy => (
             "fn copy(alias: T) -> T",
@@ -232,8 +252,8 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "The constant cadence period of a periodic system, handler or enclosing phase.",
         ),
         Builtin::Since => (
-            "fn time.since(System) -> duration",
-            "The simulation time since the last deadline of a periodic system. Interpolate state stepped by that system with it.",
+            "fn time.since(System | Phase) -> duration",
+            "The simulation time since the last deadline of a periodic system or phase. Interpolate state stepped by it.",
         ),
         Builtin::Seconds => (
             "fn seconds(self: duration) -> f64",

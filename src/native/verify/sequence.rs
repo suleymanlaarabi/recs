@@ -198,7 +198,9 @@ impl Sequence {
             Operation::Index { base, index, .. } => {
                 self.pending.extend([Child(*index), Child(*base)]);
             }
-            Operation::Array(items) => self.pending.push(Visit::Operands(items.clone())),
+            Operation::Array(items) | Operation::Simd(items) => {
+                self.pending.push(Visit::Operands(items.clone()))
+            }
             Operation::Binary(_, left, right) => self.pending.extend([Child(*right), Child(*left)]),
             Operation::ShortCircuit {
                 left,

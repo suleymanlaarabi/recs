@@ -1549,6 +1549,8 @@ impl Collector<'_> {
             ("sqrt", Builtin::Sqrt, float),
             ("floor", Builtin::Floor, float),
             ("fract", Builtin::Fract, float),
+            ("fma", Builtin::Fma, float || matches!(expect, Type::Simd { .. })),
+            ("select", Builtin::Select, float || matches!(expect, Type::Simd { .. })),
             (
                 "hash",
                 Builtin::Hash,
@@ -1564,6 +1566,39 @@ impl Collector<'_> {
                 "rand01",
                 Builtin::Rand01,
                 matches!(expect, Type::Float { bits: 32 } | Type::Error),
+            ),
+            (
+                "trailing_zeros",
+                Builtin::TrailingZeros,
+                matches!(
+                    expect,
+                    Type::Int {
+                        signed: false,
+                        bits: 32
+                    } | Type::Error
+                ),
+            ),
+            (
+                "leading_zeros",
+                Builtin::LeadingZeros,
+                matches!(
+                    expect,
+                    Type::Int {
+                        signed: false,
+                        bits: 32
+                    } | Type::Error
+                ),
+            ),
+            (
+                "count_ones",
+                Builtin::CountOnes,
+                matches!(
+                    expect,
+                    Type::Int {
+                        signed: false,
+                        bits: 32
+                    } | Type::Error
+                ),
             ),
             ("copy", Builtin::Copy, true),
             ("println", Builtin::Println, statement),
@@ -1950,6 +1985,8 @@ fn neutral(ty: Type) -> &'static str {
         Type::String => "\"\"",
         Type::Duration => "0ms",
         Type::Float { .. } => "0.0",
+        Type::Simd { lanes: 4 } => "f32x4(0)",
+        Type::Simd { .. } => "f32x8(0)",
         _ => "0",
     }
 }

@@ -1,6 +1,7 @@
 //! State, derivations and effect-bound publication stages.
-use super::Gen;
 use super::cg::*;
+use super::{EMPTY, Gen};
+use llvm_sys::{LLVMIntPredicate::*, core::*};
 use crate::ir::Type;
 use crate::native::{
     low::Temp,
@@ -647,6 +648,32 @@ impl Gen<'_> {
                 let a = self.load(L::new(left.p, int));
                 let b = self.load(L::new(right.p, int));
                 self.eq(a, b)
+            }
+            Type::Simd { lanes } => {
+                let a = self.load(left);
+                let b = self.load(right);
+                unsafe {
+                    let builder = self.builder();
+                    let int_vec = LLVMVectorType(self.o.int(32), u32::from(lanes));
+                    let ia = LLVMBuildBitCast(builder, a.v, int_vec, EMPTY);
+                    let ib = LLVMBuildBitCast(builder, b.v, int_vec, EMPTY);
+                    let eq = LLVMBuildICmp(builder, LLVMIntEQ, ia, ib, EMPTY);
+                    let id = LLVMLookupIntrinsicID(c"llvm.vector.reduce.and".as_ptr(), 22);
+                    let mut mask_ty = LLVMVectorType(self.o.int(1), u32::from(lanes));
+                    let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut mask_ty, 1);
+                    let mut args = [eq];
+                    V {
+                        v: LLVMBuildCall2(
+                            builder,
+                            LLVMGlobalGetValueType(f),
+                            f,
+                            args.as_mut_ptr(),
+                            1,
+                            EMPTY,
+                        ),
+                        t: BOOL,
+                    }
+                }
             }
             _ => self.equal_places(ty, left, right),
         }

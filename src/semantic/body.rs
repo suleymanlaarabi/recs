@@ -4,6 +4,7 @@ pub(super) struct Loop {
     next: FlowId,
     exit: FlowId,
     scopes: usize,
+    parallel: bool,
 }
 
 impl Checker<'_, '_> {
@@ -383,6 +384,11 @@ impl Checker<'_, '_> {
             Assign::Multiply => Binary::Multiply,
             Assign::Divide => Binary::Divide,
             Assign::Remainder => Binary::Remainder,
+            Assign::BitAnd => Binary::BitAnd,
+            Assign::BitOr => Binary::BitOr,
+            Assign::BitXor => Binary::BitXor,
+            Assign::Shl => Binary::Shl,
+            Assign::Shr => Binary::Shr,
             Assign::Set => unreachable!(),
         };
         let current = self.expression(place, None);
@@ -524,8 +530,26 @@ impl Checker<'_, '_> {
                     self.record_update(span, place, target, op, value, after)
                 } else {
                     let value = self.owned(value, Some(ty), true);
-                    if !matches!(op, Assign::Set) && ty != Type::Error && !ty.is_numeric() {
-                        self.error("E305", span, "compound assignment needs numeric operands");
+                    if !matches!(op, Assign::Set) && ty != Type::Error {
+                        if op.is_bitwise() && !ty.is_integer() {
+                            self.error(
+                                "E305",
+                                span,
+                                "bitwise compound assignment needs integer operands",
+                            );
+                        } else if !op.is_bitwise()
+                            && !ty.is_numeric()
+                            && !(ty.is_simd()
+                                && matches!(
+                                    op,
+                                    Assign::Add
+                                        | Assign::Subtract
+                                        | Assign::Multiply
+                                        | Assign::Divide
+                                ))
+                        {
+                            self.error("E305", span, "compound assignment needs numeric operands");
+                        }
                     }
                     Flow::Assign {
                         target,
@@ -619,6 +643,7 @@ impl Checker<'_, '_> {
                     next: at,
                     exit: after,
                     scopes: self.scope.marks.len(),
+                    parallel: false,
                 });
                 self.block(body, yes, at);
                 self.loops.pop();
@@ -626,6 +651,54 @@ impl Checker<'_, '_> {
                     condition,
                     yes,
                     no: after,
+                }
+            }
+            Stmt::ParallelFor {
+                index,
+                start,
+                end,
+                body,
+            } => {
+                let start = self.owned(start, Some(U32), false);
+                let sv = self.get(start);
+                self.require(sv.span, sv.ty, U32);
+                let end = self.owned(end, Some(U32), false);
+                let ev = self.get(end);
+                self.require(ev.span, ev.ty, U32);
+                let outer_scopes = self.scope.marks.len();
+                self.scope.enter();
+                let index_local = self.bind(
+                    index,
+                    U32,
+                    Place::Addressable {
+                        mutable: false,
+                        alias: false,
+                    },
+                    Origin::Owned,
+                );
+                let body_start = self.flow(span, Flow::End);
+                let body_done = self.flow(span, Flow::ParallelEnd);
+                let body_leave = self.leaving(span, body_done, outer_scopes);
+                let old_floor = self.parallel_local_floor;
+                self.parallel_local_floor = self.hir.locals.len();
+                self.parallel_depth += 1;
+                self.loops.push(Loop {
+                    next: body_leave,
+                    exit: body_leave,
+                    scopes: self.scope.marks.len(),
+                    parallel: true,
+                });
+                self.block(body, body_start, body_leave);
+                self.loops.pop();
+                self.parallel_depth -= 1;
+                self.parallel_local_floor = old_floor;
+                self.scope.leave();
+                Flow::ParallelFor {
+                    index: index_local,
+                    start,
+                    end,
+                    body: body_start,
+                    next: after,
                 }
             }
             Stmt::For { terms, query, body } => {
@@ -701,6 +774,7 @@ impl Checker<'_, '_> {
                     next,
                     exit: end,
                     scopes,
+                    parallel: false,
                 });
                 let start = if let Some((name, counter)) = ordinal {
                     let index = self.bind(
@@ -795,18 +869,30 @@ impl Checker<'_, '_> {
             }
             Stmt::Break | Stmt::Continue => {
                 if let Some(frame) = self.loops.last() {
-                    let to = if matches!(node.kind, Stmt::Break) {
-                        frame.exit
+                    if matches!(node.kind, Stmt::Break) && frame.parallel {
+                        self.error("E310", span, "cannot break out of a parallel for loop");
+                        Flow::Jump(after)
                     } else {
-                        frame.next
-                    };
-                    Flow::Jump(self.leaving(span, to, frame.scopes))
+                        let to = if matches!(node.kind, Stmt::Break) {
+                            frame.exit
+                        } else {
+                            frame.next
+                        };
+                        Flow::Jump(self.leaving(span, to, frame.scopes))
+                    }
                 } else {
                     self.error("E310", span, "loop control outside a loop");
                     Flow::Jump(after)
                 }
             }
             Stmt::Return(expr) => {
+                if self.parallel_depth > 0 {
+                    self.error(
+                        "E310",
+                        span,
+                        "cannot return from inside a parallel for loop",
+                    );
+                }
                 if self.function.is_none() {
                     self.error("E310", span, "return outside a function");
                 }
@@ -833,6 +919,9 @@ impl Checker<'_, '_> {
                 Flow::Return(value, self.scope.point(self.scope.changes.len()))
             }
             Stmt::Emit { event, args } => {
+                if self.parallel_depth > 0 {
+                    self.error("E315", span, "emit is forbidden inside a parallel for loop");
+                }
                 if let Some(id) =
                     self.expect_decl(event, "an event", |kind| matches!(kind, Decl::Event { .. }))
                 {
@@ -853,6 +942,13 @@ impl Checker<'_, '_> {
                 }
             }
             Stmt::Transition { state, variant } => {
+                if self.parallel_depth > 0 {
+                    self.error(
+                        "E315",
+                        span,
+                        "transition is forbidden inside a parallel for loop",
+                    );
+                }
                 if let Some((state, index)) = self.state_variant(state, variant) {
                     Flow::Transition(state, index, after)
                 } else {
@@ -860,9 +956,21 @@ impl Checker<'_, '_> {
                 }
             }
             Stmt::Despawn(entity) => {
+                if self.parallel_depth > 0 {
+                    self.error(
+                        "E315",
+                        span,
+                        "despawn is forbidden inside a parallel for loop",
+                    );
+                }
                 Flow::Despawn(self.owned(entity, Some(Type::Entity), false), after)
             }
-            Stmt::Stop => Flow::Stop(after),
+            Stmt::Stop => {
+                if self.parallel_depth > 0 {
+                    self.error("E315", span, "stop is forbidden inside a parallel for loop");
+                }
+                Flow::Stop(after)
+            }
         };
         self.patch(at, op);
     }

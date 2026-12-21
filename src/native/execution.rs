@@ -14,16 +14,17 @@ pub(super) struct Plan {
     pub feedback_projections: BTreeSet<usize>,
 }
 
-// Keep at least 32K rows per participant. The fixed-world row proof
-// excludes shared writes, publication, early exits and fallible operations.
-pub(super) const ROW_GRAIN: usize = 32768;
+// Keep at least 4K rows per participant. The row proof excludes shared
+// writes, publication, engine mutations, early exits and fallible operations.
+pub(super) const ROW_GRAIN: usize = 4096;
 
 pub(super) fn parallel_table(module: &Module<'_>, table: usize) -> bool {
-    !module.world.dynamic
-        && module.engine.is_none()
-        && module.changes.is_empty()
-        && module.loans.checks.is_empty()
-        && module.world.tables[table].entities.len() >= 2 * ROW_GRAIN
+    module.loans.checks.is_empty()
+        && if module.world.dynamic {
+            !module.commands.creates_tables()
+        } else {
+            module.world.tables[table].entities.len() >= 2 * ROW_GRAIN
+        }
 }
 
 impl Plan {
@@ -37,6 +38,7 @@ impl Plan {
             for work in module.schedule.work() {
                 if !fusions.contains(work.index())
                     && let Ok(kernel) = fusion::Loop::plan(module, work)
+                    && (!module.world.dynamic || module.scans[kernel.scan].tables.len() == 1)
                     && module.scans[kernel.scan]
                         .tables
                         .iter()

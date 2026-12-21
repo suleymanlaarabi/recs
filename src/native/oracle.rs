@@ -19,6 +19,7 @@ pub(super) enum Value {
     Entity(world::Handle),
     Record(DeclId, Vec<Value>),
     Array(Vec<Value>),
+    Simd(Vec<Value>),
 }
 
 impl Value {
@@ -26,6 +27,36 @@ impl Value {
         match self {
             Self::Scalar(value) => value,
             _ => panic!("oracle expected a scalar"),
+        }
+    }
+
+    fn to_constant(&self) -> Constant {
+        match self {
+            Self::Scalar(value) => value.clone(),
+            Self::Simd(items) => {
+                let lanes = |i: usize| match items[i] {
+                    Self::Scalar(Constant::F32(x)) => x,
+                    _ => unreachable!("SIMD lane"),
+                };
+                if items.len() == 4 {
+                    Constant::Simd4(std::array::from_fn(lanes))
+                } else {
+                    Constant::Simd8(std::array::from_fn(lanes))
+                }
+            }
+            _ => panic!("oracle expected a scalar or SIMD value"),
+        }
+    }
+
+    fn from_constant(value: Constant) -> Self {
+        match value {
+            Constant::Simd4(lanes) => {
+                Self::Simd(lanes.into_iter().map(|x| Self::Scalar(Constant::F32(x))).collect())
+            }
+            Constant::Simd8(lanes) => {
+                Self::Simd(lanes.into_iter().map(|x| Self::Scalar(Constant::F32(x))).collect())
+            }
+            other => Self::Scalar(other),
         }
     }
 
@@ -183,19 +214,55 @@ impl<'a> Machine<'a> {
     fn body(&mut self, id: DeclId) -> Result<Value> {
         let hir = self.hir;
         let decl = &hir.declarations[id.index()];
-        let mut flow = decl.root.expect("oracle body");
+        let flow = decl.root.expect("oracle body");
         let row_condition = match hir.flows[flow.index()].kind {
             Flow::QueryStart { query, next } if decl.query == Some(query) => {
                 decl.condition.map(|condition| (next, condition))
             }
             _ => None,
         };
+        self.run_flow(id, flow, row_condition)
+    }
+
+    fn run_flow(
+        &mut self,
+        id: DeclId,
+        mut flow: FlowId,
+        row_condition: Option<(FlowId, ValueId)>,
+    ) -> Result<Value> {
+        let hir = self.hir;
         loop {
             let node = &hir.flows[flow.index()];
             flow = match node.kind {
                 Flow::End => {
                     assert!(self.frame().locals.is_empty());
                     return Ok(unit());
+                }
+                Flow::ParallelEnd => {
+                    return Ok(unit());
+                }
+                Flow::ParallelFor {
+                    index,
+                    start,
+                    end,
+                    body,
+                    next,
+                } => {
+                    let Constant::Int(from) = *self.value(start)?.scalar() else {
+                        unreachable!()
+                    };
+                    let Constant::Int(to) = *self.value(end)?.scalar() else {
+                        unreachable!()
+                    };
+                    let (from, to) = (from as u32, to as u32);
+                    for iter in from..to {
+                        self.bind(
+                            index,
+                            Binding::Owned(Value::Scalar(Constant::Int(i128::from(iter)))),
+                        );
+                        self.run_flow(id, body, None)?;
+                    }
+                    next
                 }
                 Flow::Jump(next) => next,
                 Flow::Evaluate(value, next) => {
@@ -398,13 +465,25 @@ impl<'a> Machine<'a> {
                 fields.swap_remove(member(hir, owner, *field))
             }
             Operation::Index { base, index, .. } => {
-                let Value::Array(mut items) = self.value(*base)? else {
-                    unreachable!("oracle array receiver");
+                let mut items = match self.value(*base)? {
+                    Value::Array(items) | Value::Simd(items) => items,
+                    _ => unreachable!("oracle array or SIMD receiver"),
                 };
                 let index = self.element(*base, *index)?;
                 items.swap_remove(index)
             }
             Operation::Array(range) => Value::Array(self.arguments(range.clone())?),
+            Operation::Simd(range) => {
+                let Type::Simd { lanes } = ty else {
+                    unreachable!()
+                };
+                let items = self.arguments(range.clone())?;
+                if items.len() == 1 {
+                    Value::Simd(vec![items[0].clone(); usize::from(lanes)])
+                } else {
+                    Value::Simd(items)
+                }
+            }
             Operation::Repeat(item) => {
                 let Type::Array(id) = ty else { unreachable!() };
                 let item = self.value(*item)?;
@@ -412,7 +491,9 @@ impl<'a> Machine<'a> {
             }
             Operation::Unary(op, arg) => {
                 let arg = self.value(*arg)?;
-                Value::Scalar(numeric::unary(*op, arg.scalar(), ty).ok_or_else(|| fault("N101"))?)
+                Value::from_constant(
+                    numeric::unary(*op, &arg.to_constant(), ty).ok_or_else(|| fault("N101"))?,
+                )
             }
             Operation::Binary(op, left, right) => {
                 let ty = hir.values[left.index()].ty;
@@ -482,19 +563,39 @@ impl<'a> Machine<'a> {
                 self.call(*callee, bindings, Some(id))?
             }
             Operation::Builtin(op, args) => {
+                let input_ty = hir.values[hir.operands[args.start as usize].index()].ty;
                 let args = self.arguments(args.clone())?;
                 if matches!(op, Builtin::Copy) {
                     args.into_iter().next().unwrap()
-                } else {
+                } else if matches!(
+                    op,
+                    Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes
+                ) {
+                    Value::Scalar(
+                        numeric::bit_count(*op, args[0].scalar(), input_ty)
+                            .ok_or_else(|| fault("N101"))?,
+                    )
+                } else if matches!(op, Builtin::Hash)
+                    && let Value::Entity(handle) = args[0]
+                {
+                    let seed = (handle.0 as u32) ^ ((handle.0 >> 32) as u32).wrapping_mul(0x9e3779b1);
                     Value::Scalar(
                         numeric::builtin(
-                            *op,
-                            args[0].scalar(),
-                            args.get(1).map(Value::scalar),
-                            args.get(2).map(Value::scalar),
+                            Builtin::Hash,
+                            &Constant::Int(i128::from(seed)),
+                            None,
+                            None,
                             ty,
                         )
                         .ok_or_else(|| fault("N101"))?,
+                    )
+                } else {
+                    let a = args[0].to_constant();
+                    let b = args.get(1).map(Value::to_constant);
+                    let c = args.get(2).map(Value::to_constant);
+                    Value::from_constant(
+                        numeric::builtin(*op, &a, b.as_ref(), c.as_ref(), ty)
+                            .ok_or_else(|| fault("N101"))?,
                     )
                 }
             }
@@ -603,10 +704,11 @@ impl<'a> Machine<'a> {
 
     /// Evaluate and check an index, from the root outward like native code.
     fn element(&mut self, base: ValueId, index: ValueId) -> Result<usize> {
-        let Type::Array(id) = self.hir.values[base.index()].ty else {
-            unreachable!("oracle array receiver");
+        let length = match self.hir.values[base.index()].ty {
+            Type::Array(id) => self.hir.arrays[id.index()].length,
+            Type::Simd { lanes } => u32::from(lanes),
+            _ => unreachable!("oracle array or SIMD receiver"),
         };
-        let length = self.hir.arrays[id.index()].length;
         let span = self.hir.values[index.index()].span;
         match *self.value(index)?.scalar() {
             Constant::Int(value) if (0..i128::from(length)).contains(&value) => Ok(value as usize),
@@ -708,7 +810,7 @@ impl<'a> Machine<'a> {
         for &field in &place.fields {
             value = match value {
                 Value::Record(owner, fields) => &mut fields[member(self.hir, *owner, field)],
-                Value::Array(items) => &mut items[element_index(field)],
+                Value::Array(items) | Value::Simd(items) => &mut items[element_index(field)],
                 _ => unreachable!(),
             };
         }
@@ -850,7 +952,7 @@ pub(in crate::native::oracle) fn step<'a>(
 ) -> &'a Value {
     match value {
         Value::Record(owner, fields) => &fields[member(hir, *owner, field)],
-        Value::Array(items) => &items[element_index(field)],
+        Value::Array(items) | Value::Simd(items) => &items[element_index(field)],
         _ => unreachable!(),
     }
 }
@@ -875,7 +977,7 @@ fn prepared(hir: &Hir, handles: &world::Handles, id: ConstantId) -> Value {
                 .collect(),
         ),
         Constant::Entity(decl) => Value::Entity(handles.named(*decl)),
-        constant => Value::Scalar(constant.clone()),
+        constant => Value::from_constant(constant.clone()),
     }
 }
 
@@ -903,6 +1005,11 @@ fn assign_op(op: Assign) -> Binary {
         Assign::Multiply => Binary::Multiply,
         Assign::Divide => Binary::Divide,
         Assign::Remainder => Binary::Remainder,
+        Assign::BitAnd => Binary::BitAnd,
+        Assign::BitOr => Binary::BitOr,
+        Assign::BitXor => Binary::BitXor,
+        Assign::Shl => Binary::Shl,
+        Assign::Shr => Binary::Shr,
         Assign::Set => unreachable!(),
     }
 }
@@ -913,10 +1020,12 @@ fn binary(op: Binary, a: &Value, b: &Value, ty: Type, span: Span) -> Result<Valu
             (a == b) == (op == Binary::Equal),
         )));
     }
-    let result = numeric::binary(op, a.scalar(), b.scalar(), ty);
-    result.map(Value::Scalar).ok_or_else(|| Fault {
+    let a = a.to_constant();
+    let b = b.to_constant();
+    let result = numeric::binary(op, &a, &b, ty);
+    result.map(Value::from_constant).ok_or_else(|| Fault {
         code: if matches!(op, Binary::Divide | Binary::Remainder)
-            && matches!(b.scalar(), Constant::Int(0) | Constant::Duration(0))
+            && matches!(b, Constant::Int(0) | Constant::Duration(0))
         {
             "N102"
         } else {

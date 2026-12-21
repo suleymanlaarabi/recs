@@ -780,7 +780,15 @@ impl Gen<'_> {
                 let bytes = g.mul(capacity, g.size(size));
                 let base = g.get("base");
                 let image = g.get("image");
-                let v = g.call("recs_grow", &[base, image, used, bytes, site]);
+                let align = g.align_of(element);
+                let v = if align > 16 {
+                    g.call(
+                        "recs_grow_aligned",
+                        &[base, image, used, bytes, g.size(align), site],
+                    )
+                } else {
+                    g.call("recs_grow", &[base, image, used, bytes, site])
+                };
                 g.ret(Some(v));
             },
         );

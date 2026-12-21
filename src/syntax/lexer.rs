@@ -33,10 +33,14 @@ pub enum Kind {
     Slash,
     Percent,
     Bang,
+    Tilde,
     Amp,
+    Caret,
     Equal,
     Less,
     Greater,
+    Shl,
+    Shr,
     Arrow,
     FatArrow,
     Pipe,
@@ -45,6 +49,11 @@ pub enum Kind {
     StarEq,
     SlashEq,
     PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     EqEq,
     NotEq,
     LessEq,
@@ -254,19 +263,33 @@ impl<'a> Lexer<'a> {
                 b'*' => self.operator(b'=', Kind::StarEq, Kind::Star),
                 b'%' => self.operator(b'=', Kind::PercentEq, Kind::Percent),
                 b'!' => self.operator(b'=', Kind::NotEq, Kind::Bang),
+                b'~' => Kind::Tilde,
+                b'^' => self.operator(b'=', Kind::CaretEq, Kind::Caret),
                 b'=' if self.peek() == b'>' => {
                     self.pos += 1;
                     Kind::FatArrow
                 }
                 b'=' => self.operator(b'=', Kind::EqEq, Kind::Equal),
+                b'<' if self.peek() == b'<' => {
+                    self.pos += 1;
+                    self.operator(b'=', Kind::ShlEq, Kind::Shl)
+                }
                 b'<' => self.operator(b'=', Kind::LessEq, Kind::Less),
+                b'>' if self.peek() == b'>' => {
+                    self.pos += 1;
+                    self.operator(b'=', Kind::ShrEq, Kind::Shr)
+                }
                 b'>' => self.operator(b'=', Kind::GreaterEq, Kind::Greater),
-                b'&' => self.operator(b'&', Kind::And, Kind::Amp),
+                b'&' if self.peek() == b'&' => {
+                    self.pos += 1;
+                    Kind::And
+                }
+                b'&' => self.operator(b'=', Kind::AmpEq, Kind::Amp),
                 b'|' if self.peek() == b'|' => {
                     self.pos += 1;
                     Kind::Or
                 }
-                b'|' => Kind::Pipe,
+                b'|' => self.operator(b'=', Kind::PipeEq, Kind::Pipe),
                 _ => {
                     self.pos = start + self.source[start..].chars().next().unwrap().len_utf8();
                     self.error(diagnostics, start, "E101", "unexpected character", "identifiers use ASCII letters, digits and underscores; use || for logical OR");

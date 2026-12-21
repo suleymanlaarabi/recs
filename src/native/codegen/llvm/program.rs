@@ -1,6 +1,7 @@
 //! Functions, blocks, steps, values and ownership of the planned module.
 use super::cg::*;
-use super::{Gen, Object, Result, Value};
+use super::{EMPTY, Gen, Object, Result, Value};
+use llvm_sys::core::*;
 use crate::ir::{AccessMode, Constant, ConstantId, Site, Type};
 use crate::native::codegen::bindings::ScanClone;
 use crate::native::low::*;
@@ -53,6 +54,9 @@ pub(super) fn emit(
         services: Services::default(),
         profile,
         profile_function: false,
+        parallel_function: 0,
+        parallel_done: None,
+        parallel_blocks: Default::default(),
     };
     g.runtime_types();
     g.program();
@@ -93,6 +97,11 @@ impl Gen<'_> {
         );
         self.func("recs_storage_error", VOID, &[PCHAR], flags);
         self.runtime("recs_grow", PVOID, &[PVOID, PVOID, size, size, PCHAR]);
+        self.runtime(
+            "recs_grow_aligned",
+            PVOID,
+            &[PVOID, PVOID, size, size, size, PCHAR],
+        );
         if self
             .module
             .globals
@@ -119,6 +128,17 @@ impl Gen<'_> {
         self.runtime("atexit", I32, &[PVOID]);
         self.runtime("atan2", F64, &[F64, F64]);
         self.runtime("atan2f", F32, &[F32, F32]);
+        if !self.module.parallel_loops.is_empty() {
+            let claims = self.struct_ty(
+                "recs_claims",
+                &[("stamps", PVOID), ("capacity", U32), ("gen", U32)],
+            );
+            let pclaims = self.ptr(claims);
+            self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
+            self.runtime("recs_claims_begin", U64, &[pclaims, U32]);
+            self.runtime("recs_claims_check", VOID, &[pclaims, U32, U64, U32, PCHAR]);
+            self.runtime("recs_claims_drop", VOID, &[pclaims]);
+        }
     }
 
     pub(super) fn program(&mut self) {
@@ -156,6 +176,18 @@ impl Gen<'_> {
             }
         }
         self.dense_query_storage();
+        if !self.module.parallel_loops.is_empty() {
+            let claims_ty = self.named("recs_claims");
+            let zero = self.zero(claims_ty);
+            let mut created = std::collections::BTreeSet::new();
+            for ploop in &self.module.parallel_loops {
+                for &g in ploop.claims.iter() {
+                    if created.insert(g.index()) {
+                        self.global(&format!("recs_claims_{}", g.index()), claims_ty, Some(zero.v));
+                    }
+                }
+            }
+        }
         if self.module.world.dynamic {
             self.command_helpers();
         }
@@ -583,6 +615,33 @@ impl Gen<'_> {
             }
         }
         let mut cloned = vec![false; function.blocks.len()];
+        let mut pfor_blocks: std::collections::BTreeMap<usize, Vec<BlockId>> =
+            std::collections::BTreeMap::new();
+        for block_idx in function.blocks.clone() {
+            if let Exit::ParallelFor { loop_id, body, .. } = self.module.blocks[block_idx].exit {
+                let mut body_list = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                let mut stack = vec![body];
+                while let Some(b) = stack.pop() {
+                    if !seen.insert(b.0) {
+                        continue;
+                    }
+                    cloned[b.0 - function.blocks.start] = true;
+                    body_list.push(b);
+                    let exit = self.module.blocks[b.0].exit;
+                    if matches!(exit, Exit::ParallelEnd) {
+                        continue;
+                    }
+                    for target in exit.targets().into_iter().flatten() {
+                        stack.push(target);
+                    }
+                }
+                body_list.sort_by_key(|b| b.0);
+                pfor_blocks.insert(loop_id, body_list);
+            }
+        }
+        self.parallel_function = index;
+        self.parallel_blocks = pfor_blocks;
         for id in function.scans.clone() {
             if let Some(count) = &self.module.world_use.scans[id].cardinality {
                 for block in &count.body {
@@ -607,6 +666,146 @@ impl Gen<'_> {
             self.emit_block(BlockId(index), function.result, next, None);
         }
         self.profile_function = false;
+        self.parallel_blocks.clear();
+    }
+
+    fn emit_parallel_for(
+        &mut self,
+        loop_id: usize,
+        start: Temp,
+        end: Temp,
+        body: BlockId,
+        next: BlockId,
+        result: Type,
+    ) {
+        let fn_index = self.parallel_function;
+        let function = self.module.functions[fn_index].as_ref().unwrap();
+        let ploop = &self.module.parallel_loops[loop_id];
+        let captures = ploop.captures.clone();
+        let claims = ploop.claims.clone();
+        let index_local = ploop.index;
+        let body_blocks = self
+            .parallel_blocks
+            .get(&loop_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut field_specs: Vec<(String, Ty)> = Vec::new();
+        for &cap in captures.iter() {
+            let place = self.lp(cap.index());
+            let ptr_ty = self.ptr(place.t);
+            field_specs.push((format!("cap_{}", cap.index()), ptr_ty));
+        }
+        for &g in claims.iter() {
+            field_specs.push((format!("gen_{}", g.index()), U64));
+        }
+        if field_specs.is_empty() {
+            field_specs.push(("empty".into(), U8));
+        }
+        let field_refs: Vec<(&str, Ty)> = field_specs
+            .iter()
+            .map(|(n, t)| (n.as_str(), *t))
+            .collect();
+        let ctx_name = format!("recs_pfor_ctx_{fn_index}_{loop_id}");
+        let ctx_ty = self.struct_ty(&ctx_name, &field_refs);
+        let pctx_ty = self.ptr(ctx_ty);
+
+        let worker_name = format!("recs_pfor_{fn_index}_{loop_id}");
+        self.func(&worker_name, VOID, &[U32, U32, PVOID], 0);
+        let captured_set: std::collections::BTreeSet<usize> =
+            captures.iter().map(|l| l.index()).collect();
+        let prev_done = self.parallel_done.take();
+        let prev_profile = self.profile_function;
+        self.profile_function = false;
+        self.define(&worker_name, &["first", "end", "raw_ctx"], |g| {
+            let ctx = g.cast(g.get("raw_ctx"), pctx_ty);
+            for &cap in captures.iter() {
+                let p = g.load(g.arrow(ctx, &format!("cap_{}", cap.index())));
+                let ty = g.pointee(p.t);
+                g.bind_place(&format!("l{}", cap.index()), L::new(p.v, ty));
+            }
+            for &id in claims.iter() {
+                let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
+                g.let_(&format!("pgen_{}", id.index()), epoch);
+            }
+            let inputs = function.parameters.len()
+                + usize::from(g.module.host.handlers.contains_key(&fn_index));
+            for local in function.locals.iter().skip(inputs) {
+                let li = local.index();
+                if captured_set.contains(&li) {
+                    continue;
+                }
+                if g.module.world_use.shared_slots.get(local) == Some(local) {
+                    let slot = g.named("recs_slot");
+                    let ty = g.ptr(slot);
+                    g.local(&format!("slot_{li}"), ty);
+                }
+                if g.module.world_use.point_fields.contains_key(local) {
+                    g.local(&format!("l{li}"), U32);
+                    continue;
+                }
+                if g.module.world_use.field_scan(*local).is_some() {
+                    continue;
+                }
+                if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
+                    continue;
+                }
+                let ty = g.module.local_types[li];
+                let mut storage = g.module.storage[li];
+                if storage == Storage::Exclusive
+                    && let Type::Record(component) = ty
+                    && g.module.world_use.read_only(component)
+                {
+                    storage = Storage::Shared;
+                }
+                let ty = g.declaration(ty, storage);
+                g.local(&format!("l{li}"), ty);
+            }
+            g.temps(function.temps.clone());
+            let done_label = format!("pfor_done_{loop_id}");
+            g.parallel_done = Some(done_label.clone());
+            let first = g.get("first");
+            let end = g.get("end");
+            g.range("pfor_iter", U32, first, end, |g| {
+                let iter_val = g.get("pfor_iter");
+                g.assign(g.lp(index_local.index()), iter_val);
+                g.goto(&format!("b{}", body.0));
+                for (pos, &b) in body_blocks.iter().enumerate() {
+                    g.label(&format!("b{}", b.0));
+                    let fallthrough = body_blocks.get(pos + 1).copied();
+                    g.emit_block(b, result, fallthrough, None);
+                }
+                g.label(&done_label);
+            });
+        });
+        self.parallel_done = prev_done;
+        self.profile_function = prev_profile;
+
+        let ctx = self.local(&format!("pfor_ctx_{loop_id}"), ctx_ty);
+        for &cap in captures.iter() {
+            let ptr = self.addr(self.lp(cap.index()));
+            self.store(self.member(ctx, &format!("cap_{}", cap.index())), ptr);
+        }
+        for &id in claims.iter() {
+            let count = if let Some(&query) = self.module.buffers.columns.get(&id) {
+                self.dense_count(query)
+            } else {
+                let storage = self.g(&format!("g{}", id.index()));
+                self.load(self.member(storage, "count"))
+            };
+            let claims_ptr = self.addr(self.g(&format!("recs_claims_{}", id.index())));
+            let epoch = self.call("recs_claims_begin", &[claims_ptr, count]);
+            self.store(self.member(ctx, &format!("gen_{}", id.index())), epoch);
+        }
+        let s = self.tv(start);
+        let e = self.tv(end);
+        let ctx_ptr = self.addr(ctx);
+        let raw_ctx = self.cast(ctx_ptr, PVOID);
+        self.call(
+            "recs_parallel_range",
+            &[self.fn_addr(&worker_name), s, e, self.u32(16), raw_ctx],
+        );
+        self.goto(&format!("b{}", next.0));
     }
 
     pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {
@@ -851,6 +1050,22 @@ impl Gen<'_> {
                     self.scan_next(scan, row, end, id);
                 }
             }
+            Exit::ParallelFor {
+                loop_id,
+                start,
+                end,
+                body,
+                next,
+            } => {
+                self.emit_parallel_for(loop_id, start, end, body, next, result);
+            }
+            Exit::ParallelEnd => {
+                let done = self
+                    .parallel_done
+                    .clone()
+                    .expect("ParallelEnd inside parallel worker");
+                self.goto(&done);
+            }
             Exit::Return(Some(value)) if result != Type::Unit => {
                 let v = self.tv(value);
                 self.ret(Some(v));
@@ -1067,12 +1282,23 @@ impl Gen<'_> {
                 }
                 Op::TakeIndex(out, base, index) => {
                     let i = self.tv(*index);
-                    let slot = self.elem(self.tp(*base), i);
-                    if matches!(self.kind(slot.t), Kind::Struct(_) | Kind::Array(..)) {
-                        let dest = self.output_slot(*out);
-                        self.copy(dest, slot);
+                    if matches!(self.module.ty(*base), Type::Simd { .. }) {
+                        let vec = self.tv(*base);
+                        let lane = V {
+                            v: unsafe {
+                                LLVMBuildExtractElement(self.builder(), vec.v, i.v, EMPTY)
+                            },
+                            t: F32,
+                        };
+                        self.put(*out, lane);
                     } else {
-                        self.put(*out, self.load(slot));
+                        let slot = self.elem(self.tp(*base), i);
+                        if matches!(self.kind(slot.t), Kind::Struct(_) | Kind::Array(..)) {
+                            let dest = self.output_slot(*out);
+                            self.copy(dest, slot);
+                        } else {
+                            self.put(*out, self.load(slot));
+                        }
                     }
                 }
                 Op::QueryIndex(out, query, entity, ..) => {
@@ -1109,6 +1335,18 @@ impl Gen<'_> {
                     };
                     self.check_buffer_index(count, self.tv(*index), step.span);
                 }
+                Op::ParallelClaim {
+                    global,
+                    index,
+                    iter,
+                } => {
+                    let claims = self.addr(self.g(&format!("recs_claims_{}", global.index())));
+                    let idx = self.tv(*index);
+                    let epoch = self.get(&format!("pgen_{}", global.index()));
+                    let k = self.load(self.lp(iter.index()));
+                    let site = self.location(step.span);
+                    self.call("recs_claims_check", &[claims, idx, epoch, k, site]);
+                }
                 Op::Buffer {
                     out,
                     base,
@@ -1125,6 +1363,41 @@ impl Gen<'_> {
                         let slot = self.elem(out, self.u32(i as u64));
                         self.assign(slot, v);
                     }
+                }
+                Op::Simd(out, range) => {
+                    let Type::Simd { lanes } = self.module.ty(*out) else {
+                        unreachable!("verified SIMD");
+                    };
+                    let target = self.rty(Type::Simd { lanes });
+                    let args: Vec<_> = self.module.args[range.clone()]
+                        .iter()
+                        .map(|&item| self.tv(item))
+                        .collect();
+                    let raw = self.raw(target);
+                    let vec = unsafe {
+                        let b = self.builder();
+                        if args.len() == 1 {
+                            let undef = LLVMGetUndef(raw);
+                            let zero = self.u32(0).v;
+                            let inserted = LLVMBuildInsertElement(b, undef, args[0].v, zero, EMPTY);
+                            let mut zeros = vec![zero; usize::from(lanes)];
+                            let mask = LLVMConstVector(zeros.as_mut_ptr(), u32::from(lanes));
+                            LLVMBuildShuffleVector(b, inserted, undef, mask, EMPTY)
+                        } else {
+                            let mut acc = LLVMGetUndef(raw);
+                            for (i, item) in args.iter().enumerate() {
+                                acc = LLVMBuildInsertElement(
+                                    b,
+                                    acc,
+                                    item.v,
+                                    self.u32(i as u64).v,
+                                    EMPTY,
+                                );
+                            }
+                            acc
+                        }
+                    };
+                    self.put(*out, V { v: vec, t: target });
                 }
                 Op::Repeat(out, item) => {
                     let Type::Array(id) = self.module.ty(*out) else {
@@ -1564,6 +1837,8 @@ impl Gen<'_> {
             Type::Int { signed, bits } => self.int_ty(bits, signed),
             Type::Float { bits: 32 } => F32,
             Type::Float { .. } => F64,
+            Type::Simd { lanes: 4 } => F32X4,
+            Type::Simd { .. } => F32X8,
             Type::Record(id) => {
                 let name = format!("recs_r{}", id.index());
                 if self.has_struct(&name) {
@@ -1831,7 +2106,7 @@ impl Gen<'_> {
         };
         let a = place(self, left);
         let b = place(self, right);
-        if matches!(ty, Type::Float { .. }) {
+        if matches!(ty, Type::Float { .. } | Type::Simd { .. }) {
             let a = self.load(a);
             let b = self.load(b);
             return self.eq(a, b);

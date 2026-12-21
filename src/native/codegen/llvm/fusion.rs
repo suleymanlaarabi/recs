@@ -23,12 +23,16 @@ impl Gen<'_> {
     }
 
     pub(super) fn row_kernel(&mut self, table: usize, kernels: &[&Loop]) {
-        let count = self.module.world.tables[table].entities.len();
+        let count = if self.module.world.dynamic {
+            self.get(&format!("w{table}_count"))
+        } else {
+            self.u32(self.module.world.tables[table].entities.len() as u64)
+        };
         if self.profile.is_some() {
-            let visits = self.u64((count * kernels.len()) as u64);
+            let count64 = self.cast(count, U64);
+            let visits = self.mul(count64, self.u64(kernels.len() as u64));
             self.call("recs_profile_query_counts", &[visits, visits, self.u64(0)]);
         }
-        let count = self.u32(count as u64);
         if parallel_table(self.module, table) {
             let name = format!("recs_rows_{}_{}", kernels[0].work.index(), table);
             self.func(&name, VOID, &[U32, U32], 0);

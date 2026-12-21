@@ -423,6 +423,20 @@ pub enum Assign {
     Multiply,
     Divide,
     Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+impl Assign {
+    pub fn is_bitwise(self) -> bool {
+        matches!(
+            self,
+            Self::BitAnd | Self::BitOr | Self::BitXor | Self::Shl | Self::Shr
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -447,6 +461,12 @@ pub enum Stmt {
     },
     While {
         condition: ExprId,
+        body: BlockId,
+    },
+    ParallelFor {
+        index: Name,
+        start: ExprId,
+        end: ExprId,
         body: BlockId,
     },
     Match {
@@ -537,6 +557,7 @@ impl StringPart {
 pub enum Unary {
     Not,
     Negate,
+    BitNot,
     Borrow,
     BorrowMut,
 }
@@ -548,6 +569,11 @@ pub enum Binary {
     Remainder,
     Add,
     Subtract,
+    Shl,
+    Shr,
+    BitAnd,
+    BitXor,
+    BitOr,
     Less,
     LessEqual,
     Greater,
@@ -556,6 +582,15 @@ pub enum Binary {
     NotEqual,
     And,
     Or,
+}
+
+impl Binary {
+    pub fn is_bitwise(self) -> bool {
+        matches!(
+            self,
+            Self::BitAnd | Self::BitOr | Self::BitXor | Self::Shl | Self::Shr
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

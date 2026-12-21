@@ -57,6 +57,10 @@ pub enum Type {
     Float {
         bits: u8,
     },
+    /// Fixed-width `f32` SIMD vector (`f32x4` or `f32x8`).
+    Simd {
+        lanes: u8,
+    },
     Record(DeclId),
     /// One byte holding a variant index. An enum has at most 256 variants.
     Enum(DeclId),
@@ -73,6 +77,18 @@ impl Type {
 
     pub(crate) fn is_numeric(self) -> bool {
         matches!(self, Self::Int { .. } | Self::Float { .. } | Self::Duration)
+    }
+
+    pub(crate) fn is_integer(self) -> bool {
+        matches!(self, Self::Int { .. })
+    }
+
+    pub(crate) fn is_simd(self) -> bool {
+        matches!(self, Self::Simd { .. })
+    }
+
+    pub(crate) fn is_float_like(self) -> bool {
+        matches!(self, Self::Float { .. } | Self::Simd { .. })
     }
 
     /// `as` converts between numbers, and between an enum and an integer
@@ -125,6 +141,8 @@ pub enum Constant {
     Int(i128),
     F32(f32),
     F64(f64),
+    Simd4([f32; 4]),
+    Simd8([f32; 8]),
     Duration(u64),
     String(Box<str>),
     Entity(DeclId),
@@ -155,6 +173,11 @@ pub enum Builtin {
     Fract,
     Hash,
     Rand01,
+    TrailingZeros,
+    LeadingZeros,
+    CountOnes,
+    Fma,
+    Select,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -244,6 +267,8 @@ pub enum Operation {
     Record(std::ops::Range<u32>),
     /// Array items, in `operands`.
     Array(std::ops::Range<u32>),
+    /// SIMD vector construction: 1 operand splats, `lanes` operands fill lanes.
+    Simd(std::ops::Range<u32>),
     /// One value copied into every element.
     Repeat(ValueId),
     Default(FieldId),
@@ -386,6 +411,14 @@ pub enum Flow {
         row: FlowId,
         end: FlowId,
     },
+    ParallelFor {
+        index: LocalId,
+        start: ValueId,
+        end: ValueId,
+        body: FlowId,
+        next: FlowId,
+    },
+    ParallelEnd,
     Jump(FlowId),
     Leave {
         from: LocalId,
@@ -407,6 +440,11 @@ impl Flow {
             | Self::Present { yes, no, .. }
             | Self::QueryNext {
                 row: yes, end: no, ..
+            }
+            | Self::ParallelFor {
+                body: yes,
+                next: no,
+                ..
             } => [Some(yes), Some(no)],
             Self::Evaluate(_, next)
             | Self::Bind(_, _, next)
@@ -418,7 +456,7 @@ impl Flow {
             | Self::Transition(_, _, next)
             | Self::Despawn(_, next)
             | Self::Stop(next) => [Some(next), None],
-            Self::Return(..) | Self::End => [None, None],
+            Self::Return(..) | Self::End | Self::ParallelEnd => [None, None],
         }
     }
 }
@@ -925,7 +963,9 @@ impl Value {
                 | Binary::Subtract
                 | Binary::Multiply
                 | Binary::Divide
-                | Binary::Remainder,
+                | Binary::Remainder
+                | Binary::Shl
+                | Binary::Shr,
                 ..,
             ) if matches!(self.ty, Type::Int { .. } | Type::Duration) => {
                 Some(RuntimeCheck::CheckedArithmetic)
@@ -951,7 +991,10 @@ impl Value {
 impl Flow {
     pub fn runtime_check(&self, hir: &Hir) -> Option<RuntimeCheck> {
         if let Self::Assign { target, op, .. } = *self
-            && !matches!(op, Assign::Set)
+            && !matches!(
+                op,
+                Assign::Set | Assign::BitAnd | Assign::BitOr | Assign::BitXor
+            )
             && matches!(
                 hir.values[target.index()].ty,
                 Type::Int { .. } | Type::Duration

@@ -91,6 +91,9 @@ impl Object {
             },
             Type::Float { bits: 32 } => unsafe { LLVMFloatTypeInContext(self.context) },
             Type::Float { bits: 64 } => unsafe { LLVMDoubleTypeInContext(self.context) },
+            Type::Simd { lanes } => unsafe {
+                LLVMVectorType(LLVMFloatTypeInContext(self.context), u32::from(lanes))
+            },
             Type::Unit | Type::Enum(_) => self.int(8),
             Type::Duration => self.int(64),
             _ => return Err(format!("unsupported scalar {ty:?}")),
@@ -103,6 +106,16 @@ impl Object {
                 return Ok(unsafe { LLVMConstReal(self.scalar(ty)?, f64::from(*n)) });
             }
             Constant::F64(n) => return Ok(unsafe { LLVMConstReal(self.scalar(ty)?, *n) }),
+            Constant::Simd4(lanes) => unsafe {
+                let f32_ty = LLVMFloatTypeInContext(self.context);
+                let mut vals = lanes.map(|n| LLVMConstReal(f32_ty, f64::from(n)));
+                return Ok(LLVMConstVector(vals.as_mut_ptr(), 4));
+            },
+            Constant::Simd8(lanes) => unsafe {
+                let f32_ty = LLVMFloatTypeInContext(self.context);
+                let mut vals = lanes.map(|n| LLVMConstReal(f32_ty, f64::from(n)));
+                return Ok(LLVMConstVector(vals.as_mut_ptr(), 8));
+            },
             Constant::String(text) => unsafe {
                 let mut fields = [
                     self.bytes(text.as_bytes()),

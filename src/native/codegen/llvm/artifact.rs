@@ -150,6 +150,7 @@ pub(super) fn link_objects(
             let mut cmd = Command::new("clang");
             cmd.args([
                 "--target=x86_64-pc-linux-gnu",
+                "-march=x86-64-v3",
                 "-fuse-ld=lld",
                 "-pie",
                 "-pthread",

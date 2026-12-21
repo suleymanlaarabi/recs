@@ -379,6 +379,8 @@ impl Verify<'_, '_> {
             | (Constant::Bool(_), Type::Bool)
             | (Constant::F32(_), Type::Float { bits: 32 })
             | (Constant::F64(_), Type::Float { bits: 64 })
+            | (Constant::Simd4(_), Type::Simd { lanes: 4 })
+            | (Constant::Simd8(_), Type::Simd { lanes: 8 })
             | (Constant::Duration(_), Type::Duration)
             | (Constant::String(_), Type::String) => true,
             (

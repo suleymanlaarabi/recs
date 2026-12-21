@@ -216,6 +216,11 @@ pub enum Builtin {
     Fract,
     Hash,
     Rand01,
+    TrailingZeros,
+    LeadingZeros,
+    CountOnes,
+    Fma,
+    Select,
     QueryCount,
     QueryNth,
     Copy,
@@ -248,6 +253,11 @@ impl Builtin {
             "fract" => Builtin::Fract,
             "hash" => Builtin::Hash,
             "rand01" => Builtin::Rand01,
+            "trailing_zeros" => Builtin::TrailingZeros,
+            "leading_zeros" => Builtin::LeadingZeros,
+            "count_ones" => Builtin::CountOnes,
+            "fma" => Builtin::Fma,
+            "select" => Builtin::Select,
             "copy" => Builtin::Copy,
             "print" => Builtin::Print,
             "println" => Builtin::Println,
@@ -277,6 +287,11 @@ impl Builtin {
                 | Builtin::Fract
                 | Builtin::Hash
                 | Builtin::Rand01
+                | Builtin::TrailingZeros
+                | Builtin::LeadingZeros
+                | Builtin::CountOnes
+                | Builtin::Fma
+                | Builtin::Select
                 | Builtin::QueryNth
                 | Builtin::Copy
                 | Builtin::Print
@@ -286,8 +301,8 @@ impl Builtin {
 }
 
 pub const PRIMITIVES: &[&str] = &[
-    "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "string",
-    "duration", "entity",
+    "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f32x4", "f32x8",
+    "string", "duration", "entity",
 ];
 
 pub const NUMERIC: &[&str] = &[
@@ -303,6 +318,8 @@ pub fn primitive(name: &str) -> Option<Type> {
         "unit" => Type::Unit,
         "f32" => Type::Float { bits: 32 },
         "f64" => Type::Float { bits: 64 },
+        "f32x4" => Type::Simd { lanes: 4 },
+        "f32x8" => Type::Simd { lanes: 8 },
         "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => Type::Int {
             signed: name.starts_with('i'),
             bits: name[1..].parse().ok()?,
@@ -596,6 +613,7 @@ impl Index {
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => format!("{}{bits}", if signed { 'i' } else { 'u' }),
             Type::Float { bits } => format!("f{bits}"),
+            Type::Simd { lanes } => format!("f32x{lanes}"),
             Type::Record(id) | Type::Enum(id) => self
                 .defs
                 .get(id.index())

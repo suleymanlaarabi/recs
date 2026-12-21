@@ -80,6 +80,9 @@ impl Bounds {
                 ];
                 (*quotients.iter().min()?, *quotients.iter().max()?)
             }
+            Assign::BitAnd | Assign::BitOr | Assign::BitXor | Assign::Shl | Assign::Shr => {
+                return None;
+            }
             Assign::Set => return Some(b),
         };
         Some(Self { low, high })

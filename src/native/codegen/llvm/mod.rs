@@ -125,7 +125,7 @@ impl Object {
             let machine = LLVMCreateTargetMachine(
                 target,
                 triple.as_ptr(),
-                c"x86-64".as_ptr(),
+                c"x86-64-v3".as_ptr(),
                 EMPTY,
                 level,
                 LLVMRelocMode::LLVMRelocPIC,
@@ -322,6 +322,9 @@ impl Object {
                         Type::Int { bits, .. } => self.int(bits.into()),
                         Type::Float { bits: 32 } => LLVMFloatTypeInContext(self.context),
                         Type::Float { bits: 64 } => LLVMDoubleTypeInContext(self.context),
+                        Type::Simd { lanes } => {
+                            LLVMVectorType(LLVMFloatTypeInContext(self.context), u32::from(lanes))
+                        }
                         Type::Record(id) => records[id.index()],
                         _ => return Err(format!("invalid storage type {ty:?}")),
                     };
@@ -420,6 +423,9 @@ struct Gen<'a> {
     pub services: program::Services,
     pub profile: Option<profile::Plan<'a>>,
     pub profile_function: bool,
+    pub parallel_function: usize,
+    pub parallel_done: Option<String>,
+    pub parallel_blocks: std::collections::BTreeMap<usize, Vec<BlockId>>,
 }
 
 fn generate(

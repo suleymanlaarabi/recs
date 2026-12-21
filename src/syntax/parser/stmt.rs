@@ -50,6 +50,22 @@ impl<T: TokenStream> Parser<'_, T> {
                     body: self.block()?,
                 }
             }
+            Kind::Name if self.word("parallel") && self.next.kind == Kind::For => {
+                self.bump();
+                self.bump();
+                let index = self.name()?;
+                self.require(Kind::In, "expected in after the parallel loop index")?;
+                let start = self.header_expr(false)?;
+                self.require(Kind::DotDot, "expected .. in the parallel loop range")?;
+                let end = self.header_expr(false)?;
+                let body = self.block()?;
+                Stmt::ParallelFor {
+                    index,
+                    start,
+                    end,
+                    body,
+                }
+            }
             Kind::Match => {
                 let keyword = self.bump();
                 let binding = self.intern(keyword);
@@ -145,6 +161,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     Kind::StarEq => Assign::Multiply,
                     Kind::SlashEq => Assign::Divide,
                     Kind::PercentEq => Assign::Remainder,
+                    Kind::AmpEq => Assign::BitAnd,
+                    Kind::PipeEq => Assign::BitOr,
+                    Kind::CaretEq => Assign::BitXor,
+                    Kind::ShlEq => Assign::Shl,
+                    Kind::ShrEq => Assign::Shr,
                     _ => return Ok(Stmt::Expr(target)),
                 };
                 self.bump();
@@ -259,7 +280,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Pattern::Variant(name)
             });
         }
-        Ok(Pattern::Value(self.header_expr(false)?))
+        Ok(Pattern::Value(self.pattern_expr()?))
     }
 
     fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {

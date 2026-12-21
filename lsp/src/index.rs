@@ -1745,6 +1745,26 @@ impl<'a, 's> Walk<'a, 's> {
                 self.block(body);
                 self.loops -= 1;
             }
+            Stmt::ParallelFor {
+                index,
+                start,
+                end,
+                body,
+            } => {
+                let u32_ty = Type::Int {
+                    signed: false,
+                    bits: 32,
+                };
+                self.header_expr(start, u32_ty, true);
+                self.header_expr(end, u32_ty, true);
+                let mark = self.scope.len();
+                let scope = sp(self.ast.block(body).span);
+                self.declare_local(index, LocalKind::Let, scope, u32_ty);
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+                self.scope.truncate(mark);
+            }
             Stmt::Match {
                 scrutinee, arms, ..
             } => {

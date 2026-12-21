@@ -97,24 +97,30 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'a>, module: &'a Module<'a>) -> Resul
                     matches!(source.operation, Operation::Index { base: receiver, .. } if receiver == base.origin),
                     "index address origin",
                 )?;
-                let id = match base.ty {
-                    Type::Array(id) | Type::Buffer(id) => id,
-                    _ => return Err("index receiver type".into()),
-                };
-                let array = *get(&module.layouts.arrays, id.index())?;
                 let key = *get(&module.temps, temp.0)?;
-                require(
-                    match array.index {
-                        _ if matches!(base.ty, Type::Buffer(_)) => key == crate::ir::U32,
-                        Some(owner) => key == Type::Enum(owner),
-                        None => matches!(key, Type::Int { .. }),
-                    },
-                    "index type",
-                )?;
-                (
-                    array.element,
-                    base.align >= module.layouts.get(array.element).align,
-                )
+                match base.ty {
+                    Type::Simd { .. } => {
+                        require(matches!(key, Type::Int { .. }), "SIMD lane index type")?;
+                        (Type::Float { bits: 32 }, base.align >= 4)
+                    }
+                    Type::Array(id) | Type::Buffer(id) => {
+                        let array = *get(&module.layouts.arrays, id.index())?;
+                        require(
+                            match array.index {
+                                _ if matches!(base.ty, Type::Buffer(_)) => key == crate::ir::U32,
+                                Some(owner) => key == Type::Enum(owner),
+                                None => matches!(key, Type::Int { .. }),
+                            },
+                            "index type",
+                        )?;
+                        (
+                            array.element,
+                            matches!(base.ty, Type::Buffer(_))
+                                || base.align >= module.layouts.get(array.element).align,
+                        )
+                    }
+                    _ => return Err("index receiver type".into()),
+                }
             }
         };
         require(
@@ -607,6 +613,33 @@ impl<'a> Verifier<'a, '_> {
                     }
                     ([Some(row), Some(end)], self.scope)
                 }
+                Exit::ParallelFor {
+                    loop_id,
+                    start,
+                    end,
+                    body,
+                    next,
+                } => {
+                    let ploop = get(&self.module.parallel_loops, loop_id)?;
+                    require(
+                        self.take(start)? == crate::ir::U32
+                            && self.take(end)? == crate::ir::U32
+                            && matches!(
+                                hir.flows[block.origin.index()].kind,
+                                Flow::ParallelFor { index, .. } if index == ploop.index
+                            ),
+                        "parallel for origin",
+                    )?;
+                    self.bind_scope(ploop.index, crate::ir::U32, &mut locals)?;
+                    ([Some(body), Some(next)], self.scope)
+                }
+                Exit::ParallelEnd => {
+                    require(
+                        matches!(hir.flows[block.origin.index()].kind, Flow::ParallelEnd),
+                        "parallel end origin",
+                    )?;
+                    ([None, None], self.scope)
+                }
                 Exit::Return(result) => {
                     let ty = result
                         .map(|temp| self.take(temp))
@@ -924,6 +957,20 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                     require(self.take(*index)? == crate::ir::U32, "buffer index type")?;
                 }
+                Op::ParallelClaim {
+                    global: id,
+                    index,
+                    iter,
+                } => {
+                    let entry = global(self.module, *id)?;
+                    require(
+                        entry.mutable
+                            && matches!(entry.ty, Type::Buffer(_))
+                            && self.module.ty(*index) == crate::ir::U32
+                            && self.module.local_types[iter.index()] == crate::ir::U32,
+                        "parallel claim types",
+                    )?;
+                }
                 Op::Buffer {
                     out,
                     base,
@@ -947,7 +994,7 @@ impl<'a> Verifier<'a, '_> {
                     let layout = self.module.layouts.get(shape.element);
                     require(
                         layout.size > 0
-                            && layout.align <= 8
+                            && layout.align <= 32
                             && !layout.owned
                             && self.module.globals[global.index()]
                                 .as_ref()
@@ -969,17 +1016,26 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                 }
                 Op::TakeIndex(out, from, index) => {
-                    let Type::Array(id) = self.take(*from)? else {
-                        return Err("indexed value type".into());
-                    };
-                    let array = *get(&self.module.layouts.arrays, id.index())?;
-                    require(
-                        array.index.map_or(
-                            matches!(self.module.ty(*index), Type::Int { .. }),
-                            |owner| self.module.ty(*index) == Type::Enum(owner),
-                        ) && self.define(*out)? == array.element,
-                        "element move type",
-                    )?;
+                    match self.take(*from)? {
+                        Type::Array(id) => {
+                            let array = *get(&self.module.layouts.arrays, id.index())?;
+                            require(
+                                array.index.map_or(
+                                    matches!(self.module.ty(*index), Type::Int { .. }),
+                                    |owner| self.module.ty(*index) == Type::Enum(owner),
+                                ) && self.define(*out)? == array.element,
+                                "element move type",
+                            )?;
+                        }
+                        Type::Simd { .. } => {
+                            require(
+                                matches!(self.module.ty(*index), Type::Int { .. })
+                                    && self.define(*out)? == Type::Float { bits: 32 },
+                                "SIMD lane move type",
+                            )?;
+                        }
+                        _ => return Err("indexed value type".into()),
+                    }
                 }
                 Op::Array(out, range) => {
                     let Type::Array(id) = self.define(*out)? else {
@@ -994,6 +1050,26 @@ impl<'a> Verifier<'a, '_> {
                     require(items.len() == array.length as usize, "array length")?;
                     for &item in items {
                         require(self.take(item)? == array.element, "array item type")?;
+                    }
+                }
+                Op::Simd(out, range) => {
+                    let Type::Simd { lanes } = self.define(*out)? else {
+                        return Err("SIMD result type".into());
+                    };
+                    let items = self
+                        .module
+                        .args
+                        .get(range.clone())
+                        .ok_or("SIMD operands")?;
+                    require(
+                        items.len() == 1 || items.len() == usize::from(lanes),
+                        "SIMD operand count",
+                    )?;
+                    for &item in items {
+                        require(
+                            self.take(item)? == Type::Float { bits: 32 },
+                            "SIMD lane type",
+                        )?;
                     }
                 }
                 Op::Repeat(out, item) => {
@@ -1344,7 +1420,10 @@ impl<'a> Verifier<'a, '_> {
         )?;
         let valid = match scalar {
             Scalar::Unary(Unary::Not, arg) => self.take(arg)? == Type::Bool && out == Type::Bool,
-            Scalar::Unary(Unary::Negate, arg) => self.take(arg)? == out && out.is_numeric(),
+            Scalar::Unary(Unary::Negate, arg) => {
+                self.take(arg)? == out && (out.is_numeric() || out.is_simd())
+            }
+            Scalar::Unary(Unary::BitNot, arg) => self.take(arg)? == out && out.is_integer(),
             Scalar::Unary(..) => false,
             Scalar::Binary(op, a, b) => {
                 let (a, b) = if matches!(op, Binary::Equal | Binary::NotEqual) {
@@ -1359,6 +1438,14 @@ impl<'a> Verifier<'a, '_> {
                         | Binary::LessEqual
                         | Binary::Greater
                         | Binary::GreaterEqual => a.is_numeric() && out == Type::Bool,
+                        Binary::BitAnd
+                        | Binary::BitOr
+                        | Binary::BitXor
+                        | Binary::Shl
+                        | Binary::Shr => a.is_integer() && out == a,
+                        Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide => {
+                            (a.is_numeric() || a.is_simd()) && out == a
+                        }
                         Binary::And | Binary::Or => false,
                         _ => a.is_numeric() && out == a,
                     }
@@ -1368,21 +1455,39 @@ impl<'a> Verifier<'a, '_> {
                 let a = self.take(arg)?;
                 let b = extra.map(|temp| self.take(temp)).transpose()?;
                 let c = third.map(|temp| self.take(temp)).transpose()?;
-                require(c.is_some() == (op == Builtin::Clamp), "builtin arity")?;
+                require(
+                    c.is_some() == matches!(op, Builtin::Clamp | Builtin::Fma | Builtin::Select),
+                    "builtin arity",
+                )?;
                 match op {
-                    Builtin::Clamp => a == out && a.is_numeric() && b == Some(a) && c == Some(a),
-                    Builtin::Hash => a == crate::ir::U32 && out == a && b.is_none(),
+                    Builtin::Clamp => {
+                        a == out && (a.is_numeric() || a.is_simd()) && b == Some(a) && c == Some(a)
+                    }
+                    Builtin::Fma | Builtin::Select => {
+                        a == out && a.is_float_like() && b == Some(a) && c == Some(a)
+                    }
+                    Builtin::Hash => {
+                        (a == crate::ir::U32 || a == Type::Entity)
+                            && out == crate::ir::U32
+                            && b.is_none()
+                    }
+                    Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
+                        a.is_integer() && out == crate::ir::U32 && b.is_none()
+                    }
                     Builtin::Rand01 => {
                         a == crate::ir::U32 && out == (Type::Float { bits: 32 }) && b.is_none()
                     }
-                    Builtin::Abs => a == out && a.is_numeric() && b.is_none(),
+                    Builtin::Abs => a == out && (a.is_numeric() || a.is_simd()) && b.is_none(),
                     Builtin::Atan2 => a == out && matches!(a, Type::Float { .. }) && b == Some(a),
-                    Builtin::Min | Builtin::Max => a == out && a.is_numeric() && b == Some(a),
-                    Builtin::Sqrt
-                    | Builtin::Floor
-                    | Builtin::Fract
-                    | Builtin::Sin
-                    | Builtin::Cos => a == out && matches!(a, Type::Float { .. }) && b.is_none(),
+                    Builtin::Min | Builtin::Max => {
+                        a == out && (a.is_numeric() || a.is_simd()) && b == Some(a)
+                    }
+                    Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
+                        a == out && a.is_float_like() && b.is_none()
+                    }
+                    Builtin::Sin | Builtin::Cos => {
+                        a == out && matches!(a, Type::Float { .. }) && b.is_none()
+                    }
                     Builtin::Seconds => {
                         a == Type::Duration && out == (Type::Float { bits: 64 }) && b.is_none()
                     }
@@ -1420,6 +1525,8 @@ fn constant_matches(value: &Constant, ty: Type) -> bool {
         | (Constant::String(_), Type::String)
         | (Constant::F32(_), Type::Float { bits: 32 })
         | (Constant::F64(_), Type::Float { bits: 64 })
+        | (Constant::Simd4(_), Type::Simd { lanes: 4 })
+        | (Constant::Simd8(_), Type::Simd { lanes: 8 })
         | (Constant::Duration(_), Type::Duration)
         | (Constant::Entity(_), Type::Entity) => true,
         (Constant::Int(value), Type::Int { signed, bits }) => {

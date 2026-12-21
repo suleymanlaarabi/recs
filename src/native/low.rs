@@ -84,6 +84,7 @@ pub(super) enum Guard {
     None,
     Overflow,
     Division { signed_min: Option<u8> },
+    Shift(u8),
     Conversion(CastBounds),
     Proven(Site),
     InfallibleCast,
@@ -120,6 +121,11 @@ pub(super) enum Op {
     /// `0 <= index < length`; without one, the index is proved in range.
     Subscript(Temp, Option<u32>),
     BufferSubscript(PlaceId, Temp),
+    ParallelClaim {
+        global: DeclId,
+        index: Temp,
+        iter: LocalId,
+    },
     Buffer {
         out: Temp,
         base: PlaceId,
@@ -128,6 +134,7 @@ pub(super) enum Op {
         site: ValueId,
     },
     Array(Temp, Range<usize>),
+    Simd(Temp, Range<usize>),
     Repeat(Temp, Temp),
     Borrow(Temp, PlaceId, ValueId),
     Compute {
@@ -224,7 +231,22 @@ pub(super) enum Exit {
         scan: usize,
         end: BlockId,
     },
+    ParallelFor {
+        loop_id: usize,
+        start: Temp,
+        end: Temp,
+        body: BlockId,
+        next: BlockId,
+    },
+    ParallelEnd,
     Return(Option<Temp>),
+}
+
+#[derive(Debug)]
+pub(super) struct ParallelLoop {
+    pub index: LocalId,
+    pub captures: Box<[LocalId]>,
+    pub claims: Box<[DeclId]>,
 }
 
 impl Exit {
@@ -238,8 +260,13 @@ impl Exit {
             | Self::Present { yes, no, .. }
             | Self::ScanNext {
                 row: yes, end: no, ..
+            }
+            | Self::ParallelFor {
+                body: yes,
+                next: no,
+                ..
             } => [Some(yes), Some(no)],
-            Self::Return(_) => [None, None],
+            Self::Return(_) | Self::ParallelEnd => [None, None],
         }
     }
 }
@@ -355,6 +382,7 @@ pub(super) struct Module<'a> {
     pub loans: super::loans::Plan,
     pub world_use: super::world::WorldUse,
     pub scans: Vec<Scan>,
+    pub parallel_loops: Vec<ParallelLoop>,
     pub constants: &'a [Constant],
     pub constant_fields: &'a [ConstantId],
     pub variant_names: &'a [Box<str>],

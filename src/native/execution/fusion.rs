@@ -121,6 +121,8 @@ impl Loop {
             || plan.cardinality.is_some()
             || plan.small.is_some()
             || module.host.changed_scans.contains_key(&scan)
+            || module.host.scan_version_columns.contains_key(&scan)
+            || module.host.row_reaction_scans.contains_key(&scan)
         {
             return Err("query requires unsupported traversal or exceeds fusion table bounds");
         }

@@ -114,6 +114,16 @@ impl<'a> Encoder<'a> {
             }
             Constant::F32(value) => bytes[..4].copy_from_slice(&value.to_le_bytes()),
             Constant::F64(value) => bytes[..8].copy_from_slice(&value.to_le_bytes()),
+            Constant::Simd4(lanes) => {
+                for (i, lane) in lanes.iter().enumerate() {
+                    bytes[i * 4..(i + 1) * 4].copy_from_slice(&lane.to_le_bytes());
+                }
+            }
+            Constant::Simd8(lanes) => {
+                for (i, lane) in lanes.iter().enumerate() {
+                    bytes[i * 4..(i + 1) * 4].copy_from_slice(&lane.to_le_bytes());
+                }
+            }
             Constant::Duration(value) => bytes[..8].copy_from_slice(&value.to_le_bytes()),
             Constant::Entity(id) => {
                 bytes[..8].copy_from_slice(&self.world.location(*id).handle().to_le_bytes())

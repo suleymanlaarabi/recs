@@ -4,17 +4,19 @@ use super::*;
 struct ExprContext {
     record: bool,
     changed: bool,
+    pipe: bool,
 }
 
 impl ExprContext {
     const VALUE: Self = Self {
         record: true,
         changed: false,
+        pipe: true,
     };
 }
 
-const PREFIX: u8 = 8;
-const CAST: u8 = 7;
+const PREFIX: u8 = 12;
+const CAST: u8 = 11;
 
 impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn expr(&mut self) -> Parsed<ExprId> {
@@ -27,6 +29,18 @@ impl<T: TokenStream> Parser<'_, T> {
             ExprContext {
                 record: false,
                 changed,
+                pipe: true,
+            },
+        )
+    }
+
+    pub(super) fn pattern_expr(&mut self) -> Parsed<ExprId> {
+        self.precedence(
+            0,
+            ExprContext {
+                record: false,
+                changed: false,
+                pipe: false,
             },
         )
     }
@@ -62,6 +76,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 left = self.expression_node(start, Expr::Cast { value: left, ty });
                 continue;
             }
+            if kind == Kind::Pipe && !context.pipe {
+                break;
+            }
             let Some((op, priority)) = binary_operator(kind) else {
                 break;
             };
@@ -80,6 +97,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let op = match self.current.kind {
             Kind::Bang => Unary::Not,
             Kind::Minus => Unary::Negate,
+            Kind::Tilde => Unary::BitNot,
             Kind::Amp => {
                 self.bump();
                 let op = if self.eat(Kind::Mut) {
@@ -167,6 +185,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         0,
                         ExprContext {
                             record: true,
+                            pipe: true,
                             ..context
                         },
                     )?;
@@ -253,6 +272,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let base = self.primary(ExprContext {
             record: false,
             changed: false,
+            pipe: true,
         })?;
         self.postfix(start, base, true)
     }
@@ -434,11 +454,16 @@ fn binary_operator(kind: Kind) -> Option<(Binary, u8)> {
         Kind::LessEq => (Binary::LessEqual, 4),
         Kind::Greater => (Binary::Greater, 4),
         Kind::GreaterEq => (Binary::GreaterEqual, 4),
-        Kind::Plus => (Binary::Add, 5),
-        Kind::Minus => (Binary::Subtract, 5),
-        Kind::Star => (Binary::Multiply, 6),
-        Kind::Slash => (Binary::Divide, 6),
-        Kind::Percent => (Binary::Remainder, 6),
+        Kind::Pipe => (Binary::BitOr, 5),
+        Kind::Caret => (Binary::BitXor, 6),
+        Kind::Amp => (Binary::BitAnd, 7),
+        Kind::Shl => (Binary::Shl, 8),
+        Kind::Shr => (Binary::Shr, 8),
+        Kind::Plus => (Binary::Add, 9),
+        Kind::Minus => (Binary::Subtract, 9),
+        Kind::Star => (Binary::Multiply, 10),
+        Kind::Slash => (Binary::Divide, 10),
+        Kind::Percent => (Binary::Remainder, 10),
         _ => return None,
     })
 }

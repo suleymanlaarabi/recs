@@ -443,6 +443,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         array_ids: HashMap::new(),
         array_indices: Vec::new(),
         array_items: 0,
+        parallel_depth: 0,
+        parallel_local_floor: 0,
     };
     checker
         .hir
@@ -734,6 +736,8 @@ checker! {
     array_ids: HashMap<ArrayType, ArrayId>,
     array_indices: Vec<(LocalId, u32)>,
     array_items: usize,
+    parallel_depth: u32,
+    parallel_local_floor: usize,
 }
 
 impl Checker<'_, '_> {
@@ -1526,6 +1530,7 @@ impl Checker<'_, '_> {
                 format!("{}{bits}", if signed { 'i' } else { 'u' }).into()
             }
             Type::Float { bits } => format!("f{bits}").into(),
+            Type::Simd { lanes } => format!("f32x{lanes}").into(),
             Type::Record(id) | Type::Enum(id) => self
                 .spelling(decl_name(self.ast.declaration(id).kind).unwrap())
                 .into(),
@@ -1601,6 +1606,8 @@ fn primitive(name: &str) -> Option<Type> {
         "unit" => Type::Unit,
         "f32" => Type::Float { bits: 32 },
         "f64" => F64,
+        "f32x4" => Type::Simd { lanes: 4 },
+        "f32x8" => Type::Simd { lanes: 8 },
         "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => Type::Int {
             signed: name.starts_with('i'),
             bits: name[1..].parse().unwrap(),

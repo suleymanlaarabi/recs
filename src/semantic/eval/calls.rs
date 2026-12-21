@@ -209,6 +209,11 @@ impl Calls {
                             Assign::Multiply => Binary::Multiply,
                             Assign::Divide => Binary::Divide,
                             Assign::Remainder => Binary::Remainder,
+                            Assign::BitAnd => Binary::BitAnd,
+                            Assign::BitOr => Binary::BitOr,
+                            Assign::BitXor => Binary::BitXor,
+                            Assign::Shl => Binary::Shl,
+                            Assign::Shr => Binary::Shr,
                             Assign::Set => unreachable!(),
                         };
                         let value = numeric::binary(

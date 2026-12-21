@@ -539,6 +539,8 @@ fn lower_bodies<'a, 'p>(
         place_ids: vec![None; hir.values.len()],
         place_path: Vec::new(),
         spine: Vec::new(),
+        flow_parallel: vec![None; hir.flows.len()],
+        active_parallel: None,
         module: Module {
             buffers: Default::default(),
             dense_queries: Default::default(),
@@ -578,6 +580,7 @@ fn lower_bodies<'a, 'p>(
             loans: super::loans::Plan::default(),
             world_use: world::WorldUse::default(),
             scans: Vec::new(),
+            parallel_loops: Vec::new(),
             target_presences: Default::default(),
             records: hir
                 .declarations
@@ -747,6 +750,8 @@ struct Lower<'a, 'p> {
     place_ids: Vec<Option<PlaceId>>,
     place_path: Vec<(ValueId, PathStep)>,
     spine: Vec<ValueId>,
+    flow_parallel: Vec<Option<usize>>,
+    active_parallel: Option<usize>,
 }
 
 impl Lower<'_, '_> {
@@ -850,10 +855,42 @@ impl Lower<'_, '_> {
         let mut cursor = 0;
         while let Some(&flow) = flows.get(cursor) {
             cursor += 1;
+            self.active_parallel = self.flow_parallel[flow.index()];
             let node = &self.hir.flows[flow.index()];
             let span = node.span;
             let exit = match node.kind {
                 Flow::End => Exit::Return(None),
+                Flow::ParallelEnd => Exit::ParallelEnd,
+                Flow::ParallelFor {
+                    index,
+                    start,
+                    end,
+                    body,
+                    next,
+                } => {
+                    let start = self.value(start, code);
+                    let end = self.value(end, code);
+                    let (body_flows, captures, claims) = self.analyze_parallel(index, body);
+                    let loop_id = self.module.parallel_loops.len();
+                    self.module.parallel_loops.push(ParallelLoop {
+                        index,
+                        captures,
+                        claims,
+                    });
+                    for bf in body_flows {
+                        self.flow_parallel[bf.index()] = Some(loop_id);
+                    }
+                    locals.push(index);
+                    let body = self.enqueue(body, flows);
+                    let next = self.enqueue(next, flows);
+                    Exit::ParallelFor {
+                        loop_id,
+                        start,
+                        end,
+                        body,
+                        next,
+                    }
+                }
                 Flow::Jump(next) => Exit::Jump(self.enqueue(next, flows)),
                 Flow::Evaluate(value, next) => {
                     let result = self.value(value, code);
@@ -1252,11 +1289,186 @@ impl Lower<'_, '_> {
             Type::Array(id) => {
                 Op::Subscript(temp, checked.then_some(self.hir.arrays[id.index()].length))
             }
+            Type::Simd { lanes } => Op::Subscript(temp, checked.then_some(u32::from(lanes))),
             Type::Buffer(_) => Op::BufferSubscript(place.expect("buffer storage"), temp),
             _ => unreachable!("verified index receiver"),
         };
         push(code, span, op);
+        if let Some(loop_id) = self.active_parallel
+            && matches!(self.hir.values[base.index()].ty, Type::Buffer(_))
+            && let Some(place) = place
+            && let Address::Global(global) = self.module.places[place.0].address
+        {
+            let ploop = &self.module.parallel_loops[loop_id];
+            if ploop.claims.contains(&global) {
+                push(
+                    code,
+                    span,
+                    Op::ParallelClaim {
+                        global,
+                        index: temp,
+                        iter: ploop.index,
+                    },
+                );
+            }
+        }
         temp
+    }
+
+    fn analyze_parallel(
+        &self,
+        index: LocalId,
+        body: FlowId,
+    ) -> (Vec<FlowId>, Box<[LocalId]>, Box<[DeclId]>) {
+        let mut body_flows = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![body];
+        let mut inner_locals = HashSet::new();
+        inner_locals.insert(index);
+        let mut writes = Vec::new();
+        let mut roots = Vec::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            body_flows.push(id);
+            match self.hir.flows[id.index()].kind {
+                Flow::ParallelEnd => continue,
+                Flow::Bind(local, value, _) => {
+                    inner_locals.insert(local);
+                    roots.push(value);
+                }
+                Flow::Evaluate(value, _) | Flow::Return(Some(value), _) => roots.push(value),
+                Flow::Assign { target, value, .. } => {
+                    writes.push(target);
+                    roots.extend([target, value]);
+                }
+                Flow::Branch { condition, .. } => roots.push(condition),
+                Flow::Present { value, alias, .. } => {
+                    inner_locals.insert(alias);
+                    roots.push(value);
+                }
+                Flow::QueryNext { ref locals, .. } => {
+                    for slot in locals.clone() {
+                        inner_locals.insert(self.hir.local_lists[slot as usize]);
+                    }
+                }
+                Flow::ParallelFor {
+                    index: inner,
+                    start,
+                    end,
+                    ..
+                } => {
+                    inner_locals.insert(inner);
+                    roots.extend([start, end]);
+                }
+                _ => {}
+            }
+            for next in self.hir.flows[id.index()]
+                .kind
+                .successors()
+                .into_iter()
+                .flatten()
+            {
+                stack.push(next);
+            }
+        }
+        let mut captures = Vec::new();
+        let mut captured = HashSet::new();
+        let mut vseen = HashSet::new();
+        while let Some(vid) = roots.pop() {
+            if !vseen.insert(vid) {
+                continue;
+            }
+            match &self.hir.values[vid.index()].operation {
+                Operation::Local(local) => {
+                    if !inner_locals.contains(local) && captured.insert(*local) {
+                        captures.push(*local);
+                    }
+                }
+                Operation::Unary(Unary::BorrowMut, arg) => {
+                    writes.push(*arg);
+                    roots.push(*arg);
+                }
+                Operation::Field(a, _)
+                | Operation::Unary(_, a)
+                | Operation::Cast(a)
+                | Operation::Repeat(a)
+                | Operation::QueryIndex { entity: a, .. }
+                | Operation::Print { input: a, .. } => roots.push(*a),
+                Operation::Index { base, index: i, .. } => roots.extend([*base, *i]),
+                Operation::Buffer { base, argument, .. } => {
+                    roots.push(*base);
+                    if let Some(arg) = argument {
+                        roots.push(*arg);
+                    }
+                }
+                Operation::Access(base, key) => {
+                    roots.push(*base);
+                    if let crate::ir::Key::Pair { target, .. } = key {
+                        roots.push(*target);
+                    }
+                }
+                Operation::Binary(_, a, b) => roots.extend([*a, *b]),
+                Operation::ShortCircuit {
+                    left,
+                    right,
+                    otherwise,
+                    ..
+                } => {
+                    roots.extend([*left, *right]);
+                    if let Some(other) = otherwise {
+                        roots.push(*other);
+                    }
+                }
+                Operation::QueryRows { index: Some(i), .. } => roots.push(*i),
+                Operation::Call(_, args)
+                | Operation::Builtin(_, args)
+                | Operation::String(args)
+                | Operation::Record(args)
+                | Operation::Array(args)
+                | Operation::Simd(args)
+                | Operation::Changed(args) => {
+                    for arg in args.clone() {
+                        roots.push(self.hir.operands[arg as usize]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut claims = Vec::new();
+        let mut claimed = HashSet::new();
+        for mut target in writes {
+            loop {
+                match self.hir.values[target.index()].operation {
+                    Operation::Field(base, _) => target = base,
+                    Operation::Index { base, index: idx, .. } => {
+                        if matches!(self.hir.values[base.index()].ty, Type::Buffer(_))
+                            && let Operation::Global(global) =
+                                self.hir.values[base.index()].operation
+                        {
+                            let direct = matches!(
+                                self.hir.values[idx.index()].operation,
+                                Operation::Local(l) if l == index
+                            );
+                            if !direct && claimed.insert(global) {
+                                claims.push(global);
+                            }
+                            break;
+                        }
+                        target = base;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        captures.sort_by_key(|l| l.index());
+        claims.sort_by_key(|g| g.index());
+        (
+            body_flows,
+            captures.into_boxed_slice(),
+            claims.into_boxed_slice(),
+        )
     }
 
     fn add_place(&mut self, id: ValueId, address: Address) -> PlaceId {
@@ -1424,6 +1636,10 @@ impl Lower<'_, '_> {
             Operation::Array(items) => {
                 let items = self.arguments(items.clone(), code);
                 Op::Array(out, items)
+            }
+            Operation::Simd(items) => {
+                let items = self.arguments(items.clone(), code);
+                Op::Simd(out, items)
             }
             Operation::Repeat(item) => Op::Repeat(out, self.value(*item, code)),
             Operation::Field(_, field) => {
@@ -1756,6 +1972,11 @@ pub(super) fn assignment(op: Assign) -> Option<Binary> {
         Assign::Multiply => Binary::Multiply,
         Assign::Divide => Binary::Divide,
         Assign::Remainder => Binary::Remainder,
+        Assign::BitAnd => Binary::BitAnd,
+        Assign::BitOr => Binary::BitOr,
+        Assign::BitXor => Binary::BitXor,
+        Assign::Shl => Binary::Shl,
+        Assign::Shr => Binary::Shr,
     })
 }
 

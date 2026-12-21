@@ -93,6 +93,13 @@ impl Checker<'_, '_> {
         add: bool,
         args: &[ExprId],
     ) -> ValueId {
+        if self.parallel_depth > 0 {
+            self.error(
+                "E315",
+                span,
+                "structural commands are forbidden inside a parallel for loop",
+            );
+        }
         if self.initial != Initial::Runtime {
             self.world_read(span);
         }

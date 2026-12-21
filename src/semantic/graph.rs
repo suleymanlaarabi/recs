@@ -297,6 +297,9 @@ impl Item {
                 Stmt::While { condition, body } => {
                     pending.extend([Self::Expr(condition), Self::Block(body)])
                 }
+                Stmt::ParallelFor {
+                    start, end, body, ..
+                } => pending.extend([Self::Expr(start), Self::Expr(end), Self::Block(body)]),
                 Stmt::Match {
                     scrutinee, arms, ..
                 } => {

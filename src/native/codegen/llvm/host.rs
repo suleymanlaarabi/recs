@@ -178,6 +178,17 @@ impl Gen<'_> {
                 g.call("free", &[notes]);
             }
             g.drop_dense_queries();
+            if !g.module.parallel_loops.is_empty() {
+                let mut dropped = std::collections::BTreeSet::new();
+                for ploop in &g.module.parallel_loops {
+                    for &id in ploop.claims.iter() {
+                        if dropped.insert(id.index()) {
+                            let claims = g.addr(g.g(&format!("recs_claims_{}", id.index())));
+                            g.call("recs_claims_drop", &[claims]);
+                        }
+                    }
+                }
+            }
             g.world_drop();
             if g.module.world.dynamic && !g.module.commands.owns_payloads() {
                 g.release_command_buffers();

@@ -101,6 +101,7 @@ pub(super) fn run(hir: &Hir, diagnostics: &mut Diagnostics) -> Analysis {
         pass.record_bindings(definitions);
     }
     pass.propagate();
+    pass.check_parallel_calls();
     if let Some(definitions) = &definitions {
         pass.check_borrows(predecessors.as_ref().unwrap(), definitions);
     }

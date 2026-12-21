@@ -16,7 +16,11 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
                 Guard::Proven(site)
             } else {
                 let ty = hir.values[target.index()].ty;
-                arithmetic(matches!(op, Assign::Divide | Assign::Remainder), ty)
+                if matches!(op, Assign::Shl | Assign::Shr) {
+                    shift(ty)
+                } else {
+                    arithmetic(matches!(op, Assign::Divide | Assign::Remainder), ty)
+                }
             }
         }
         Site::Value(id) => {
@@ -29,13 +33,22 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
                     | RuntimeCheck::AddAtPublication
                     | RuntimeCheck::IndexBounds,
                 ) => Guard::None,
-                Some(RuntimeCheck::CheckedArithmetic) => arithmetic(
-                    matches!(
+                Some(RuntimeCheck::CheckedArithmetic) => {
+                    if matches!(
                         value.operation,
-                        Operation::Binary(Binary::Divide | Binary::Remainder, ..)
-                    ),
-                    value.ty,
-                ),
+                        Operation::Binary(Binary::Shl | Binary::Shr, ..)
+                    ) {
+                        shift(value.ty)
+                    } else {
+                        arithmetic(
+                            matches!(
+                                value.operation,
+                                Operation::Binary(Binary::Divide | Binary::Remainder, ..)
+                            ),
+                            value.ty,
+                        )
+                    }
+                }
                 Some(RuntimeCheck::NumericConversion) => {
                     let Operation::Cast(input) = value.operation else {
                         unreachable!()
@@ -47,6 +60,13 @@ pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
         }
         Site::Declaration(_) => unreachable!("declaration guard"),
     }
+}
+
+fn shift(ty: Type) -> Guard {
+    let Type::Int { bits, .. } = ty else {
+        unreachable!("verified shift type");
+    };
+    Guard::Shift(bits)
 }
 
 fn arithmetic(divide: bool, ty: Type) -> Guard {

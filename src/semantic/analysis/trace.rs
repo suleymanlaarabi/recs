@@ -185,6 +185,10 @@ impl Pass<'_> {
                 }
             }
             Flow::QueryStart { query, .. } => self.scan(owner, query, site),
+            Flow::ParallelFor { start, end, .. } => {
+                value(self, start, AccessMode::Read);
+                value(self, end, AccessMode::Read);
+            }
             Flow::Emit(event, ref args, _) => {
                 for &arg in slice(&self.hir.operands, args.clone()) {
                     value(self, arg, AccessMode::Read);

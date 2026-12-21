@@ -7,7 +7,7 @@ use std::{
 
 const FLAGS: [&str; 12] = [
     "--target=x86_64-pc-linux-gnu",
-    "-march=x86-64",
+    "-march=x86-64-v3",
     "-std=c11",
     "-O3",
     "-flto=thin",
