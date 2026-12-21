@@ -48,6 +48,8 @@ crate {
 - Dynamic bodies integrate `velocity` (m/s), `angular` (rad/s), `force` (N)
   and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
   Apply continuous forces in a system `in Physics before StepPhysics`.
+  Read completed poses and contacts `in Physics after PublishPhysics`.
+  `StepPhysics` gathers inputs before the parallel motion and geometry systems.
 - Kinematic bodies follow prescribed velocities. Static bodies stay fixed.
   Set `gravity` in m/s², per-body `gravity_scale`, or `physicsSpeed` (0.1–1).
 - Set `sensor: true` on a prefab for overlap events without response.
@@ -86,7 +88,7 @@ Pressure checks and rejected constraints count toward the affected island's
 replay budget. Exhausting it can wake the whole connected region. The solver publishes contact events after acceptance.
 Sleeping bodies keep their BVH leaves and leave the dense integration list.
 For headless measurements, read `phyAwake.count`, `phyVisits`, `phyRetries`
-and `phyConstraints` after `StepPhysics`. The counters report queue visits,
+and `phyConstraints` after `PublishPhysics`. The counters report queue visits,
 failed attempts and accepted manifolds for the step.
 
 Soft Step runs four substeps per detection pass. Each substep applies forces,

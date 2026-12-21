@@ -277,7 +277,7 @@ fn pyramid_inlines_math_in_linked_code() {
             pair.contains(r#""parallel_claims":0"#),
             "{pair}"
         );
-        // LLVM can inline phySolve into phyStep while retaining the
+        // LLVM can inline phySolve into SolvePhysics while retaining the
         // substep loop in phyAdvance. Inspect the surviving solver code.
         let code = machine.split_once("],\"llvm\"").unwrap().0;
         assert!(
@@ -423,7 +423,7 @@ use "../libs/physique/physique.ecs";
 floorBody { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}, sensor: true} }
 slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
 mut frames: u32 = 0;
-system CheckContacts in Physics after StepPhysics {
+system CheckContacts in Physics after PublishPhysics {
     let m = phyManifolds[0];
     let dt = frames as f32 * time.step.seconds() as f32;
     if m.count == 4 && abs(m.points[0].depth - (0.001 + dt * 0.25)) < 0.00001

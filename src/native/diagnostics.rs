@@ -173,6 +173,22 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         .unwrap();
         separator = ",";
     }
+    json.push_str("],\"system_graphs\":[");
+    let mut separator = "";
+    for (rank, graph) in &module.execution.systems {
+        write!(json, r#"{separator}{{"first_slot":{rank},"tasks":["#).unwrap();
+        for (i, task) in graph.tasks.iter().enumerate() {
+            if i != 0 {
+                json.push(',');
+            }
+            let work = [Some(task.work), task.fused].into_iter().flatten()
+                .map(|w| declaration(source, hir, w)).collect::<Vec<_>>().join(",");
+            let after = (0..i).filter(|j| task.predecessors & (1 << j) != 0).collect::<Vec<_>>();
+            write!(json, r#"{{"systems":[{work}],"after":{after:?}}}"#).unwrap();
+        }
+        json.push_str("]}");
+        separator = ",";
+    }
     json.push_str("],\"functions\":[");
     let mut separator = "";
     for (id, function) in module.functions.iter().enumerate() {

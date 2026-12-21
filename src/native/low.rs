@@ -318,6 +318,7 @@ pub(super) struct BufferFacts {
     pub versioned: std::collections::BTreeSet<usize>,
     pub stable_shape: std::collections::HashSet<usize>,
     pub partition_entries: std::collections::HashSet<usize>,
+    pub intervals: BTreeMap<usize, (u32, u32)>,
     pub in_range: BTreeMap<usize, DeclId>,
     pub columns: std::collections::HashMap<DeclId, usize>,
     pub packed: std::collections::HashSet<DeclId>,

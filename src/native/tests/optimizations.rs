@@ -812,3 +812,108 @@ system Check {
         assert_eq!(success(output), b"280\n");
     }
 }
+
+#[test]
+fn system_graph_separates_domains_fields_and_transitive_effects() {
+    let text = r#"
+struct Pos(x: f32, y: f32)
+tag Blue()
+prefab Row { Pos: {0, 0} }
+for i in 0..256 { Row {} Row { Blue } }
+mut dx: f32 = 1;
+fn delta() -> f32 { return dx; }
+system Plain { for p: Pos, !Blue { p.x += delta(); } }
+system Colored { for p: Pos, Blue { p.x += delta(); } }
+fn raise(value: &mut f32) { value += delta(); }
+system Vertical { for p: Pos { raise(&mut p.y); } }
+system Set { dx = 2; }
+system Join after Set { for p: Pos { p.x += p.y; } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    for p: Pos { sum += p.x; }
+    println(sum);
+}
+"#;
+    let (_, hir) = lowered(text);
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    let graph = low.execution.systems.values().next().unwrap();
+    assert_eq!(graph.roots, 7, "{graph:?}");
+    assert_eq!(graph.tasks[3].predecessors, 7);
+    assert_eq!(graph.tasks[4].predecessors, 8);
+    assert!(unoptimized(&source(text)).contains("call void @recs_parallel_systems"));
+    for output in run_llvm(text, &["--ticks", "2"]) {
+        assert_eq!(success(output), b"3584\n");
+    }
+}
+
+#[test]
+fn system_graph_shares_parallel_ranges_and_joins_before_publication() {
+    let text = r#"
+mut xs: Buffer<f32> = [];
+mut ys: Buffer<f32> = [];
+system Init in Startup {
+    mut n = 0;
+    while n < 4096 { xs.push(0); ys.push(0); n += 1; }
+}
+system X { parallel for i in 0..xs.count { xs[i] += 1; } }
+system Y { parallel for i in 0..ys.count { ys[i] += 2; } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    mut i = 0u32;
+    while i < xs.count { sum += xs[i] + ys[i]; i += 1; }
+    println(sum);
+}
+"#;
+    assert!(unoptimized(&source(text)).contains("call void @recs_parallel_systems"));
+    for output in run_llvm(text, &["--ticks", "16"]) {
+        assert_eq!(success(output), b"196608\n");
+    }
+}
+
+#[test]
+fn system_graph_keeps_conflicts_and_publication_boundaries() {
+    let text = r#"
+struct Pos(x: f32, y: f32)
+prefab Row { Pos: {0, 0} }
+for i in 0..512 { Row {} }
+fn add(x: &mut f32) { x += 1; }
+system X { for p: Pos { add(&mut p.x); } }
+system Y { for p: Pos { add(&mut p.y); } }
+system XAgain { for p: Pos { add(&mut p.x); } }
+system Fence { print("|"); }
+system Finish { for p: Pos { add(&mut p.x); } }
+"#;
+    let (_, hir) = lowered(text);
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    let graph = low.execution.systems.values().next().unwrap();
+    assert_eq!(graph.tasks.len(), 3);
+    assert_eq!(graph.roots, 3);
+    assert_eq!(graph.tasks[2].predecessors, 1);
+    let ordered = text
+        .replace("system Y {", "system Y after X {")
+        .replace("system XAgain {", "system XAgain after Y {");
+    assert!(!unoptimized(&source(&ordered)).contains("recs_parallel_systems"));
+}
+
+#[test]
+fn system_graph_separates_buffer_fields_and_clipped_ranges() {
+    let text = r#"
+struct Pair(x: f32, y: f32)
+mut xs: Buffer<Pair> = [];
+system Init in Startup { while xs.count < 4096 { xs.push(Pair {0,0}); } }
+system X { parallel for i in 0..min(xs.count,2048u32) { xs[i].x += 1; } }
+system Y { parallel for i in 2048u32..xs.count { xs[i].x += 2; } }
+system Show in Shutdown { println(xs[0].x + xs[4095].x + xs[4095].y); }
+"#;
+    let overlap = text.replace("2048u32..", "2047u32..");
+    let fields = overlap.replace("xs[i].x += 2", "xs[i].y += 2");
+    let dispatched = |s: &str| unoptimized(&source(s)).contains("call void @recs_parallel_systems");
+    assert!(dispatched(text));
+    assert!(!dispatched(&overlap));
+    assert!(dispatched(&fields));
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"3\n");
+    }
+}

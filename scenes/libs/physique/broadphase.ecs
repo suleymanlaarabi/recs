@@ -1,4 +1,4 @@
-struct PhyHits(rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
+struct PhyHits(offset: u32 = 0, rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
 mut phyHits: Buffer<PhyHits> = [];
 mut phyUpdates: Buffer<u32> = [];
 
@@ -253,13 +253,6 @@ fn phySearch(row: u32, start: u32) -> PhyHits {
     return hits;
 }
 
-fn phyDetect(departed: bool) {
-    phyUpdateBounds();
-    phyRefreshCandidates(departed);
-    phyAddCandidates();
-    phyPublishContacts(departed);
-}
-
 fn phyUpdateBounds() {
     phyUpdates.clear();
     mut cursorRow: u32 = 0;
@@ -360,48 +353,105 @@ fn phyRefreshCandidates(departed: bool) {
     if phyOrder.count / 2 > phyManifolds.count - phyUnused.count { phyCompact(); }
 }
 
-fn phyAddCandidates() {
-    while phyHits.count < phyUpdates.count { phyHits.push(PhyHits {}); }
-    parallel for cursor in 0..phyUpdates.count {
-        phyHits[cursor] = phySearch(phyUpdates[cursor],spatialRoots[BODY_TREE]);
+// Reserve the complete output before dispatch. Only the high-water mark
+// needs new slots. Recycled slots retain the original LIFO assignment.
+fn phyGrowPairs(total: u32, reused: u32) {
+    let end = phyManifolds.count + (total-reused);
+    if end > phyManifolds.count {
+        let id = Bodies.nth(0);
+        let empty = PhyManifold {0,0,PhySupport {id,id,0,0}};
+        phyManifolds.reserve(end);
+        phyPlacement.reserve(end);
+        phyPosition.reserve(end);
+        phyNeighbors.reserve(end*2);
+        if PHY_TRACK { phyHistory.reserve(end); }
+        while phyManifolds.count < end {
+            phyManifolds.push(empty);
+            phyPlacement.push(PhyPlacement {});
+            phyPosition.push(0);
+            phyNeighbors.push(PhyNeighbor {0,PHY_END});
+            phyNeighbors.push(PhyNeighbor {0,PHY_END});
+            if PHY_TRACK { phyHistory.push(PhyHistory {id,id,Vec3 {},0}); }
+        }
     }
-    mut cursor: u32 = 0;
-    while cursor < phyUpdates.count {
+    let limit = phyOrder.count + total;
+    phyOrder.reserve(limit);
+    phyChanged.reserve(phyChanged.count + total);
+    while phyOrder.count < limit {
+        if phyOrder.count & 63 == 0 { phyAppendWord(); }
+        phyOrder.push(PHY_END);
+        phyChanged.push(PHY_END);
+    }
+}
+
+fn phyAddCandidates() {
+    let count = phyUpdates.count;
+    if count == 0 { return; }
+    while phyHits.count < count { phyHits.push(PhyHits {}); }
+    parallel for cursor in 0..count {
         let row = phyUpdates[cursor];
-        mut hits = phyHits[cursor];
+        mut hits = phySearch(row,spatialRoots[BODY_TREE]);
+        // Keep the first page. Count spill pages without allocating per hit.
+        mut node = hits.resume;
+        mut total = hits.count;
+        while node != PHY_END {
+            let spill = phySearch(row,node);
+            total += spill.count;
+            node = spill.resume;
+        }
+        hits.offset = total;
+        phyHits[cursor] = hits;
+    }
+    mut total: u32 = 0;
+    mut cursor: u32 = 0;
+    while cursor < count {
+        let size = phyHits[cursor].offset;
+        phyHits[cursor].offset = total;
+        total += size;
+        cursor += 1;
+    }
+    if total == 0 { return; }
+
+    let order = phyOrder.count;
+    let changedBase = phyChanged.count;
+    let base = phyManifolds.count;
+    let free = phyUnused.count;
+    let reused = min(free,total);
+    phyGrowPairs(total,reused);
+    parallel for task in 0..count {
+        let row = phyUpdates[task];
+        mut hits = phyHits[task];
+        mut offset = hits.offset;
         mut entry: u32 = 0;
         while entry < hits.count {
             let j = hits.rows[entry];
-            let a = min(row, j);
-            let b = max(row, j);
-            let m = PhyManifold {a,b,PhySupport {Bodies.nth(a),Bodies.nth(b),a,b}};
-            mut slot = phyManifolds.count;
-            if phyUnused.count > 0 {
-                let last = phyUnused.count-1;
-                slot = phyUnused[last];
-                phyUnused.truncate(last);
-                phyManifolds[slot] = m;
-                phyPlacement[slot] = PhyPlacement {};
-            } else {
-                phyManifolds.push(m);
-                phyPlacement.push(PhyPlacement {});
-                if PHY_TRACK { phyHistory.push(PhyHistory {m.support.a,m.support.b,Vec3 {},0}); }
-                phyPosition.push(0);
-                phyNeighbors.push(PhyNeighbor {b,PHY_END});
-                phyNeighbors.push(PhyNeighbor {a,PHY_END});
-            }
-            phyRemember(a,b,slot*2);
-            phyRemember(b,a,slot*2+1);
-            if phyOrder.count & 63 == 0 { phyAppendWord(); }
-            phyPosition[slot] = phyOrder.count;
-            phyOrder.push(slot);
-            phyChanged.push(slot);
+            let a = min(row,j);
+            let b = max(row,j);
+            let slot = if offset < reused { phyUnused[free-1-offset] } else { base+(offset-reused) };
+            let pair = PhySupport {Bodies.nth(a),Bodies.nth(b),a,b};
+            phyManifolds[slot] = PhyManifold {a,b,pair};
+            if offset < reused { phyPlacement[slot] = PhyPlacement {}; }
+            if PHY_TRACK { phyHistory[slot] = PhyHistory {pair.a,pair.b,Vec3 {},0}; }
+            phyPosition[slot] = order+offset;
+            phyOrder[order+offset] = slot;
+            phyChanged[changedBase+offset] = slot;
+            offset += 1;
             entry += 1;
             if entry == hits.count && hits.resume != PHY_END {
                 hits = phySearch(row,hits.resume);
                 entry = 0;
             }
         }
+    }
+    phyUnused.truncate(free-reused);
+    // Endpoints are shared across tasks. Commit adjacency in search order.
+    cursor = order;
+    while cursor < phyOrder.count {
+        let slot = phyOrder[cursor];
+        let a = phyManifolds[slot].i;
+        let b = phyManifolds[slot].j;
+        phyRemember(a,b,slot*2);
+        phyRemember(b,a,slot*2+1);
         cursor += 1;
     }
 }

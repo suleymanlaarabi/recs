@@ -45,6 +45,8 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
             }
         }
     }
+    let mut constants = HashMap::new();
+    let mut clipped = HashMap::new();
     let mut missing = std::collections::HashSet::new();
     let mut lookups = HashMap::new();
     let mut reads = HashMap::new();
@@ -56,13 +58,40 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
     let mut borrowed = std::collections::HashSet::new();
     for step in &m.steps {
         match step.op {
-            Op::Literal(out, Constant::Int(4294967295)) => {
-                missing.insert(out.0);
+            Op::Literal(out, Constant::Int(n)) => {
+                if let Ok(n) = u32::try_from(n) {
+                    if !m.parallel_loops.is_empty() {
+                        constants.insert(out.0, n);
+                    }
+                    if n == u32::MAX {
+                        missing.insert(out.0);
+                    }
+                }
             }
-            Op::Prepared(out, id)
-                if matches!(hir.constants[id.index()], Constant::Int(4294967295)) =>
-            {
-                missing.insert(out.0);
+            Op::Prepared(out, id) => {
+                if let Constant::Int(n) = hir.constants[id.index()]
+                    && let Ok(n) = u32::try_from(n)
+                {
+                    if n == u32::MAX {
+                        missing.insert(out.0);
+                    }
+                    if !m.parallel_loops.is_empty() {
+                        constants.insert(out.0, n);
+                    }
+                }
+            }
+            Op::Compute {
+                out,
+                scalar: Scalar::Builtin(crate::ir::Builtin::Min, a, Some(b), None),
+                ..
+            } => {
+                for (count, limit) in [(a, b), (b, a)] {
+                    if let Some(&bound) = counts.get(&count.0)
+                        && let Some(&n) = constants.get(&limit.0)
+                    {
+                        clipped.insert(out.0, (bound, n));
+                    }
+                }
             }
             Op::QueryIndex(out, q, ..) => {
                 lookups.insert(out.0, q);
@@ -241,14 +270,36 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
         }
     }
 
+    // Half-open bounds for direct induction-variable accesses. Only use
+    // literal limits and a direct count clipped by a literal. The parallel
+    // body cannot resize its inputs.
     // A partition freezes all three shapes. The runtime verifies that the
     // dispatched interval covers rows exactly, including on cached dispatches.
+    let mut intervals = HashMap::new();
     let mut iteration_bounds = HashMap::new();
     let mut partitions = HashMap::new();
     for block in &m.blocks {
-        if let Exit::ParallelFor { loop_id, end, .. } = block.exit {
+        if let Exit::ParallelFor {
+            loop_id,
+            start,
+            end,
+            ..
+        } = block.exit
+        {
             let ploop = &m.parallel_loops[loop_id];
-            if let Some(&bound) = counts.get(&end.0) {
+            let lo = constants.get(&start.0).copied().unwrap_or(0);
+            let hi = clipped
+                .get(&end.0)
+                .map(|x| x.1)
+                .or_else(|| constants.get(&end.0).copied())
+                .unwrap_or(u32::MAX);
+            if lo != 0 || hi != u32::MAX {
+                intervals.insert(ploop.index, (lo, hi));
+            }
+            if let Some(&bound) = counts
+                .get(&end.0)
+                .or_else(|| clipped.get(&end.0).map(|x| &x.0))
+            {
                 iteration_bounds.insert(ploop.index, bound);
             }
             if let Some(([rows, _, dst], _)) = ploop.partition {
@@ -257,6 +308,9 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
         }
     }
     for (&temp, local) in &reads {
+        if let Some(&bounds) = intervals.get(local) {
+            facts.intervals.insert(temp, bounds);
+        }
         match iteration_bounds.get(local) {
             Some(Bound::Buffer(id) | Bound::Range(id)) => {
                 facts.in_range.insert(temp, *id);

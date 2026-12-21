@@ -463,8 +463,11 @@ fn phySweep(pass: PhyPass, h: f32, first: bool, trial: bool) {
     }
 }
 
-mut phyTrialRows: Buffer<u32> = [];
-mut phyIndependent: Buffer<u32> = [];
+// Stream one dense record per dynamic body. The contact kernels only
+// need the smaller velocity array, indexed directly by the partition.
+struct PhyIntegration(slot: u32, row: u32, acceleration: Vec3, free: Motion)
+mut phyTrialRows: Buffer<PhyIntegration> = [];
+mut phyIndependent: Buffer<PhyIntegration> = [];
 mut phyDriven: Buffer<u32> = [];
 
 fn phyResetPose(i: u32) {
@@ -487,13 +490,20 @@ fn phySolve(h: f32) {
         mut k: u32 = 0;
         while k < start {
             let i = phyAwake[k];
-            phyVelocity[k] = Bodies.motion[i];
+            let m = Bodies.motion[i];
             if Bodies.inverseMass[i] == 0 {
-                let m = Bodies.motion[i];
+                phyVelocity[k] = m;
                 if dot(m.v,m.v)+dot(m.w,m.w) > 0 { phyDriven.push(k); }
-            } else if phyBoundary.count > 0 && Bodies.trialEpoch[phyTree[phyRoot(Bodies.leaf[i])].row] == phyLayoutEpoch {
-                phyTrialRows.push(k);
-            } else { phyIndependent.push(k); }
+            } else {
+                // Apply the first kick while gathering the initial velocity.
+                let acceleration = Bodies.acceleration[i];
+                let free = Motion {m.v + acceleration,m.w};
+                phyVelocity[k] = free;
+                let entry = PhyIntegration {k,i,acceleration,free};
+                if phyBoundary.count > 0 && Bodies.trialEpoch[phyTree[phyRoot(Bodies.leaf[i])].row] == phyLayoutEpoch {
+                    phyTrialRows.push(entry);
+                } else { phyIndependent.push(entry); }
+            }
             k += 1;
         }
         if phyTrialRows.count == 0 { break; }
@@ -510,7 +520,7 @@ fn phySolve(h: f32) {
         phyLayoutDirty = true;
         k = 0;
         while k < phyTrialRows.count {
-            phyResetPose(phyAwake[phyTrialRows[k]]);
+            phyResetPose(phyTrialRows[k].row);
             k += 1;
         }
     }
@@ -530,51 +540,97 @@ fn phySolve(h: f32) {
     }
 }
 
+inline fn phyIntegrate(position: &mut Vec3, turn: &mut Quat, rotation: &mut Quat,
+                       orientation: Quat, m: Motion, h: f32) {
+    position = position + m.v*h;
+    let half = m.w*(0.5*h);
+    let angle2 = dot(half,half);
+    if angle2 > 0 {
+        // Small rotations use the second-order quaternion increment.
+        mut dq = Quat {half.x,half.y,half.z,1-0.5*angle2};
+        if angle2 > 0.0025 {
+            let angle = sqrt(angle2);
+            dq = axis_angle(half/angle,2*angle);
+        }
+        turn = phyUnit(dq*turn);
+        rotation = turn*orientation;
+    }
+}
+
+// Jacobians are fixed over the step. Replay the previous net impulse once.
+inline fn phyKick(entry: &mut PhyIntegration, m: Motion) -> Motion {
+    let old = entry.free;
+    let free = Motion {m.v + entry.acceleration,m.w};
+    entry.free = free;
+    return Motion {free.v + (m.v-old.v),free.w + (m.w-old.w)};
+}
+
 fn phyAdvance(h: f32, trial: bool) {
     let count = if trial { phyTrialRows.count } else { phyIndependent.count };
     let start = phyAwake.count;
+    // Without constraints each trajectory is independent for all four
+    // substeps. Keep the same operations and quaternion normalization.
+    if phyPackets.count == 0 && !trial {
+        parallel for index in 0..count+phyDriven.count {
+            mut entry = PhyIntegration {0,0,Vec3 {},Motion {}};
+            if index < count {
+                entry = phyIndependent[index];
+            } else {
+                entry.slot = phyDriven[index-count];
+                entry.row = phyAwake[entry.slot];
+            }
+            let i = entry.row;
+            let orientation = Bodies.orientation[i];
+            mut position = Bodies.position[i];
+            mut turn = Bodies.turn[i];
+            mut rotation = Bodies.rotation[i];
+            mut m = phyVelocity[entry.slot];
+            mut step: u32 = 0;
+            while step < PHY_STEPS {
+                if step > 0 && index < count { m = phyKick(&mut entry,m); }
+                phyIntegrate(&mut position,&mut turn,&mut rotation,orientation,m,h);
+                step += 1;
+            }
+            Bodies.position[i] = position;
+            Bodies.turn[i] = turn;
+            Bodies.rotation[i] = rotation;
+            if index < count { phyVelocity[entry.slot] = m; }
+        }
+        return;
+    }
     mut step: u32 = 0;
     while step < PHY_STEPS {
-        parallel for index in 0..count {
-            let k = if trial { phyTrialRows[index] } else { phyIndependent[index] };
-            let i = phyAwake[k];
-            let m = phyVelocity[k];
-            let free = Motion {m.v + Bodies.acceleration[i],m.w};
-            // Jacobians are fixed over the step. The previous substep's
-            // net velocity change is exactly its warm start, including
-            // friction. Replay it once per body without color barriers.
-            if step == 0 { phyVelocity[k] = free; }
-            else {
-                let old = Bodies.freeMotion[i];
-                phyVelocity[k] = Motion {free.v + (m.v-old.v),free.w + (m.w-old.w)};
-            }
-            Bodies.freeMotion[i] = free;
-        }
-        if phyPackets.count > 0 {
-            if step == 0 { phySweep(PhyPass.Warm,h,true,trial); }
-            phySweep(PhyPass.Soft,h,step == 0,trial);
-        }
-        parallel for index in 0..count+phyDriven.count {
-            let k = if index >= count { phyDriven[index-count] }
-                else if trial { phyTrialRows[index] } else { phyIndependent[index] };
-            let i = phyAwake[k];
-            let m = phyVelocity[k];
-            Bodies.position[i] = Bodies.position[i] + m.v*h;
-            let half = m.w*(0.5*h);
-            let angle2 = dot(half,half);
-            if angle2 > 0 {
-                // Small rotations use the second-order quaternion increment.
-                mut dq = Quat {half.x,half.y,half.z,1-0.5*angle2};
-                if angle2 > 0.0025 {
-                    let angle = sqrt(angle2);
-                    dq = axis_angle(half/angle,2*angle);
+        if step == 0 {
+            phySweep(PhyPass.Warm,h,true,trial);
+        } else {
+            parallel for index in 0..count {
+                if trial {
+                    let k = phyTrialRows[index].slot;
+                    phyVelocity[k] = phyKick(&mut phyTrialRows[index],phyVelocity[k]);
+                } else {
+                    let k = phyIndependent[index].slot;
+                    phyVelocity[k] = phyKick(&mut phyIndependent[index],phyVelocity[k]);
                 }
-                let turn = phyUnit(dq*Bodies.turn[i]);
-                Bodies.turn[i] = turn;
-                Bodies.rotation[i] = turn*Bodies.orientation[i];
             }
         }
-        if phyPackets.count > 0 { phySweep(PhyPass.Relax,h,step == 0,trial); }
+        phySweep(PhyPass.Soft,h,step == 0,trial);
+        parallel for index in 0..count+phyDriven.count {
+            mut k: u32 = 0;
+            mut i: u32 = 0;
+            if index >= count {
+                k = phyDriven[index-count];
+                i = phyAwake[k];
+            } else if trial {
+                k = phyTrialRows[index].slot;
+                i = phyTrialRows[index].row;
+            } else {
+                k = phyIndependent[index].slot;
+                i = phyIndependent[index].row;
+            }
+            phyIntegrate(&mut Bodies.position[i],&mut Bodies.turn[i],&mut Bodies.rotation[i],
+                Bodies.orientation[i],phyVelocity[k],h);
+        }
+        phySweep(PhyPass.Relax,h,step == 0,trial);
         if trial {
             phyCheckBoundary();
             if phyAwake.count != start { return; }

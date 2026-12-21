@@ -8,6 +8,8 @@ use crate::native::low::*;
 use crate::source::{Source, Span};
 use std::collections::BTreeSet;
 
+pub(super) const RANGE_GRAIN: u64 = 16;
+
 /// The resource of a query membership in a read log.
 pub(super) const QUERY_MEMBERSHIP: u32 = u32::MAX - 1;
 
@@ -243,6 +245,7 @@ impl Gen<'_> {
             profile.caller = None;
         }
         self.fused_functions();
+        self.system_graphs();
         self.host_helpers();
         self.feedback_helpers();
         if self.module.world.dynamic {
@@ -876,7 +879,7 @@ impl Gen<'_> {
                     worker.unwrap(),
                     s,
                     e,
-                    self.u32(if claims.is_empty() { 16 } else { 48 }),
+                    self.u32(if claims.is_empty() { RANGE_GRAIN } else { 48 }),
                     raw_ctx,
                 ],
             );

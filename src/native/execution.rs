@@ -1,12 +1,14 @@
 //! Bind native execution choices after storage and publication planning.
 pub(super) mod fusion;
 pub(super) mod state_dispatch;
+mod systems;
 
 use super::low::Module;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Plan {
+    pub systems: BTreeMap<u32, systems::Graph>,
     pub parallel: BTreeMap<usize, fusion::Loop>,
     pub fusions: fusion::Fusions,
     pub state_dispatch: state_dispatch::StateDispatch,
@@ -49,6 +51,7 @@ impl Plan {
             }
         }
         Self {
+            systems: systems::plan(module, &fusions),
             parallel,
             fusions,
             state_dispatch: state_dispatch::StateDispatch::plan(module),
