@@ -81,7 +81,32 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Batches {
                     );
                 }
             }
-            run.count += 1;
+            if recipe.count > 1 && layout.size != 0 {
+                let stride = layout.size as usize;
+                let mut patches = Vec::new();
+                let mut leaves = Vec::new();
+                for column in &recipe.columns {
+                    let key = fields[column.input].0;
+                    let field = &layout.fields
+                        [layout.fields.binary_search_by_key(&key, |f| f.key).unwrap()];
+                    let SpawnInput::Constant(id) = recipe.inputs[column.input] else {
+                        unreachable!()
+                    };
+                    leaves.clear();
+                    encoder.scalar_layout(id, key.ty(), field.offset as usize, &mut leaves);
+                    patches.push((leaves[column.leaf], &column.bits));
+                }
+                run.bytes.resize(start + stride * recipe.count, 0);
+                let (first, rest) = run.bytes[start..].split_at_mut(stride);
+                crate::native::codegen::data::fill_rows(rest, stride, |index, bytes| {
+                    bytes.copy_from_slice(first);
+                    for &((offset, size), bits) in &patches {
+                        bytes[offset..offset + size]
+                            .copy_from_slice(&bits[index + 1].to_le_bytes()[..size]);
+                    }
+                });
+            }
+            run.count += recipe.count as u64;
         }
         if runs.iter().any(|run| run.count > 1) {
             batches.insert(index, runs);

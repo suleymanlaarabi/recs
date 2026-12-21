@@ -683,6 +683,45 @@ macro_rules! list_accessors {
     };
 }
 
+/// A repeated child of a deferred constructor.
+#[cfg(feature = "native")]
+pub(crate) struct SpawnDomain {
+    pub span: Span,
+    pub child: usize,
+    pub first_slot: u16,
+    pub first: Vec<u32>,
+    pub range: SpawnRange,
+    pub count: usize,
+}
+
+/// Independent inner loops share one child. Dependent bounds have one
+/// child per outer value, including empty ranges, in source order.
+#[cfg(feature = "native")]
+pub(crate) struct SpawnRange {
+    pub values: std::ops::Range<u32>,
+    pub children: Vec<SpawnRange>,
+}
+
+#[cfg(feature = "native")]
+impl SpawnRange {
+    pub fn visit(
+        &self,
+        indices: &mut Vec<u32>,
+        f: &mut impl FnMut(&[u32]) -> Option<()>,
+    ) -> Option<()> {
+        for (i, n) in self.values.clone().enumerate() {
+            indices.push(n);
+            match self.children.as_slice() {
+                [] => f(indices)?,
+                [shared] => shared.visit(indices, f)?,
+                children => children[i].visit(indices, f)?,
+            }
+            indices.pop();
+        }
+        Some(())
+    }
+}
+
 /// One scene loop nest. Only its first instance appears in the declarations.
 #[derive(Clone, Debug)]
 pub(crate) struct InstanceSet {
@@ -735,7 +774,7 @@ pub struct Ast<'source> {
     pub(crate) ui_bindings: Vec<(Symbol, Symbol, Symbol)>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]
-    pub(crate) spawn_constructors: Vec<DeclId>,
+    pub(crate) spawn_constructors: Vec<(DeclId, Vec<SpawnDomain>)>,
     pub(crate) expanded_ranges: Vec<Span>,
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,

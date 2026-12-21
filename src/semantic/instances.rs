@@ -126,6 +126,7 @@ impl Checker<'_, '_> {
                 declarations
             );
         }
+        self.iterations = iterations;
     }
 
     // Initial engine values have diagnostics that depend on their data.
@@ -307,7 +308,7 @@ impl Checker<'_, '_> {
         true
     }
 
-    fn scalars(&self, id: ConstantId, output: &mut Vec<u64>) -> bool {
+    pub(super) fn scalars(&self, id: ConstantId, output: &mut Vec<u64>) -> bool {
         output.push(match &self.hir.constants[id.index()] {
             Constant::Bool(value) => u64::from(*value),
             Constant::Int(value) => *value as u64,

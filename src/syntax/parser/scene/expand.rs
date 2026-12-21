@@ -5,6 +5,8 @@ use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 mod handlers;
 mod pairs;
 mod rows;
+#[cfg(feature = "native")]
+mod spawns;
 use handlers::HandlerOwner;
 
 const MAX_ITERATIONS: usize = 4_000_000;
@@ -58,6 +60,8 @@ struct Insertions {
 
 #[derive(Default)]
 struct Constructor {
+    #[cfg(feature = "native")]
+    domains: Vec<SpawnDomain>,
     params: Vec<Field>,
     args: Vec<ExprId>,
     statements: Vec<StmtId>,
@@ -235,7 +239,7 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
             let moved = original - self.ast.engine_start;
             #[cfg(feature = "native")]
-            for constructor in &mut self.ast.spawn_constructors {
+            for (constructor, _) in &mut self.ast.spawn_constructors {
                 *constructor = DeclId::from_index(constructor.index() - moved);
             }
             for track in &mut self.ast.tweens {
@@ -493,6 +497,9 @@ impl<T: TokenStream> Parser<'_, T> {
             if expansion.in_set {
                 let axis = self.shape_axis(expansion, value);
                 if axis != u16::MAX {
+                    if param.constant && expansion.constructor.is_some() {
+                        expansion.shape_axis = axis;
+                    }
                     expansion
                         .sources
                         .insert(name.symbol, (value, param.ty, axis));
@@ -1596,6 +1603,17 @@ impl<T: TokenStream> Parser<'_, T> {
                     let chosen = if value { then } else { otherwise };
                     self.items(expansion, entities, chosen, scope);
                 }
+                #[cfg(feature = "native")]
+                Item::Repeat(var, ..)
+                    if self.compact
+                        && !expansion.in_set
+                        && expansion.expand_loop_depth == 0
+                        && !self.expanded_ranges.contains(&var.span)
+                        && expansion
+                            .constructor
+                            .as_ref()
+                            .is_some_and(|c| c.params.is_empty())
+                        && self.spawn_domain(expansion, entities, item, scope) => {}
                 Item::Repeat(var, ..)
                     if self.compact
                         && !self.expanded_ranges.contains(&var.span)
@@ -2163,8 +2181,15 @@ impl<T: TokenStream> Parser<'_, T> {
         let root_name = root.name;
         // Short constructors are already cheaper to emit inline.
         #[cfg(feature = "native")]
-        let batch_candidate =
-            !self.partial && constructor.params.is_empty() && entities.len() >= 16;
+        let batch_candidate = !self.partial
+            && constructor.params.is_empty()
+            && (entities.len() >= 16 || !constructor.domains.is_empty());
+        #[cfg(feature = "native")]
+        if !batch_candidate {
+            self.ast
+                .expanded_ranges
+                .extend(constructor.domains.iter().map(|domain| domain.span));
+        }
         if entities.len() == 1 && constructor.params.is_empty() && constructor.statements.is_empty()
         {
             let entries = self.ast.entries.store(root.entries.iter().copied());
@@ -2231,9 +2256,10 @@ impl<T: TokenStream> Parser<'_, T> {
         });
         #[cfg(feature = "native")]
         if batch_candidate {
-            self.ast
-                .spawn_constructors
-                .push(DeclId::from_index(self.ast.declarations.len()));
+            self.ast.spawn_constructors.push((
+                DeclId::from_index(self.ast.declarations.len()),
+                constructor.domains,
+            ));
         }
         self.ast.declarations.push(Node {
             span,

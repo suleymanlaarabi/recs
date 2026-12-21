@@ -649,6 +649,16 @@ pub(crate) struct SpawnRecipe {
     pub site: ValueId,
     /// Each pair's target precedes its optional value, in entry order.
     pub inputs: Vec<SpawnInput>,
+    pub count: usize,
+    /// Only scalar leaves which change from the first payload are stored.
+    pub columns: Vec<SpawnColumn>,
+}
+
+#[cfg(feature = "native")]
+pub(crate) struct SpawnColumn {
+    pub input: usize,
+    pub leaf: usize,
+    pub bits: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]

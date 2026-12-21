@@ -105,6 +105,29 @@ impl<'a> Encoder<'a> {
         Some(())
     }
 
+    /// Match the scalar traversal in semantic::instances, including padding.
+    pub(super) fn scalar_layout(
+        &self,
+        id: ConstantId,
+        ty: Type,
+        base: usize,
+        leaves: &mut Vec<(usize, usize)>,
+    ) {
+        if let Constant::Record { owner, ref fields } = self.constants[id.index()] {
+            for (member, field) in self.records[owner.index()].clone().zip(fields.clone()) {
+                let offset = self.layouts.offsets[member as usize] as usize;
+                self.scalar_layout(
+                    self.fields[field as usize],
+                    self.types[member as usize],
+                    base + offset,
+                    leaves,
+                );
+            }
+        } else {
+            leaves.push((base, self.layouts.get(ty).size as usize));
+        }
+    }
+
     pub(super) fn write(&self, bytes: &mut [u8], id: ConstantId, ty: Type) {
         match &self.constants[id.index()] {
             Constant::Bool(value) => bytes[0] = u8::from(*value),

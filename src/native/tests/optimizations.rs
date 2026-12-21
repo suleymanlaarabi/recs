@@ -694,3 +694,121 @@ system Reset {
         assert_eq!(success(output), b"300 true\n300 true\n");
     }
 }
+
+#[test]
+fn baked_spawns_keep_triangular_ranges_compact() {
+    let text = r#"
+use engine;
+const LAYERS: u32 = 190;
+struct Tile(r: u32, c: u32, p: Vec3, shade: u32)
+const SHADES: [u32; 3] = [7, 11, 23];
+prefab TileNode(r: u32, c: u32, pos: Vec3, paint: u32) : Spatial {
+    Tile: {r, c, pos, paint}
+}
+prefab Stack : Spatial {
+    for row in 0..LAYERS {
+        for col in 0..(LAYERS - row as u32) {
+            TileNode(r: row as u32, c: col as u32, pos: {col as f32 * 0.5, row as f32, -1}, paint: SHADES[(row + col) % 3]) {}
+        }
+    }
+}
+system Init in Startup { spawn Stack {}; }
+system Check {
+    mut row = 0u32;
+    mut col = 0u32;
+    mut valid = true;
+    for t: Tile {
+        valid = valid && t.r == row && t.c == col && t.p.x == col as f32 * 0.5 && t.p.y == row as f32 && t.p.z == -1 && t.shade == SHADES[(row + col) % 3u32];
+        col += 1u32;
+        if col == LAYERS - row { col = 0u32; row += 1u32; }
+    }
+    println("{row} {col} {valid}");
+}
+"#;
+    let input = source(text);
+    let hir = crate::lower_compact(&input).unwrap();
+    let recipes = hir.spawn_batches.values().next().unwrap();
+    assert_eq!(recipes.len(), 2);
+    assert_eq!(recipes[1].count, 18145);
+    assert_eq!(recipes[1].columns.len(), 5);
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"190 0 true\n");
+    }
+}
+
+#[test]
+fn baked_spawns_preserve_shared_outer_loops_and_empty_rows() {
+    let text = r#"
+use engine;
+struct Item(value: u32)
+prefab Part(value: u32) : Spatial { Item: {value} }
+prefab Batch : Spatial {
+    for a in 1..4 {
+        for b in 0..5 {
+            for c in 0..(b as u32) {
+                Part(value: (100 * a + 10 * b + c) as u32) {}
+            }
+        }
+    }
+    for i in 0..16 { Part(value: i as u32) {} }
+}
+system Build in Startup { spawn Batch {}; }
+system Check {
+    mut n = 0u32;
+    for item: Item {
+        if n == 0u32 || n == 10u32 || n == 29u32 || n == 30u32 || n == 45u32 {
+            println("{item.value}");
+        }
+        n += 1u32;
+    }
+    println("{n}");
+}
+"#;
+    let hir = crate::lower_compact(&source(text)).unwrap();
+    let recipes = hir.spawn_batches.values().next().unwrap();
+    assert_eq!(
+        recipes.iter().map(|r| r.count).collect::<Vec<_>>(),
+        [1, 30, 16]
+    );
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"110\n210\n343\n0\n15\n46\n");
+    }
+}
+
+#[test]
+fn baked_spawns_retry_when_later_literals_do_not_fit() {
+    let text = r#"
+use engine;
+struct Item(value: u8)
+prefab Batch : Spatial {
+    for i in 230..260 { Spatial { Item: {i} } }
+}
+system Build in Startup { spawn Batch {}; }
+"#;
+    let input = source(text);
+    let diagnostics = crate::lower_compact(&input).err().unwrap();
+    assert!(diagnostics.iter().any(|d| d.code == "E307"));
+}
+
+#[test]
+fn baked_spawns_leave_runtime_inputs_dynamic() {
+    let text = r#"
+use engine;
+mut base = 1u32;
+struct Item(value: u32)
+prefab Batch : Spatial {
+    for i in 0..16 { Spatial { Item: {base + i as u32} } }
+}
+system Build in Startup { base = 10u32; spawn Batch {}; }
+system Check {
+    mut sum = 0u32;
+    for item: Item { sum += item.value; }
+    println("{sum}");
+}
+"#;
+    let hir = crate::lower_compact(&source(text)).unwrap();
+    assert!(hir.spawn_batches.is_empty());
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"280\n");
+    }
+}
