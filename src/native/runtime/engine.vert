@@ -12,20 +12,18 @@ struct Item {
 };
 layout(location = 0) in vec4 position;
 layout(location = 1) in vec4 surface_normal;
-layout(set = 0, binding = 0, std430) readonly buffer Leaves { Item leaves[]; };
-layout(set = 0, binding = 1, std430) readonly buffer Cells { Item cells[]; };
-layout(set = 0, binding = 2, std430) readonly buffer Visible { uint visible[]; };
-layout(set = 1, binding = 0, std140) uniform View {
+layout(binding = 0, std430) readonly buffer Leaves { Item leaves[]; };
+layout(binding = 1, std430) readonly buffer Cells { Item cells[]; };
+layout(binding = 2, std430) readonly buffer Visible { uint visible[]; };
+layout(binding = 3, std140) uniform View {
     mat4 projection_view;
     vec4 light_direction;
     vec4 light_color;
     vec4 eye_or_clear;
 };
-layout(set = 1, binding = 1, std140) uniform Draw {
+layout(push_constant) uniform Draw {
     uint first_leaf, leaf_count, first_visible, box;
-#if LOCAL
     uvec2 layers;
-#endif
 };
 
 #if CACHE

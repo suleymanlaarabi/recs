@@ -228,7 +228,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 
 ## 10. Retained Window UI (`use ui;`)
 
-Native deps: SDL3 GPU, PangoCairo (text), Cairo (icons), GdkPixbuf (images), Linux `atk`/`atk-bridge-2.0` (AT-SPI). Omitted if only `use engine;`. Layout rules: [rfc-ui.md#5-values-and-box-model](../rfc-ui.md#5-values-and-box-model).
+Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors (rendering, loaded when the first window opens), PangoCairo (text), Cairo (icons), GdkPixbuf (images), Linux `atk`/`atk-bridge-2.0` (AT-SPI). Omitted if only `use engine;`. Layout rules: [rfc-ui.md#5-values-and-box-model](../rfc-ui.md#5-values-and-box-model).
 
 - **Nodes & Tree**: `Root` (direct `Window` child, fills viewport w/ theme canvas; `#00000000` for 3D overlay; missing window link = inactive). Containers: `Node`, `Column`, `Row`, `Stack`, `Panel` (decorated column + `actions` slot). Leaves: `Text`, `Heading` (`Title`/`Section`), `Image` (`source` relative to entry file; `fit`: `Contain`/`Cover`/`Fill`/`Native`; missing = 0 size), `Icon` (Lucide `name: IconName`, `size` default 20, inherits foreground, `IconName.None` empty; tree-shaken unless int cast), `Badge` (`Neutral`/`Success`/`Warning`/`Danger`), `Progress`, `Separator`.
   - Ops: `reorder(child, idx)` (0-based, clamped), `despawn_tree(root)` (queues published descendants before parent).

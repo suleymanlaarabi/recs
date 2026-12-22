@@ -1,10 +1,10 @@
 #version 450
 layout(location = 0) out vec4 pixel;
-layout(set = 2, binding = 0) uniform sampler2D source;
+layout(binding = 12) uniform sampler2D source;
 #if COMPOSE
-layout(set = 2, binding = 1) uniform sampler2D blurred_glow;
+layout(binding = 13) uniform sampler2D blurred_glow;
 #endif
-layout(set = 3, binding = 0, std140) uniform Output {
+layout(binding = 5, std140) uniform Output {
     vec4 target; // Inverse width and height, pixel origin.
     vec4 filter_options; // Pixel step x/y, encode.
 };

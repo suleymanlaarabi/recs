@@ -18,9 +18,7 @@ typedef struct {
 typedef struct { unsigned left, top, right, bottom; } eng_light_rect;
 
 typedef struct {
-    SDL_GPUBuffer *tiles, *lights;
-    SDL_GPUTransferBuffer *tile_transfer, *light_transfer;
-    uint32_t tile_capacity;
+    gpu_slice tiles, lights;
     unsigned count, columns, beam_count;
     eng_local_light beams[4];
     uint64_t version, layers;
@@ -31,9 +29,9 @@ typedef struct {
 } eng_view_lights;
 
 typedef struct {
-    SDL_GPUTexture *texture;
+    gpu_image *texture;
     eng_visibility visibility;
-    SDL_GPUTexture *stationary;
+    gpu_image *stationary;
     uint64_t stationary_version;
     bool mirrored;
     float matrix[16];
@@ -48,27 +46,21 @@ typedef struct {
     float world_texels[4];
 } eng_shadow_uniforms;
 
-static SDL_GPUSampler *eng_shadow_sampler;
-
 #if ENG_BLOOM_LAYOUT
 typedef struct {
-    SDL_GPUTexture *scene, *depth, *emission, *quarter, *eighth, *scratch;
+    gpu_image *scene, *depth, *emission, *quarter, *eighth, *scratch;
     uint32_t width, height;
 } eng_glow_targets;
-
-static SDL_GPUSampler *eng_glow_sampler;
 #endif
 
 typedef struct {
-    SDL_GPUTexture *surface, *depth;
-    SDL_GPUSampler *nearest;
+    gpu_image *surface, *depth;
     uint64_t partition, layers;
     uint32_t width, height;
     float matrix[16];
     bool ready, active, mirrored, indirect_view;
-    SDL_GPUComputePipeline *reduce, *cull;
-    SDL_GPUBuffer *pyramid, *rows, *visible, *indirect;
-    SDL_GPUTransferBuffer *reset;
+    gpu_slice pyramid, rows, visible, indirect;
+    VkDrawIndexedIndirectCommand *reset;
     eng_draw *draws;
     uint32_t draw_count, count, moving, occluders;
 } eng_static_view;
@@ -255,15 +247,11 @@ static void eng_collect_lights(eng_light_selection *selection)
 
 static void eng_release_view_lights(eng_view_lights *local)
 {
-    if (!local->tiles)
-        return;
-    SDL_ReleaseGPUBuffer(eng_device, local->tiles);
-    SDL_ReleaseGPUBuffer(eng_device, local->lights);
-    SDL_ReleaseGPUTransferBuffer(eng_device, local->tile_transfer);
-    SDL_ReleaseGPUTransferBuffer(eng_device, local->light_transfer);
+    gpu_retire(&local->tiles);
+    gpu_retire(&local->lights);
 }
 
-static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view *view, eng_view_lights *local)
+static unsigned eng_prepare_local(const eng_view *view, eng_view_lights *local)
 {
     if (local->version == eng_local_version && local->layers == view->rect.layers
         && local->width == view->width && local->height == view->height
@@ -292,27 +280,13 @@ static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view
     if (bytes > UINT32_MAX)
         eng_error("view light tiles exceed GPU buffer capacity");
     local->columns = columns;
-    if (!local->lights) {
-        local->lights = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, (ENG_VIEW_LIGHTS * sizeof(eng_gpu_light)));
-        local->light_transfer = eng_new_transfer((ENG_VIEW_LIGHTS * sizeof(eng_gpu_light)));
-    }
-    if (local->tile_capacity < bytes) {
-        if (local->tiles) {
-            SDL_ReleaseGPUBuffer(eng_device, local->tiles);
-            SDL_ReleaseGPUTransferBuffer(eng_device, local->tile_transfer);
-        }
-        local->tile_capacity = (uint32_t)bytes;
-        local->tiles = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, (uint32_t)bytes);
-        local->tile_transfer = eng_new_transfer((uint32_t)bytes);
-    }
-
-    // Tile construction reads and updates entries many times. Transfer
+    // Tile construction reads and updates entries many times. Mapped
     // memory may be write-combined and is used only for the final copy.
     eng_tile_scratch = eng_reserve(eng_tile_scratch, &eng_tile_scratch_capacity,
                                   (size_t)bytes / sizeof(*eng_tile_scratch), sizeof(*eng_tile_scratch));
     uint32_t *tiles = eng_tile_scratch;
     memset(tiles, 0, (size_t)bytes);
-    eng_gpu_light *records = eng_map(local->light_transfer);
+    eng_gpu_light *records = gpu_rewrite(&local->lights, selection.count * sizeof(*records));
     for (unsigned i = 0; i < selection.count; ++i) {
         const eng_local_light light = selection.candidates[i].light;
         const eng_light_rect rect = eng_light_tiles(view, &frustum, light);
@@ -348,40 +322,8 @@ static unsigned eng_prepare_local(SDL_GPUCommandBuffer *commands, const eng_view
             light.blend_scale, 0,
         };
     }
-    memcpy(eng_map(local->tile_transfer), tiles, (size_t)bytes);
-    SDL_UnmapGPUTransferBuffer(eng_device, local->tile_transfer);
-    const uint32_t light_bytes = selection.count * sizeof(*records);
-    SDL_UnmapGPUTransferBuffer(eng_device, local->light_transfer);
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    eng_copy(pass, local->tile_transfer, 0, local->tiles, (uint32_t)bytes, true);
-    eng_copy(pass, local->light_transfer, 0, local->lights, light_bytes, true);
-    SDL_EndGPUCopyPass(pass);
+    memcpy(gpu_rewrite(&local->tiles, (size_t)bytes), tiles, (size_t)bytes);
     return selection.count;
-}
-
-static SDL_GPUTexture *eng_effect_texture(SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
-                                          uint32_t width, uint32_t height)
-{
-    SDL_GPUTexture *texture = SDL_CreateGPUTexture(eng_device, &(SDL_GPUTextureCreateInfo){
-        .type = SDL_GPU_TEXTURETYPE_2D, .format = format, .usage = usage,
-        .width = width, .height = height, .layer_count_or_depth = 1, .num_levels = 1,
-    });
-    if (!texture)
-        eng_sdl_error("cannot create engine effect texture");
-    return texture;
-}
-
-static SDL_GPUSampler *eng_effect_sampler(SDL_GPUFilter filter, bool compare)
-{
-    SDL_GPUSampler *sampler = SDL_CreateGPUSampler(eng_device, &(SDL_GPUSamplerCreateInfo){
-        .min_filter = filter, .mag_filter = filter, .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-        .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-        .enable_compare = compare, .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
-    });
-    if (!sampler)
-        eng_sdl_error("cannot create engine effect sampler");
-    return sampler;
 }
 
 static float eng_effect_dot(eng_vec a, eng_vec b)
@@ -455,30 +397,24 @@ static bool eng_shadow_casters_changed(uint64_t version, uint64_t layers, const 
     return false;
 }
 
-static void eng_shadow_pass(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
-    const eng_visibility *visibility, const float *matrix, bool mirrored, bool load)
+static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility,
+    const float *matrix, bool mirrored, bool load)
 {
-    SDL_GPUDepthStencilTargetInfo depth = {
-        .texture = target, .clear_depth = 1, .load_op = load ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
-        .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
-        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = !load,
-    };
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, NULL, 0, &depth);
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_D16_UNORM, mirrored, ENG_DEPTH_PASS));
-    eng_bind_geometry(pass);
+    gpu_begin_pass(NULL, 0, &(gpu_target){.image = image, .load = load ? GPU_LOAD : GPU_CLEAR, .clear = {1}});
+    eng_bind_pipeline(ENG_DEPTH_PASS, false, !mirrored);
+    eng_bind_geometry();
     // Keep the vertex uniform layout shared with the geometry pass.
     eng_uniforms uniforms = {0};
     memcpy(uniforms.matrix, matrix, sizeof(uniforms.matrix));
-    SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof(uniforms));
-    eng_draw_view(commands, pass, visibility, 0, false);
-    SDL_EndGPURenderPass(pass);
+    gpu_uniform(GPU_VIEW, &uniforms, sizeof(uniforms));
+    eng_draw_view(visibility, false);
+    gpu_end_pass();
 }
 
 // Restore the union of old and new caster footprints before drawing movers.
 // Adjacent tiles share a copy. A changed projection or missed revision needs
 // the whole base image, as do dense changes where splitting loses bandwidth.
-static void eng_restore_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map,
-                               uint32_t size, float focal, bool incremental)
+static void eng_restore_shadow(eng_shadow_map *map, uint32_t size, float focal, bool incremental)
 {
     enum { grid = 16 };
     const unsigned tile = size / grid;
@@ -502,29 +438,38 @@ static void eng_restore_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *m
         for (unsigned j = 0; j < grid; ++j) touched += __builtin_popcount(rows[j]);
         if (touched > grid * grid / 2) incremental = false;
     }
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
-    if (!incremental) {
-        SDL_CopyGPUTextureToTexture(copy, &(SDL_GPUTextureLocation){.texture = map->stationary},
-            &(SDL_GPUTextureLocation){.texture = map->texture}, size, size, 1, true);
-    } else {
-        for (unsigned j = 0; j < grid; ++j) {
-            while (rows[j]) {
-                const unsigned start = __builtin_ctz(rows[j]);
-                const unsigned width = __builtin_ctz(~(rows[j] >> start));
-                const uint32_t mask = ((1u << width) - 1) << start;
-                unsigned end = j;
-                while (end < grid && (rows[end] & mask) == mask) rows[end++] &= ~mask;
-                SDL_GPUTextureLocation src = {.texture = map->stationary, .x = start*tile, .y = j*tile};
-                SDL_GPUTextureLocation dst = src;
-                dst.texture = map->texture;
-                SDL_CopyGPUTextureToTexture(copy, &src, &dst, width*tile, (end-j)*tile, 1, false);
-            }
+    // Disjoint rectangles of tiles. Every one covers at least one tile.
+    VkImageCopy regions[grid * grid];
+    uint32_t count = 0;
+    if (!incremental)
+        for (unsigned j = 0; j < grid; ++j) rows[j] = (1u << grid) - 1;
+    for (unsigned j = 0; j < grid; ++j) {
+        while (rows[j]) {
+            const unsigned start = __builtin_ctz(rows[j]);
+            const unsigned width = __builtin_ctz(~(rows[j] >> start));
+            const uint32_t mask = ((1u << width) - 1) << start;
+            unsigned end = j;
+            while (end < grid && (rows[end] & mask) == mask) rows[end++] &= ~mask;
+            const VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            const VkOffset3D offset = {(int32_t)(start*tile), (int32_t)(j*tile), 0};
+            regions[count++] = (VkImageCopy){layer, offset, layer, offset, {width*tile, (end-j)*tile, 1}};
         }
     }
-    SDL_EndGPUCopyPass(copy);
+    if (!count) return;
+    gpu_transition(map->stationary, GPU_COPY_SOURCE, false);
+    gpu_transition(map->texture, GPU_COPY_TARGET, !incremental);
+    gpu_flush_barriers();
+    vkCmdCopyImage(gpu.commands, map->stationary->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   map->texture->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
 }
 
-static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *map, const eng_frustum *frustum,
+static gpu_image *eng_new_shadow(uint32_t size)
+{
+    return gpu_new_image(VK_FORMAT_D16_UNORM, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, size, size);
+}
+
+static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
     const float *matrix, float focal, uint64_t layers, uint32_t size, bool mirrored)
 {
     const bool aligned = map->texture && map->layers == layers && map->mirrored == mirrored
@@ -534,8 +479,7 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
         return;
     }
     if (!map->texture)
-        map->texture = eng_effect_texture(SDL_GPU_TEXTUREFORMAT_D16_UNORM,
-            SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
+        map->texture = eng_new_shadow(size);
     memcpy(map->matrix, matrix, sizeof(map->matrix));
     map->layers = layers;
     const bool incremental = ENG_HIERARCHY && aligned && map->stationary
@@ -550,23 +494,22 @@ static void eng_render_shadow(SDL_GPUCommandBuffer *commands, eng_shadow_map *ma
     if ((aligned || map->stationary) && size >= 1024 && eng_mobile_count && eng_mobile_count < eng_instance_count / 2) {
         if (!aligned || !map->stationary || map->stationary_version != eng_stationary_version) {
             if (!map->stationary)
-                map->stationary = eng_effect_texture(SDL_GPU_TEXTUREFORMAT_D16_UNORM,
-                    SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
-            eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, ENG_STATIONARY);
-            eng_shadow_pass(commands, map->stationary, &map->visibility, matrix, mirrored, false);
+                map->stationary = eng_new_shadow(size);
+            eng_cull_geometry(frustum, focal, layers, &map->visibility, ENG_STATIONARY);
+            eng_shadow_pass(map->stationary, &map->visibility, matrix, mirrored, false);
             map->stationary_version = eng_stationary_version;
         }
-        eng_restore_shadow(commands, map, size, focal, incremental);
+        eng_restore_shadow(map, size, focal, incremental);
         selection = ENG_MOBILE;
     } else {
         map->stationary_version = 0;
     }
     }
-    eng_cull_geometry(commands, frustum, focal, layers, &map->visibility, selection);
-    eng_shadow_pass(commands, map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE);
+    eng_cull_geometry(frustum, focal, layers, &map->visibility, selection);
+    eng_shadow_pass(map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE);
 }
 
-static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *view,
+static bool eng_prepare_shadows(const eng_view *view,
                                 eng_effect_view *effects, bool mirrored)
 {
     eng_shadow_uniforms *shadow = &effects->shadow;
@@ -583,7 +526,7 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
             const uint32_t size = i == 0 ? 1088 : 2176;
             eng_frustum frustum = {0};
             eng_sun_projection(view, starts[i], ends[i], size, &frustum, shadow->matrices[i]);
-            eng_render_shadow(commands, &effects->maps[i], &frustum, shadow->matrices[i],
+            eng_render_shadow(&effects->maps[i], &frustum, shadow->matrices[i],
                               size / (2 * frustum.half_width), layers, size, mirrored);
             shadow->enabled[i] = 1;
             shadow->world_texels[i] = 2 * frustum.half_width / size;
@@ -611,29 +554,28 @@ static bool eng_prepare_shadows(SDL_GPUCommandBuffer *commands, const eng_view *
         const eng_frustum frustum = eng_view_frustum(&next);
         const unsigned slot = i + 2;
         memcpy(shadow->matrices[slot], next.uniforms.matrix, sizeof(next.uniforms.matrix));
-        eng_render_shadow(commands, &effects->maps[slot], &frustum, shadow->matrices[slot],
+        eng_render_shadow(&effects->maps[slot], &frustum, shadow->matrices[slot],
                           next.focal_y * 256, light->layers, 512, mirrored);
         shadow->enabled[slot] = 1;
         shadow->world_texels[slot] = 2 / (512 * next.focal_y);
     }
     }
     const bool active = shadow->enabled[0] + shadow->enabled[1] + shadow->enabled[2] + shadow->enabled[3] > 0;
-    if (active && !eng_shadow_sampler)
-        eng_shadow_sampler = eng_effect_sampler(SDL_GPU_FILTER_LINEAR, true);
+    for (unsigned i = 0; i < 4; ++i)
+        if (shadow->enabled[i] > 0)
+            gpu_transition(effects->maps[i].texture, GPU_SAMPLED, false);
     return active;
 }
 
 #if ENG_BLOOM_LAYOUT
 static void eng_release_glow(eng_glow_targets *glow)
 {
-    if (!glow->scene)
-        return;
-    SDL_ReleaseGPUTexture(eng_device, glow->scene);
-    SDL_ReleaseGPUTexture(eng_device, glow->depth);
-    SDL_ReleaseGPUTexture(eng_device, glow->emission);
-    SDL_ReleaseGPUTexture(eng_device, glow->quarter);
-    SDL_ReleaseGPUTexture(eng_device, glow->eighth);
-    SDL_ReleaseGPUTexture(eng_device, glow->scratch);
+    gpu_retire_image(&glow->scene);
+    gpu_retire_image(&glow->depth);
+    gpu_retire_image(&glow->emission);
+    gpu_retire_image(&glow->quarter);
+    gpu_retire_image(&glow->eighth);
+    gpu_retire_image(&glow->scratch);
 }
 
 static void eng_prepare_glow(eng_glow_targets *glow, uint32_t width, uint32_t height)
@@ -641,42 +583,32 @@ static void eng_prepare_glow(eng_glow_targets *glow, uint32_t width, uint32_t he
     if (glow->width == width && glow->height == height)
         return;
     eng_release_glow(glow);
-    const SDL_GPUTextureUsageFlags color = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    if (!eng_glow_sampler) {
-        eng_glow_sampler = eng_effect_sampler(SDL_GPU_FILTER_LINEAR, false);
-        eng_glow_format = SDL_GPUTextureSupportsFormat(eng_device, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT,
-            SDL_GPU_TEXTURETYPE_2D, color) ? SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT : SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-    }
+    const VkImageUsageFlags color = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    const VkFormat format = gpu.glow_format;
     *glow = (eng_glow_targets){
         .width = width, .height = height,
-        .scene = eng_effect_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, color, width, height),
-        .depth = eng_effect_texture(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                                    width, height),
-        .emission = eng_effect_texture(eng_glow_format, color, width, height),
-        .quarter = eng_effect_texture(eng_glow_format, color, (width + 3) / 4, (height + 3) / 4),
-        .eighth = eng_effect_texture(eng_glow_format, color, (width + 7) / 8, (height + 7) / 8),
-        .scratch = eng_effect_texture(eng_glow_format, color, (width + 7) / 8, (height + 7) / 8),
+        .scene = gpu_new_image(ENG_SCENE_FORMAT, color, width, height),
+        .depth = gpu_new_image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height),
+        .emission = gpu_new_image(format, color, width, height),
+        .quarter = gpu_new_image(format, color, (width + 3) / 4, (height + 3) / 4),
+        .eighth = gpu_new_image(format, color, (width + 7) / 8, (height + 7) / 8),
+        .scratch = gpu_new_image(format, color, (width + 7) / 8, (height + 7) / 8),
     };
 }
 #endif
 
-static SDL_GPUSampler *eng_beam_sampler;
-
 // One depth-clipped additive pass per view. Reuse the tiled light bounds.
-static void eng_beams(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo target,
-    SDL_GPUTexture *depth, const eng_view *view, const eng_view_lights *local,
-    uint32_t x, uint32_t y, bool encode, SDL_GPUTextureFormat format)
+static void eng_beams(gpu_target target, gpu_image *depth, const eng_view *view, const eng_view_lights *local,
+    uint32_t x, uint32_t y, bool encode, bool offscreen)
 {
     if (!local->beam_count) return;
-    if (!eng_beam_sampler)
-        eng_beam_sampler = eng_effect_sampler(SDL_GPU_FILTER_NEAREST, false);
-    target.load_op = SDL_GPU_LOADOP_LOAD;
-    target.cycle = false;
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, false, ENG_BEAM));
-    SDL_BindGPUFragmentSamplers(pass, 0, (SDL_GPUTextureSamplerBinding[]){{depth,eng_beam_sampler}}, 1);
+    target.load = GPU_LOAD;
+    gpu_transition(depth, GPU_SAMPLED, false);
+    gpu_begin_pass(&target, 1, NULL);
+    eng_bind_pipeline(ENG_BEAM, offscreen, false);
+    gpu_bind_image(GPU_TEXTURE, depth);
     const int w = view->width, h = view->height;
-    SDL_SetGPUViewport(pass, &(SDL_GPUViewport){x,y,w,h,0,1});
+    gpu_viewport(x, y, view->width, view->height);
     const eng_frustum f = eng_view_frustum(view);
     const float *m = f.matrix;
     for (unsigned i=0; i<local->beam_count; ++i) {
@@ -686,7 +618,7 @@ static void eng_beams(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo tar
         const int right = SDL_min(w,(int)(rect.right+1)*ENG_TILE);
         const int bottom = SDL_min(h,(int)(rect.bottom+1)*ENG_TILE);
         if (right <= left || bottom <= top) continue;
-        SDL_SetGPUScissor(pass, &(SDL_Rect){x+left,y+top,right-left,bottom-top});
+        gpu_scissor(x+left, y+top, right-left, bottom-top);
         const float data[] = {
             m[0]/view->focal_x,m[1]/view->focal_x,m[2]/view->focal_x,view->lens.near,
             m[4]/view->focal_y,m[5]/view->focal_y,m[6]/view->focal_y,view->lens.far,
@@ -696,10 +628,10 @@ static void eng_beams(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo tar
             l.color[0]*l.volume,l.color[1]*l.volume,l.color[2]*l.volume,encode,
             x,y,1.f/w,1.f/h
         };
-        SDL_PushGPUFragmentUniformData(commands,0,data,sizeof(data));
-        SDL_DrawGPUPrimitives(pass,3,1,0,0);
+        gpu_uniform(GPU_OUTPUT, data, sizeof(data));
+        gpu_draw(3, 1);
     }
-    SDL_EndGPURenderPass(pass);
+    gpu_end_pass();
 }
 
 static void eng_release_effects(eng_effect_view *effects)
@@ -711,12 +643,8 @@ static void eng_release_effects(eng_effect_view *effects)
     }
     if (ENG_EFFECTS & 2) {
     for (unsigned i = 0; i < 4; ++i) {
-        if (effects->maps[i].texture)
-            SDL_ReleaseGPUTexture(eng_device, effects->maps[i].texture);
-        if (ENG_HIERARCHY) {
-        if (effects->maps[i].stationary)
-            SDL_ReleaseGPUTexture(eng_device, effects->maps[i].stationary);
-        }
+        gpu_retire_image(&effects->maps[i].texture);
+        gpu_retire_image(&effects->maps[i].stationary);
         eng_release_visibility(&effects->maps[i].visibility);
     }
     }
@@ -727,22 +655,6 @@ static void eng_release_effects(eng_effect_view *effects)
     }
 #endif
     free(effects);
-}
-
-static void eng_release_effect_resources(void)
-{
-    if (ENG_EFFECTS & 1) {
-    if (eng_beam_sampler) SDL_ReleaseGPUSampler(eng_device, eng_beam_sampler);
-    free(eng_tile_scratch);
-    }
-    if (ENG_EFFECTS & 2) {
-    if (eng_shadow_sampler)
-        SDL_ReleaseGPUSampler(eng_device, eng_shadow_sampler);
-    }
-#if ENG_BLOOM_LAYOUT
-    if (eng_glow_sampler)
-        SDL_ReleaseGPUSampler(eng_device, eng_glow_sampler);
-#endif
 }
 
 static eng_effect_view *eng_view_effects(eng_visibility *visibility, const eng_view *view)
@@ -761,16 +673,16 @@ static eng_effect_view *eng_view_effects(eng_visibility *visibility, const eng_v
     return visibility->effects;
 }
 
-static unsigned eng_prepare_effects(SDL_GPUCommandBuffer *commands, const eng_view *view,
+static unsigned eng_prepare_effects(const eng_view *view,
     const eng_visibility *visibility, eng_effect_view *effects, bool mirrored)
 {
     unsigned features = 0;
     if (ENG_EFFECTS & 1) {
-    if (eng_prepare_local(commands, view, &effects->local))
+    if (eng_prepare_local(view, &effects->local))
         features |= ENG_LOCAL_LIGHTS;
     }
     if (ENG_EFFECTS & 2) {
-    if (eng_prepare_shadows(commands, view, effects, mirrored))
+    if (eng_prepare_shadows(view, effects, mirrored))
         features |= ENG_SHADOWS;
     }
 #if ENG_BLOOM_LAYOUT
@@ -780,7 +692,7 @@ static unsigned eng_prepare_effects(SDL_GPUCommandBuffer *commands, const eng_vi
     return features;
 }
 
-static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_view *view,
+static void eng_bind_effects(const eng_view *view,
     const eng_effect_view *effects, unsigned features, uint32_t x, uint32_t y, bool encode)
 {
     float output[12] = {encode, 0, (float)x, (float)y};
@@ -788,29 +700,27 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
     if (features & ENG_LOCAL_LIGHTS) {
         const eng_view_lights *local = &effects->local;
         output[1] = (float)local->columns;
-        SDL_BindGPUFragmentStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){local->tiles, local->lights}, 2);
+        gpu_bind(GPU_TILES, local->tiles);
+        gpu_bind(GPU_LIGHTS, local->lights);
     }
     }
     if (ENG_EFFECTS & 2) {
     if (features & ENG_SHADOWS) {
-        SDL_GPUTexture *fallback = NULL;
+        const gpu_image *fallback = NULL;
         for (unsigned i = 0; i < 4 && !fallback; ++i)
             if (effects->shadow.enabled[i] > 0)
                 fallback = effects->maps[i].texture;
-        SDL_GPUTextureSamplerBinding bindings[4];
         for (unsigned i = 0; i < 4; ++i)
-            bindings[i] = (SDL_GPUTextureSamplerBinding){
-                effects->shadow.enabled[i] > 0 ? effects->maps[i].texture : fallback, eng_shadow_sampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
-        SDL_PushGPUFragmentUniformData(commands, 1, &effects->shadow, sizeof(effects->shadow));
+            gpu_bind_image(GPU_SHADOW_MAPS + i, effects->shadow.enabled[i] > 0 ? effects->maps[i].texture : fallback);
+        gpu_uniform(GPU_SHADOWS, &effects->shadow, sizeof(effects->shadow));
     }
     }
     if (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS)) {
         memcpy(output + 4, view->uniforms.light_direction, sizeof(view->uniforms.light_direction));
         memcpy(output + 8, view->uniforms.light_color, sizeof(view->uniforms.light_color));
-        SDL_PushGPUFragmentUniformData(commands, 0, output, sizeof(output));
+        gpu_uniform(GPU_OUTPUT, output, sizeof(output));
     } else {
-        SDL_PushGPUFragmentUniformData(commands, 0, output, 4 * sizeof(*output));
+        gpu_uniform(GPU_OUTPUT, output, 4 * sizeof(*output));
     }
 }
 
@@ -818,85 +728,79 @@ static void eng_bind_effects(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *
 
 /* Surface rendering. */
 #if ENG_BLOOM_LAYOUT
-static void eng_post(SDL_GPUCommandBuffer *commands, const SDL_GPUColorTargetInfo *target,
-    SDL_GPUTexture *const *sources, unsigned count, unsigned mode, SDL_GPUTextureFormat format,
+static void eng_post(const gpu_target *target, gpu_image *const *sources, unsigned count, unsigned mode,
     uint32_t x, uint32_t y, uint32_t width, uint32_t height, float dx, float dy, bool encode)
 {
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, target, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, false, mode));
-    SDL_GPUTextureSamplerBinding bindings[2];
     for (unsigned i = 0; i < count; ++i)
-        bindings[i] = (SDL_GPUTextureSamplerBinding){sources[i], eng_glow_sampler};
-    SDL_BindGPUFragmentSamplers(pass, 0, bindings, count);
-    SDL_SetGPUViewport(pass, &(SDL_GPUViewport){(float)x, (float)y, (float)width, (float)height, 0, 1});
-    SDL_SetGPUScissor(pass, &(SDL_Rect){(int)x, (int)y, (int)width, (int)height});
+        gpu_transition(sources[i], GPU_SAMPLED, false);
+    gpu_begin_pass(target, 1, NULL);
+    eng_bind_pipeline(mode, false, false);
+    for (unsigned i = 0; i < count; ++i)
+        gpu_bind_image(GPU_TEXTURE + i, sources[i]);
+    gpu_viewport(x, y, width, height);
+    gpu_scissor(x, y, width, height);
     const float constants[8] = {1.0f / width, 1.0f / height, (float)x, (float)y, dx, dy, encode, 0};
-    SDL_PushGPUFragmentUniformData(commands, 0, constants, sizeof(constants));
-    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(pass);
+    gpu_uniform(GPU_OUTPUT, constants, sizeof(constants));
+    gpu_draw(3, 1);
+    gpu_end_pass();
 }
 
-static void eng_filter_glow(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target, SDL_GPUTexture *source,
-    unsigned mode, uint32_t width, uint32_t height, float dx, float dy)
+static void eng_filter_glow(gpu_image *target, gpu_image *source, unsigned mode, float dx, float dy)
 {
-    const SDL_GPUColorTargetInfo color = {.texture = target, .load_op = SDL_GPU_LOADOP_DONT_CARE,
-        .store_op = SDL_GPU_STOREOP_STORE, .cycle = true};
-    eng_post(commands, &color, &source, 1, mode, eng_glow_format, 0, 0, width, height, dx, dy, false);
+    eng_post(&(gpu_target){.image = target, .load = GPU_OVERWRITE}, &source, 1, mode,
+             0, 0, target->width, target->height, dx, dy, false);
 }
 
-static void eng_render_bloom_view(SDL_GPUCommandBuffer *commands, const SDL_GPUColorTargetInfo *surface,
-    const eng_view *view, const eng_visibility *visibility, eng_effect_view *effects, unsigned features,
-    uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-    float red, float green, float blue, SDL_GPUTextureFormat format, bool mirrored, bool encode)
+static void eng_render_bloom_view(const gpu_target *surface, const eng_view *view,
+    const eng_visibility *visibility, eng_effect_view *effects, unsigned features,
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height, const float *clear, bool mirrored, bool encode)
 {
     eng_glow_targets *glow = &effects->glow;
     eng_prepare_glow(glow, width, height);
-    SDL_GPUColorTargetInfo targets[] = {
-        {.texture = glow->scene, .load_op = SDL_GPU_LOADOP_CLEAR,
-         .store_op = SDL_GPU_STOREOP_STORE, .clear_color = {red, green, blue, 1}, .cycle = true},
-        {.texture = glow->emission, .load_op = SDL_GPU_LOADOP_CLEAR,
-         .store_op = SDL_GPU_STOREOP_STORE, .cycle = true},
+    const gpu_target targets[] = {
+        {.image = glow->scene, .load = GPU_CLEAR, .clear = {clear[0], clear[1], clear[2], 1}},
+        {.image = glow->emission, .load = GPU_CLEAR},
     };
-    SDL_GPUDepthStencilTargetInfo depth = {
-        .texture = glow->depth, .clear_depth = 0, .load_op = SDL_GPU_LOADOP_CLEAR,
-        .store_op = SDL_GPU_STOREOP_DONT_CARE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
-        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true,
-    };
+    gpu_target depth = {.image = glow->depth, .load = GPU_CLEAR, .transient = true};
     if (ENG_EFFECTS & 1) {
-    if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
+    if (effects->local.beam_count) depth.transient = false;
     }
     if (ENG_EFFECTS & 56) {
-    if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
+    if (eng_has_surfaces()) depth.transient = false;
     }
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, targets, 2, &depth);
+    if (ENG_PERSISTENT) {
+    if (effects->fixed.active) {
+        gpu_transition(effects->fixed.surface, GPU_SAMPLED, false);
+        gpu_transition(effects->fixed.depth, GPU_SAMPLED, false);
+    }
+    }
+    gpu_begin_pass(targets, 2, &depth);
     if (ENG_PERSISTENT) {
     if (effects->fixed.active)
-        eng_relight(commands, pass, view, effects, features);
+        eng_relight(view, effects, features);
     }
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, mirrored, features));
-    eng_bind_geometry(pass);
-    eng_bind_effects(commands, pass, view, effects, features, 0, 0, false);
-    SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-    if ((ENG_PERSISTENT) && (effects->fixed.indirect_view))
-        eng_draw_indirect(commands, pass, &effects->fixed);
+    eng_bind_pipeline(features, false, !mirrored);
+    eng_bind_geometry();
+    eng_bind_effects(view, effects, features, 0, 0, false);
+    gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
+    if (ENG_PERSISTENT && effects->fixed.indirect_view)
+        eng_draw_indirect(&effects->fixed);
     if (!ENG_PERSISTENT || !effects->fixed.indirect_view || eng_scene.set_count)
-        eng_draw_view(commands, pass, visibility, features, !mirrored);
-    SDL_EndGPURenderPass(pass);
+        eng_draw_view(visibility, !mirrored);
+    gpu_end_pass();
     if (ENG_EFFECTS & 56) {
-    eng_surfaces(commands, targets[0], glow->depth, view, effects, features, 0, 0, false,
-                 SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
+    eng_surfaces(targets[0], glow->depth, view, effects, features, 0, 0, false, true);
     }
-
     if (ENG_EFFECTS & 1) {
-    eng_beams(commands, targets[0], glow->depth, view, &effects->local, 0, 0, false, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
+    eng_beams(targets[0], glow->depth, view, &effects->local, 0, 0, false, true);
     }
-    const uint32_t qw = (width + 3) / 4, qh = (height + 3) / 4;
-    const uint32_t ew = (width + 7) / 8, eh = (height + 7) / 8;
-    eng_filter_glow(commands, glow->quarter, glow->emission, ENG_DOWNSAMPLE, qw, qh, 1.0f / width, 1.0f / height);
-    eng_filter_glow(commands, glow->eighth, glow->quarter, ENG_DOWNSAMPLE, ew, eh, 0.5f / qw, 0.5f / qh);
-    eng_filter_glow(commands, glow->scratch, glow->eighth, ENG_BLUR, ew, eh, 1.0f / ew, 0);
-    eng_filter_glow(commands, glow->eighth, glow->scratch, ENG_BLUR, ew, eh, 0, 1.0f / eh);
-    SDL_GPUTexture *sources[] = {glow->scene, glow->eighth};
-    eng_post(commands, surface, sources, 2, ENG_COMPOSITE, format, x, y, width, height, 0, 0, encode);
+    const uint32_t qw = glow->quarter->width, qh = glow->quarter->height;
+    const uint32_t ew = glow->eighth->width, eh = glow->eighth->height;
+    eng_filter_glow(glow->quarter, glow->emission, ENG_DOWNSAMPLE, 1.0f / width, 1.0f / height);
+    eng_filter_glow(glow->eighth, glow->quarter, ENG_DOWNSAMPLE, 0.5f / qw, 0.5f / qh);
+    eng_filter_glow(glow->scratch, glow->eighth, ENG_BLUR, 1.0f / ew, 0);
+    eng_filter_glow(glow->eighth, glow->scratch, ENG_BLUR, 0, 1.0f / eh);
+    eng_post(surface, (gpu_image *[]){glow->scene, glow->eighth}, 2, ENG_COMPOSITE,
+             x, y, width, height, 0, 0, encode);
 }
 #endif

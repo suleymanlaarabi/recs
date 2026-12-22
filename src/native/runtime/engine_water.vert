@@ -1,11 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "engine_waves.glsl"
-layout(set=1, binding=0, std140) uniform View {
+layout(binding=3, std140) uniform View {
     mat4 projection_view;
     vec4 sun, sunlight, background;
 };
-layout(set=1, binding=1, std140) uniform Surface {
+layout(binding=4, std140) uniform Surface {
     vec4 center, axis_x, axis_z, eye, waves, shallow, deep, foam, phase;
     uvec4 grid;
 };

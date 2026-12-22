@@ -1,7 +1,7 @@
 #version 450
 struct Quad { vec4 rect, radius, border, fill, stroke, uv; uvec4 meta; };
-layout(set=2,binding=0) uniform sampler2D atlas;
-layout(set=2,binding=1,std430) readonly buffer Items { Quad items[]; };
+layout(binding=12) uniform sampler2D atlas;
+layout(binding=0,std430) readonly buffer Items { Quad items[]; };
 layout(location=0) flat in uint index;
 layout(location=1) in vec2 pos;
 layout(location=0) out vec4 color;

@@ -1,6 +1,6 @@
 #version 450
-layout(set=2,binding=0) uniform sampler2D scene_depth;
-layout(set=3,binding=0,std140) uniform Beam {
+layout(binding=12) uniform sampler2D scene_depth;
+layout(binding=5,std140) uniform Beam {
     vec4 right_axis, up_axis, forward_axis, offset, axis, radiance, viewport;
 };
 layout(location=0) out vec4 pixel;

@@ -20,8 +20,8 @@ struct eng_window {
     uint64_t id;
     SDL_Window *native;
     SDL_WindowID native_id;
-    SDL_GPUTexture *depth;
-    uint32_t depth_width, depth_height;
+    gpu_swapchain swapchain;
+    gpu_image *depth;
     eng_color clear;
     bool seen, close_requested;
     uint32_t width, height;
@@ -56,10 +56,8 @@ typedef struct {
 
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
 typedef struct {
-    SDL_GPUBuffer *visible, *cells;
-    SDL_GPUTransferBuffer *transfer, *cell_transfer;
-    uint32_t cell_capacity;
-    uint32_t visible_capacity, visible_count;
+    gpu_slice visible, cells;
+    uint32_t visible_count;
     uint32_t *visible_rows;
     // Cached batch/LOD keys for stationary rows, in original draw order.
     uint16_t *keys;
@@ -102,13 +100,6 @@ typedef struct {
     const eng_light *sun;
 } eng_view;
 
-typedef struct {
-    SDL_GPUTextureFormat format;
-    bool mirrored;
-    uint8_t features;
-    SDL_GPUGraphicsPipeline *handle;
-} eng_pipeline;
-
 ENG_API bool eng_keep_alive, eng_any_close;
 ENG_API unsigned eng_dirty;
 ENG_API eng_window *eng_windows;
@@ -144,27 +135,14 @@ static eng_light *eng_lights;
 static size_t eng_light_capacity;
 static eng_view *eng_views;
 static size_t eng_view_capacity;
-static eng_pipeline *eng_pipelines;
-static size_t eng_pipeline_count, eng_pipeline_capacity;
-static SDL_GPUDevice *eng_device;
-static SDL_GPUBuffer *eng_instances_gpu, *eng_vertices_gpu, *eng_indices_gpu, *eng_leaves_gpu;
-static SDL_GPUTransferBuffer *eng_upload_buffer;
+static gpu_slice eng_vertices_gpu, eng_indices_gpu, eng_leaves_gpu;
+// The CPU image of the instance table. Only rows that differ from it reach
+// the GPU copies.
 static eng_item *eng_items;
-// Retain a comparison image only for large scenes with repeated uploads.
-// Coalesce nearby edits and cap command count for scattered changes.
-typedef struct { uint32_t first, end; } eng_edit;
-enum { ENG_MAX_EDITS = 512 };
-static eng_edit eng_edits[ENG_MAX_EDITS];
-static unsigned eng_edit_count;
-static SDL_GPUComputePipeline *eng_patch_pipeline;
-static SDL_GPUBuffer *eng_patch_gpu;
-static uint32_t eng_patch_capacity, eng_patch_count;
-static eng_item *eng_previous;
-static size_t eng_previous_count, eng_previous_capacity;
-static bool eng_partial;
-static uint32_t eng_gpu_capacity, eng_upload_capacity;
-static unsigned eng_clean_frames;
-static bool eng_upload, eng_mirrored;
+static size_t eng_item_count, eng_item_capacity;
+static gpu_mirror eng_item_mirror;
+static gpu_slice eng_instances_gpu;
+static bool eng_mirrored;
 typedef struct { eng_pose pose; uint64_t layers; uint8_t mesh; } eng_caster;
 typedef struct { eng_bounds bounds; uint64_t layers; } eng_caster_change;
 static eng_caster *eng_casters;
@@ -188,29 +166,10 @@ typedef struct { uint32_t instance, caster, pass; } eng_instance_ref;
 static eng_instance_ref *eng_refs;
 static size_t eng_ref_capacity;
 static uint32_t eng_mesh_pass;
-// Nodes with an instance whose world pose changed, and a bitmap of the
-// instance rows they touch, for coalesced uploads.
+// Nodes with an instance whose world pose changed.
 static uint32_t *eng_moved;
 static size_t eng_moved_count, eng_moved_capacity;
-static uint64_t *eng_touched;
-static size_t eng_touched_capacity;
 static bool eng_restyled, eng_stale_style;
-static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t stride);
-// Rows marked for the next upload. The bitmap is clear between patches.
-static void eng_touch_words(size_t words)
-{
-    if (words > eng_touched_capacity) {
-        const size_t old = eng_touched_capacity;
-        eng_touched = eng_reserve(eng_touched, &eng_touched_capacity, words, sizeof(*eng_touched));
-        memset(eng_touched + old, 0, (eng_touched_capacity - old) * sizeof(*eng_touched));
-    }
-}
-
-static void eng_touch(uint32_t row)
-{
-    eng_touch_words(row / 64 + 1);
-    eng_touched[row / 64] |= UINT64_C(1) << (row % 64);
-}
 static eng_node *eng_nodes;
 static eng_motion *eng_motions;
 static size_t eng_motion_capacity;
@@ -304,9 +263,7 @@ static void eng_open_video(void)
     if (UI_CONTROL) {
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     }
-    eng_device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
-    if (!eng_device)
-        eng_sdl_error("cannot initialize the Vulkan GPU device");
+    gpu_open();
 }
 
 ENG_API void eng_begin_sync(void)
@@ -334,19 +291,13 @@ static void eng_update_size(eng_window *window)
     window->size = (eng_size){(uint32_t)width, (uint32_t)height, (uint32_t)pixels_x, (uint32_t)pixels_y};
 }
 
+static void eng_create_pipelines(void);
 static void eng_claim_window(eng_window *window)
 {
-    if (!SDL_ClaimWindowForGPUDevice(eng_device, window->native))
-        eng_sdl_error("cannot create Window swapchain");
-    SDL_GPUSwapchainComposition composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
-#if ENG_UI
-    if (SDL_WindowSupportsGPUSwapchainComposition(eng_device, window->native, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR))
-        composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR;
-#endif
-    const SDL_GPUPresentMode mode = SDL_WindowSupportsGPUPresentMode(eng_device, window->native,
-        SDL_GPU_PRESENTMODE_MAILBOX) ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
-    if (!SDL_SetGPUSwapchainParameters(eng_device, window->native, composition, mode))
-        eng_sdl_error("cannot configure Window swapchain");
+    const bool first = !gpu.surface_format;
+    gpu_open_swapchain(&window->swapchain, window->native, ENG_UI);
+    if (first)
+        eng_create_pipelines();
 }
 
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
@@ -396,7 +347,7 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
 #endif
     if (!window->native) {
         window->native = SDL_CreateWindow(window->title, native_width, native_height,
-            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+            SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!window->native)
             eng_sdl_error("cannot create Window");
         eng_claim_window(window);
@@ -427,10 +378,9 @@ static void eng_destroy_window(eng_window *window)
     ui_disconnect(window);
     ui_release(window->ui);
 #endif
-    if (window->depth)
-        SDL_ReleaseGPUTexture(eng_device, window->depth);
     if (window->native) {
-        SDL_ReleaseWindowFromGPUDevice(eng_device, window->native);
+        gpu_retire_image(&window->depth);
+        gpu_close_swapchain(&window->swapchain);
         SDL_DestroyWindow(window->native);
     }
     free(window->title);
@@ -836,9 +786,17 @@ ENG_API void eng_local(uint64_t id, eng_pose pose)
 
 static void eng_stale_views(void);
 static size_t eng_mirrored_anchors;
-static SDL_GPUBuffer *eng_anchor_gpu;
-static SDL_GPUTransferBuffer *eng_anchor_transfer;
-static eng_edit eng_anchor_edits = {UINT32_MAX, 0};
+static eng_item *eng_anchor_items;
+static gpu_mirror eng_anchor_mirror;
+static gpu_slice eng_anchor_gpu;
+static eng_item eng_pose_item(eng_pose pose);
+
+// All views and shadow cascades reference the same placement rows.
+static void eng_place_anchor(uint32_t row, eng_pose pose)
+{
+    eng_anchor_items[row] = eng_pose_item(pose);
+    gpu_touch(&eng_anchor_mirror, row);
+}
 
 static void eng_record_anchor(const eng_set *set, eng_pose pose)
 {
@@ -887,6 +845,12 @@ ENG_API void eng_bind_anchors(void)
 {
     static bool bound;
     if (bound) return;
+    if (!eng_virtual) {
+        eng_anchor_items = calloc(eng_scene.route_count, sizeof(*eng_anchor_items));
+        if (!eng_anchor_items) eng_error("cannot allocate engine storage");
+        for (uint32_t i = 0; i < eng_scene.route_count; ++i)
+            eng_place_anchor(i, eng_nodes[eng_scene.anchor_slots[i]].world);
+    }
     for (size_t i = 0; i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
         if (!set->anchors) continue;
@@ -896,7 +860,6 @@ ENG_API void eng_bind_anchors(void)
             eng_validate_anchor(set, *eng_world_pose(slot, ENG_ANCHOR));
         }
     }
-    eng_anchor_edits = (eng_edit){0, (uint32_t)eng_scene.route_count};
     bound = true;
 }
 
@@ -941,9 +904,7 @@ ENG_API void eng_propagate(void)
                 const eng_route route = eng_scene.routes[pose->motion - 1];
                 const eng_set *set = &eng_scene.sets[route.set];
                 eng_validate_anchor(set, pose->world);
-                const uint32_t index = set->first_anchor + route.row;
-                if (index < eng_anchor_edits.first) eng_anchor_edits.first = index;
-                if (index >= eng_anchor_edits.end) eng_anchor_edits.end = index + 1;
+                if (!eng_virtual) eng_place_anchor(set->first_anchor + route.row, pose->world);
                 if (ENG_EFFECTS & 2) {
                     eng_record_anchor(set, previous);
                     eng_record_anchor(set, pose->world);
@@ -1007,34 +968,6 @@ static eng_item eng_pose_item(eng_pose pose)
     };
 }
 
-static void *eng_map(SDL_GPUTransferBuffer *buffer)
-{
-    void *data = SDL_MapGPUTransferBuffer(eng_device, buffer, true);
-    if (!data)
-        eng_sdl_error("cannot map a GPU upload buffer");
-    return data;
-}
-
-static SDL_GPUTransferBuffer *eng_new_transfer(uint32_t size)
-{
-    SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(eng_device, &(SDL_GPUTransferBufferCreateInfo){
-        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size
-    });
-    if (!buffer)
-        eng_sdl_error("cannot allocate a GPU upload buffer");
-    return buffer;
-}
-
-static SDL_GPUBuffer *eng_new_buffer(SDL_GPUBufferUsageFlags usage, uint32_t size)
-{
-    SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(eng_device, &(SDL_GPUBufferCreateInfo){
-        .usage = usage, .size = size
-    });
-    if (!buffer)
-        eng_sdl_error("cannot allocate a GPU buffer");
-    return buffer;
-}
-
 #if ENG_BLOOM_LAYOUT
 static void eng_item_bloom(eng_item *item, eng_bloom bloom)
 {
@@ -1088,12 +1021,6 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 
 ENG_API void eng_begin_meshes(void)
 {
-    eng_edit_count = 0;
-    eng_partial = !eng_upload && eng_previous_count && eng_previous_count == eng_instance_count;
-    if (eng_device && eng_gpu_capacity && eng_instance_count >= 4096) {
-        eng_previous = eng_reserve(eng_previous, &eng_previous_capacity,
-            eng_instance_count, sizeof(*eng_previous));
-    }
     eng_instance_count = 0;
     eng_batch_count = 0;
     eng_mirrored = false;
@@ -1101,7 +1028,6 @@ ENG_API void eng_begin_meshes(void)
     eng_next_caster_count = 0;
     }
     if (ENG_HIERARCHY) {
-    eng_patch_count = 0;
     // A full pass places every instance again, so pending patches are moot.
     if (++eng_mesh_pass == 0) {
         if (eng_ref_capacity)
@@ -1110,32 +1036,7 @@ ENG_API void eng_begin_meshes(void)
     }
     eng_moved_count = 0;
     eng_restyled = eng_stale_style = false;
-    if (eng_touched_capacity)
-        memset(eng_touched, 0, eng_touched_capacity * sizeof(*eng_touched));
     }
-    if (eng_upload_buffer)
-        eng_items = eng_map(eng_upload_buffer);
-}
-
-// Poses go straight to the upload buffer. Only bounds stay on the CPU.
-static void eng_grow_items(void)
-{
-    const uint32_t stride = sizeof(eng_item) + ENG_HIERARCHY * sizeof(uint32_t);
-    const uint32_t limit = UINT32_MAX / stride;
-    if (eng_upload_capacity == limit)
-        eng_error("too many mesh instances");
-    const uint32_t capacity = eng_upload_capacity > limit / 2 ? limit
-        : eng_upload_capacity ? eng_upload_capacity * 2 : 256;
-    SDL_GPUTransferBuffer *buffer = eng_new_transfer(capacity * stride);
-    eng_item *items = eng_map(buffer);
-    if (eng_upload_buffer) {
-        memcpy(items, eng_items, eng_instance_count * sizeof(*items));
-        SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
-        SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
-    }
-    eng_upload_buffer = buffer;
-    eng_upload_capacity = capacity;
-    eng_items = items;
 }
 
 static uint16_t eng_batch_of(uint8_t mesh, uint64_t layers, bool casts, bool bloom)
@@ -1166,7 +1067,7 @@ ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
         run->caster = eng_next_caster_count;
     }
     }
-    if (!reuse || (eng_device && (end > eng_previous_count || end > eng_upload_capacity)))
+    if (!reuse || (gpu.device && end > eng_item_count))
         return false;
     const uint16_t batch = eng_batch_of(run->mesh, 1, run->casts, false);
     if (eng_instance_batches[start] != batch)
@@ -1177,9 +1078,6 @@ ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
     if (run->casts)
         eng_next_caster_count += run->count;
     }
-    // Keep the staging image complete even when edits coalesce or overflow.
-    if (eng_device)
-        memcpy(eng_items + start, eng_previous + start, run->count * sizeof(*eng_items));
     eng_instance_count = end;
     return true;
 }
@@ -1250,24 +1148,12 @@ ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color colo
     eng_instance_batches[eng_instance_count] = batch;
     eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);
     eng_mirrored |= (s.x < 0) ^ (s.y < 0) ^ (s.z < 0);
-    if (eng_device) {
-        if (eng_instance_count == eng_upload_capacity)
-            eng_grow_items();
-        const uint32_t row = (uint32_t)eng_instance_count;
-        eng_items[row] = item;
-        if (row < eng_previous_capacity) {
-            if (eng_partial && row < eng_previous_count &&
-                !memcmp(&eng_previous[row], &item, sizeof(item)))
-                { ++eng_instance_count; return; }
-            eng_previous[row] = item;
-            if (eng_partial) {
-                if (eng_edit_count && row <= eng_edits[eng_edit_count-1].end + 32)
-                    eng_edits[eng_edit_count-1].end = row + 1;
-                else if (eng_edit_count < ENG_MAX_EDITS)
-                    eng_edits[eng_edit_count++] = (eng_edit){row, row+1};
-                else
-                    eng_partial = false;
-            }
+    if (gpu.device) {
+        const size_t row = eng_instance_count;
+        eng_items = eng_reserve(eng_items, &eng_item_capacity, row + 1, sizeof(*eng_items));
+        if (row >= eng_item_count || memcmp(&eng_items[row], &item, sizeof(item))) {
+            eng_items[row] = item;
+            gpu_touch(&eng_item_mirror, row);
         }
     }
     ++eng_instance_count;
@@ -1408,13 +1294,7 @@ ENG_API void eng_finish_meshes(void)
     // A rebuild can change every packed row. Rebind lazily on the next view.
     eng_base = 0;
     }
-    if (eng_items) {
-        SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
-        eng_items = NULL;
-    }
-    eng_partial &= eng_previous_count == eng_instance_count;
-    eng_previous_count = eng_instance_count <= eng_previous_capacity ? eng_instance_count : 0;
-    eng_upload = eng_device && eng_instance_count && (!eng_partial || eng_edit_count);
+    eng_item_count = gpu.device ? eng_instance_count : 0;
     if (ENG_EFFECTS & 2) {
     for (size_t i = eng_next_caster_count; i < eng_caster_count; ++i)
         eng_record_caster(&eng_casters[i]);
@@ -1422,7 +1302,7 @@ ENG_API void eng_finish_meshes(void)
     if (ENG_HIERARCHY) {
     ++eng_stationary_version;
     eng_mobile_count = 0;
-    if (eng_device && eng_instance_count >= 4096) {
+    if (gpu.device && eng_instance_count >= 4096) {
         eng_mobile = eng_reserve(eng_mobile, &eng_mobile_capacity, eng_instance_count, 1);
         memset(eng_mobile, 0, eng_instance_count);
         // Preclassify movable leaves when the compiler proved that most
@@ -1444,11 +1324,9 @@ ENG_API void eng_finish_meshes(void)
 
 // Rewrite only the pose of moved instances. Colors, batches and instance
 // order stay as the last full pass left them. A stale reference needs a full pass.
-// The GPU copy can be patched only while the CPU copy of every item is kept.
-// A settled scene releases both, and a small one never keeps them.
 static bool eng_patchable(void)
 {
-    return !eng_device || (eng_upload_buffer && eng_previous && eng_previous_count == eng_instance_count);
+    return !gpu.device || eng_item_count == eng_instance_count;
 }
 
 static eng_item *eng_styled_item(uint64_t id)
@@ -1458,24 +1336,24 @@ static eng_item *eng_styled_item(uint64_t id)
         eng_stale_style = true;
         return NULL;
     }
-    if (!eng_device)
+    if (!gpu.device)
         return NULL;
     const uint32_t row = eng_refs[slot].instance - 1;
-    eng_touch(row);
+    gpu_touch(&eng_item_mirror, row);
     eng_restyled = true;
-    return &eng_previous[row];
+    return &eng_items[row];
 }
 
-// In the two existing color words, use the spare alpha sign bit to
-// identify two sRGB endpoints and a 15-bit normalized timeline sample.
+// Interpolate in linear light, directly into the row.
 ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress)
 {
-    if (!eng_device || !eng_patchable() || (eng_dirty & 2u)) return false;
+    if (!gpu.device || !eng_patchable() || (eng_dirty & 2u)) return false;
     eng_item *item = eng_styled_item(id);
     if (!item) return false;
-    const uint32_t t = (uint32_t)(progress*32767 + 0.5);
-    item->color_rg = from.r | (from.g << 8) | (from.b << 16) | (t << 24);
-    item->color_ba = to.r | (to.g << 8) | (to.b << 16) | ((t >> 8) << 24) | 0x80000000u;
+    const float t = (float)progress;
+    const float r = eng_linear(from.r), g = eng_linear(from.g), b = eng_linear(from.b);
+    item->color_rg = eng_half(r + (eng_linear(to.r) - r) * t) | eng_half(g + (eng_linear(to.g) - g) * t) << 16;
+    item->color_ba = eng_half(b + (eng_linear(to.b) - b) * t) | UINT32_C(0x3c00) << 16;
     return true;
 }
 
@@ -1509,7 +1387,7 @@ ENG_API bool eng_patch_meshes(void)
         return true;
     if (!eng_patchable())
         return false;
-    const bool device = eng_device != NULL;
+    const bool device = gpu.device != VK_NULL_HANDLE;
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
         if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
@@ -1520,9 +1398,6 @@ ENG_API bool eng_patch_meshes(void)
     eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
         eng_caster_change_count + 2 * eng_moved_count, sizeof(*eng_caster_changes));
     }
-    const size_t words = (eng_instance_count + 63) / 64;
-    if (device)
-        eng_touch_words(words);
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
         const eng_instance_ref ref = eng_refs[slot];
@@ -1555,42 +1430,15 @@ ENG_API bool eng_patch_meshes(void)
         }
         if (device) {
             const eng_item moved = eng_pose_item(pose);
-            eng_item *item = &eng_previous[row];
+            eng_item *item = &eng_items[row];
             memcpy(item->position, moved.position, sizeof(moved.position));
             memcpy(item->rotation, moved.rotation, sizeof(moved.rotation));
             memcpy(item->scale, moved.scale, sizeof(moved.scale));
-            eng_touch(row);
+            gpu_touch(&eng_item_mirror, row);
         }
     }
     eng_moved_count = 0;
     eng_restyled = false;
-    if (device) {
-        // A single dense transfer and scatter dispatch replaces hundreds of
-        // small DMA commands. Each set bit owns exactly one destination row.
-        unsigned char *data = eng_map(eng_upload_buffer);
-        const size_t stride = sizeof(eng_item) + sizeof(uint32_t);
-        // A second publication before submission supersedes the pending
-        // staging image. Include every row in that case.
-        if (eng_upload && words) {
-            memset(eng_touched, 0xff, words * sizeof(*eng_touched));
-            if (eng_instance_count % 64)
-                eng_touched[words-1] = (UINT64_C(1) << (eng_instance_count % 64)) - 1;
-        }
-        eng_partial = false;
-        eng_patch_count = 0;
-        for (size_t word = 0; word < words; ++word) {
-            for (uint64_t bits = eng_touched[word]; bits; bits &= bits - 1) {
-                const uint32_t row = (uint32_t)(word * 64 + (size_t)__builtin_ctzll(bits));
-                unsigned char *dst = data + stride * eng_patch_count++;
-                memcpy(dst, &row, sizeof(row));
-                memcpy(dst + sizeof(row), &eng_previous[row], sizeof(eng_item));
-            }
-        }
-        memset(eng_touched, 0, words * sizeof(*eng_touched));
-        SDL_UnmapGPUTransferBuffer(eng_device, eng_upload_buffer);
-        eng_items = NULL;
-        eng_upload = eng_patch_count != 0;
-    }
     eng_stale_views();
     return true;
 }
@@ -1678,33 +1526,57 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
-#if ENG_BLOOM_LAYOUT
-static SDL_GPUTextureFormat eng_glow_format;
+#if ENG_UI
+enum { ENG_QUADS = 28, ENG_PIPELINES };
+#else
+enum { ENG_PIPELINES = 28 };
 #endif
+#define ENG_SCENE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
 
-static SDL_GPUShader *eng_shader(SDL_GPUShaderStage stage, eng_shader_code code,
-    unsigned samplers, unsigned uniforms, unsigned storage)
+// Indexed by pipeline and by target. Surface passes and UI also draw to
+// intermediate images. Everything the program can use exists before the
+// first frame, so nothing compiles during play.
+static VkPipeline eng_pipelines[ENG_PIPELINES][2];
+static VkPipeline eng_reduce_pipeline, eng_cull_pipeline;
+
+static VkShaderModule eng_shader(eng_shader_code code)
 {
-    SDL_GPUShaderCreateInfo info = {
-        .code_size = code.bytes, .code = (const unsigned char *)code.words,
-        .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV, .stage = stage,
-        .num_samplers = samplers, .num_uniform_buffers = uniforms, .num_storage_buffers = storage
-    };
-    SDL_GPUShader *shader = SDL_CreateGPUShader(eng_device, &info);
-    if (!shader)
-        eng_sdl_error("cannot create engine shader");
-    return shader;
+    VkShaderModule module;
+    gpu_check(vkCreateShaderModule(gpu.device, &(VkShaderModuleCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code.bytes, .pCode = code.words},
+        NULL, &module), "cannot create engine shader");
+    return module;
 }
 
-static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bool mirrored, unsigned features)
+static bool eng_reachable(unsigned pipeline, bool offscreen)
 {
-    for (size_t i = 0; i < eng_pipeline_count; ++i)
-        if (eng_pipelines[i].format == format && eng_pipelines[i].mirrored == mirrored
-            && eng_pipelines[i].features == features)
-            return eng_pipelines[i].handle;
+    const unsigned effects = ENG_EFFECTS, lighting = pipeline & 3;
+#if ENG_UI
+    if (pipeline == ENG_QUADS) return true;
+#endif
+    if (pipeline < ENG_DEPTH_PASS) return !(pipeline & ~effects) && !offscreen;
+    if (offscreen && !(effects & 4)) return false;
+    switch (pipeline) {
+        case ENG_DEPTH_PASS: return !offscreen && (effects & 2);
+        case ENG_DOWNSAMPLE: case ENG_BLUR: case ENG_COMPOSITE: return !offscreen && (effects & 4);
+        case ENG_BEAM: return effects & 1;
+        case ENG_RIBBON: return effects & 16;
+        case ENG_PARTICLES: return effects & 32;
+        case ENG_CACHE: case ENG_OCCLUDERS: return ENG_PERSISTENT && !offscreen;
+        default: break;
+    }
+    if (lighting & ~effects) return false;
+    if (pipeline >= ENG_WATER && pipeline < ENG_CACHE) return effects & 8;
+    return pipeline >= ENG_RELIGHT && pipeline < ENG_RELIGHT + 4 && ENG_PERSISTENT && !offscreen;
+}
 
+static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
+{
     eng_shader_code vertex_code, fragment_code = {0};
     switch (features) {
+#if ENG_UI
+        case ENG_QUADS: vertex_code = ENG_CODE(ui_vert); fragment_code = ENG_CODE(ui_frag); break;
+#endif
         ENG_FORWARD_CASE(0);
         case ENG_OCCLUDERS:
             vertex_code = ENG_CODE(eng_shadow_vert);
@@ -1767,62 +1639,156 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
 #endif
         default: eng_error("unavailable engine pipeline");
     }
+#if ENG_UI
+    const bool quads = features == ENG_QUADS;
+#else
+    const bool quads = false;
+#endif
     const bool depth_only = features == ENG_DEPTH_PASS || features == ENG_OCCLUDERS;
-    const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT;
+    const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && !quads;
     const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only;
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool shadow = (!post || water || relight) && (features & ENG_SHADOWS);
-    const bool local = !depth_only && (!post || water || relight) && (features & ENG_LOCAL_LIGHTS);
     const bool glow = relight || (features < ENG_DEPTH_PASS && (features & ENG_BLOOM));
     const bool depth = !post || relight;
-    SDL_GPUShader *vertex = eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, vertex_code, 0,
-                                         post && !water && !ribbon ? 0 : 2, post ? 0 : 3);
-    const unsigned samplers = relight ? (shadow ? 6 : 2) : water ? (shadow ? 5 : 1)
-        : post ? (features == ENG_COMPOSITE ? 2 : 1) : (shadow ? 4 : 0);
-    SDL_GPUShader *fragment = eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_code, samplers,
-        depth_only || cache ? 0 : 1 + shadow + relight, 2 * local + relight);
-    const SDL_GPUVertexBufferDescription buffer = {
-        .slot = 0, .pitch = 16, .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
+    const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
+    const VkPipelineShaderStageCreateInfo stages[] = {
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+         .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"}
     };
-    const SDL_GPUVertexAttribute attributes[] = {
-        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM, 0},
-        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM, 8}
+    const VkVertexInputBindingDescription buffer = {0, 16, VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R16G16B16A16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16B16A16_SNORM, 8}
     };
-    const SDL_GPUColorTargetDescription colors[] = {
-        {.format = format, .blend_state = {
-            .enable_blend = features == ENG_BEAM || ribbon,
-            .src_color_blendfactor = ribbon ? SDL_GPU_BLENDFACTOR_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE,
-            .dst_color_blendfactor = ribbon ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE,
-            .color_blend_op = SDL_GPU_BLENDOP_ADD, .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO,
-            .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE, .alpha_blend_op = SDL_GPU_BLENDOP_ADD}},
-#if ENG_BLOOM_LAYOUT
-        {.format = eng_glow_format}
-#endif
+    VkFormat formats[2] = {gpu.surface_format, gpu.glow_format};
+    if (cache)
+        formats[0] = VK_FORMAT_R32G32_UINT;
+    else if (features == ENG_DOWNSAMPLE || features == ENG_BLUR)
+        formats[0] = gpu.glow_format;
+    else if (quads && offscreen)
+        formats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+    else if (glow || offscreen)
+        formats[0] = ENG_SCENE_FORMAT;
+    const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+        | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    const VkPipelineColorBlendAttachmentState blend = {
+        .blendEnable = features == ENG_BEAM || ribbon || quads,
+        .srcColorBlendFactor = ribbon ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = ribbon || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .srcAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO,
+        .dstAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .colorWriteMask = all
     };
-    const SDL_GPUGraphicsPipelineCreateInfo info = {
-        .vertex_shader = vertex, .fragment_shader = fragment,
-        .vertex_input_state = {&buffer, post ? 0 : 1, attributes, post ? 0 : depth_only ? 1 : 2},
-        .primitive_type = water ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
-        .rasterizer_state = {.cull_mode = mirrored || post ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK,
-            .enable_depth_bias = features == ENG_DEPTH_PASS, .depth_bias_constant_factor = 2.25f,
-            .depth_bias_slope_factor = 2.5f},
-        .depth_stencil_state = {.enable_depth_test = depth, .enable_depth_write = depth,
-            .compare_op = features == ENG_DEPTH_PASS ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_GREATER_OR_EQUAL},
-        .target_info = {.color_target_descriptions = colors,
-            .num_color_targets = depth_only ? 0 : glow ? 2 : 1,
-            .has_depth_stencil_target = depth,
-            .depth_stencil_format = depth_only ? format : SDL_GPU_TEXTUREFORMAT_D32_FLOAT}
+    const uint32_t targets = depth_only ? 0 : glow ? 2 : 1;
+    const VkPipelineRenderingCreateInfo rendering = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = targets, .pColorAttachmentFormats = formats,
+        .depthAttachmentFormat = !depth ? VK_FORMAT_UNDEFINED
+            : features == ENG_DEPTH_PASS ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT
     };
-    SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(eng_device, &info);
-    SDL_ReleaseGPUShader(eng_device, vertex);
-    SDL_ReleaseGPUShader(eng_device, fragment);
-    if (!pipeline)
-        eng_sdl_error("cannot create engine graphics pipeline");
-    eng_pipelines = eng_reserve(eng_pipelines, &eng_pipeline_capacity, eng_pipeline_count + 1,
-                                sizeof(*eng_pipelines));
-    eng_pipelines[eng_pipeline_count++] = (eng_pipeline){format, mirrored, (uint8_t)features, pipeline};
+    const VkGraphicsPipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,
+        .stageCount = 2, .pStages = stages, .layout = gpu.graphics_layout,
+        .pVertexInputState = &(VkPipelineVertexInputStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            .vertexBindingDescriptionCount = !post, .pVertexBindingDescriptions = &buffer,
+            .vertexAttributeDescriptionCount = post ? 0 : depth_only ? 1 : 2,
+            .pVertexAttributeDescriptions = attributes},
+        .pInputAssemblyState = &(VkPipelineInputAssemblyStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            .topology = water ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
+        .pViewportState = &(VkPipelineViewportStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1},
+        // Depth clamping keeps casters between the sun and its shadow map.
+        .pRasterizationState = &(VkPipelineRasterizationStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .depthClampEnable = true,
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1,
+            .depthBiasEnable = features == ENG_DEPTH_PASS, .depthBiasConstantFactor = 2.25f,
+            .depthBiasSlopeFactor = 2.5f},
+        .pMultisampleState = &(VkPipelineMultisampleStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT},
+        .pDepthStencilState = &(VkPipelineDepthStencilStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+            .depthTestEnable = depth, .depthWriteEnable = depth,
+            .depthCompareOp = features == ENG_DEPTH_PASS ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_GREATER_OR_EQUAL},
+        .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            .attachmentCount = targets,
+            .pAttachments = (VkPipelineColorBlendAttachmentState[]){blend, blend}},
+        .pDynamicState = &(VkPipelineDynamicStateCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 3,
+            .pDynamicStates = (VkDynamicState[]){
+                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE}}
+    };
+    VkPipeline pipeline;
+    gpu_check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &info, NULL, &pipeline),
+              "cannot create engine graphics pipeline");
+    vkDestroyShaderModule(gpu.device, vertex, NULL);
+    vkDestroyShaderModule(gpu.device, fragment, NULL);
     return pipeline;
+}
+
+static VkPipeline eng_create_compute(eng_shader_code code)
+{
+    const VkShaderModule module = eng_shader(code);
+    VkPipeline pipeline;
+    gpu_check(vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &(VkComputePipelineCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = gpu.compute_layout,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"}}, NULL, &pipeline),
+        "cannot create visibility pipeline");
+    vkDestroyShaderModule(gpu.device, module, NULL);
+    return pipeline;
+}
+
+// Compile in parallel. Each worker takes the next pipeline of the program.
+static int eng_compile_pipelines(void *next)
+{
+    enum { graphics = 2 * ENG_PIPELINES };
+    for (int i; (i = SDL_AddAtomicInt(next, 1)) < graphics + 2;) {
+        if (i < graphics) {
+            if (eng_reachable(i / 2, i % 2))
+                eng_pipelines[i / 2][i % 2] = eng_create_pipeline(i / 2, i % 2);
+        } else if (ENG_PERSISTENT) {
+            if (i == graphics)
+                eng_reduce_pipeline = eng_create_compute(ENG_CODE(eng_hiz_comp));
+            else
+                eng_cull_pipeline = eng_create_compute(ENG_CODE(eng_cull_comp));
+        }
+    }
+    return 0;
+}
+
+static void eng_create_pipelines(void)
+{
+    SDL_AtomicInt next = {0};
+    SDL_Thread *threads[7];
+    const int count = SDL_clamp(SDL_GetNumLogicalCPUCores() - 1, 0, 7);
+    for (int i = 0; i < count; ++i)
+        threads[i] = SDL_CreateThread(eng_compile_pipelines, "pipelines", &next);
+    eng_compile_pipelines(&next);
+    for (int i = 0; i < count; ++i)
+        SDL_WaitThread(threads[i], NULL);
+}
+
+static void eng_destroy_pipelines(void)
+{
+    for (unsigned i = 0; i < ENG_PIPELINES; ++i)
+        for (unsigned j = 0; j < 2; ++j)
+            vkDestroyPipeline(gpu.device, eng_pipelines[i][j], NULL);
+    vkDestroyPipeline(gpu.device, eng_reduce_pipeline, NULL);
+    vkDestroyPipeline(gpu.device, eng_cull_pipeline, NULL);
+    memset(eng_pipelines, 0, sizeof(eng_pipelines));
+    eng_reduce_pipeline = eng_cull_pipeline = VK_NULL_HANDLE;
+}
+
+static void eng_bind_pipeline(unsigned features, bool offscreen, bool cull)
+{
+    vkCmdBindPipeline(gpu.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, eng_pipelines[features][offscreen]);
+    vkCmdSetCullMode(gpu.commands, cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
 }
 #undef ENG_FORWARD_CASE
 #undef ENG_VERTEX
@@ -1830,126 +1796,16 @@ static SDL_GPUGraphicsPipeline *eng_get_pipeline(SDL_GPUTextureFormat format, bo
 #undef ENG_JOIN_INNER
 #undef ENG_CODE
 
-static void eng_copy(SDL_GPUCopyPass *pass, SDL_GPUTransferBuffer *source, uint32_t offset,
-                     SDL_GPUBuffer *target, uint32_t size, bool cycle)
+// Geometry and shared templates are written once.
+static void eng_upload_static(void)
 {
-    SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){source, offset},
-        &(SDL_GPUBufferRegion){target, 0, size}, cycle);
-}
-
-// Geometry and shared templates are uploaded once.
-static void eng_upload_static(SDL_GPUCommandBuffer *commands)
-{
-    const uint32_t vertices = eng_scene.vertex_bytes, indices = eng_scene.index_bytes;
-    const uint64_t leaf_bytes = (UINT64_C(1) + eng_scene.leaf_count) * sizeof(eng_item);
-    if (leaf_bytes + vertices + indices > UINT32_MAX)
-        eng_error("static geometry exceeds GPU buffer capacity");
-    const uint32_t leaves = (uint32_t)leaf_bytes;
-    SDL_GPUTransferBuffer *transfer = eng_new_transfer(leaves + vertices + indices);
-    eng_item *items = eng_map(transfer);
+    const size_t leaves = (size_t)eng_scene.leaf_count * sizeof(eng_item);
+    memcpy(gpu_rewrite(&eng_vertices_gpu, eng_scene.vertex_bytes), eng_scene.vertices, eng_scene.vertex_bytes);
+    memcpy(gpu_rewrite(&eng_indices_gpu, eng_scene.index_bytes), eng_scene.indices, eng_scene.index_bytes);
+    eng_item *items = gpu_rewrite(&eng_leaves_gpu, sizeof(*items) + leaves);
     items[0] = eng_pose_item((eng_pose){{0,0,0}, {0,0,0,1}, {1,1,1}});
-    if (eng_scene.leaf_count)
-        memcpy(items + 1, eng_scene.leaves, (size_t)eng_scene.leaf_count * sizeof(*items));
-    char *data = (char *)items + leaves;
-    memcpy(data, eng_scene.vertices, vertices);
-    memcpy(data + vertices, eng_scene.indices, indices);
-    SDL_UnmapGPUTransferBuffer(eng_device, transfer);
-    eng_leaves_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, leaves);
-    eng_vertices_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, vertices);
-    eng_indices_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_INDEX, indices);
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    eng_copy(pass, transfer, 0, eng_leaves_gpu, leaves, false);
-    eng_copy(pass, transfer, leaves, eng_vertices_gpu, vertices, false);
-    eng_copy(pass, transfer, leaves + vertices, eng_indices_gpu, indices, false);
-    SDL_EndGPUCopyPass(pass);
-    SDL_ReleaseGPUTransferBuffer(eng_device, transfer);
-}
-
-// All views and shadow cascades reference the same placement rows.
-static void eng_upload_anchors(SDL_GPUCommandBuffer *commands)
-{
-    if (eng_scene.route_count > UINT32_MAX / sizeof(eng_item))
-        eng_error("anchor poses exceed GPU buffer capacity");
-    const uint32_t bytes = (uint32_t)(eng_scene.route_count * sizeof(eng_item));
-    if (!eng_anchor_gpu) {
-        eng_anchor_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, bytes);
-        eng_anchor_transfer = eng_new_transfer(bytes);
-    }
-    const eng_edit edit = eng_anchor_edits;
-    eng_item *items = eng_map(eng_anchor_transfer);
-    for (uint32_t i = edit.first; i < edit.end; ++i)
-        items[i] = eng_pose_item(eng_nodes[eng_scene.anchor_slots[i]].world);
-    SDL_UnmapGPUTransferBuffer(eng_device, eng_anchor_transfer);
-    const uint32_t offset = edit.first * sizeof(eng_item);
-    const uint32_t size = (edit.end - edit.first) * sizeof(eng_item);
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){eng_anchor_transfer, offset},
-        &(SDL_GPUBufferRegion){eng_anchor_gpu, offset, size}, size == bytes);
-    SDL_EndGPUCopyPass(pass);
-    eng_anchor_edits = (eng_edit){UINT32_MAX, 0};
-}
-
-static void eng_upload_instances(SDL_GPUCommandBuffer *commands)
-{
-    const uint32_t size = (uint32_t)(eng_instance_count * sizeof(eng_item));
-    if (size > eng_gpu_capacity) {
-        // Size the first scene exactly, then leave room for growth.
-        const uint32_t grown = eng_gpu_capacity + eng_gpu_capacity / 2;
-        if (eng_instances_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
-        eng_gpu_capacity = grown > size ? grown : size;
-        eng_instances_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ
-            | (ENG_HIERARCHY ? SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ : 0),
-            eng_gpu_capacity);
-    }
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    if (ENG_HIERARCHY) {
-    if (eng_patch_count) {
-        const uint32_t bytes = eng_patch_count * (sizeof(eng_item) + sizeof(uint32_t));
-        if (!eng_patch_pipeline) {
-            eng_patch_pipeline = SDL_CreateGPUComputePipeline(eng_device, &(SDL_GPUComputePipelineCreateInfo){
-                .code = (const unsigned char *)eng_patch_comp, .code_size = sizeof(eng_patch_comp),
-                .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV,
-                .num_readonly_storage_buffers = 1, .num_readwrite_storage_buffers = 1,
-                .num_uniform_buffers = 1, .threadcount_x = 64, .threadcount_y = 1, .threadcount_z = 1
-            });
-            if (!eng_patch_pipeline) eng_sdl_error("cannot create instance update pipeline");
-        }
-        if (eng_patch_capacity < bytes) {
-            if (eng_patch_gpu) SDL_ReleaseGPUBuffer(eng_device, eng_patch_gpu);
-            eng_patch_capacity = bytes > UINT32_MAX - bytes/2 ? bytes : bytes + bytes/2;
-            eng_patch_gpu = eng_new_buffer(SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, eng_patch_capacity);
-        }
-        eng_copy(pass, eng_upload_buffer, 0, eng_patch_gpu, bytes, true);
-        SDL_EndGPUCopyPass(pass);
-        SDL_GPUComputePass *compute = SDL_BeginGPUComputePass(commands, NULL, 0,
-            &(SDL_GPUStorageBufferReadWriteBinding){eng_instances_gpu, false}, 1);
-        SDL_BindGPUComputePipeline(compute, eng_patch_pipeline);
-        SDL_BindGPUComputeStorageBuffers(compute, 0, &eng_patch_gpu, 1);
-        SDL_PushGPUComputeUniformData(commands, 0, &eng_patch_count, sizeof(eng_patch_count));
-        const uint32_t groups = (eng_patch_count + 63) / 64;
-        SDL_DispatchGPUCompute(compute, groups < 65535 ? groups : 65535, (groups + 65534) / 65535, 1);
-        SDL_EndGPUComputePass(compute);
-        eng_patch_count = 0;
-        eng_upload = false;
-        eng_clean_frames = 0;
-        return;
-    }
-    }
-    if (eng_partial) {
-        for (unsigned i = 0; i < eng_edit_count; ++i) {
-            const eng_edit edit = eng_edits[i];
-            const uint32_t offset = edit.first * sizeof(eng_item);
-            const uint32_t bytes = (edit.end - edit.first) * sizeof(eng_item);
-            SDL_UploadToGPUBuffer(pass, &(SDL_GPUTransferBufferLocation){eng_upload_buffer, offset},
-                &(SDL_GPUBufferRegion){eng_instances_gpu, offset, bytes}, false);
-        }
-    } else {
-        eng_copy(pass, eng_upload_buffer, 0, eng_instances_gpu, size, true);
-    }
-    SDL_EndGPUCopyPass(pass);
-    eng_upload = false;
-    eng_clean_frames = 0;
+    if (leaves)
+        memcpy(items + 1, eng_scene.leaves, leaves);
 }
 
 // Largest projected radius, in pixels, whose silhouette stays within half a
@@ -2366,7 +2222,7 @@ static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
 
 typedef enum { ENG_CAMERA, ENG_FIXED_VIEW, ENG_GROUPS, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
 
-static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum *frustum, float focal,
+static void eng_cull_geometry(const eng_frustum *frustum, float focal,
                               uint64_t layers, eng_visibility *out, eng_selection selection)
 {
     const bool shadow = selection >= ENG_SHADOW_ALL;
@@ -2422,24 +2278,9 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
     }
 
     if (eng_retained_count) {
-        const uint32_t bytes = (uint32_t)(eng_retained_count * sizeof(eng_item));
-        if (bytes > out->cell_capacity) {
-            const uint32_t capacity = bytes > UINT32_MAX / 2 ? bytes : bytes + bytes / 2;
-            if (out->cells) {
-                SDL_ReleaseGPUTransferBuffer(eng_device, out->cell_transfer);
-                SDL_ReleaseGPUBuffer(eng_device, out->cells);
-            }
-            out->cell_transfer = eng_new_transfer(capacity);
-            out->cells = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, capacity);
-            out->cell_capacity = capacity;
-        }
-        eng_item *items = eng_map(out->cell_transfer);
+        eng_item *items = gpu_rewrite(&out->cells, eng_retained_count * sizeof(*items));
         for (size_t i = 0; i < eng_retained_count; ++i)
             items[i] = eng_pose_item(eng_retained_cells[i].pose);
-        SDL_UnmapGPUTransferBuffer(eng_device, out->cell_transfer);
-        SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-        eng_copy(pass, out->cell_transfer, 0, out->cells, bytes, true);
-        SDL_EndGPUCopyPass(pass);
     }
 
     if (count) {
@@ -2559,21 +2400,7 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
     const uint32_t bytes = used * (uint32_t)sizeof(uint32_t);
     if (!used || (used == out->visible_count && !memcmp(rows, out->visible_rows, bytes)))
         return;
-    if (used > out->visible_capacity) {
-        if (out->visible) {
-            SDL_ReleaseGPUBuffer(eng_device, out->visible);
-            SDL_ReleaseGPUTransferBuffer(eng_device, out->transfer);
-        }
-        const uint32_t capacity = bytes > UINT32_MAX / 2 ? bytes : bytes + bytes / 2;
-        out->visible = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, capacity);
-        out->transfer = eng_new_transfer(capacity);
-        out->visible_capacity = capacity / sizeof(uint32_t);
-    }
-    memcpy(eng_map(out->transfer), rows, bytes);
-    SDL_UnmapGPUTransferBuffer(eng_device, out->transfer);
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
-    eng_copy(pass, out->transfer, 0, out->visible, bytes, true);
-    SDL_EndGPUCopyPass(pass);
+    memcpy(gpu_rewrite(&out->visible, bytes), rows, bytes);
     out->visible_count = used;
     uint32_t *previous = out->visible_rows;
     const size_t capacity = out->row_capacity;
@@ -2583,41 +2410,33 @@ static void eng_cull_geometry(SDL_GPUCommandBuffer *commands, const eng_frustum 
     eng_row_capacity = capacity;
 }
 
-static void eng_cull_view(SDL_GPUCommandBuffer *commands, eng_view *view, eng_visibility *out)
+static void eng_cull_view(eng_view *view, eng_visibility *out)
 {
     const eng_frustum frustum = eng_view_frustum(view);
-    eng_cull_geometry(commands, &frustum, view->focal_y * view->height * 0.5f,
+    eng_cull_geometry(&frustum, view->focal_y * view->height * 0.5f,
                       view->rect.layers, out, ENG_CAMERA);
     view->stale = false;
 }
 
-static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass, const eng_visibility *visibility,
-                          unsigned features, bool backface_culling)
+typedef struct { uint32_t first_leaf, leaf_count, first_visible, box; uint64_t layers; } eng_draw_constants;
+
+static void eng_draw_view(const eng_visibility *visibility, bool backface_culling)
 {
     for (size_t i = 0; i < visibility->draw_count; ++i) {
         const eng_draw draw = visibility->draws[i];
         const bool box = backface_culling && draw.mesh == 0;
         if (!i || draw.source != visibility->draws[i - 1].source) {
-            SDL_GPUBuffer *items = draw.source == ENG_CELL_ROWS ? visibility->cells : eng_instances_gpu;
-            if (ENG_ANCHORS) {
-            if (draw.source == ENG_ANCHOR_ROWS) items = eng_anchor_gpu;
-            }
-            SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){
-                eng_leaves_gpu, items, visibility->visible
-            }, 3);
+            gpu_bind(GPU_ROWS, draw.source == ENG_CELL_ROWS ? visibility->cells
+                : draw.source == ENG_ANCHOR_ROWS ? eng_anchor_gpu : eng_instances_gpu);
+            gpu_bind(GPU_VISIBLE, visibility->visible);
         }
-        if ((ENG_EFFECTS & 1) && (features & ENG_LOCAL_LIGHTS)) {
-            const uint32_t constants[8] = {draw.first_leaf, draw.leaf_count, draw.first_visible, box,
-                                         (uint32_t)draw.layers, (uint32_t)(draw.layers >> 32)};
-            SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
-        } else
-        {
-            const uint32_t constants[4] = {draw.first_leaf, draw.leaf_count, draw.first_visible, box};
-            SDL_PushGPUVertexUniformData(commands, 1, constants, sizeof(constants));
-        }
+        const eng_draw_constants constants = {
+            draw.first_leaf, draw.leaf_count, draw.first_visible, box, draw.layers
+        };
+        gpu_constants(&constants, sizeof(constants));
         const uint32_t count = box ? 18 : eng_scene.meshes[draw.mesh][draw.level].count;
         const uint32_t instances = draw.visible * draw.leaf_count;
-        SDL_DrawGPUIndexedPrimitives(pass, count, instances, eng_scene.meshes[draw.mesh][draw.level].first, 0, 0);
+        gpu_draw_indexed(count, instances, eng_scene.meshes[draw.mesh][draw.level].first);
         #ifdef ENG_STATS
         eng_stats.triangles += (uint64_t)instances * (count / 3);
         eng_stats.instances += instances;
@@ -2626,41 +2445,30 @@ static void eng_draw_view(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pas
     }
 }
 
-static SDL_GPUTexture *eng_depth(eng_window *window, uint32_t width, uint32_t height)
+static gpu_image *eng_depth(eng_window *window, uint32_t width, uint32_t height)
 {
-    if (window->depth && window->depth_width == width && window->depth_height == height)
-        return window->depth;
-    if (window->depth)
-        SDL_ReleaseGPUTexture(eng_device, window->depth);
-    window->depth = SDL_CreateGPUTexture(eng_device, &(SDL_GPUTextureCreateInfo){
-        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = width, .height = height,
-        .layer_count_or_depth = 1, .num_levels = 1
-    });
-    if (!window->depth)
-        eng_sdl_error("cannot allocate Window depth texture");
-    window->depth_width = width;
-    window->depth_height = height;
+    if (!window->depth || window->depth->width != width || window->depth->height != height) {
+        gpu_retire_image(&window->depth);
+        window->depth = gpu_new_image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height);
+    }
     return window->depth;
 }
 
-static void eng_bind_geometry(SDL_GPURenderPass *pass)
+static void eng_bind_geometry(void)
 {
-    SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){eng_vertices_gpu, 0}, 1);
-    SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){eng_leaves_gpu, eng_leaves_gpu, eng_leaves_gpu}, 3);
-    SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){eng_indices_gpu, 0}, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    vkCmdBindVertexBuffers(gpu.commands, 0, 1, &eng_vertices_gpu.buffer, &eng_vertices_gpu.offset);
+    vkCmdBindIndexBuffer(gpu.commands, eng_indices_gpu.buffer, eng_indices_gpu.offset, VK_INDEX_TYPE_UINT16);
+    // A cleared background reads no row but shares the geometry shader.
+    gpu_bind(GPU_LEAVES, eng_leaves_gpu);
+    gpu_bind(GPU_ROWS, eng_leaves_gpu);
+    gpu_bind(GPU_VISIBLE, eng_leaves_gpu);
+    gpu_constants(&(eng_draw_constants){0}, sizeof(eng_draw_constants));
 }
 
 static void eng_release_visibility(eng_visibility *visibility)
 {
-    if (visibility->visible)
-        SDL_ReleaseGPUBuffer(eng_device, visibility->visible);
-    if (visibility->transfer)
-        SDL_ReleaseGPUTransferBuffer(eng_device, visibility->transfer);
-    if (visibility->cells) {
-        SDL_ReleaseGPUTransferBuffer(eng_device, visibility->cell_transfer);
-        SDL_ReleaseGPUBuffer(eng_device, visibility->cells);
-    }
+    gpu_retire(&visibility->visible);
+    gpu_retire(&visibility->cells);
     if ((ENG_EFFECTS & 2) && ENG_HIERARCHY) {
     free(visibility->keys);
     }
@@ -2671,41 +2479,28 @@ static void eng_release_visibility(eng_visibility *visibility)
 /* Engine lighting and bloom implementation. */
 
 /* UI overlay */
-#if ENG_UI
-static bool eng_swapchain_lost;
-#endif
-static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window)
+static void eng_render_window(eng_window *window)
 {
     if (SDL_GetWindowFlags(window->native) & SDL_WINDOW_MINIMIZED)
-        return false;
-    SDL_GPUTexture *surface;
-    uint32_t width, height;
+        return;
+    int pixels_x = 0, pixels_y = 0;
+    if (!SDL_GetWindowSizeInPixels(window->native, &pixels_x, &pixels_y))
+        eng_sdl_error("cannot read Window size");
+    if (pixels_x <= 0 || pixels_y <= 0)
+        return;
     // A single window can pace submission without dropping a prepared frame.
     // Other windows must never wait for an occluded sibling.
-    const bool acquired = eng_window_count == 1
-        ? SDL_WaitAndAcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height)
-        : SDL_AcquireGPUSwapchainTexture(commands, window->native, &surface, &width, &height);
-    if (!acquired) {
-#if ENG_UI
-        eng_swapchain_lost = true;
-        return false;
-#else
-        eng_sdl_error("cannot acquire Window swapchain texture");
-#endif
-    }
+    gpu_image *surface = gpu_acquire(&window->swapchain, (uint32_t)pixels_x, (uint32_t)pixels_y,
+                                     eng_window_count == 1);
     if (!surface)
-        return false;
-    if (!width || !height)
-        return true;
-    const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(eng_device, window->native);
-    const bool encode = format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB
-        && format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
+        return;
+    const uint32_t width = surface->width, height = surface->height;
+    const bool encode = gpu_surface_encodes();
     const eng_color clear = window->clear;
     const float red = eng_linear(clear.r), green = eng_linear(clear.g), blue = eng_linear(clear.b);
-    SDL_GPUColorTargetInfo target = {.texture = surface, .load_op = SDL_GPU_LOADOP_CLEAR,
-        .store_op = SDL_GPU_STOREOP_STORE, .clear_color = encode
-            ? (SDL_FColor){clear.r / 255.0f, clear.g / 255.0f, clear.b / 255.0f, 1}
-            : (SDL_FColor){red, green, blue, 1}};
+    gpu_target target = {.image = surface, .load = GPU_CLEAR, .clear = {red, green, blue, 1}};
+    if (encode)
+        memcpy(target.clear, (float[]){clear.r / 255.0f, clear.g / 255.0f, clear.b / 255.0f}, 3 * sizeof(float));
     // The first nonempty view clears the entire attachment, including uncovered pixels.
 
     size_t first = 0, end = eng_view_count;
@@ -2734,169 +2529,115 @@ static bool eng_render_window(SDL_GPUCommandBuffer *commands, eng_window *window
         eng_view_matrix(view, w, h, true);
         eng_visibility *visibility = &eng_visibilities[i];
         eng_effect_view *effects = ENG_EFFECTS ? eng_view_effects(visibility, view) : NULL;
-        if (!(ENG_PERSISTENT && eng_cached_view(commands, view, visibility, effects, mirrored))
+        if (!(ENG_PERSISTENT && eng_cached_view(view, visibility, effects, mirrored))
             && view->stale)
-            eng_cull_view(commands, view, visibility);
+            eng_cull_view(view, visibility);
         unsigned features = 0;
         if (ENG_EFFECTS) {
-        features = eng_prepare_effects(commands, view, visibility, effects, mirrored);
+        features = eng_prepare_effects(view, visibility, effects, mirrored);
 #if ENG_BLOOM_LAYOUT
         if (features & ENG_BLOOM) {
-            eng_render_bloom_view(commands, &target, view, visibility, effects, features,
-                                  x, y, w, h, red, green, blue, format, mirrored, encode);
-            target.load_op = SDL_GPU_LOADOP_LOAD;
+            eng_render_bloom_view(&target, view, visibility, effects, features,
+                                  x, y, w, h, (float[]){red, green, blue}, mirrored, encode);
+            target.load = GPU_LOAD;
             past_view = true;
             continue;
         }
 #endif
         }
-        SDL_GPUDepthStencilTargetInfo depth = {
-            .texture = eng_depth(window, width, height), .clear_depth = 0,
-            .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_DONT_CARE,
-            .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
-            .cycle = !past_view
-        };
+        gpu_target depth = {.image = eng_depth(window, width, height), .load = GPU_CLEAR, .transient = true};
         if (ENG_EFFECTS & 1) {
-        if (effects->local.beam_count) depth.store_op = SDL_GPU_STOREOP_STORE;
+        if (effects->local.beam_count) depth.transient = false;
         }
         if (ENG_EFFECTS & 56) {
-        if (eng_has_surfaces()) depth.store_op = SDL_GPU_STOREOP_STORE;
+        if (eng_has_surfaces()) depth.transient = false;
         }
-        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
-        target.load_op = SDL_GPU_LOADOP_LOAD;
-        SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format, mirrored, features));
-        eng_bind_geometry(pass);
-        SDL_SetGPUViewport(pass, &(SDL_GPUViewport){(float)x, (float)y, (float)w, (float)h, 0, 1});
-        SDL_SetGPUScissor(pass, &(SDL_Rect){(int)x, (int)y, (int)w, (int)h});
+        gpu_begin_pass(&target, 1, &depth);
+        target.load = GPU_LOAD;
+        eng_bind_pipeline(features, false, !mirrored);
+        eng_bind_geometry();
+        gpu_viewport(x, y, w, h);
+        gpu_scissor(x, y, w, h);
         if (ENG_EFFECTS) {
-        eng_bind_effects(commands, pass, view, effects, features, x, y, encode);
+        eng_bind_effects(view, effects, features, x, y, encode);
         } else {
-        SDL_PushGPUFragmentUniformData(commands, 0, (float[4]){encode, 0, 0, 0}, 16);
+        gpu_uniform(GPU_OUTPUT, (float[4]){encode, 0, 0, 0}, 16);
         }
         if (past_view) {
-            eng_uniforms background = {.eye_or_clear = {red, green, blue, 1}};
-            SDL_PushGPUVertexUniformData(commands, 0, &background, sizeof(background));
-            SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+            const eng_uniforms background = {.eye_or_clear = {red, green, blue, 1}};
+            gpu_uniform(GPU_VIEW, &background, sizeof(background));
+            gpu_draw(3, 1);
         }
-        SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
-        eng_draw_view(commands, pass, visibility, features, !mirrored);
-        SDL_EndGPURenderPass(pass);
+        gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
+        eng_draw_view(visibility, !mirrored);
+        gpu_end_pass();
         if (ENG_EFFECTS & 56) {
-        eng_surfaces(commands, target, depth.texture, view, effects, features, x, y, encode, format);
+        eng_surfaces(target, depth.image, view, effects, features, x, y, encode, false);
         }
         if (ENG_EFFECTS & 1) {
-        eng_beams(commands, target, depth.texture, view, &effects->local, x, y, encode, format);
+        eng_beams(target, depth.image, view, &effects->local, x, y, encode, false);
         }
         past_view = true;
     }
-    if (!past_view)
-        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, NULL));
+    if (!past_view) {
+        gpu_begin_pass(&target, 1, NULL);
+        gpu_end_pass();
+    }
 #if ENG_UI
-    ui_draw(commands,window,surface,format,width,height);
+    ui_draw(window, surface);
 #endif
-    return true;
 }
 
+// Every resource goes with the device. CPU tables stay and refill a new one.
 static void eng_release_device(void)
 {
-    if (eng_device) {
-        for (size_t i = 0; i < eng_pipeline_count; ++i)
-            SDL_ReleaseGPUGraphicsPipeline(eng_device, eng_pipelines[i].handle);
-        if (ENG_ANCHORS) {
-        if (eng_anchor_gpu) {
-            SDL_ReleaseGPUBuffer(eng_device, eng_anchor_gpu);
-            SDL_ReleaseGPUTransferBuffer(eng_device, eng_anchor_transfer);
-        }
-        }
-        if (eng_instances_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_instances_gpu);
-        if (ENG_HIERARCHY) {
-        if (eng_patch_gpu) SDL_ReleaseGPUBuffer(eng_device, eng_patch_gpu);
-        if (eng_patch_pipeline) SDL_ReleaseGPUComputePipeline(eng_device, eng_patch_pipeline);
-        eng_patch_gpu = NULL;
-        eng_patch_pipeline = NULL;
-        eng_patch_capacity = eng_patch_count = 0;
-        }
-        if (eng_upload_buffer)
-            SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
-        if (eng_vertices_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_vertices_gpu);
-        if (eng_indices_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_indices_gpu);
-        if (eng_leaves_gpu)
-            SDL_ReleaseGPUBuffer(eng_device, eng_leaves_gpu);
-        for (size_t i = 0; i < eng_visibility_count; ++i) {
-            if (ENG_EFFECTS) {
-            eng_release_effects(eng_visibilities[i].effects);
-            }
-            eng_release_visibility(&eng_visibilities[i]);
-        }
-        if (ENG_EFFECTS) {
-        eng_release_effect_resources();
-        }
-        SDL_DestroyGPUDevice(eng_device);
+    if (!gpu.device)
+        return;
+    for (size_t i = 0; i < eng_window_count; ++i) {
+        eng_window *window = &eng_windows[i];
+#if ENG_UI
+        ui_release(window->ui);
+        window->ui = NULL;
+#endif
+        gpu_retire_image(&window->depth);
+        gpu_close_swapchain(&window->swapchain);
     }
+    gpu_retire(&eng_vertices_gpu);
+    gpu_retire(&eng_indices_gpu);
+    gpu_retire(&eng_leaves_gpu);
+    gpu_release_mirror(&eng_item_mirror);
+    gpu_release_mirror(&eng_anchor_mirror);
+    for (size_t i = 0; i < eng_visibility_count; ++i) {
+        if (ENG_EFFECTS) {
+        eng_release_effects(eng_visibilities[i].effects);
+        }
+        eng_release_visibility(&eng_visibilities[i]);
+    }
+    eng_visibility_count = 0;
+    vkDeviceWaitIdle(gpu.device);
+    eng_destroy_pipelines();
+    gpu_close();
 }
 
-#if ENG_UI
-// A failed submission loses the entire command buffer, including uploads.
-// Rebuild graphics state from the ECS snapshot without replacing any window
-// or entity. Allow another recovery only after a successful frame.
+// A lost device takes the whole frame with it. Rebuild graphics state from
+// the CPU tables without replacing any window or entity. Allow another
+// recovery only after a successful frame.
 static bool eng_retrying;
 static void eng_recreate_device(void)
 {
     if (eng_retrying)
-        eng_sdl_error("cannot recover the Vulkan GPU device");
-    eng_swapchain_lost = false;
+        eng_error("cannot recover the Vulkan device");
     eng_retrying = true;
-    for (size_t i = 0; i < eng_window_count; ++i) {
-        eng_window *window = &eng_windows[i];
-        ui_release(window->ui);
-        window->ui = NULL;
-        if (window->depth)
-            SDL_ReleaseGPUTexture(eng_device, window->depth);
-        window->depth = NULL;
-        SDL_ReleaseWindowFromGPUDevice(eng_device, window->native);
-    }
-    if (ENG_EFFECTS & 56) {
-    if (eng_surface_sampler) SDL_ReleaseGPUSampler(eng_device, eng_surface_sampler);
-    eng_surface_sampler = NULL;
-    }
     eng_release_device();
-    eng_visibility_count = eng_pipeline_count = 0;
-    eng_gpu_capacity = eng_upload_capacity = eng_previous_count = 0;
-    eng_vertices_gpu = eng_indices_gpu = eng_instances_gpu = eng_leaves_gpu = NULL;
-    eng_upload_buffer = NULL;
-    eng_items = NULL;
-    eng_upload = eng_partial = false;
-    if (ENG_ANCHORS) {
-    eng_anchor_gpu = NULL;
-    eng_anchor_transfer = NULL;
-    eng_anchor_edits = (eng_edit){0, (uint32_t)eng_scene.route_count};
-    }
-    if (ENG_EFFECTS & 1) {
-    eng_beam_sampler = NULL;
-    eng_tile_scratch = NULL;
-    eng_tile_scratch_capacity = 0;
-    }
-    if (ENG_EFFECTS & 2) {
-    eng_shadow_sampler = NULL;
-    }
-#if ENG_BLOOM_LAYOUT
-    eng_glow_sampler = NULL;
-#endif
-    eng_device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
-    if (!eng_device)
-        eng_sdl_error("cannot recreate the Vulkan GPU device");
+    gpu_open();
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_claim_window(&eng_windows[i]);
     eng_dirty |= 14u | 256u | 1024u;
 }
-#endif
 
 static void eng_render_frame(void)
 {
-    if (eng_virtual || !eng_device)
+    if (eng_virtual || !gpu.device)
         return;
     size_t first = 0;
     while (first < eng_window_count
@@ -2907,37 +2648,18 @@ static void eng_render_frame(void)
     #ifdef ENG_STATS
     const uint64_t stats_begin = recs_now(), previous_draws = eng_stats.draws;
     #endif
-    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(eng_device);
-    if (!commands) {
-#if ENG_UI
+    if (!gpu_begin_frame()) {
         eng_recreate_device();
         return;
-#else
-        eng_sdl_error("cannot acquire GPU command buffer");
-#endif
     }
-    bool submit = eng_upload;
-    if (!eng_vertices_gpu) {
-        eng_upload_static(commands);
-        submit = true;
-    }
+    if (!eng_vertices_gpu.buffer)
+        eng_upload_static();
     if (ENG_ANCHORS) {
-    if (eng_anchor_edits.end) {
-        eng_upload_anchors(commands);
-        submit = true;
+    if (eng_anchor_items)
+        eng_anchor_gpu = gpu_sync(&eng_anchor_mirror, eng_anchor_items, eng_scene.route_count, sizeof(eng_item));
     }
-    }
-    if (eng_upload) {
-        eng_upload_instances(commands);
-    } else if (eng_upload_buffer && ++eng_clean_frames == 120) {
-        // A settled scene only needs its GPU copy.
-        SDL_ReleaseGPUTransferBuffer(eng_device, eng_upload_buffer);
-        eng_upload_buffer = NULL;
-        eng_upload_capacity = 0;
-        free(eng_previous);
-        eng_previous = NULL;
-        eng_previous_capacity = eng_previous_count = 0;
-    }
+    if (eng_item_count)
+        eng_instances_gpu = gpu_sync(&eng_item_mirror, eng_items, eng_item_count, sizeof(eng_item));
     eng_visibilities = eng_reserve(eng_visibilities, &eng_visibility_capacity, eng_view_count,
                                    sizeof(*eng_visibilities));
     while (eng_visibility_count < eng_view_count)
@@ -2948,8 +2670,8 @@ static void eng_render_frame(void)
         eng_visibilities[i].effects = NULL;
     }
     }
-    for (size_t i = first; i < eng_window_count; ++i)
-        submit |= eng_render_window(commands, &eng_windows[i]);
+    for (size_t i = first; i < eng_window_count && !gpu.lost; ++i)
+        eng_render_window(&eng_windows[i]);
     #ifdef ENG_STATS
     const uint64_t stats_now = recs_now();
     if (eng_stats.draws != previous_draws) {
@@ -2975,24 +2697,11 @@ static void eng_render_frame(void)
         }
     }
     #endif
-    if (submit && !SDL_SubmitGPUCommandBuffer(commands)) {
-#if ENG_UI
+    const uint64_t frame = gpu.frame;
+    if (gpu.lost || !gpu_end_frame())
         eng_recreate_device();
-        return;
-#else
-        eng_sdl_error("cannot submit Window render passes");
-#endif
-    }
-#if ENG_UI
-    if (eng_swapchain_lost) {
-        if (!submit) SDL_CancelGPUCommandBuffer(commands);
-        eng_recreate_device();
-        return;
-    }
-    if (submit) eng_retrying = false;
-#endif
-    if (!submit && !SDL_CancelGPUCommandBuffer(commands))
-        eng_sdl_error("cannot cancel an empty GPU command buffer");
+    else if (gpu.frame != frame)
+        eng_retrying = false;
 }
 
 // Publish ordinary and grouped caster bounds together, once per frame.
@@ -3018,12 +2727,13 @@ ENG_API void eng_shutdown(void)
     if (ENG_EFFECTS & 56) {
     eng_free_surfaces();
     }
+    eng_release_device();
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);
-    eng_release_device();
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    free(eng_previous);
+    free(eng_items);
+    free(eng_anchor_items);
     free(eng_windows);
     if (ENG_HIERARCHY) {
     if (!eng_scene.node_count) {
@@ -3033,7 +2743,6 @@ ENG_API void eng_shutdown(void)
     free(eng_updates);
     free(eng_refs);
     free(eng_moved);
-    free(eng_touched);
     }
     free(eng_row_scratch);
     free(eng_retained_cells);
@@ -3061,5 +2770,4 @@ ENG_API void eng_shutdown(void)
     free(eng_local_lights);
     }
     free(eng_views);
-    free(eng_pipelines);
 }

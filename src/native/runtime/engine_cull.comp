@@ -1,11 +1,11 @@
 #version 450
 layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Items { vec4 items[]; };
-layout(set=0,binding=1,std430) readonly buffer Rows { uvec4 rows[]; };
-layout(set=0,binding=2,std430) readonly buffer Pyramid { float levels[]; };
-layout(set=1,binding=0,std430) writeonly buffer Visible { uint visible[]; };
-layout(set=1,binding=1,std430) buffer Draws { uint commands[]; };
-layout(set=2,binding=0,std140) uniform Camera {
+layout(binding=0,std430) readonly buffer Items { vec4 items[]; };
+layout(binding=1,std430) readonly buffer Rows { uvec4 rows[]; };
+layout(binding=2,std430) readonly buffer Pyramid { float levels[]; };
+layout(binding=3,std430) writeonly buffer Visible { uint visible[]; };
+layout(binding=4,std430) buffer Draws { uint commands[]; };
+layout(push_constant,std430) uniform Camera {
     mat4 projection;
     vec4 extent; // width, height, focal x and y in pixels
     vec4 lens;   // near, far, reversed depth scale and bias

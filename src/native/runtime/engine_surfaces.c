@@ -1,6 +1,5 @@
 // Surface passes sample the opaque depth attachment directly. No depth copy,
 // normal map, or persistent GPU geometry is needed.
-static SDL_GPUSampler *eng_surface_sampler;
 static double eng_surface_time;
 typedef struct { eng_vec rgb; float w; } eng_surface_color;
 static eng_vec eng_tint(eng_color c)
@@ -162,14 +161,11 @@ ENG_API void eng_add_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_
     };
 }
 
-static void eng_draw_particles(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass *pass,
-    const eng_view *view, const eng_frustum *frustum, SDL_GPUTextureSamplerBinding binding,
-    bool encode, SDL_GPUTextureFormat format)
+static void eng_draw_particles(const eng_view *view, const eng_frustum *frustum, bool encode, bool offscreen)
 {
     if (!eng_emitter_count) return;
-    SDL_BindGPUGraphicsPipeline(pass,eng_get_pipeline(format,false,ENG_PARTICLES));
-    SDL_BindGPUFragmentSamplers(pass,0,&binding,1);
-    SDL_PushGPUFragmentUniformData(commands,0,(float[4]){encode},16);
+    eng_bind_pipeline(ENG_PARTICLES, offscreen, false);
+    gpu_uniform(GPU_OUTPUT, (float[4]){encode}, 16);
     eng_particle_uniform batch[3][32];
     unsigned counts[3] = {0};
     float focal = view->focal_y * view->height * 0.5f;
@@ -191,15 +187,15 @@ static void eng_draw_particles(SDL_GPUCommandBuffer *commands, SDL_GPURenderPass
         u->lifetime = 2*(float)fmod(floor(cycles),4096.0)+e->duty;
         u->seed *= 6.2831853f;
         if (counts[level] == 32) {
-            SDL_PushGPUVertexUniformData(commands,1,batch[level],sizeof(batch[level]));
-            SDL_DrawGPUPrimitives(pass,96u>>level,32,0,0);
+            gpu_uniform(GPU_BATCH, batch[level], sizeof(batch[level]));
+            gpu_draw(96u>>level, 32);
             counts[level] = 0;
         }
     }
     for (unsigned level = 0; level < 3; ++level) {
         if (!counts[level]) continue;
-        SDL_PushGPUVertexUniformData(commands,1,batch[level],counts[level]*sizeof(eng_particle_uniform));
-        SDL_DrawGPUPrimitives(pass,96u>>level,counts[level],0,0);
+        gpu_uniform(GPU_BATCH, batch[level], sizeof(batch[level]));
+        gpu_draw(96u>>level, counts[level]);
     }
 }
 
@@ -246,7 +242,6 @@ static void eng_free_surfaces(void)
     if (ENG_EFFECTS & 32) {
     free(eng_emitters);
     }
-    if (eng_surface_sampler) SDL_ReleaseGPUSampler(eng_device, eng_surface_sampler);
     if (ENG_EFFECTS & 8) {
     free(eng_waters);
     }
@@ -255,26 +250,22 @@ static void eng_free_surfaces(void)
     }
 }
 
-static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo target,
-    SDL_GPUTexture *depth, const eng_view *view, const eng_effect_view *effects, unsigned features,
-    uint32_t x, uint32_t y, bool encode, SDL_GPUTextureFormat format)
+static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *view,
+    const eng_effect_view *effects, unsigned features, uint32_t x, uint32_t y, bool encode, bool offscreen)
 {
     if (!eng_has_surfaces()) return;
-    if (!eng_surface_sampler)
-        eng_surface_sampler = eng_effect_sampler(SDL_GPU_FILTER_NEAREST, false);
-    target.load_op = SDL_GPU_LOADOP_LOAD;
-    target.cycle = false;
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-    SDL_SetGPUViewport(pass, &(SDL_GPUViewport){x,y,view->width,view->height,0,1});
-    SDL_SetGPUScissor(pass, &(SDL_Rect){x,y,view->width,view->height});
-    SDL_PushGPUVertexUniformData(commands, 0, &view->uniforms, sizeof(view->uniforms));
+    target.load = GPU_LOAD;
+    gpu_transition(depth, GPU_SAMPLED, false);
+    gpu_begin_pass(&target, 1, NULL);
+    gpu_viewport(x, y, view->width, view->height);
+    gpu_scissor(x, y, view->width, view->height);
+    gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
+    gpu_bind_image(GPU_TEXTURE, depth);
     eng_frustum frustum = eng_view_frustum(view);
-    SDL_GPUTextureSamplerBinding binding = {depth,eng_surface_sampler};
     if (ENG_EFFECTS & 8) {
     features &= ENG_LOCAL_LIGHTS | ENG_SHADOWS;
-    SDL_BindGPUGraphicsPipeline(pass, eng_get_pipeline(format,false,ENG_WATER+features));
-    eng_bind_effects(commands,pass,view,effects,features,x,y,encode);
-    SDL_BindGPUFragmentSamplers(pass,features & ENG_SHADOWS ? 4 : 0,&binding,1);
+    eng_bind_pipeline(ENG_WATER + features, offscreen, false);
+    eng_bind_effects(view, effects, features, x, y, encode);
     for (size_t i = 0; i < eng_water_count; ++i) {
         eng_water *water = &eng_waters[i];
         eng_water_uniform *u = &water->data;
@@ -288,14 +279,13 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
         u->phase[1] = (float)cos(t);
         u->phase[2] = (float)sin(-1.73*t);
         u->phase[3] = (float)cos(-1.73*t);
-        SDL_PushGPUVertexUniformData(commands,1,u,sizeof(*u));
-        SDL_DrawGPUPrimitives(pass,2*(u->cols+1),u->rows,0,0);
+        gpu_uniform(GPU_BATCH, u, sizeof(*u));
+        gpu_draw(2*(u->cols+1), u->rows);
     }
     }
     if (ENG_EFFECTS & 16) {
-    SDL_BindGPUGraphicsPipeline(pass,eng_get_pipeline(format,false,ENG_RIBBON));
-    SDL_BindGPUFragmentSamplers(pass,0,&binding,1);
-    SDL_PushGPUFragmentUniformData(commands,0,(float[4]){encode,(float)fmod(eng_surface_time,125.66370614)},16);
+    eng_bind_pipeline(ENG_RIBBON, offscreen, false);
+    gpu_uniform(GPU_OUTPUT, (float[4]){encode, (float)fmod(eng_surface_time, 125.66370614)}, 16);
     for (size_t i = 0; i < eng_trail_count; ++i) {
         eng_trail *t = &eng_trails[i];
         eng_vec p = t->center;
@@ -352,12 +342,12 @@ static void eng_surfaces(SDL_GPUCommandBuffer *commands, SDL_GPUColorTargetInfo 
         u.style[2] = n-1;
         float light = t->foam ? fminf(1,0.12f+view->uniforms.light_direction[3]+view->uniforms.light_color[1]) : 1;
         u.color = (eng_surface_color){{light*t->tint.x,light*t->tint.y,light*t->tint.z},1};
-        SDL_PushGPUVertexUniformData(commands,1,&u,80+n*16);
-        SDL_DrawGPUPrimitives(pass,(n-1)*(t->foam ? 60 : 6),1,0,0);
+        gpu_uniform(GPU_BATCH, &u, sizeof(u));
+        gpu_draw((n-1)*(t->foam ? 60 : 6), 1);
     }
     }
     if (ENG_EFFECTS & 32) {
-    eng_draw_particles(commands,pass,view,&frustum,binding,encode,format);
+    eng_draw_particles(view, &frustum, encode, offscreen);
     }
-    SDL_EndGPURenderPass(pass);
+    gpu_end_pass();
 }

@@ -1,7 +1,7 @@
 #version 450
 struct Quad { vec4 rect, radius, border, fill, stroke, uv; uvec4 meta; };
-layout(set=0,binding=0,std430) readonly buffer Items { Quad items[]; };
-layout(set=1,binding=0) uniform View { vec2 viewport; uint first; };
+layout(binding=0,std430) readonly buffer Items { Quad items[]; };
+layout(push_constant) uniform View { vec2 viewport; uint first; };
 layout(location=0) flat out uint index;
 layout(location=1) out vec2 pos;
 void main(){

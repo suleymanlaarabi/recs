@@ -1,8 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "engine_waves.glsl"
-layout(set=1,binding=0,std140) uniform View { mat4 projection_view; };
-layout(set=1,binding=1,std140) uniform Ribbon {
+layout(binding=3,std140) uniform View { mat4 projection_view; };
+layout(binding=4,std140) uniform Ribbon {
     vec4 tint, style, eye, waves, phase, samples[33];
 };
 layout(location=0) out vec3 uv;

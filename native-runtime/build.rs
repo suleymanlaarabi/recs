@@ -77,10 +77,11 @@ fn main() {
     // Eight engine archives: bloom item layout, compact motion layout and
     // UI. Every other feature is runtime configuration in `eng_scene`.
     // A variant whose system libraries are missing stays empty.
-    let graphics = pkg_config(&["--cflags", "sdl3 >= 3.2"]);
+    let graphics = pkg_config(&["--cflags", "sdl3 >= 3.2", "vulkan >= 1.3"]);
     let ui = pkg_config(&[
         "--cflags",
         "sdl3 >= 3.2",
+        "vulkan >= 1.3",
         "pangocairo",
         "atk",
         "atk-bridge-2.0",
@@ -188,6 +189,7 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
         whole(&mut out, "ui_api.c");
     }
     out.push_str("#include <SDL3/SDL.h>\n#include <float.h>\n");
+    whole(&mut out, "engine_gpu.c");
     for section in read("engine_shaders.inc").split("/* shader ").skip(1) {
         let (flags, code) = section.split_once(" */\n").unwrap();
         let (_, stride) = flags.split_once(' ').unwrap();
@@ -195,6 +197,9 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
         if stride == 2 || stride == bloom {
             out.push_str(code);
         }
+    }
+    if ui != 0 {
+        whole(&mut out, "ui_shaders.inc");
     }
     let engine = read("engine.c");
     let (before, after) = engine
@@ -219,7 +224,6 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
             "ui_editor.c",
             "ui_rows.c",
             "ui_access.c",
-            "ui_shaders.inc",
         ] {
             whole(&mut out, name);
         }

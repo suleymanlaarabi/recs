@@ -12,7 +12,7 @@ typedef struct {
     SDL_Rect scissor;
 } ui_batch;
 typedef struct {
-    SDL_GPUTexture *gpu;
+    gpu_image *gpu;
     unsigned w, h, x, y, row;
     uint8_t *pixels;
     unsigned top, bottom;
@@ -42,9 +42,6 @@ static int ui_equal(const void *a, const void *b)
     return x->font == y->font && x->glyph == y->glyph && x->scale == y->scale;
 }
 typedef struct {
-    size_t first, end;
-} ui_upload_range;
-typedef struct {
     uint32_t page;
     uint32_t depth;
     bool draw;
@@ -54,48 +51,32 @@ typedef struct {
 struct ui_view {
     ui_quad *items, *patch;
     ui_draw_slot *slots;
-    ui_upload_range *uploads;
     ui_slice editing;
-    size_t slot_capacity, patch_capacity, upload_count, upload_capacity;
+    size_t slot_capacity, patch_capacity;
     uint64_t revision;
     bool patching, patch_failed;
     ui_batch *batches;
     ui_page *pages;
-    SDL_GPUTexture **groups;
+    gpu_image **groups;
     size_t count, capacity, retained_count, batch_count, batch_capacity, page_count, page_capacity,
         depth, levels, group_capacity;
     unsigned w, h;
     float scale;
     bool pending, encode, clear;
-    SDL_GPUBuffer *buffer;
-    size_t bytes;
-    SDL_GPUSampler *sampler;
-    SDL_GPUGraphicsPipeline *pipeline[2];
-    SDL_GPUTextureFormat format;
+    gpu_mirror mirror;
+    gpu_slice buffer;
     GHashTable *glyphs;
     GHashTable *images;
     GHashTable *icons;
 };
-#define UI_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
-static SDL_GPUTexture *ui_texture(unsigned w, unsigned h, bool target)
+static gpu_image *ui_image_new(unsigned w, unsigned h, VkImageUsageFlags usage)
 {
-    SDL_GPUTexture *t = SDL_CreateGPUTexture(
-        eng_device, &(SDL_GPUTextureCreateInfo){.type = SDL_GPU_TEXTURETYPE_2D,
-                                                .format = UI_FORMAT,
-                                                .width = w,
-                                                .height = h,
-                                                .layer_count_or_depth = 1,
-                                                .num_levels = 1,
-                                                .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
-                                                         (target ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0)});
-    if (!t)
-        eng_sdl_error("cannot allocate UI texture");
-    return t;
+    return gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, usage, w, h);
 }
 static void ui_drop_pages(ui_view *v)
 {
     for (size_t i = 0; i < v->page_count; i++) {
-        SDL_ReleaseGPUTexture(eng_device, v->pages[i].gpu);
+        gpu_retire_image(&v->pages[i].gpu);
         free(v->pages[i].pixels);
     }
     v->page_count = 0;
@@ -115,7 +96,7 @@ static void ui_drop_pages(ui_view *v)
 static void ui_drop_groups(ui_view *v)
 {
     for (size_t i = 0; i < v->levels; i++)
-        SDL_ReleaseGPUTexture(eng_device, v->groups[i]);
+        gpu_retire_image(&v->groups[i]);
     v->levels = 0;
 }
 static void ui_release(ui_view *v)
@@ -136,17 +117,10 @@ static void ui_release(ui_view *v)
     if (v->icons)
         g_hash_table_destroy(v->icons);
     }
-    for (int i = 0; i < 2; i++)
-        if (v->pipeline[i])
-            SDL_ReleaseGPUGraphicsPipeline(eng_device, v->pipeline[i]);
-    if (v->buffer)
-        SDL_ReleaseGPUBuffer(eng_device, v->buffer);
-    if (v->sampler)
-        SDL_ReleaseGPUSampler(eng_device, v->sampler);
+    gpu_release_mirror(&v->mirror);
     free(v->items);
     free(v->patch);
     free(v->slots);
-    free(v->uploads);
     free(v->batches);
     free(v->pages);
     free(v->groups);
@@ -157,7 +131,7 @@ static ui_page *ui_page_new(ui_view *v, unsigned w, unsigned h)
     v->pages = eng_reserve(v->pages, &v->page_capacity, v->page_count + 1, sizeof(ui_page));
     ui_page *p = v->pages + v->page_count++;
     *p = (ui_page){
-        .gpu = ui_texture(w, h, false), .w = w, .h = h, .pixels = calloc(w * (size_t)h, 4), .top = h};
+        .gpu = ui_image_new(w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT), .w = w, .h = h, .pixels = calloc(w * (size_t)h, 4), .top = h};
     if (!p->pixels)
         eng_error("UI atlas allocation failed");
     return p;
@@ -191,18 +165,6 @@ static void ui_rgba(float *out, ui_paint c)
     out[1] = eng_linear(c.g) * out[3];
     out[2] = eng_linear(c.b) * out[3];
 }
-static void ui_upload_dirty(ui_view *v, size_t index)
-{
-    size_t n = v->upload_count;
-    if (n && v->uploads[n - 1].end == index) {
-        v->uploads[n - 1].end++;
-    } else {
-        v->uploads = eng_reserve(v->uploads, &v->upload_capacity, n + 1, sizeof(*v->uploads));
-        v->uploads[v->upload_count++] = (ui_upload_range){index, index + 1};
-    }
-    v->pending = true;
-}
-
 static ui_quad *ui_emit_clip(ui_view *v, uint32_t link)
 {
     size_t i = link - 1;
@@ -249,7 +211,7 @@ static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
     v->slots = eng_reserve(v->slots, &v->slot_capacity, v->count, sizeof(*v->slots));
     if (index >= v->retained_count || memcmp(v->items + index, &q, sizeof(q))) {
         v->items[index] = q;
-        ui_upload_dirty(v, index);
+        gpu_touch(&v->mirror, index);
     }
     v->slots[index] = slot;
     if (draw) {
@@ -632,7 +594,7 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     if (group) {
         if (++v->depth > v->levels) {
             v->groups = eng_reserve(v->groups, &v->group_capacity, v->depth, sizeof(*v->groups));
-            v->groups[v->levels++] = ui_texture(v->w, v->h, true);
+            v->groups[v->levels++] = ui_image_new(v->w, v->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         }
         v->clear = true;
     }
@@ -702,7 +664,7 @@ static bool ui_patch_view(eng_window *window)
             ui_quad *item = v->patch + j - part.first;
             if (memcmp(v->items + j, item, sizeof(*item))) {
                 v->items[j] = *item;
-                ui_upload_dirty(v, j);
+                gpu_touch(&v->mirror, j);
             }
         }
         v->pending = true;
@@ -724,14 +686,7 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
         window->ui = v = calloc(1, sizeof(*v));
         if (!v)
             eng_error("UI view allocation failed");
-        v->format = SDL_GetGPUSwapchainTextureFormat(eng_device, window->native);
-        v->encode = v->format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB &&
-                    v->format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
-        v->sampler = SDL_CreateGPUSampler(eng_device,
-                                          &(SDL_GPUSamplerCreateInfo){.min_filter = SDL_GPU_FILTER_LINEAR,
-                                                                      .mag_filter = SDL_GPU_FILTER_LINEAR});
-        if (!v->sampler)
-            eng_sdl_error("UI sampler creation failed");
+        v->encode = gpu_surface_encodes();
     }
     if (v->w != window->size.pixel_width || v->h != window->size.pixel_height)
         ui_drop_groups(v);
@@ -756,146 +711,69 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
         ui_page_new(v, 1, 1);
     v->pending = true;
 }
-static SDL_GPUGraphicsPipeline *ui_pipeline(ui_view *v, bool group)
+// Copy the changed bands of the atlas pages.
+static void ui_upload_pages(ui_view *v)
 {
-    if (v->pipeline[group])
-        return v->pipeline[group];
-    SDL_GPUShader *vs =
-        eng_shader(SDL_GPU_SHADERSTAGE_VERTEX, (eng_shader_code){ui_vert, sizeof(ui_vert)}, 0, 1, 1);
-    SDL_GPUShader *fs =
-        eng_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, (eng_shader_code){ui_frag, sizeof(ui_frag)}, 1, 0, 1);
-    SDL_GPUColorTargetDescription color = {
-        .format = group ? UI_FORMAT : v->format,
-        .blend_state = {.enable_blend = true,
-                        .src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
-                        .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-                        .color_blend_op = SDL_GPU_BLENDOP_ADD,
-                        .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
-                        .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-                        .alpha_blend_op = SDL_GPU_BLENDOP_ADD}};
-    v->pipeline[group] = SDL_CreateGPUGraphicsPipeline(
-        eng_device, &(SDL_GPUGraphicsPipelineCreateInfo){
-                        .vertex_shader = vs,
-                        .fragment_shader = fs,
-                        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
-                        .target_info = {.color_target_descriptions = &color, .num_color_targets = 1}});
-    SDL_ReleaseGPUShader(eng_device, vs);
-    SDL_ReleaseGPUShader(eng_device, fs);
-    if (!v->pipeline[group])
-        eng_sdl_error("UI pipeline creation failed");
-    return v->pipeline[group];
-}
-static SDL_GPUTransferBuffer *ui_upload_data(const void *src, size_t bytes)
-{
-    if (bytes > UINT32_MAX)
-        eng_error("UI transfer too large");
-    SDL_GPUTransferBuffer *t = eng_new_transfer(bytes);
-    memcpy(eng_map(t), src, bytes);
-    SDL_UnmapGPUTransferBuffer(eng_device, t);
-    return t;
-}
-static int ui_upload_compare(const void *left, const void *right)
-{
-    size_t a = ((const ui_upload_range *)left)->first;
-    size_t b = ((const ui_upload_range *)right)->first;
-    return a < b ? -1 : a > b;
-}
-static void ui_upload(ui_view *v, SDL_GPUCommandBuffer *commands)
-{
-    size_t bytes = v->count * sizeof(ui_quad);
-    if (bytes > UINT32_MAX)
-        eng_error("UI instance buffer too large");
-    if (bytes > v->bytes) {
-        if (v->buffer)
-            SDL_ReleaseGPUBuffer(eng_device, v->buffer);
-        v->bytes = bytes;
-        v->buffer = eng_new_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, bytes);
-        v->uploads = eng_reserve(v->uploads, &v->upload_capacity, 1, sizeof(*v->uploads));
-        v->upload_count = 1;
-        v->uploads[0] = (ui_upload_range){0, v->count};
-    }
-    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
     for (size_t i = 0; i < v->page_count; i++) {
         ui_page *p = v->pages + i;
-        if (p->top >= p->bottom)
-            continue;
-        unsigned h = p->bottom - p->top;
-        SDL_GPUTransferBuffer *t = ui_upload_data(p->pixels + 4 * p->top * p->w, 4 * p->w * h);
-        SDL_UploadToGPUTexture(
-            pass,
-            &(SDL_GPUTextureTransferInfo){.transfer_buffer = t, .pixels_per_row = p->w, .rows_per_layer = h},
-            &(SDL_GPUTextureRegion){.texture = p->gpu, .y = p->top, .w = p->w, .h = h, .d = 1}, false);
-        SDL_ReleaseGPUTransferBuffer(eng_device, t);
-        p->top = p->h;
-        p->bottom = 0;
-    }
-    size_t stride = sizeof(ui_quad);
-    if (v->upload_count > 1)
-        qsort(v->uploads, v->upload_count, sizeof(*v->uploads), ui_upload_compare);
-    for (size_t i = 0; i < v->upload_count;) {
-        ui_upload_range range = v->uploads[i++];
-        while (i < v->upload_count && v->uploads[i].first <= range.end) {
-            if (range.end < v->uploads[i].end)
-                range.end = v->uploads[i].end;
-            i++;
+        if (p->top < p->bottom) {
+            const unsigned h = p->bottom - p->top;
+            const size_t bytes = 4 * p->w * (size_t)h;
+            gpu_slice staging = gpu_new_slice(bytes, GPU_MAPPED);
+            memcpy(staging.data, p->pixels + 4 * (size_t)p->top * p->w, bytes);
+            gpu_transition(p->gpu, GPU_COPY_TARGET, false);
+            gpu_flush_barriers();
+            vkCmdCopyBufferToImage(gpu.commands, staging.buffer, p->gpu->handle,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &(VkBufferImageCopy){
+                    .bufferOffset = staging.offset, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                    .imageOffset = {0, (int32_t)p->top, 0}, .imageExtent = {p->w, h, 1}});
+            gpu_retire(&staging);
+            p->top = p->h;
+            p->bottom = 0;
         }
-        if (range.first >= v->count)
-            break;
-        if (range.end > v->count)
-            range.end = v->count;
-        size_t size = (range.end - range.first) * stride;
-        SDL_GPUTransferBuffer *t = ui_upload_data(v->items + range.first, size);
-        SDL_UploadToGPUBuffer(
-            pass, &(SDL_GPUTransferBufferLocation){.transfer_buffer = t},
-            &(SDL_GPUBufferRegion){.buffer = v->buffer, .offset = range.first * stride, .size = size}, false);
-        SDL_ReleaseGPUTransferBuffer(eng_device, t);
+        gpu_transition(p->gpu, GPU_SAMPLED, false);
     }
-    SDL_EndGPUCopyPass(pass);
-    v->upload_count = 0;
-    v->pending = false;
 }
-static void ui_draw(SDL_GPUCommandBuffer *commands, eng_window *window, SDL_GPUTexture *surface,
-                    SDL_GPUTextureFormat format, uint32_t w, uint32_t h)
+static void ui_draw(eng_window *window, gpu_image *surface)
 {
     ui_view *v = window->ui;
     if (!v || !v->batch_count)
         return;
-    if (v->format != format || v->w != w || v->h != h) {
-        // The swapchain can resize between the event poll and acquisition.
+    if (v->w != surface->width || v->h != surface->height) {
+        // The window can resize between the event poll and acquisition.
         ui_release(v);
         window->ui = NULL;
         eng_update_size(window);
         return;
     }
     if (v->pending)
-        ui_upload(v, commands);
-    SDL_GPURenderPass *pass = NULL;
+        ui_upload_pages(v);
+    v->pending = false;
+    v->buffer = gpu_sync(&v->mirror, v->items, v->count, sizeof(ui_quad));
     unsigned depth = UINT32_MAX;
     for (size_t i = 0; i < v->batch_count; i++) {
-        ui_batch batch = v->batches[i];
+        const ui_batch batch = v->batches[i];
         if (depth != batch.depth || batch.clear) {
-            if (pass)
-                SDL_EndGPURenderPass(pass);
+            if (i)
+                gpu_end_pass();
             depth = batch.depth;
-            SDL_GPUColorTargetInfo target = {.texture = depth ? v->groups[depth - 1] : surface,
-                                             .load_op =
-                                                 batch.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
-                                             .store_op = SDL_GPU_STOREOP_STORE};
-            pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-            SDL_BindGPUGraphicsPipeline(pass, ui_pipeline(v, depth != 0));
-            SDL_BindGPUVertexStorageBuffers(pass, 0, &v->buffer, 1);
-            SDL_BindGPUFragmentStorageBuffers(pass, 0, &v->buffer, 1);
+            // A pass at one depth samples the group rendered just above it.
+            if (depth < v->levels && v->groups[depth]->use == GPU_ATTACHMENT)
+                gpu_transition(v->groups[depth], GPU_SAMPLED, false);
+            gpu_begin_pass(&(gpu_target){.image = depth ? v->groups[depth - 1] : surface,
+                                         .load = batch.clear ? GPU_CLEAR : GPU_LOAD}, 1, NULL);
+            eng_bind_pipeline(ENG_QUADS, depth != 0, false);
+            gpu_bind(GPU_QUADS, v->buffer);
         }
-        SDL_SetGPUScissor(pass, &batch.scissor);
-        SDL_GPUTexture *texture = batch.page == UINT32_MAX ? v->groups[depth] : v->pages[batch.page].gpu;
-        SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){texture, v->sampler}, 1);
-        struct {
+        gpu_scissor((uint32_t)batch.scissor.x, (uint32_t)batch.scissor.y,
+                    (uint32_t)batch.scissor.w, (uint32_t)batch.scissor.h);
+        gpu_bind_image(GPU_TEXTURE, batch.page == UINT32_MAX ? v->groups[depth] : v->pages[batch.page].gpu);
+        const struct {
             float width, height;
             uint32_t first, pad;
         } view = {v->w, v->h, batch.first, 0};
-        SDL_PushGPUVertexUniformData(commands, 0, &view, sizeof(view));
-        SDL_DrawGPUPrimitives(pass, 6, batch.count, 0, 0);
+        gpu_constants(&view, sizeof(view));
+        gpu_draw(6, batch.count);
     }
-    if (pass)
-        SDL_EndGPURenderPass(pass);
+    gpu_end_pass();
 }

@@ -1,7 +1,7 @@
 #version 450
-layout(set=1,binding=0,std140) uniform View { mat4 projection_view; };
+layout(binding=3,std140) uniform View { mat4 projection_view; };
 struct Source { vec4 origin, travel, tint, shape; };
-layout(set=1,binding=1,std140) uniform Batch { Source sources[32]; };
+layout(binding=4,std140) uniform Batch { Source sources[32]; };
 layout(location=0) out vec2 uv;
 layout(location=1) out vec4 color;
 

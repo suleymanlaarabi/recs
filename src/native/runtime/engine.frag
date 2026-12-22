@@ -17,10 +17,10 @@ layout(location = 0) out vec4 pixel;
 layout(location = 1) out vec3 glow_pixel;
 #endif
 #if RELIGHT
-layout(set=2,binding=4*SHADOW) uniform usampler2D surfaces;
-layout(set=2,binding=4*SHADOW+1) uniform sampler2D depths;
-layout(set=2,binding=4*SHADOW+2+2*LOCAL,std430) readonly buffer Materials { uvec4 data[]; };
-layout(set=3,binding=1+SHADOW,std140) uniform Camera {
+layout(binding=12) uniform usampler2D surfaces;
+layout(binding=13) uniform sampler2D depths;
+layout(binding=16,std430) readonly buffer Materials { uvec4 data[]; };
+layout(binding=7,std140) uniform Camera {
     vec4 right, up, back, origin;
     uvec4 mask;
 };
@@ -42,11 +42,11 @@ layout(location = 4) flat in vec4 emission;
 
 #endif
 #if SHADOW
-layout(set = 2, binding = 0) uniform sampler2DShadow near_shadow;
-layout(set = 2, binding = 1) uniform sampler2DShadow far_shadow;
-layout(set = 2, binding = 2) uniform sampler2DShadow spot_shadow_0;
-layout(set = 2, binding = 3) uniform sampler2DShadow spot_shadow_1;
-layout(set = 3, binding = 1, std140) uniform Shadows {
+layout(binding = 8) uniform sampler2DShadow near_shadow;
+layout(binding = 9) uniform sampler2DShadow far_shadow;
+layout(binding = 10) uniform sampler2DShadow spot_shadow_0;
+layout(binding = 11) uniform sampler2DShadow spot_shadow_1;
+layout(binding = 6, std140) uniform Shadows {
     mat4 shadow_matrix[4];
     vec4 camera_position;
     vec4 shadow_limits; // Near split and far limit, as camera distances.
@@ -63,11 +63,11 @@ struct Light {
     float blend_scale;
     uint unused;
 };
-layout(set = 2, binding = 4 * SHADOW + WATER + 2 * RELIGHT, std430) readonly buffer Tiles { uint tiles[]; };
-layout(set = 2, binding = 4 * SHADOW + WATER + 2 * RELIGHT + 1, std430) readonly buffer Lights { Light lights[]; };
+layout(binding = 14, std430) readonly buffer Tiles { uint tiles[]; };
+layout(binding = 15, std430) readonly buffer Lights { Light lights[]; };
 #endif
 
-layout(set = 3, binding = 0, std140) uniform Output {
+layout(binding = 5, std140) uniform Output {
     vec4 output_options; // Encode, tile columns, pixel origin x/y.
 #if LOCAL || SHADOW || RELIGHT
     vec4 light_direction;
@@ -135,7 +135,7 @@ float sun_visibility(vec3 normal, float diffuse) {
 #endif
 
 #if WATER
-layout(set=2,binding=4 * SHADOW) uniform sampler2D scene_depth;
+layout(binding=12) uniform sampler2D scene_depth;
 layout(location=4) flat in vec4 shallow_color;
 layout(location=5) flat in vec4 foam_color;
 layout(location=6) flat in vec4 camera;
