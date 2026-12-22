@@ -1,14 +1,10 @@
 //! The shared command stream and its typed application paths.
-use super::super::bindings::{column, entity_array};
 use super::Gen;
 use super::cg::*;
-use super::dynamic_world::dynamic_buffers;
-use crate::ir::Type;
 use crate::native::{
     commands::{Action, Command, CommandId, Payload},
     low::Temp,
     publication::Stages,
-    world::ColumnUse,
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -17,6 +13,9 @@ impl Gen<'_> {
     pub(super) fn command_helpers(&mut self) {
         let module = self.module;
         let plan = &module.commands;
+        if plan.commands.is_empty() {
+            return;
+        }
         for (id, command) in plan.commands.iter().enumerate() {
             if command.fields.is_empty() {
                 continue;
@@ -44,11 +43,7 @@ impl Gen<'_> {
                 );
             }
         }
-        if plan.migrates() {
-            self.migration_helpers();
-        } else if plan.has_despawn() {
-            self.despawn();
-        }
+        self.migration_helpers();
         if plan.owns_payloads() {
             self.discard_commands();
         }
@@ -63,7 +58,7 @@ impl Gen<'_> {
                 let what = g.cstr("projection storage");
                 g.call("recs_grow_projections", &[count, what]);
             }
-            if !module.host.ui_isolated_fields.is_empty() {
+            if module.host.isolates_ui_fields() {
                 g.let_("ui_model_changed", g.bool(false));
             }
             let cursor = if plan.owns_payloads() {
@@ -113,7 +108,7 @@ impl Gen<'_> {
             }
             if !module.projections.is_empty() {
                 g.call("recs_invalidate_projections", &[]);
-                if !module.host.ui_isolated_fields.is_empty() {
+                if module.host.isolates_ui_fields() {
                     let changed = g.get("ui_model_changed");
                     g.if_(changed, |g| {
                         let structure = g.get("recs_projection_structure");
@@ -144,11 +139,11 @@ impl Gen<'_> {
 
     fn apply_command(&mut self, id: usize, command: &Command) {
         let module = self.module;
-        if !module.host.ui_isolated_fields.is_empty() {
+        if module.host.isolates_ui_fields() {
             let link = module.engine.unwrap().ui_row_source.unwrap();
             match &command.action {
                 Action::Spawn { table, .. } if module.world.tables[*table].contains(link) => {}
-                Action::Despawn { .. } => {
+                Action::Despawn => {
                     let entity = self.cmd("entity");
                     let slot = self.call("recs_live_slot", &[entity]);
                     let live = self.ne(slot, self.null(slot.t));
@@ -181,10 +176,6 @@ impl Gen<'_> {
         if flags & crate::ir::Engine::UI_DIRTY != 0 {
             let engine = module.engine.unwrap();
             match command.action {
-                Action::Replace { .. } => {
-                    let entity = self.cmd("entity");
-                    self.call("ui_mark_delta", &[entity]);
-                }
                 Action::Spawn { .. } => {
                     self.call("ui_mark_structure", &[]);
                 }
@@ -213,47 +204,11 @@ impl Gen<'_> {
             Action::Spawn { table, pairs, .. } => {
                 self.prepare_spawn_pairs(id, pairs);
                 self.check_spawn_query_feedback(*table, pairs);
-                if module.commands.migrates() {
-                    self.archetype_spawn(id, *table, command);
-                } else {
-                    self.spawn_row(*table, &command.action);
-                    let row = self.get("row");
-                    self.apply_fields(id, command, *table, row, false);
-                    self.publish_row(*table);
-                    let tracked: Vec<_> = self.change_columns(*table).collect();
-                    for component in tracked {
-                        self.mark_change(*table, component, row);
-                    }
-                }
+                self.archetype_spawn(id, *table, command);
                 self.apply_spawn_pairs(pairs);
                 self.touch_dense_spawn(*table, self.cmd("entity"));
             }
             Action::Pair { .. } => self.apply_pair_command(id, command),
-            Action::Replace { tables, .. } => {
-                self.live_receiver();
-                for field in &command.fields {
-                    if let Payload::Component(key) = field.key {
-                        self.guard_bound_command(DeclId::from_index(key));
-                    }
-                }
-                if command.fields.is_empty() {
-                    return;
-                }
-                let row = self.slot_field("row");
-                if let &[table] = tables.as_slice() {
-                    self.apply_fields(id, command, table, row, true);
-                } else {
-                    let table = self.slot_field("table");
-                    let s = self.switch(table);
-                    for &table in tables {
-                        self.case(&s, table as i128);
-                        self.scope(|g| g.apply_fields(id, command, table, row, true));
-                        self.brk();
-                    }
-                    self.end_switch(s);
-                }
-            }
-            Action::MutationNoop => self.live_receiver(),
             Action::Mutate { component, add } => {
                 self.live_receiver();
                 self.guard_bound_command(*component);
@@ -316,17 +271,17 @@ impl Gen<'_> {
                     self.call("recs_mark_projection_membership", &[entity]);
                 }
             }
-            Action::Despawn { table } => {
+            Action::Despawn => {
                 let entity = self.cmd("entity");
                 let slot = self.call("recs_live_slot", &[entity]);
                 self.let_("slot", slot);
                 let live = self.ne(slot, self.null(slot.t));
-                self.if_(live, |g| g.despawn_command(*table));
+                self.if_(live, |g| g.despawn_command());
             }
         }
     }
 
-    fn despawn_command(&mut self, table: Option<usize>) {
+    fn despawn_command(&mut self) {
         let module = self.module;
         let entity = self.cmd("entity");
         let slot = self.get("slot");
@@ -410,16 +365,9 @@ impl Gen<'_> {
             self.call("recs_unlink_entity", &[entity]);
         }
         let row = self.slot_field("row");
-        if module.commands.migrates() {
-            let table = self.slot_field("table");
-            let storage = self.table_at(table);
-            self.call("recs_erase_row", &[storage, row]);
-        } else if let Some(table) = table {
-            self.call(&format!("recs_erase_{table}"), &[row]);
-        } else {
-            let table = self.slot_field("table");
-            self.call("recs_erase", &[table, row]);
-        }
+        let table = self.slot_field("table");
+        let storage = self.table_at(table);
+        self.call("recs_erase_row", &[storage, row]);
         let index = self.cast(entity, U32);
         self.touch_dense_despawn(entity);
         self.call("recs_release_slot", &[slot, index]);
@@ -486,15 +434,7 @@ impl Gen<'_> {
         self.call("recs_mark_change", &[versions, row, site]);
     }
 
-    pub(super) fn apply_fields(
-        &mut self,
-        id: usize,
-        command: &Command,
-        table: usize,
-        row: V,
-        replace: bool,
-    ) {
-        let module = self.module;
+    pub(super) fn apply_fields(&mut self, id: usize, command: &Command, table: usize, row: V) {
         let fields = command.fields.iter().filter_map(|field| match field.key {
             Payload::Component(key) => Some((field, DeclId::from_index(key))),
             _ => None,
@@ -509,34 +449,13 @@ impl Gen<'_> {
             matches!(&command.action, Action::Spawn { pairs, .. } if !pairs.is_empty());
         for (field, component) in fields {
             let ty = field.key.ty();
-            let key = component.index();
-            if replace {
-                let entity = self.cmd("entity");
-                let target = self.u64(0);
-                let site = self.cmd("site");
-                self.record_structural_row_write(key, entity, target, site);
-            }
-            if replace && module.host.versioned.contains(&key) {
-                self.mark_change(table, key, row);
-            }
             if !field.owned && !self.uses_column(table, component) {
                 continue;
             }
             let payload = self.get("payload");
             let input = self.arrow(payload, &field.key.name());
             if self.uses_column(table, component) {
-                let output = if module.commands.migrates() {
-                    self.seed_column(table, component, row)
-                } else {
-                    let column = self.g(&column(table, component));
-                    self.elem(column, row)
-                };
-                if replace {
-                    let yes = self.bool(true);
-                    let target = self.u64(0);
-                    self.check_feedback_replacement(yes, key, target, output);
-                    self.drop_value(ty, output);
-                }
+                let output = self.seed_column(table, component, row);
                 self.copy(output, input);
             } else {
                 self.drop_value(ty, input);
@@ -557,63 +476,6 @@ impl Gen<'_> {
         let pointer = self.ptr(ty);
         let at = self.cast(at, pointer);
         self.let_("payload", at);
-    }
-
-    fn despawn(&mut self) {
-        let module = self.module;
-        for (table, storage) in module.world.tables.iter().enumerate() {
-            if !module.commands.erases(table) {
-                continue;
-            }
-            let name = format!("recs_erase_{table}");
-            self.func(&name, VOID, &[U32], attr::INLINE);
-            self.define(&name, &["row"], |g| {
-                let row = g.get("row");
-                let count = g.g(&format!("w{table}_count"));
-                let last = g.dec(count);
-                let tracked: Vec<_> = g.change_columns(table).collect();
-                for component in tracked {
-                    let versions = g.g(&format!("recs_versions_{table}_{component}"));
-                    let versions = g.addr(versions);
-                    g.call("recs_erase_change_row", &[versions, row, last]);
-                }
-                for (col, &used) in storage.columns.iter().zip(&module.world_use.columns[table]) {
-                    if used != ColumnUse::Unused {
-                        let ty = Type::Record(col.component);
-                        let column = g.g(&column(table, col.component));
-                        g.drop_value(ty, g.elem(column, row));
-                    }
-                }
-                let moved = g.ne(row, last);
-                g.if_(moved, |g| {
-                    for name in dynamic_buffers(module, table) {
-                        let buffer = g.g(&name);
-                        g.copy(g.elem(buffer, row), g.elem(buffer, last));
-                    }
-                    let entities = g.g(&entity_array(table));
-                    let entity = g.load(g.elem(entities, row));
-                    let index = g.cast(entity, U32);
-                    let slots = g.get("recs_slots");
-                    g.store(g.member(g.index(slots, index), "row"), row);
-                });
-            });
-        }
-        if module.commands.has_dynamic_despawn() {
-            self.func("recs_erase", VOID, &[U32, U32], attr::INLINE);
-            self.define("recs_erase", &["table", "row"], |g| {
-                let table = g.get("table");
-                let row = g.get("row");
-                let s = g.switch(table);
-                for table in 0..module.world.tables.len() {
-                    g.case(&s, table as i128);
-                    g.call(&format!("recs_erase_{table}"), &[row]);
-                    g.ret(None);
-                }
-                g.default(&s);
-                g.unreachable();
-                g.end_switch(s);
-            });
-        }
     }
 
     fn discard_commands(&mut self) {

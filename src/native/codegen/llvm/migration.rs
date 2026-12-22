@@ -23,7 +23,7 @@ impl Gen<'_> {
         for name in ["recs_key_lower_bound", "recs_key_index", "recs_drop_table"] {
             self.export_symbol(self.fn_sym(name).v);
         }
-        let tracked = self.migrating_changes();
+        let tracked = self.tracks_components();
         if tracked {
             assert_eq!(self.size_of(self.named("recs_changed_column")), 56);
         }
@@ -47,7 +47,7 @@ impl Gen<'_> {
     }
 
     fn resolve_edge_name(&self) -> &'static str {
-        if self.migrating_changes() {
+        if self.tracks_components() {
             "recs_resolve_tracked_edge"
         } else {
             "recs_resolve_edge"

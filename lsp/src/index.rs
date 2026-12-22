@@ -91,7 +91,9 @@ fn editor_index(source: &Source<'_>, linked: &Linked, cursor: Option<u32>) -> In
     let hir = catch_unwind(AssertUnwindSafe(|| recs::check(source, &ast).0)).ok();
     let mut ix = walk(source, &ast, hir.as_ref(), cursor, &linked.imports());
     if let Some(program) = &linked.0 {
-        ix.direct_imports = program.direct_imports().iter()
+        ix.direct_imports = program
+            .direct_imports()
+            .iter()
             .map(|(span, path)| (sp(*span), path.clone()))
             .collect();
     }

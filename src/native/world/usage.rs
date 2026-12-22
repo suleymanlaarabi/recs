@@ -1,5 +1,5 @@
 //! Compile routes and identify storage required by reachable native code.
-use super::{Binding, Initial, Shape, SmallScan, World, cardinality, record, small_scan};
+use super::{Binding, Initial, World, record};
 use crate::ir::{Hir, LocalId, Match, Origin, Type};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::native) enum Route {
     Missing,
-    /// The table's identity segments locate every handle.
-    Regular(usize),
     Located(Box<[usize]>),
 }
 
@@ -29,22 +27,15 @@ pub(in crate::native) struct ScanColumn {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::native) enum Handles {
     Unused,
-    /// Arithmetic from the scan's shape and the table's base handle.
-    Computed(LocalId),
     Indirect(LocalId),
 }
 
 #[derive(Debug, PartialEq)]
 pub(in crate::native) struct ScanUse {
     pub source: Handles,
-    /// Row to handle mapping of computed sources, including pair sources.
-    pub identity: Option<Shape>,
-    pub pair_sources_indirect: bool,
     pub virtual_sources: bool,
     pub columns: Vec<ScanColumn>,
     pub query_match: usize,
-    pub small: Option<SmallScan>,
-    pub cardinality: Option<cardinality::Cardinality>,
 }
 
 impl ScanUse {
@@ -62,13 +53,6 @@ pub(in crate::native) struct QueryMatch {
     pub tables: Vec<usize>,
     pub filters: Vec<(DeclId, Filter)>,
     pub columns: BTreeSet<usize>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(in crate::native) struct QueryRows {
-    pub tables: Vec<usize>,
-    pub query_match: Option<usize>,
-    pub fixed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
@@ -92,12 +76,7 @@ pub(in crate::native) struct WorldUse {
     pub entity_arrays: Vec<bool>,
     pub migration_columns: Vec<bool>,
     pub query_matches: Vec<QueryMatch>,
-    pub query_rows: BTreeMap<usize, QueryRows>,
-    pub field_columns: HashMap<DeclId, Vec<crate::ir::FieldId>>,
-    pub field_scans: Vec<Option<usize>>,
-    pub shared_slots: HashMap<LocalId, LocalId>,
-    pub point_fields: HashMap<LocalId, usize>,
-    pub lookups: HashMap<usize, super::lookup::Lookup>,
+    pub query_rows: BTreeMap<usize, usize>,
 }
 
 fn query_match(hir: &Hir, query: crate::ir::QueryId, tables: Vec<usize>) -> QueryMatch {
@@ -130,7 +109,7 @@ fn query_match(hir: &Hir, query: crate::ir::QueryId, tables: Vec<usize>) -> Quer
 impl WorldUse {
     pub fn plan(hir: &Hir, module: &crate::native::low::Module<'_>) -> Self {
         use crate::native::loans::Pointer;
-        use crate::native::low::{Address, BlockId, Exit, Op, Presence, Storage};
+        use crate::native::low::{Address, Exit, Op, Presence, Storage};
         let world = &module.world;
         let mut result = Self {
             columns: world
@@ -158,7 +137,7 @@ impl WorldUse {
             .host
             .row_reactions
             .values()
-            .flatten()
+            .flat_map(|reaction| &reaction.groups)
             .flat_map(|group| &group.sources)
         {
             if let crate::native::publication::RowSourceRoot::Local(local) = source.root {
@@ -260,8 +239,7 @@ impl WorldUse {
                         }
                         Presence::Pair { .. } | Presence::OptionalLocal { .. } => unreachable!(),
                         Presence::Scan { scan, .. } => {
-                            if world.dynamic
-                                && !module.host.feedback.is_empty()
+                            if !module.host.feedback.is_empty()
                                 && module.host.subscription_blocks.contains(&index)
                             {
                                 membership_sources[scan] = true;
@@ -274,41 +252,27 @@ impl WorldUse {
                 _ => {}
             }
         }
-        let migrates = module.commands.migrates();
         let creates_tables = module.commands.creates_tables();
         for (scan, mut columns) in module.scans.iter().zip(scan_columns) {
             if scan.pair_driver {
                 result.scans.push(ScanUse {
                     source: Handles::Unused,
-                    identity: None,
                     columns: Vec::new(),
-                    pair_sources_indirect: false,
                     virtual_sources: false,
                     query_match: 0,
-                    small: None,
-                    cardinality: None,
                 });
                 continue;
             }
             let mut handles = Handles::Unused;
             let virtual_sources = membership_sources[result.scans.len()]
                 || !scan.projections.is_empty()
-                || module
-                    .host
-                    .row_reaction_scans
-                    .contains_key(&result.scans.len());
+                || module.host.scans[result.scans.len()].reaction.is_some();
             if virtual_sources {
                 for &table in scan.tables.iter() {
                     result.entity_arrays[table] = true;
                 }
             }
-            let shape = if world.dynamic {
-                None
-            } else {
-                world.shape(&scan.tables)
-            };
-            let pair_sources_indirect = !scan.pairs.is_empty() && shape.is_none();
-            if pair_sources_indirect {
+            if !scan.pairs.is_empty() {
                 for &table in scan.tables.iter() {
                     result.entity_arrays[table] = true;
                 }
@@ -323,7 +287,6 @@ impl WorldUse {
                         columns.insert(component.index(), true);
                     }
                     Binding::Column(_) => {}
-                    Binding::Source if shape.is_some() => handles = Handles::Computed(local),
                     Binding::Source => {
                         handles = Handles::Indirect(local);
                         for &table in scan.tables.iter() {
@@ -373,56 +336,12 @@ impl WorldUse {
                     }
                 })
                 .collect();
-            let computed = matches!(handles, Handles::Computed(_))
-                || (!scan.pairs.is_empty() && shape.is_some());
             result.scans.push(ScanUse {
                 source: handles,
-                identity: shape.filter(|_| computed),
-                pair_sources_indirect,
                 virtual_sources,
                 columns,
                 query_match: 0,
-                small: None,
-                cardinality: None,
             });
-        }
-        let mut incoming = None;
-        for (index, block) in module.blocks.iter().enumerate() {
-            if let Exit::ScanNext { scan, row, end } = block.exit
-                && module.scans[scan].pairs.is_empty()
-                && module.scans[scan].projections.is_empty()
-                && !module.host.row_reaction_scans.contains_key(&scan)
-                && !module.host.row_guards.contains_key(&scan)
-                && !hir.queries[module.scans[scan].query.index()].changed
-            {
-                let plan = &mut result.scans[scan];
-                if plan.columns.is_empty()
-                    && plan.source == Handles::Unused
-                    && !plan.virtual_sources
-                {
-                    let incoming = incoming.get_or_insert_with(|| {
-                        let mut counts = vec![0u8; module.blocks.len()];
-                        for block in &module.blocks {
-                            for target in block.exit.targets().into_iter().flatten() {
-                                counts[target.0] = counts[target.0].saturating_add(1);
-                            }
-                        }
-                        counts
-                    });
-                    plan.cardinality = cardinality::plan(module, incoming, BlockId(index), row);
-                }
-                let fixed = module.commands.migrates()
-                    && !plan.virtual_sources
-                    && !module.host.scan_version_columns.contains_key(&scan)
-                    && module.scans[scan].tables.iter().all(|&id| !world.tables[id].entities.is_empty())
-                    && hir.queries[module.scans[scan].query.index()].terms.clone().any(|i| {
-                        let term = hir.terms[i as usize];
-                        matches!(term.selector, Match::Component(id) if term.filter == Filter::Required && !is_projection(id) && module.commands.fixed_membership(id))
-                    });
-                if !world.dynamic || fixed {
-                    plan.small = small_scan::plan(module, scan, plan, BlockId(index), row, end);
-                }
-            }
         }
         let mut candidates: Vec<Vec<_>> = (0..dynamic.len()).map(|_| Vec::new()).collect();
         for (table, storage) in world.tables.iter().enumerate() {
@@ -438,7 +357,8 @@ impl WorldUse {
             // select prefab event handlers. Only data columns have addresses.
             for &component in &storage.signature {
                 if dynamic[component.index()].is_some()
-                    && (!storage.entities.is_empty() || !module.commands.fixed_membership(component))
+                    && (!storage.entities.is_empty()
+                        || !module.commands.fixed_membership(component))
                 {
                     candidates[component.index()].push(table);
                 }
@@ -454,19 +374,6 @@ impl WorldUse {
             if let Some(address) = dynamic[index] {
                 let route = match tables.as_slice() {
                     [] => Route::Missing,
-                    &[table]
-                        if (!module.commands.grows(table) && !module.commands.erases(table))
-                            || (migrates
-                                && !world.tables[table].entities.is_empty()
-                                && module.commands.fixed_membership(DeclId::from_index(index))
-                                && !module.host.point_version_components.contains(&index)) =>
-                    {
-                        if world.computed(table) {
-                            Route::Regular(table)
-                        } else {
-                            Route::Located(tables.into_boxed_slice())
-                        }
-                    }
                     _ => Route::Located(tables.into_boxed_slice()),
                 };
                 if matches!(route, Route::Located(_)) {
@@ -478,115 +385,69 @@ impl WorldUse {
         }
         let mut matches = HashMap::new();
         for step in &module.steps {
-            let Op::QueryRows { query, index, .. } = step.op else {
+            let Op::QueryRows { query, .. } = step.op else {
                 continue;
             };
-            let plan = result.query_rows.entry(query.index()).or_insert_with(|| {
-                let tables = world.matches(hir, query);
-                let fixed = !world.dynamic || hir.queries[query.index()].terms.clone().any(|term| {
-                    let term = hir.terms[term as usize];
-                    matches!(term.selector, Match::Component(id) if term.filter == Filter::Required
-                        && module.commands.fixed_membership(id))
-                });
-                let query_match = (migrates && !fixed).then(|| {
+            result.query_rows.entry(query.index()).or_insert_with(|| {
+                *matches.entry(query).or_insert_with(|| {
                     let id = result.query_matches.len();
-                    matches.insert(query, id);
-                    result
-                        .query_matches
-                        .push(query_match(hir, query, tables.clone()));
+                    let tables = world.matches(hir, query);
+                    result.query_matches.push(query_match(hir, query, tables));
                     id
-                });
-                QueryRows {
-                    tables,
-                    query_match,
-                    fixed,
-                }
+                })
             });
-            if index.is_some() && !migrates {
-                for &table in &plan.tables {
-                    if !plan.fixed || !world.computed(table) {
-                        result.entity_arrays[table] = true;
-                    }
-                }
+        }
+        result.migration_columns = vec![false; module.records.len()];
+        for (index, route) in result.routes.iter().enumerate() {
+            if let Some((_, address)) = route {
+                result.migration_columns[index] |= *address;
+                result.locations = true;
+                result.location_rows |= *address;
             }
         }
-        if migrates {
-            result.migration_columns = vec![false; module.records.len()];
-            for (index, route) in result.routes.iter().enumerate() {
-                if let Some((_, address)) = route {
-                    result.migration_columns[index] |= *address;
-                    result.locations = true;
-                    result.location_rows |= *address;
-                }
-            }
-            for (id, plan) in result.scans.iter_mut().enumerate() {
-                if module.scans[id].pair_driver
-                    || (!creates_tables && module.scans[id].tables.is_empty())
-                {
-                    continue;
-                }
-                let query = module.scans[id].query;
-                plan.query_match = *matches.entry(query).or_insert_with(|| {
-                    let index = result.query_matches.len();
-                    result.query_matches.push(query_match(
-                        hir,
-                        query,
-                        module.scans[id].tables.to_vec(),
-                    ));
-                    index
-                });
-                let query = &mut result.query_matches[plan.query_match];
-                if let Some(tracked) = module.host.changed_scans.get(&id) {
-                    query.columns.extend(tracked);
-                }
-                if let Some(tracked) = module.host.scan_version_columns.get(&id) {
-                    query.columns.extend(tracked);
-                }
-                for col in &plan.columns {
-                    let index = col.component.index();
-                    let address = col.address && col.availability != Availability::Never;
-                    result.migration_columns[index] |= address;
-                    if address || col.availability == Availability::Mixed {
-                        query.columns.insert(index);
-                    }
-                }
-            }
-            for (table, columns) in world.tables.iter().zip(&result.columns) {
-                for (col, &used) in table.columns.iter().zip(columns) {
-                    result.migration_columns[col.component.index()] |= used != ColumnUse::Unused;
-                }
-            }
-            for (table, columns) in world.tables.iter().zip(&mut result.columns) {
-                for (col, used) in table.columns.iter().zip(columns) {
-                    if result.migration_columns[col.component.index()] {
-                        *used = (*used).max(ColumnUse::Point);
-                    }
-                }
-            }
-        }
-        if migrates {
-            result.shared_slots = shared_slots(module, &result);
-        }
-        for (id, function) in module.functions.iter().enumerate() {
-            if let Some(f) = function
-                && let Some(plan) = super::lookup::plan(hir, module, &result, f)
+        for (id, plan) in result.scans.iter_mut().enumerate() {
+            if module.scans[id].pair_driver
+                || (!creates_tables && module.scans[id].tables.is_empty())
             {
-                result.lookups.insert(id, plan);
+                continue;
+            }
+            let query = module.scans[id].query;
+            plan.query_match = *matches.entry(query).or_insert_with(|| {
+                let index = result.query_matches.len();
+                result.query_matches.push(query_match(
+                    hir,
+                    query,
+                    module.scans[id].tables.to_vec(),
+                ));
+                index
+            });
+            let query = &mut result.query_matches[plan.query_match];
+            let changes = &module.host.scans[id];
+            query.columns.extend(&changes.changed);
+            query.columns.extend(&changes.version_columns);
+            for col in &plan.columns {
+                let index = col.component.index();
+                let address = col.address && col.availability != Availability::Never;
+                result.migration_columns[index] |= address;
+                if address || col.availability == Availability::Mixed {
+                    query.columns.insert(index);
+                }
             }
         }
-        super::fields::plan(hir, module, &mut result);
+        for (table, columns) in world.tables.iter().zip(&result.columns) {
+            for (col, &used) in table.columns.iter().zip(columns) {
+                result.migration_columns[col.component.index()] |= used != ColumnUse::Unused;
+            }
+        }
+        for (table, columns) in world.tables.iter().zip(&mut result.columns) {
+            for (col, used) in table.columns.iter().zip(columns) {
+                if result.migration_columns[col.component.index()] {
+                    *used = (*used).max(ColumnUse::Point);
+                }
+            }
+        }
         result.initial = result.initialization(hir, module);
         result
-    }
-
-    pub fn fields(&self, component: DeclId) -> &[crate::ir::FieldId] {
-        self.field_columns
-            .get(&component)
-            .map_or(&[], Vec::as_slice)
-    }
-
-    pub fn field_scan(&self, local: LocalId) -> Option<usize> {
-        self.field_scans.get(local.index()).copied().flatten()
     }
 
     pub fn read_only(&self, component: DeclId) -> bool {
@@ -602,71 +463,4 @@ impl WorldUse {
             *used = (*used).max(usage);
         }
     }
-}
-
-// Consecutive successful component probes may reuse one live slot. Only
-// follow single-entry edges containing exactly the same receiver read.
-fn shared_slots(
-    module: &crate::native::low::Module<'_>,
-    used: &WorldUse,
-) -> HashMap<LocalId, LocalId> {
-    use crate::native::low::{Address, Exit, Op, Presence};
-    let mut incoming = vec![0u32; module.blocks.len()];
-    for block in &module.blocks {
-        for target in block.exit.targets().into_iter().flatten() {
-            incoming[target.0] += 1;
-        }
-    }
-    let probe = |block: &crate::native::low::Block| {
-        let Exit::Present {
-            input: Presence::Dynamic(temp),
-            alias,
-            yes,
-            ..
-        } = block.exit
-        else {
-            return None;
-        };
-        let key = record(module.local_types[alias.index()]).index();
-        if module.projections.contains_key(&key)
-            || matches!(used.routes[key], Some((Route::Regular(_), _)))
-        {
-            return None;
-        }
-        let [step] = &module.steps[block.code.clone()] else {
-            return None;
-        };
-        let Op::Read { out, place, .. } = step.op else {
-            return None;
-        };
-        (out == temp).then_some((alias, place, yes))
-    };
-    let mut slots = HashMap::new();
-    for (i, block) in module.blocks.iter().enumerate() {
-        let Some((alias, mut a, yes)) = probe(block) else {
-            continue;
-        };
-        if incoming[yes.0] != 1 {
-            continue;
-        }
-        let Some((second, mut b, _)) = probe(&module.blocks[yes.0]) else {
-            continue;
-        };
-        let same = loop {
-            match (module.places[a.0].address, module.places[b.0].address) {
-                (Address::Field(x, f), Address::Field(y, g)) if f == g => {
-                    a = x;
-                    b = y;
-                }
-                (Address::Local(x), Address::Local(y)) => break x == y,
-                (Address::Global(x), Address::Global(y)) => break x == y,
-                _ => break false,
-            }
-        };
-        if same && yes.0 > i {
-            let root = *slots.entry(alias).or_insert(alias);
-            slots.insert(second, root);
-        }
-    }
-    slots
 }

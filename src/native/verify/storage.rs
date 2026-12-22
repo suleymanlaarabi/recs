@@ -1,5 +1,5 @@
 use super::{Result, get, require};
-use crate::ir::{DeclarationKind, Flow, Hir, Origin, StaticKey, Type};
+use crate::ir::{DeclarationKind, Flow, Origin, StaticKey, Type};
 use crate::native::{low::Module, lower, world};
 
 pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Result {
@@ -29,7 +29,6 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
     )?;
     let mut entities = world.entities.iter();
     let mut next_row = vec![0; world.tables.len()];
-    let mut segment = vec![0; world.tables.len()];
     for (index, node) in hir.declaration_info.iter().enumerate() {
         require(
             world.locations[index].is_some() == matches!(node.kind, DeclarationKind::Entity),
@@ -50,24 +49,6 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
             "static row assignment",
         )?;
         next_row[at.table] += 1;
-        if let Some(segments) = &table.identity {
-            let cursor = &mut segment[at.table];
-            while segments
-                .get(*cursor)
-                .is_some_and(|s| u64::from(at.row) >= s.end())
-            {
-                *cursor += 1;
-            }
-            let s = get(segments, *cursor)?;
-            let local = u64::from(at.row)
-                .checked_sub(u64::from(s.row))
-                .ok_or("static row identity")?;
-            require(
-                s.slot_of(local) == u64::from(at.index)
-                    && s.row_of(u64::from(at.index)) == Some(u64::from(at.row)),
-                "static row identity",
-            )?;
-        }
         if instance.id != instance.template {
             // The first row proved the signature and tag membership. Check
             // only the table assignment and the copied or remapped payloads.
@@ -128,8 +109,7 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
     require(entities.next().is_none(), "unused static entity")?;
     for (table, rows) in world.tables.iter().zip(next_row) {
         require(
-            (world.dynamic || rows > 0)
-                && rows as usize == table.entities.len()
+            rows as usize == table.entities.len()
                 && table
                     .signature
                     .windows(2)
@@ -140,17 +120,6 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
                     .all(|cols| cols[0].component.index() < cols[1].component.index()),
             "invalid static archetype",
         )?;
-        if let Some(segments) = &table.identity {
-            let mut row = 0;
-            for s in segments {
-                require(
-                    s.valid() && u64::from(s.row) == row,
-                    "static identity segment",
-                )?;
-                row = s.end();
-            }
-            require(row == rows as u64, "static identity coverage")?;
-        }
         let mut columns = table.columns.iter();
         for &key in &table.signature {
             match get(&hir.declaration_info, key.index())?.kind {
@@ -217,82 +186,6 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
         }
     }
     Ok(())
-}
-
-pub(super) fn plans(hir: &Hir, module: &Module<'_>) -> Result {
-    use crate::native::low::{BlockId, Exit};
-    require(
-        world::WorldUse::plan(hir, module) == module.world_use,
-        "world emission plan",
-    )?;
-    if !module
-        .world_use
-        .scans
-        .iter()
-        .any(|scan| scan.small.is_some())
-    {
-        return Ok(());
-    }
-    let mut clones = vec![None; module.blocks.len()];
-    for (id, scan) in module.world_use.scans.iter().enumerate() {
-        if let Some(small) = &scan.small {
-            for block in &small.blocks {
-                require(
-                    clones[block.0].replace((id, small.next.0)).is_none(),
-                    "overlapping specialized scans",
-                )?;
-            }
-        }
-    }
-    for (index, block) in module.blocks.iter().enumerate() {
-        for BlockId(target) in block.exit.targets().into_iter().flatten() {
-            if let Some((scan, next)) = clones[target] {
-                require(
-                    clones[index] == Some((scan, next))
-                        || (index == next
-                            && matches!(block.exit, Exit::ScanNext { row, .. } if row.0 == target)),
-                    "control flow enters a specialized scan body",
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn commands(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Result {
-    if !module.world.dynamic {
-        return require(
-            module.commands == crate::native::commands::Plan::default()
-                && module.payloads.is_empty(),
-            "unused command service",
-        );
-    }
-    let mut sites: Vec<_> = ecs
-        .command_sites()
-        .filter(|site| module.commands.sites.contains_key(site))
-        .collect();
-    sites.sort_unstable_by_key(crate::native::commands::site_order);
-    sites.dedup();
-    require(
-        !sites.is_empty(),
-        "command service without publication effects",
-    )?;
-    let hir = ecs.hir;
-    let mut bindings = vec![None; hir.locals.len()];
-    for node in &hir.flows {
-        if let Flow::Bind(local, value, _) = node.kind {
-            bindings[local.index()] = Some(value);
-        }
-    }
-    let mut world =
-        world::World::plan(ecs, &module.layouts, true).map_err(|_| "invalid command world")?;
-    let plan =
-        crate::native::commands::Plan::bind(ecs, &mut world, &module.layouts, &sites, &bindings)
-            .map_err(|_| "invalid command plan")?;
-    require(
-        world == module.world && plan == module.commands,
-        "world or typed command plan",
-    )
 }
 
 fn verify_cells(module: &Module<'_>) -> Result {

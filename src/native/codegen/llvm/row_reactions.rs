@@ -1,5 +1,4 @@
 //! Keep typed observations and pending flags for matching source rows.
-use super::super::bindings::{column, entity_array};
 use crate::ir::{LocalId, Type};
 use crate::native::low::{Scan, Storage};
 use crate::native::publication::{RowGroup, RowSourceRoot};
@@ -57,7 +56,7 @@ impl Gen<'_> {
                 let base = g.addr(g.elem(g.g(&format!("r{resource}_values")), g.u32(0)));
                 let n = g.load(g.member(g.g(&format!("r{resource}")), "count"));
                 probe(g, base, n, None);
-            } else if m.commands.migrates() {
+            } else {
                 let n = if m.commands.creates_tables() {
                     g.get("recs_table_count")
                 } else {
@@ -75,26 +74,6 @@ impl Gen<'_> {
                         Some(g.arrow(t, "entities")),
                     );
                 });
-            } else {
-                for (id, t) in m.world.tables.iter().enumerate() {
-                    if !t
-                        .columns
-                        .iter()
-                        .zip(&m.world_use.columns[id])
-                        .any(|(c, u)| {
-                            c.component == key && *u != crate::native::world::ColumnUse::Unused
-                        })
-                    {
-                        continue;
-                    }
-                    let n = if m.world.dynamic {
-                        g.get(&format!("w{id}_count"))
-                    } else {
-                        g.u32(t.entities.len() as u64)
-                    };
-                    let base = g.addr(g.elem(g.g(&column(id, key)), g.u32(0)));
-                    probe(g, base, n, Some(g.g(&entity_array(id))));
-                }
             }
             g.ret(Some(g.zero(notice)));
         });
@@ -130,7 +109,13 @@ impl Gen<'_> {
         target: V,
         site: V,
     ) {
-        for group in self.module.host.row_reactions.values().flatten() {
+        for group in self
+            .module
+            .host
+            .row_reactions
+            .values()
+            .flat_map(|r| &r.groups)
+        {
             for (i, s) in group.sources.iter().enumerate() {
                 if let RowSourceRoot::Local(l) = s.root
                     && self.row_source_resource(l) == Some(key)
@@ -170,10 +155,11 @@ impl Gen<'_> {
         self.global("recs_rows_dirty", BOOL, Some(self.u8(1).v));
         self.global("recs_observation_epoch", U64, None);
         self.func("recs_observe_rows_now", VOID, &[], 0);
-        for (&work, groups) in &h.row_reactions {
+        for (&work, reaction) in &h.row_reactions {
+            let groups = &reaction.groups;
             let scan = m.functions[work].as_ref().unwrap().scans.start;
             let pairs = row_pairs(&m.scans[scan]).count();
-            let indexed = h.indexed_row_reactions.contains(&work);
+            let indexed = h.row_reactions[&work].indexed;
             let mut fields = vec![("entity".to_string(), U64), ("seen".into(), U64)];
             if pairs > 0 || indexed {
                 fields.push(("targets".into(), self.array(U64, pairs.max(1) as u64)));
@@ -232,37 +218,6 @@ impl Gen<'_> {
             }
             self.global(&format!("recs_pending_rows_{work}"), SIZE, None);
             self.func(&format!("recs_clear_observation_{work}"), VOID, &[p], 0);
-        }
-        for (&work, sparse) in &h.sparse_row_reactions {
-            self.global(&format!("recs_sparse_initialized_{work}"), BOOL, None);
-            let count = self.global(&format!("recs_sparse_dirty_count_{work}"), SIZE, None);
-            let a = self.array(U32, sparse.count as u64);
-            let p = self.ptr(U32);
-            for name in ["dirty", "ready"] {
-                let data = self.global(&format!("recs_sparse_{name}_image_{work}"), a, None);
-                let pointer = self.global(&format!("recs_sparse_{name}_{work}"), p, Some(data.p));
-                self.constant(pointer);
-            }
-            let flags = self.array(BOOL, sparse.count as u64);
-            let marked = self.global(&format!("recs_sparse_marked_{work}"), flags, None);
-            let name = format!("recs_mark_sparse_row_{work}");
-            self.func(&name, VOID, &[U64], attr::INLINE);
-            self.func(&format!("recs_finish_sparse_rows_{work}"), VOID, &[], 0);
-            self.define(&name, &["e"], |g| {
-                let e = g.get("e");
-                let i = g.sub(g.cast(e, U32), g.u32(sparse.first as u64));
-                let skip = g.bor(g.not(e), g.ge(i, g.u32(sparse.count as u64)));
-                g.if_(skip, |g| g.ret(None));
-                let flag = g.elem(marked, i);
-                g.if_(g.load(flag), |g| g.ret(None));
-                g.store(flag, g.bool(true));
-                g.store(
-                    g.elem(g.g(&format!("recs_sparse_dirty_{work}")), g.load(count)),
-                    i,
-                );
-                g.inc(count);
-                g.set("recs_rows_dirty", g.bool(true));
-            });
         }
     }
     fn row_bucket(&mut self, entity: V, keys: V, width: usize, mask: V) -> V {
@@ -392,17 +347,15 @@ impl Gen<'_> {
     }
 
     pub(super) fn acknowledge_row_reaction(&mut self, scan: usize) {
-        if let Some(&work) = self.module.host.row_reaction_scans.get(&scan) {
+        if let Some(work) = self.module.host.scans[scan].reaction {
             let row = self.get("recs_observed_row");
-            for group in &self.module.host.row_reactions[&work] {
+            for group in &self.module.host.row_reactions[&work].groups {
                 self.store(
                     self.arrow(row, &format!("pending_{}", group.index)),
                     self.bool(false),
                 );
             }
-            if !self.module.host.sparse_row_reactions.contains_key(&work) {
-                self.dec(self.g(&format!("recs_pending_rows_{work}")));
-            }
+            self.dec(self.g(&format!("recs_pending_rows_{work}")));
         }
     }
 
@@ -429,7 +382,13 @@ impl Gen<'_> {
     }
 
     fn row_logs(&mut self, prepare: bool, drop: bool) {
-        for group in self.module.host.row_reactions.values().flatten() {
+        for group in self
+            .module
+            .host
+            .row_reactions
+            .values()
+            .flat_map(|r| &r.groups)
+        {
             for (i, s) in group.sources.iter().enumerate() {
                 let id = group.index;
                 match s.root {
@@ -456,7 +415,8 @@ impl Gen<'_> {
     pub(super) fn drop_row_reactions(&mut self) {
         self.row_logs(false, true);
         let m = self.module;
-        for (&work, groups) in &m.host.row_reactions {
+        for (&work, reaction) in &m.host.row_reactions {
+            let groups = &reaction.groups;
             let rows = self.g(&format!("recs_observations_{work}"));
             if m.host.feedback.contains(&work)
                 || groups
@@ -471,7 +431,7 @@ impl Gen<'_> {
                 });
             }
             let ptr = self.load(rows);
-            if m.host.indexed_row_reactions.contains(&work) {
+            if m.host.row_reactions[&work].indexed {
                 self.call("free", &[ptr]);
             } else if m.commands.has_spawn() {
                 let image = self.addr(self.g(&format!("recs_observations_image_{work}")));
@@ -487,7 +447,8 @@ impl Gen<'_> {
         if h.row_reactions.is_empty() {
             return;
         }
-        for (&work, groups) in &h.row_reactions {
+        for (&work, reaction) in &h.row_reactions {
+            let groups = &reaction.groups;
             self.define(&format!("recs_clear_observation_{work}"), &["p"], |g| {
                 let row = g.deref(g.get("p"));
                 for group in groups {
@@ -501,24 +462,6 @@ impl Gen<'_> {
                 }
                 g.store(row, g.zero(row.t));
             });
-            if let Some(sparse) = h.sparse_row_reactions.get(&work) {
-                self.define(&format!("recs_finish_sparse_rows_{work}"), &[], |g| {
-                    let retained = g.let_("retained", g.size(0));
-                    let count = g.g(&format!("recs_pending_rows_{work}"));
-                    let ready = g.g(&format!("recs_sparse_ready_{work}"));
-                    let rows = g.g(&format!("recs_observations_{work}"));
-                    g.range("i", SIZE, g.size(0), g.load(count), |g| {
-                        let i = g.load(g.elem(ready, g.get("i")));
-                        let index = g.add(g.u32(sparse.first as u64), i);
-                        let pending = g.row_pending(g.elem(rows, index), groups);
-                        g.if_(pending, |g| {
-                            g.store(g.elem(ready, g.load(retained)), i);
-                            g.inc(retained);
-                        });
-                    });
-                    g.store(count, g.load(retained));
-                });
-            }
         }
         let bindings: std::collections::BTreeSet<_> = m
             .engine
@@ -557,40 +500,17 @@ impl Gen<'_> {
                 if !ui {
                     g.row_logs(true, false);
                 }
-                for (&work, groups) in &h.row_reactions {
+                for (&work, reaction) in &h.row_reactions {
+                    let groups = &reaction.groups;
                     if bindings.contains(&work) != ui {
                         continue;
                     }
                     let f = format!("f{work}");
-                    if h.sparse_row_reactions.contains_key(&work) {
-                        let init = g.g(&format!("recs_sparse_initialized_{work}"));
-                        let count = g.g(&format!("recs_sparse_dirty_count_{work}"));
-                        let dirty = g.bor(g.not(g.load(init)), g.truth(g.load(count)));
-                        g.if_(dirty, |g| {
-                            g.call(&f, &[g.bool(true)]);
-                            g.store(init, g.bool(true));
-                            g.range("i", SIZE, g.size(0), g.load(count), |g| {
-                                let index = g.load(
-                                    g.elem(g.g(&format!("recs_sparse_dirty_{work}")), g.get("i")),
-                                );
-                                g.store(
-                                    g.elem(g.g(&format!("recs_sparse_marked_{work}")), index),
-                                    g.bool(false),
-                                );
-                            });
-                            g.store(count, g.size(0));
-                            g.update_row_reaction_ready(work);
-                        });
-                        continue;
-                    }
-                    let indexed = h.indexed_row_reactions.contains(&work);
+
+                    let indexed = h.row_reactions[&work].indexed;
                     let rows = g.g(&format!("recs_observations_{work}"));
                     let cap = g.g(&format!("recs_observations_capacity_{work}"));
-                    let slots = if m.world.dynamic {
-                        g.cast(g.get("recs_slot_count"), SIZE)
-                    } else {
-                        g.size(m.world.entities.len() as u64)
-                    };
+                    let slots = g.cast(g.get("recs_slot_count"), SIZE);
                     if m.commands.has_spawn() && !indexed {
                         let old = g.load(cap);
                         g.if_(g.gt(slots, old), |g| {
@@ -639,11 +559,11 @@ impl Gen<'_> {
     pub(super) fn row_reaction_guard(&mut self, scan: usize, repeat: &str) {
         let m = self.module;
         let h = &m.host;
-        let Some(&work) = h.row_reaction_scans.get(&scan) else {
+        let Some(work) = h.scans[scan].reaction else {
             return;
         };
-        let groups = &h.row_reactions[&work];
-        let sparse = h.sparse_row_reactions.contains_key(&work);
+        let groups = &h.row_reactions[&work].groups;
+        let sparse = false;
         let feedback = h.feedback.contains(&work);
         let plan = &m.scans[scan];
         let observe = self.get("recs_observe_rows");
@@ -657,7 +577,7 @@ impl Gen<'_> {
                 self.get(&format!("q{scan}_row")),
             ))
         };
-        let indexed = h.indexed_row_reactions.contains(&work);
+        let indexed = h.row_reactions[&work].indexed;
         let mut targets = Vec::new();
         for term in row_pairs(plan) {
             let p = self.get(&format!("q{scan}_p{}", term.index));
@@ -737,7 +657,7 @@ impl Gen<'_> {
                                 plan.bindings.iter().find(|(local, _)| *local == l)
                             {
                                 match *binding {
-                                    Binding::Column(c) if feedback && m.world.dynamic => {
+                                    Binding::Column(c) if feedback => {
                                         if m.projections.contains_key(&c.index()) {
                                             g.call(&format!("recs_find_{}", c.index()), &[entity]);
                                         } else {
@@ -748,7 +668,7 @@ impl Gen<'_> {
                                         let pos =
                                             row_pairs(plan).position(|p| p.index == term).unwrap();
                                         target = targets[pos];
-                                        if feedback && m.world.dynamic {
+                                        if feedback {
                                             let pair = row_pairs(plan).nth(pos).unwrap();
                                             let t = pair.target.map_or(target, |t| {
                                                 g.u64(m.world.location(t).handle())

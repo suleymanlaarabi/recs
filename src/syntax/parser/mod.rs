@@ -219,7 +219,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 self.bump();
             }
             target.end = self.current.end;
-            self.require(Kind::Quote, "write a literal import path followed by a closing quote")?;
+            self.require(
+                Kind::Quote,
+                "write a literal import path followed by a closing quote",
+            )?;
         }
         self.require(Kind::Semicolon, "write ; after the import target")?;
         let span = self.span_from(start);

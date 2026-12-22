@@ -29,16 +29,7 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'a>, module: &'a Module<'a>) -> Resul
         "temporary metadata sizes",
     )?;
     storage::verify(ecs, module)?;
-    require(
-        super::lower::change_modes(ecs, module) == module.changes,
-        "change column routes",
-    )?;
     verify_schedule(ecs, module)?;
-    storage::commands(ecs, module)?;
-    require(
-        super::relations::plan(ecs, module) == module.relations,
-        "relation plan",
-    )?;
 
     for id in ecs.schedule.work().chain(ecs.schedule.hooks()) {
         if !ecs.engine_work_enabled(id) {
@@ -199,27 +190,6 @@ pub(super) fn verify<'a>(ecs: &ecs::Module<'a>, module: &'a Module<'a>) -> Resul
     require(
         verifier.step_used.iter().all(|&used| used),
         "unverified instructions",
-    )?;
-    require(
-        super::loans::Plan::bind(hir, module) == module.loans,
-        "loan comparison plan",
-    )?;
-    require(
-        super::lower::buffers::plan(hir, module) == module.buffers,
-        "buffer layout and bounds proofs",
-    )?;
-    storage::plans(hir, module)?;
-    require(
-        super::publication::Plan::bind(ecs, module) == module.host,
-        "publication plan",
-    )?;
-    require(
-        super::commands::Mutations::bind(ecs, module, &verifier.bindings) == module.mutations,
-        "mutation routes or publication source proof",
-    )?;
-    require(
-        super::execution::Plan::bind(module) == module.execution,
-        "execution routes, scan fusion or state dispatch",
     )?;
     Ok(Verified(module, hir))
 }
@@ -410,15 +380,13 @@ impl<'a> Verifier<'a, '_> {
             let block = get(&self.module.blocks, index)?;
             require(block.owner == owner, "block belongs to another function")?;
             self.scope = self.block_scopes[index].ok_or("unreachable or out-of-order block")?;
-            if self.module.world.dynamic {
-                let loans = &hir.analysis.live_loans;
-                let start = loans.partition_point(|loan| loan.flow.index() < block.origin.index());
-                for loan in loans[start..]
-                    .iter()
-                    .take_while(|loan| loan.flow == block.origin)
-                {
-                    self.local_scope(loan.alias)?;
-                }
+            let loans = &hir.analysis.live_loans;
+            let start = loans.partition_point(|loan| loan.flow.index() < block.origin.index());
+            for loan in loans[start..]
+                .iter()
+                .take_while(|loan| loan.flow == block.origin)
+            {
+                self.local_scope(loan.alias)?;
             }
             self.region = index;
             self.live = 0;
@@ -813,14 +781,14 @@ impl<'a> Verifier<'a, '_> {
                     match out {
                         Some(temp) => {
                             require(
-                                !matches!(plan.action, Action::Despawn { .. })
+                                !matches!(plan.action, Action::Despawn)
                                     && self.define(*temp)?
                                         == if spawn { Type::Entity } else { Type::Unit },
                                 "command result type",
                             )?;
                         }
                         None => require(
-                            matches!(plan.action, Action::Despawn { .. }),
+                            matches!(plan.action, Action::Despawn),
                             "missing command result",
                         )?,
                     }
@@ -1016,28 +984,26 @@ impl<'a> Verifier<'a, '_> {
                         "buffer operation differs from HIR",
                     )?;
                 }
-                Op::TakeIndex(out, from, index) => {
-                    match self.take(*from)? {
-                        Type::Array(id) => {
-                            let array = *get(&self.module.layouts.arrays, id.index())?;
-                            require(
-                                array.index.map_or(
-                                    matches!(self.module.ty(*index), Type::Int { .. }),
-                                    |owner| self.module.ty(*index) == Type::Enum(owner),
-                                ) && self.define(*out)? == array.element,
-                                "element move type",
-                            )?;
-                        }
-                        Type::Simd { .. } => {
-                            require(
-                                matches!(self.module.ty(*index), Type::Int { .. })
-                                    && self.define(*out)? == Type::Float { bits: 32 },
-                                "SIMD lane move type",
-                            )?;
-                        }
-                        _ => return Err("indexed value type".into()),
+                Op::TakeIndex(out, from, index) => match self.take(*from)? {
+                    Type::Array(id) => {
+                        let array = *get(&self.module.layouts.arrays, id.index())?;
+                        require(
+                            array.index.map_or(
+                                matches!(self.module.ty(*index), Type::Int { .. }),
+                                |owner| self.module.ty(*index) == Type::Enum(owner),
+                            ) && self.define(*out)? == array.element,
+                            "element move type",
+                        )?;
                     }
-                }
+                    Type::Simd { .. } => {
+                        require(
+                            matches!(self.module.ty(*index), Type::Int { .. })
+                                && self.define(*out)? == Type::Float { bits: 32 },
+                            "SIMD lane move type",
+                        )?;
+                    }
+                    _ => return Err("indexed value type".into()),
+                },
                 Op::Array(out, range) => {
                     let Type::Array(id) = self.define(*out)? else {
                         return Err("array result type".into());
@@ -1057,11 +1023,7 @@ impl<'a> Verifier<'a, '_> {
                     let Type::Simd { lanes } = self.define(*out)? else {
                         return Err("SIMD result type".into());
                     };
-                    let items = self
-                        .module
-                        .args
-                        .get(range.clone())
-                        .ok_or("SIMD operands")?;
+                    let items = self.module.args.get(range.clone()).ok_or("SIMD operands")?;
                     require(
                         items.len() == 1 || items.len() == usize::from(lanes),
                         "SIMD operand count",

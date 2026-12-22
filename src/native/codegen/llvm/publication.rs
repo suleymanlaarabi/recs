@@ -1,7 +1,6 @@
 //! State, derivations and effect-bound publication stages.
 use super::cg::*;
 use super::{EMPTY, Gen};
-use llvm_sys::{LLVMIntPredicate::*, core::*};
 use crate::ir::Type;
 use crate::native::{
     low::Temp,
@@ -9,6 +8,7 @@ use crate::native::{
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
+use llvm_sys::{LLVMIntPredicate::*, core::*};
 
 impl Gen<'_> {
     pub(super) fn host_storage(&mut self) {
@@ -127,7 +127,7 @@ impl Gen<'_> {
                 let log = g.addr(log);
                 g.call("recs_begin_reads", &[log]);
                 g.store(active, log);
-                let capture = (!host.scoped_projection_captures.is_empty()).then(|| {
+                let capture = (host.scopes_captures()).then(|| {
                     let capture = g.var("recs_projection_capture");
                     let saved_init = g.load(capture);
                     let saved = g.let_("previous_capture", saved_init);
@@ -403,60 +403,39 @@ impl Gen<'_> {
         let tables = &module.world.tables;
         let at = self.addr(address);
         let at = self.cast(at, U64);
-        if module.commands.migrates() {
-            let count = if module.commands.creates_tables() {
-                self.get("recs_table_count")
-            } else {
-                self.u32(tables.len() as u64)
-            };
-            self.range("bi", U32, self.u32(0), count, |g| {
-                let bi = g.get("bi");
-                let all = g.var("recs_tables");
-                let table = g.load(g.elem(all, bi));
-                let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
-                let present = g.ne(key, g.u32(u32::MAX.into()));
-                g.if_(present, |g| {
-                    let entries = g.load(g.arrow(table, "entries"));
-                    let entry = g.index(entries, key);
-                    let base = g.load(g.member(entry, "base"));
-                    let base = g.cast(base, U64);
-                    let offset = g.sub(at, base);
-                    let rows = g.load(g.arrow(table, "count"));
-                    let rows = g.cast(rows, U64);
-                    let bytes = g.mul(rows, g.u64(size));
-                    let inside = g.lt(offset, bytes);
-                    g.if_(inside, |g| {
-                        for binding in &bindings {
-                            let key = g.call(
-                                "recs_key_index",
-                                &[table, g.u32(binding.tag.index() as u64)],
-                            );
-                            let has = g.ne(key, g.u32(u32::MAX.into()));
-                            g.fail_if(has, "R018", message, span);
-                        }
-                    });
+        let count = if module.commands.creates_tables() {
+            self.get("recs_table_count")
+        } else {
+            self.u32(tables.len() as u64)
+        };
+        self.range("bi", U32, self.u32(0), count, |g| {
+            let bi = g.get("bi");
+            let all = g.var("recs_tables");
+            let table = g.load(g.elem(all, bi));
+            let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
+            let present = g.ne(key, g.u32(u32::MAX.into()));
+            g.if_(present, |g| {
+                let entries = g.load(g.arrow(table, "entries"));
+                let entry = g.index(entries, key);
+                let base = g.load(g.member(entry, "base"));
+                let base = g.cast(base, U64);
+                let offset = g.sub(at, base);
+                let rows = g.load(g.arrow(table, "count"));
+                let rows = g.cast(rows, U64);
+                let bytes = g.mul(rows, g.u64(size));
+                let inside = g.lt(offset, bytes);
+                g.if_(inside, |g| {
+                    for binding in &bindings {
+                        let key = g.call(
+                            "recs_key_index",
+                            &[table, g.u32(binding.tag.index() as u64)],
+                        );
+                        let has = g.ne(key, g.u32(u32::MAX.into()));
+                        g.fail_if(has, "R018", message, span);
+                    }
                 });
             });
-        } else {
-            for (i, table) in tables.iter().enumerate() {
-                if !table.contains(data) || !bindings.iter().any(|b| table.contains(b.tag)) {
-                    continue;
-                }
-                let column = self.var(&super::super::bindings::column(i, data));
-                let base = self.decay(column);
-                let base = self.cast(base, U64);
-                let count = if module.world.dynamic {
-                    let n = self.get(&format!("w{i}_count"));
-                    self.cast(n, U64)
-                } else {
-                    self.u64(table.entities.len() as u64)
-                };
-                let offset = self.sub(at, base);
-                let bytes = self.mul(count, self.u64(size));
-                let failed = self.lt(offset, bytes);
-                self.fail_if(failed, "R018", message, span);
-            }
-        }
+        });
     }
 
     fn store_signals(&mut self, place: usize, address: L, span: Span) {
@@ -555,14 +534,9 @@ impl Gen<'_> {
                         let mark = |g: &mut Self| {
                             let e = epoch(g);
                             let row = g.cast(entity, U32);
-                            if g.scalar_projection_column(projection) {
-                                let column = g.var(&format!("recs_projection_input_{field}"));
-                                g.assign(g.elem(column, row), e);
-                            } else {
-                                let rows = g.var(&format!("recs_projection_rows_{projection}"));
-                                let slot = g.elem(rows, row);
-                                g.assign(g.member(slot, &format!("input_version_{field}")), e);
-                            }
+                            let rows = g.var(&format!("recs_projection_rows_{projection}"));
+                            let slot = g.elem(rows, row);
+                            g.assign(g.member(slot, &format!("input_version_{field}")), e);
                         };
                         match condition {
                             Some(c) => g.if_(c, mark),
@@ -574,18 +548,6 @@ impl Gen<'_> {
                         source,
                         resource,
                     } => g.record_row_write(group, source, resource, address, span),
-                    Signal::SparseRow { work, resource } => {
-                        let entity = match owner_notices.get(&resource) {
-                            Some(&notice) => g.load(g.member(notice, "entity")),
-                            None => {
-                                let notice =
-                                    g.call(&format!("recs_row_write_owner_{resource}"), &[pointer]);
-                                let notice = g.spill(notice);
-                                g.load(g.member(notice, "entity"))
-                            }
-                        };
-                        g.call(&format!("recs_mark_sparse_row_{work}"), &[entity]);
-                    }
                     Signal::Derivation(id) | Signal::DynamicDerivation(id) => {
                         g.invalidate_derivation(id)
                     }
@@ -743,7 +705,7 @@ impl Gen<'_> {
         let function = module.functions[index].as_ref().unwrap();
         let guarded = function.expression.is_some()
             && !plan.activation_handles_condition(index)
-            && plan.row_guards.get(&function.scans.start) != Some(&index);
+            && !plan.scans.iter().any(|scan| scan.guard == Some(index));
         let state_only = reaction.is_none()
             && plan.work_activation.contains_key(&index)
             && !self.state_dispatch.contains(index);
@@ -753,9 +715,6 @@ impl Gen<'_> {
             if plan.row_reactions.contains_key(&index) {
                 g.call(&format!("f{index}"), &[g.bool(false)]);
                 g.reset_row_feedback();
-                if plan.sparse_row_reactions.contains_key(&index) {
-                    g.call(&format!("recs_finish_sparse_rows_{index}"), &[]);
-                }
             } else {
                 g.call(&format!("f{index}"), &[]);
             }

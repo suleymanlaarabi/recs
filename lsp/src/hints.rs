@@ -56,7 +56,8 @@ pub fn inlay_hints(ix: &Index, text: &str, range: Span) -> Vec<Hint> {
             continue;
         }
         for (arg, name) in call.args.iter().zip(&names) {
-            if arg.name.is_some() || arg.plain.as_deref() == Some(name.as_str()) || name.is_empty() {
+            if arg.name.is_some() || arg.plain.as_deref() == Some(name.as_str()) || name.is_empty()
+            {
                 continue;
             }
             out.push(Hint {
@@ -81,8 +82,18 @@ fn is_pair_target(ix: &Index, local: &Local) -> bool {
 
 fn parameter_names(ix: &Index, callee: &Callee) -> Vec<String> {
     match callee {
-        Callee::Function { signature, .. } => ix.def(*signature).params.iter().map(|&p| ix.local(p).name.clone()).collect(),
-        Callee::Record(def) => ix.def(*def).members.iter().map(|&m| ix.def(m).name.clone()).collect(),
+        Callee::Function { signature, .. } => ix
+            .def(*signature)
+            .params
+            .iter()
+            .map(|&p| ix.local(p).name.clone())
+            .collect(),
+        Callee::Record(def) => ix
+            .def(*def)
+            .members
+            .iter()
+            .map(|&m| ix.def(m).name.clone())
+            .collect(),
         Callee::Builtin(_) | Callee::Add | Callee::Remove => Vec::new(),
     }
 }
@@ -101,59 +112,88 @@ pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> 
         .calls
         .iter()
         .filter(|c| c.span.start < offset && offset < c.span.end.max(c.span.start + 1))
-        .min_by_key(|c| c.span.len()) else {
-            return crate::complete::animation::signature(ix, text, offset);
-        };
-    let (prefix, params, suffix, doc): (String, Vec<String>, String, Option<String>) = match &call.callee {
-        Callee::Function { def, signature } => {
-            let d = ix.def(*def);
-            let params = ix.def(*signature).params.iter().map(|&id| ix.parameter_label(id)).collect();
-            let result = ix.function_result(d.ty);
-            (format!("fn {}(", d.name), params, format!("){result}"), d.doc.clone())
-        }
-        Callee::Record(def) => {
-            let d = ix.def(*def);
-            let params = d
-                .members
-                .iter()
-                .map(|&m| {
-                    let f = ix.def(m);
-                    let default = if f.default { " = …" } else { "" };
-                    format!("{}: {}{default}", f.name, ix.display(f.ty))
-                })
-                .collect();
-            let brace = text.as_bytes().get(call.span.start as usize) == Some(&b'{');
-            if brace {
-                (format!("{} {{", d.name), params, "}".into(), d.doc.clone())
-            } else {
-                (format!("{}(", d.name), params, ")".into(), d.doc.clone())
-            }
-        }
-        Callee::Builtin(builtin) => {
-            let (signature, doc) = docs::builtin(*builtin);
-            let open = signature.find('(')?;
-            let close = signature.rfind(')')?;
-            let params = signature[open + 1..close].split(", ").map(str::to_owned).collect();
-            (signature[..=open].to_owned(), params, signature[close..].to_owned(), Some(doc.to_owned()))
-        }
-        Callee::Add => (
-            "add(".into(),
-            vec!["component | (Relation, target)".into(), "data: {fields}".into()],
-            ")".into(),
-            Some(docs::builtin(Builtin::Add).1.into()),
-        ),
-        Callee::Remove => (
-            "remove(".into(),
-            vec!["component | (Relation, target)".into()],
-            ")".into(),
-            Some(docs::builtin(Builtin::Remove).1.into()),
-        ),
+        .min_by_key(|c| c.span.len())
+    else {
+        return crate::complete::animation::signature(ix, text, offset);
     };
+    let (prefix, params, suffix, doc): (String, Vec<String>, String, Option<String>) =
+        match &call.callee {
+            Callee::Function { def, signature } => {
+                let d = ix.def(*def);
+                let params = ix
+                    .def(*signature)
+                    .params
+                    .iter()
+                    .map(|&id| ix.parameter_label(id))
+                    .collect();
+                let result = ix.function_result(d.ty);
+                (
+                    format!("fn {}(", d.name),
+                    params,
+                    format!("){result}"),
+                    d.doc.clone(),
+                )
+            }
+            Callee::Record(def) => {
+                let d = ix.def(*def);
+                let params = d
+                    .members
+                    .iter()
+                    .map(|&m| {
+                        let f = ix.def(m);
+                        let default = if f.default { " = …" } else { "" };
+                        format!("{}: {}{default}", f.name, ix.display(f.ty))
+                    })
+                    .collect();
+                let brace = text.as_bytes().get(call.span.start as usize) == Some(&b'{');
+                if brace {
+                    (format!("{} {{", d.name), params, "}".into(), d.doc.clone())
+                } else {
+                    (format!("{}(", d.name), params, ")".into(), d.doc.clone())
+                }
+            }
+            Callee::Builtin(builtin) => {
+                let (signature, doc) = docs::builtin(*builtin);
+                let open = signature.find('(')?;
+                let close = signature.rfind(')')?;
+                let params = signature[open + 1..close]
+                    .split(", ")
+                    .map(str::to_owned)
+                    .collect();
+                (
+                    signature[..=open].to_owned(),
+                    params,
+                    signature[close..].to_owned(),
+                    Some(doc.to_owned()),
+                )
+            }
+            Callee::Add => (
+                "add(".into(),
+                vec![
+                    "component | (Relation, target)".into(),
+                    "data: {fields}".into(),
+                ],
+                ")".into(),
+                Some(docs::builtin(Builtin::Add).1.into()),
+            ),
+            Callee::Remove => (
+                "remove(".into(),
+                vec!["component | (Relation, target)".into()],
+                ")".into(),
+                Some(docs::builtin(Builtin::Remove).1.into()),
+            ),
+        };
     let active = active_argument(text, call, offset, &params);
     Some(make_signature(prefix, params, suffix, doc, active))
 }
 
-pub(crate) fn make_signature(prefix: String, params: Vec<String>, suffix: String, doc: Option<String>, active: u32) -> Signature {
+pub(crate) fn make_signature(
+    prefix: String,
+    params: Vec<String>,
+    suffix: String,
+    doc: Option<String>,
+    active: u32,
+) -> Signature {
     let mut label = prefix;
     let mut ranges = Vec::new();
     for (i, param) in params.iter().enumerate() {
@@ -199,7 +239,9 @@ fn active_argument(text: &str, call: &CallSite, offset: u32, params: &[String]) 
     // `name: value` selects the parameter by name.
     let segment = text[segment_start..end].trim_start();
     if let Some((name, _)) = segment.split_once(':')
-        && let Some(position) = params.iter().position(|p| p.split(':').next() == Some(name.trim()))
+        && let Some(position) = params
+            .iter()
+            .position(|p| p.split(':').next() == Some(name.trim()))
     {
         return position as u32;
     }

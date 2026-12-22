@@ -129,37 +129,21 @@ impl Gen<'_> {
         let last = self.var(&format!("q{id}_last"));
         let seen = self.var(&format!("q{id}_seen"));
         let done = format!("q{id}_done");
-        let migrating = self.migrating_changes();
         let s = self.load(sparse);
         self.if_else(
             s,
             |g| {
-                if migrating {
-                    let heap = g.var(&format!("q{id}_heap"));
-                    let h = g.load(heap);
-                    let l = g.load(last);
-                    let next = g.call("recs_next_heap_change", &[column_pointer, h, l]);
-                    g.store(heap, next);
-                    let finished = g.eq(next, g.u32(u32::MAX.into()));
-                    g.goto_if(finished, &done);
-                    let rows = g.load(g.member(column, "heap"));
-                    let row = g.load(g.index(rows, next));
-                    let row = g.add(row, g.u32(1));
-                    g.assign(place, row);
-                } else {
-                    let p = g.load(place);
-                    let rows = g.load(g.member(column, "rows"));
-                    let at = g.sub(p, g.u32(1));
-                    let older = g.load(g.member(g.index(rows, at), "older"));
-                    g.assign(place, older);
-                    let stale = g.or(g.eq(older, g.zero(older.t)), |g| {
-                        let at = g.sub(older, g.u32(1));
-                        let version = g.load(g.member(g.index(rows, at), "version"));
-                        let l = g.load(last);
-                        g.le(version, l)
-                    });
-                    g.goto_if(stale, &done);
-                }
+                let heap = g.var(&format!("q{id}_heap"));
+                let h = g.load(heap);
+                let l = g.load(last);
+                let next = g.call("recs_next_heap_change", &[column_pointer, h, l]);
+                g.store(heap, next);
+                let finished = g.eq(next, g.u32(u32::MAX.into()));
+                g.goto_if(finished, &done);
+                let rows = g.load(g.member(column, "heap"));
+                let row = g.load(g.index(rows, next));
+                let row = g.add(row, g.u32(1));
+                g.assign(place, row);
             },
             |g| {
                 if let Some(target) = target {
@@ -192,17 +176,12 @@ impl Gen<'_> {
         self.if_else(
             window,
             |g| {
-                if migrating {
-                    let heap = g.var(&format!("q{id}_heap"));
-                    g.store(heap, g.u32(0));
-                    let rows = g.load(g.member(column, "heap"));
-                    let row = g.load(g.index(rows, g.u32(0)));
-                    let row = g.add(row, g.u32(1));
-                    g.assign(place, row);
-                } else {
-                    let newest = g.load(g.member(column, "newest"));
-                    g.assign(place, newest);
-                }
+                let heap = g.var(&format!("q{id}_heap"));
+                g.store(heap, g.u32(0));
+                let rows = g.load(g.member(column, "heap"));
+                let row = g.load(g.index(rows, g.u32(0)));
+                let row = g.add(row, g.u32(1));
+                g.assign(place, row);
             },
             |g| {
                 if let Some(target) = target {
@@ -252,12 +231,8 @@ impl Gen<'_> {
         }
         let plan = &module.world_use.scans[id];
         if plan.source == Handles::Unused {
-            if plan.pair_sources_indirect {
-                let pointer = self.ptr(U64);
-                self.local(&format!("q{id}_entities"), pointer);
-            } else {
-                self.local(&format!("q{id}_entities"), U64);
-            }
+            let pointer = self.ptr(U64);
+            self.local(&format!("q{id}_entities"), pointer);
         }
         self.local(&format!("q{id}_source"), U64);
         for term in &scan.pairs {
@@ -327,7 +302,7 @@ impl Gen<'_> {
         let index = term.index;
         let column = self.get(&format!("q{id}_k{index}"));
         let row = self.get(&format!("q{id}_row"));
-        if self.module.commands.migrates() && term.filter == Filter::Required {
+        if term.filter == Filter::Required {
             self.load(self.index(column, row))
         } else {
             let some = self.ne(column, self.null(column.t));
@@ -335,30 +310,15 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn bind_pair_sources(&mut self, id: usize, table: Option<usize>) {
+    pub(super) fn bind_pair_sources(&mut self, id: usize) {
         let module = self.module;
-        let scan = &module.scans[id];
-        let plan = &module.world_use.scans[id];
-        if scan.pairs.is_empty() || plan.source != Handles::Unused {
+        if module.scans[id].pairs.is_empty() || module.world_use.scans[id].source != Handles::Unused
+        {
             return;
         }
-        let name = format!("q{id}_entities");
-        match table {
-            None => {
-                let storage = self.get(&format!("q{id}_storage"));
-                let entities = self.load(self.arrow(storage, "entities"));
-                self.set(&name, entities);
-            }
-            Some(table) if plan.pair_sources_indirect => {
-                let entities = self.var(&format!("w{table}_entities"));
-                let entities = self.decay(entities);
-                self.set(&name, entities);
-            }
-            Some(table) => {
-                let first = self.u64(module.world.handle_base(table));
-                self.set(&name, first);
-            }
-        }
+        let storage = self.get(&format!("q{id}_storage"));
+        let entities = self.load(self.arrow(storage, "entities"));
+        self.set(&format!("q{id}_entities"), entities);
     }
 
     pub(super) fn pair_scan_advance(&mut self, id: usize) {
@@ -427,16 +387,9 @@ impl Gen<'_> {
         if scan.pairs.is_empty() {
             return;
         }
-        let plan = &module.world_use.scans[id];
-        let indirect = matches!(plan.source, Handles::Indirect(_))
-            || (plan.source == Handles::Unused && plan.pair_sources_indirect);
-        let source = if indirect {
-            let entities = self.get(&format!("q{id}_entities"));
-            let row = self.get(&format!("q{id}_row"));
-            self.load(self.index(entities, row))
-        } else {
-            self.scan_handle(id, None)
-        };
+        let entities = self.get(&format!("q{id}_entities"));
+        let row = self.get(&format!("q{id}_row"));
+        let source = self.load(self.index(entities, row));
         self.set(&format!("q{id}_source"), source);
         let source_next = format!("q{id}_source_next");
         for term in scan.pairs.iter().filter(|term| !wildcard(term)) {

@@ -1,0 +1,857 @@
+//! Bodies of the built-in engine functions declared in `engine.ecs`.
+use super::cg::*;
+use super::engine::Init;
+use super::{Gen, Value};
+use crate::ir::{Engine, Type};
+use crate::native::low::{Function, Storage};
+use crate::syntax::ast::DeclId;
+
+/// One engine function with its parameters resolved to places.
+struct Call<'a> {
+    name: &'static str,
+    engine: &'a Engine,
+    args: Vec<(L, Type)>,
+    result: Type,
+}
+
+impl Call<'_> {
+    fn value(&self, g: &Gen<'_>, arg: usize) -> V {
+        g.load(self.args[arg].0)
+    }
+
+    fn member(&self, g: &Gen<'_>, arg: usize, field: usize) -> (L, Type) {
+        g.engine_member(self.args[arg].1, self.args[arg].0, field)
+    }
+
+    fn scalar(&self, g: &Gen<'_>, arg: usize, field: usize) -> V {
+        g.load(self.member(g, arg, field).0)
+    }
+
+    fn component(&self, g: &mut Gen<'_>, arg: usize, field: usize, name: &str, count: usize) -> V {
+        let (place, ty) = self.member(g, arg, field);
+        g.engine_record(ty, place, name, count)
+    }
+
+    fn record(&self, g: &mut Gen<'_>, arg: usize, name: &str, count: usize) -> V {
+        let (place, ty) = self.args[arg];
+        g.engine_record(ty, place, name, count)
+    }
+
+    fn pose(&self, g: &mut Gen<'_>, arg: usize) -> V {
+        let position = self.component(g, arg, 0, "eng_vec", 3);
+        let rotation = self.component(g, arg, 1, "eng_quat", 4);
+        let scale = self.component(g, arg, 2, "eng_vec", 3);
+        let ty = g.named("eng_pose");
+        g.literal(ty, &[Init::V(position), Init::V(rotation), Init::V(scale)])
+    }
+
+    fn world_pose(&self, g: &mut Gen<'_>, id: usize, transform: usize, mask: u64) -> V {
+        if self.engine.hierarchy() {
+            let id = self.value(g, id);
+            let p = g.call("eng_world_pose", &[id, g.u8(mask)]);
+            V {
+                v: p.v,
+                t: g.named("eng_pose"),
+            }
+        } else {
+            self.pose(g, transform)
+        }
+    }
+
+    fn result(&self, g: &mut Gen<'_>, items: &[Init]) {
+        let ty = g.rty(self.result);
+        let v = g.literal(ty, items);
+        g.ret(Some(v));
+    }
+}
+
+fn field(g: &Gen<'_>, place: L, name: &str) -> V {
+    g.load(g.member(place, name))
+}
+
+impl Gen<'_> {
+    /// The body of a built-in engine function. False when the function is
+    /// ordinary code.
+    pub(super) fn engine_function(&mut self, index: usize, function: &Function) -> bool {
+        let module = self.module;
+        let Some(engine) = module.engine else {
+            return false;
+        };
+        let Some(&name) = engine.functions.get(&DeclId::from_index(index)) else {
+            return false;
+        };
+        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at") {
+            return false;
+        }
+        let args = function
+            .parameters
+            .clone()
+            .map(|local| {
+                let local = local as usize;
+                let place = self.lp(local);
+                let place = if matches!(module.storage[local], Storage::Value) {
+                    place
+                } else {
+                    let pointer = self.load(place);
+                    self.deref(pointer)
+                };
+                (place, module.local_types[local])
+            })
+            .collect();
+        let call = Call {
+            name,
+            engine,
+            args,
+            result: function.result,
+        };
+        match name {
+            "despawn_tree" => return self.despawn_tree(&call),
+            "reorder" | "__engine_table_extent" => self.table_function(&call),
+            "__engine_keep_alive" | "__engine_close_requested" => self.window_function(&call),
+            _ if name.starts_with("__engine_rows_") => self.table_function(&call),
+            _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
+            _ if name.starts_with("__engine_primary_") => self.window_function(&call),
+            _ if name.starts_with("__engine_") => self.scene_function(&call),
+            _ => self.window_function(&call),
+        }
+        true
+    }
+
+    /// Queue the despawn of a whole subtree, children first.
+    fn despawn_tree(&mut self, call: &Call<'_>) -> bool {
+        let module = self.module;
+        let engine = call.engine;
+
+        // Use the deferred queue as the traversal frontier. Reverse just
+        // this suffix so every child is published before its parent.
+        let Some(command) = module
+            .commands
+            .commands
+            .iter()
+            .position(|c| matches!(c.action, crate::native::commands::Action::Despawn))
+        else {
+            return false;
+        };
+        let parent = engine.parent.unwrap().index();
+        let root = call.value(self, 0);
+        let site = self.cstr("despawn_tree");
+        let kind = self.u32(command as u64);
+        let count = self.g("recs_command_count");
+        let commands = self.g("recs_commands");
+        let graph = self.g(&format!("r{parent}"));
+        let graph = self.addr(graph);
+        let start = self.let_("start", self.load(count));
+        self.call("recs_append", &[kind, root, self.size(0), site]);
+        // The frontier grows while it is walked: re-read the count.
+        let i = self.let_("frontier", self.load(start));
+        self.while_(
+            |g| {
+                let n = g.load(count);
+                g.lt(g.load(i), n)
+            },
+            |g| {
+                let list = g.load(commands);
+                let target = g.load(g.member(g.index(list, g.load(i)), "entity"));
+                let first = g.call("recs_pair_first", &[graph, g.u32(1), target]);
+                let row = g.let_("row", first);
+                g.while_(
+                    |g| g.load(row),
+                    |g| {
+                        let rows = g.load(g.arrow(graph, "rows"));
+                        let at = g.sub(g.load(row), g.u32(1));
+                        let pair = g.index(rows, at);
+                        let child = g.load(g.elem(g.member(pair, "endpoint"), g.u32(0)));
+                        g.call("recs_append", &[kind, child, g.size(0), site]);
+                        let link = g.elem(g.member(pair, "link"), g.u32(1));
+                        let next = g.load(g.member(link, "next"));
+                        let next = g.call("recs_pair_next", &[graph, g.u32(1), target, next]);
+                        g.store(row, next);
+                    },
+                );
+                g.inc(i);
+            },
+        );
+        let low = self.let_("low", self.load(start));
+        let high = self.load(count);
+        let high = self.sub(high, self.size(1));
+        let high = self.let_("high", high);
+        self.while_(
+            |g| g.lt(g.load(low), g.load(high)),
+            |g| {
+                let list = g.load(commands);
+                let a = g.index(list, g.load(low));
+                let b = g.index(list, g.load(high));
+                let swap = g.temp(a.t);
+                g.copy(swap, a);
+                g.copy(a, b);
+                g.copy(b, swap);
+                g.inc(low);
+                g.dec(high);
+            },
+        );
+        true
+    }
+
+    /// Virtual tables and row reordering.
+    fn table_function(&mut self, call: &Call<'_>) {
+        match call.name {
+            "reorder" => {
+                let (a, b) = (call.value(self, 0), call.value(self, 1));
+                self.call("ui_move", &[a, b]);
+            }
+            "__engine_table_extent" => {
+                let v = self.call("ui_table_extent", &[call.value(self, 0)]);
+                self.ret(Some(v));
+            }
+            "__engine_rows_begin" => {
+                let (text, length) = self.string_parts(call.member(self, 2, 2).0);
+                let args = [
+                    call.value(self, 0),
+                    call.value(self, 1),
+                    call.scalar(self, 2, 0),
+                    call.scalar(self, 2, 1),
+                    text,
+                    length,
+                    call.scalar(self, 2, 3),
+                    call.value(self, 3),
+                    call.value(self, 4),
+                ];
+                let v = self.call("ui_rows_begin", &args);
+                self.ret(Some(v));
+            }
+            "__engine_rows_add" => {
+                let (text, length) = self.string_parts(call.args[2].0);
+                let args = [
+                    call.value(self, 0),
+                    call.value(self, 1),
+                    text,
+                    length,
+                    self.f64(0.),
+                ];
+                self.call("ui_rows_add", &args);
+            }
+            "__engine_rows_number" => {
+                let args = [
+                    call.value(self, 0),
+                    call.value(self, 1),
+                    self.null(PCHAR),
+                    self.size(0),
+                    call.value(self, 2),
+                ];
+                self.call("ui_rows_add", &args);
+            }
+            "__engine_rows_next" => {
+                let t = self.call("ui_rows_next", &[]);
+                let t = self.spill(t);
+                let items = ["done", "remove", "row", "source", "target", "refresh"]
+                    .map(|name| Init::V(field(self, t, name)));
+                call.result(self, &items);
+            }
+            "__engine_rows_attach" => {
+                self.call("ui_rows_attach", &[call.value(self, 0)]);
+            }
+            name => unreachable!("engine table function {name}"),
+        }
+    }
+
+    /// UI events, requests and layout results.
+    fn ui_function(&mut self, call: &Call<'_>) {
+        match call.name {
+            "__engine_ui_default" => {
+                let v = self.call("ui_default", &[]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_edit" => {
+                let s = self.call("ui_edit_value", &[]);
+                let length = self.call("strlen", &[s]);
+                let v = self.join_text(s, length, "UI edit");
+                self.ret(Some(v));
+            }
+            "__engine_ui_prevent" => {
+                self.call("ui_prevent", &[]);
+            }
+            "__engine_ui_step" => {
+                let a = self.call("ui_current", &[]);
+                let a = self.spill(a);
+                let step = self.call("ui_route_step", &[call.value(self, 1)]);
+                let step = self.spill(step);
+                let text = field(self, a, "text");
+                let some = self.truth(text);
+                let empty = self.cstr("");
+                let data = self.select(some, text, empty);
+                let length = self.ternary(some, |g| g.call("strlen", &[text]), |g| g.size(0));
+                let joined = self.join_text(data, length, "UI input");
+                let items = vec![
+                    Init::V(field(self, a, "target")),
+                    Init::V(field(self, step, "current")),
+                    Init::V(field(self, step, "stage")),
+                    Init::V(field(self, a, "kind")),
+                    Init::G(vec![
+                        Init::V(field(self, step, "x")),
+                        Init::V(field(self, step, "y")),
+                    ]),
+                    Init::V(field(self, a, "device")),
+                    Init::V(field(self, a, "code")),
+                    Init::G(vec![
+                        Init::V(field(self, a, "dx")),
+                        Init::V(field(self, a, "dy")),
+                    ]),
+                    Init::V(joined),
+                ];
+                call.result(self, &items);
+            }
+            "__engine_ui_action" => {
+                let a = self.call("ui_current", &[]);
+                let a = self.spill(a);
+                let target = field(self, a, "target");
+                let drop = field(self, a, "drop");
+                let dropped = self.ne(drop, self.u64(0));
+                let source = self.sub(drop, self.u64(1));
+                let source = self.select(dropped, source, target);
+                let items = vec![
+                    Init::V(target),
+                    Init::V(field(self, a, "click")),
+                    Init::V(field(self, a, "activate")),
+                    Init::G(vec![
+                        Init::V(field(self, a, "x")),
+                        Init::V(field(self, a, "y")),
+                    ]),
+                    Init::V(field(self, a, "button")),
+                    Init::V(field(self, a, "value")),
+                    Init::V(field(self, a, "steps")),
+                    Init::V(field(self, a, "request")),
+                    Init::V(field(self, a, "hover")),
+                    Init::V(dropped),
+                    Init::V(source),
+                ];
+                call.result(self, &items);
+            }
+            "__engine_ui_full" => {
+                let v = self.call("ui_full", &[]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_delta_parent" => {
+                let v = self.call("ui_delta_parent", &[call.value(self, 0)]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_delta" | "__engine_ui_next_result" => {
+                let queue = if call.name == "__engine_ui_delta" {
+                    "ui_delta"
+                } else {
+                    "ui_next_result"
+                };
+                let item = self.call(queue, &[]);
+                let empty = self.eq(item, self.u64(0));
+                let entity = self.sub(item, self.u64(1));
+                let entity = self.select(empty, self.u64(0), entity);
+                call.result(self, &[Init::V(empty), Init::V(entity)]);
+            }
+            "__engine_ui_widget_request" => {
+                let r = self.call("ui_widget_current", &[]);
+                let r = self.spill(r);
+                let items =
+                    ["kind", "target", "source", "index"].map(|name| Init::V(field(self, r, name)));
+                call.result(self, &items);
+            }
+            "__engine_ui_layout" => {
+                let v = self.call("ui_result", &[call.value(self, 0)]);
+                let v = self.spill(v);
+                let items = [
+                    "x", "y", "w", "h", "cx", "cy", "cw", "ch", "baseline", "ew", "eh",
+                ]
+                .map(|name| Init::V(field(self, v, name)));
+                call.result(self, &items);
+            }
+            "__engine_ui_clip" => {
+                let v = self.call("ui_result", &[call.value(self, 0)]);
+                let v = self.spill(v);
+                let clip = field(self, v, "clip");
+                call.result(self, &[Init::V(clip)]);
+            }
+            "__engine_ui_node" => {
+                let slot = self.call("ui_add", &[call.value(self, 0), call.value(self, 1)]);
+                let node = self.deref(slot);
+                for (i, key) in ["dim", "space", "flex", "item", "pos", "appearance"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (place, ty) = call.args[i + 2];
+                    let target = self.member(node, key);
+                    match self.ui_init(ty, place) {
+                        Init::G(items) => self.fill(target, &items),
+                        Init::V(v) => self.assign(target, v),
+                    }
+                }
+            }
+            "__engine_ui_theme_default" | "__engine_ui_theme" => {
+                let default = call.name == "__engine_ui_theme_default";
+                let (place, ty) = call.args[usize::from(!default)];
+                let id = if default {
+                    self.u64(0)
+                } else {
+                    call.value(self, 0)
+                };
+                self.theme_call(ty, place, id, default);
+            }
+            _ => self.ui_part(call),
+        }
+    }
+
+    /// Copy one UI component into the retained element.
+    fn ui_part(&mut self, call: &Call<'_>) {
+        let module = self.module;
+        let engine = call.engine;
+
+        if call.name == "__engine_ui_icon" && module.ui_icons.is_none() {
+            return;
+        }
+        let id = call.value(self, 0);
+        let s = self.call("ui_get", &[id]);
+        let present = self.truth(s);
+        let source = self.source;
+        let sites = &engine.ui_sites;
+        self.if_(present, |g| {
+            let set = |g: &Self, name: &str, v: V| g.assign(g.arrow(s, name), v);
+            let paint = |g: &mut Self, i: usize| call.component(g, 1, i, "ui_paint", 4);
+            let string = |g: &mut Self, slot: u64, i: usize| {
+                let (data, length) = g.string_parts(call.member(g, 1, i).0);
+                g.call("ui_string", &[id, g.u32(slot), data, length])
+            };
+            let init = |g: &mut Self, target: L| {
+                let (place, ty) = call.args[1];
+                match g.ui_init(ty, place) {
+                    Init::G(items) => g.fill(target, &items),
+                    Init::V(v) => g.assign(target, v),
+                }
+            };
+            let next = |g: &mut Self, i: u64| {
+                let v = call.scalar(g, 1, 0);
+                let v = g.convert(v, U64);
+                let v = g.add(v, g.u64(1));
+                let neighbors = g.arrow(s, "neighbors");
+                g.assign(g.elem(neighbors, g.u64(i)), v);
+            };
+            match call.name {
+                "__engine_ui_focus_left" => next(g, 0),
+                "__engine_ui_focus_right" => next(g, 1),
+                "__engine_ui_focus_up" => next(g, 2),
+                "__engine_ui_focus_down" => next(g, 3),
+                "__engine_ui_site" => {
+                    let mut paths: Vec<Value> = vec![g.null(PCHAR).v];
+                    for &span in sites {
+                        paths.push(g.location(span).v);
+                    }
+                    let count = paths.len() as u64;
+                    let init = g.const_array(PCHAR, &mut paths);
+                    let table = if g.has_global("ui_site_paths") {
+                        g.g("ui_site_paths")
+                    } else {
+                        let ty = g.array(PCHAR, count);
+                        let table = g.global("ui_site_paths", ty, Some(init));
+                        g.constant(table);
+                        table
+                    };
+                    let index = call.scalar(g, 1, 0);
+                    let index = g.convert(index, U64);
+                    let known = g.lt(index, g.u64(count - 1));
+                    g.if_(known, |g| {
+                        let at = g.add(index, g.u64(1));
+                        let path = g.load(g.elem(table, at));
+                        set(g, "site", path);
+                    });
+                    let _ = source;
+                }
+                "__engine_ui_scroll" => {
+                    let items = vec![
+                        Init::V(g.bool(true)),
+                        Init::G(vec![
+                            Init::V(call.scalar(g, 1, 0)),
+                            Init::V(call.scalar(g, 1, 1)),
+                        ]),
+                        Init::G(vec![
+                            Init::V(call.scalar(g, 1, 2)),
+                            Init::V(call.scalar(g, 1, 3)),
+                        ]),
+                    ];
+                    let ty = g.named("ui_scroll");
+                    let v = g.literal(ty, &items);
+                    set(g, "scroll", v);
+                }
+                "__engine_ui_control" => {
+                    let mut items: Vec<Init> =
+                        (0..8).map(|i| Init::V(call.scalar(g, 1, i))).collect();
+                    items.push(Init::V(string(g, 3, 8)));
+                    items.extend((9..12).map(|i| Init::V(call.scalar(g, 1, i))));
+                    items.push(Init::V(paint(g, 12)));
+                    let ty = g.named("ui_control");
+                    let v = g.literal(ty, &items);
+                    set(g, "control", v);
+                }
+                "__engine_ui_checked"
+                | "__engine_ui_invalid"
+                | "__engine_ui_hover"
+                | "__engine_ui_focusvisible"
+                | "__engine_ui_pressed"
+                | "__engine_ui_disabled" => {
+                    let slot = match call.name {
+                        "__engine_ui_hover" => 0,
+                        "__engine_ui_focusvisible" => 1,
+                        "__engine_ui_pressed" => 2,
+                        "__engine_ui_disabled" => 3,
+                        "__engine_ui_checked" => 4,
+                        _ => 5,
+                    };
+                    let ty = g.named("ui_state");
+                    let state = g.temp(ty);
+                    g.clear(state);
+                    init(g, state);
+                    let states = g.arrow(s, "states");
+                    let target = g.elem(states, g.u64(slot));
+                    g.copy(target, state);
+                }
+                "__engine_ui_root" => set(g, "root", g.bool(true)),
+                "__engine_ui_look" => {
+                    let ty = g.named("ui_look");
+                    let look = g.temp(ty);
+                    g.clear(look);
+                    init(g, look);
+                    g.copy(g.arrow(s, "look"), look);
+                }
+                "__engine_ui_widget" => {
+                    let mut items = vec![Init::V(call.scalar(g, 1, 0)), Init::V(string(g, 8, 1))];
+                    items.extend((2..9).map(|i| Init::V(call.scalar(g, 1, i))));
+                    let ty = g.named("ui_widget");
+                    let v = g.literal(ty, &items);
+                    set(g, "widget", v);
+                }
+                "__engine_ui_selection" | "__engine_ui_row_source" => {
+                    let v = call.scalar(g, 1, 0);
+                    let v = g.convert(v, U64);
+                    let v = g.add(v, g.u64(1));
+                    let target = if call.name == "__engine_ui_selection" {
+                        "selected"
+                    } else {
+                        "source"
+                    };
+                    set(g, target, v);
+                }
+                "__engine_ui_explicit" => {
+                    let v = call.scalar(g, 1, 0);
+                    set(g, "explicit_geometry", v);
+                }
+                "__engine_ui_field" => {
+                    set(g, "field", g.bool(true));
+                    for (slot, i) in [(5, 0), (6, 1), (7, 2)] {
+                        string(g, slot, i);
+                    }
+                }
+                "__engine_ui_background" => {
+                    let v = paint(g, 0);
+                    set(g, "bg", v);
+                    set(g, "has_background", g.bool(true));
+                }
+                "__engine_ui_foreground" => {
+                    let inherit = call.scalar(g, 1, 1);
+                    let has = g.not(inherit);
+                    set(g, "has_color", has);
+                    let v = paint(g, 0);
+                    set(g, "fg", v);
+                }
+                "__engine_ui_border" | "__engine_ui_shadow" => {
+                    let (key, flag, ty) = if call.name == "__engine_ui_border" {
+                        ("border", "has_border", "ui_border")
+                    } else {
+                        ("shadow", "has_shadow", "ui_shadow")
+                    };
+                    let ty = g.named(ty);
+                    let value = g.temp(ty);
+                    g.clear(value);
+                    init(g, value);
+                    g.copy(g.arrow(s, key), value);
+                    set(g, flag, g.bool(true));
+                }
+                "__engine_ui_radius" => {
+                    let v = call.component(g, 1, 0, "ui_edges", 4);
+                    set(g, "radius", v);
+                    set(g, "has_radius", g.bool(true));
+                }
+                "__engine_ui_font" => {
+                    let items = vec![
+                        Init::V(call.scalar(g, 1, 0)),
+                        Init::V(call.scalar(g, 1, 1)),
+                        Init::V(call.scalar(g, 1, 2)),
+                        Init::V(string(g, 1, 3)),
+                        Init::V(string(g, 2, 4)),
+                        Init::V(call.scalar(g, 1, 5)),
+                    ];
+                    let ty = g.named("ui_font");
+                    let v = g.literal(ty, &items);
+                    set(g, "font", v);
+                }
+                "__engine_ui_text" => {
+                    set(g, "text", g.bool(true));
+                    string(g, 0, 0);
+                    let (lines, ellipsis, align) = (
+                        call.scalar(g, 1, 1),
+                        call.scalar(g, 1, 2),
+                        call.scalar(g, 1, 3),
+                    );
+                    set(g, "lines", lines);
+                    set(g, "ellipsis", ellipsis);
+                    set(g, "align", align);
+                }
+                "__engine_ui_image" => {
+                    let directory = std::path::Path::new(source.name())
+                        .parent()
+                        .and_then(|p| p.to_str())
+                        .unwrap_or("");
+                    set(g, "image", g.bool(true));
+                    let directory = g.cstr(directory);
+                    let (data, length) = g.string_parts(call.member(g, 1, 0).0);
+                    g.call("ui_source", &[id, directory, data, length]);
+                    let fit = call.scalar(g, 1, 1);
+                    set(g, "fit", fit);
+                    let tint = paint(g, 2);
+                    set(g, "tint", tint);
+                }
+                "__engine_ui_icon" => {
+                    set(g, "has_icon", g.bool(true));
+                    let icon = call.scalar(g, 1, 0);
+                    set(g, "icon", icon);
+                }
+                _ => unreachable!("engine UI function {}", call.name),
+            }
+        });
+    }
+
+    /// Publish one render component of an entity.
+    fn scene_function(&mut self, call: &Call<'_>) {
+        let module = self.module;
+        match call.name {
+            "__engine_local" => {
+                let id = call.value(self, 0);
+                let p = call.pose(self, 1);
+                self.call("eng_local", &[id, p]);
+            }
+            "__engine_tint" => {
+                let id = call.value(self, 0);
+                let color = call.record(self, 1, "eng_color", 3);
+                self.call("eng_restyle_color", &[id, color]);
+            }
+            "__engine_glow" => {
+                if module.engine_effects & Engine::BLOOM == 0 {
+                    return;
+                }
+                let id = call.value(self, 0);
+                let color = call.component(self, 1, 0, "eng_color", 3);
+                let intensity = call.scalar(self, 1, 1);
+                let ty = self.named("eng_bloom");
+                let bloom = self.literal(ty, &[Init::V(color), Init::V(intensity)]);
+                self.call("eng_restyle_bloom", &[id, bloom]);
+            }
+            "__engine_parent" => {
+                let (a, b) = (call.value(self, 0), call.value(self, 1));
+                self.call("eng_parent", &[a, b]);
+            }
+            "__engine_window" => {
+                let (data, length) = self.string_parts(call.member(self, 1, 0).0);
+                let width = call.scalar(self, 1, 1);
+                let height = call.scalar(self, 1, 2);
+                let clear = call.component(self, 1, 3, "eng_color", 3);
+                let id = call.value(self, 0);
+                self.call("eng_set_window", &[id, data, length, width, height, clear]);
+            }
+            "__engine_water" | "__engine_trail" | "__engine_particles" => {
+                let (flag, function, colors, fields) = if call.name == "__engine_water" {
+                    (Engine::WATER, "eng_add_water", 3, 7)
+                } else if call.name == "__engine_particles" {
+                    (Engine::PARTICLES, "eng_add_particles", 1, 10)
+                } else {
+                    (Engine::TRAIL, "eng_add_trail", 1, 6)
+                };
+                if module.engine_effects & flag == 0 {
+                    return;
+                }
+                let id = call.value(self, 0);
+                // Consumer 1 marks the surfaces pass.
+                let pose = call.world_pose(self, 0, 1, 1);
+                let layers = call.value(self, 3);
+                let mut arguments = vec![id, pose, layers];
+                for i in 0..fields {
+                    let v = if i < colors {
+                        call.component(self, 2, i, "eng_color", 3)
+                    } else {
+                        call.scalar(self, 2, i)
+                    };
+                    arguments.push(v);
+                }
+                self.call(function, &arguments);
+            }
+            "__engine_mesh" => {
+                let ty = self.named("eng_bloom");
+                let bloom = if module.engine_effects & Engine::BLOOM != 0 {
+                    let color = call.component(self, 5, 0, "eng_color", 3);
+                    let intensity = call.scalar(self, 5, 1);
+                    self.literal(ty, &[Init::V(color), Init::V(intensity)])
+                } else {
+                    self.literal(ty, &[])
+                };
+                // With a hierarchy, propagation patches moved instances
+                // without a full mesh pass.
+                let consumer = if call.engine.hierarchy() { 128 } else { 2 };
+                let id = call.value(self, 0);
+                let pose = call.world_pose(self, 0, 1, consumer);
+                let pose = V {
+                    v: pose.v,
+                    t: PVOID,
+                };
+                let color = call.record(self, 2, "eng_color", 3);
+                let arguments = [
+                    id,
+                    pose,
+                    color,
+                    call.value(self, 3),
+                    call.value(self, 4),
+                    bloom,
+                    call.value(self, 6),
+                ];
+                self.call("eng_add_mesh", &arguments);
+            }
+            "__engine_light" => {
+                let id = call.value(self, 0);
+                let pose = call.world_pose(self, 0, 1, 4);
+                let color = call.component(self, 2, 0, "eng_color", 3);
+                let arguments = [
+                    id,
+                    pose,
+                    color,
+                    call.scalar(self, 2, 1),
+                    call.scalar(self, 2, 2),
+                    call.value(self, 3),
+                    call.scalar(self, 2, 3),
+                    call.scalar(self, 2, 4),
+                    call.scalar(self, 2, 5),
+                ];
+                self.call("eng_add_light", &arguments);
+            }
+            "__engine_point" | "__engine_spot" => {
+                if module.engine_effects & Engine::LOCAL_LIGHTS == 0 {
+                    return;
+                }
+                let spot = call.name == "__engine_spot";
+                let id = call.value(self, 0);
+                let pose = call.world_pose(self, 0, 1, 4);
+                let color = call.component(self, 2, 0, "eng_color", 3);
+                let (angle, shadows, volume) = if spot {
+                    (
+                        call.scalar(self, 2, 4),
+                        call.scalar(self, 2, 5),
+                        call.scalar(self, 2, 6),
+                    )
+                } else {
+                    (self.f32(0.), self.bool(false), self.f32(0.))
+                };
+                let arguments = [
+                    id,
+                    pose,
+                    color,
+                    call.scalar(self, 2, 1),
+                    call.scalar(self, 2, 2),
+                    call.scalar(self, 2, 3),
+                    call.value(self, 3),
+                    angle,
+                    shadows,
+                    self.bool(spot),
+                    volume,
+                ];
+                self.call("eng_add_local_light", &arguments);
+            }
+            "__engine_view" => {
+                let (window, camera) = (call.value(self, 0), call.value(self, 1));
+                let pose = call.world_pose(self, 1, 2, 8);
+                let lens = call.record(self, 3, "eng_lens", 3);
+                let viewport = call.record(self, 4, "eng_viewport", 6);
+                self.call("eng_add_view", &[window, camera, pose, lens, viewport]);
+            }
+            name => unreachable!("engine scene function {name}"),
+        }
+    }
+
+    /// Window state, input and rotation helpers.
+    fn window_function(&mut self, call: &Call<'_>) {
+        match call.name {
+            "__engine_keep_alive" => {
+                let keep = self.g("eng_keep_alive");
+                self.assign(keep, self.bool(true));
+            }
+            "__engine_close_requested" => {
+                let v = self.call("eng_close_requested", &[call.value(self, 0)]);
+                self.ret(Some(v));
+            }
+            "window_input" => {
+                let input = self.call("eng_get_input", &[call.value(self, 0)]);
+                let input = self.spill(input);
+                let items =
+                    ["focused", "x", "y", "dx", "dy"].map(|name| Init::V(field(self, input, name)));
+                call.result(self, &items);
+            }
+            "window_size" => {
+                let size = self.call("eng_get_size", &[call.value(self, 0)]);
+                let size = self.spill(size);
+                let items = ["width", "height", "pixel_width", "pixel_height"]
+                    .map(|name| Init::V(field(self, size, name)));
+                call.result(self, &items);
+            }
+            "rotation_euler" => {
+                let (pitch, yaw, roll) = (
+                    call.value(self, 0),
+                    call.value(self, 1),
+                    call.value(self, 2),
+                );
+                let rotation = self.rotation_euler(pitch, yaw, roll);
+                call.result(self, &rotation.map(Init::V));
+            }
+            "look_at" => {
+                let vector = |g: &mut Self, arg: usize| -> [V; 3] {
+                    std::array::from_fn(|i| {
+                        let v = call.scalar(g, arg, i);
+                        g.convert(v, F32)
+                    })
+                };
+                let (eye, target, up) = (vector(self, 0), vector(self, 1), vector(self, 2));
+                let rotation = self.look_at(eye, target, up);
+                let items = ["x", "y", "z", "w"].map(|name| Init::V(field(self, rotation, name)));
+                call.result(self, &items);
+            }
+            key => {
+                let event = if key.ends_with("_down") {
+                    1
+                } else if key.ends_with("_pressed") {
+                    2
+                } else {
+                    4
+                };
+                let event = self.u8(event);
+                if key.starts_with("__engine_primary_") {
+                    let windows = self.get("eng_window_count");
+                    let open = self.ne(windows, self.size(0));
+                    let code = call.value(self, 0);
+                    let v = self.and(open, |g| {
+                        let first = g.get("eng_windows");
+                        g.call("eng_button", &[first, code, event, g.bool(false)])
+                    });
+                    self.ret(Some(v));
+                } else {
+                    let window = self.call("eng_find_window", &[call.value(self, 0)]);
+                    let some = self.truth(window);
+                    let code = call.value(self, 1);
+                    let mouse = self.bool(key.starts_with("mouse_"));
+                    let v = self.and(some, |g| {
+                        g.call("eng_button", &[window, code, event, mouse])
+                    });
+                    self.ret(Some(v));
+                }
+            }
+        }
+    }
+}

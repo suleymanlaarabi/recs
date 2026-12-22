@@ -1,11 +1,10 @@
 //! Functions, blocks, steps, values and ownership of the planned module.
 use super::cg::*;
 use super::{EMPTY, Gen, Object, Result, Value};
-use llvm_sys::core::*;
 use crate::ir::{AccessMode, Constant, ConstantId, Site, Type};
-use crate::native::codegen::bindings::ScanClone;
 use crate::native::low::*;
 use crate::source::{Source, Span};
+use llvm_sys::core::*;
 use std::collections::BTreeSet;
 
 pub(super) const RANGE_GRAIN: u64 = 16;
@@ -45,7 +44,6 @@ pub(super) fn emit(
         spawn_batches,
         feedback_scans: &module.execution.feedback_scans,
         feedback_projections: &module.execution.feedback_projections,
-        fusions: &module.execution.fusions,
         state_dispatch: &module.execution.state_dispatch,
         source,
         lines,
@@ -141,7 +139,9 @@ impl Gen<'_> {
             self.runtime(
                 "recs_parallel_partition",
                 VOID,
-                &[PVOID, U32, U32, PVOID, PVOID, U32, U32, PVOID, U32, U32, PVOID, PVOID],
+                &[
+                    PVOID, U32, U32, PVOID, PVOID, U32, U32, PVOID, U32, U32, PVOID, PVOID,
+                ],
             );
             self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
             self.runtime("recs_claims_begin", U64, &[pclaims, U32]);
@@ -162,9 +162,7 @@ impl Gen<'_> {
         }
         self.tween_storage();
         self.feedback_storage();
-        if self.module.world.dynamic {
-            self.dynamic_storage();
-        }
+        self.dynamic_storage();
         self.change_runtime();
         self.world_storage();
         self.projection_storage();
@@ -199,18 +197,18 @@ impl Gen<'_> {
             for ploop in &self.module.parallel_loops {
                 for &g in ploop.claims.iter() {
                     if created.insert(g.index()) {
-                        self.global(&format!("recs_claims_{}", g.index()), claims_ty, Some(zero.v));
+                        self.global(
+                            &format!("recs_claims_{}", g.index()),
+                            claims_ty,
+                            Some(zero.v),
+                        );
                     }
                 }
             }
         }
-        if self.module.world.dynamic {
-            self.command_helpers();
-        }
+        self.command_helpers();
         for (index, function) in self.module.functions.iter().enumerate() {
-            if let Some(function) = function
-                && !self.fusions.contains(index)
-            {
+            if let Some(function) = function {
                 self.signature(index, function);
             }
         }
@@ -218,22 +216,11 @@ impl Gen<'_> {
         self.event_storage();
         self.dense_query_events();
         self.projection_helpers();
-        let deferred_render: BTreeSet<_> = if self.profile.is_none() {
-            self.module.execution.systems.values()
-                .flat_map(|graph| &graph.tasks)
-                .filter(|task| task.render_changes)
-                .map(|task| task.work.index())
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
         for (index, function) in self.module.functions.iter().enumerate() {
             let Some(function) = function else {
                 continue;
             };
-            if self.fusions.contains(index) {
-                continue;
-            }
+
             if let Some(profile) = &mut self.profile {
                 profile.caller = Some(crate::syntax::ast::DeclId::from_index(index));
             }
@@ -242,26 +229,22 @@ impl Gen<'_> {
                 && !self
                     .module
                     .host
-                    .row_guards
-                    .values()
-                    .any(|&owner| owner == index)
+                    .scans
+                    .iter()
+                    .any(|scan| scan.guard == Some(index))
             {
                 self.expression(index, function, expr);
             }
             if !function.blocks.is_empty() {
-                self.function(index, function, deferred_render.contains(&index));
+                self.function(index, function);
             }
         }
         if let Some(profile) = &mut self.profile {
             profile.caller = None;
         }
-        self.fused_functions();
-        self.system_graphs();
         self.host_helpers();
         self.feedback_helpers();
-        if self.module.world.dynamic {
-            self.feedback_bound_value_helper();
-        }
+        self.feedback_bound_value_helper();
         if self.has_composition_feedback() {
             self.composition_feedback_helpers();
         }
@@ -316,7 +299,7 @@ impl Gen<'_> {
         self.runtime("recs_drop_reads", VOID, &[plog]);
         self.runtime("recs_reads_membership", BOOL, &[plog, U64, U32, U64]);
         self.runtime("recs_ranges_overlap", BOOL, &[PVOID, SIZE, PVOID, SIZE]);
-        if !self.module.host.scoped_projection_captures.is_empty() {
+        if self.module.host.scopes_captures() {
             self.global("recs_projection_capture", U32, None);
         }
     }
@@ -467,18 +450,7 @@ impl Gen<'_> {
             function.parameters.len() + usize::from(self.module.host.handlers.contains_key(&index));
         for local in function.locals.iter().skip(inputs) {
             let index = local.index();
-            if self.module.world_use.shared_slots.get(local) == Some(local) {
-                let slot = self.named("recs_slot");
-                let ty = self.ptr(slot);
-                self.local(&format!("slot_{index}"), ty);
-            }
-            if self.module.world_use.point_fields.contains_key(local) {
-                self.local(&format!("l{index}"), U32);
-                continue;
-            }
-            if self.module.world_use.field_scan(*local).is_some() {
-                continue;
-            }
+
             if self.module.storage[index] != Storage::Value && !self.module.world_use.locals[index]
             {
                 continue;
@@ -536,7 +508,6 @@ impl Gen<'_> {
                 .host
                 .point_version_components
                 .contains(&component.index())
-            || self.module.world_use.shared_slots.contains_key(&alias)
             || self.module.host.subscription_blocks.contains(&block)
         {
             return false;
@@ -544,25 +515,9 @@ impl Gen<'_> {
         self.module.target_presences.contains(&alias)
     }
 
-    fn function(&mut self, index: usize, function: &Function, defer_render: bool) {
+    fn function(&mut self, index: usize, function: &Function) {
         let (name, params) = self.signature(index, function);
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
-        if defer_render {
-            assert!(params.is_empty() && function.result == Type::Unit);
-            let worker = format!("recs_render_work_{index}");
-            self.func(&worker, U32, &[], 0);
-            self.deferred_render_changes = true;
-            self.define(&worker, &[], |g| {
-                g.let_("recs_render_changes", g.u32(0));
-                g.function_body(index, function);
-            });
-            self.deferred_render_changes = false;
-            self.define(&name, &[], |g| {
-                let changes = g.call(&worker, &[]);
-                g.merge_render_changes(changes);
-            });
-            return;
-        }
         self.define(&name, &params, |g| {
             g.function_body(index, function);
         });
@@ -577,61 +532,20 @@ impl Gen<'_> {
             self.call("recs_test_count", &[]);
         }
         if let Some(kernel) = self.module.execution.parallel.get(&index) {
-            if self.module.commands.migrates() {
-                self.archetype_row_kernel(&[kernel]);
-            } else {
-                for &table in self.module.scans[kernel.scan].tables.iter() {
-                    self.row_kernel(table, &[kernel]);
-                }
-            }
-            // The kernels publish their own renderer flags.
-            let changes = self.deferred_render_changes.then(|| self.u32(0));
-            self.ret(changes);
+            self.row_kernel(kernel);
+            self.ret(None);
             return;
         }
         if let Some(batch) = self.spawn_batches.remove(&index) {
             self.spawn_batch(index, batch);
             return;
         }
-        if let Some(lookup) = self.module.world_use.lookups.get(&index) {
-            let bytes: Vec<_> = lookup
-                .slots
-                .iter()
-                .flat_map(|slot| slot.to_le_bytes())
-                .collect();
-            let slots = self.table_global(&format!("f{index}_slots"), U32, &bytes, true);
-            let key = self.let_("key", self.size(0));
-            for &(arg, min, width) in &lookup.axes {
-                let k = self.load(key);
-                let scaled = self.mul(k, self.size(width as u64));
-                self.store(key, scaled);
-                let l = self.get(&format!("l{}", arg.index()));
-                let l = self.cast(l, I64);
-                let offset = self.sub(l, self.i64(min as i64));
-                let axis = self.cast(offset, U64);
-                let missing = self.u64(lookup.missing);
-                let outside = self.ge(axis, self.u64(width as u64));
-                self.if_(outside, |g| g.ret(Some(missing)));
-                let k = self.load(key);
-                let sum = self.add(k, axis);
-                self.store(key, sum);
-            }
-            let base = crate::native::world::STATIC_HANDLE_BASE;
-            let k = self.load(key);
-            let slot = self.load(self.elem(slots, k));
-            let slot = self.cast(slot, U64);
-            let handle = self.bor(self.u64(base), slot);
-            self.ret(Some(handle));
-            return;
-        }
+
         self.function_locals(index, function);
         let first = if !function.scans.is_empty()
-            && self
-                .module
-                .host
-                .row_guards
-                .get(&function.scans.start)
-                .is_some_and(|&owner| !self.module.host.activation_handles_condition(owner))
+            && self.module.host.scans[function.scans.start]
+                .guard
+                .is_some_and(|owner| !self.module.host.activation_handles_condition(owner))
         {
             function.temps.start
         } else {
@@ -691,20 +605,6 @@ impl Gen<'_> {
         }
         self.parallel_function = index;
         self.parallel_blocks = pfor_blocks;
-        for id in function.scans.clone() {
-            if let Some(count) = &self.module.world_use.scans[id].cardinality {
-                for block in &count.body {
-                    cloned[block.0 - function.blocks.start] = true;
-                }
-            }
-            if self.cloned_scan(id)
-                && let Some(small) = &self.module.world_use.scans[id].small
-            {
-                for block in &small.blocks {
-                    cloned[block.0 - function.blocks.start] = true;
-                }
-            }
-        }
         for (relative, cloned) in cloned.into_iter().enumerate() {
             if cloned {
                 continue;
@@ -712,7 +612,7 @@ impl Gen<'_> {
             let index = function.blocks.start + relative;
             self.label(&format!("b{index}"));
             let next = Some(BlockId(index + 1));
-            self.emit_block(BlockId(index), function.result, next, None);
+            self.emit_block(BlockId(index), function.result, next);
         }
         self.profile_function = false;
         self.parallel_blocks.clear();
@@ -804,18 +704,7 @@ impl Gen<'_> {
                     if captured_set.contains(&li) {
                         continue;
                     }
-                    if g.module.world_use.shared_slots.get(local) == Some(local) {
-                        let slot = g.named("recs_slot");
-                        let ty = g.ptr(slot);
-                        g.local(&format!("slot_{li}"), ty);
-                    }
-                    if g.module.world_use.point_fields.contains_key(local) {
-                        g.local(&format!("l{li}"), U32);
-                        continue;
-                    }
-                    if g.module.world_use.field_scan(*local).is_some() {
-                        continue;
-                    }
+
                     if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
                         continue;
                     }
@@ -842,7 +731,7 @@ impl Gen<'_> {
                     for (pos, &b) in body_blocks.iter().enumerate() {
                         g.label(&format!("b{}", b.0));
                         let fallthrough = body_blocks.get(pos + 1).copied();
-                        g.emit_block(b, result, fallthrough, None);
+                        g.emit_block(b, result, fallthrough);
                     }
                     g.label(&done_label);
                 });
@@ -1029,26 +918,15 @@ impl Gen<'_> {
         self.var(&format!("l{local}"))
     }
 
-    /// The value a branch reaches: a block label, or a renamed clone.
-    fn block_label(id: BlockId, clone: Option<ScanClone<'_>>) -> String {
-        clone.map_or_else(|| format!("b{}", id.0), |clone| clone.label(id))
-    }
-
-    pub(super) fn emit_block(
-        &mut self,
-        id: BlockId,
-        result: Type,
-        next: Option<BlockId>,
-        clone: Option<ScanClone<'_>>,
-    ) {
+    pub(super) fn emit_block(&mut self, id: BlockId, result: Type, next: Option<BlockId>) {
         let block = &self.module.blocks[id.0];
         self.steps(block.code.clone());
         if self.profile_function && matches!(block.exit, Exit::Return(_)) {
             self.profile_flush_function();
         }
-        let label = |id: BlockId| Self::block_label(id, clone);
+        let label = |id: BlockId| format!("b{}", id.0);
         match block.exit {
-            Exit::Jump(target) if Some(target) == next && clone.is_none() => {}
+            Exit::Jump(target) if Some(target) == next => {}
             Exit::Jump(target) => self.goto(&label(target)),
             Exit::Branch(cond, yes, no) => {
                 let c = self.tv(cond);
@@ -1061,9 +939,7 @@ impl Gen<'_> {
                 ..
             } => {
                 if let Some(at) = location {
-                    if self.module.host.subscription_blocks.contains(&id.0)
-                        && self.module.world.dynamic
-                    {
+                    if self.module.host.subscription_blocks.contains(&id.0) {
                         let Type::Record(key) = self.module.local_types[alias.index()] else {
                             unreachable!("point record")
                         };
@@ -1072,7 +948,7 @@ impl Gen<'_> {
                         self.capture_membership(entity, key.index(), zero);
                     }
                     self.bind_static(at, alias, Site::Flow(block.origin));
-                    if self.module.world.dynamic && self.module.world_use.locals[alias.index()] {
+                    if self.module.world_use.locals[alias.index()] {
                         let Type::Record(key) = self.module.local_types[alias.index()] else {
                             unreachable!()
                         };
@@ -1093,14 +969,7 @@ impl Gen<'_> {
                 no,
                 ..
             } => {
-                let known_table = match (input, clone) {
-                    (Presence::Scan { scan, .. }, Some(clone)) if scan == clone.scan => {
-                        Some(clone.table)
-                    }
-                    _ => None,
-                };
-                if self.module.host.subscription_blocks.contains(&id.0) && self.module.world.dynamic
-                {
+                if self.module.host.subscription_blocks.contains(&id.0) {
                     match input {
                         Presence::Dynamic(entity) => {
                             let Type::Record(key) = self.module.local_types[alias.index()] else {
@@ -1135,15 +1004,13 @@ impl Gen<'_> {
                     }
                 }
                 let memo = self.memoized_presence(id.0, input, alias);
-                let capture = self.module.world.dynamic
-                    && self.module.host.subscription_blocks.contains(&id.0);
+                let capture = self.module.host.subscription_blocks.contains(&id.0);
                 self.present(
                     input,
                     alias,
                     &label(yes),
                     &label(no),
                     Site::Flow(block.origin),
-                    known_table,
                     capture,
                     memo,
                 );
@@ -1155,13 +1022,7 @@ impl Gen<'_> {
                 self.scan_start(scan, next);
             }
             Exit::ScanNext { scan, row, end } => {
-                if self.cloned_scan(scan)
-                    && let Some(small) = &self.module.world_use.scans[scan].small
-                {
-                    self.small_scan(scan, small, row, end, result);
-                } else {
-                    self.scan_next(scan, row, end, id);
-                }
+                self.scan_next(scan, row, end, id);
             }
             Exit::ParallelFor {
                 loop_id,
@@ -1182,9 +1043,6 @@ impl Gen<'_> {
             Exit::Return(Some(value)) if result != Type::Unit => {
                 let v = self.tv(value);
                 self.ret(Some(v));
-            }
-            Exit::Return(_) if self.deferred_render_changes => {
-                self.ret(Some(self.get("recs_render_changes")));
             }
             Exit::Return(_) => self.ret(None),
         }
@@ -1240,7 +1098,10 @@ impl Gen<'_> {
         use llvm_sys::{LLVMFastMathAllowReassoc, LLVMOpcode::*};
         unsafe {
             if !LLVMIsAInstruction(value.v).is_null()
-                && matches!(LLVMGetInstructionOpcode(value.v), LLVMFAdd | LLVMFSub | LLVMFMul)
+                && matches!(
+                    LLVMGetInstructionOpcode(value.v),
+                    LLVMFAdd | LLVMFSub | LLVMFMul
+                )
             {
                 LLVMSetFastMathFlags(value.v, LLVMFastMathAllowReassoc);
             }
@@ -1524,7 +1385,9 @@ impl Gen<'_> {
                         // The dispatcher validated all non-sentinel entries.
                         self.fail_if(
                             self.eq(self.tv(*index), self.u32(u32::MAX.into())),
-                            "N111", "buffer index out of bounds", step.span,
+                            "N111",
+                            "buffer index out of bounds",
+                            step.span,
                         );
                         continue;
                     }
@@ -1547,7 +1410,10 @@ impl Gen<'_> {
                     let epoch = self.get(&format!("pgen_{}", global.index()));
                     let k = self.load(self.lp(iter.index()));
                     let site = self.location(step.span);
-                    self.call("recs_claims_check", &[claims, idx, epoch, k, self.u32(*write as u64), site]);
+                    self.call(
+                        "recs_claims_check",
+                        &[claims, idx, epoch, k, self.u32(*write as u64), site],
+                    );
                 }
                 Op::Buffer {
                     out,
@@ -1865,7 +1731,7 @@ impl Gen<'_> {
 
     pub(super) fn address(&mut self, mut id: PlaceId) -> L {
         if !self.row_fields.is_empty()
-            && let Some(path) = crate::native::execution::fusion::field_path(self.module, id)
+            && let Some(path) = crate::native::execution::row_kernels::field_path(self.module, id)
             && let Some(&(_, place)) = self.row_fields.iter().find(|(field, _)| *field == path)
         {
             return place;
@@ -1874,23 +1740,6 @@ impl Gen<'_> {
         let mut result = loop {
             match self.module.places[id.0].address {
                 Address::Local(local) => {
-                    if let Some(&table) = self.module.world_use.point_fields.get(&local) {
-                        let [Ok(field)] = path[..] else {
-                            unreachable!("proved field access")
-                        };
-                        let column = self.var(&super::super::bindings::field_column(table, field));
-                        let l = self.get(&format!("l{}", local.index()));
-                        let row = self.sub(l, self.u32(1));
-                        return self.elem(column, row);
-                    }
-                    if let Some(scan) = self.module.world_use.field_scan(local) {
-                        let [Ok(field)] = path[..] else {
-                            unreachable!("proved single-field storage access");
-                        };
-                        let column = self.var(&super::super::bindings::scan_field(scan, field));
-                        let row = self.get(&format!("q{scan}_row"));
-                        return self.elem(column, row);
-                    }
                     let index = local.index();
                     break if self.module.storage[index] == Storage::Value {
                         self.lp(index)
@@ -1940,7 +1789,10 @@ impl Gen<'_> {
 
     fn invalidate_table(&mut self, id: crate::syntax::ast::DeclId) {
         if self.module.buffers.versioned.contains(&id.index()) {
-            self.store(self.g(&format!("partition_stamp_{}", id.index())), self.u64(0));
+            self.store(
+                self.g(&format!("partition_stamp_{}", id.index())),
+                self.u64(0),
+            );
         }
     }
 

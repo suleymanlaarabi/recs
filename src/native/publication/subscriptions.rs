@@ -80,7 +80,10 @@ impl Plan {
                     feedback.extend_from_slice(inputs);
                 }
                 if let Calculation::Field(field) = node {
-                    self.feedback_projection_fields.insert(field.index());
+                    self.projection_fields
+                        .entry(field.index())
+                        .or_default()
+                        .feedback = true;
                 }
             }
         }
@@ -97,7 +100,10 @@ impl Plan {
                     functions.push(id.index());
                 }
                 Calculation::Field(field) => {
-                    self.logged_projection_fields.insert(field.index());
+                    self.projection_fields
+                        .entry(field.index())
+                        .or_default()
+                        .logged = true;
                     let owner = hir.fields[field.index()].owner.index();
                     ranges.extend(
                         module.projections[&owner]
@@ -163,9 +169,9 @@ impl Plan {
             }
         }
         self.bind_projection_read_capture(hir, module);
-        for (&work, groups) in &self.row_reactions {
+        for (&work, reaction) in &self.row_reactions {
             if self.feedback.contains(&work) {
-                for source in groups.iter().flat_map(|group| &group.sources) {
+                for source in reaction.groups.iter().flat_map(|group| &group.sources) {
                     if let RowSourceRoot::Derived(id) = source.root {
                         debug_assert!(self.logged_derives.contains(&id.index()));
                     }
@@ -181,9 +187,7 @@ impl Plan {
                                     .fields
                                     .first()
                                     .is_none_or(|head| head == field))
-                                .all(|(field, _)| self
-                                    .logged_projection_fields
-                                    .contains(&field.index()))
+                                .all(|(field, _)| self.field(field.index()).logged)
                         );
                     }
                 }
@@ -192,7 +196,7 @@ impl Plan {
     }
 
     fn bind_projection_read_capture(&mut self, hir: &Hir, module: &Module<'_>) {
-        if self.logged_projection_fields.is_empty() {
+        if self.no_field(|f| f.logged) {
             return;
         }
         // The same helper can read a fixed source for one calculation and a
@@ -201,10 +205,8 @@ impl Plan {
         for dependency in &hir.analysis.dependencies {
             let calculation = dependency.calculation;
             let fixed_candidate = match calculation {
-                Calculation::Field(field)
-                    if self.logged_projection_fields.contains(&field.index()) =>
-                {
-                    !self.feedback_projection_fields.contains(&field.index())
+                Calculation::Field(field) if self.field(field.index()).logged => {
+                    !self.field(field.index()).feedback
                 }
                 Calculation::Global(id) if self.logged_derives.contains(&id.index()) => false,
                 _ => continue,
@@ -232,6 +234,7 @@ impl Plan {
                 .and_modify(|previous| *previous &= fixed)
                 .or_insert(fixed);
         }
+        let mut scoped = std::collections::BTreeSet::new();
         self.subscription_reads.retain(|index| {
             let Op::Read { place, .. } = module.steps[*index].op else {
                 return true;
@@ -254,10 +257,13 @@ impl Plan {
                 return false;
             }
             excluded.sort_unstable();
-            self.scoped_projection_captures.extend(&excluded);
+            scoped.extend(&excluded);
             self.subscription_read_exclusions.insert(*index, excluded);
             true
         });
+        for field in scoped {
+            self.projection_fields.entry(field).or_default().scoped = true;
+        }
     }
 
     fn calculation_sources(
@@ -286,8 +292,6 @@ impl Plan {
     }
 
     pub fn uses_subscriptions(&self) -> bool {
-        !self.logged_derives.is_empty()
-            || !self.logged_projection_fields.is_empty()
-            || !self.feedback.is_empty()
+        !self.logged_derives.is_empty() || !self.no_field(|f| f.logged) || !self.feedback.is_empty()
     }
 }

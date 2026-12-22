@@ -218,90 +218,13 @@ impl Gen<'_> {
         any
     }
 
-    pub(super) fn system_graphs(&mut self) {
-        // The profiler uses a single ordered stack of invocations.
-        if self.profile.is_some() || self.module.execution.systems.is_empty() {
-            return;
-        }
-        self.runtime(
-            "recs_parallel_systems",
-            U32,
-            &[PVOID, PVOID, U64, U32, U32],
-        );
-        for (&rank, graph) in &self.module.execution.systems {
-            let edges = graph
-                .tasks
-                .iter()
-                .flat_map(|t| [t.predecessors, t.successors])
-                .flat_map(u64::to_le_bytes)
-                .collect::<Vec<_>>();
-            self.table_global(&format!("recs_edges_{rank}"), U64, &edges, true);
-            let name = format!("recs_systems_{rank}");
-            self.func(&name, U32, &[U32], 0);
-            self.define(&name, &["task"], |g| {
-                let switch = g.switch(g.get("task"));
-                for (i, task) in graph.tasks.iter().enumerate() {
-                    g.case(&switch, i as i128);
-                    if task.render_changes {
-                        let mask = g.call(&format!("recs_render_work_{}", task.work.index()), &[]);
-                        g.ret(Some(mask));
-                        continue;
-                    }
-                    let prefix = if task.fused.is_some() {
-                        "recs_fused_"
-                    } else {
-                        "f"
-                    };
-                    g.call(&format!("{prefix}{}", task.work.index()), &[]);
-                    g.ret(Some(g.u32(0)));
-                }
-                g.end_switch(switch);
-                g.ret(Some(g.u32(0)));
-            });
-        }
-    }
-
     pub(super) fn run_slots(&mut self, slots: Range<u32>) {
         let module = self.module;
         let facts = module.schedule.facts;
         let plan = &module.host;
         let mut pending = None;
         let mut observed = false;
-        let mut skip = slots.start;
         for rank in slots.clone() {
-            if rank < skip {
-                continue;
-            }
-            if self.profile.is_none()
-                && let Some(graph) = module.execution.systems.get(&rank)
-            {
-                if let Some(first) = pending.take() {
-                    self.run_ready(first..rank);
-                }
-                let edges = self.addr(self.g(&format!("recs_edges_{rank}")));
-                let participants = if let Some(id) = graph.work_buffer {
-                    let buffer = self.g(&format!("g{id}"));
-                    let count = self.load(self.member(buffer, "count"));
-                    self.div(count, self.u32(super::program::RANGE_GRAIN))
-                } else {
-                    self.u32(graph.participants.into())
-                };
-                let changes = self.call(
-                    "recs_parallel_systems",
-                    &[
-                        self.fn_addr(&format!("recs_systems_{rank}")),
-                        self.cast(edges, PVOID),
-                        self.u64(graph.roots),
-                        self.u32(graph.tasks.len() as u64),
-                        participants,
-                    ],
-                );
-                if graph.render_changes {
-                    self.merge_render_changes(changes);
-                }
-                skip = graph.end;
-                continue;
-            }
             let slot = facts.slots[rank as usize].kind;
             if !observed
                 && let SlotKind::Work(id) = slot
@@ -333,23 +256,13 @@ impl Gen<'_> {
             if let Some(first) = pending.take() {
                 self.run_ready(first..rank);
             }
-            if let Some(group) = self.fusions.groups.get(&rank) {
-                self.profile_begin(super::profile::Series::Fused(
-                    group.first.work,
-                    group.second.work,
-                ));
-                self.call(&format!("recs_fused_{}", group.first.work.index()), &[]);
-                self.profile_end();
-                continue;
-            }
+
             if let Some(group) = self.state_dispatch.groups.get(&rank) {
                 self.run_state_group(group);
                 continue;
             }
             match slot {
-                SlotKind::Work(id)
-                    if self.fusions.contains(id.index())
-                        || self.state_dispatch.contains(id.index()) => {}
+                SlotKind::Work(id) if self.state_dispatch.contains(id.index()) => {}
                 SlotKind::Work(id) => self.invocation(id),
                 SlotKind::CadenceGroup => self.cadence_group(plan.slot_groups[&rank], None),
             }

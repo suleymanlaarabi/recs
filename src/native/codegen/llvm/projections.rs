@@ -2,29 +2,10 @@
 use super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::low::{Address, Expression, PlaceId, Storage};
-use crate::native::world::{Binding, PairTerm, STATIC_HANDLE_BASE};
+use crate::native::world::{Binding, PairTerm};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::BTreeSet;
 impl Gen<'_> {
-    // A one-field projection can keep the public record at offset zero and
-    // store its cache state separately. The value slice keeps the record ABI.
-    pub(super) fn scalar_projection_column(&self, id: usize) -> bool {
-        let [(field, _)] = self.module.projections[&id].fields.as_slice() else {
-            return false;
-        };
-        let host = &self.module.host;
-        let field = field.index();
-        !self.module.world.dynamic
-            && self.module.world.entities.len() >= 32
-            && !host.versioned_projections.contains(&id)
-            && !host.logged_projection_fields.contains(&field)
-            && !host.projection_cycles.contains(&field)
-            && !matches!(
-                self.module.field_types[field],
-                Type::Record(_) | Type::String
-            )
-    }
-
     fn projection_locals(&self, expression: &Expression) -> BTreeSet<usize> {
         use crate::native::low::Op;
         let mut locals = BTreeSet::new();
@@ -118,12 +99,13 @@ impl Gen<'_> {
             "recs_projection_write",
             &[("before", U64), ("address", PVOID), ("size", SIZE)],
         );
-        for v in h
-            .projection_field_routes
+        let routes: BTreeSet<_> = h
+            .projection_fields
             .values()
-            .chain(h.projection_fixed_routes.values())
-            .collect::<BTreeSet<_>>()
-        {
+            .flat_map(|field| [field.route, field.fixed_route])
+            .flatten()
+            .collect();
+        for v in &routes {
             self.global(&format!("recs_projection_version_{v}"), U64, None);
             if h.projection_point_versions.contains(v) {
                 self.global(&format!("recs_projection_write_{v}"), write, None);
@@ -141,30 +123,21 @@ impl Gen<'_> {
             let ty = self.rty(Type::Record(DeclId::from_index(id)));
             let ptr = self.ptr(ty);
             let mut fields = vec![("value".to_owned(), ty)];
-            if m.world.dynamic {
-                fields.push(("entity".into(), U64));
-            }
+            fields.push(("entity".into(), U64));
             if h.versioned_projections.contains(&id) {
                 fields.extend([("published".into(), ty), ("published_version".into(), U64)]);
             }
             for (f, _) in &plan.fields {
                 let k = f.index();
-                if self.scalar_projection_column(id) {
-                    let a = self.array(U64, slots);
-                    self.global(&format!("recs_projection_cache_{k}"), a, None);
-                    if h.projection_row_fields.contains(&k) {
-                        self.global(&format!("recs_projection_input_{k}"), a, None);
-                    }
-                    continue;
-                }
+
                 fields.push((format!("version_{k}"), U64));
-                if h.logged_projection_fields.contains(&k) {
+                if h.field(k).logged {
                     fields.push((format!("reads_{k}"), self.named("recs_read_log")));
                 }
                 if h.projection_cycles.contains(&k) {
                     fields.push((format!("evaluating_{k}"), BOOL));
                 }
-                if h.projection_row_fields.contains(&k) {
+                if h.field(k).row {
                     fields.push((format!("input_version_{k}"), U64));
                 }
             }
@@ -290,7 +263,7 @@ impl Gen<'_> {
                 let track = g.get("track");
                 let ptr = g.column_pointer(DeclId::from_index(id));
                 let absent = |g: &mut Self| g.ret(Some(g.null(ptr)));
-                if m.host.uses_subscriptions() && m.world.dynamic {
+                if m.host.uses_subscriptions() {
                     g.if_(track, |g| {
                         for &(key, filter) in &plan.components {
                             if filter != Filter::Optional
@@ -327,23 +300,10 @@ impl Gen<'_> {
                             }))
                         })
                         .collect();
-                let table = if m.world.dynamic {
+                let table = {
                     let slot = g.call("recs_live_slot", &[entity]);
                     g.if_(g.not(slot), absent);
                     Some(g.load(g.arrow(slot, "table")))
-                } else {
-                    let offset = g.sub(entity, g.u64(STATIC_HANDLE_BASE));
-                    g.if_(g.ge(offset, g.u64(m.world.entities.len() as u64)), absent);
-                    if mask.contains(&0) && !m.world.entities.is_empty() {
-                        let loc = g.elem(g.g("recs_locations"), index);
-                        Some(g.load(if m.world_use.location_rows {
-                            g.member(loc, "table")
-                        } else {
-                            loc
-                        }))
-                    } else {
-                        None
-                    }
                 };
                 if let Some(table) = table {
                     let known = g.lt(table, g.u32(mask.len() as u64));
@@ -391,9 +351,7 @@ impl Gen<'_> {
                     }
                 }
                 let row = g.elem(g.g(&format!("recs_projection_rows_{id}")), index);
-                if m.world.dynamic {
-                    g.store(g.member(row, "entity"), entity);
-                }
+                g.store(g.member(row, "entity"), entity);
                 let addr = g.addr(g.member(row, "value"));
                 g.ret(Some(addr));
             });
@@ -431,48 +389,32 @@ impl Gen<'_> {
         let h = &m.host;
         let plan = &m.projections[&id];
         let row = self.get("row");
-        let column = self.scalar_projection_column(id);
-        let slot = if m.world.dynamic {
-            self.zero(SIZE)
-        } else {
-            let base = self.get(&format!("recs_projection_rows_{id}"));
-            let bytes = self.sub(self.cast(row, SIZE), self.cast(base, SIZE));
-            self.div(bytes, self.size(self.size_of(self.pointee(row.t))))
-        };
-        let cached = if column {
-            self.elem(self.g(&format!("recs_projection_cache_{k}")), slot)
-        } else {
-            self.arrow(row, &format!("version_{k}"))
-        };
+        let cached = self.arrow(row, &format!("version_{k}"));
         let old = self.load(cached);
-        let mut fixed = self.get(if h.ui_isolated_fields.contains(&k) {
+        let mut fixed = self.get(if h.field(k).isolated {
             "recs_ui_model_structure"
         } else {
             "recs_projection_structure"
         });
-        if let Some(route) = h.projection_fixed_routes.get(&k) {
+        if let Some(route) = h.field(k).fixed_route {
             let v = self.get(&format!("recs_projection_version_{route}"));
             fixed = self.select(self.gt(v, fixed), v, fixed);
         }
-        if h.projection_row_fields.contains(&k) {
-            let input = if column {
-                self.elem(self.g(&format!("recs_projection_input_{k}")), slot)
-            } else {
-                self.arrow(row, &format!("input_version_{k}"))
-            };
+        if h.field(k).row {
+            let input = self.arrow(row, &format!("input_version_{k}"));
             let v = self.load(input);
             fixed = self.select(self.gt(v, fixed), v, fixed);
         }
-        let version = if let Some(route) = h.projection_field_routes.get(&k) {
+        let version = if let Some(route) = h.field(k).route {
             let v = self.get(&format!("recs_projection_version_{route}"));
             self.select(self.gt(v, fixed), v, fixed)
         } else {
             fixed
         };
-        let feedback = h.feedback_projection_fields.contains(&k);
+        let feedback = h.field(k).feedback;
         let log = h
-            .logged_projection_fields
-            .contains(&k)
+            .field(k)
+            .logged
             .then(|| self.addr(self.arrow(row, &format!("reads_{k}"))));
         let done = |g: &mut Self| {
             if feedback {
@@ -481,8 +423,8 @@ impl Gen<'_> {
             g.ret(None);
         };
         self.if_(self.eq(old, version), done);
-        if h.projection_point_fields.contains(&k) {
-            let route = h.projection_field_routes[&k];
+        if h.field(k).point {
+            let route = h.field(k).route.unwrap();
             let w = self.g(&format!("recs_projection_write_{route}"));
             let before = self.load(self.member(w, "before"));
             let disjoint = self.band(self.ge(old, fixed), self.ge(old, before));
@@ -522,24 +464,16 @@ impl Gen<'_> {
             let old = self.get("recs_active_reads");
             self.call("recs_begin_reads", &[reads]);
             self.set("recs_active_reads", reads);
-            let capture = (!h.scoped_projection_captures.is_empty()).then(|| {
+            let capture = (h.scopes_captures()).then(|| {
                 let c = self.get("recs_projection_capture");
-                let scope = if h.scoped_projection_captures.contains(&k) {
-                    k + 1
-                } else {
-                    0
-                };
+                let scope = if h.field(k).scoped { k + 1 } else { 0 };
                 self.set("recs_projection_capture", self.u32(scope as u64));
                 c
             });
             (reads, old, capture)
         });
         let locals = self.projection_locals(expr);
-        let entity = if m.world.dynamic {
-            self.load(self.arrow(row, "entity"))
-        } else {
-            self.add(self.u64(STATIC_HANDLE_BASE), self.cast(slot, U64))
-        };
+        let entity = self.load(self.arrow(row, "entity"));
         let mut pairs = std::collections::BTreeMap::new();
         for &(local, binding) in &plan.bindings {
             let i = local.index();
@@ -550,7 +484,7 @@ impl Gen<'_> {
                 Binding::Source => entity,
                 Binding::Column(c) => {
                     let key = c.index();
-                    if feedback && m.world.dynamic && !m.projections.contains_key(&key) {
+                    if feedback && !m.projections.contains_key(&key) {
                         self.capture_membership(entity, key, self.u64(0));
                     }
                     let mut args = vec![entity];
@@ -564,7 +498,7 @@ impl Gen<'_> {
                     let key = desc.relation.index();
                     let p = *pairs.entry(term).or_insert_with(|| {
                         let p = self.projection_pair(desc, entity);
-                        if feedback && m.world.dynamic {
+                        if feedback {
                             let t = desc.target.map_or(0, |t| m.world.location(t).handle());
                             self.capture_membership(entity, key, self.u64(t));
                         }
@@ -730,7 +664,7 @@ impl Gen<'_> {
         self.drop_value(t, value);
         for (f, _) in &self.module.projections[&id].fields {
             let k = f.index();
-            if self.module.host.logged_projection_fields.contains(&k) {
+            if self.module.host.field(k).logged {
                 let log = self.member(row, &format!("reads_{k}"));
                 let ptr = self.addr(log);
                 self.call("recs_drop_reads", &[ptr]);
@@ -771,7 +705,7 @@ impl Gen<'_> {
                 || plan
                     .fields
                     .iter()
-                    .any(|(f, _)| m.host.logged_projection_fields.contains(&f.index()))
+                    .any(|(f, _)| m.host.field(f.index()).logged)
             {
                 let n = if m.commands.has_spawn() {
                     self.get("recs_projection_capacity")
@@ -855,44 +789,18 @@ impl Gen<'_> {
             let epoch = g.get("recs_projection_epoch");
             let last = g.load(published);
             g.if_(g.eq(epoch, last), |g| g.ret(None));
-            let initial = g.eq(last, g.u64(0));
             g.store(published, epoch);
             let changed = g.let_("changed", g.bool(false));
-            let count = if m.world.dynamic {
-                g.get("recs_slot_count")
-            } else {
-                g.u32(m.world.entities.len() as u64)
-            };
+            let count = g.get("recs_slot_count");
             for &id in &m.host.versioned_projections {
                 let ty = Type::Record(DeclId::from_index(id));
-                let mut n = count;
-                let writers = m.host.static_projection_changes.get(&id).and_then(|slots| {
-                    n = g.select(initial, count, g.u32(slots.len() as u64));
-                    if slots.is_empty() {
-                        return None;
-                    }
-                    let bytes: Vec<_> = slots.iter().flat_map(|i| i.to_le_bytes()).collect();
-                    Some(g.table_global(
-                        &format!("recs_projection_writers_{id}"),
-                        U32,
-                        &bytes,
-                        true,
-                    ))
-                });
-                g.range("i", U32, g.u32(0), n, |g| {
-                    let i = g.get("i");
-                    let index = if let Some(data) = writers {
-                        g.ternary(initial, |_| i, |g| g.load(g.elem(data, i)))
-                    } else {
-                        i
-                    };
-                    let e = if m.world.dynamic {
+                g.range("i", U32, g.u32(0), count, |g| {
+                    let index = g.get("i");
+                    let e = {
                         let slot = g.elem(g.g("recs_slots"), index);
                         let generation = g.load(g.member(slot, "generation"));
                         let high = g.shl(g.cast(generation, U64), g.u64(32));
                         g.bor(high, g.cast(index, U64))
-                    } else {
-                        g.add(g.u64(STATIC_HANDLE_BASE), g.cast(index, U64))
                     };
                     let row = g.elem(g.g(&format!("recs_projection_rows_{id}")), index);
                     let prev = g.member(row, "published");

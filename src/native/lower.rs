@@ -28,20 +28,18 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     let noops = super::commands::noops(hir, &command_sites, &bindings);
     command_sites.retain(|site| !noops.contains(site));
     let mut module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
-    if module.world.dynamic {
-        let reachable = module
-            .steps
-            .iter()
-            .filter_map(|step| match step.op {
-                Op::Command { site, .. } => Some(site),
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
-        let count = command_sites.len();
-        command_sites.retain(|site| reachable.contains(site));
-        if command_sites.len() != count {
-            module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
-        }
+    let reachable = module
+        .steps
+        .iter()
+        .filter_map(|step| match step.op {
+            Op::Command { site, .. } => Some(site),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    let count = command_sites.len();
+    command_sites.retain(|site| reachable.contains(site));
+    if command_sites.len() != count {
+        module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
     }
     module.host = super::publication::Plan::bind(ecs, &module);
     bind_views(&mut module);
@@ -133,13 +131,7 @@ pub(super) fn change_modes(
     for command in &module.commands.commands {
         match &command.action {
             Action::Spawn { table, .. } => mutable[*table] = true,
-            Action::Replace { tables } => {
-                for &table in tables {
-                    mutable[table] = true;
-                }
-            }
-            Action::Despawn { table: Some(table) } => mutable[*table] = true,
-            Action::Despawn { table: None } => mutable.fill(true),
+            Action::Despawn => mutable.fill(true),
             _ => {}
         }
     }
@@ -187,44 +179,17 @@ pub(super) fn change_modes(
     }
     for &resource in &module.host.versioned {
         let component = DeclId::from_index(resource);
-        let readers: HashSet<_> = module
-            .host
-            .changed_scans
-            .iter()
-            .filter(|(_, types)| types.contains(&resource))
-            .flat_map(|(&scan, _)| module.scans[scan].tables.iter().copied())
-            .collect();
         let writers = if mutable.iter().all(|&v| v) {
             None
         } else {
             written_tables(ecs, module, component)
         };
-        // An address passed through a parameter may belong to a different
-        // resource. A failed lookup there must not advance the global clock.
-        let direct = module.host.writes.iter().all(|(&place, writes)| {
-            if !writes
-                .iter()
-                .any(|w| w.signal == super::publication::Signal::Version(resource))
-            {
-                return true;
-            }
-            let mut base = place;
-            loop {
-                match module.places[base].address {
-                    Address::Field(parent, _) | Address::Index(parent, _) => base = parent.0,
-                    Address::Local(local) => break !module.parameter_locals[local.index()],
-                    Address::Global(_) => break false,
-                }
-            }
-        });
         for (table, storage) in module.world.tables.iter().enumerate() {
             if !storage.contains(component) {
                 continue;
             }
             let mode = if mutable[table] {
                 ChangeMode::Rows
-            } else if !module.world.dynamic && direct && !readers.contains(&table) {
-                ChangeMode::Untracked
             } else if writers.as_ref().is_some_and(|tables| !tables[table]) {
                 ChangeMode::Initial
             } else {
@@ -347,7 +312,6 @@ fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Op
             .projections
             .values()
             .any(|p| p.components.iter().any(|(id, _)| *id == color))
-        || !module.commands.migrates()
         || !module.commands.fixed_membership(color)
         || engine.host_work[Engine::RESTYLE].is_none()
         || !matches!(
@@ -504,7 +468,7 @@ fn lower_bodies<'a, 'p>(
             (Vec::new(), 0)
         };
     let layouts = Layouts::compute(hir)?;
-    let mut world = world::World::plan(ecs, &layouts, !command_sites.is_empty())?;
+    let mut world = world::World::plan(ecs, &layouts)?;
     let commands = super::commands::Plan::bind(ecs, &mut world, &layouts, command_sites, bindings)?;
     let mut event_handlers = HashMap::<_, Vec<_>>::new();
     for &(event, handler) in &hir.analysis.event_routes {
@@ -700,7 +664,7 @@ fn lower_bodies<'a, 'p>(
                 Action::Mutate { component, .. } => {
                     plan.required.contains(&component) || plan.excluded.contains(&component)
                 }
-                Action::Despawn { .. } => true,
+                Action::Despawn => true,
                 _ => false,
             });
         let mut contiguous = plan.fixed;
@@ -1279,7 +1243,13 @@ impl Lower<'_, '_> {
 
     /// Evaluate an index and check it unless its type or value proves it.
     /// Evaluate an index. The checker marks the indices that need a check.
-    fn index(&mut self, element: ValueId, place: Option<PlaceId>, write: bool, code: &mut Vec<Step>) -> Temp {
+    fn index(
+        &mut self,
+        element: ValueId,
+        place: Option<PlaceId>,
+        write: bool,
+        code: &mut Vec<Step>,
+    ) -> Temp {
         let Operation::Index {
             base,
             index,

@@ -12,10 +12,8 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "recs-phys-{name}-{}-{id}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("recs-phys-{name}-{}-{id}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -86,8 +84,7 @@ system Draw in Render {
             "4ms",
         ]));
         assert_eq!(
-            out,
-            "0:4000000ns\n0:8000000ns\n0:12000000ns\n1:0ns\n1:4000000ns\n1:8000000ns\n",
+            out, "0:4000000ns\n0:8000000ns\n0:12000000ns\n1:0ns\n1:4000000ns\n1:8000000ns\n",
             "failed at {opt}"
         );
     }
@@ -166,8 +163,7 @@ system Check in Startup {
     for opt in ["-O0", "-O3"] {
         let out = stdout(fixture.run(&["run", "game.ecs", opt, "--ticks", "0"]));
         assert_eq!(
-            out,
-            "2 2 3 3 64 8 8 0 true false true -4 32 10\n",
+            out, "2 2 3 3 64 8 8 0 true false true -4 32 10\n",
             "failed at {opt}"
         );
     }
@@ -247,8 +243,7 @@ system Test in Startup {
     for opt in ["-O0", "-O3"] {
         let out = stdout(fixture.run(&["run", "game.ecs", opt, "--ticks", "0"]));
         assert_eq!(
-            out,
-            "true true 1 5 3 4 10 1 -2 0.25 2 4\n",
+            out, "true true 1 5 3 4 10 1 -2 0.25 2 4\n",
             "failed at {opt}"
         );
     }
@@ -582,29 +577,58 @@ system Test in Startup {
 "#;
     fixture.write("graph.ecs", source);
     let output = stdout(fixture.run(&[
-        "run", "graph.ecs", "-O3", "--ticks", "0", "--profile", "profile.json",
+        "run",
+        "graph.ecs",
+        "-O3",
+        "--ticks",
+        "0",
+        "--profile",
+        "profile.json",
     ]));
     assert_eq!(output, "23078 46446\n");
     // Three sweeps, with one edit between the second and third.
-    assert!(fixture.read("profile.json").contains(r#""partition":{"builds":2,"#));
+    assert!(
+        fixture
+            .read("profile.json")
+            .contains(r#""partition":{"builds":2,"#)
+    );
     for (from, to, code) in [
         ("rows[255][0] = 127;", "", "N105"),
-        ("rows[128][0] = 0;", "change(&mut rows[255][0]); sweep();", "N111"),
+        (
+            "rows[128][0] = 0;",
+            "change(&mut rows[255][0]); sweep();",
+            "N111",
+        ),
         ("rows[128][0] = 0;", "ends[0] = 0; sweep();", "N111"),
         ("rows[128][0] = 0;", "dst.truncate(127); sweep();", "N111"),
-        ("rows[128][0] = 0;", "rows.truncate(255); rows.push([128u32,0u32]); sweep();", "N111"),
-        ("rows[128][0] = 0;", "parallel for j in 0..rows.count { rows[j][0] = 128; } sweep();", "N111"),
+        (
+            "rows[128][0] = 0;",
+            "rows.truncate(255); rows.push([128u32,0u32]); sweep();",
+            "N111",
+        ),
+        (
+            "rows[128][0] = 0;",
+            "parallel for j in 0..rows.count { rows[j][0] = 128; } sweep();",
+            "N111",
+        ),
         ("dst[rows[i][0]] =", "dst[rows[i][1]] =", "N111"),
         ("rows[255][0] = 127;", "rows[255][0] = 128;", "N111"),
         ("ends.push(256)", "ends.push(255)", "N111"),
         ("dst[rows[i][0]] =", "dst[i] =", "E315"),
         ("* 3 + i", "* 3 + peek()", "E315"),
-        ("dst[rows[i][0]] =", "rows[i][0] = i; dst[rows[i][0]] =", "E315"),
+        (
+            "dst[rows[i][0]] =",
+            "rows[i][0] = i; dst[rows[i][0]] =",
+            "E315",
+        ),
     ] {
         fixture.write("bad.ecs", &source.replace(from, to));
         let out = fixture.run(&["run", "bad.ecs", "-O3", "--ticks", "0"]);
         let error = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && error.contains(code), "{to}: {error}");
+        assert!(
+            !out.status.success() && error.contains(code),
+            "{to}: {error}"
+        );
     }
 }
 

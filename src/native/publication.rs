@@ -28,10 +28,6 @@ pub(super) enum Signal {
         source: usize,
         resource: Option<usize>,
     },
-    SparseRow {
-        work: usize,
-        resource: usize,
-    },
     Reaction(usize),
     Version(usize),
 }
@@ -127,12 +123,6 @@ pub(super) struct RowSource {
 pub(super) struct RowGroup {
     pub index: usize,
     pub sources: Vec<RowSource>,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct SparseRows {
-    pub first: u32,
-    pub count: usize,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -384,10 +374,75 @@ pub(super) struct Stages {
     pub groups: Vec<usize>,
 }
 
+/// Where each effect of a body is published.
+struct WriteRoutes<'a> {
+    emitted_commands: std::collections::HashSet<Site>,
+    membership: Vec<BTreeSet<usize>>,
+    entity_membership: BTreeSet<usize>,
+    by_global: Vec<Vec<(&'a Path, Signal)>>,
+    by_data: Vec<Vec<(&'a Path, Signal)>>,
+}
+
 struct DerivationWrites {
     data_writes: BTreeSet<(Path, Signal)>,
     membership: Vec<BTreeSet<usize>>,
     entity_membership: BTreeSet<usize>,
+}
+
+/// Change tracking and guards of one scan.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct ScanPlan {
+    /// Components filtered by `changed`.
+    pub changed: Vec<usize>,
+    pub changed_pairs: bool,
+    pub changed_projections: bool,
+    /// Versioned components written through the scanned row.
+    pub version_columns: BTreeSet<usize>,
+    /// The row reaction that owns the scan.
+    pub reaction: Option<usize>,
+    /// The work whose condition runs once per row.
+    pub guard: Option<usize>,
+}
+
+impl ScanPlan {
+    pub fn tracked(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    pub fn writes_versions(&self) -> bool {
+        !self.version_columns.is_empty()
+    }
+
+    pub fn filters_changes(&self) -> bool {
+        self.tracked() || self.changed_pairs || self.changed_projections
+    }
+}
+
+/// How a projection field is invalidated and what it records.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct FieldPlan {
+    /// Version of the selectable sources.
+    pub route: Option<usize>,
+    /// Version of the sources shared by every row.
+    pub fixed_route: Option<usize>,
+    /// The route also names the written address.
+    pub point: bool,
+    /// The row holds its own input version.
+    pub row: bool,
+    /// Reads are logged.
+    pub logged: bool,
+    pub feedback: bool,
+    /// Structural UI edits cannot change the value.
+    pub isolated: bool,
+    /// Some reads are excluded from the log.
+    pub scoped: bool,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct RowReaction {
+    pub groups: Vec<RowGroup>,
+    /// Observations live in a hash index instead of one per entity slot.
+    pub indexed: bool,
 }
 
 #[derive(Default, Debug, Eq, PartialEq)]
@@ -404,17 +459,14 @@ pub(super) struct Plan {
     pub events: BTreeMap<usize, Vec<DeclId>>,
     pub feedback_events: BTreeSet<usize>,
     pub handlers: BTreeMap<usize, (DeclId, LocalId, Span)>,
-    pub row_guards: BTreeMap<usize, usize>,
+    /// One entry per lowered scan.
+    pub scans: Vec<ScanPlan>,
+    pub projection_fields: BTreeMap<usize, FieldPlan>,
     pub derives: BTreeMap<usize, Derivation>,
     pub state_derives: BTreeMap<usize, BTreeSet<usize>>,
     pub state_projections: BTreeMap<usize, BTreeSet<usize>>,
     pub projection_delta: BTreeSet<usize>,
-    pub ui_isolated_fields: BTreeSet<usize>,
-    pub projection_point_fields: BTreeSet<usize>,
     pub projection_point_versions: BTreeSet<usize>,
-    pub projection_field_routes: BTreeMap<usize, usize>,
-    pub projection_fixed_routes: BTreeMap<usize, usize>,
-    pub projection_row_fields: BTreeSet<usize>,
     pub projection_write_handles: BTreeMap<usize, ProjectionWriteHandle>,
     pub projection_membership_components: BTreeSet<usize>,
     pub projection_membership_relations: BTreeSet<usize>,
@@ -425,12 +477,9 @@ pub(super) struct Plan {
     pub projection_arguments: BTreeMap<usize, PlaceId>,
     pub dynamic_derives: BTreeSet<usize>,
     pub logged_derives: BTreeSet<usize>,
-    pub logged_projection_fields: BTreeSet<usize>,
     pub subscription_blocks: BTreeSet<usize>,
     pub subscription_reads: BTreeSet<usize>,
     pub subscription_read_exclusions: BTreeMap<usize, Vec<usize>>,
-    pub scoped_projection_captures: BTreeSet<usize>,
-    pub feedback_projection_fields: BTreeSet<usize>,
     pub feedback_derives: BTreeMap<usize, BTreeSet<usize>>,
     pub feedback_globals: BTreeMap<usize, BTreeSet<Path>>,
     pub dynamic_read_steps: BTreeSet<usize>,
@@ -446,12 +495,9 @@ pub(super) struct Plan {
     pub tick_period: u64,
     pub max_transition_waves: u32,
     pub reactions: BTreeMap<usize, Vec<usize>>,
-    pub row_reactions: BTreeMap<usize, Vec<RowGroup>>,
-    pub row_reaction_scans: BTreeMap<usize, usize>,
-    pub indexed_row_reactions: BTreeSet<usize>,
+    pub row_reactions: BTreeMap<usize, RowReaction>,
     pub row_observed_resources: BTreeSet<usize>,
     pub row_address_resources: BTreeSet<usize>,
-    pub sparse_row_reactions: BTreeMap<usize, SparseRows>,
     pub row_observations: BTreeMap<usize, usize>,
     pub group_owners: Vec<usize>,
     pub ready_slots: BTreeMap<usize, u32>,
@@ -459,24 +505,38 @@ pub(super) struct Plan {
     pub state_work: BTreeMap<usize, Vec<usize>>,
     pub feedback: BTreeSet<usize>,
     pub changed: BTreeMap<usize, usize>,
-    pub changed_scans: BTreeMap<usize, Vec<usize>>,
-    pub changed_pair_scans: BTreeSet<usize>,
-    pub changed_projection_scans: BTreeSet<usize>,
     pub versioned_projections: BTreeSet<usize>,
-    pub static_projection_changes: BTreeMap<usize, Vec<u32>>,
     pub versioned_pairs: BTreeSet<usize>,
     pub versioned: BTreeSet<usize>,
     pub addressed_versions: BTreeSet<usize>,
     pub bound_version_writes: BTreeMap<(usize, usize), VersionWrite>,
     pub point_version_locals: BTreeSet<u32>,
     pub point_version_components: BTreeSet<usize>,
-    pub scan_version_columns: BTreeMap<usize, BTreeSet<usize>>,
     pub change_queries: BTreeMap<usize, Vec<usize>>,
     pub writes: BTreeMap<usize, Vec<Write>>,
     pub global_groups: BTreeSet<usize>,
 }
 
 impl Plan {
+    pub fn field(&self, field: usize) -> FieldPlan {
+        self.projection_fields
+            .get(&field)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn no_field(&self, test: impl Fn(&FieldPlan) -> bool) -> bool {
+        !self.projection_fields.values().any(test)
+    }
+
+    pub fn isolates_ui_fields(&self) -> bool {
+        !self.no_field(|field| field.isolated)
+    }
+
+    pub fn scopes_captures(&self) -> bool {
+        !self.no_field(|field| field.scoped)
+    }
+
     pub fn activation_handles_condition(&self, work: usize) -> bool {
         self.timers
             .get(&work)
@@ -536,6 +596,7 @@ impl Plan {
             },
             max_transition_waves: hir.analysis.defaults.max_transition_waves,
             stages: vec![Stages::default(); ecs.schedule.points.len()],
+            scans: vec![ScanPlan::default(); module.scans.len()],
             guard_publishes: vec![false; hir.declarations.len()],
             guard_commands: vec![false; hir.declarations.len()],
             ..Self::default()
@@ -565,7 +626,7 @@ impl Plan {
                 && hir.declarations[index].query.is_some()
                 && function.expression.is_some()
             {
-                plan.row_guards.insert(function.scans.start, index);
+                plan.scans[function.scans.start].guard = Some(index);
             }
         }
         plan.bind_cadences(hir);
@@ -625,14 +686,13 @@ impl Plan {
                             let index = plan.row_observations.len();
                             plan.row_observations.insert(id.index(), index);
                             let scan = module.functions[owner].as_ref().unwrap().scans.start;
-                            plan.row_reaction_scans.insert(scan, owner);
+                            plan.scans[scan].reaction = Some(owner);
                             if hir.queries[module.scans[scan].query.index()].multiple_rows
-                                || module.world.dynamic
-                                    && module.engine.is_some_and(|engine| {
-                                        engine.bindings.iter().any(|b| b.writer.index() == owner)
-                                    })
+                                || module.engine.is_some_and(|engine| {
+                                    engine.bindings.iter().any(|b| b.writer.index() == owner)
+                                })
                             {
-                                plan.indexed_row_reactions.insert(owner);
+                                plan.row_reactions.entry(owner).or_default().indexed = true;
                             }
                             plan.reactions.entry(owner).or_default();
                             let sources = range
@@ -680,6 +740,7 @@ impl Plan {
                             plan.row_reactions
                                 .entry(owner)
                                 .or_default()
+                                .groups
                                 .push(RowGroup { index, sources });
                             continue;
                         }
@@ -816,41 +877,7 @@ impl Plan {
                         }),
                 );
         }
-        let mut change_queries = BTreeSet::new();
-        for (scan, info) in module.scans.iter().enumerate() {
-            let mut types = Vec::new();
-            for raw in hir.queries[info.query.index()].terms.clone() {
-                let term = hir.terms[raw as usize];
-                if term.filter != crate::syntax::ast::Filter::Changed {
-                    continue;
-                }
-                match term.selector {
-                    Match::Component(data) if module.projections.contains_key(&data.index()) => {
-                        plan.changed_projection_scans.insert(scan);
-                        plan.versioned_projections.insert(data.index());
-                    }
-                    Match::Component(data) => insert(&mut types, data.index()),
-                    Match::Pair { relation, .. } => {
-                        plan.versioned_pairs.insert(relation.index());
-                        plan.changed_pair_scans.insert(scan);
-                    }
-                    Match::Source => unreachable!("changed source"),
-                }
-                change_queries.insert(info.query.index());
-            }
-            if !types.is_empty() {
-                plan.versioned.extend(types.iter().copied());
-                plan.changed_scans.insert(scan, types);
-            }
-        }
-        for &(work, query) in &hir.analysis.changed_consumers {
-            if change_queries.contains(&query.index()) {
-                plan.change_queries
-                    .entry(work.index())
-                    .or_default()
-                    .push(query.index());
-            }
-        }
+        plan.bind_changed_scans(hir, module);
         plan.feedback.extend(
             hir.analysis
                 .dynamic_feedback
@@ -879,7 +906,85 @@ impl Plan {
                 Signal::Version(data),
             ));
         }
-        for group in plan.row_reactions.values().flatten() {
+        plan.bind_row_sources(module, &mut watched, &mut data_writes);
+        plan.bind_row_addresses(hir, module);
+        let mut by_global = vec![Vec::new(); hir.declarations.len()];
+        for (path, signal) in &watched {
+            by_global[path.global.index()].push((path, *signal));
+        }
+        let mut by_data = vec![Vec::new(); hir.declarations.len()];
+        for (path, signal) in &data_writes {
+            by_data[path.global.index()].push((path, *signal));
+        }
+        let routes = WriteRoutes {
+            emitted_commands,
+            membership,
+            entity_membership,
+            by_global,
+            by_data,
+        };
+        for (index, point) in ecs.schedule.points.iter().enumerate() {
+            if module.functions[point.producer.0.index()].is_some() {
+                plan.stages[index] = plan.work_stages(ecs, &routes, point.producer.0);
+            }
+        }
+        plan.bind_shared_stages(ecs, module);
+        if !watched.is_empty() || !data_writes.is_empty() {
+            plan.bind_writes(hir, module, &routes.by_global, &routes.by_data);
+            plan.bind_projection_write_handles(module);
+            if !plan.versioned.is_empty() {
+                plan.bind_version_writes(module, hir.locals.len());
+            }
+        }
+        plan
+    }
+
+    fn bind_changed_scans(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        let mut change_queries = BTreeSet::new();
+        for (scan, info) in module.scans.iter().enumerate() {
+            let mut types = Vec::new();
+            for raw in hir.queries[info.query.index()].terms.clone() {
+                let term = hir.terms[raw as usize];
+                if term.filter != crate::syntax::ast::Filter::Changed {
+                    continue;
+                }
+                match term.selector {
+                    Match::Component(data) if module.projections.contains_key(&data.index()) => {
+                        self.scans[scan].changed_projections = true;
+                        self.versioned_projections.insert(data.index());
+                    }
+                    Match::Component(data) => insert(&mut types, data.index()),
+                    Match::Pair { relation, .. } => {
+                        self.versioned_pairs.insert(relation.index());
+                        self.scans[scan].changed_pairs = true;
+                    }
+                    Match::Source => unreachable!("changed source"),
+                }
+                change_queries.insert(info.query.index());
+            }
+            if !types.is_empty() {
+                self.versioned.extend(types.iter().copied());
+                self.scans[scan].changed = types;
+            }
+        }
+        for &(work, query) in &hir.analysis.changed_consumers {
+            if change_queries.contains(&query.index()) {
+                self.change_queries
+                    .entry(work.index())
+                    .or_default()
+                    .push(query.index());
+            }
+        }
+    }
+
+    /// Register the globals and columns observed by row reactions.
+    fn bind_row_sources(
+        &mut self,
+        module: &Module<'_>,
+        watched: &mut BTreeSet<(Path, Signal)>,
+        data_writes: &mut BTreeSet<(Path, Signal)>,
+    ) {
+        for group in self.row_reactions.values().flat_map(|r| &r.groups) {
             for (index, source) in group.sources.iter().enumerate() {
                 match source.root {
                     RowSourceRoot::Global(global) => {
@@ -899,7 +1004,7 @@ impl Plan {
                         if let Type::Record(global) = module.local_types[local.index()]
                             && !module.projections.contains_key(&global.index())
                         {
-                            plan.row_observed_resources.insert(global.index());
+                            self.row_observed_resources.insert(global.index());
                             data_writes.insert((
                                 Path {
                                     global,
@@ -917,8 +1022,12 @@ impl Plan {
                 }
             }
         }
-        plan.row_address_resources
-            .extend(&plan.row_observed_resources);
+    }
+
+    /// Resources whose writes must identify the written row by address.
+    fn bind_row_addresses(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        self.row_address_resources
+            .extend(&self.row_observed_resources);
         if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
             for (&component, &mask) in &engine.resources {
                 if mask & crate::ir::Engine::UI_COLLECTION != 0
@@ -926,7 +1035,7 @@ impl Plan {
                     && !module.relations.contains_key(&component.index())
                     && !module.projections.contains_key(&component.index())
                 {
-                    plan.row_address_resources.insert(component.index());
+                    self.row_address_resources.insert(component.index());
                 }
             }
             if engine.host_work[crate::ir::Engine::UI].is_some() {
@@ -940,157 +1049,145 @@ impl Plan {
                         && !module.records[component.index()].is_empty()
                         && !module.relations.contains_key(&component.index())
                     {
-                        plan.row_address_resources.insert(component.index());
+                        self.row_address_resources.insert(component.index());
                     }
                 }
             }
         }
-        plan.bind_sparse_rows(hir, module, &mut data_writes);
-        let mut by_global = vec![Vec::new(); hir.declarations.len()];
-        for (path, signal) in &watched {
-            by_global[path.global.index()].push((path, *signal));
-        }
-        let mut by_data = vec![Vec::new(); hir.declarations.len()];
-        for (path, signal) in &data_writes {
-            by_data[path.global.index()].push((path, *signal));
-        }
-        let stages = |id| {
-            let mut stages = Stages::default();
-            let invalidate_structure = |stages: &mut Stages, resource: usize| {
-                stages.changes |=
-                    plan.versioned.contains(&resource) || plan.versioned_pairs.contains(&resource);
-                for &id in &membership[resource] {
-                    insert(&mut stages.structure_derives, id);
-                    stages.include(Signal::Derivation(id));
-                }
-            };
-            for effect in ecs.body_effects(id) {
-                match effect.kind {
-                    EffectKind::Structure(kind) if emitted_commands.contains(&effect.site) => {
-                        stages.structure = true;
-                        match kind {
-                            Structural::Add(access) | Structural::Remove(access) => {
-                                if let Some(id) =
-                                    hir.analysis.accesses[access.index()].root.resource()
-                                {
-                                    invalidate_structure(&mut stages, id.index());
-                                }
-                            }
-                            Structural::Despawn(_) => {
-                                for &id in membership.iter().flatten().chain(&entity_membership) {
-                                    insert(&mut stages.structure_derives, id);
-                                    stages.include(Signal::Derivation(id));
-                                }
-                            }
-                            Structural::Reserve(prefab) => {
-                                for &id in &entity_membership {
-                                    insert(&mut stages.structure_derives, id);
-                                    stages.include(Signal::Derivation(id));
-                                }
-                                for entry in hir.spawn_template(prefab) {
-                                    let (StaticKey::Component(id) | StaticKey::Pair(id, _)) =
-                                        entry.key;
-                                    invalidate_structure(&mut stages, id.index());
-                                }
-                                if let Site::Value(site) = effect.site
-                                    && let Operation::Spawn(_, entries) =
-                                        &hir.values[site.index()].operation
-                                {
-                                    for raw in entries.clone() {
-                                        let id = match hir.entries[raw as usize].key {
-                                            crate::ir::Key::Component(id)
-                                            | crate::ir::Key::Pair { relation: id, .. } => id,
-                                        };
-                                        invalidate_structure(&mut stages, id.index());
-                                    }
-                                }
+    }
+
+    /// What must be published after `id` runs.
+    fn work_stages(&self, ecs: &ecs::Module<'_>, routes: &WriteRoutes<'_>, id: DeclId) -> Stages {
+        let hir = ecs.hir;
+        let mut stages = Stages::default();
+        let invalidate_structure = |stages: &mut Stages, resource: usize| {
+            stages.changes |=
+                self.versioned.contains(&resource) || self.versioned_pairs.contains(&resource);
+            for &id in &routes.membership[resource] {
+                insert(&mut stages.structure_derives, id);
+                stages.include(Signal::Derivation(id));
+            }
+        };
+        for effect in ecs.body_effects(id) {
+            match effect.kind {
+                EffectKind::Structure(kind) if routes.emitted_commands.contains(&effect.site) => {
+                    stages.structure = true;
+                    match kind {
+                        Structural::Add(access) | Structural::Remove(access) => {
+                            if let Some(id) = hir.analysis.accesses[access.index()].root.resource()
+                            {
+                                invalidate_structure(&mut stages, id.index());
                             }
                         }
-                    }
-                    EffectKind::Transition(state, _) => {
-                        stages.transitions = true;
-                        if let Some(derives) = plan.state_derives.get(&state.index()) {
-                            for &id in derives {
+                        Structural::Despawn(_) => {
+                            for &id in routes
+                                .membership
+                                .iter()
+                                .flatten()
+                                .chain(&routes.entity_membership)
+                            {
+                                insert(&mut stages.structure_derives, id);
                                 stages.include(Signal::Derivation(id));
                             }
                         }
-                    }
-                    EffectKind::Emit(event) if plan.events.contains_key(&event.index()) => {
-                        insert(&mut stages.events, event.index());
-                    }
-                    EffectKind::Access(access, AccessMode::Write) => {
-                        let access = &hir.analysis.accesses[access.index()];
-                        let routes = match access.root {
-                            AccessRoot::Global(id) => &by_global[id.index()],
-                            AccessRoot::Data { data, .. } => &by_data[data.index()],
-                            _ => continue,
-                        };
-                        for &(path, signal) in routes {
-                            if path.overlaps(&access.fields) {
-                                stages.include(signal);
+                        Structural::Reserve(prefab) => {
+                            for &id in &routes.entity_membership {
+                                insert(&mut stages.structure_derives, id);
+                                stages.include(Signal::Derivation(id));
+                            }
+                            for entry in hir.spawn_template(prefab) {
+                                let (StaticKey::Component(id) | StaticKey::Pair(id, _)) = entry.key;
+                                invalidate_structure(&mut stages, id.index());
+                            }
+                            if let Site::Value(site) = effect.site
+                                && let Operation::Spawn(_, entries) =
+                                    &hir.values[site.index()].operation
+                            {
+                                for raw in entries.clone() {
+                                    let id = match hir.entries[raw as usize].key {
+                                        crate::ir::Key::Component(id)
+                                        | crate::ir::Key::Pair { relation: id, .. } => id,
+                                    };
+                                    invalidate_structure(&mut stages, id.index());
+                                }
                             }
                         }
                     }
-                    _ => {}
                 }
-            }
-            if stages.structure {
-                for &derive in &plan.dynamic_derives {
-                    insert(&mut stages.structure_derives, derive);
-                    stages.include(Signal::Derivation(derive));
+                EffectKind::Transition(state, _) => {
+                    stages.transitions = true;
+                    if let Some(derives) = self.state_derives.get(&state.index()) {
+                        for &id in derives {
+                            stages.include(Signal::Derivation(id));
+                        }
+                    }
                 }
-            }
-            stages
-        };
-        for (index, point) in ecs.schedule.points.iter().enumerate() {
-            if module.functions[point.producer.0.index()].is_some() {
-                plan.stages[index] = stages(point.producer.0);
+                EffectKind::Emit(event) if self.events.contains_key(&event.index()) => {
+                    insert(&mut stages.events, event.index());
+                }
+                EffectKind::Access(access, AccessMode::Write) => {
+                    let access = &hir.analysis.accesses[access.index()];
+                    let paths = match access.root {
+                        AccessRoot::Global(id) => &routes.by_global[id.index()],
+                        AccessRoot::Data { data, .. } => &routes.by_data[data.index()],
+                        _ => continue,
+                    };
+                    for &(path, signal) in paths {
+                        if path.overlaps(&access.fields) {
+                            stages.include(signal);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        plan.event_guard_effects.retain(|handler| {
-            let event = plan.handlers[handler].0;
-            plan.events.contains_key(&event.index())
+        if stages.structure {
+            for &derive in &self.dynamic_derives {
+                insert(&mut stages.structure_derives, derive);
+                stages.include(Signal::Derivation(derive));
+            }
+        }
+        stages
+    }
+
+    /// Stages shared by event guards, startup and state transitions.
+    fn bind_shared_stages(&mut self, ecs: &ecs::Module<'_>, module: &Module<'_>) {
+        let hir = ecs.hir;
+        self.event_guard_effects.retain(|handler| {
+            let event = self.handlers[handler].0;
+            self.events.contains_key(&event.index())
         });
-        for handlers in plan.events.values() {
+        for handlers in self.events.values() {
             for handler in handlers {
-                if plan.event_guard_effects.contains(&handler.index()) {
-                    let stages = plan.for_work(&ecs.schedule, *handler).clone();
-                    plan.event_guard_stages.structure |= stages.structure;
+                if self.event_guard_effects.contains(&handler.index()) {
+                    let stages = self.for_work(&ecs.schedule, *handler).clone();
+                    self.event_guard_stages.structure |= stages.structure;
                     for &id in &stages.structure_derives {
-                        insert(&mut plan.event_guard_stages.structure_derives, id);
+                        insert(&mut self.event_guard_stages.structure_derives, id);
                     }
-                    plan.event_guard_stages.merge_observers(stages);
+                    self.event_guard_stages.merge_observers(stages);
                 }
             }
         }
         for query in module.dense_queries.values() {
             if let Some(event) = query.events[0] {
-                insert(&mut plan.initial.events, event.index());
+                insert(&mut self.initial.events, event.index());
             }
         }
         for &id in &hir.analysis.initial_hooks {
-            plan.initial
-                .merge_observers(plan.for_work(&ecs.schedule, id).clone());
+            self.initial
+                .merge_observers(self.for_work(&ecs.schedule, id).clone());
         }
         for route in &hir.analysis.hook_routes {
-            let stages = plan.for_work(&ecs.schedule, route.hook).clone();
-            if stages.transitions && !plan.machines.is_empty() {
-                plan.cascading_hooks.insert(
+            let stages = self.for_work(&ecs.schedule, route.hook).clone();
+            if stages.transitions && !self.machines.is_empty() {
+                self.cascading_hooks.insert(
                     route.hook.index(),
                     hir.declaration_info[route.hook.index()].span,
                 );
             }
-            plan.transition.merge_observers(stages);
+            self.transition.merge_observers(stages);
         }
-        if !watched.is_empty() || !data_writes.is_empty() {
-            plan.bind_writes(hir, module, &by_global, &by_data);
-            plan.bind_projection_write_handles(module);
-            if module.commands.migrates() && !plan.versioned.is_empty() {
-                plan.bind_version_writes(module, hir.locals.len());
-            }
-        }
-        plan.bind_static_projection_changes(module);
-        plan
     }
 
     fn bind_version_writes(&mut self, module: &Module<'_>, locals: usize) {
@@ -1135,10 +1232,7 @@ impl Plan {
                     self.bound_version_writes.insert((place, resource), route);
                     match route {
                         VersionWrite::Scan(scan) => {
-                            self.scan_version_columns
-                                .entry(scan)
-                                .or_default()
-                                .insert(resource);
+                            self.scans[scan].version_columns.insert(resource);
                         }
                         VersionWrite::Point(local) => {
                             self.point_version_locals.insert(local.0);
@@ -1365,106 +1459,6 @@ impl Plan {
             data_writes,
             membership,
             entity_membership,
-        }
-    }
-
-    fn bind_sparse_rows(
-        &mut self,
-        hir: &crate::ir::Hir,
-        module: &Module<'_>,
-        writes: &mut BTreeSet<(Path, Signal)>,
-    ) {
-        if module.world.dynamic || self.row_reactions.is_empty() {
-            return;
-        }
-        let mut field_dependencies = vec![Vec::new(); hir.fields.len()];
-        for dependency in &hir.analysis.dependencies {
-            if let Calculation::Field(field) = dependency.calculation {
-                field_dependencies[field.index()].push(dependency);
-            }
-        }
-        'work: for (&scan, &work) in &self.row_reaction_scans {
-            let query = &module.scans[scan];
-            let [table] = *query.tables else {
-                continue;
-            };
-            if !query.pairs.is_empty() || hir.queries[query.query.index()].changed {
-                continue;
-            }
-            let Some(first) = module.world.first_handle(table) else {
-                continue;
-            };
-            let mut paths = BTreeSet::new();
-            for source in self.row_reactions[&work]
-                .iter()
-                .flat_map(|group| &group.sources)
-            {
-                let RowSourceRoot::Local(local) = source.root else {
-                    continue 'work;
-                };
-                let Type::Record(owner) = module.local_types[local.index()] else {
-                    continue 'work;
-                };
-                let Some(projection) = module.projections.get(&owner.index()) else {
-                    continue 'work;
-                };
-                if !projection.pairs.is_empty()
-                    || projection
-                        .components
-                        .iter()
-                        .any(|(id, _)| module.projections.contains_key(&id.index()))
-                {
-                    continue 'work;
-                }
-                let inputs = source.fields.first().map_or_else(
-                    || module.records[owner.index()].clone(),
-                    |field| {
-                        let field = field.index() as u32;
-                        field..field + 1
-                    },
-                );
-                for field in inputs {
-                    for dependency in &field_dependencies[field as usize] {
-                        let EffectKind::Access(access, AccessMode::Read) =
-                            hir.analysis.effects[dependency.effect.index()].kind
-                        else {
-                            continue 'work;
-                        };
-                        let access = &hir.analysis.accesses[access.index()];
-                        let AccessRoot::Data {
-                            data,
-                            source: crate::ir::EntityIdentity::Row(_),
-                            target: None,
-                            query: Some(query_id),
-                        } = access.root
-                        else {
-                            continue 'work;
-                        };
-                        if dependency.dynamic
-                            || hir.declarations[owner.index()].query != Some(query_id)
-                            || module.projections.contains_key(&data.index())
-                        {
-                            continue 'work;
-                        }
-                        paths.insert(Path {
-                            global: data,
-                            fields: access.fields.to_vec(),
-                        });
-                    }
-                }
-            }
-            self.sparse_row_reactions.insert(
-                work,
-                SparseRows {
-                    first: first as u32,
-                    count: module.world.tables[table].entities.len(),
-                },
-            );
-            for path in paths {
-                let resource = path.global.index();
-                self.row_address_resources.insert(resource);
-                writes.insert((path, Signal::SparseRow { work, resource }));
-            }
         }
     }
 
@@ -1711,10 +1705,7 @@ impl Stages {
     fn include(&mut self, signal: Signal) {
         match signal {
             Signal::Derivation(id) | Signal::DynamicDerivation(id) => insert(&mut self.derives, id),
-            Signal::Projection(_)
-            | Signal::ProjectionRow { .. }
-            | Signal::RowSource { .. }
-            | Signal::SparseRow { .. } => {}
+            Signal::Projection(_) | Signal::ProjectionRow { .. } | Signal::RowSource { .. } => {}
             Signal::Reaction(group) => {
                 insert(&mut self.groups, group);
             }

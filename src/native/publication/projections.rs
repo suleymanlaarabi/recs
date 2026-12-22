@@ -58,8 +58,11 @@ impl Plan {
         use crate::native::commands::Action;
         use crate::syntax::ast::{DeclId, Filter};
 
-        self.owned_projections
-            .extend(module.projections.keys().copied().filter(|&id| {
+        self.owned_projections = module
+            .projections
+            .keys()
+            .copied()
+            .filter(|&id| {
                 module
                     .layouts
                     .get(Type::Record(DeclId::from_index(id)))
@@ -67,8 +70,9 @@ impl Plan {
                     || module.projections[&id]
                         .fields
                         .iter()
-                        .any(|(field, _)| self.logged_projection_fields.contains(&field.index()))
-            }));
+                        .any(|(field, _)| self.field(field.index()).logged)
+            })
+            .collect();
         let mut pending = self.owned_projections.clone();
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -250,7 +254,10 @@ impl Plan {
                 {
                     for &(field, _) in &projection.fields {
                         if !sensitive.contains(&Calculation::Field(field)) {
-                            self.ui_isolated_fields.insert(field.index());
+                            self.projection_fields
+                                .entry(field.index())
+                                .or_default()
+                                .isolated = true;
                         }
                     }
                 }
@@ -272,7 +279,7 @@ impl Plan {
                     match &source {
                         Source::Data(path, target) if fixed => {
                             let resource = path.global.index();
-                            self.projection_row_fields.insert(field.index());
+                            self.projection_fields.entry(field.index()).or_default().row = true;
                             data.insert((
                                 path.clone(),
                                 Signal::ProjectionRow {
@@ -317,21 +324,21 @@ impl Plan {
             if !shared.is_empty() {
                 let next = versions.len();
                 let version = *versions.entry((true, shared)).or_insert(next);
-                self.projection_fixed_routes.insert(field, version);
+                self.projection_fields.entry(field).or_default().fixed_route = Some(version);
             }
             if !dynamic.is_empty() {
                 let next = versions.len();
                 let node = Calculation::Field(FieldId(field as u32));
-                let point = self.logged_projection_fields.contains(&field)
+                let point = self.field(field).logged
                     && !computed_readers.contains(&node)
                     && !scans.contains(&node)
                     && dynamic
                         .iter()
                         .all(|source| matches!(source, Source::Data(..) | Source::Global(_)));
                 let version = *versions.entry((false, dynamic)).or_insert(next);
-                self.projection_field_routes.insert(field, version);
+                self.projection_fields.entry(field).or_default().route = Some(version);
                 if point {
-                    self.projection_point_fields.insert(field);
+                    self.projection_fields.entry(field).or_default().point = true;
                     self.projection_point_versions.insert(version);
                 }
             }
@@ -360,47 +367,8 @@ impl Plan {
         }
     }
 
-    pub(super) fn bind_static_projection_changes(&mut self, module: &Module<'_>) {
-        if module.world.dynamic || module.world.entities.len() < 32 {
-            return;
-        }
-        let mut rows = BTreeMap::<_, BTreeSet<u32>>::new();
-        for &id in &self.versioned_projections {
-            if module.projections[&id].fields.iter().all(|(field, _)| {
-                !self.projection_field_routes.contains_key(&field.index())
-                    && !self.projection_fixed_routes.contains_key(&field.index())
-                    && !self.logged_projection_fields.contains(&field.index())
-            }) {
-                rows.insert(id, BTreeSet::new());
-            }
-        }
-        for (&place, writes) in &self.writes {
-            for write in writes {
-                let Signal::ProjectionRow { projection, .. } = write.signal else {
-                    continue;
-                };
-                let Some(slots) = rows.get_mut(&projection) else {
-                    continue;
-                };
-                if let Some(ProjectionWriteHandle::Static(entity)) =
-                    self.projection_write_handles.get(&place)
-                {
-                    slots.insert(*entity as u32);
-                    if slots.len() <= 8 {
-                        continue;
-                    }
-                }
-                rows.remove(&projection);
-            }
-        }
-        self.static_projection_changes.extend(
-            rows.into_iter()
-                .map(|(projection, slots)| (projection, slots.into_iter().collect())),
-        );
-    }
-
     pub(super) fn bind_projection_write_handles(&mut self, module: &Module<'_>) {
-        if self.projection_row_fields.is_empty() {
+        if self.no_field(|f| f.row) {
             return;
         }
         let mut handles = vec![None; module.local_types.len()];
@@ -453,7 +421,9 @@ impl Plan {
                 _ => {}
             }
         }
-        self.projection_row_fields.clear();
+        for field in self.projection_fields.values_mut() {
+            field.row = false;
+        }
         for (&place, writes) in &self.writes {
             let mut base = place;
             let handle = loop {
@@ -480,7 +450,7 @@ impl Plan {
                     field, resource, ..
                 } = write.signal
                 {
-                    self.projection_row_fields.insert(field);
+                    self.projection_fields.entry(field).or_default().row = true;
                     if let Some(handle) = handle {
                         self.projection_write_handles.insert(place, handle);
                     } else {

@@ -62,7 +62,7 @@ impl Gen<'_> {
 
     fn archetype_types(&mut self) {
         let creates = self.module.commands.creates_tables();
-        let migrating = self.migrating_changes();
+        let migrating = self.tracks_components();
         let addresses = self.change_addresses();
         let ops = self.struct_ty(
             "recs_column_ops",
@@ -150,7 +150,7 @@ impl Gen<'_> {
     /// The table runtime: key lookup, growth, appends, erasure and
     /// migration along an edge.
     fn archetype_runtime(&mut self) {
-        let migrating = self.migrating_changes();
+        let migrating = self.tracks_components();
         let addresses = self.change_addresses();
         let types = self.op_types();
         let table = self.named("recs_table");
@@ -525,7 +525,7 @@ impl Gen<'_> {
     pub(super) fn archetype_storage(&mut self) {
         let module = self.module;
         let creates_tables = module.commands.creates_tables();
-        let migrating = self.migrating_changes();
+        let migrating = self.tracks_components();
         let addresses = self.change_addresses();
         self.archetype_types();
         self.archetype_runtime();
@@ -699,7 +699,6 @@ impl Gen<'_> {
             self.global(&format!("recs_table_{id}"), table_ty, Some(init));
         }
         let count = world.tables.len();
-        assert_ne!(count, 0, "a migration needs an entity or spawn table");
         let mut items: Vec<Value> = (0..count)
             .map(|id| self.g(&format!("recs_table_{id}")).p)
             .collect();
@@ -1078,7 +1077,7 @@ impl Gen<'_> {
                 self.assign(out, value);
             }
         }
-        self.apply_fields(id, command, table, row, false);
+        self.apply_fields(id, command, table, row);
         self.publish_row(table);
         let tracked: Vec<_> = self.change_columns(table).collect();
         for component in tracked {
@@ -1089,7 +1088,7 @@ impl Gen<'_> {
     pub(super) fn archetype_drop(&mut self) {
         if self.module.commands.creates_tables() {
             self.call(
-                if self.migrating_changes() {
+                if self.tracks_components() {
                     "recs_drop_tracked_archetypes"
                 } else {
                     "recs_drop_archetypes"

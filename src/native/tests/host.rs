@@ -1695,8 +1695,8 @@ system Read in Startup {
     let fixed = optional + 1;
     let native = crate::native::lower::lower(&module).unwrap();
     assert_eq!(
-        native.host.projection_fixed_routes[&(mixed as usize)],
-        native.host.projection_fixed_routes[&(fixed as usize)],
+        native.host.field(mixed as usize).fixed_route,
+        native.host.field(fixed as usize).fixed_route,
     );
     let mut harness = format!(
         r#"

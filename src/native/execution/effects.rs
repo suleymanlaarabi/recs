@@ -1,31 +1,9 @@
-//! Schedule publication-free stretches of the existing serial order. Each
-//! region fits in one ready word, regardless of the entity count.
-use super::fusion::Fusions;
-use crate::ir::{AccessMode, BufferOp, Engine, Site, SlotKind, Type};
-use crate::native::ecs::Stage;
+//! What a body reads and writes, and whether its rows can run in any order.
+use crate::ir::{AccessMode, BufferOp, Engine, Site, Type};
 use crate::native::low::{Address, Exit, Module, Op, PlaceId, Presence, Storage};
 use crate::native::world::Binding;
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::native) struct Graph {
-    pub end: u32,
-    pub tasks: Vec<Task>,
-    pub roots: u64,
-    pub participants: u32,
-    pub work_buffer: Option<usize>,
-    pub render_changes: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::native) struct Task {
-    pub work: DeclId,
-    pub fused: Option<DeclId>,
-    pub predecessors: u64,
-    pub successors: u64,
-    pub render_changes: bool,
-}
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
 enum Domain {
@@ -59,7 +37,7 @@ impl Access {
             (Domain::Entity { .. }, Domain::Entity { .. }) => return self.domain == other.domain,
             _ => return true,
         };
-        if !m.world.dynamic || !m.commands.creates_tables() {
+        if !m.commands.creates_tables() {
             return m.scans[a]
                 .tables
                 .iter()
@@ -80,7 +58,6 @@ impl Access {
 #[derive(Clone, Default)]
 pub(super) struct Effects {
     accesses: BTreeSet<Access>,
-    rows: usize,
     pub(super) ranges: bool,
     render_changes: bool,
 }
@@ -106,9 +83,7 @@ impl Effects {
 
     fn merge(&mut self, other: &Self) {
         self.accesses.extend(&other.accesses);
-        self.rows = self.rows.saturating_add(other.rows);
         self.ranges |= other.ranges;
-        self.render_changes |= other.render_changes;
     }
 
     fn access(&mut self, m: &Module<'_>, owner: usize, mut p: PlaceId, write: bool) -> Option<()> {
@@ -192,7 +167,7 @@ impl Effects {
                                     location: Some(at),
                                     alias,
                                     ..
-                                } if alias == local && !m.world.dynamic => Some(Domain::Entity {
+                                } if alias == local && !true => Some(Domain::Entity {
                                     table: at.table,
                                     row: at.row,
                                 }),
@@ -258,27 +233,10 @@ fn summary<'a>(
     if !cache.contains_key(&id) {
         // A recursive call encounters the in-progress entry and fences the caller.
         cache.insert(id, Err("recursive call"));
-        let result = analyze(m, cache, id);
+        let result = row_effects(m, cache, id);
         cache.insert(id, result);
     }
     cache[&id].as_ref().map_err(|reason| *reason)
-}
-
-fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Result<Effects, &'static str> {
-    let f = m.functions[id].as_ref().ok_or("no native body")?;
-    let h = &m.host;
-    if h.timers.contains_key(&id) {
-        return Err("system has an independent cadence");
-    }
-    if f.expression.is_some()
-        || h.handlers.contains_key(&id)
-        || h.work_activation.contains_key(&id)
-        || h.reactions.contains_key(&id)
-        || h.ready_slots.contains_key(&id)
-    {
-        return Err("guard, observer or engine entry point");
-    }
-    row_effects(m, cache, id)
 }
 
 /// The effects of a body whose caller evaluates its guard and activation.
@@ -321,20 +279,14 @@ pub(super) fn row_effects(
                     .iter()
                     .any(|&(l, _)| checked(m, Site::Flow(q.next), Some(l))))
             || !q.projections.is_empty()
-            || h.changed_pair_scans.contains(&s)
-            || h.changed_scans.contains_key(&s)
-            || h.scan_version_columns.contains_key(&s)
-            || h.row_reaction_scans.contains_key(&s)
-            || h.row_guards.contains_key(&s)
+            || h.scans[s].changed_pairs
+            || h.scans[s].tracked()
+            || h.scans[s].writes_versions()
+            || h.scans[s].reaction.is_some()
+            || h.scans[s].guard.is_some()
             || m.world_use.scans[s].virtual_sources
-            || m.world_use.scans[s].cardinality.is_some()
         {
             return Err("scan requires change tracking, loans or special traversal");
-        }
-        for &t in q.tables.iter() {
-            effects.rows = effects
-                .rows
-                .saturating_add(m.world.tables[t].entities.len());
         }
     }
     for block in f.blocks.clone() {
@@ -357,14 +309,11 @@ pub(super) fn row_effects(
             } if m.target_presences.contains(&alias)
                 && !checked(m, Site::Flow(b.origin), Some(alias))
                 && !h.point_version_locals.contains(&alias.0)
-                && !m.world_use.shared_slots.contains_key(&alias)
                 && matches!(m.local_types[alias.index()], Type::Record(c) if
                         !m.projections.contains_key(&c.index())
                         && !h.point_version_components.contains(&c.index())) => {}
             Exit::Present { .. } => return Err("unsupported entity lookup"),
-            Exit::StaticPresence { alias, .. }
-                if m.world.dynamic || checked(m, Site::Flow(b.origin), Some(alias)) =>
-            {
+            Exit::StaticPresence { .. } => {
                 return Err("tracked point access");
             }
             _ => {}
@@ -469,201 +418,4 @@ fn analyze_steps(
         }
     }
     Ok(())
-}
-
-#[derive(Default)]
-struct Region {
-    tasks: Vec<Task>,
-    owners: BTreeMap<usize, usize>,
-    users: BTreeMap<usize, Vec<(usize, Access)>>,
-    ancestors: Vec<u64>,
-    rows: usize,
-    ranges: bool,
-}
-
-impl Region {
-    fn push(
-        &mut self,
-        m: &Module<'_>,
-        orders: &BTreeMap<usize, Vec<DeclId>>,
-        work: DeclId,
-        fused: Option<DeclId>,
-        effects: Effects,
-    ) {
-        let i = self.tasks.len();
-        let mut deps = 0u64;
-        for id in [Some(work), fused].into_iter().flatten() {
-            for before in orders.get(&id.index()).into_iter().flatten() {
-                if let Some(&j) = self.owners.get(&before.index()) {
-                    deps |= 1 << j
-                }
-            }
-        }
-        for a in &effects.accesses {
-            for &(j, b) in self.users.get(&a.resource).into_iter().flatten() {
-                if deps & (1 << j) == 0 && a.conflicts(b, m) {
-                    deps |= 1 << j
-                }
-            }
-        }
-        self.owners.insert(work.index(), i);
-        if let Some(second) = fused {
-            self.owners.insert(second.index(), i);
-        }
-        for a in effects.accesses {
-            self.users.entry(a.resource).or_default().push((i, a));
-        }
-        let mut ancestors = deps;
-        for j in (0..i).rev() {
-            if deps & (1 << j) != 0 {
-                deps &= !self.ancestors[j];
-                ancestors |= self.ancestors[j];
-                self.tasks[j].successors |= 1 << i;
-            }
-        }
-        self.ancestors.push(ancestors);
-        self.tasks.push(Task {
-            work,
-            fused,
-            predecessors: deps,
-            successors: 0,
-            render_changes: effects.render_changes,
-        });
-        self.rows = self.rows.saturating_add(effects.rows);
-        self.ranges |= effects.ranges;
-    }
-
-    fn finish(&mut self, start: u32, end: u32, graphs: &mut BTreeMap<u32, Graph>) {
-        let r = std::mem::take(self);
-        if r.tasks.len() < 2 || (!r.ranges && r.rows < 512) {
-            return;
-        }
-        let mut roots = 0;
-        let mut width = 1;
-        for (i, t) in r.tasks.iter().enumerate() {
-            if t.predecessors == 0 {
-                roots |= 1u64 << i
-            }
-            width = width.max(i as u32 + 1 - r.ancestors[i].count_ones());
-        }
-        if width == 1 {
-            return;
-        }
-        // Explicit ranges have runtime bounds. Fixed scans can use at most
-        // one additional participant per full row grain.
-        let participants = if r.ranges {
-            u32::MAX
-        } else {
-            width.saturating_add(u32::try_from(r.rows / super::ROW_GRAIN).unwrap_or(u32::MAX))
-        };
-        // A single shared buffer is a cheap size hint for a group of
-        // range kernels. Empty and tiny batches stay on the calling thread.
-        let mut buffers = r.users.iter().filter_map(|(&id, accesses)| {
-            accesses
-                .iter()
-                .any(|(_, a)| matches!(a.domain, Domain::Elements(..)))
-                .then_some(id)
-        });
-        let work_buffer = buffers
-            .next()
-            .filter(|_| r.ranges && r.rows == 0 && buffers.next().is_none());
-        graphs.insert(
-            start,
-            Graph {
-                end,
-                render_changes: r.tasks.iter().any(|task| task.render_changes),
-                tasks: r.tasks,
-                roots,
-                participants,
-                work_buffer,
-            },
-        );
-    }
-}
-
-pub(super) fn plan(
-    m: &Module<'_>,
-    fusions: &Fusions,
-    parallel: &BTreeMap<usize, super::fusion::Loop>,
-    cache: &mut Summaries,
-) -> (BTreeMap<u32, Graph>, BTreeMap<usize, &'static str>) {
-    let mut graphs = BTreeMap::new();
-    let mut rejected = BTreeMap::new();
-    let mut orders = BTreeMap::<_, Vec<_>>::new();
-    for e in &m.schedule.facts.orders {
-        orders.entry(e.after.index()).or_default().push(e.before);
-    }
-    for stage in [Stage::Startup, Stage::Tick, Stage::Shutdown] {
-        for slots in m.schedule.stage_slots(stage) {
-            let mut r = Region::default();
-            let mut first = slots.start;
-            let mut rank = first;
-            while rank < slots.end {
-                let fused = fusions.groups.get(&rank).map(|g| g.second.work);
-                let next = rank + 1 + u32::from(fused.is_some());
-                let candidate = (|| {
-                    let SlotKind::Work(work) = m.schedule.facts.slots[rank as usize].kind else {
-                        return None;
-                    };
-                    let mut effects = Effects::default();
-                    for id in [Some(work), fused].into_iter().flatten() {
-                        let result = if m.host.for_work(&m.schedule, id) != &Default::default() {
-                            Err("publishes ECS changes")
-                        } else {
-                            summary(m, cache, id.index())
-                        };
-                        match result {
-                            Ok(accesses) => {
-                                effects.merge(accesses);
-                                // The same pool can help a system's row kernel.
-                                effects.ranges |= m.world.dynamic
-                                    && (fused.is_some() || parallel.contains_key(&id.index()));
-                            }
-                            Err(reason) => {
-                                rejected.insert(id.index(), reason);
-                                return None;
-                            }
-                        }
-                    }
-                    Some((work, effects))
-                })();
-                if let Some((work, effects)) = candidate {
-                    r.push(m, &orders, work, fused, effects);
-                    if r.tasks.len() == 64 {
-                        r.finish(first, next, &mut graphs);
-                        first = next;
-                    }
-                } else {
-                    r.finish(first, rank, &mut graphs);
-                    first = next;
-                }
-                rank = next;
-            }
-            r.finish(first, slots.end, &mut graphs);
-        }
-    }
-    let dispatched: BTreeSet<_> = graphs
-        .values()
-        .flat_map(|graph| {
-            graph
-                .tasks
-                .iter()
-                .flat_map(|task| [Some(task.work), task.fused].into_iter().flatten())
-        })
-        .map(|work| work.index())
-        .collect();
-    for work in m.schedule.work() {
-        let index = work.index();
-        if dispatched.contains(&index) {
-            continue;
-        }
-        rejected.entry(index).or_insert_with(|| {
-            if m.host.timers.contains_key(&index) {
-                "system has an independent cadence"
-            } else {
-                "no profitable group of independent systems in this phase"
-            }
-        });
-    }
-    (graphs, rejected)
 }

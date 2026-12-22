@@ -348,10 +348,14 @@ pub(crate) fn builtin(
             (F32(c), F32(y), F32(n)) => F32(if *c > 0.0 { *y } else { *n }),
             (F64(c), F64(y), F64(n)) => F64(if *c > 0.0 { *y } else { *n }),
             (Simd4(c), Simd4(y), Simd4(n)) => {
-                Simd4(std::array::from_fn(|i| if c[i] > 0.0 { y[i] } else { n[i] }))
+                Simd4(std::array::from_fn(
+                    |i| if c[i] > 0.0 { y[i] } else { n[i] },
+                ))
             }
             (Simd8(c), Simd8(y), Simd8(n)) => {
-                Simd8(std::array::from_fn(|i| if c[i] > 0.0 { y[i] } else { n[i] }))
+                Simd8(std::array::from_fn(
+                    |i| if c[i] > 0.0 { y[i] } else { n[i] },
+                ))
             }
             _ => return None,
         });

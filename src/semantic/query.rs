@@ -392,7 +392,10 @@ impl Checker<'_, '_> {
             let place = if borrow.is_none() {
                 info.place
             } else {
-                let mutable = matches!(info.place, Place::Addressable { mutable: true, .. } | Place::Optional { mutable: true });
+                let mutable = matches!(
+                    info.place,
+                    Place::Addressable { mutable: true, .. } | Place::Optional { mutable: true }
+                );
                 if self.binding_mutability(borrow, mutable, data, name.span) {
                     info.place
                 } else {

@@ -371,7 +371,11 @@ impl Checker<'_, '_> {
                                 | Type::Simd { .. }
                                 | Type::Error
                         ) {
-                            self.error("E305", span, "negation needs a signed number or SIMD vector");
+                            self.error(
+                                "E305",
+                                span,
+                                "negation needs a signed number or SIMD vector",
+                            );
                         }
                         Place::Owned
                     }
@@ -487,7 +491,11 @@ impl Checker<'_, '_> {
                 };
                 let entries = self.world_entries(ast.entries(entries));
                 if self.parallel_depth > 0 {
-                    self.error("E315", span, "spawn is forbidden inside a parallel for loop");
+                    self.error(
+                        "E315",
+                        span,
+                        "spawn is forbidden inside a parallel for loop",
+                    );
                 }
                 (
                     Type::Entity,
@@ -1892,7 +1900,11 @@ impl Checker<'_, '_> {
             return self.bad(span);
         };
         if self.parallel_depth > 0 {
-            self.error("E315", span, "output is forbidden inside a parallel for loop");
+            self.error(
+                "E315",
+                span,
+                "output is forbidden inside a parallel for loop",
+            );
             return self.bad(span);
         }
         if self.initial != Initial::Runtime {
@@ -2122,10 +2134,9 @@ impl Checker<'_, '_> {
         let operands = self.operands([left].into_iter().chain(right));
         let ty = match op {
             Builtin::Seconds => F64,
-            Builtin::Hash
-            | Builtin::TrailingZeros
-            | Builtin::LeadingZeros
-            | Builtin::CountOnes => U32,
+            Builtin::Hash | Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
+                U32
+            }
             Builtin::Rand01 => Type::Float { bits: 32 },
             _ => ty,
         };

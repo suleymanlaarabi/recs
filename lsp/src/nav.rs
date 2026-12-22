@@ -7,7 +7,8 @@ use crate::model::*;
 /// The symbol at `offset`, if it resolves to a declaration or a local.
 pub fn symbol_at(ix: &Index, offset: u32) -> Option<(Target, Span)> {
     let reference = &ix.refs[ix.ref_at(offset)?];
-    matches!(reference.target, Target::Def(_) | Target::Local(_)).then_some((reference.target, reference.span))
+    matches!(reference.target, Target::Def(_) | Target::Local(_))
+        .then_some((reference.target, reference.span))
 }
 
 pub enum Destination {
@@ -21,7 +22,11 @@ pub fn definition(ix: &Index, offset: u32) -> Option<Destination> {
     if ix.engine_import.is_some_and(|span| span.contains(offset)) {
         return Some(Destination::Engine(None));
     }
-    if let Some((_, path)) = ix.direct_imports.iter().find(|(span, _)| span.contains(offset)) {
+    if let Some((_, path)) = ix
+        .direct_imports
+        .iter()
+        .find(|(span, _)| span.contains(offset))
+    {
         return Some(Destination::Import(path.clone(), Span { start: 0, end: 0 }));
     }
     match symbol_at(ix, offset)?.0 {
@@ -36,8 +41,12 @@ pub fn type_definition(ix: &Index, offset: u32) -> Option<Destination> {
         Target::Local(local) => ix.local(local).ty,
         Target::Def(def) => match ix.def(def).kind {
             DefKind::Variant => return ix.def(def).parent.map(|p| location(ix, p)),
-            DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection => return Some(location(ix, def)),
-            DefKind::Entity | DefKind::Prefab => return ix.scene_bases.get(&def).map(|&base| location(ix, base)),
+            DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection => {
+                return Some(location(ix, def));
+            }
+            DefKind::Entity | DefKind::Prefab => {
+                return ix.scene_bases.get(&def).map(|&base| location(ix, base));
+            }
             _ => ix.def(def).ty,
         },
         _ => Type::Error,
@@ -103,7 +112,9 @@ pub fn rename(ix: &Index, offset: u32, new_name: &str) -> Result<Vec<Span>, Rena
         || Builtin::value(new_name).is_some()
         || Builtin::phase(new_name).is_some()
     {
-        return Err(RenameError::Invalid("this name is reserved by the language"));
+        return Err(RenameError::Invalid(
+            "this name is reserved by the language",
+        ));
     }
     match target {
         Target::Def(def) => {
@@ -129,19 +140,26 @@ pub fn rename(ix: &Index, offset: u32, new_name: &str) -> Result<Vec<Span>, Rena
                     && (other.scope.contains(l.span.start) || l.scope.contains(other.span.start))
             });
             if clash {
-                return Err(RenameError::Conflict(format!("`{new_name}` is already visible in this scope")));
+                return Err(RenameError::Conflict(format!(
+                    "`{new_name}` is already visible in this scope"
+                )));
             }
         }
         _ => return Err(RenameError::NotRenamable),
     }
-    Ok(occurrences(ix, offset).into_iter().map(|(s, _)| s).collect())
+    Ok(occurrences(ix, offset)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect())
 }
 
 fn is_identifier(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
         && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
 pub struct Symbol {
@@ -159,13 +177,23 @@ pub fn symbols(ix: &Index, text: &str) -> Vec<Symbol> {
             let name = if d.name.is_empty() {
                 // Anonymous handlers and hooks: show their trigger.
                 let head = &text[d.head.start as usize..d.head.end as usize];
-                head.split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+                head.split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ")
             } else {
                 d.name.clone()
             };
             let detail = match d.kind {
-                DefKind::Const | DefKind::Mut | DefKind::Derive if d.ty != Type::Error => Some(ix.display(d.ty)),
-                DefKind::Function => Some(crate::hover::signature(ix, text, id).trim_start_matches("fn ").trim_start_matches(&d.name).to_owned()),
+                DefKind::Const | DefKind::Mut | DefKind::Derive if d.ty != Type::Error => {
+                    Some(ix.display(d.ty))
+                }
+                DefKind::Function => Some(
+                    crate::hover::signature(ix, text, id)
+                        .trim_start_matches("fn ")
+                        .trim_start_matches(&d.name)
+                        .to_owned(),
+                ),
                 _ => Some(d.kind.describe().to_owned()),
             };
             let children = d
@@ -183,7 +211,11 @@ pub fn symbols(ix: &Index, text: &str) -> Vec<Symbol> {
                     }
                 })
                 .collect();
-            let selection = if d.name.is_empty() { d.head } else { d.name_span };
+            let selection = if d.name.is_empty() {
+                d.head
+            } else {
+                d.name_span
+            };
             Symbol {
                 name,
                 detail,

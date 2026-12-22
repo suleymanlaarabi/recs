@@ -5,16 +5,24 @@ use crate::model::Builtin;
 /// Contextual names remain available as ordinary identifiers.
 pub fn animation(word: &str) -> Option<&'static str> {
     Some(match word {
-        "animation" => "Declare a reusable timeline. Steps run in order. Start it with `play(entity, Clip);`.",
+        "animation" => {
+            "Declare a reusable timeline. Steps run in order. Start it with `play(entity, Clip);`."
+        }
         "play" => "`play(entity, Clip);` schedules all tracks of a named animation on one entity.",
-        "tween" => "`tween(entity[Component].field, to: value, over: 250ms, ease: EaseOut);` replaces overlapping tracks. In a clip use `tween Component.field to value over 250ms`.",
-        "keyframes" => "Increasing times relative to the start of this block. An ease affects the interval leading to its key.",
+        "tween" => {
+            "`tween(entity[Component].field, to: value, over: 250ms, ease: EaseOut);` replaces overlapping tracks. In a clip use `tween Component.field to value over 250ms`."
+        }
+        "keyframes" => {
+            "Increasing times relative to the start of this block. An ease affects the interval leading to its key."
+        }
         "parallel" => "Start all branches together and resume after the longest finishes.",
         "sequence" => "Run steps in order, for example within a parallel branch.",
         "wait" => "Advance this branch by a duration literal.",
         "to" => "Destination of the target field's type, evaluated when scheduled.",
         "over" => "Duration of one leg. Use a duration literal inside a clip.",
-        "delay" => "Wait before capturing the starting value. Overlapping tracks are replaced immediately.",
+        "delay" => {
+            "Wait before capturing the starting value. Overlapping tracks are replaced immediately."
+        }
         "ease" => "Progress curve for this segment. Defaults to `Linear`.",
         "repeat" => "Positive integer count of total cycles, including the first cycle.",
         "ping_pong" => "Add a return leg of the same duration to each cycle.",

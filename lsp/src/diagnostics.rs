@@ -21,13 +21,23 @@ pub fn compile(text: &str) -> Vec<recs::source::Diagnostic> {
     run.unwrap_or_else(|_| {
         vec![recs::source::Diagnostic::new(
             "I000",
-            recs::source::Span { file: FileId(0), start: 0, end: 0 },
+            recs::source::Span {
+                file: FileId(0),
+                start: 0,
+                end: 0,
+            },
             "internal compiler error while checking this file",
         )]
     })
 }
 
-pub fn convert(uri: &Uri, text: &str, lines: &Lines, ix: &Index, compiled: &[recs::source::Diagnostic]) -> Vec<Diagnostic> {
+pub fn convert(
+    uri: &Uri,
+    text: &str,
+    lines: &Lines,
+    ix: &Index,
+    compiled: &[recs::source::Diagnostic],
+) -> Vec<Diagnostic> {
     let mut out = Vec::with_capacity(compiled.len());
     for d in compiled {
         let span = crate::model::Span::new(d.primary.start, d.primary.end.max(d.primary.start));
@@ -42,14 +52,21 @@ pub fn convert(uri: &Uri, text: &str, lines: &Lines, ix: &Index, compiled: &[rec
             .map(|note| DiagnosticRelatedInformation {
                 location: Location {
                     uri: uri.clone(),
-                    range: lines.range(text, crate::model::Span::new(note.span.start, note.span.end)),
+                    range: lines.range(
+                        text,
+                        crate::model::Span::new(note.span.start, note.span.end),
+                    ),
                 },
                 message: note.message.to_owned(),
             })
             .collect::<Vec<_>>();
         out.push(Diagnostic {
             range: lines.range(text, span),
-            severity: Some(if d.code.starts_with('W') { DiagnosticSeverity::WARNING } else { DiagnosticSeverity::ERROR }),
+            severity: Some(if d.code.starts_with('W') {
+                DiagnosticSeverity::WARNING
+            } else {
+                DiagnosticSeverity::ERROR
+            }),
             code: Some(NumberOrString::String(d.code.to_owned())),
             source: Some("recs".into()),
             message,
@@ -75,7 +92,10 @@ pub fn convert(uri: &Uri, text: &str, lines: &Lines, ix: &Index, compiled: &[rec
                 range: lines.range(text, local.span),
                 severity: Some(DiagnosticSeverity::HINT),
                 source: Some("recs".into()),
-                message: format!("`{}` is never used; prefix it with `_` to keep it", local.name),
+                message: format!(
+                    "`{}` is never used; prefix it with `_` to keep it",
+                    local.name
+                ),
                 tags: Some(vec![DiagnosticTag::UNNECESSARY]),
                 ..Diagnostic::default()
             });

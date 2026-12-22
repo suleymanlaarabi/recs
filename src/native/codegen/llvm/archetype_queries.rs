@@ -150,24 +150,13 @@ impl Gen<'_> {
                 self.load(self.arrow(table, "entities")),
             );
         }
-        for (prefix, key) in self
-            .module
-            .host
-            .changed_scans
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .map(|k| ("version", k))
-            .chain(
-                self.module
-                    .host
-                    .scan_version_columns
-                    .get(&id)
-                    .into_iter()
-                    .flatten()
-                    .map(|k| ("write_version", k)),
-            )
-        {
+        let changes = &self.module.host.scans[id];
+        let read = changes.changed.iter().map(|key| ("version", key));
+        let written = changes
+            .version_columns
+            .iter()
+            .map(|key| ("write_version", key));
+        for (prefix, key) in read.chain(written) {
             let col = self.load(self.member(item, &format!("c{key}")));
             let entry = self.entry_at(table, col);
             self.set(
@@ -175,10 +164,10 @@ impl Gen<'_> {
                 self.load(self.arrow(entry, "versions")),
             );
         }
-        if self.module.host.changed_scans.contains_key(&id) {
+        if self.module.host.scans[id].tracked() {
             self.bind_change_driver(id, count);
         }
-        self.bind_pair_sources(id, None);
+        self.bind_pair_sources(id);
         self.bind_pair_columns(id, None);
         for col in &plan.columns {
             if col.availability == Availability::Never

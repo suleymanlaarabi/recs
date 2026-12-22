@@ -72,9 +72,6 @@ pub(in crate::native) enum VersionMove {
 
 impl Mutations {
     pub fn bind(ecs: &ecs::Module<'_>, module: &Module<'_>, bindings: &[Option<ValueId>]) -> Self {
-        if !module.commands.migrates() {
-            return Self::default();
-        }
         let cached = module.commands.creates_tables();
         let sources = if cached {
             Vec::new()

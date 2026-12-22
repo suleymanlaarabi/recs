@@ -453,8 +453,7 @@ impl Module<'_> {
             .iter()
             .filter_map(|&block| match self.blocks[block].exit {
                 Exit::ScanStart { scan, .. }
-                    if self.world.dynamic
-                        && !self.host.feedback.is_empty()
+                    if !self.host.feedback.is_empty()
                         && self.scans[scan].membership_filters.is_some()
                         && (!self.scans[scan].tables.is_empty()
                             || self.commands.creates_tables()) =>
@@ -492,7 +491,6 @@ impl Module<'_> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ChangeMode {
-    Untracked,
     Initial,
     Rows,
 }

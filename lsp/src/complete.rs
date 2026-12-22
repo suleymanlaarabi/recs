@@ -61,8 +61,12 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     let Some(completion) = &ix.completion else {
         return Vec::new();
     };
-    let animation = ix.engine_import.and_then(|_| animation::context(text, &tokens, completion.span.start));
-    let edit_end = if animation.is_some() || matches!(completion.role, Role::Import | Role::EntityChildren(_)) {
+    let animation = ix
+        .engine_import
+        .and_then(|_| animation::context(text, &tokens, completion.span.start));
+    let edit_end = if animation.is_some()
+        || matches!(completion.role, Role::Import | Role::EntityChildren(_))
+    {
         let index = tokens.partition_point(|token| token.end <= offset && token.kind != K::Eof);
         tokens
             .get(index)
@@ -637,7 +641,9 @@ impl Collector<'_> {
     }
 
     fn keyword(&mut self, word: &str, snippet: &str, score: i32) {
-        let doc = docs::keyword(word).or_else(|| docs::animation(word)).map(str::to_owned);
+        let doc = docs::keyword(word)
+            .or_else(|| docs::animation(word))
+            .map(str::to_owned);
         let snippets = self.snippets;
         let item = self.add(word, CompletionItemKind::KEYWORD, score);
         item.doc = doc;
@@ -674,17 +680,26 @@ impl Collector<'_> {
         };
         let tokens = recs::syntax::tokens(&source);
         let imports = recs::syntax::imports(&source);
-        tokens.len() == 1 || imports.last().is_some_and(|import| {
-            tokens.get(tokens.len().saturating_sub(2))
-                .is_some_and(|token| token.kind == K::Semicolon && token.start >= import.span.end)
-                && tokens.iter().rev().nth(2).is_some_and(|token| token.end == import.span.end)
-        })
+        tokens.len() == 1
+            || imports.last().is_some_and(|import| {
+                tokens
+                    .get(tokens.len().saturating_sub(2))
+                    .is_some_and(|token| {
+                        token.kind == K::Semicolon && token.start >= import.span.end
+                    })
+                    && tokens
+                        .iter()
+                        .rev()
+                        .nth(2)
+                        .is_some_and(|token| token.end == import.span.end)
+            })
     }
 
     /// The built-in modules may also be imported after declarations.
     fn imports(&mut self) {
         let semicolon = self.followed_by(';');
-        for (name, description, score) in [("engine", "engine", 990), ("ui", "engine with UI", 980)] {
+        for (name, description, score) in [("engine", "engine", 990), ("ui", "engine with UI", 980)]
+        {
             let item = self.add(name, CompletionItemKind::MODULE, score);
             item.description = Some(description.into());
             item.insert = (!semicolon).then(|| format!("{name};"));
@@ -815,7 +830,14 @@ impl Collector<'_> {
                     item.description = default.map(|value| format!("default {value}"));
                 }
                 if ui {
-                    for state in ["checked", "invalid", "hover", "pressed", "focus_visible", "disabled"] {
+                    for state in [
+                        "checked",
+                        "invalid",
+                        "hover",
+                        "pressed",
+                        "focus_visible",
+                        "disabled",
+                    ] {
                         self.snippet(
                             state,
                             CompletionItemKind::SNIPPET,
@@ -852,7 +874,9 @@ impl Collector<'_> {
             (true, true) => Some("use engine"),
             (true, false) => Some("use engine;"),
             // Typing the module name then completes it.
-            (false, _) => self.in_imports(self.completion.span.start as usize).then_some("use "),
+            (false, _) => self
+                .in_imports(self.completion.span.start as usize)
+                .then_some("use "),
         };
         if let Some(import) = import {
             self.add("use", CompletionItemKind::KEYWORD, 922).insert = Some(import.into());
@@ -1509,8 +1533,16 @@ impl Collector<'_> {
             ("sqrt", Builtin::Sqrt, float),
             ("floor", Builtin::Floor, float),
             ("fract", Builtin::Fract, float),
-            ("fma", Builtin::Fma, float || matches!(expect, Type::Simd { .. })),
-            ("select", Builtin::Select, float || matches!(expect, Type::Simd { .. })),
+            (
+                "fma",
+                Builtin::Fma,
+                float || matches!(expect, Type::Simd { .. }),
+            ),
+            (
+                "select",
+                Builtin::Select,
+                float || matches!(expect, Type::Simd { .. }),
+            ),
             (
                 "hash",
                 Builtin::Hash,
@@ -1669,11 +1701,22 @@ impl Collector<'_> {
     fn statement_keywords(&mut self) {
         if self.ix.engine_import.is_some() {
             for (name, body) in [
-                ("tween", "tween(${1:entity}[${2:Transform3d}].${3:position.y}, to: ${4:1}, over: ${5:250ms}, ease: ${6:EaseOut})"),
+                (
+                    "tween",
+                    "tween(${1:entity}[${2:Transform3d}].${3:position.y}, to: ${4:1}, over: ${5:250ms}, ease: ${6:EaseOut})",
+                ),
                 ("play", "play(${1:entity}, ${2:Clip})"),
             ] {
                 let suffix = if self.followed_by(';') { "" } else { ";" };
-                self.keyword(name, &if self.followed_by('(') { name.into() } else { format!("{body}{suffix}") }, 720);
+                self.keyword(
+                    name,
+                    &if self.followed_by('(') {
+                        name.into()
+                    } else {
+                        format!("{body}{suffix}")
+                    },
+                    720,
+                );
             }
         }
         let in_fn = self.completion.in_function;
@@ -1788,18 +1831,19 @@ impl Collector<'_> {
         let range = request
             .lines
             .range(request.text, Span::new(span.start, edit_end));
-        let access_close = if close_access && self.snippets && matches!(self.completion.role, Role::AccessKey) {
-            access_close(request.text, self.offset, tokens).map(|(end, close)| {
-                (
-                    request
-                        .lines
-                        .range(request.text, Span::new(span.start, end)),
-                    close,
-                )
-            })
-        } else {
-            None
-        };
+        let access_close =
+            if close_access && self.snippets && matches!(self.completion.role, Role::AccessKey) {
+                access_close(request.text, self.offset, tokens).map(|(end, close)| {
+                    (
+                        request
+                            .lines
+                            .range(request.text, Span::new(span.start, end)),
+                        close,
+                    )
+                })
+            } else {
+                None
+            };
         let prefix = request
             .text
             .get(span.start as usize..span.end as usize)

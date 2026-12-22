@@ -98,9 +98,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
     let Some(function) = &module.functions[work.index()] else {
         return;
     };
-    if !module.commands.migrates() {
-        return;
-    }
+
     for scan in function.scans.clone() {
         // Only primitive scans bind Color. An entity may also appear in
         // an effects scan, which must still execute for every row.

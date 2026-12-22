@@ -11,12 +11,12 @@ mod commands;
 mod dense_queries;
 mod dynamic_world;
 mod engine;
+mod engine_calls;
 mod engine_cells;
 mod engine_meshes;
 mod engine_tree;
 mod events;
 mod feedback;
-mod fusion;
 mod host;
 mod loans;
 mod migration;
@@ -25,6 +25,7 @@ mod pair_queries;
 mod partitions;
 mod profile;
 mod program;
+mod row_kernels;
 mod spawn_batches;
 pub(super) use profile::ABI as PROFILE_ABI;
 mod projections;
@@ -412,7 +413,6 @@ struct Gen<'a> {
     spawn_batches: spawn_batches::Batches,
     pub feedback_scans: &'a [usize],
     pub feedback_projections: &'a std::collections::BTreeSet<usize>,
-    pub fusions: &'a crate::native::execution::fusion::Fusions,
     pub state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
     pub source: &'a Source<'a>,
     pub lines: Vec<usize>,

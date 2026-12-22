@@ -165,7 +165,7 @@ impl Gen<'_> {
             }
             g.drop_tweens();
             g.drop_events();
-            if g.module.world.dynamic && !g.module.host.feedback.is_empty() {
+            if !g.module.host.feedback.is_empty() {
                 let bindings = g.var("recs_write_bindings");
                 let pointer = g.addr(bindings);
                 g.call("recs_drop_reads", &[pointer]);
@@ -190,7 +190,7 @@ impl Gen<'_> {
                 }
             }
             g.world_drop();
-            if g.module.world.dynamic && !g.module.commands.owns_payloads() {
+            if !g.module.commands.owns_payloads() && !g.module.commands.commands.is_empty() {
                 g.release_command_buffers();
             }
             for (index, global) in g.module.globals.iter().enumerate() {
@@ -326,14 +326,10 @@ impl Gen<'_> {
                 self.g(&format!("recs_projection_rows_{id}")),
                 self.size(i as u64),
             );
-            let entity = if self.module.world.dynamic {
-                self.load(self.member(row, "entity"))
-            } else {
-                self.u64(0)
-            };
+            let entity = self.load(self.member(row, "entity"));
             for (field, _) in &self.module.projections[&id].fields {
                 let k = field.index();
-                let n = if self.module.host.logged_projection_fields.contains(&k) {
+                let n = if self.module.host.field(k).logged {
                     self.load(self.member(self.member(row, &format!("reads_{k}")), "count"))
                 } else {
                     self.size(0)

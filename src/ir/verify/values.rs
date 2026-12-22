@@ -329,8 +329,7 @@ impl Verify<'_, '_> {
                         readable(arg)
                             && match op {
                                 Builtin::Abs => {
-                                    value.ty == arg.ty
-                                        && (arg.ty.is_numeric() || arg.ty.is_simd())
+                                    value.ty == arg.ty && (arg.ty.is_numeric() || arg.ty.is_simd())
                                 }
                                 Builtin::Hash => {
                                     value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)

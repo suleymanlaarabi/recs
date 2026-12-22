@@ -67,10 +67,6 @@ pub(super) enum Action {
         defaults: Vec<(DeclId, ConstantId)>,
         pairs: Vec<SpawnPair>,
     },
-    Replace {
-        tables: Vec<usize>,
-    },
-    MutationNoop,
     Mutate {
         component: DeclId,
         add: bool,
@@ -81,9 +77,7 @@ pub(super) enum Action {
         check_source: bool,
         check_target: bool,
     },
-    Despawn {
-        table: Option<usize>,
-    },
+    Despawn,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -135,15 +129,12 @@ pub(super) struct Command {
 pub(super) struct Plan {
     pub commands: Vec<Command>,
     pub sites: HashMap<Site, CommandId>,
-    grows: Vec<bool>,
     erases: Vec<bool>,
     spawn: bool,
     despawn: bool,
-    despawn_dynamic: bool,
     receiver: bool,
     payloads: bool,
     owned: bool,
-    migrates: bool,
     creates_tables: bool,
     unstable_components: HashSet<DeclId>,
     transitions: Vec<Vec<Transition>>,
@@ -250,26 +241,14 @@ impl Plan {
             )?;
         }
         let mut queries = HashMap::new();
-        let mut actions = Vec::new();
         for site in sites.iter().copied() {
             if plan.sites.contains_key(&site) {
                 continue;
             }
-            let (fixed, dynamic, fields) = match site {
+            let (action, fields) = match site {
                 Site::Flow(flow) => {
-                    let Flow::Despawn(entity, _) = hir.flows[flow.index()].kind else {
-                        unreachable!("structural flow");
-                    };
-                    let tables = plan.receiver_tables(hir, world, bindings, &mut queries, entity);
-                    let table = tables.as_deref().and_then(|tables| match tables {
-                        &[table] => Some(table),
-                        _ => None,
-                    });
-                    (
-                        Some(Action::Despawn { table }),
-                        Action::Despawn { table: None },
-                        Vec::new(),
-                    )
+                    debug_assert!(matches!(hir.flows[flow.index()].kind, Flow::Despawn(..)));
+                    (Action::Despawn, Vec::new())
                 }
                 Site::Value(value) => {
                     let (entity, key, payload, add) = match hir.values[value.index()].operation {
@@ -310,19 +289,7 @@ impl Plan {
                         plan.unstable_components
                             .extend(&world.tables[table].signature);
                     }
-                    let fixed = tables
-                        .iter()
-                        .all(|&table| world.tables[table].contains(component) == add)
-                        .then(|| {
-                            if payload.is_some() {
-                                Action::Replace { tables }
-                            } else {
-                                Action::MutationNoop
-                            }
-                        });
-                    plan.migrates |= fixed.is_none();
                     (
-                        fixed,
                         Action::Mutate { component, add },
                         payload
                             .map(|_| Payload::Component(component.index()))
@@ -332,20 +299,9 @@ impl Plan {
                 }
                 Site::Declaration(_) => unreachable!("structural declaration"),
             };
-            actions.push((site, fixed, dynamic, fields));
-        }
-        for (site, fixed, dynamic, fields) in actions {
-            let action = if plan.migrates {
-                dynamic
-            } else {
-                fixed.unwrap()
-            };
             plan.insert(&mut ids, layouts, site, action, fields)?;
         }
-        if plan.migrates {
-            plan.seed_tag_transitions(hir, world, &mut archetypes);
-        }
-        plan.grows.resize(world.tables.len(), false);
+        plan.seed_tag_transitions(hir, world, &mut archetypes);
         plan.erases.resize(world.tables.len(), false);
         for command in &plan.commands {
             match command.action {
@@ -358,15 +314,9 @@ impl Plan {
                     plan.receiver |= pairs
                         .iter()
                         .any(|pair| can_despawn || matches!(pair, SpawnPair::Override(..)));
-                    plan.grows[table] = true;
                 }
-                Action::Despawn { table } => {
+                Action::Despawn => {
                     plan.despawn = true;
-                    if let Some(table) = table {
-                        plan.erases[table] = true;
-                    } else {
-                        plan.despawn_dynamic = true;
-                    }
                     plan.receiver = true;
                 }
                 Action::Pair {
@@ -379,24 +329,23 @@ impl Plan {
             plan.payloads |= !command.fields.is_empty();
             plan.owned |= command.fields.iter().any(|field| field.owned);
         }
-        if plan.migrates {
-            for command in &plan.commands {
-                if let Action::Mutate { component, add } = command.action {
-                    for (table, storage) in world.tables.iter().enumerate() {
-                        plan.erases[table] |= storage.contains(component) != add;
-                    }
+        for command in &plan.commands {
+            if let Action::Mutate { component, add } = command.action {
+                for (table, storage) in world.tables.iter().enumerate() {
+                    plan.erases[table] |= storage.contains(component) != add;
                 }
             }
-            plan.bind_transitions(world, &archetypes);
-            plan.creates_tables =
-                plan.commands
-                    .iter()
-                    .zip(&plan.transitions)
-                    .any(|(command, edges)| {
-                        matches!(command.action, Action::Mutate { .. })
-                            && edges.len() < world.tables.len()
-                    });
         }
+        plan.bind_transitions(world, &archetypes);
+        plan.creates_tables =
+            plan.commands
+                .iter()
+                .zip(&plan.transitions)
+                .any(|(command, edges)| {
+                    matches!(command.action, Action::Mutate { .. })
+                        && edges.len() < world.tables.len()
+                });
+
         Ok(plan)
     }
 
@@ -500,10 +449,6 @@ impl Plan {
         !self.despawn && !self.unstable_components.contains(&component)
     }
 
-    pub fn migrates(&self) -> bool {
-        self.migrates
-    }
-
     pub fn creates_tables(&self) -> bool {
         self.creates_tables
     }
@@ -516,20 +461,12 @@ impl Plan {
         self.despawn
     }
 
-    pub fn has_dynamic_despawn(&self) -> bool {
-        self.despawn_dynamic
-    }
-
     pub fn erases(&self, table: usize) -> bool {
-        self.despawn_dynamic || self.erases.get(table).copied().unwrap_or(false)
+        self.despawn || self.erases.get(table).copied().unwrap_or(false)
     }
 
     pub fn needs_lookup(&self) -> bool {
         self.receiver
-    }
-
-    pub fn grows(&self, table: usize) -> bool {
-        self.migrates || self.grows.get(table).copied().unwrap_or(false)
     }
 
     pub fn has_payloads(&self) -> bool {
@@ -545,10 +482,7 @@ impl Plan {
             || self.commands.iter().any(|cmd| {
                 matches!(
                     cmd.action,
-                    Action::Replace { .. }
-                        | Action::MutationNoop
-                        | Action::Mutate { .. }
-                        | Action::Pair { add: true, .. }
+                    Action::Mutate { .. } | Action::Pair { add: true, .. }
                 )
             })
     }

@@ -290,7 +290,11 @@ fn internal_error() -> Vec<Diagnostic> {
 /// The checking process: read a job on stdin, write its diagnostics on stdout.
 pub fn check() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     let job: Job = serde_json::from_reader(std::io::stdin().lock())?;
-    let encoding = if job.utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
+    let encoding = if job.utf8 {
+        Encoding::Utf8
+    } else {
+        Encoding::Utf16
+    };
     let lines = Lines::new(&job.text, encoding);
     let diagnostics = catch_unwind(AssertUnwindSafe(|| {
         let (index, compiled) = index::analyze(job.path.as_deref(), &job.text);
@@ -330,7 +334,10 @@ fn completion_worker(receiver: Receiver<Completion>, sender: Sender<Message>, sn
             is_incomplete: false,
             items,
         });
-        if sender.send(Message::Response(Response::new_ok(job.id, list))).is_err() {
+        if sender
+            .send(Message::Response(Response::new_ok(job.id, list)))
+            .is_err()
+        {
             return;
         }
     }
@@ -363,9 +370,13 @@ impl Server {
 
     fn respond(&mut self, request: Request) -> Result<(), crossbeam_channel::SendError<Message>> {
         let id = request.id.clone();
-        let result = catch_unwind(AssertUnwindSafe(|| self.request(request))).unwrap_or_else(|_| {
-            Err((ErrorCode::InternalError, "internal error while handling the request".into()))
-        });
+        let result =
+            catch_unwind(AssertUnwindSafe(|| self.request(request))).unwrap_or_else(|_| {
+                Err((
+                    ErrorCode::InternalError,
+                    "internal error while handling the request".into(),
+                ))
+            });
         let response = match result {
             Ok(value) => Response::new_ok(id, value),
             Err((code, message)) => Response::new_err(id, code as i32, message),
@@ -899,7 +910,14 @@ fn file_path(uri: &Uri) -> Option<PathBuf> {
     if uri.scheme()?.as_str() != "file" {
         return None;
     }
-    Some(PathBuf::from(uri.path().as_estr().decode().into_string().ok()?.into_owned()))
+    Some(PathBuf::from(
+        uri.path()
+            .as_estr()
+            .decode()
+            .into_string()
+            .ok()?
+            .into_owned(),
+    ))
 }
 
 fn file_uri(path: &Path) -> Option<Uri> {

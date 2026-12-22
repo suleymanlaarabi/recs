@@ -33,7 +33,6 @@ pub(super) enum Series {
     Cadence(DeclId),
     Work(DeclId),
     Function(DeclId, crate::source::Span, Option<DeclId>),
-    Fused(DeclId, DeclId),
     Publication(DeclId),
 }
 
@@ -76,12 +75,6 @@ impl Gen<'_> {
                 }
                 Series::Work(id) => format!(r#""kind":"invocation","source":{}"#, at(id)),
                 Series::Publication(id) => format!(r#""kind":"publication","source":{}"#, at(id)),
-                Series::Fused(first, second) => format!(
-                    r#""kind":"invocation","kernel":"recs_fused_{}","systems":[{},{}]"#,
-                    first.index(),
-                    at(first),
-                    at(second)
-                ),
             };
             labels[index as usize] = name;
         }
@@ -144,16 +137,6 @@ impl Gen<'_> {
         if self.profile_function {
             let count = self.var(counter);
             self.inc(count);
-        }
-    }
-
-    pub(super) fn profile_count_scan(&mut self, rows: V) {
-        if self.profile_function {
-            for name in [CANDIDATES, YIELDED] {
-                let count = self.var(name);
-                let total = self.add(self.load(count), rows);
-                self.store(count, total);
-            }
         }
     }
 

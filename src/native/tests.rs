@@ -848,7 +848,7 @@ system Start in Startup {
 }
 
 #[test]
-fn regular_point_routes_check_slots_and_keep_irregular_fallbacks() {
+fn point_routes_check_slots_and_generations() {
     let source = source(
         r#"
 struct Data(x: i32 = 0)
@@ -877,11 +877,6 @@ system Start in Startup {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let selected = declaration(&hir, &source, "selected");
     let result = declaration(&hir, &source, "result");
-    let ir = unoptimized(&source);
-    assert!(
-        ir.lines()
-            .any(|l| l.contains("urem i64") && l.ends_with(", 2"))
-    );
     let code = format!(
         r#"extern uint64_t g{selected};extern int32_t g{result};int main(int argc,char **argv) {{
             (void)argc;

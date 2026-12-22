@@ -1,5 +1,5 @@
 // Low-latency worker pool using atomics, short adaptive spin, and Linux futex.
-// One dispatcher per generation. System tasks share the same pool with ranges.
+// One dispatcher per generation.
 #define _GNU_SOURCE
 #include <limits.h>
 #include <linux/futex.h>
@@ -25,7 +25,6 @@ enum {
     SPIN_ITERS = 2048,
 };
 
-typedef void (*recs_row_kernel)(uint32_t, uint32_t);
 typedef void (*recs_range_kernel)(uint32_t, uint32_t, void *);
 
 static unsigned threads, available;
@@ -183,114 +182,12 @@ static void ensure_workers(unsigned parts)
     }
 }
 
-// A system can expose one synchronous range to idle participants. Only its
-// owner reuses the slot, after every claimed block has returned to the join.
-typedef struct {
-    _Alignas(64) _Atomic unsigned left, pending;
-    unsigned blocks;
-    uint32_t first, count;
-    recs_range_kernel body;
-    void *ctx;
-} system_range;
-
-typedef struct {
-    uint32_t (*invoke)(uint32_t);
-    const uint64_t *edges;
-    uint64_t all;
-    unsigned parts;
-    _Atomic uint64_t ready, done;
-    _Atomic unsigned ranges;
-    _Atomic uint32_t render_changes;
-    system_range slots[LIMIT];
-} system_graph;
-
-static _Thread_local system_graph *current_graph;
-static _Thread_local unsigned current_slot;
-
-static bool help_range(system_range *slot)
-{
-    unsigned left = atomic_load_explicit(&slot->left, memory_order_relaxed);
-    while (left) {
-        if (!atomic_compare_exchange_weak_explicit(&slot->left, &left, left - 1,
-                memory_order_acquire, memory_order_relaxed)) continue;
-        unsigned i = slot->blocks - left;
-        uint32_t first = slot->first + (uint32_t)((uint64_t)slot->count * i / slot->blocks);
-        uint32_t end = slot->first + (uint32_t)((uint64_t)slot->count * (i+1) / slot->blocks);
-        slot->body(first, end, slot->ctx);
-        atomic_fetch_sub_explicit(&slot->pending, 1, memory_order_acq_rel);
-        return true;
-    }
-    return false;
-}
-
-static void share_range(recs_range_kernel body, uint32_t first, uint32_t count,
-                        uint32_t grain, void *ctx)
-{
-    system_graph *g = current_graph;
-    current_graph = NULL;
-    system_range *slot = &g->slots[current_slot];
-    unsigned bit = 1u << current_slot;
-    unsigned blocks = count / grain;
-    if (blocks > 8 * g->parts) blocks = 8 * g->parts;
-    slot->blocks = blocks;
-    slot->first = first;
-    slot->count = count;
-    slot->body = body;
-    slot->ctx = ctx;
-    atomic_store_explicit(&slot->pending, blocks, memory_order_relaxed);
-    atomic_store_explicit(&slot->left, blocks, memory_order_release);
-    atomic_fetch_or_explicit(&g->ranges, bit, memory_order_release);
-    while (help_range(slot)) {}
-    atomic_fetch_and_explicit(&g->ranges, ~bit, memory_order_relaxed);
-    while (atomic_load_explicit(&slot->pending, memory_order_acquire)) cpu_pause();
-    current_graph = g;
-}
-
-static void consume_systems(uint32_t me, uint32_t end, void *ctx)
-{
-    (void)end;
-    system_graph *g = ctx;
-    current_slot = me;
-    uint32_t render_changes = 0;
-    while (atomic_load_explicit(&g->done, memory_order_acquire) != g->all) {
-        uint64_t ready = atomic_load_explicit(&g->ready, memory_order_acquire);
-        if (!ready) {
-            unsigned ranges = atomic_load_explicit(&g->ranges, memory_order_acquire);
-            while (ranges && !help_range(&g->slots[__builtin_ctz(ranges)]))
-                ranges &= ranges - 1;
-            if (!ranges) cpu_pause();
-            continue;
-        }
-        unsigned i = __builtin_ctzll(ready);
-        if (!atomic_compare_exchange_weak_explicit(&g->ready, &ready, ready & (ready-1),
-                memory_order_acquire, memory_order_relaxed)) continue;
-        current_graph = g;
-        render_changes |= g->invoke(i);
-        current_graph = NULL;
-        // Only the last predecessor sees all inputs in the completion prefix.
-        uint64_t bit = UINT64_C(1) << i;
-        uint64_t done = atomic_fetch_or_explicit(&g->done, bit, memory_order_acq_rel) | bit;
-        uint64_t release = 0;
-        for (uint64_t out = g->edges[2*i+1]; out; out &= out - 1) {
-            unsigned j = __builtin_ctzll(out);
-            if (!(g->edges[2*j] & ~done)) release |= UINT64_C(1) << j;
-        }
-        if (release) atomic_fetch_or_explicit(&g->ready, release, memory_order_release);
-    }
-    if (render_changes)
-        atomic_fetch_or_explicit(&g->render_changes, render_changes, memory_order_relaxed);
-}
-
 void recs_parallel_range(
     recs_range_kernel body, uint32_t start, uint32_t end, uint32_t grain, void *ctx)
 {
     if (end <= start)
         return;
     uint32_t count = end - start;
-    if (current_graph && grain && count / grain >= 2) {
-        share_range(body, start, count, grain, ctx);
-        return;
-    }
     if (in_worker || grain == 0 || count < grain * 2) {
         body(start, end, ctx);
         return;
@@ -355,36 +252,6 @@ void recs_parallel_range(
         atomic_store_explicit(&main_sleeping, 0, memory_order_relaxed);
         rem = atomic_load_explicit(&job_remaining, memory_order_acquire);
     }
-}
-
-uint32_t recs_parallel_systems(uint32_t (*invoke)(uint32_t), const uint64_t *edges,
-                           uint64_t roots, uint32_t count, uint32_t width)
-{
-    if (!threads) ensure_workers(1);
-    unsigned parts = width < available ? width : available;
-    if (fast_threads > 1 && parts > fast_threads) parts = fast_threads;
-    if (parts < 2) {
-        uint32_t render_changes = 0;
-        for (unsigned i = 0; i < count; ++i) render_changes |= invoke(i);
-        return render_changes;
-    }
-    system_graph graph = {
-        .invoke = invoke, .edges = edges, .all = UINT64_MAX >> (64 - count),
-        .parts = parts, .ready = roots,
-    };
-    recs_parallel_range(consume_systems, 0, parts, 1, &graph);
-    return atomic_load_explicit(&graph.render_changes, memory_order_relaxed);
-}
-
-static void rows_adapter(uint32_t first, uint32_t end, void *ctx)
-{
-    recs_row_kernel body = (recs_row_kernel)(uintptr_t)ctx;
-    body(first, end);
-}
-
-void recs_parallel_rows(recs_row_kernel body, uint32_t count, uint32_t grain)
-{
-    recs_parallel_range(rows_adapter, 0, count, grain, (void *)(uintptr_t)body);
 }
 
 // Per-slot (generation, iteration) atomic stamps for safe indirect indexing in

@@ -52,7 +52,11 @@ fn import_completion_and_definitions_follow_manifest_and_relative_paths() {
     std::fs::write(&entry, "").unwrap();
     std::fs::write(&library, "struct Library()").unwrap();
     std::fs::write(&rules, "struct Rules()").unwrap();
-    std::fs::write(root.join("recs.toml"), "[dependencies]\nphysics = \"shared physics.ecs\"").unwrap();
+    std::fs::write(
+        root.join("recs.toml"),
+        "[dependencies]\nphysics = \"shared physics.ecs\"",
+    )
+    .unwrap();
 
     let items = |source: &str| {
         let offset = source.find('§').unwrap() as u32;
@@ -70,20 +74,40 @@ fn import_completion_and_definitions_follow_manifest_and_relative_paths() {
         ("use ph§ysics;", "physics", "physics"),
         ("use §;", "physics", "physics"),
         ("use §", "./sub/", "\"./sub/"),
-        ("use \"./sub/rè§gles.ecs\";", "./sub/règles.ecs", "\"./sub/règles.ecs\""),
-        ("use \"./sub/rè§", "./sub/règles.ecs", "\"./sub/règles.ecs\";"),
-        ("use \"../sha§", "../shared physics.ecs", "\"../shared physics.ecs\";"),
+        (
+            "use \"./sub/rè§gles.ecs\";",
+            "./sub/règles.ecs",
+            "\"./sub/règles.ecs\"",
+        ),
+        (
+            "use \"./sub/rè§",
+            "./sub/règles.ecs",
+            "\"./sub/règles.ecs\";",
+        ),
+        (
+            "use \"../sha§",
+            "../shared physics.ecs",
+            "\"../shared physics.ecs\";",
+        ),
     ] {
-        let item = items(source).into_iter().find(|item| item.label == label).unwrap_or_else(|| {
-            panic!("missing {label} for {source}")
-        });
+        let item = items(source)
+            .into_iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label} for {source}"));
         assert_eq!(edit(&item, source).new_text, expected);
         if label.contains('/') {
-            assert_eq!(item.filter_text.as_deref(), Some(expected.trim_end_matches(';')));
+            assert_eq!(
+                item.filter_text.as_deref(),
+                Some(expected.trim_end_matches(';'))
+            );
         }
     }
     assert!(items("use physics;\nuse ph§").is_empty());
-    assert!(items("struct Scene()\nuse ph§").iter().all(|item| item.label != "physics"));
+    assert!(
+        items("struct Scene()\nuse ph§")
+            .iter()
+            .all(|item| item.label != "physics")
+    );
     assert!(items("struct Scene()\nmut s = \"./sub/rè§\";").is_empty());
 
     let source = "use physics;\nuse \"./sub/règles.ecs\";";
@@ -95,12 +119,19 @@ fn import_completion_and_definitions_follow_manifest_and_relative_paths() {
 
     std::fs::remove_file(root.join("recs.toml")).unwrap();
     assert!(items("use ph§").is_empty());
-    assert!(items("use \"./sub/rè§").iter().any(|item| item.label == "./sub/règles.ecs"));
+    assert!(
+        items("use \"./sub/rè§")
+            .iter()
+            .any(|item| item.label == "./sub/règles.ecs")
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
 fn labels(case: &str) -> Vec<String> {
-    completions(case, true).into_iter().map(|item| item.label).collect()
+    completions(case, true)
+        .into_iter()
+        .map(|item| item.label)
+        .collect()
 }
 
 fn top(case: &str, count: usize) -> Vec<String> {
@@ -121,31 +152,84 @@ fn text_at(text: &str, span: Span) -> &str {
 #[test]
 fn completion_follows_role_expected_type_and_incomplete_code() {
     for (role, case, expected) in [
-        ("query binding member", "system A {\n    for pos, vel in Movable {\n        pos.§\n    }\n}\n", &["x", "y"][..]),
-        ("grouped access member", "system A { if let hp, &pos = player[Health, Position] { pos.§ } }", &["x", "y"]),
-        ("record field without `;`", "system A {\n    let p = Position { § }\n}\n", &["x:", "y:"]),
-        ("event field", "on Hit(hit) {\n    let d = hit.§\n}\n", &["target", "damage"]),
-        ("unused clauses in order", "system B every 16ms § {\n}\n", &["when", "after", "before"]),
+        (
+            "query binding member",
+            "system A {\n    for pos, vel in Movable {\n        pos.§\n    }\n}\n",
+            &["x", "y"][..],
+        ),
+        (
+            "grouped access member",
+            "system A { if let hp, &pos = player[Health, Position] { pos.§ } }",
+            &["x", "y"],
+        ),
+        (
+            "record field without `;`",
+            "system A {\n    let p = Position { § }\n}\n",
+            &["x:", "y:"],
+        ),
+        (
+            "event field",
+            "on Hit(hit) {\n    let d = hit.§\n}\n",
+            &["target", "damage"],
+        ),
+        (
+            "unused clauses in order",
+            "system B every 16ms § {\n}\n",
+            &["when", "after", "before"],
+        ),
         ("handler binding", "on Hit(§)\n", &["hit"]),
         ("prefab after `entity :`", "player2 : §\n", &["Monster"]),
-        ("u32 argument", "system A {\n    emit Hit(player, §\n}\n", &["score"]),
+        (
+            "u32 argument",
+            "system A {\n    emit Hit(player, §\n}\n",
+            &["score"],
+        ),
         ("keyword at eof", "s§", &["system"]),
         ("tag keyword at eof", "t§", &["tag"]),
-        ("member at eof", "system A for (pos: Position) {\n    pos.x§", &["x"]),
-        ("local member at eof", "system A {\n    let hp = Health { 1 };\n    hp.v§", &["value"]),
+        (
+            "member at eof",
+            "system A for (pos: Position) {\n    pos.x§",
+            &["x"],
+        ),
+        (
+            "local member at eof",
+            "system A {\n    let hp = Health { 1 };\n    hp.v§",
+            &["value"],
+        ),
     ] {
         assert_eq!(top(case, expected.len()), expected, "{role}");
     }
-    assert!(labels("system A { let e = sp§").iter().any(|l| l == "spawn"), "expression keyword");
-    assert!(labels("system A { let e = spawn { He§").iter().any(|l| l.starts_with("Health")), "spawn component");
+    assert!(
+        labels("system A { let e = sp§")
+            .iter()
+            .any(|l| l == "spawn"),
+        "expression keyword"
+    );
+    assert!(
+        labels("system A { let e = spawn { He§")
+            .iter()
+            .any(|l| l.starts_with("Health")),
+        "spawn component"
+    );
     let engine = labels("use engine;\nsystem A { let e = § }");
     assert!(engine.iter().any(|l| l == "sqrt"), "{engine:?}");
-    assert!(!engine.iter().any(|l| l.starts_with(['+', '-', '*', '/'])), "operators: {engine:?}");
+    assert!(
+        !engine.iter().any(|l| l.starts_with(['+', '-', '*', '/'])),
+        "operators: {engine:?}"
+    );
     assert!(labels("// s§").is_empty(), "line comment");
-    assert!(labels("/* // */ s§").iter().any(|l| l == "system"), "closed block comment");
+    assert!(
+        labels("/* // */ s§").iter().any(|l| l == "system"),
+        "closed block comment"
+    );
     // A condition expects bool: state variants rank before the u32 global.
     let condition = top("system A {\n    if § {\n    }\n}\n", 4);
-    assert!(condition.iter().any(|l| l == "Game.Playing" || l == "Playing"), "{condition:?}");
+    assert!(
+        condition
+            .iter()
+            .any(|l| l == "Game.Playing" || l == "Playing"),
+        "{condition:?}"
+    );
     assert!(!condition.iter().any(|l| l == "score"), "{condition:?}");
 }
 
@@ -162,14 +246,33 @@ fn completion_edits_replace_the_typed_word() {
         assert_eq!(item.label, label, "{case}");
         let edit = edit(&item, case);
         assert_eq!(edit.new_text, insert, "{case}");
-        assert_eq!(edit.range.end.character - edit.range.start.character, replaced, "{case}");
+        assert_eq!(
+            edit.range.end.character - edit.range.start.character,
+            replaced,
+            "{case}"
+        );
     }
     // Local modules may follow `use engine;`, but only in the import block.
-    let item = source_completions("use engine;\nu§", false).into_iter().find(|item| item.label == "use");
-    assert_eq!(item.map(|item| edit(&item, "use").new_text.clone()).as_deref(), Some("use "), "after the engine import");
+    let item = source_completions("use engine;\nu§", false)
+        .into_iter()
+        .find(|item| item.label == "use");
+    assert_eq!(
+        item.map(|item| edit(&item, "use").new_text.clone())
+            .as_deref(),
+        Some("use "),
+        "after the engine import"
+    );
     let items = source_completions("use engine;\nscreen {}\nu§", false);
-    assert!(items.iter().all(|item| item.label != "use"), "after a declaration");
-    assert!(labels("system A { let use = 0; use §").iter().all(|l| l != "engine"), "`use` as a local");
+    assert!(
+        items.iter().all(|item| item.label != "use"),
+        "after a declaration"
+    );
+    assert!(
+        labels("system A { let use = 0; use §")
+            .iter()
+            .all(|l| l != "engine"),
+        "`use` as a local"
+    );
 
     // Component access places the cursor after the closing bracket.
     for (access, replaced, insert, snippets) in [
@@ -181,8 +284,15 @@ fn completion_edits_replace_the_typed_word() {
         ("player[§];", 0, "Health", false),
     ] {
         let case = format!("system A {{\n    let hp = {access}\n}}\n");
-        let item = completions(&case, snippets).into_iter().find(|item| item.label == "Health").expect(access);
-        let format = if insert.ends_with("$0") { InsertTextFormat::SNIPPET } else { InsertTextFormat::PLAIN_TEXT };
+        let item = completions(&case, snippets)
+            .into_iter()
+            .find(|item| item.label == "Health")
+            .expect(access);
+        let format = if insert.ends_with("$0") {
+            InsertTextFormat::SNIPPET
+        } else {
+            InsertTextFormat::PLAIN_TEXT
+        };
         assert_eq!(item.insert_text_format, Some(format), "{access}");
         let edit = edit(&item, access);
         assert_eq!(edit.new_text, insert, "{access}");
@@ -198,21 +308,33 @@ fn keyboard_completion_prefers_the_primary_window() {
         let case = format!("use engine;\nsystem Input {{ if {name}§ {{}} }}");
         let items = completions(&case, true);
         let explicit = format!("{name}(window, key)");
-        let mut overloads = items.iter().filter(|item| item.label == name || item.label == explicit);
+        let mut overloads = items
+            .iter()
+            .filter(|item| item.label == name || item.label == explicit);
         for (label, detail, insert) in [
             (name, "(key: u16) -> bool", format!("{name}(${{1:key}})")),
-            (explicit.as_str(), "(window: entity, key: u16) -> bool", format!("{name}(${{1:window}}, ${{2:key}})")),
+            (
+                explicit.as_str(),
+                "(window: entity, key: u16) -> bool",
+                format!("{name}(${{1:window}}, ${{2:key}})"),
+            ),
         ] {
             let item = overloads.next().unwrap();
             assert_eq!(item.label, label);
-            assert_eq!(item.label_details.as_ref().unwrap().detail.as_deref(), Some(detail));
+            assert_eq!(
+                item.label_details.as_ref().unwrap().detail.as_deref(),
+                Some(detail)
+            );
             assert_eq!(edit(item, label).new_text, insert);
         }
         assert_eq!(items[0].label, name);
     }
     // A source declaration shadows the engine function.
     assert_eq!(
-        top("fn key_down(window: entity) -> bool { return false; }\nsystem Input { if key_d§ {} }", 1),
+        top(
+            "fn key_down(window: entity) -> bool { return false; }\nsystem Input { if key_d§ {} }",
+            1
+        ),
         ["key_down"],
     );
 
@@ -220,10 +342,16 @@ fn keyboard_completion_prefers_the_primary_window() {
     let ix = index::build(None, text, None);
     for (argument, label) in [
         ("Key.Up)", "fn key_down(key: u16) -> bool"),
-        ("screen, Key.Up)", "fn key_down(window: entity, key: u16) -> bool"),
+        (
+            "screen, Key.Up)",
+            "fn key_down(window: entity, key: u16) -> bool",
+        ),
     ] {
         let offset = text.find(argument).unwrap() as u32;
-        assert_eq!(hints::signature_help(&ix, text, offset).unwrap().label, label);
+        assert_eq!(
+            hints::signature_help(&ix, text, offset).unwrap().label,
+            label
+        );
     }
 }
 
@@ -235,10 +363,23 @@ fn semantic_tokens_and_hints_follow_name_resolution() {
     let legend = tokens::legend();
     let kinds: Vec<(&str, u32)> = tokens::encode(&ix, text, &lines, None)
         .iter()
-        .map(|t| (legend.token_types[t.token_type as usize].as_str(), t.token_modifiers_bitset))
+        .map(|t| {
+            (
+                legend.token_types[t.token_type as usize].as_str(),
+                t.token_modifiers_bitset,
+            )
+        })
         .collect();
     // `limit` (declaration, readonly, static), `A`, `n` (declaration, readonly), `limit`.
-    assert_eq!(kinds, [("variable", 0b111), ("method", 0b1), ("variable", 0b11), ("variable", 0b110)]);
+    assert_eq!(
+        kinds,
+        [
+            ("variable", 0b111),
+            ("method", 0b1),
+            ("variable", 0b11),
+            ("variable", 0b110)
+        ]
+    );
 
     // Engine calls are default-library functions; only source bindings get hints.
     let demo = include_str!("../../examples/cube-demo.ecs");
@@ -247,31 +388,52 @@ fn semantic_tokens_and_hints_follow_name_resolution() {
     let lines = Lines::new(&text, Encoding::Utf16);
     let uri = "file:///cube-demo.ecs".parse().unwrap();
     let diagnostics = diagnostics::convert(&uri, &text, &lines, &ix, &diagnostics::compile(&text));
-    let unused: Vec<_> = diagnostics.iter().filter(|d| d.message.contains("`button` is never used")).collect();
+    let unused: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.message.contains("`button` is never used"))
+        .collect();
     assert_eq!(unused.len(), 1);
     let button = text.rfind("button").unwrap() as u32;
-    assert_eq!(unused[0].range, lines.range(&text, Span::new(button, button + 6)));
+    assert_eq!(
+        unused[0].range,
+        lines.range(&text, Span::new(button, button + 6))
+    );
     assert!(diagnostics.iter().all(|d| d.range.start.line > 0));
 
     let mut at = Position::default();
     let mut calls = Vec::new();
     for token in tokens::encode(&ix, &text, &lines, None) {
         at.line += token.delta_line;
-        at.character = if token.delta_line == 0 { at.character + token.delta_start } else { token.delta_start };
+        at.character = if token.delta_line == 0 {
+            at.character + token.delta_start
+        } else {
+            token.delta_start
+        };
         assert!(at.line > 0);
         let start = lines.offset(&text, at) as usize;
         let name = &text[start..start + token.length as usize];
         if matches!(name, "rotation_euler" | "key_down") {
-            assert_eq!(tokens::TYPES[token.token_type as usize], lsp_types::SemanticTokenType::FUNCTION);
+            assert_eq!(
+                tokens::TYPES[token.token_type as usize],
+                lsp_types::SemanticTokenType::FUNCTION
+            );
             assert_eq!(token.token_modifiers_bitset, 0b1000);
             calls.push(name);
         }
     }
     for name in ["rotation_euler", "key_down"] {
-        assert_eq!(calls.iter().filter(|&&call| call == name).count(), text.matches(&format!("{name}(")).count());
+        assert_eq!(
+            calls.iter().filter(|&&call| call == name).count(),
+            text.matches(&format!("{name}(")).count()
+        );
     }
     let rotate = text.find("rotation_euler").unwrap() as u32;
-    assert!(hover::hover(&ix, &text, rotate).unwrap().markdown.contains("fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat"));
+    assert!(
+        hover::hover(&ix, &text, rotate)
+            .unwrap()
+            .markdown
+            .contains("fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat")
+    );
     assert!(nav::prepare_rename(&ix, rotate).is_none());
 }
 
@@ -280,7 +442,10 @@ fn line_index_round_trips_utf16_and_tracks_incremental_edits() {
     let text = "// é😀\nmut score = 1;\nsystem A { score += 1; }\n";
     let lines = Lines::new(text, Encoding::Utf16);
     // `é` is one UTF-16 unit and `😀` two: the line has 3 + 3 + 1 units.
-    assert_eq!(lines.position(text, text.find('\n').unwrap() as u32), Position::new(0, 6));
+    assert_eq!(
+        lines.position(text, text.find('\n').unwrap() as u32),
+        Position::new(0, 6)
+    );
     let offset = text.rfind("score").unwrap() as u32;
     let position = lines.position(text, offset);
     assert_eq!(position, Position::new(2, 11));
@@ -310,16 +475,30 @@ fn hover_rename_and_definitions_resolve_source_declarations() {
     let text = "// Health of an entity.\nstruct Health(value: u32 = 100)\nmut ratio = 1.5f32;\nsystem A { ratio += 1.0; }\n";
     let ix = index::build(None, text, None);
     let declaration = hover::hover(&ix, text, text.find("Health(").unwrap() as u32).unwrap();
-    assert!(declaration.markdown.contains("struct Health(value: u32 = 100)"));
+    assert!(
+        declaration
+            .markdown
+            .contains("struct Health(value: u32 = 100)")
+    );
     assert!(declaration.markdown.contains("Health of an entity."));
     let global = hover::hover(&ix, text, text.rfind("ratio").unwrap() as u32).unwrap();
-    assert!(global.markdown.contains("mut ratio: f32"), "{}", global.markdown);
+    assert!(
+        global.markdown.contains("mut ratio: f32"),
+        "{}",
+        global.markdown
+    );
 
     let text = "struct Health(value: u32)\nevent Hit(damage: u32)\nsystem A { for hp: Health { hp.value += 1; } }\n";
     let ix = index::build(None, text, None);
     let at = text.find("Health").unwrap() as u32;
-    assert!(matches!(nav::rename(&ix, at, "Hit"), Err(nav::RenameError::Conflict(_))));
-    assert!(matches!(nav::rename(&ix, at, "system"), Err(nav::RenameError::Invalid(_))));
+    assert!(matches!(
+        nav::rename(&ix, at, "Hit"),
+        Err(nav::RenameError::Conflict(_))
+    ));
+    assert!(matches!(
+        nav::rename(&ix, at, "system"),
+        Err(nav::RenameError::Invalid(_))
+    ));
     let spans = nav::rename(&ix, at, "Life").ok().unwrap();
     let renamed: Vec<&str> = spans.iter().map(|&s| text_at(text, s)).collect();
     assert_eq!(renamed, ["Health", "Health"]);
@@ -334,10 +513,17 @@ prefab Panel(span: u32 = 3) {
 panel : Panel(span: 4) { width: 5 }
 ";
     let ix = index::build(None, text, None);
-    for (usage, declaration, uses) in [("span: 4", "span: u32", 3), ("width: 5", "width\n", 2), ("span}", "span: u32", 3)] {
+    for (usage, declaration, uses) in [
+        ("span: 4", "span: u32", 3),
+        ("width: 5", "width\n", 2),
+        ("span}", "span: u32", 3),
+    ] {
         let start = text.find(usage).unwrap() as u32;
         let expected = text.find(declaration).unwrap() as u32;
-        assert!(matches!(nav::definition(&ix, start), Some(Destination::Source(span)) if span.start == expected), "{usage}");
+        assert!(
+            matches!(nav::definition(&ix, start), Some(Destination::Source(span)) if span.start == expected),
+            "{usage}"
+        );
         assert_eq!(nav::occurrences(&ix, start).len(), uses, "{usage}");
     }
 }
@@ -349,20 +535,38 @@ fn formatting_reindents_by_bracket_depth_and_keeps_strings() {
     for (span, new) in actions::format(text, "    ").into_iter().rev() {
         formatted.replace_range(span.start as usize..span.end as usize, &new);
     }
-    assert_eq!(formatted, "system A {\n    let s = \"a\n   b\";\n    if true {\n        /* x\n  y */ print(s); // a /*\n    }\n}\n");
+    assert_eq!(
+        formatted,
+        "system A {\n    let s = \"a\n   b\";\n    if true {\n        /* x\n  y */ print(s); // a /*\n    }\n}\n"
+    );
 }
 
 #[test]
 fn diagnostics_keep_compiler_codes_and_quick_fixes_suggest_names() {
     let text = "system A {\n    let x = missing;\n}\n";
-    let error = diagnostics::compile(text).into_iter().find(|d| d.code == "E302").expect("unknown name");
-    assert_eq!(&text[error.primary.start as usize..error.primary.end as usize], "missing");
+    let error = diagnostics::compile(text)
+        .into_iter()
+        .find(|d| d.code == "E302")
+        .expect("unknown name");
+    assert_eq!(
+        &text[error.primary.start as usize..error.primary.end as usize],
+        "missing"
+    );
 
     let text = "fn f(hp: u32, damage: u32) -> u32 {\n    return mni(hp, damage);\n}\n";
     let ix = index::build(None, text, None);
     let at = text.find("mni").unwrap() as u32;
-    let titles: Vec<String> = actions::fixes(&ix, text, Span::new(at, at + 3)).into_iter().map(|f| f.title).collect();
-    assert_eq!(titles, ["Replace with `min`", "Declare `fn mni(hp: u32, damage: u32)`"]);
+    let titles: Vec<String> = actions::fixes(&ix, text, Span::new(at, at + 3))
+        .into_iter()
+        .map(|f| f.title)
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Replace with `min`",
+            "Declare `fn mni(hp: u32, damage: u32)`"
+        ]
+    );
 }
 
 #[test]
@@ -421,8 +625,14 @@ fn settings_completion_uses_concrete_slot_and_event_types() {
         assert!(items.iter().any(|i| i.label == expected), "{path}");
         assert!(!items.iter().any(|i| i.label == excluded), "{path}");
     }
-    let tween = format!("{settings}\nsystem Flash {{ tween(app.screen.body.main.status.footer.damage[UiForeground].§); }}");
-    assert!(source_completions(&tween, true).iter().any(|i| i.label == "color"));
+    let tween = format!(
+        "{settings}\nsystem Flash {{ tween(app.screen.body.main.status.footer.damage[UiForeground].§); }}"
+    );
+    assert!(
+        source_completions(&tween, true)
+            .iter()
+            .any(|i| i.label == "color")
+    );
     for (fragment, replacement, expected) in [
         ("on Activate(action)", "on §(action)", "Activate"),
         ("on Activate(action)", "on §(action)", "HoverEnter"),
@@ -453,25 +663,58 @@ fn animation_completion_during_editing() {
     for (case, expected, excluded) in [
         ("ani§", "animation", ""),
         ("system S { twe§ }", "tween", ""),
-        ("animation Fade { parallel { § } }","keyframes","system"),
-        ("animation Fade { tween § }","Stats","WindowInput"),
-        ("animation Fade { tween Stats.offset.§ }","x","offset"),
-        ("animation Fade { tween Stats.offset.x to 4 over 1s ease § }","Bounce","wait"),
-        ("animation Fade { keyframes Stats.offset.x { 0ms: 1 ease § } }","cubic","parallel"),
-        ("system S { tween(actor[§", "Stats","WindowSize"),
-        ("system S { tween(actor[Stats].offset.§", "x","offset"),
-        ("system S { tween(actor[Stats].offset, to: Vec3 {1,2,3}, §", "over","to"),
-        ("system S { tween(actor[Stats].offset, ease: §", "EaseOut","to"),
-        ("system S { tween(actor[Stats].offset.x, using: §", "mixValue","wrongMix"),
-        ("system S { play(actor, §); }","Pulse","Stats"),
-        ("system S { for id: entity, Stats { tween(§); } }","id","Pulse"),
+        ("animation Fade { parallel { § } }", "keyframes", "system"),
+        ("animation Fade { tween § }", "Stats", "WindowInput"),
+        ("animation Fade { tween Stats.offset.§ }", "x", "offset"),
+        (
+            "animation Fade { tween Stats.offset.x to 4 over 1s ease § }",
+            "Bounce",
+            "wait",
+        ),
+        (
+            "animation Fade { keyframes Stats.offset.x { 0ms: 1 ease § } }",
+            "cubic",
+            "parallel",
+        ),
+        ("system S { tween(actor[§", "Stats", "WindowSize"),
+        ("system S { tween(actor[Stats].offset.§", "x", "offset"),
+        (
+            "system S { tween(actor[Stats].offset, to: Vec3 {1,2,3}, §",
+            "over",
+            "to",
+        ),
+        (
+            "system S { tween(actor[Stats].offset, ease: §",
+            "EaseOut",
+            "to",
+        ),
+        (
+            "system S { tween(actor[Stats].offset.x, using: §",
+            "mixValue",
+            "wrongMix",
+        ),
+        ("system S { play(actor, §); }", "Pulse", "Stats"),
+        (
+            "system S { for id: entity, Stats { tween(§); } }",
+            "id",
+            "Pulse",
+        ),
     ] {
-        let src = format!("use engine; struct Stats(offset: Vec3) actor {{ Stats: {{{{0,0,0}}}} }}
+        let src = format!(
+            "use engine; struct Stats(offset: Vec3) actor {{ Stats: {{{{0,0,0}}}} }}
             const fn mixValue(a: f32, b: f32, t: f32) -> f32 {{ return a; }}
             const fn wrongMix(a: u32, b: u32, t: f32) -> u32 {{ return a; }}
-            animation Pulse {{ wait 1s }} {case}");
-        let names: Vec<_> = source_completions(&src,true).into_iter().map(|i|i.label).collect();
-        assert!(names.iter().any(|n| n==expected) && !names.iter().any(|n|n==excluded),"{case} expected {expected}, got {:?}", &names[..names.len().min(12)]);
+            animation Pulse {{ wait 1s }} {case}"
+        );
+        let names: Vec<_> = source_completions(&src, true)
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(
+            names.iter().any(|n| n == expected) && !names.iter().any(|n| n == excluded),
+            "{case} expected {expected}, got {:?}",
+            &names[..names.len().min(12)]
+        );
     }
 }
 
@@ -480,28 +723,42 @@ fn animation_references_keep_the_source_paths() {
     let source = "use engine; struct Stats(level: f32) actor { Stats: {1} }
         animation Pulse { keyframes Stats.level { 0ms: 0, 100ms: 1 } }
         system S { play(actor, Pulse); tween(actor[Stats].level, to: 4, over: 1s); }";
-    let ix = index::build(None,source,None);
-    for (word,count) in [("level",3),("Pulse",2)] {
+    let ix = index::build(None, source, None);
+    for (word, count) in [("level", 3), ("Pulse", 2)] {
         let at = source.rfind(word).unwrap() as u32;
-        assert_eq!(nav::occurrences(&ix,at).len(),count,"{word}");
-        assert!(hover::hover(&ix,source,at).unwrap().markdown.contains(word));
+        assert_eq!(nav::occurrences(&ix, at).len(), count, "{word}");
+        assert!(
+            hover::hover(&ix, source, at)
+                .unwrap()
+                .markdown
+                .contains(word)
+        );
     }
     let at = source.rfind("Pulse").unwrap() as u32;
-    assert!(hover::hover(&ix,source,at).unwrap().markdown.contains("animation Pulse"));
+    assert!(
+        hover::hover(&ix, source, at)
+            .unwrap()
+            .markdown
+            .contains("animation Pulse")
+    );
 }
 
 #[test]
 fn animation_signatures_follow_named_arguments() {
     for (call, active, expected) in [
-        ("tween(actor[Transform3d].position, ease: ",3,"to: Vec3"),
-        ("tween(actor[Transform3d].position.y, delay: 10ms, ",1,"to: f32"),
-        ("play(actor, ",1,"clip: animation"),
+        ("tween(actor[Transform3d].position, ease: ", 3, "to: Vec3"),
+        (
+            "tween(actor[Transform3d].position.y, delay: 10ms, ",
+            1,
+            "to: f32",
+        ),
+        ("play(actor, ", 1, "clip: animation"),
     ] {
         let source = format!("use engine; actor : Cube {{}} system S {{ {call}");
-        let ix = index::build(None,&source,None);
-        let sig = hints::signature_help(&ix,&source,source.len() as u32).unwrap();
-        assert_eq!(sig.active,active);
-        assert!(sig.label.contains(expected),"{}",sig.label);
+        let ix = index::build(None, &source, None);
+        let sig = hints::signature_help(&ix, &source, source.len() as u32).unwrap();
+        assert_eq!(sig.active, active);
+        assert!(sig.label.contains(expected), "{}", sig.label);
     }
 }
 
@@ -509,15 +766,27 @@ fn animation_signatures_follow_named_arguments() {
 fn animation_edits_replace_partial_names_and_preserve_delimiters() {
     for (tail, label, expected) in [
         ("tween(actor[Tra§", "Transform3d", "Transform3d]"),
-        ("tween(actor[Tra§nsform3d].position, to: v, over: 1s);", "Transform3d", "Transform3d"),
-        ("tween(actor[Transform3d].position, ea§: Linear);", "ease", "ease"),
+        (
+            "tween(actor[Tra§nsform3d].position, to: v, over: 1s);",
+            "Transform3d",
+            "Transform3d",
+        ),
+        (
+            "tween(actor[Transform3d].position, ea§: Linear);",
+            "ease",
+            "ease",
+        ),
         ("tween(actor[Color], to: §", "#ffffff", "#ffffff"),
-        ("tween(actor[Color], ease: cu§", "cubic", "cubic(${1:0.1}, ${2:0.9})"),
+        (
+            "tween(actor[Color], ease: cu§",
+            "cubic",
+            "cubic(${1:0.1}, ${2:0.9})",
+        ),
     ] {
         let case = format!("use engine; actor : Cube {{}} system Test {{ {tail}");
-        let items = source_completions(&case,true);
-        let item = items.iter().find(|i|i.label==label).expect(tail);
-        assert_eq!(edit(item,tail).new_text,expected,"{tail}");
+        let items = source_completions(&case, true);
+        let item = items.iter().find(|i| i.label == label).expect(tail);
+        assert_eq!(edit(item, tail).new_text, expected, "{tail}");
     }
 }
 
@@ -532,8 +801,14 @@ fn play_completion_shows_compiled_timeline() {
             }
         }
         system S { play(actor, P§); }";
-    let items = source_completions(source,true);
-    let clip = items.iter().find(|i|i.label=="Pulse").unwrap();
-    let detail = clip.label_details.as_ref().unwrap().detail.as_ref().unwrap();
-    assert!(detail.contains("450ms · 2 tracks"),"{detail}");
+    let items = source_completions(source, true);
+    let clip = items.iter().find(|i| i.label == "Pulse").unwrap();
+    let detail = clip
+        .label_details
+        .as_ref()
+        .unwrap()
+        .detail
+        .as_ref()
+        .unwrap();
+    assert!(detail.contains("450ms · 2 tracks"), "{detail}");
 }

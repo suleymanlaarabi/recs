@@ -54,7 +54,10 @@ impl Lines {
     }
 
     pub fn range(&self, text: &str, span: Span) -> Range {
-        Range::new(self.position(text, span.start), self.position(text, span.end))
+        Range::new(
+            self.position(text, span.start),
+            self.position(text, span.end),
+        )
     }
 
     pub fn offset(&self, text: &str, position: Position) -> u32 {
@@ -105,7 +108,9 @@ impl Lines {
                 *offset = (i64::from(*offset) + delta) as u32;
             }
         }
-        let inserted = new.bytes().enumerate()
+        let inserted = new
+            .bytes()
+            .enumerate()
             .filter(|&(_, byte)| byte == b'\n')
             .map(|(index, _)| start + index as u32 + 1);
         if first != last || new.contains('\n') {

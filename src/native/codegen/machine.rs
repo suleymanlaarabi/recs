@@ -36,8 +36,7 @@ pub(super) fn report(bytes: &[u8], inline: &[bool]) -> Option<String> {
     for (&address, &(name, size)) in &symbols {
         if size == 0
             || !(function(name).is_some_and(|id| id < inline.len())
-                || name.starts_with("recs_rows_")
-                || name.starts_with("recs_fused_"))
+                || name.starts_with("recs_rows_"))
         {
             continue;
         }

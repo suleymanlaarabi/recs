@@ -279,18 +279,8 @@ pub(super) struct Row<'a> {
     pub id: DeclId,
     pub template: DeclId,
     pub entries: Range<u32>,
-    pub repeat: Option<Repeat>,
     batch: Option<&'a Batch>,
     copy: usize,
-}
-
-/// Position of a row inside a retained batch: copy `copy` of batch `batch`,
-/// whose copies are `period` world slots apart.
-#[derive(Clone, Copy)]
-pub(super) struct Repeat {
-    pub batch: usize,
-    pub copy: u32,
-    pub period: u32,
 }
 
 impl Row<'_> {
@@ -395,11 +385,11 @@ impl ecs::Module<'_> {
                     index = b.retained[0];
                 }
                 let template = DeclId::from_index(index);
-                let (number, batch) = batches
+                let batch = batches
                     .peek()
                     .copied()
                     .filter(|(_, b)| b.templates.contains(&index))
-                    .unzip();
+                    .map(|(_, b)| b);
                 let row = Row {
                     id: if copy == 0 {
                         template
@@ -408,11 +398,6 @@ impl ecs::Module<'_> {
                     },
                     template,
                     entries: hir.declarations[index].initial_entries.clone(),
-                    repeat: batch.zip(number).map(|(b, batch)| Repeat {
-                        batch,
-                        copy: copy as u32,
-                        period: b.retained.len() as u32,
-                    }),
                     batch: batch.filter(|_| copy != 0),
                     copy,
                 };

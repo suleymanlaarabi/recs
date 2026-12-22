@@ -41,7 +41,10 @@ fn similar(ix: &Index, reference: &Ref, name: &str) -> Vec<String> {
     let accepts = |kind: DefKind| match reference.want {
         Want::Value => kind.is_value() || kind == DefKind::State,
         Want::Function => kind == DefKind::Function,
-        Want::Type => matches!(kind, DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection),
+        Want::Type => matches!(
+            kind,
+            DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection
+        ),
         Want::Component => matches!(kind, DefKind::Struct | DefKind::Tag | DefKind::Projection),
         Want::Relation => kind == DefKind::Relation,
         Want::Event => kind == DefKind::Event,
@@ -71,7 +74,8 @@ fn similar(ix: &Index, reference: &Ref, name: &str) -> Vec<String> {
     }
     if matches!(reference.want, Want::Value | Want::Function) {
         for local in &ix.locals {
-            if local.scope.contains(reference.span.start) && local.span.end <= reference.span.start {
+            if local.scope.contains(reference.span.start) && local.span.end <= reference.span.start
+            {
                 consider(&local.name);
             }
         }
@@ -129,7 +133,9 @@ fn declare(ix: &Index, text: &str, reference: &Ref, name: &str) -> Vec<Fix> {
             declarations.push((format!("tag {name}()"), DefKind::Tag));
             declarations.push((format!("struct {name}(value: f32)"), DefKind::Struct));
         }
-        Want::Type if starts_upper => declarations.push((format!("struct {name}(value: f32)"), DefKind::Struct)),
+        Want::Type if starts_upper => {
+            declarations.push((format!("struct {name}(value: f32)"), DefKind::Struct))
+        }
         Want::Relation => declarations.push((format!("relation {name}()"), DefKind::Relation)),
         Want::Event => {
             let fields = event_fields(ix, text, reference);
@@ -153,7 +159,12 @@ fn declare(ix: &Index, text: &str, reference: &Ref, name: &str) -> Vec<Fix> {
         .into_iter()
         .map(|(declaration, kind)| {
             let (at, prefix, suffix) = insertion_point(ix, text, kind);
-            let first_line = declaration.lines().next().unwrap_or("").trim_end_matches(" {").to_owned();
+            let first_line = declaration
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(" {")
+                .to_owned();
             Fix {
                 title: format!("Declare `{first_line}`"),
                 edits: vec![(Span::new(at, at), format!("{prefix}{declaration}{suffix}"))],
@@ -164,8 +175,12 @@ fn declare(ix: &Index, text: &str, reference: &Ref, name: &str) -> Vec<Fix> {
 }
 
 fn is_global_context(ix: &Index, reference: &Ref) -> bool {
-    ix.def_at(reference.span.start)
-        .is_some_and(|d| matches!(ix.def(d).kind, DefKind::System | DefKind::Handler | DefKind::Function | DefKind::Derive))
+    ix.def_at(reference.span.start).is_some_and(|d| {
+        matches!(
+            ix.def(d).kind,
+            DefKind::System | DefKind::Handler | DefKind::Function | DefKind::Derive
+        )
+    })
 }
 
 /// `name: type` fields inferred from the arguments of `emit Name(...)`.
@@ -221,9 +236,16 @@ fn push_field(ix: &Index, text: &str, span: Span, fields: &mut Vec<String>, inde
             _ => Type::Error,
         };
     }
-    let ty = if ty == Type::Error { "i32".to_owned() } else { ix.display(ty) };
+    let ty = if ty == Type::Error {
+        "i32".to_owned()
+    } else {
+        ix.display(ty)
+    };
     let last = trimmed.rsplit(['.', ' ']).next().unwrap_or("");
-    let name = if crate::model::primitive(last).is_none() && last.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && last.starts_with(|c: char| c.is_ascii_lowercase()) {
+    let name = if crate::model::primitive(last).is_none()
+        && last.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && last.starts_with(|c: char| c.is_ascii_lowercase())
+    {
         last.to_owned()
     } else {
         format!("value{index}")
@@ -234,17 +256,30 @@ fn push_field(ix: &Index, text: &str, span: Span, fields: &mut Vec<String>, inde
 
 /// After the last declaration of the same kind, else before the first system.
 fn insertion_point(ix: &Index, text: &str, kind: DefKind) -> (u32, &'static str, &'static str) {
-    if let Some((_, last)) = ix.source_declarations().filter(|(_, d)| d.kind == kind).last() {
+    if let Some((_, last)) = ix
+        .source_declarations()
+        .filter(|(_, d)| d.kind == kind)
+        .last()
+    {
         return (line_end(text, last.full.end), "\n", "");
     }
     let order = |k: DefKind| match k {
-        DefKind::Struct | DefKind::Tag | DefKind::Relation | DefKind::Event | DefKind::State | DefKind::Phase => 0,
+        DefKind::Struct
+        | DefKind::Tag
+        | DefKind::Relation
+        | DefKind::Event
+        | DefKind::State
+        | DefKind::Phase => 0,
         DefKind::Const | DefKind::Mut | DefKind::Derive | DefKind::Projection | DefKind::Query => 1,
         DefKind::Prefab | DefKind::Entity => 2,
         _ => 3,
     };
     let rank = order(kind);
-    if let Some((_, before)) = ix.source_declarations().filter(|(_, d)| order(d.kind) <= rank).last() {
+    if let Some((_, before)) = ix
+        .source_declarations()
+        .filter(|(_, d)| order(d.kind) <= rank)
+        .last()
+    {
         return (line_end(text, before.full.end), "\n", "");
     }
     match ix.source_declarations().next() {
@@ -254,7 +289,9 @@ fn insertion_point(ix: &Index, text: &str, kind: DefKind) -> (u32, &'static str,
 }
 
 fn line_end(text: &str, offset: u32) -> u32 {
-    text[offset as usize..].find('\n').map_or(text.len() as u32, |i| offset + i as u32)
+    text[offset as usize..]
+        .find('\n')
+        .map_or(text.len() as u32, |i| offset + i as u32)
 }
 
 /// Re-indent lines by bracket depth and trim trailing whitespace. Text inside
@@ -281,7 +318,10 @@ pub fn format(text: &str, indent: &str) -> Vec<(Span, String)> {
             token += 1;
         }
         let trimmed_end = content.trim_end();
-        let trailing = Span::new((start + trimmed_end.len()) as u32, (start + content.len()) as u32);
+        let trailing = Span::new(
+            (start + trimmed_end.len()) as u32,
+            (start + content.len()) as u32,
+        );
         if !trailing.is_empty() && !opaque(text, &tokens, trailing.start as usize) {
             edits.push((trailing, String::new()));
         }

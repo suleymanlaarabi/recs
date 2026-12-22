@@ -72,7 +72,11 @@ pub enum Type {
 
 impl Type {
     pub(crate) fn is_formattable(self) -> bool {
-        self.is_numeric() || matches!(self, Self::Bool | Self::String | Self::Enum(_) | Self::Entity)
+        self.is_numeric()
+            || matches!(
+                self,
+                Self::Bool | Self::String | Self::Enum(_) | Self::Entity
+            )
     }
 
     pub(crate) fn is_numeric(self) -> bool {

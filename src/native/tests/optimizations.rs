@@ -2,7 +2,7 @@ use super::*;
 use crate::native::oracle::host::Time;
 
 #[test]
-fn fused_kernels_keep_both_query_domains_and_split_only_field_accesses() {
+fn consecutive_systems_keep_both_query_domains() {
     let mut text = r#"
 struct Position(x: f64, unused: string = "cold position field", padding: f64 = 0.0)
 struct Velocity(x: f64, y: f64, z: f64)
@@ -26,10 +26,9 @@ system Finish in Shutdown {
         writeln!(text, "row{row}: Both {{}}").unwrap();
     }
 
-    // Both paths must agree with the reference. The second program requires
-    // the complete Position value and has an observable publication boundary.
-    for (text, optimized, expected) in [
-        (text.clone(), true, "966 202\n"),
+    // The second program has an observable publication boundary.
+    for (text, expected) in [
+        (text.clone(), "966 202\n"),
         (
             text.replace(
                 "system Integrate after Accelerate",
@@ -39,7 +38,6 @@ system Finish in Shutdown {
                 "mut total = 0.0;",
                 "if let p = positionOnly[Position] { let whole = copy(p); println(whole.unused); }\n    mut total = 0.0;",
             ),
-            false,
             "||cold position field\n966 202\n",
         ),
     ] {
@@ -52,11 +50,6 @@ system Finish in Shutdown {
         for output in run_llvm(&text, &["--ticks", "2"]) {
             assert_eq!(success(output), machine.stdout.as_bytes());
         }
-        let code = unoptimized(&source);
-        assert_eq!(code.contains("recs_fused_"), optimized);
-        assert_eq!(code.contains("cold position field"), !optimized);
-        assert!(code.contains("_field_"));
-
     }
 }
 
@@ -97,15 +90,6 @@ system Change after Show {
         .unwrap_err();
     assert_eq!(machine.stdout, "true\n0 1\n2 3\n1 2\n");
 
-    let low = lower::lower(&module).unwrap();
-    assert_eq!(
-        low.world_use
-            .scans
-            .iter()
-            .filter(|s| s.cardinality.is_some())
-            .count(),
-        1
-    );
     for output in run_llvm(source.text(), &["--ticks", "4"]) {
         assert_eq!(output.stdout, machine.stdout.as_bytes());
         assert_fault(&source, &fault, output);
@@ -272,7 +256,7 @@ system Finish when Mode.Third after Continue { println("done"); }
 }
 
 #[test]
-fn projection_publication_visits_only_proved_writer_rows_after_initialization() {
+fn projection_publication_reports_only_changed_rows() {
     let mut text = r#"
 struct Price(value: i32 = 1)
 prefab Shop { Price }
@@ -310,16 +294,6 @@ system Read after UpdatePrice {
         .run(&module, Time::Finite(3), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "66/66\n2/9\n0/0\n");
-    let code = unoptimized(&source);
-    let writers = lower::lower(&module).unwrap();
-    assert!(
-        writers
-            .host
-            .static_projection_changes
-            .values()
-            .any(|rows| rows.as_slice() == [0, 1])
-    );
-    assert!(code.contains("@recs_projection_writers_"));
     for output in run_llvm(source.text(), &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
@@ -354,22 +328,13 @@ system Step {
         .run(&module, Time::Finite(3), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
-    let code = unoptimized(&source);
-    let body = code
-        .split("define internal void @f6(")
-        .nth(1)
-        .unwrap()
-        .split("\n}")
-        .next()
-        .unwrap();
-    assert_eq!(body.matches("call ptr @recs_live_slot(").count(), 1);
     for output in run_llvm(source.text(), &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
     }
 }
 
 #[test]
-fn immutable_search_preserves_first_match_and_split_point_writes() {
+fn immutable_search_preserves_first_match_and_point_writes() {
     let source = source(
         r#"
 struct Cell(x: i32, z: i32)
@@ -396,9 +361,6 @@ system Count {
         .run(&module, Time::Finite(1), 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, "6\n781\n");
-    let code = unoptimized(&source);
-    assert!(code.contains("_slots"));
-    assert!(!code.contains("unused payload"));
     let output =
         super::super::codegen::run_source(source.text(), Optimization::O3, &["--ticks", "1"], None);
     assert_eq!(success(output), machine.stdout.as_bytes());
@@ -814,7 +776,7 @@ system Check {
 }
 
 #[test]
-fn system_graph_separates_domains_fields_and_transitive_effects() {
+fn row_kernels_follow_filters_and_transitive_reads() {
     let text = r#"
 struct Pos(x: f32, y: f32)
 tag Blue()
@@ -834,21 +796,13 @@ system Show in Shutdown {
     println(sum);
 }
 "#;
-    let (_, hir) = lowered(text);
-    let module = ecs::Module::from_hir(&hir);
-    let low = lower::lower(&module).unwrap();
-    let graph = low.execution.systems.values().next().unwrap();
-    assert_eq!(graph.roots, 7, "{graph:?}");
-    assert_eq!(graph.tasks[3].predecessors, 7);
-    assert_eq!(graph.tasks[4].predecessors, 8);
-    assert!(unoptimized(&source(text)).contains("call i32 @recs_parallel_systems"));
     for output in run_llvm(text, &["--ticks", "2"]) {
         assert_eq!(success(output), b"3584\n");
     }
 }
 
 #[test]
-fn system_graph_shares_parallel_ranges_and_joins_before_publication() {
+fn parallel_ranges_join_before_publication() {
     let text = r#"
 mut xs: Buffer<f32> = [];
 mut ys: Buffer<f32> = [];
@@ -865,56 +819,8 @@ system Show in Shutdown {
     println(sum);
 }
 "#;
-    assert!(unoptimized(&source(text)).contains("call i32 @recs_parallel_systems"));
     for output in run_llvm(text, &["--ticks", "16"]) {
         assert_eq!(success(output), b"196608\n");
-    }
-}
-
-#[test]
-fn system_graph_keeps_conflicts_and_publication_boundaries() {
-    let text = r#"
-struct Pos(x: f32, y: f32)
-prefab Row { Pos: {0, 0} }
-for i in 0..512 { Row {} }
-fn add(x: &mut f32) { x += 1; }
-system X { for p: Pos { add(&mut p.x); } }
-system Y { for p: Pos { add(&mut p.y); } }
-system XAgain { for p: Pos { add(&mut p.x); } }
-system Fence { print("|"); }
-system Finish { for p: Pos { add(&mut p.x); } }
-"#;
-    let (_, hir) = lowered(text);
-    let module = ecs::Module::from_hir(&hir);
-    let low = lower::lower(&module).unwrap();
-    let graph = low.execution.systems.values().next().unwrap();
-    assert_eq!(graph.tasks.len(), 3);
-    assert_eq!(graph.roots, 3);
-    assert_eq!(graph.tasks[2].predecessors, 1);
-    let ordered = text
-        .replace("system Y {", "system Y after X {")
-        .replace("system XAgain {", "system XAgain after Y {");
-    assert!(!unoptimized(&source(&ordered)).contains("recs_parallel_systems"));
-}
-
-#[test]
-fn system_graph_separates_buffer_fields_and_clipped_ranges() {
-    let text = r#"
-struct Pair(x: f32, y: f32)
-mut xs: Buffer<Pair> = [];
-system Init in Startup { while xs.count < 4096 { xs.push(Pair {0,0}); } }
-system X { parallel for i in 0..min(xs.count,2048u32) { xs[i].x += 1; } }
-system Y { parallel for i in 2048u32..xs.count { xs[i].x += 2; } }
-system Show in Shutdown { println(xs[0].x + xs[4095].x + xs[4095].y); }
-"#;
-    let overlap = text.replace("2048u32..", "2047u32..");
-    let fields = overlap.replace("xs[i].x += 2", "xs[i].y += 2");
-    let dispatched = |s: &str| unoptimized(&source(s)).contains("call i32 @recs_parallel_systems");
-    assert!(dispatched(text));
-    assert!(!dispatched(&overlap));
-    assert!(dispatched(&fields));
-    for output in run_llvm(text, &["--ticks", "1"]) {
-        assert_eq!(success(output), b"3\n");
     }
 }
 
@@ -936,15 +842,14 @@ system Show in Shutdown {
 }
 "#;
     let ir = unoptimized(&source(text));
-    assert!(ir.contains("recs_fused_"));
-    assert!(ir.contains("recs_rows_") && ir.contains("_dynamic("));
+    assert!(ir.contains("recs_rows_"));
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(success(output), b"32772\n");
     }
 }
 
 #[test]
-fn system_graph_orders_writes_to_shared_relation_targets() {
+fn row_kernels_read_shared_relation_targets_in_order() {
     let text = r#"
 struct Signal(value: f32)
 struct Position(x: f32, y: f32)
@@ -961,12 +866,6 @@ system Show in Shutdown {
     println(sum);
 }
 "#;
-    let (_, hir) = lowered(text);
-    let ecs = ecs::Module::from_hir(&hir);
-    let module = lower::lower(&ecs).unwrap();
-    let graph = module.execution.systems.values().next().unwrap();
-    assert_eq!(graph.roots, 3);
-    assert_eq!(graph.tasks[2].predecessors, 3);
     for output in run_llvm(text, &["--ticks", "2"]) {
         assert_eq!(success(output), b"2048\n");
     }
@@ -994,8 +893,11 @@ system Show in Shutdown {
     let ir = crate::native::codegen::inspect_source(text, Optimization::O3);
     let kernel = ir.split("define internal void @recs_rows_").nth(1).unwrap();
     let kernel = kernel.split("\n}").next().unwrap();
-    assert!(kernel.contains("vector.body") && kernel.contains("select <"), "{kernel}");
-    assert!(ir.contains("call void @recs_parallel_rows"));
+    assert!(
+        kernel.contains("vector.body") && kernel.contains("select <"),
+        "{kernel}"
+    );
+    assert!(ir.contains("call void @recs_parallel_range"));
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(success(output), b"47500\n");
     }
@@ -1017,7 +919,12 @@ system Guarded when first < 1 { for c: Cell { c.value += first; } }
     let (_, hir) = lowered(text);
     let module = ecs::Module::from_hir(&hir);
     let low = lower::lower(&module).unwrap();
-    assert_eq!(low.execution.parallel.len(), 1, "{:?}", low.execution.parallel);
+    assert_eq!(
+        low.execution.parallel.len(),
+        1,
+        "{:?}",
+        low.execution.parallel
+    );
 }
 
 #[test]

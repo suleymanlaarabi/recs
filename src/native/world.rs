@@ -1,15 +1,8 @@
 //! Closed-world storage and binding plans. Only used columns reach C emission.
-mod cardinality;
-mod fields;
-mod identity;
 mod initial;
-mod lookup;
-mod small_scan;
 mod usage;
-pub(super) use identity::{Ranks, Segment, Shape};
 pub(super) use initial::Initial;
-pub(super) use small_scan::SmallScan;
-pub(super) use usage::{Availability, ColumnUse, Handles, QueryRows, Route, WorldUse};
+pub(super) use usage::{Availability, ColumnUse, Handles, WorldUse};
 
 use super::layout::{Error, Layouts};
 use crate::ir::{
@@ -54,8 +47,6 @@ pub(super) struct Table {
     pub signature: Vec<DeclId>,
     pub entities: Vec<DeclId>,
     pub columns: Vec<Column>,
-    /// Arithmetic row and slot mappings of the initial rows, unless irregular.
-    pub identity: Option<Vec<Segment>>,
 }
 
 impl Table {
@@ -81,24 +72,17 @@ pub(super) struct World {
     pub entities: Vec<DeclId>,
     pub locations: Vec<Option<Location>>,
     pub tables: Vec<Table>,
-    pub dynamic: bool,
 }
 
 impl World {
-    pub fn plan(
-        ecs: &super::ecs::Module<'_>,
-        layouts: &Layouts,
-        dynamic: bool,
-    ) -> Result<Self, Error> {
+    pub fn plan(ecs: &super::ecs::Module<'_>, layouts: &Layouts) -> Result<Self, Error> {
         let hir = ecs.hir;
         let mut world = Self {
             entities: Vec::with_capacity(ecs.world_slots() - hir.declarations.len()),
             locations: vec![None; ecs.world_slots()],
             tables: Vec::new(),
-            dynamic,
         };
         let mut archetypes = BTreeMap::new();
-        let mut identities: Vec<identity::Builder> = Vec::new();
         let mut entries = Vec::new();
         let mut signature = Vec::new();
         for instance in ecs.rows() {
@@ -163,10 +147,6 @@ impl World {
             };
             let storage = &mut world.tables[table];
             let row = storage.entities.len() as u32;
-            if identities.len() <= table {
-                identities.resize_with(table + 1, Default::default);
-            }
-            identities[table].push(row, slot, instance.repeat);
             storage.entities.push(id);
             world.entities.push(id);
             world.locations[index] = Some(Location {
@@ -174,10 +154,6 @@ impl World {
                 row,
                 index: slot,
             });
-        }
-        identities.resize_with(world.tables.len(), Default::default);
-        for (table, identity) in world.tables.iter_mut().zip(identities) {
-            table.identity = identity.finish();
         }
         for table in &world.tables {
             for column in &table.columns {
@@ -220,7 +196,6 @@ impl World {
             signature,
             entities: Vec::new(),
             columns,
-            identity: None,
         });
         table
     }

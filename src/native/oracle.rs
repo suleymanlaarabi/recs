@@ -58,12 +58,18 @@ impl Value {
 
     fn from_constant(value: Constant) -> Self {
         match value {
-            Constant::Simd4(lanes) => {
-                Self::Simd(lanes.into_iter().map(|x| Self::Scalar(Constant::F32(x))).collect())
-            }
-            Constant::Simd8(lanes) => {
-                Self::Simd(lanes.into_iter().map(|x| Self::Scalar(Constant::F32(x))).collect())
-            }
+            Constant::Simd4(lanes) => Self::Simd(
+                lanes
+                    .into_iter()
+                    .map(|x| Self::Scalar(Constant::F32(x)))
+                    .collect(),
+            ),
+            Constant::Simd8(lanes) => Self::Simd(
+                lanes
+                    .into_iter()
+                    .map(|x| Self::Scalar(Constant::F32(x)))
+                    .collect(),
+            ),
             other => Self::Scalar(other),
         }
     }
@@ -587,7 +593,8 @@ impl<'a> Machine<'a> {
                 } else if matches!(op, Builtin::Hash)
                     && let Value::Entity(handle) = args[0]
                 {
-                    let seed = (handle.0 as u32) ^ ((handle.0 >> 32) as u32).wrapping_mul(0x9e3779b1);
+                    let seed =
+                        (handle.0 as u32) ^ ((handle.0 >> 32) as u32).wrapping_mul(0x9e3779b1);
                     Value::Scalar(
                         numeric::builtin(
                             Builtin::Hash,

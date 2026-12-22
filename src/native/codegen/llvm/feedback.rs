@@ -23,15 +23,13 @@ impl Gen<'_> {
             self.global("recs_feedback_row", plog, None);
         }
         self.func("recs_feedback_write", BOOL, &[plog, PVOID, SIZE, BOOL], 0);
-        if module.world.dynamic {
-            self.func(
-                "recs_feedback_replaced_value",
-                BOOL,
-                &[plog, U64, U32, U64, PVOID, SIZE],
-                0,
-            );
-            self.global("recs_write_bindings", log, None);
-        }
+        self.func(
+            "recs_feedback_replaced_value",
+            BOOL,
+            &[plog, U64, U32, U64, PVOID, SIZE],
+            0,
+        );
+        self.global("recs_write_bindings", log, None);
         if self.has_composition_feedback() {
             let entry = self.struct_ty(
                 "recs_membership_pair_entry",
@@ -69,14 +67,7 @@ impl Gen<'_> {
     }
 
     pub(super) fn has_row_access_feedback(&self) -> bool {
-        self.module.world.dynamic
-            && !self.module.host.feedback.is_empty()
-            && self
-                .module
-                .world_use
-                .query_rows
-                .values()
-                .any(|plan| !plan.fixed)
+        !self.module.host.feedback.is_empty() && !self.module.world_use.query_rows.is_empty()
     }
 
     pub(super) fn has_composition_feedback(&self) -> bool {
@@ -127,20 +118,13 @@ impl Gen<'_> {
         if plan.feedback.is_empty() {
             return;
         }
-        let dynamic = module.world.dynamic;
-        if dynamic {
-            self.feedback_store_overlap();
-        }
+        self.feedback_store_overlap();
         let overlap = move |g: &mut Self, log: V, address: V, size: V, bound: V| {
-            if dynamic {
-                g.ternary(
-                    bound,
-                    |g| g.call("recs_feedback_store_overlap", &[log, address, size]),
-                    |g| g.call("recs_reads_overlap", &[log, address, size]),
-                )
-            } else {
-                g.call("recs_reads_overlap", &[log, address, size])
-            }
+            g.ternary(
+                bound,
+                |g| g.call("recs_feedback_store_overlap", &[log, address, size]),
+                |g| g.call("recs_reads_overlap", &[log, address, size]),
+            )
         };
         self.define(
             "recs_feedback_write",
@@ -413,16 +397,16 @@ impl Gen<'_> {
                     g.brk();
                 }
                 if g.has_row_access_feedback() {
-                    for (&query, plan) in &module.world_use.query_rows {
-                        if plan.fixed
-                            || (plan.tables.is_empty() && !module.commands.creates_tables())
+                    for (&query, &matched) in &module.world_use.query_rows {
+                        if module.world_use.query_matches[matched].tables.is_empty()
+                            && !module.commands.creates_tables()
                         {
                             continue;
                         }
                         for ordinal in [false, true] {
                             let id = module.scans.len() + 2 * query + usize::from(ordinal);
                             g.case(&s, id as i128);
-                            g.scope(|g| g.feedback_rows_test(plan, ordinal));
+                            g.scope(|g| g.feedback_rows_test(matched, ordinal));
                             g.brk();
                         }
                     }
@@ -492,17 +476,6 @@ impl Gen<'_> {
         }
     }
 
-    /// `if (!(table == a || table == b ...)) break;`
-    fn break_unless_tables(&mut self, change: V, tables: &[usize]) {
-        let table = self.load(self.arrow(change, "table"));
-        let mut any = self.bool(false);
-        for &id in tables {
-            let same = self.eq(table, self.u32(id as u64));
-            any = self.bor(any, same);
-        }
-        self.if_(self.not(any), |g| g.brk());
-    }
-
     fn all(&mut self, terms: &[V]) -> V {
         let mut all = self.bool(true);
         for &term in terms {
@@ -522,19 +495,15 @@ impl Gen<'_> {
         (vec![self.not(spawn)], vec![self.bor(alive, other)])
     }
 
-    fn feedback_rows_test(&mut self, plan: &crate::native::world::QueryRows, ordinal: bool) {
+    fn feedback_rows_test(&mut self, query: usize, ordinal: bool) {
         let change = self.get("change");
         let (mut before, mut after) = self.membership_bounds(change);
-        if let Some(query) = plan.query_match {
-            let filters: Vec<_> = self.module.world_use.query_matches[query]
-                .filters
-                .iter()
-                .map(|&(component, filter)| (component.index(), filter != Filter::Excluded))
-                .collect();
-            self.filter_terms(change, &filters, &mut before, &mut after);
-        } else {
-            self.break_unless_tables(change, &plan.tables);
-        }
+        let filters: Vec<_> = self.module.world_use.query_matches[query]
+            .filters
+            .iter()
+            .map(|&(component, filter)| (component.index(), filter != Filter::Excluded))
+            .collect();
+        self.filter_terms(change, &filters, &mut before, &mut after);
         let before = self.all(&before);
         let after = self.all(&after);
         let moved = self.ne(before, after);
@@ -542,7 +511,7 @@ impl Gen<'_> {
             let yes = g.bool(true);
             g.ret(Some(yes));
         });
-        if ordinal && plan.query_match.is_some() {
+        if ordinal {
             let component = self.load(self.arrow(change, "component"));
             let edited = self.ne(component, self.u32(u32::MAX.into()));
             let hit = self.band(before, edited);
@@ -558,21 +527,14 @@ impl Gen<'_> {
         let scan = &module.scans[id];
         let change = self.get("change");
         let (mut before, mut after) = self.membership_bounds(change);
-        if module.commands.migrates() {
-            let filters: Vec<_> = scan
-                .membership_filters
-                .as_deref()
-                .unwrap()
-                .iter()
-                .map(|&(component, required)| (component.index(), required))
-                .collect();
-            self.filter_terms(change, &filters, &mut before, &mut after);
-        } else {
-            if scan.tables.is_empty() {
-                return;
-            }
-            self.break_unless_tables(change, &scan.tables);
-        }
+        let filters: Vec<_> = scan
+            .membership_filters
+            .as_deref()
+            .unwrap()
+            .iter()
+            .map(|&(component, required)| (component.index(), required))
+            .collect();
+        self.filter_terms(change, &filters, &mut before, &mut after);
         for &(projection, filter) in &scan.projections {
             if filter == Filter::Optional {
                 continue;
@@ -698,25 +660,13 @@ impl Gen<'_> {
     }
 
     fn feedback_component_present(&mut self, change: V, after: V, key: DeclId) -> V {
-        let module = self.module;
-        if module.commands.migrates() {
-            let key = key.index();
-            let component = self.load(self.arrow(change, "component"));
-            let edited = self.eq(component, self.u32(key as u64));
-            let edited = self.band(after, edited);
-            let add = self.load(self.arrow(change, "add_component"));
-            let present = self.change_has(change, key);
-            return self.select(edited, add, present);
-        }
-        let table = self.load(self.arrow(change, "table"));
-        let mut present = self.bool(false);
-        for (id, storage) in module.world.tables.iter().enumerate() {
-            if storage.contains(key) {
-                let same = self.eq(table, self.u32(id as u64));
-                present = self.bor(present, same);
-            }
-        }
-        present
+        let key = key.index();
+        let component = self.load(self.arrow(change, "component"));
+        let edited = self.eq(component, self.u32(key as u64));
+        let edited = self.band(after, edited);
+        let add = self.load(self.arrow(change, "add_component"));
+        let present = self.change_has(change, key);
+        self.select(edited, add, present)
     }
 
     /// `recs_membership_pair(change, graph, relation, fixed)`: how a change
@@ -965,7 +915,7 @@ impl Gen<'_> {
         target: V,
         pointer: V,
     ) {
-        if self.module.host.feedback.is_empty() || !self.module.world.dynamic {
+        if self.module.host.feedback.is_empty() {
             return;
         }
         let size = self.size(self.size_of(self.pointee(pointer.t)));

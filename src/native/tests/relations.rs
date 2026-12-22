@@ -340,7 +340,7 @@ system Run in Startup {
 }
 
 #[test]
-fn a_cloned_component_scan_has_local_pair_lookup_temporaries() {
+fn a_component_scan_has_local_pair_lookup_temporaries() {
     let source = source(
         r#"
 struct Data(value: i32 = 2)
@@ -362,8 +362,6 @@ system Read in Startup {
     );
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let ecs = ecs::Module::new(&hir).unwrap();
-    let low = lower::lower(&ecs).unwrap();
-    assert!(low.world_use.scans[0].small.is_some());
     let total = declaration(&hir, &source, "total");
     let chosen = declaration(&hir, &source, "chosen");
     let mut oracle = oracle::Machine::new(&ecs);

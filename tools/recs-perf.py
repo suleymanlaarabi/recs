@@ -48,7 +48,7 @@ def profile_summary(report, limit):
 def inspect(report, symbol):
     print("Storage", report["storage"]["selected"])
     found = False
-    for section in ("functions", "fusion", "parallel"):
+    for section in ("functions", "parallel"):
         for record in report[section]:
             if record["source"]["declaration"] == symbol:
                 print(section, json.dumps(record))

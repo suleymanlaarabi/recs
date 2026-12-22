@@ -71,16 +71,22 @@ impl Session {
     }
 
     fn open(&mut self, uri: &str, text: &str) {
-        self.notify("textDocument/didOpen", json!({
-            "textDocument": {"uri": uri, "languageId": "recs", "version": 1, "text": text}
-        }));
+        self.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {"uri": uri, "languageId": "recs", "version": 1, "text": text}
+            }),
+        );
     }
 
     fn change(&mut self, uri: &str, version: i32, text: &str) {
-        self.notify("textDocument/didChange", json!({
-            "textDocument": {"uri": uri, "version": version},
-            "contentChanges": [{"text": text}]
-        }));
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": text}]
+            }),
+        );
     }
 
     fn diagnostics(&self) -> Value {
@@ -219,10 +225,19 @@ system Input { if key_down(Key.A) { stop; } }
         (6, "clear: #afdbea", 10, "(175, 219, 234)"),
         (7, "clear: #afdbea", 2, "Window.clear: Color"),
     ] {
-        let hover = server.request(id, "textDocument/hover", json!({
-            "textDocument": {"uri": uri}, "position": at(needle, delta)
-        }));
-        assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{needle}: {hover}");
+        let hover = server.request(
+            id,
+            "textDocument/hover",
+            json!({
+                "textDocument": {"uri": uri}, "position": at(needle, delta)
+            }),
+        );
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .is_some_and(|value| value.contains(expected)),
+            "{needle}: {hover}"
+        );
     }
 
     for (id, method, needle, delta, declaration, start) in [
@@ -230,9 +245,13 @@ system Input { if key_down(Key.A) { stop; } }
         (9, "declaration", "x * 14", 0, "for x in", 4),
         (10, "definition", ": Island {", 3, "prefab Island", 7),
     ] {
-        let result = server.request(id, &format!("textDocument/{method}"), json!({
-            "textDocument": {"uri": uri}, "position": at(needle, delta)
-        }));
+        let result = server.request(
+            id,
+            &format!("textDocument/{method}"),
+            json!({
+                "textDocument": {"uri": uri}, "position": at(needle, delta)
+            }),
+        );
         assert_eq!(result["uri"], uri);
         assert_eq!(result["range"]["start"], json!(at(declaration, start)));
     }
@@ -241,30 +260,75 @@ system Input { if key_down(Key.A) { stop; } }
     let engine_lines = Lines::new(engine, Encoding::Utf16);
     for (id, method, needle, delta, expected_offset) in [
         (11, "definition", "use engine;", 5, 0),
-        (12, "typeDefinition", "screen : Window", 1, engine.find("struct Window(").unwrap() + 7),
-        (13, "definition", "clear: #afdbea", 1, engine.find("clear: Color").unwrap()),
-        (14, "definition", "key_down(Key.A)", 1, engine.find("fn key_down(").unwrap() + 3),
+        (
+            12,
+            "typeDefinition",
+            "screen : Window",
+            1,
+            engine.find("struct Window(").unwrap() + 7,
+        ),
+        (
+            13,
+            "definition",
+            "clear: #afdbea",
+            1,
+            engine.find("clear: Color").unwrap(),
+        ),
+        (
+            14,
+            "definition",
+            "key_down(Key.A)",
+            1,
+            engine.find("fn key_down(").unwrap() + 3,
+        ),
     ] {
-        let result = server.request(id, &format!("textDocument/{method}"), json!({
-            "textDocument": {"uri": uri}, "position": at(needle, delta)
-        }));
-        assert!(result["uri"].as_str().is_some_and(|uri| uri.ends_with("/engine.ecs")), "{result}");
-        assert_eq!(result["range"]["start"], json!(engine_lines.position(engine, expected_offset as u32)));
+        let result = server.request(
+            id,
+            &format!("textDocument/{method}"),
+            json!({
+                "textDocument": {"uri": uri}, "position": at(needle, delta)
+            }),
+        );
+        assert!(
+            result["uri"]
+                .as_str()
+                .is_some_and(|uri| uri.ends_with("/engine.ecs")),
+            "{result}"
+        );
+        assert_eq!(
+            result["range"]["start"],
+            json!(engine_lines.position(engine, expected_offset as u32))
+        );
     }
 
-    let colors = server.request(15, "textDocument/documentColor", json!({"textDocument": {"uri": uri}}));
+    let colors = server.request(
+        15,
+        "textDocument/documentColor",
+        json!({"textDocument": {"uri": uri}}),
+    );
     let clear = &colors[0];
     assert_eq!(clear["range"]["start"], json!(at("#afdbea", 0)));
     assert_eq!(clear["range"]["end"], json!(at("#afdbea", 7)));
     assert!((clear["color"]["red"].as_f64().unwrap() - 175.0 / 255.0).abs() < 1e-6);
-    let presentations = server.request(16, "textDocument/colorPresentation", json!({
-        "textDocument": {"uri": uri}, "range": clear["range"], "color": clear["color"]
-    }));
+    let presentations = server.request(
+        16,
+        "textDocument/colorPresentation",
+        json!({
+            "textDocument": {"uri": uri}, "range": clear["range"], "color": clear["color"]
+        }),
+    );
     assert_eq!(presentations[0]["textEdit"]["newText"], "#afdbea");
 
     let uri = "file:///colors.ecs";
     server.open(uri, "use engine;\n// #ffffff\nconst label = \"🌲 #111111\"; const color = #ABCDEF;\nconst bad = #abc;");
-    let colors = server.request(17, "textDocument/documentColor", json!({"textDocument": {"uri": uri}}));
+    let colors = server.request(
+        17,
+        "textDocument/documentColor",
+        json!({"textDocument": {"uri": uri}}),
+    );
     assert_eq!(colors.as_array().unwrap().len(), 1);
-    assert_eq!(colors[0]["range"]["start"], json!({"line": 2, "character": 42}));
+    assert_eq!(
+        colors[0]["range"]["start"],
+        json!({"line": 2, "character": 42})
+    );
 }

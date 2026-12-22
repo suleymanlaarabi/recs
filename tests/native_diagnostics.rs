@@ -92,7 +92,7 @@ on Burst(e) as Second after First { println("second {e.value}"); }
         ]));
         let explain = fixture.read(destination);
         assert!(explain.contains("\"declaration\":\"Scan\""), "{explain}");
-        assert!(explain.contains("\"decision\":\"separate\""), "{explain}");
+        assert!(explain.contains("\"parallel\":["), "{explain}");
     }
     stdout(fixture.run(&["build", "game.ecs", "--emit=llvm-ir", "-o", "game.ll"]));
     assert!(!fixture.read("game.ll").contains("recs_profile_"));
@@ -112,7 +112,7 @@ on Burst(e) as Second after First { println("second {e.value}"); }
 }
 
 #[test]
-fn profiles_fused_and_sparse_scans() {
+fn profiles_dense_and_sparse_scans() {
     use std::fmt::Write;
 
     let path = std::env::temp_dir().join(format!("recs-profile-scans-{}", std::process::id()));
@@ -135,21 +135,20 @@ system Report in Shutdown {
     for row in 0..64 {
         writeln!(scene, "row{row}: Row {{}}").unwrap();
     }
-    fs::write(fixture.0.join("fused.ecs"), scene).unwrap();
+    fs::write(fixture.0.join("dense.ecs"), scene).unwrap();
     let run = fixture.run(&[
         "run",
-        "fused.ecs",
+        "dense.ecs",
         "-O3",
         "--ticks",
         "2",
         "--profile",
-        "fused.json",
+        "dense.json",
     ]);
     assert_eq!(stdout(run), b"448\n");
-    let fused = fixture.read("fused.json");
-    let kernel = fused.split_once("\"kernel\":\"recs_fused_").unwrap().1;
-    let counts = kernel.split_once("\"counts\":").unwrap().1;
-    let counts = counts.split_once('}').unwrap().0;
+    let report = fixture.read("dense.json");
+    let warmup = report.split_once("\"warmup\":").unwrap().1;
+    let counts = warmup.split_once(",\"series\":").unwrap().0;
     assert!(counts.contains("\"candidate_rows\":256"), "{counts}");
     assert!(counts.contains("\"yielded_rows\":256"), "{counts}");
 
@@ -273,10 +272,7 @@ fn pyramid_inlines_math_in_linked_code() {
             .split('}')
             .next()
             .unwrap();
-        assert!(
-            pair.contains(r#""parallel_claims":0"#),
-            "{pair}"
-        );
+        assert!(pair.contains(r#""parallel_claims":0"#), "{pair}");
         // LLVM can inline phySolve into SolvePhysics while retaining the
         // substep loop in phyAdvance. Inspect the surviving solver code.
         let code = machine.split_once("],\"llvm\"").unwrap().0;
@@ -485,7 +481,14 @@ system Check in Physics after SyncPhysics {
     )
     .unwrap();
     assert_eq!(
-        stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "190", "--tick-period", "16666667ns"])),
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "--ticks",
+            "190",
+            "--tick-period",
+            "16666667ns"
+        ])),
         b"rest\nfell\n"
     );
 }
@@ -609,7 +612,14 @@ system Check in Physics after SyncPhysics {
     )
     .unwrap();
     assert_eq!(
-        stdout(fixture.run(&["run", "game/main.ecs", "--ticks", "2", "--tick-period", "16666667ns"])),
+        stdout(fixture.run(&[
+            "run",
+            "game/main.ecs",
+            "--ticks",
+            "2",
+            "--tick-period",
+            "16666667ns"
+        ])),
         b"rest 0\nfall 2\n"
     );
 }
@@ -813,7 +823,7 @@ system Check in Picking {
 }
 
 #[test]
-fn row_kernels_defer_render_changes_inside_system_graphs() {
+fn row_kernels_defer_render_changes() {
     let path = std::env::temp_dir().join(format!("recs-row-kernels-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
@@ -840,11 +850,25 @@ system Show in Shutdown {
 "#,
     )
     .unwrap();
-    let ir = fixture.run(&["build", "main.ecs", "-O0", "--emit=llvm-ir", "-o", "main.ll"]);
-    assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
+    let ir = fixture.run(&[
+        "build",
+        "main.ecs",
+        "-O0",
+        "--emit=llvm-ir",
+        "-o",
+        "main.ll",
+    ]);
+    assert!(
+        ir.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ir.stderr)
+    );
     let ir = fixture.read("main.ll");
-    assert!(ir.contains("@recs_render_work_") && ir.contains("@recs_rows_"));
+    assert!(ir.contains("@recs_rows_"));
     for level in ["-O0", "-O3"] {
-        assert_eq!(stdout(fixture.run(&["run", "main.ecs", level, "--ticks", "3"])), b"5400\n");
+        assert_eq!(
+            stdout(fixture.run(&["run", "main.ecs", level, "--ticks", "3"])),
+            b"5400\n"
+        );
     }
 }
