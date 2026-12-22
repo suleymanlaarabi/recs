@@ -9,6 +9,22 @@ void main() {
     Source s = sources[gl_InstanceIndex];
     int i = gl_VertexIndex / 6, corner = gl_VertexIndex % 6;
     uv = vec2(corner==1 || corner==4 || corner==5, corner==2 || corner==3 || corner==5)*2-1;
+    if (s.shape.z < 0) {
+        if (float(i) >= -s.shape.z) {
+            gl_Position = vec4(2,2,2,1);
+            return;
+        }
+        float age = s.origin.w;
+        vec3 r = fract((float(i)+s.shape.w*97)*vec3(0.1031,0.1030,0.0973));
+        r += dot(r,r.yzx+33.33);
+        vec3 scatter = 2*fract((r.xxy+r.yzz)*r.zyx)-1;
+        vec3 p = s.origin.xyz + s.travel.xyz + scatter*s.travel.w;
+        mat4 rows = transpose(projection_view);
+        gl_Position = projection_view * vec4(p,1);
+        gl_Position.xy += uv*mix(s.shape.x,s.shape.y,age)*0.5*vec2(length(rows[0].xyz),length(rows[1].xyz));
+        color = vec4(s.tint.rgb,s.tint.a*(1-age));
+        return;
+    }
     // A new random sample is chosen only at birth, where alpha is zero.
     float slot = fract(float(i)*0.5625 + 0.044*sin(s.shape.w+float(i)*12.7));
     float clock = s.origin.w+slot;

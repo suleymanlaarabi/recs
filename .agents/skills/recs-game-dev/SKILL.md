@@ -14,7 +14,7 @@ Check what RECS already provides before writing custom code:
 | Solid bodies, impulses, sleeping, sensors | `use physique;` (`scenes/libs/physique`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Collider`, `sensor`) | Manual AABB solvers or global bucket grids for solid objects |
 | Collision / pair dispatch between two types | `on Event(hit, a: CompA, b: CompB)` + compile-time `Event.subscribed` | Full O(n²) scan or manual type-tag `if let` matrix |
 | Finite animation, recoil, pop, flash, UI pulse | `animation` + `play(e, Clip)` or `tween(e[C].f, to: ..., over: ...)` | Per-entity timer + `lerp` + writer system |
-| Smoke, flame, burst, wake, projectile ribbon | `ParticleEmitter`, `Trail` (`foam: true` couples with `Water`) | Pools of moving spheres/quads |
+| Smoke, flame, wake, projectile ribbon | `ParticleEmitter`, `Trail` (`foam: true` couples with `Water`) | Pools of moving spheres/quads |
 | Glowing accent without extra lights | `Bloom` on a mesh entity (up to 16) | Extra `PointLight`s per prop |
 | Driven assemblies (gates, pistons, lights) | `Signal` + `DrivenBy` relation + `sig: Signal of DrivenBy` | Per-object systems or global handle lists |
 | Derived HUD / gameplay values | `derive x = ...`, `derive P for (...)`, `bind expr` | Per-frame system writing `Text` or recomputing caches |
@@ -208,20 +208,13 @@ system TrackImpacts {
 - **Input:** `key_down`/`key_pressed`/`key_released` take `(Key.X)` (primary window, auto-handoff on close) or `(w, Key.X)`. `mouse_down`/`mouse_pressed`/`mouse_released` take `(w, MouseButton.Left|Middle|Right)`. Press and release can both be true in one tick; focus loss releases held keys/buttons.
 - `Key` constants: `A D S W N Space Escape Up Down Left Right LeftShift RightShift LeftCtrl RightCtrl`. Other keys use SDL3 scancodes (`u16`): A–Z = `4–29`, 1–9/0 = `30–39`, Enter = `40`, Backspace = `42`, Tab = `43`, F1–F12 = `58–69`.
 - **Reactive window components:** `window_input(w)` (`focused x y dx dy`) and `window_size(w)` (`width height pixel_width pixel_height`); `WindowInput` and `WindowSize` can also be read by `derive`/`changed`.
-- Not built into `use engine;`: audio, textures, custom meshes, raycasts, world-pose reads (`Transform3d` is local).
+- `world_pose(id)` composes parents. `project_to_view(window,cam,p)` returns logical `.position`, `.depth`, `.status` (Visible/Outside/Behind/Unavailable). `use picking;` for raycasts.
+- Audio embeds literal PCM16 WAV paths relative to their module. `emit PlaySound("click.wav");` for UI. Put `AudioListener` on the camera and `SpatialSound: {clip: "surf.wav", loop: true, gain_db: -6}` on a Spatial. See `examples/audio/`.
+- Burst once with `emit SpawnParticleBurst(ParticleBurst {position: p, count: 16, velocity: {0,2,0}, spread: 1, acceleration: {0,-5,0}, lifetime: 0.4, color: #ffa440});` in world units and seconds.
 
-**Particles, trails & finite animations**
+**Field animation**
+
 ```ecs
-animation Burst {
-    parallel {
-        keyframes ParticleEmitter.opacity { 0ms: 1, 80ms: 0.85, 420ms: 0 ease EaseOut }
-        keyframes ParticleEmitter.size { 0ms: 0.1, 320ms: 1.4 ease EaseOut }
-    }
-}
-prefab ImpactPuff : Spatial {
-    ParticleEmitter: {color: #ff9a42, lifetime: 0.48, rise: 0.6, spread: 0.55, opacity: 0}
-    on Impact { play(self, Burst); }
-}
 // Direct tween (replaces overlapping tracks on the same field):
 // tween(e[Transform3d].scale.y, to: 1.2, over: 160ms, delay: 20ms, ease: EaseOut, repeat: 2, ping_pong: true);
 ```
@@ -235,6 +228,7 @@ prefab ImpactPuff : Spatial {
 
 ## 7. Retained UI (`use ui;`)
 
+- **Camera UI:** Add `CameraCanvas: {width: 960, height: 540, layers: 0}` and a transparent `CameraRoot { ... }` to a Camera3d. Use layers > 0 for 3D + UI. Attach `(CameraDisplay, cam): {face: CubeFace.PositiveZ}` to a Cube. Mouse events work on its face. Share sources, tune `refresh: 40ms` and `resolution_scale: 0.5`. For labels under CameraRoot use `UiWorldAnchor: {camera: cam, target: bot, point: {0,2,0}}`. See `scenes/port-soleil/cinema.ecs`.
 - **Containers:** `Root` (child of `Window`), `Node Row Column Stack Panel Scroll VirtualList Table SplitPane Tabs/Tab TreeView/TreeItem`.
 - **Leaves:** `Text`, `Heading(level: Title|Section)`, `Image(source, fit, tint)`, `Icon(name)`, `Badge(label, tone)`, `Progress(value, max)`, `Separator`.
 - **Controls (controlled):** `Button(label, variant: Secondary|Primary|Quiet|Danger, density: Compact)`, `IconButton(icon, accessible_name)`, `Checkbox`/`Switch(label, checked)`, `Slider(value, min, max, step)`, `TextInput(value)`, `Select` + `Option(key: u32, label)`, `Field(label, description, error)`, `Modal(title, open, actions {...})`, `Menu`/`MenuItem`, `Tooltip(value)`.

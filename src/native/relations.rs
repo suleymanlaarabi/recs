@@ -118,7 +118,7 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
     }
     if let Some(parent) = module
         .engine
-        .filter(|_| module.uses_spatial_audio())
+        .filter(|engine| module.uses_spatial_audio() || engine.functions.iter().any(|(id,name)| *name == "pose_parent" && module.functions[id.index()].is_some()))
         .and_then(|engine| engine.parent)
     {
         // Audio follows ChildOf from an entity handle, independently of a scan row.

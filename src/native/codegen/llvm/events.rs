@@ -227,6 +227,24 @@ impl Gen<'_> {
                         g.call("recs_audio_play", &[clip]);
                     });
                 }
+                if module.engine_graphics && module.engine.and_then(|e| e.burst).is_some_and(|id| id.index() == event) {
+                    let field = module.records[event].start as usize;
+                    let count = g.load(g.arrow(batch, "count"));
+                    g.range(SIZE, g.size(0), count, |g, index| {
+                        let row = g.elem(g.arrow(batch, "rows"), index);
+                        let payload = g.member(row, &format!("m{field}"));
+                        let mut args = vec![g.get("recs_elapsed")];
+                        for i in 0..11 {
+                            let (place, ty) = g.engine_member(module.field_types[field], payload, i);
+                            args.push(match i {
+                                0 | 2 | 4 => g.engine_record(ty, place, "eng_vec", 3),
+                                6 => g.engine_record(ty, place, "eng_color", 3),
+                                _ => g.load(place),
+                            });
+                        }
+                        g.call("eng_burst", &args);
+                    });
+                }
                 let readers = g.spill(g.size(0));
                 for handler in handlers {
                     let index = handler.index();

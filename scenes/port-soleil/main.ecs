@@ -16,6 +16,7 @@ use "./streets.ecs";
 use "./districts.ecs";
 use "./gardens.ecs";
 use "./coast.ecs";
+use "./cinema.ecs";
 use "./landmarks.ecs";
 use "./scene_settings.ecs";
 
@@ -133,6 +134,9 @@ prefab City(origin: Vec3) : RoadNetwork {
     }
     Orchard { position: {-160, 0, 128} }
     Jetty(sail: #e85a45, paint: #f5a41d) { position: {-183, 0, 48} rotation: {0, -90deg, 0} }
+
+    // West promenade between the jetty and the lighthouse.
+    CinemaBeach { position: BEACH_ORIGIN rotation: {0, BEACH_YAW, 0} }
 
     // East beaches.
     Windmill(tile: #3c6094) {
@@ -414,6 +418,15 @@ system DayNight when changed night after ToggleNight {
     for id: entity, StreetBulb { light_room(id, #ffce75, #e4e6d9, 0.62, warmup); }
 }
 
+mut ui_drag = false;
+fn route_ui(record: &UiDispatch) -> UiResponse {
+    if record.stage == UiStage.Target {
+        if record.kind == UiInputKind.Down { ui_drag = true; }
+        if record.kind == UiInputKind.Up || record.kind == UiInputKind.Cancel { ui_drag = false; }
+    }
+    return UiResponse {};
+}
+
 system Fly {
     let dt = time.delta.seconds() as f32;
     if let pose = camera[Transform3d] {
@@ -421,7 +434,7 @@ system Fly {
             if !input.focused || !mouse_down(screen, MouseButton.Left) {
                 camera_drag = false;
             } else if mouse_pressed(screen, MouseButton.Left) {
-                camera_drag = !over_settings(input.x, input.y);
+                camera_drag = !ui_drag && !beach_view && !over_settings(input.x, input.y);
             } else if camera_drag {
                 yaw -= input.dx * 0.005;
                 pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);

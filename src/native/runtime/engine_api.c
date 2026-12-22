@@ -154,6 +154,7 @@ ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
+ENG_API void eng_burst(uint64_t, eng_vec, uint32_t, eng_vec, float, eng_vec, float, eng_color, float, float, float, uint64_t);
 ENG_API void eng_reset_surfaces(void);
 ENG_API void eng_sample_surfaces(uint64_t simulation);
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
@@ -187,7 +188,10 @@ ENG_API void eng_finish_lights(void);
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
                                  bool shadows, bool spot, float volume);
+ENG_API void eng_canvas(uint64_t, uint32_t, uint32_t, uint64_t, eng_color, float);
+ENG_API void eng_display(uint64_t, eng_pose, uint64_t, uint8_t, bool, uint64_t);
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
+ENG_API void eng_begin_views(void);
 ENG_API void eng_finish_views(void);
 ENG_API void eng_update_lighting(void);
 ENG_API void eng_reset_tree(void);

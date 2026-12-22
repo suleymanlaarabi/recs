@@ -1371,6 +1371,12 @@ static double ui_scroll_by(ui_node *n, int axis, double delta)
     ui_geometry_dirty |= old != next;
     return next - old;
 }
+static float ui_label_offset(const ui_style *style, float height, float text_height)
+{
+    if (style->look.kind != UI_LOOK_BUTTON) return 0;
+    return fmaxf(0, height - text_height) * 0.5f;
+}
+
 static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t clip)
 {
     if (UI_WIDGETS) {
@@ -1405,7 +1411,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     ui_extent m = {0};
     if ((UI_TEXT) && (ui_text_content(n))) {
         m = ui_text_measure(n, r->cw);
-        r->baseline = r->cy + m.baseline;
+        r->baseline = r->cy + ui_label_offset(s,r->ch,m.v[1]) + m.baseline;
         if (n->count)
             ui_flow(n, r->cw, r->ch, true);
     } else
@@ -1663,7 +1669,7 @@ ENG_API void ui_finish(bool measure_only)
             continue;
         if (prepare_all)
             ui_prepare(root, ui_window_inheritance(), false);
-        float scale = eng_virtual ? 1 : window->ui_scale;
+        float scale = eng_virtual && !window->ui_scale ? 1 : window->ui_scale;
         ui_place(root, 0, 0, window->size.pixel_width / scale, window->size.pixel_height / scale, 0);
     }
     ui_snapshot = false;
@@ -1673,8 +1679,8 @@ ENG_API void ui_finish(bool measure_only)
     ui_navigation_dirty = false;
     if (commit)
         ++ui_revision;
-    for (size_t i = 0; i < eng_window_count; i++) {
-        eng_window *window = eng_windows + i;
+    for (size_t i = 0; i < eng_window_count + eng_canvas_count; i++) {
+        eng_window *window = i < eng_window_count ? eng_windows+i : eng_canvases+(i-eng_window_count);
         size_t roots = 0;
         uint32_t *window_roots = ui_root_count ? ui_children + ui_end : NULL;
         for (size_t j = 0; j < ui_root_count; j++)
@@ -1684,7 +1690,7 @@ ENG_API void ui_finish(bool measure_only)
             ui_commit(window, window_roots, roots);
         else if (UI_EDIT)
             ui_edit_update(window);
-        if (UI_ATK) {
+        if (UI_ATK && i < eng_window_count) {
         if (commit || ui_access_dirty)
             ui_access_update(window);
         }

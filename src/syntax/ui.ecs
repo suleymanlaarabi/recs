@@ -323,6 +323,7 @@ prefab Node {
     expose optional UiFont.text_direction
 }
 prefab Root : Node { UiRoot overflow: Hidden }
+prefab CameraRoot : Root { background: #00000000 }
 prefab Row : Node { direction: Row }
 prefab Column : Node { direction: Column }
 prefab Stack : Node { direction: Stack }
@@ -779,4 +780,21 @@ fn despawn_tree(root: entity) -> unit {
         if parent == root { despawn_tree(child); }
     }
     despawn root;
+}
+
+struct UiWorldAnchor(camera: entity, target: entity = __engine_ui_no_selection, point: Vec3 = Vec3 {}, offset: Vec2 = Vec2 {})
+system ProjectWorldAnchors in UiBindings {
+    for &anchor: UiWorldAnchor, &mut pos: UiPosition, &mut style: UiAppearance {
+        mut p = anchor.point;
+        if anchor.target != __engine_ui_no_selection {
+            if let &relative_pose = anchor.target[Transform3d] { p += world_pose(anchor.target).position; }
+            else { style.visibility = UiVisibility.Collapsed; continue; }
+        }
+        let projected = project_to_view(anchor.camera, anchor.camera, p);
+        if projected.status != ProjectionState.Visible { style.visibility = UiVisibility.Collapsed; continue; }
+        pos.position = UiPositionMode.Absolute;
+        pos.left = __engine_pixels(projected.position.x + anchor.offset.x);
+        pos.top = __engine_pixels(projected.position.y + anchor.offset.y);
+        style.visibility = UiVisibility.Visible;
+    }
 }

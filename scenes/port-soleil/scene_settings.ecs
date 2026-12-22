@@ -53,6 +53,7 @@ prefab SceneSettings : Column {
             gap: 4
             visibility: bind if settings_open { UiVisibility.Visible } else { UiVisibility.Collapsed }
             Separator {}
+            Button { label: bind if beach_view { "Leave cinema  [C]" } else { "Beach cinema  [C]" } on Activate { emit VisitCinema(); } }
             Text { value: "Traffic" size: 12 weight: 600 tone: Muted padding: {2, 10} }
             Column {
                 gap: 1

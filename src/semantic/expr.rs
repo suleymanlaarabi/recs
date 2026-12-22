@@ -1306,7 +1306,7 @@ impl Checker<'_, '_> {
                                 .hir
                                 .engine
                                 .as_ref()
-                                .is_some_and(|engine| engine.play_sound == Some(id)),
+                                .is_some_and(|engine| engine.play_sound == Some(id) || engine.burst == Some(id)),
                     )),
                 );
             }

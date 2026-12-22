@@ -537,7 +537,7 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
     }
     if (UI_TEXT) {
     if (ui_text_content(n)) {
-        float tx = x + b.cx * k, ty = y + b.cy * k;
+        float tx = x + b.cx * k, ty = y + (b.cy + ui_label_offset(&n->style,b.ch,b.eh)) * k;
         if (UI_EDIT) {
         ui_editor *e = n->editor;
         if (e && e->active) {
@@ -668,12 +668,14 @@ static bool ui_patch_view(eng_window *window)
             }
         }
         v->pending = true;
+        window->invalidated = true;
     }
     return true;
 }
 
 static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
 {
+    window->invalidated = true;
     if (!count) {
         ui_release(window->ui);
         window->ui = NULL;
@@ -734,12 +736,13 @@ static void ui_upload_pages(ui_view *v)
         gpu_transition(p->gpu, GPU_SAMPLED, false);
     }
 }
-static void ui_draw(eng_window *window, gpu_image *surface)
+static void ui_draw(eng_window *window, gpu_image *surface, eng_rect rect)
 {
     ui_view *v = window->ui;
     if (!v || !v->batch_count)
         return;
-    if (v->w != surface->width || v->h != surface->height) {
+    if (!rect.w || !rect.h) return;
+    if (window->native && (v->w != surface->width || v->h != surface->height)) {
         // The window can resize between the event poll and acquisition.
         ui_release(v);
         window->ui = NULL;
@@ -762,11 +765,16 @@ static void ui_draw(eng_window *window, gpu_image *surface)
                 gpu_transition(v->groups[depth], GPU_SAMPLED, false);
             gpu_begin_pass(&(gpu_target){.image = depth ? v->groups[depth - 1] : surface,
                                          .load = batch.clear ? GPU_CLEAR : GPU_LOAD}, 1, NULL);
+            if (!depth) gpu_viewport(rect.x,rect.y,rect.w,rect.h);
             eng_bind_pipeline(ENG_QUADS, depth != 0, false);
             gpu_bind(GPU_QUADS, v->buffer);
         }
-        gpu_scissor((uint32_t)batch.scissor.x, (uint32_t)batch.scissor.y,
-                    (uint32_t)batch.scissor.w, (uint32_t)batch.scissor.h);
+        eng_rect area = depth ? (eng_rect){0,0,v->w,v->h} : rect;
+        float sx = (float)area.w/v->w, sy = (float)area.h/v->h;
+        uint32_t left = roundf(batch.scissor.x*sx), top = roundf(batch.scissor.y*sy);
+        gpu_scissor(area.x+left,area.y+top,
+                    roundf((batch.scissor.x+batch.scissor.w)*sx)-left,
+                    roundf((batch.scissor.y+batch.scissor.h)*sy)-top);
         gpu_bind_image(GPU_TEXTURE, batch.page == UINT32_MAX ? v->groups[depth] : v->pages[batch.page].gpu);
         const struct {
             float width, height;

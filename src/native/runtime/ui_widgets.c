@@ -485,8 +485,8 @@ static bool ui_widget_poll(void)
 {
     bool changed = false;
     uint64_t now = SDL_GetTicks();
-    for (size_t i = 0; i < eng_window_count; i++) {
-        ui_input *input = eng_windows[i].routing;
+    for (size_t i = 0; i < eng_window_count + eng_canvas_count; i++) {
+        ui_input *input = i < eng_window_count ? eng_windows[i].routing : eng_canvases[i-eng_window_count].routing;
         if (!input || !input->tooltip_due || input->tooltip_due > now)
             continue;
         input->tooltip_due = 0;

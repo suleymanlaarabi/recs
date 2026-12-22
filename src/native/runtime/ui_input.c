@@ -830,11 +830,202 @@ static void ui_collect(SDL_Event *e)
     if (e->type == SDL_EVENT_TEXT_INPUT || e->type == SDL_EVENT_TEXT_EDITING)
         r->text = SDL_strdup(e->type == SDL_EVENT_TEXT_INPUT ? e->text.text : e->edit.text);
 }
+static eng_pose ui_item_pose(const eng_item *item)
+{
+    eng_pose p;
+    memcpy(&p.position,item->position,sizeof(p.position));
+    memcpy(&p.rotation,item->rotation,sizeof(p.rotation));
+    memcpy(&p.scale,item->scale,sizeof(p.scale));
+    return p;
+}
+
+static eng_vec ui_vertex(uint32_t offset)
+{
+    uint16_t index;
+    int16_t v[3];
+    memcpy(&index,eng_scene.indices+2*offset,2);
+    memcpy(v,eng_scene.vertices+16*index,sizeof(v));
+    return (eng_vec){v[0]/65534.f,v[1]/65534.f,v[2]/65534.f};
+}
+
+// Test the same indexed triangles and LOD as the last presented view.
+// Reject the local unit box before visiting any triangles.
+static bool ui_blocks(eng_pose pose, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
+{
+    float m[16];
+    eng_rotation_matrix(pose.rotation,m);
+    eng_vec offset = eng_sub3(eye,pose.position);
+    float size[] = {pose.scale.x,pose.scale.y,pose.scale.z};
+    float origin[3], direction[3], start = near, end = limit;
+    for (unsigned j = 0; j < 3; j++) {
+        if (!size[j]) return false;
+        eng_vec axis = {m[4*j],m[4*j+1],m[4*j+2]};
+        origin[j] = eng_dot3(offset,axis)/size[j];
+        direction[j] = eng_dot3(ray,axis)/size[j];
+        if (!direction[j]) {
+            if (fabsf(origin[j]) > 0.5f) return false;
+            continue;
+        }
+        float a = (-0.5f-origin[j])/direction[j], b = (0.5f-origin[j])/direction[j];
+        start = fmaxf(start,fminf(a,b));
+        end = fminf(end,fmaxf(a,b));
+        if (start > end) return false;
+    }
+    eng_vec o = {origin[0],origin[1],origin[2]}, d = {direction[0],direction[1],direction[2]};
+    for (uint32_t i = range.first; i < range.first+range.count; i += 3) {
+        eng_vec a = ui_vertex(i), u = eng_sub3(ui_vertex(i+1),a), v = eng_sub3(ui_vertex(i+2),a);
+        eng_vec p = eng_cross(d,v), s = eng_sub3(o,a), q = eng_cross(s,u);
+        float det = eng_dot3(u,p);
+        if (!det) continue;
+        float x = eng_dot3(s,p)/det, y = eng_dot3(d,q)/det, t = eng_dot3(v,q)/det;
+        if (x >= 0 && y >= 0 && x+y <= 1 && t >= near && t < limit) return true;
+    }
+    return false;
+}
+
+static bool ui_obstructed(const eng_view *v, eng_vec ray, float depth)
+{
+    size_t index = v-eng_views;
+    if (index >= eng_visibility_count) return false;
+    const eng_visibility *vis = eng_visibilities+index;
+    for (size_t i = 0; i < vis->draw_count; i++) {
+        eng_draw d = vis->draws[i];
+        eng_range range = eng_scene.meshes[d.mesh][d.level];
+        for (size_t j = 0; j < d.visible; j++) {
+            uint32_t row = vis->visible_rows[d.first_visible+j];
+            eng_pose base;
+            if (d.source == ENG_CELL_ROWS) {
+                if (row >= vis->pick_capacity) continue;
+                base = vis->pick_cells[row];
+            } else {
+                base = ui_item_pose((d.source == ENG_ANCHOR_ROWS ? eng_anchor_items : eng_items)+row);
+            }
+            for (uint32_t k = 0; k < d.leaf_count; k++) {
+                eng_pose p = d.first_leaf ? eng_compose(base,ui_item_pose(eng_scene.leaves+d.first_leaf+k)) : base;
+                if (ui_blocks(p,range,v->transform.position,ray,v->lens.near,depth*0.99999f)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static eng_window *ui_canvas_at(eng_window *w, float *x, float *y, uint64_t *display, uint64_t *camera)
+{
+    for (size_t i = 0; i < w->routing->used; i++)
+        if (!w->routing->pointers[i].device && w->routing->pointers[i].owner) return NULL;
+    if (!w->canvas_capture && (w->routing->modal || w->routing->popup || ui_hit(w->routing,*x,*y))) return NULL;
+    float px = *x*w->ui_scale, py = *y*w->ui_scale;
+    for (size_t i = eng_view_count; i-- > 0;) {
+        const eng_view *v = eng_views+i;
+        if (v->window != w->id || !v->width || !v->height) continue;
+        uint32_t left = v->left, top = v->top;
+        float u = px-left, t = py-top;
+        if (w->canvas_capture ? w->captured_view != v->camera :
+            u < 0 || t < 0 || u >= v->width || t >= v->height) continue;
+        *camera = v->camera;
+        eng_window *hud = eng_find_canvas(v->camera);
+        if (hud && hud->routing && (!w->canvas_capture || !w->captured_display)) {
+            eng_rect r = {left,top,v->width,v->height};
+            if (!r.w || !r.h) return NULL;
+            float a = (px-r.x)*hud->width/r.w, b = (py-r.y)*hud->height/r.h;
+            if (w->canvas_capture || ui_hit(hud->routing,a,b) || hud->routing->modal) {
+                *x = a;
+                *y = b;
+                return hud;
+            }
+        }
+        float m[16];
+        eng_rotation_matrix(v->transform.rotation,m);
+        float dx = (2*u/v->width-1)/v->focal_x, dy = (1-2*t/v->height)/v->focal_y;
+        eng_vec ray = {dx*m[0]+dy*m[4]-m[8],dx*m[1]+dy*m[5]-m[9],dx*m[2]+dy*m[6]-m[10]};
+        eng_window *best = NULL;
+        float depth = v->lens.far;
+        for (size_t j = 0; j < eng_panel_count; j++) {
+            const eng_panel *p = eng_panels+j;
+            if (!p->interactive || (w->canvas_capture && p->id+1 != w->captured_display)) continue;
+            eng_window *canvas = eng_find_canvas(p->camera);
+            eng_screen_rect rect;
+            if (!canvas || !canvas->routing || !canvas->canvas || !eng_panel_rect(p,v,canvas,&rect)) continue;
+            eng_vec n = eng_cross(rect.right,rect.down);
+            eng_vec rel = eng_sub3(rect.center,v->transform.position);
+            float denom = eng_dot3(ray,n);
+            if (!denom) continue;
+            float d = eng_dot3(rel,n)/denom;
+            if (d < v->lens.near || d > depth) continue;
+            eng_vec delta = eng_sub3(eng_mul3(ray,d),rel);
+            float a = 0.5f+eng_dot3(delta,rect.right)/eng_dot3(rect.right,rect.right);
+            float b = 0.5f+eng_dot3(delta,rect.down)/eng_dot3(rect.down,rect.down);
+            if (!w->canvas_capture && (a < 0 || a >= 1 || b < 0 || b >= 1)) continue;
+            *x = a*canvas->width;
+            *y = b*canvas->height;
+            *display = p->id+1;
+            best = canvas;
+            depth = d;
+        }
+        if (best && !w->canvas_capture && ui_obstructed(v,ray,depth)) return NULL;
+        return best;
+    }
+    return NULL;
+}
+
+static eng_window *ui_route_canvas(eng_window *w, ui_record *r)
+{
+    SDL_Event *e = &r->event;
+    eng_window *focused = w->focus_canvas ? eng_find_canvas(w->focus_canvas-1) : NULL;
+    bool motion = e->type == SDL_EVENT_MOUSE_MOTION, wheel = e->type == SDL_EVENT_MOUSE_WHEEL;
+    bool down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN, up = e->type == SDL_EVENT_MOUSE_BUTTON_UP;
+    if (!motion && !down && !up && !wheel) {
+        if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            w->canvas_capture = false;
+            w->focus_canvas = 0;
+            if (focused && focused->routing) ui_focus(focused->routing,0,false);
+        }
+        return focused && focused->routing ? focused : w;
+    }
+    float *mx = motion ? &e->motion.x : wheel ? &e->wheel.mouse_x : &e->button.x;
+    float *my = motion ? &e->motion.y : wheel ? &e->wheel.mouse_y : &e->button.y;
+    float x = *mx*r->scale, y = *my*r->scale;
+    uint64_t display = 0, camera = 0;
+    eng_window *canvas = ui_canvas_at(w,&x,&y,&display,&camera);
+    uint64_t next = canvas ? canvas->id+1 : 0;
+    if (w->hover_canvas != next) {
+        eng_window *old = w->hover_canvas ? eng_find_canvas(w->hover_canvas-1) : w;
+        if (old && old->routing) {
+            for (size_t i = 0; i < old->routing->used; i++) {
+                ui_pointer *p = old->routing->pointers+i;
+                if (!p->device) {
+                    p->present = false;
+                    ui_change(old->routing,&p->hover,0);
+                }
+            }
+        }
+        w->hover_canvas = next;
+    }
+    if (down && e->button.button == SDL_BUTTON_LEFT) {
+        if (focused && focused != canvas && focused->routing) ui_focus(focused->routing,0,false);
+        if (canvas) ui_focus(w->routing,0,false);
+        w->focus_canvas = next;
+        w->canvas_capture = canvas != NULL;
+        w->captured_display = display;
+        w->captured_view = camera;
+    }
+    if (!canvas && w->canvas_capture && focused && focused->routing)
+        ui_pointer_event(focused->routing,0,-1,-1,3,false);
+    if ((up && e->button.button == SDL_BUTTON_LEFT) || !canvas) w->canvas_capture = false;
+    if (!canvas) return w;
+    *mx = x;
+    *my = y;
+    r->scale = 1;
+    if (!motion || w->canvas_capture) canvas->invalidated = true;
+    return canvas;
+}
+
 static void ui_route(ui_record *r)
 {
     eng_window *w = eng_find_window(r->window);
     if (!w || !w->routing)
         return;
+    if (eng_canvas_count) w = ui_route_canvas(w,r);
     ui_input *in = w->routing;
     ui_dispatch_window = in;
     ui_prior_focus = in->focus;

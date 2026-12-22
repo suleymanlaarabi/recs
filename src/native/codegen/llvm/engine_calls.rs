@@ -80,7 +80,7 @@ impl Gen<'_> {
         let Some(&name) = engine.functions.get(&DeclId::from_index(index)) else {
             return false;
         };
-        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at") {
+        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at" | "pose_parent") {
             return false;
         }
         let args = function
@@ -653,6 +653,16 @@ impl Gen<'_> {
                 let (a, b) = (call.value(self, 0), call.value(self, 1));
                 self.call("eng_parent", &[a, b]);
             }
+            "__engine_canvas" => {
+                let args = [call.value(self,0),call.scalar(self,1,0),call.scalar(self,1,1),
+                            call.scalar(self,1,3),call.component(self,1,4,"eng_color",3),call.scalar(self,1,5)];
+                self.call("eng_canvas",&args);
+            }
+            "__engine_display" => {
+                let args = [call.value(self,0),call.world_pose(self,0,1,8),call.value(self,2),
+                            call.scalar(self,3,0),call.scalar(self,3,1),call.value(self,4)];
+                self.call("eng_display",&args);
+            }
             "__engine_window" => {
                 let (data, length) = self.string_parts(call.member(self, 1, 0).0);
                 let width = call.scalar(self, 1, 1);
@@ -787,6 +797,15 @@ impl Gen<'_> {
             "__engine_close_requested" => {
                 let v = self.call("eng_close_requested", &[call.value(self, 0)]);
                 self.ret(Some(v));
+            }
+            "pose_parent" => {
+                let id = call.value(self, 0);
+                let result = if let Some(parent) = call.engine.parent.filter(|p| self.module.relations.contains_key(&p.index())) {
+                    let graph = self.graph(parent.index());
+                    let row = self.call("recs_pair_first", &[graph, self.u32(0), id]);
+                    self.ternary(self.truth(row), |g| g.pair_endpoint(graph, row, 1), |_| id)
+                } else { id };
+                self.ret(Some(result));
             }
             "window_input" => {
                 let input = self.call("eng_get_input", &[call.value(self, 0)]);

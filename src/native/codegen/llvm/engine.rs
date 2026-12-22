@@ -575,6 +575,9 @@ impl Gen<'_> {
             ("eng_button", BOOL, vec![PVOID, U16, U8, BOOL]),
             ("eng_get_input", input, vec![U64]),
             ("eng_get_size", size, vec![U64]),
+            ("eng_burst", VOID, vec![U64, self.named("eng_vec"), U32, self.named("eng_vec"), F32, self.named("eng_vec"), F32, color, F32, F32, F32, U64]),
+            ("eng_canvas", VOID, vec![U64,U32,U32,U64,color,F32]),
+            ("eng_display", VOID, vec![U64,pose,U64,U8,BOOL,U64]),
             ("eng_reset_surfaces", VOID, vec![]),
             ("eng_sample_surfaces", VOID, vec![U64]),
             (
@@ -620,6 +623,7 @@ impl Gen<'_> {
                 vec![U64, pose, color, F32, F32, I32, U64, F32, BOOL, BOOL, F32],
             ),
             ("eng_add_view", VOID, vec![U64, U64, pose, lens, viewport]),
+            ("eng_begin_views", VOID, vec![]),
             ("eng_finish_views", VOID, vec![]),
             ("eng_update_lighting", VOID, vec![]),
             ("eng_reset_tree", VOID, vec![]),
@@ -1188,7 +1192,7 @@ impl Gen<'_> {
     pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
         let surfaces =
-            self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0;
+            self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES | Engine::CANVAS) != 0;
         let windows = self.get("eng_window_count");
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {
@@ -1246,8 +1250,7 @@ impl Gen<'_> {
                 };
                 g.if_(run, |g| {
                     if reset.is_empty() {
-                        let views = g.g("eng_view_count");
-                        g.assign(views, g.size(0));
+                        g.call("eng_begin_views", &[]);
                     } else {
                         g.call(reset, &[]);
                     }

@@ -417,8 +417,8 @@ static void ui_rows_prepare(ui_collection *g)
 }
 static bool ui_pinned(uint64_t row)
 {
-    for (size_t i = 0; i < eng_window_count; i++) {
-        ui_input *in = eng_windows[i].routing;
+    for (size_t i = 0; i < eng_window_count + eng_canvas_count; i++) {
+        ui_input *in = i < eng_window_count ? eng_windows[i].routing : eng_canvases[i-eng_window_count].routing;
         if (!in)
             continue;
         for (size_t j = 0; j < in->used + 3; j++) {

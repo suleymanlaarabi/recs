@@ -1134,10 +1134,12 @@ impl Checker<'_, '_> {
                         engine.resources.insert(id, 2);
                     }
                     match builtin {
+                        "SpawnParticleBurst" => engine.burst = Some(id),
                         "PlaySound" => engine.play_sound = Some(id),
                         "SpatialSound" => engine.spatial_sound = Some(id),
                         "AudioListener" => engine.audio_listener = Some(id),
                         "Transform3d" => engine.transform = Some(id),
+                        "CameraCanvas" => engine.canvas = Some(id),
                         "Camera3d" => engine.camera = Some(id),
                         "View" => engine.view = Some(id),
                         "DirectionalLight" => engine.light = Some(id),
@@ -1183,8 +1185,9 @@ impl Checker<'_, '_> {
                         "Color" | "Bloom" | "NoShadowCast" => 2,
                         "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
-                        "View" | "Camera3d" => 8,
-                        "RenderLayers" => 2 | 4,
+                        "View" | "CameraDisplay" => 8,
+                        "CameraCanvas" | "Camera3d" => 9,
+                        "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
                         "Transform3d" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
                         _ => 0,
                     };

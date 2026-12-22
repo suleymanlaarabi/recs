@@ -161,11 +161,100 @@ ENG_API void eng_add_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_
     };
 }
 
+typedef struct {
+    eng_particle_uniform data;
+    uint64_t birth, layers;
+    eng_vec acceleration;
+    uint32_t count;
+    float radius;
+} eng_burst_group;
+
+static eng_burst_group *eng_bursts;
+static size_t eng_burst_count, eng_burst_capacity;
+static uint32_t eng_live_particles, eng_burst_serial;
+static uint64_t eng_rejected_bursts, eng_particle_clock;
+
+static double eng_age(const eng_burst_group *b, uint64_t now)
+{
+    return now >= b->birth ? (now - b->birth) * 1e-9 : 0;
+}
+
+static void eng_expire_bursts(uint64_t now)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < eng_burst_count; i++) {
+        eng_burst_group *b = eng_bursts + i;
+        if (eng_age(b, now) >= b->data.lifetime) {
+            eng_live_particles -= b->count;
+            continue;
+        }
+        if (kept != i) eng_bursts[kept] = *b;
+        kept++;
+    }
+    eng_burst_count = kept;
+}
+
+ENG_API void eng_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, float spread,
+                       eng_vec a, float life, eng_color color, float size, float end, float opacity, uint64_t layers)
+{
+    float radius = fmaxf(size,end) + life * (2*spread + fabsf(v.x)+fabsf(v.y)+fabsf(v.z)
+                   + 0.5f*life*(fabsf(a.x)+fabsf(a.y)+fabsf(a.z)));
+    if (!eng_finite_vec(p) || !isfinite(radius) || !(spread >= 0 && life > 0 && size >= 0 &&
+        end >= 0 && opacity >= 0 && opacity <= 1))
+        eng_error("invalid ParticleBurst parameters");
+    if (!count || !layers || !opacity || (!size && !end)) return;
+    if (count > 65536 - eng_live_particles) eng_expire_bursts(now);
+    if (count > 65536 - eng_live_particles) {
+        eng_rejected_bursts++;
+        return;
+    }
+    eng_live_particles += count;
+    eng_bursts = eng_reserve(eng_bursts, &eng_burst_capacity, eng_burst_count+1, sizeof(*eng_bursts));
+    float seed = (++eng_burst_serial * 2654435761u) * 0x1p-32f;
+    eng_bursts[eng_burst_count++] = (eng_burst_group){
+        {{p,0},{v,spread},{eng_tint(color),opacity},size,end,life,seed}, now,layers,a,count,radius
+    };
+}
+
+static void eng_draw_bursts(const eng_view *view, const eng_frustum *frustum)
+{
+    // One instance per burst, grouped by the next power of two. Unused vertices
+    // are clipped by the shader. Negative lifetime encodes the exact count.
+    eng_particle_uniform batch[17][32];
+    unsigned used[17] = {0};
+    for (size_t i = 0; i < eng_burst_count; i++) {
+        const eng_burst_group *b = eng_bursts+i;
+        eng_vec p = b->data.origin.rgb;
+        if (!(b->layers & view->rect.layers) || eng_visible_depth(frustum,p.x,p.y,p.z,b->radius) < 0) continue;
+        unsigned level = b->count == 1 ? 0 : 32 - __builtin_clz(b->count-1);
+        eng_particle_uniform *u = &batch[level][used[level]++];
+        *u = b->data;
+        float age = eng_age(b,eng_particle_clock);
+        u->origin.w = age/u->lifetime;
+        u->lifetime = -(float)b->count;
+        u->travel.rgb = (eng_vec){age*(u->travel.rgb.x+0.5f*age*b->acceleration.x),
+                                 age*(u->travel.rgb.y+0.5f*age*b->acceleration.y),
+                                 age*(u->travel.rgb.z+0.5f*age*b->acceleration.z)};
+        u->travel.w *= age;
+        if (used[level] == 32) {
+            gpu_uniform(GPU_BATCH, batch[level], sizeof(batch[level]));
+            gpu_draw(6u << level, 32);
+            used[level] = 0;
+        }
+    }
+    for (unsigned level = 0; level < 17; level++) {
+        if (!used[level]) continue;
+        gpu_uniform(GPU_BATCH, batch[level], sizeof(batch[level]));
+        gpu_draw(6u << level, used[level]);
+    }
+}
+
 static void eng_draw_particles(const eng_view *view, const eng_frustum *frustum, bool encode, bool offscreen)
 {
-    if (!eng_emitter_count) return;
+    if (!eng_emitter_count && !eng_burst_count) return;
     eng_bind_pipeline(ENG_PARTICLES, offscreen, false);
     gpu_uniform(GPU_OUTPUT, (float[4]){encode}, 16);
+    if (eng_burst_count) eng_draw_bursts(view, frustum);
     eng_particle_uniform batch[3][32];
     unsigned counts[3] = {0};
     float focal = view->focal_y * view->height * 0.5f;
@@ -201,6 +290,7 @@ static void eng_draw_particles(const eng_view *view, const eng_frustum *frustum,
 
 ENG_API void eng_reset_surfaces(void)
 {
+    for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
     if (ENG_EFFECTS & 32) {
     eng_emitter_count = 0;
     }
@@ -216,7 +306,7 @@ ENG_API void eng_reset_surfaces(void)
 static bool eng_has_surfaces(void)
 {
     if (ENG_EFFECTS & 32) {
-    if (eng_emitter_count) return true;
+    if (eng_emitter_count || eng_burst_count) return true;
     }
     if (ENG_EFFECTS & 8) {
     if (eng_water_count) return true;
@@ -229,6 +319,12 @@ static bool eng_has_surfaces(void)
 
 ENG_API void eng_sample_surfaces(uint64_t simulation)
 {
+    eng_particle_clock = simulation;
+    if (eng_burst_count) {
+        eng_expire_bursts(simulation);
+        if (!eng_burst_count)
+            for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
+    }
     eng_surface_time = simulation * 1e-9;
     if (ENG_EFFECTS & 16) {
     eng_surface_ms = (uint32_t)(simulation / 1000000);
@@ -240,6 +336,8 @@ ENG_API void eng_sample_surfaces(uint64_t simulation)
 static void eng_free_surfaces(void)
 {
     if (ENG_EFFECTS & 32) {
+    free(eng_bursts);
+    if (eng_rejected_bursts) fprintf(stderr, "RECS: %llu particle bursts rejected\n", (unsigned long long)eng_rejected_bursts);
     free(eng_emitters);
     }
     if (ENG_EFFECTS & 8) {

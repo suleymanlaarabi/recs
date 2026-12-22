@@ -787,6 +787,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
         eng_draw_indirect(&effects->fixed);
     if (!ENG_PERSISTENT || !effects->fixed.indirect_view || eng_scene.set_count)
         eng_draw_view(visibility, !mirrored);
+    eng_draw_panels(view,true);
     gpu_end_pass();
     if (ENG_EFFECTS & 56) {
     eng_surfaces(targets[0], glow->depth, view, effects, features, 0, 0, false, true);

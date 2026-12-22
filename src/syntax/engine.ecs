@@ -6,6 +6,10 @@ struct Color(r: u8 = 255, g: u8 = 255, b: u8 = 255)
 struct Transform3d(position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 {1, 1, 1})
 struct Window(title: string = "RECS", width: u32 = 960, height: u32 = 540,
               clear: Color = Color {18, 22, 32}, close_on_request: bool = true)
+struct CameraCanvas(width: u32 = 960, height: u32 = 540, layers: u64 = 1, refresh: duration = 0ns,
+                    clear: Color = Color {18,22,32}, resolution_scale: f32 = 1)
+enum CubeFace { PositiveZ, NegativeZ, PositiveX, NegativeX, PositiveY, NegativeY }
+relation CameraDisplay(face: CubeFace = CubeFace.PositiveZ, interactive: bool = true)
 struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
 struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0,
                         shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64)
@@ -97,6 +101,8 @@ fn __engine_uniform(value: f32) -> Vec3 { return Vec3 {value, value, value}; }
 inline fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat { return Quat {}; }
 fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Quat { return Quat {}; }
 
+fn __engine_canvas(id: entity, canvas: &CameraCanvas) {}
+fn __engine_display(id: entity, transform: &Transform3d, camera: entity, display: &CameraDisplay, layers: u64) {}
 fn __engine_window(id: entity, window: &Window) {}
 fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u64) {}
 fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleEmitter, layers: u64) {}
@@ -136,6 +142,9 @@ query __engine_stale_input(id: entity, WindowInput, !Window)
 query __engine_stale_size(id: entity, WindowSize, !Window)
 
 system __engine_sync in __engine_frame {
+    for id: entity, canvas: CameraCanvas, Camera3d {
+        __engine_canvas(id, &canvas);
+    }
     for id, window in __engine_windows {
         __engine_window(id, &window);
     }
@@ -292,7 +301,19 @@ system __engine_lights in __engine_frame {
     }
 }
 
+query __engine_displays(id: entity, transform: Transform3d, BoxMesh, display: (CameraDisplay, as source_camera), mask: ?RenderLayers)
 system __engine_views in __engine_frame {
+    for id: entity, transform: Transform3d, lens: Camera3d, canvas: CameraCanvas {
+        if canvas.layers != 0 {
+            let rect = View {layers: canvas.layers};
+            __engine_view(id, id, &transform, &lens, &rect);
+        }
+    }
+    for id, transform, display, source_camera, mask in __engine_displays {
+        mut layers: u64 = 1;
+        if let m = mask { layers = m.mask; }
+        __engine_display(id, &transform, source_camera, &display, layers);
+    }
     for window, view, __engine_target_camera in __engine_view_rows {
         if view.enabled {
             if let lens = __engine_target_camera[Camera3d] {
@@ -438,6 +459,97 @@ inline const fn heading(direction: Vec2) -> f32 { return atan2(direction.x, dire
 inline const fn from_xz(point: Vec2, height: f32) -> Vec3 { return Vec3 {point.x, height, point.y}; }
 inline const fn to_xz(v: Vec3) -> Vec2 { return Vec2 {v.x, v.z}; }
 
+struct ParticleBurst(position: Vec3, count: u32 = 12, velocity: Vec3 = Vec3 {}, spread: f32 = 1,
+                     acceleration: Vec3 = Vec3 {}, lifetime: f32 = 0.4, color: Color = Color {},
+                     size: f32 = 0.1, end_size: f32 = 0, opacity: f32 = 1, layers: u64 = 1)
+event SpawnParticleBurst(burst: ParticleBurst)
 event PlaySound(clip: AudioClip)
 struct SpatialSound(clip: AudioClip, loop: bool = false, gain_db: f32 = 0)
 tag AudioListener()
+
+fn pose_parent(id: entity) -> entity { return id; }
+
+fn world_pose(id: entity) -> Transform3d {
+    mut node = id;
+    mut depth: u32 = 0;
+    while pose_parent(node) != node {
+        node = pose_parent(node);
+        depth += 1;
+    }
+    mut result = Transform3d {};
+    while true {
+        if let &relative_pose = node[Transform3d] {
+            let s = result.scale;
+            let p = relative_pose.position;
+            result.position += result.rotation * Vec3 {s.x*p.x, s.y*p.y, s.z*p.z};
+            result.scale = Vec3 {s.x*relative_pose.scale.x, s.y*relative_pose.scale.y, s.z*relative_pose.scale.z};
+            let q = result.rotation * relative_pose.rotation;
+            let n = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+            if n > 0 { result.rotation = Quat {q.x/n,q.y/n,q.z/n,q.w/n}; }
+        }
+        if depth == 0 { break; }
+        depth -= 1;
+        node = id;
+        mut i: u32 = 0;
+        while i < depth { node = pose_parent(node); i += 1; }
+    }
+    return result;
+}
+
+enum ProjectionState { Unavailable, Behind, Outside, Visible }
+struct ViewPoint(status: ProjectionState = ProjectionState.Unavailable, position: Vec2 = Vec2 {}, depth: f32 = 0)
+fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
+    mut x: f32 = 0;
+    mut y: f32 = 0;
+    mut w: f32 = 0;
+    mut h: f32 = 0;
+    mut sx: f32 = 1;
+    mut sy: f32 = 1;
+    if window == camera {
+        if let &canvas = camera[CameraCanvas] {
+            w = canvas.width as f32;
+            h = canvas.height as f32;
+        }
+    } else {
+        let size = window_size(window);
+        let pw = size.pixel_width as f32;
+        let ph = size.pixel_height as f32;
+        if pw <= 0 || ph <= 0 { return ViewPoint {}; }
+        sx = size.width as f32 / pw;
+        sy = size.height as f32 / ph;
+        if let &rect = window[(View, camera)] {
+            if rect.enabled {
+                x = floor(rect.x*pw);
+                y = floor(rect.y*ph);
+                w = floor((rect.x+rect.width)*pw)-x;
+                h = floor((rect.y+rect.height)*ph)-y;
+                if let &canvas = camera[CameraCanvas] {
+                    let cw = canvas.width as f32;
+                    let ch = canvas.height as f32;
+                    if cw <= 0 || ch <= 0 { return ViewPoint {}; }
+                    let fit = min(w/cw,h/ch);
+                    let fw = floor(cw*fit+0.5);
+                    let fh = floor(ch*fit+0.5);
+                    x += floor((w-fw)*0.5);
+                    y += floor((h-fh)*0.5);
+                    w = fw;
+                    h = fh;
+                }
+            }
+        }
+    }
+    if w <= 0 || h <= 0 { return ViewPoint {}; }
+    if let &lens, &relative_pose = camera[Camera3d, Transform3d] {
+        let pose = world_pose(camera);
+        let v = conj(pose.rotation) * (point - pose.position);
+        let d = -v.z;
+        if d <= 0 { return ViewPoint {status: ProjectionState.Behind, depth: d}; }
+        let angle = lens.fov_y_degrees * 0.5deg;
+        let scale = h * 0.5 * cos(angle) / (sin(angle)*d);
+        let u = w*0.5 + v.x*scale;
+        let t = h*0.5 - v.y*scale;
+        let inside = d >= lens.near && d <= lens.far && u >= 0 && u < w && t >= 0 && t < h;
+        return ViewPoint {if inside { ProjectionState.Visible } else { ProjectionState.Outside }, Vec2 {(x+u)*sx,(y+t)*sy}, d};
+    }
+    return ViewPoint {};
+}

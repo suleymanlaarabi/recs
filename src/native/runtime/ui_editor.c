@@ -39,6 +39,10 @@ static PangoRectangle ui_caret(ui_node *n)
 static void ui_editor_commit(eng_window *w, ui_input *in)
 {
     in->editor_dirty = false;
+    if (!w->native) {
+        for (size_t i = 0; i < eng_window_count; i++)
+            if (eng_windows[i].focus_canvas == w->id+1) { w = eng_windows+i; break; }
+    }
     ui_node *n = ui_owner(in->focus);
     uint64_t token = n && n->style.control.role == 4 && n->style.text ? in->focus : 0;
     if (token != in->editor) {

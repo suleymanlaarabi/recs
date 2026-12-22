@@ -684,6 +684,8 @@ pub(crate) struct UiBinding {
 
 #[derive(Default)]
 pub(crate) struct Engine {
+    pub canvas: Option<DeclId>,
+    pub burst: Option<DeclId>,
     pub play_sound: Option<DeclId>,
     pub spatial_sound: Option<DeclId>,
     pub audio_listener: Option<DeclId>,
@@ -743,6 +745,7 @@ impl Engine {
     pub const SHADOWS: u8 = 2;
     pub const WATER: u8 = 8;
     pub const PARTICLES: u8 = 32;
+    pub const CANVAS: u8 = 64;
     pub const TRAIL: u8 = 16;
     pub const BLOOM: u8 = 4;
     pub const PRIMITIVES: [(&str, &str); 6] = [
@@ -893,9 +896,10 @@ impl Engine {
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::TRAIL)
             | (u8::from(
-                self.particles
+                self.burst.is_some_and(|id| hir.flows.iter().any(|node| matches!(node.kind, Flow::Emit(event, _, _) if event == id))) || self.particles
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::PARTICLES)
+            | (u8::from(self.canvas.is_some_and(|id| Self::can_have_component(hir,id))) * Self::CANVAS)
             | (u8::from(bloom) * Self::BLOOM)
     }
 

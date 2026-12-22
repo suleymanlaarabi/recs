@@ -1164,7 +1164,7 @@ impl<T: TokenStream> Parser<'_, T> {
             let mut root = false;
             for _ in 0..=expansion.prefabs.len() {
                 let Some(b) = cursor else { break };
-                if self.is(b, "Window") {
+                if self.is(b, "Window") || self.is(b, "Camera3d") {
                     kind = ParentKind::Window;
                     break;
                 }
@@ -1219,7 +1219,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     && !(scope.parent.is_none()
                         && (expansion.constructor.is_some() || explicit_parent))
                 {
-                    self.issue(span, "a UI root must be a direct child of a Window");
+                    self.issue(span, "a UI root must be a direct child of a Window or Camera3d");
                 } else if !root
                     && (scope.parent.is_some()
                         || expansion.constructor.is_none() && !explicit_parent)

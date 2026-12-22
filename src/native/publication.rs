@@ -672,6 +672,12 @@ impl Plan {
                 .values()
                 .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
         );
+        if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.burst)
+            && module.engine_graphics && emitted_events.contains(&event.index())
+        {
+            plan.events.entry(event.index()).or_default();
+            plan.time_elapsed = true;
+        }
         if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.play_sound)
             && emitted_events.contains(&event.index())
         {

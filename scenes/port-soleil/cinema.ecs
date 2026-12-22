@@ -1,0 +1,258 @@
+use ui;
+use "./coast.ecs";
+
+// The projector sees a miniature set on layer 2. One film serves every screen.
+mut film_playing = true;
+mut film_time: f32 = 0;
+mut beach_view = false;
+mut return_pose = Transform3d {};
+mut return_yaw: f32 = 0;
+mut return_pitch: f32 = 0;
+
+const BEACH_ORIGIN = Vec3 {-195, 0, 160};
+const BEACH_YAW: f32 = -90deg;
+const FILM_LENGTH: f32 = 18;
+
+event VisitCinema()
+system CinemaShortcut before Fly {
+    if key_pressed(screen, 6u16) { emit VisitCinema(); }
+}
+on VisitCinema as SeatViewer before Fly {
+    if let pose = camera[Transform3d] {
+        camera_drag = false;
+        settings_open = false;
+        if beach_view {
+            pose.position = return_pose.position;
+            pose.rotation = return_pose.rotation;
+            yaw = return_yaw;
+            pitch = return_pitch;
+        } else {
+            return_pose = copy(pose);
+            return_yaw = yaw;
+            return_pitch = pitch;
+            yaw = BEACH_YAW + 180deg;
+            pitch = -5deg;
+            pose.position = (BEACH_ORIGIN + rotation_y(BEACH_YAW) * Vec3 {0, 5.8, -9}) * CITY_SCALE;
+            pose.rotation = rotation_euler(pitch,yaw,0);
+        }
+        beach_view = !beach_view;
+    }
+}
+
+enum Programme { Film, Wheel, Canal }
+mut programme = Programme.Film;
+mut salvo: u32 = 0;
+
+prefab FilmButton : Button {
+    height: 68 width: 184 size: 27 line_height: 34 weight: 700 radius: 14
+    padding: 0 shrink: 0
+    background: #233950 color: #fff5dc
+    hover { background: #96eed7 color: #092b35 }
+    pressed { background: #30bfaa color: #07252e }
+}
+prefab ProgrammeTab(const channel: Programme) : FilmButton {
+    background: bind if programme == channel { #ffd16b } else { #233950 }
+    color: bind if programme == channel { #142338 } else { #fff5dc }
+    on Activate { programme = channel; }
+}
+projector : Camera3d {
+    position: {0, 120, 10}
+    fov_y_degrees: 53.13
+    CameraCanvas: {width: 960, height: 540, layers: 2, refresh: 40ms, clear: #fa8858}
+    CameraRoot {
+        padding: 24 justify: SpaceBetween
+        Row {
+            gap: 12 align: Center align_self: Start background: #0c1e31f5 radius: 20 padding: 10
+            ProgrammeTab(channel: Programme.Film) { label: "Short film" }
+            ProgrammeTab(channel: Programme.Wheel) { label: "Funfair" }
+            ProgrammeTab(channel: Programme.Canal) { label: "Canal" }
+        }
+        Row {
+            background: #0c1e31f5 radius: 20 padding: 12 gap: 12 align: Center
+            Column {
+                grow: 1 padding: {0,12} gap: 2
+                Text {
+                    value: bind if programme == Programme.Film { "PORT SOLEIL  /  CINEMA" } else { "PORT SOLEIL  /  LIVE" }
+                    size: 18 line_height: 23 weight: 800 color: #91e6d3
+                }
+                Text {
+                    value: bind match programme {
+                        Film => if film_playing { "Last sail home" } else { "Film paused" },
+                        Wheel => "Ferris wheel",
+                        Canal => if forced && manual_lift == 0 { "Lift warning" } else { "Drawbridge" },
+                    }
+                    size: 31 line_height: 38 weight: 700 color: #fff6e3
+                }
+            }
+            FilmButton {
+                visibility: bind if programme == Programme.Film { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                label: bind if film_playing { "Pause" } else { "Play" }
+                on Activate { film_playing = !film_playing; }
+            }
+            FilmButton {
+                width: 236
+                label: bind match programme {
+                    Film => "Fireworks",
+                    Wheel => if night { "Daylight" } else { "Night lights" },
+                    Canal => if forced { "Auto mode" } else { "Raise bridge" },
+                }
+                background: #ffce68 color: #162235
+                hover { background: #fff2c5 color: #132031 }
+                pressed { background: #ff9650 color: #241425 }
+                on Activate {
+                    if programme == Programme.Film {
+                        salvo += 1;
+                        let x = rand01(salvo)*6-3;
+                        emit SpawnParticleBurst(ParticleBurst {position: {x,121,1}, count: 160,
+                            velocity: {0,1.3,0}, acceleration: {0,-4,0}, spread: 2.6,
+                            size: 0.18, end_size: 0.06, lifetime: 1.4, layers: 2, color: #fff7b2});
+                        emit SpawnParticleBurst(ParticleBurst {position: {-x,121.5,1.2}, count: 90,
+                            velocity: {0,1,0}, acceleration: {0,-3,0}, spread: 1.9,
+                            size: 0.15, lifetime: 1.6, layers: 2, color: #86ffec});
+                    } else if programme == Programme.Wheel {
+                        night = !night;
+                    } else {
+                        forced = !forced;
+                    }
+                }
+            }
+        }
+    }
+}
+
+system TuneProjector when changed programme {
+    if let pose, canvas = projector[Transform3d, CameraCanvas] {
+        canvas.layers = if programme == Programme.Film { 2 } else { 1 };
+        if programme == Programme.Film {
+            pose.position = Vec3 {0,120,10};
+            pose.rotation = Quat {};
+        } else {
+            let wheel = programme == Programme.Wheel;
+            pose.position = (if wheel { Vec3 {21,16,5} } else { Vec3 {4,8,18} }) * CITY_SCALE;
+            let focus = (if wheel { Vec3 {32,11,29} } else { Vec3 {16,1,16} }) * CITY_SCALE;
+            pose.rotation = look_at(pose.position,focus,Vec3 {0,1,0});
+        }
+    }
+}
+
+// Sample the animated sky after the window tween, including mid-fade channel changes.
+system SyncProjectorSky in UiBindings {
+    if let &city_window = screen[Window] {
+        if let canvas = projector[CameraCanvas] {
+            canvas.clear = if programme == Programme.Film { #fa8858 } else { city_window.clear };
+        }
+    }
+}
+
+tag FilmBoat()
+system SailAcrossScreen every 40ms when film_playing && programme == Programme.Film {
+    film_time = (film_time + time.step.seconds() as f32) % FILM_LENGTH;
+    for &mut pose: Transform3d, FilmBoat {
+        pose.position.x = -6.5*cos(film_time*360deg/FILM_LENGTH);
+        pose.position.y = -0.85 + 0.09*sin(film_time*60deg);
+        pose.rotation = axis_angle(Vec3 {0,0,1}, 3deg*sin(film_time*100deg));
+    }
+}
+
+filmSet : Spatial {
+    position: {0,120,0}
+    with RenderLayers: {2} {
+        Sphere { position: {4,1.1,-3} scale: {4.3,4.3,0.2} color: #ffe691 }
+        for i in 0..5 {
+            Cube { position: {-6+i*3.1,2.4+sin(i*4)*0.45,-2} scale: {1.8,0.12,0.1} color: #ffbf78 }
+        }
+        Sphere { position: {-8,-0.6,-1.6} scale: {11,3.8,0.4} color: #a74d61 }
+        Sphere { position: {-5,-0.7,-1.2} scale: {10,2.2,0.3} color: #654366 }
+        Cube { position: {0,-3.3,-0.8} scale: {22,6,0.25} color: #206783 }
+        for i in 0..8 {
+            Cube { position: {3.15+sin(i*8)*0.34,-0.5-i*0.28,-0.5} scale: {2.7-i*0.25,0.1,0.08} color: #ffb668 }
+        }
+        for i in 0..18 {
+            Cube { position: {-8+i*0.9,-1.95+sin(i*7)*1.3,-0.3} scale: {0.6,0.055,0.07} color: #50abac }
+        }
+    }
+    Spatial {
+        FilmBoat
+        with RenderLayers: {2} {
+            Cube { scale: {2.55,0.31,0.4} color: #342741 }
+            Cube { position: {0,1.25,0} scale: {0.055,2.19,0.05} color: #342741 }
+            TriangularPrism { position: {-0.62,1.22,0} rotation: {-90deg,0,0} scale: {1.14,0.1,1.95} color: #fff5cd }
+            TriangularPrism { position: {0.6,0.95,0} rotation: {-90deg,0,0} scale: {1.04,0.1,1.4} color: #ffca65 }
+        }
+    }
+}
+
+prefab CinemaBeach : Spatial {
+    Sandbank { position: {-7,0,9} scale: {3.55,1,2.38} }
+    for i in [-2,-1,0,1,2] {
+        SwimBuoys { position: {i*10.4,-1.23,55} }
+    }
+    Lifeguard { position: {-21,-0.83,33} rotation: {0,-12deg,0} }
+    SurfRack { position: {-13,-0.64,31} }
+    Outcrop { position: {-53,-1.27,35} }
+    Outcrop { position: {37,-1.27,39} scale: 1.35 }
+    PalmGrove { position: {-43,-0.72,24} }
+    PalmGrove { position: {33,-0.78,23} }
+    PalmGrove { position: {-59,-0.99,2} }
+    for i in 0..5 {
+        Sunbeds(canvas: if i%2 == 0 { #f6aa34 } else { #15a088 }) {
+            position: {-26+i*10,-0.62,21}
+        }
+    }
+    // A flat sand terrace joins the sloping bank. The aisle runs to the seawall.
+    Box(from: {-16,-1,-11.9}, to: {16,-0.32,11}) { color: #ffda92 }
+    for i in 0..30 {
+        Cube { position: {0,-0.27,-9.6+i*0.55} scale: {2,0.1,0.51} color: #d9975c }
+    }
+    for i in 0..4 {
+        Cube { position: {0,0.245-i*0.15,-11.76+i*0.54} scale: {2.2,0.15,0.51} color: #995833 }
+    }
+    // Projector surface points inland, toward local -Z.
+    Cube {
+        (CameraDisplay, projector): {face: CubeFace.NegativeZ}
+        position: {0,6.1,8.5} scale: {16,9,0.4} color: #202b39
+    }
+    for y in [1.4,10.8] {
+        Cube { position: {0,y,8.5} scale: {16,0.4,0.65} color: #353048 }
+    }
+    for side in [-1,1] {
+        Cube { position: {side*8.25,5.34,8.5} scale: {0.5,11.32,0.72} color: #59332d }
+        Cube { position: {side*8.25,11.12,8.5} scale: {0.7,0.24,0.95} color: #fbb547 }
+        for y in [2.4,4.2,6,7.8,9.6] {
+            Sphere { position: {side*8.25,y,7.99} scale: 0.3 color: #ffdf86 StreetBulb Bloom: {intensity: 0} }
+        }
+        Spatial {
+            position: {side*9.9,-0.32,7.6}
+            Cube { position: {0,1.22,0} scale: {1.46,2.44,1.1} color: #1d2735 }
+            for y in [0.72,1.78] {
+                Cylinder { position: {0,y,-0.62} rotation: {90deg,0,0} scale: {0.94,0.14,0.94} color: #415165 }
+                Cylinder { position: {0,y,-0.73} rotation: {90deg,0,0} scale: {0.42,0.08,0.42} color: #151e2f }
+            }
+        }
+        for row in 0..4 {
+            for seat in 0..4 {
+                Lounger(canvas: if (seat+row)%2 == 0 { #ec6341 } else { #159b9a },
+                        who: if (row+seat)%3 == 0 { row*4+seat } else { 20 }) {
+                    position: {side*(2.1+seat*1.72),-0.32,3.5-row*3.35}
+                }
+            }
+        }
+        for z in [-9,-3,3] {
+            Palm { position: {side*14,-0.32,z} scale: 1.28 }
+            Cylinder { position: {side*9,1.48,z} scale: {0.16,3.6,0.16} color: #704333 }
+            PointLight { position: {side*9,2.96,z} StreetLight color: #ff9a40 intensity: 0 range: 2.2 }
+        }
+        for span in [-6,0] {
+            Cube { position: {side*9,3.31,span} scale: {0.06,0.06,6} color: #373947 }
+            for i in 0..6 {
+                Sphere { position: {side*9,3.15,span-2.5+i} scale: 0.26 color: #ffdf86 StreetBulb Bloom: {intensity: 0} }
+            }
+        }
+        Kiosk(canvas: #f45b39) { position: {side*5,-0.32,-10} rotation: {0,180deg,0} }
+        for z in [-5,5,15] {
+            Sunbeds(canvas: #ea5441) { position: {side*22,-0.54,z} }
+            Sunbeds(canvas: #328dc4) { position: {side*34,-0.72,z} }
+            PalmGrove { position: {side*46,-0.91,z} }
+        }
+    }
+}

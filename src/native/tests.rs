@@ -1619,3 +1619,42 @@ fn billion_root_scenes_cull_only_local_poses() {
         assert!(coverage[1] > 0 && coverage[0] < 10_000, "{coverage:?}");
     }
 }
+
+#[test]
+fn camera_canvas_projects_parented_targets_and_expires_bursts() {
+    let source = r#"
+        use ui;
+        rig : Spatial {
+            position: {3,0,0}
+            cam : Camera3d {
+                CameraCanvas: {width: 320, height: 180, layers: 0}
+                CameraRoot {
+                    marker : Node {
+                        width: 8 height: 8
+                        UiWorldAnchor: {camera: rig.cam, point: {3,0,-2}}
+                    }
+                }
+            }
+            target : Cube { position: {0,0,-2} }
+        }
+        screen : Window { (View, rig.cam): {x: 0.5, width: 0.5} }
+        display : Cube { (CameraDisplay, rig.cam) position: {0,0,-5} }
+        system Begin in Startup {
+            emit SpawnParticleBurst(ParticleBurst {position: {0,0,-2}, count: 7, lifetime: 0.01});
+            emit SpawnParticleBurst(ParticleBurst {position: {0,0,-2}, count: 4, lifetime: 1});
+        }
+        system Verify {
+            let pose = world_pose(rig.target);
+            let projected = project_to_view(screen, rig.cam, pose.position);
+            println("{projected.position.x} {projected.position.y}");
+        }
+    "#;
+    let output = engine_probe(source,false,Optimization::O1,3, |code| {
+        code.replace("/* probe */",r#"
+            printf("%zu %zu %u %zu\n", eng_canvas_count, eng_panel_count, eng_live_particles, eng_burst_count);
+        "#)
+    });
+    let text = String::from_utf8(success(output)).unwrap();
+    assert!(text.contains("720 270"), "{text}");
+    assert!(text.contains("1 1 4 1"), "{text}");
+}

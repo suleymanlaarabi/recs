@@ -21,6 +21,10 @@ struct eng_window {
     SDL_Window *native;
     SDL_WindowID native_id;
     gpu_swapchain swapchain;
+    gpu_image *canvas;
+    uint64_t refresh, last_render, focus_canvas, captured_display, hover_canvas, captured_view;
+    bool canvas_capture;
+    bool rendering, invalidated, rendered, has_scene, scene_dirty;
     gpu_image *depth;
     eng_color clear;
     bool seen, close_requested;
@@ -57,6 +61,8 @@ typedef struct {
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
 typedef struct {
     gpu_slice visible, cells;
+    eng_pose *pick_cells;
+    size_t pick_capacity;
     uint32_t visible_count;
     uint32_t *visible_rows;
     // Cached batch/LOD keys for stationary rows, in original draw order.
@@ -93,6 +99,7 @@ typedef struct {
     eng_pose transform;
     eng_lens lens;
     eng_viewport rect;
+    uint32_t left, top;
     uint32_t width, height;
     bool stale;
     float focal_x, focal_y;
@@ -220,12 +227,66 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     return result;
 }
 
+static eng_window *eng_canvases;
+static size_t eng_canvas_count, eng_canvas_capacity;
+typedef struct {
+    uint64_t id, camera, layers;
+    eng_pose pose;
+    uint8_t face;
+    bool interactive;
+} eng_panel;
+static eng_panel *eng_panels;
+static size_t eng_panel_count, eng_panel_capacity;
+
+static eng_window *eng_find_canvas(uint64_t id)
+{
+    for (size_t i = 0; i < eng_canvas_count; i++)
+        if (eng_canvases[i].id == id) return &eng_canvases[i];
+    return NULL;
+}
+
+ENG_API void eng_canvas(uint64_t id, uint32_t width, uint32_t height, uint64_t refresh, eng_color clear, float scale)
+{
+    if (!width || !height || width > 16384 || height > 16384) eng_error("invalid CameraCanvas size");
+    if (!(width*scale >= 1 && height*scale >= 1 && width*scale <= 16384 && height*scale <= 16384))
+        eng_error("invalid CameraCanvas resolution");
+    uint32_t pixel_width = lroundf(width*scale), pixel_height = lroundf(height*scale);
+    eng_window *w = eng_find_canvas(id);
+    if (!w) {
+        eng_canvases = eng_reserve(eng_canvases,&eng_canvas_capacity,eng_canvas_count+1,sizeof(*w));
+        w = &eng_canvases[eng_canvas_count++];
+        *w = (eng_window){.id=id};
+    }
+    if (w->width != width || w->height != height ||
+        w->size.pixel_width != pixel_width || w->size.pixel_height != pixel_height) {
+        gpu_retire_image(&w->canvas);
+        eng_dirty |= 1024;
+    }
+    w->width = width;
+    w->height = height;
+    w->size = (eng_size){width,height,pixel_width,pixel_height};
+    w->seen = true;
+    w->refresh = refresh;
+    w->clear = clear;
+    w->invalidated = true;
+#if ENG_UI
+    w->ui_scale = scale;
+    w->ui_input_scale = 1;
+#endif
+}
+
+ENG_API void eng_display(uint64_t id, eng_pose pose, uint64_t camera, uint8_t face, bool interactive, uint64_t layers)
+{
+    eng_panels = eng_reserve(eng_panels,&eng_panel_capacity,eng_panel_count+1,sizeof(*eng_panels));
+    eng_panels[eng_panel_count++] = (eng_panel){id,camera,layers,pose,face,interactive};
+}
+
 ENG_API eng_window *eng_find_window(uint64_t id)
 {
     for (size_t i = 0; i < eng_window_count; ++i)
         if (eng_windows[i].id == id)
             return &eng_windows[i];
-    return NULL;
+    return eng_find_canvas(id);
 }
 
 static eng_window *eng_find_native(SDL_WindowID id)
@@ -270,6 +331,7 @@ static void eng_open_video(void)
 
 ENG_API void eng_begin_sync(void)
 {
+    for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].seen = false;
     eng_keep_alive = false;
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_windows[i].seen = false;
@@ -308,6 +370,7 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
     if (!width || !height || width > INT_MAX || height > INT_MAX)
         eng_error("Window dimensions must be positive and fit in a signed 32-bit integer");
     eng_window *window = eng_find_window(id);
+    if (window && eng_find_canvas(id)) eng_error("CameraCanvas and Window require distinct entities");
     if (!window) {
         eng_windows = eng_reserve(eng_windows, &eng_window_capacity, eng_window_count + 1,
                                   sizeof(*eng_windows));
@@ -390,6 +453,15 @@ static void eng_destroy_window(eng_window *window)
 
 ENG_API void eng_end_sync(void)
 {
+    for (size_t i = eng_canvas_count; i-- > 0;) {
+        eng_window *w = &eng_canvases[i];
+        if (w->seen) continue;
+        gpu_retire_image(&w->canvas);
+        gpu_retire_image(&w->depth);
+        eng_destroy_window(w);
+        *w = eng_canvases[--eng_canvas_count];
+        eng_dirty |= 1024;
+    }
     // Keep windows in opening order so the oldest live window is primary.
     size_t count = 0;
     while (count < eng_window_count && eng_windows[count].seen)
@@ -1171,6 +1243,10 @@ ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_l
     if (!(lens.fov > 0 && lens.fov < 180 && lens.near > 0 && lens.far > lens.near && isfinite(lens.far))
         || !eng_finite_vec(pose.position))
         eng_error("Camera3d needs finite parameters, 0 < fov_y_degrees < 180 and 0 < near < far");
+    if (window == camera) {
+        eng_window *canvas = eng_find_canvas(camera);
+        if (canvas) canvas->has_scene = true;
+    }
     eng_views = eng_reserve(eng_views, &eng_view_capacity, eng_view_count + 1, sizeof(*eng_views));
     eng_views[eng_view_count++] = (eng_view){.window = window, .camera = camera,
         .transform = pose, .lens = lens, .rect = rect, .stale = true};
@@ -1188,6 +1264,8 @@ static int eng_view_order(const void *left, const void *right)
 
 static void eng_stale_views(void)
 {
+    for (size_t i = 0; i < eng_canvas_count; i++)
+        eng_canvases[i].scene_dirty = true;
     for (size_t i = 0; i < eng_view_count; ++i)
         eng_views[i].stale = true;
 }
@@ -1365,6 +1443,12 @@ ENG_API bool eng_patch_meshes(void)
     return true;
 }
 
+ENG_API void eng_begin_views(void)
+{
+    eng_panel_count = eng_view_count = 0;
+    for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].has_scene = false;
+}
+
 ENG_API void eng_finish_views(void)
 {
     if (eng_view_count > 1)
@@ -1373,6 +1457,8 @@ ENG_API void eng_finish_views(void)
 
 ENG_API void eng_update_lighting(void)
 {
+    for (size_t i = 0; i < eng_canvas_count; i++)
+        eng_canvases[i].scene_dirty = true;
     for (size_t i = 0; i < eng_view_count; ++i) {
         eng_view *view = &eng_views[i];
         const eng_light *light = NULL;
@@ -1448,11 +1534,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
-#if ENG_UI
-enum { ENG_QUADS = 28, ENG_PIPELINES };
-#else
-enum { ENG_PIPELINES = 28 };
-#endif
+enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_PIPELINES };
 #define ENG_SCENE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
 
 // Indexed by pipeline and by target. Surface passes and UI also draw to
@@ -1476,6 +1558,8 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 #if ENG_UI
     if (pipeline == ENG_QUADS) return true;
 #endif
+    if (pipeline == ENG_PANEL || pipeline == ENG_PANEL_GLOW)
+        return !offscreen && (effects & 64) && (pipeline == ENG_PANEL || (effects & 4));
     if (pipeline < ENG_DEPTH_PASS) return !(pipeline & ~effects) && !offscreen;
     if (offscreen && !(effects & 4)) return false;
     switch (pipeline) {
@@ -1499,6 +1583,10 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
 #if ENG_UI
         case ENG_QUADS: vertex_code = ENG_CODE(ui_vert); fragment_code = ENG_CODE(ui_frag); break;
 #endif
+        case ENG_PANEL: case ENG_PANEL_GLOW:
+            vertex_code = ENG_CODE(eng_panel_vert);
+            fragment_code = features == ENG_PANEL ? ENG_CODE(eng_panel_frag) : ENG_CODE(eng_panel_glow);
+            break;
         ENG_FORWARD_CASE(0);
         case ENG_OCCLUDERS:
             vertex_code = ENG_CODE(eng_shadow_vert);
@@ -1567,12 +1655,12 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
     const bool quads = false;
 #endif
     const bool depth_only = features == ENG_DEPTH_PASS || features == ENG_OCCLUDERS;
-    const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && !quads;
+    const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
     const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only;
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool glow = relight || (features < ENG_DEPTH_PASS && (features & ENG_BLOOM));
-    const bool depth = !post || relight;
+    const bool glow = features == ENG_PANEL_GLOW || relight || (features < ENG_DEPTH_PASS && (features & ENG_BLOOM));
+    const bool depth = !post || relight || features >= ENG_PANEL;
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -2253,6 +2341,11 @@ static void eng_cull_geometry(const eng_frustum *frustum, float focal,
     }
 
     if (eng_retained_count) {
+        if (eng_panel_count && !shadow) {
+            out->pick_cells = eng_reserve(out->pick_cells,&out->pick_capacity,eng_retained_count,sizeof(eng_pose));
+            for (size_t i = 0; i < eng_retained_count; i++)
+                out->pick_cells[i] = eng_retained_cells[i].pose;
+        }
         eng_item *items = gpu_rewrite(&out->cells, eng_retained_count * sizeof(*items));
         for (size_t i = 0; i < eng_retained_count; ++i)
             items[i] = eng_pose_item(eng_retained_cells[i].pose);
@@ -2410,13 +2503,111 @@ static void eng_release_visibility(eng_visibility *visibility)
     if ((ENG_EFFECTS & 2) && ENG_HIERARCHY) {
     free(visibility->keys);
     }
+    free(visibility->pick_cells);
     free(visibility->visible_rows);
     free(visibility->draws);
 }
 
+typedef struct { eng_vec center; float pad; eng_vec right; float pad2; eng_vec down; float pad3; } eng_screen_rect;
+
+static float eng_dot3(eng_vec a, eng_vec b)
+{
+    return a.x*b.x + a.y*b.y + a.z*b.z;
+}
+
+static eng_vec eng_mul3(eng_vec v, float s)
+{
+    return (eng_vec){v.x*s,v.y*s,v.z*s};
+}
+
+static eng_vec eng_sub3(eng_vec a, eng_vec b)
+{
+    return (eng_vec){a.x-b.x,a.y-b.y,a.z-b.z};
+}
+
+// Local axes seen from outside. Both the shader and pointer use this basis.
+static bool eng_panel_rect(const eng_panel *panel, const eng_view *v, const eng_window *canvas, eng_screen_rect *out)
+{
+    if (!(panel->layers & v->rect.layers)) return false;
+    eng_pose p = panel->pose;
+    float m[16];
+    eng_rotation_matrix(p.rotation,m);
+    eng_vec axes[3] = {{m[0],m[1],m[2]}, {m[4],m[5],m[6]}, {m[8],m[9],m[10]}};
+    float size[] = {p.scale.x,p.scale.y,p.scale.z};
+    if (!size[0] || !size[1] || !size[2]) return false;
+    unsigned axis = (panel->face/2+2)%3;
+    float sign = panel->face%2 ? -1 : 1;
+    eng_vec normal = eng_mul3(axes[axis], sign*size[axis]);
+    eng_vec center = eng_sub3(p.position,eng_mul3(normal,-0.5f));
+    if (eng_dot3(normal,eng_sub3(v->transform.position,center)) <= 0) return false;
+    unsigned u = axis == 0 ? 2 : 0, t = axis == 1 ? 2 : 1;
+    float fit = fminf(fabsf(size[u])/canvas->width,fabsf(size[t])/canvas->height);
+    float right = (axis == 0 ? -sign : axis == 1 ? 1 : sign)*copysignf(canvas->width*fit,size[u]);
+    float down = (axis == 1 ? sign : -1)*copysignf(canvas->height*fit,size[t]);
+    *out = (eng_screen_rect){.center=center,.right=eng_mul3(axes[u],right),.down=eng_mul3(axes[t],down)};
+    eng_frustum frustum = eng_view_frustum(v);
+    return eng_visible_depth(&frustum,center.x,center.y,center.z,0.5f*hypotf(right,down)) >= 0;
+}
+
+static void eng_draw_panels(const eng_view *view, bool glow)
+{
+    for (size_t i = 0; i < eng_panel_count; i++) {
+        const eng_panel *p = eng_panels+i;
+        eng_window *w = eng_find_canvas(p->camera);
+        eng_screen_rect rect;
+        if (!w || !w->canvas || w->rendering || !eng_panel_rect(p,view,w,&rect)) continue;
+        eng_bind_pipeline(glow ? ENG_PANEL_GLOW : ENG_PANEL,false,false);
+        gpu_uniform(GPU_VIEW,&view->uniforms,sizeof(view->uniforms));
+        gpu_uniform(GPU_BATCH,&rect,sizeof(rect));
+        gpu_bind_image(GPU_TEXTURE,w->canvas);
+        gpu_draw(6,1);
+    }
+}
+
 /* Engine lighting and bloom implementation. */
 
+typedef struct { uint32_t x,y,w,h; } eng_rect;
+static eng_rect eng_fit(eng_window *canvas, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    float scale = fminf((float)w/canvas->width,(float)h/canvas->height);
+    uint32_t width = lroundf(canvas->width*scale), height = lroundf(canvas->height*scale);
+    return (eng_rect){x+(w-width)/2,y+(h-height)/2,width,height};
+}
+
 /* UI overlay */
+static void eng_hud(eng_view *view, gpu_image *surface, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+#if ENG_UI
+    if (view->camera == view->window) return;
+    eng_window *canvas = eng_find_canvas(view->camera);
+    if (canvas) ui_draw(canvas,surface,(eng_rect){x,y,w,h});
+#endif
+}
+static void eng_render_target(eng_window *window, gpu_image *surface);
+
+static void eng_render_canvas(eng_window *w)
+{
+    if (w->rendering || w->rendered) return;
+    w->rendered = true;
+    if (w->canvas && !w->invalidated) {
+        if (!w->has_scene || !w->scene_dirty || eng_particle_clock-w->last_render < w->refresh) return;
+    }
+    if (!w->canvas) {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(gpu.physical,&properties);
+        if (w->size.pixel_width > properties.limits.maxImageDimension2D ||
+            w->size.pixel_height > properties.limits.maxImageDimension2D)
+            eng_error("CameraCanvas exceeds device image limit");
+        w->canvas = gpu_new_image(gpu.surface_format,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                  w->size.pixel_width,w->size.pixel_height);
+    }
+    w->rendering = true;
+    eng_render_target(w,w->canvas);
+    gpu_transition(w->canvas,GPU_SAMPLED,false);
+    w->rendering = w->invalidated = w->scene_dirty = false;
+    w->last_render = eng_particle_clock;
+}
+
 static void eng_render_window(eng_window *window)
 {
     if (SDL_GetWindowFlags(window->native) & SDL_WINDOW_MINIMIZED)
@@ -2432,6 +2623,11 @@ static void eng_render_window(eng_window *window)
                                      eng_window_count == 1);
     if (!surface)
         return;
+    eng_render_target(window,surface);
+}
+
+static void eng_render_target(eng_window *window, gpu_image *surface)
+{
     const uint32_t width = surface->width, height = surface->height;
     const bool encode = gpu_surface_encodes();
     const eng_color clear = window->clear;
@@ -2458,13 +2654,31 @@ static void eng_render_window(eng_window *window)
     for (size_t i = first; i < eng_view_count && eng_views[i].window == window->id; ++i) {
         eng_view *view = &eng_views[i];
         const eng_viewport rect = view->rect;
-        const uint32_t x = (uint32_t)((double)rect.x * width);
-        const uint32_t y = (uint32_t)((double)rect.y * height);
-        const uint32_t w = (uint32_t)((double)(rect.x + rect.width) * width) - x;
-        const uint32_t h = (uint32_t)((double)(rect.y + rect.height) * height) - y;
-        if (!w || !h)
+        uint32_t x = (uint32_t)((double)rect.x * width);
+        uint32_t y = (uint32_t)((double)rect.y * height);
+        uint32_t w = (uint32_t)((double)(rect.x + rect.width) * width) - x;
+        uint32_t h = (uint32_t)((double)(rect.y + rect.height) * height) - y;
+        eng_window *canvas = eng_find_canvas(view->camera);
+        if (canvas && canvas != window) {
+            eng_rect fit = eng_fit(canvas,x,y,w,h);
+            x = fit.x;
+            y = fit.y;
+            w = fit.w;
+            h = fit.h;
+        }
+        view->left = x;
+        view->top = y;
+        if (!w || !h) {
+            view->width = view->height = 0;
             continue;
+        }
         eng_view_matrix(view, w, h, true);
+        for (size_t j = 0; j < eng_panel_count; j++) {
+            const eng_panel *panel = eng_panels+j;
+            eng_window *canvas = eng_find_canvas(panel->camera);
+            eng_screen_rect rect;
+            if (canvas && eng_panel_rect(panel,view,canvas,&rect)) eng_render_canvas(canvas);
+        }
         eng_visibility *visibility = &eng_visibilities[i];
         eng_effect_view *effects = ENG_EFFECTS ? eng_view_effects(visibility, view) : NULL;
         if (!(ENG_PERSISTENT && eng_cached_view(view, visibility, effects, mirrored))
@@ -2478,6 +2692,7 @@ static void eng_render_window(eng_window *window)
             eng_render_bloom_view(&target, view, visibility, effects, features,
                                   x, y, w, h, (float[]){red, green, blue}, mirrored, encode);
             target.load = GPU_LOAD;
+            eng_hud(view,surface,x,y,w,h);
             past_view = true;
             continue;
         }
@@ -2508,6 +2723,7 @@ static void eng_render_window(eng_window *window)
         }
         gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
         eng_draw_view(visibility, !mirrored);
+        eng_draw_panels(view,false);
         gpu_end_pass();
         if (ENG_EFFECTS & 56) {
         eng_surfaces(target, depth.image, view, effects, features, x, y, encode, false);
@@ -2515,6 +2731,7 @@ static void eng_render_window(eng_window *window)
         if (ENG_EFFECTS & 1) {
         eng_beams(target, depth.image, view, &effects->local, x, y, encode, false);
         }
+        eng_hud(view,surface,x,y,w,h);
         past_view = true;
     }
     if (!past_view) {
@@ -2522,7 +2739,7 @@ static void eng_render_window(eng_window *window)
         gpu_end_pass();
     }
 #if ENG_UI
-    ui_draw(window, surface);
+    ui_draw(window, surface, (eng_rect){0,0,width,height});
 #endif
 }
 
@@ -2531,6 +2748,15 @@ static void eng_release_device(void)
 {
     if (!gpu.device)
         return;
+    for (size_t i = 0; i < eng_canvas_count; i++) {
+        eng_window *w = &eng_canvases[i];
+        gpu_retire_image(&w->canvas);
+        gpu_retire_image(&w->depth);
+#if ENG_UI
+        ui_release(w->ui);
+        w->ui = NULL;
+#endif
+    }
     for (size_t i = 0; i < eng_window_count; ++i) {
         eng_window *window = &eng_windows[i];
 #if ENG_UI
@@ -2608,6 +2834,19 @@ static void eng_render_frame(void)
         eng_visibilities[i].effects = NULL;
     }
     }
+    // Animated surfaces and dependent screens invalidate a cached scene even
+    // when the camera and opaque geometry did not move.
+    for (size_t i = 0; i < eng_canvas_count; i++) {
+        eng_window *w = eng_canvases+i;
+        w->rendered = false;
+        if (!w->has_scene) continue;
+        if (eng_has_surfaces()) w->scene_dirty = true;
+        for (size_t j = 0; j < eng_panel_count; j++) {
+            eng_window *source = eng_find_canvas(eng_panels[j].camera);
+            if (source && source != w && (source->invalidated || (source->has_scene && source->scene_dirty)))
+                w->scene_dirty = true;
+        }
+    }
     for (size_t i = first; i < eng_window_count && !gpu.lost; ++i)
         eng_render_window(&eng_windows[i]);
     #ifdef ENG_STATS
@@ -2672,6 +2911,9 @@ ENG_API void eng_shutdown(void)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(eng_items);
     free(eng_anchor_items);
+    for (size_t i = 0; i < eng_canvas_count; i++) eng_destroy_window(&eng_canvases[i]);
+    free(eng_canvases);
+    free(eng_panels);
     free(eng_windows);
     if (ENG_HIERARCHY) {
     if (!eng_scene.node_count) {
