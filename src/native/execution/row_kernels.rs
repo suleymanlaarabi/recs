@@ -138,8 +138,8 @@ impl Loop {
         if function.scans.len() != 1
             || !function.parameters.is_empty()
             || function.result != Type::Unit
-            || host.handlers.contains_key(&index)
-            || host.row_reactions.contains_key(&index)
+            || host.works[index].handler.is_some()
+            || host.works[index].rows.is_some()
             || host.scans[function.scans.start].guard.is_some()
         {
             return Err("function does not contain one unobserved scan");

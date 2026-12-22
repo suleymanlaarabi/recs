@@ -1,120 +1,40 @@
 //! Select the calculations that need concrete dependency subscriptions.
-use super::{Plan, RowSourceRoot, projections::is_fixed_row};
-use crate::ir::{
-    AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, Hir, Site, Type,
-};
+use super::{Plan, projections::is_fixed_row};
+use crate::ir::{AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, Hir, Site};
 use crate::native::low::{Address, Module, Op, Storage};
 use std::collections::{HashMap, HashSet};
 
 impl Plan {
     pub(super) fn bind_subscriptions(&mut self, hir: &Hir, module: &Module<'_>) {
-        let mut sources = HashMap::<_, Vec<_>>::new();
-        let mut pending = Vec::new();
-        let mut feedback = Vec::new();
-        for dependency in &hir.analysis.dependencies {
-            let owner = dependency.calculation;
-            if !module.has_calculation(hir, owner) {
-                continue;
-            }
-            if dependency.dynamic && matches!(owner, Calculation::Field(_)) {
-                pending.push(owner);
-            }
-            if self.feedback.is_empty() {
-                continue;
-            }
-            let EffectKind::Access(access, AccessMode::Read) =
-                hir.analysis.effects[dependency.effect.index()].kind
-            else {
-                continue;
-            };
-            let path = &hir.analysis.accesses[access.index()];
-            let root = match path.root {
-                AccessRoot::Global(id) | AccessRoot::Data { data: id, .. } => id,
-                _ => continue,
-            };
-            self.calculation_sources(
-                hir,
-                root,
-                path.fields.first().copied(),
-                sources.entry(owner).or_default(),
-            );
-        }
-        for subscription in &hir.analysis.subscriptions {
-            if !self.feedback.contains(&subscription.consumer.index()) {
-                continue;
-            }
-            let path = &hir.analysis.accesses[subscription.access.index()];
-            if let AccessRoot::Global(root) | AccessRoot::Data { data: root, .. } = path.root {
-                self.calculation_sources(hir, root, path.fields.first().copied(), &mut feedback);
-                if let AccessRoot::Global(id) = path.root
-                    && !self.derives.contains_key(&id.index())
-                    && matches!(
-                        hir.declaration_info[id.index()].kind,
-                        DeclarationKind::Global { mutable: true }
-                    )
+        let logged: HashSet<_> = hir
+            .analysis
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.dynamic)
+            .filter_map(|dependency| match dependency.calculation {
+                Calculation::Field(field)
+                    if module.has_calculation(hir, dependency.calculation) =>
                 {
-                    self.feedback_globals
-                        .entry(subscription.consumer.index())
-                        .or_default()
-                        .insert(super::Path {
-                            global: id,
-                            fields: path.fields.to_vec(),
-                        });
+                    Some(field)
                 }
-                if let AccessRoot::Global(id) = path.root
-                    && self.derives.contains_key(&id.index())
-                {
-                    self.feedback_derives
-                        .entry(subscription.consumer.index())
-                        .or_default()
-                        .insert(id.index());
-                }
-            }
-        }
-        self.logged_derives
-            .extend(self.dynamic_derives.iter().copied());
-        let mut full = HashSet::new();
-        while let Some(node) = feedback.pop() {
-            if full.insert(node) {
-                if let Some(inputs) = sources.get(&node) {
-                    feedback.extend_from_slice(inputs);
-                }
-                if let Calculation::Field(field) = node {
-                    self.projection_fields
-                        .entry(field.index())
-                        .or_default()
-                        .feedback = true;
-                }
-            }
-        }
-        full.extend(pending);
-        let mut functions = Vec::new();
+                _ => None,
+            })
+            .collect();
+        let mut functions: Vec<usize> = Vec::new();
         let mut ranges = Vec::new();
-        for node in full {
-            if !module.has_calculation(hir, node) {
-                continue;
-            }
-            match node {
-                Calculation::Global(id) => {
-                    self.logged_derives.insert(id.index());
-                    functions.push(id.index());
-                }
-                Calculation::Field(field) => {
-                    self.projection_fields
-                        .entry(field.index())
-                        .or_default()
-                        .logged = true;
-                    let owner = hir.fields[field.index()].owner.index();
-                    ranges.extend(
-                        module.projections[&owner]
-                            .fields
-                            .iter()
-                            .filter(|(key, _)| *key == field)
-                            .map(|(_, expr)| expr.code.clone()),
-                    );
-                }
-                Calculation::Membership(_) => {}
-            }
+        for field in logged {
+            self.projection_fields
+                .entry(field.index())
+                .or_default()
+                .logged = true;
+            let owner = hir.fields[field.index()].owner.index();
+            ranges.extend(
+                module.projections[&owner]
+                    .fields
+                    .iter()
+                    .filter(|(key, _)| *key == field)
+                    .map(|(_, expr)| expr.code.clone()),
+            );
         }
         let mut visited = vec![false; module.functions.len()];
         while !functions.is_empty() || !ranges.is_empty() {
@@ -141,9 +61,6 @@ impl Plan {
                         ranges.push(right.clone());
                         ranges.extend(otherwise.iter().map(|(range, _)| range.clone()));
                     }
-                    Op::State(..) => {
-                        self.subscription_reads.insert(index);
-                    }
                     Op::Read { mut place, .. } => loop {
                         match module.places[place.0].address {
                             Address::Field(base, _) | Address::Index(base, _) => place = base,
@@ -169,30 +86,6 @@ impl Plan {
             }
         }
         self.bind_projection_read_capture(hir, module);
-        for (&work, reaction) in &self.row_reactions {
-            if self.feedback.contains(&work) {
-                for source in reaction.groups.iter().flat_map(|group| &group.sources) {
-                    if let RowSourceRoot::Derived(id) = source.root {
-                        debug_assert!(self.logged_derives.contains(&id.index()));
-                    }
-                    if let RowSourceRoot::Local(local) = source.root
-                        && let Type::Record(id) = module.local_types[local.index()]
-                        && let Some(projection) = module.projections.get(&id.index())
-                    {
-                        debug_assert!(
-                            projection
-                                .fields
-                                .iter()
-                                .filter(|(field, _)| source
-                                    .fields
-                                    .first()
-                                    .is_none_or(|head| head == field))
-                                .all(|(field, _)| self.field(field.index()).logged)
-                        );
-                    }
-                }
-            }
-        }
     }
 
     fn bind_projection_read_capture(&mut self, hir: &Hir, module: &Module<'_>) {
@@ -205,10 +98,8 @@ impl Plan {
         for dependency in &hir.analysis.dependencies {
             let calculation = dependency.calculation;
             let fixed_candidate = match calculation {
-                Calculation::Field(field) if self.field(field.index()).logged => {
-                    !self.field(field.index()).feedback
-                }
-                Calculation::Global(id) if self.logged_derives.contains(&id.index()) => false,
+                Calculation::Field(field) if self.field(field.index()).logged => true,
+                Calculation::Global(id) if self.dynamic_derives.contains(&id.index()) => false,
                 _ => continue,
             };
             let effect = hir.analysis.effects[dependency.effect.index()];
@@ -266,32 +157,7 @@ impl Plan {
         }
     }
 
-    fn calculation_sources(
-        &self,
-        hir: &Hir,
-        id: crate::syntax::ast::DeclId,
-        field: Option<crate::ir::FieldId>,
-        out: &mut Vec<Calculation>,
-    ) {
-        match hir.declaration_info[id.index()].kind {
-            DeclarationKind::Derive => out.push(Calculation::Global(id)),
-            DeclarationKind::Projection => {
-                if let Some(field) = field {
-                    out.push(Calculation::Field(field));
-                } else {
-                    out.extend(
-                        hir.declarations[id.index()]
-                            .fields
-                            .clone()
-                            .map(|field| Calculation::Field(crate::ir::FieldId(field))),
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub fn uses_subscriptions(&self) -> bool {
-        !self.logged_derives.is_empty() || !self.no_field(|f| f.logged) || !self.feedback.is_empty()
+        !self.dynamic_derives.is_empty() || !self.no_field(|f| f.logged)
     }
 }

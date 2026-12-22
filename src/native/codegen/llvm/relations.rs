@@ -92,8 +92,7 @@ impl Gen<'_> {
             let table = self.global("recs_pair_graphs", ty, Some(init));
             self.constant(table);
             self.func("recs_pair_graph", prelation, &[U32], attr::INLINE);
-            self.define("recs_pair_graph", &["id"], |g| {
-                let id = g.get("id");
+            self.define("recs_pair_graph", |g, [id]| {
                 let graph = g.load(g.elem(g.g("recs_pair_graphs"), id));
                 g.ret(Some(graph));
             });
@@ -130,14 +129,12 @@ impl Gen<'_> {
         }
         if module.commands.has_despawn() {
             self.func("recs_unlink_entity", VOID, &[U64], 0);
-            self.define("recs_unlink_entity", &["entity"], |g| {
-                let entity = g.get("entity");
+            self.define("recs_unlink_entity", |g, [entity]| {
                 let slots = g.get("recs_slots");
                 let index = g.convert(entity, U32);
                 let slot = g.index(slots, index);
                 let heads = g.member(slot, "pairs");
-                g.range("axis", U32, g.u32(0), g.u32(2), |g| {
-                    let axis = g.get("axis");
+                g.range(U32, g.u32(0), g.u32(2), |g, axis| {
                     let head = g.elem(heads, axis);
                     g.while_(
                         |g| {
@@ -217,19 +214,18 @@ impl Gen<'_> {
         let module = self.module;
         let value = self.value_parameter(plan, ty);
         let mut params = vec![U64, U64];
-        let mut names = vec!["source", "target"];
         if let Some(value) = value {
             params.push(value);
-            names.push("value");
         }
         params.push(PCHAR);
-        names.push("site");
         let name = format!("recs_insert_pair_{id}");
         self.func(&name, VOID, &params, attr::INLINE);
         let (route, indexes) = (plan.route as u64, u64::from(plan.indexes));
-        self.define(&name, &names, |g| {
+        self.define_with(&name, |g, params| {
+            let (source, target) = (params[0], params[1]);
+            let value = plan.data.then(|| params[2]);
+            let site = params[2 + usize::from(plan.data)];
             let graph = g.graph(id);
-            let site = g.get("site");
             let count = g.load(g.arrow(graph, "count"));
             let capacity = g.load(g.arrow(graph, "capacity"));
             let full = g.eq(count, capacity);
@@ -254,7 +250,7 @@ impl Gen<'_> {
             let count = g.load(g.arrow(graph, "count"));
             if plan.data {
                 let values = g.get(&format!("r{id}_values"));
-                let value = g.get("value");
+                let value = value.unwrap();
                 g.store(g.index(values, count), value);
             }
             if module.host.versioned_pairs.contains(&id) {
@@ -262,8 +258,6 @@ impl Gen<'_> {
                 let versions = g.addr(versions);
                 g.call("recs_mark_change", &[versions, count, site]);
             }
-            let source = g.get("source");
-            let target = g.get("target");
             g.call(
                 "recs_pair_insert",
                 &[graph, g.u32(route), g.u32(indexes), source, target],
@@ -275,9 +269,8 @@ impl Gen<'_> {
         let module = self.module;
         let name = format!("recs_remove_pair_{id}");
         self.func(&name, VOID, &[U32], attr::INLINE);
-        self.define(&name, &["row"], |g| {
+        self.define(&name, |g, [row]| {
             let graph = g.graph(id);
-            let row = g.get("row");
             if module.host.projection_membership_relations.contains(&id) {
                 let source = g.pair_endpoint(graph, row, 0);
                 g.call("recs_mark_projection_membership", &[source]);
@@ -330,34 +323,28 @@ impl Gen<'_> {
         let value = self.value_parameter(plan, ty);
         let check = plan.add && plan.acyclic;
         let mut params = vec![U64, U64];
-        let mut names = vec!["source", "target"];
         if let Some(value) = value {
             params.push(value);
-            names.push("value");
         }
         params.push(PCHAR);
-        names.push("site");
         if check {
             params.push(BOOL);
-            names.push("check");
         }
         let name = format!("recs_store_pair_{id}");
         self.func(&name, VOID, &params, attr::INLINE);
-        self.define(&name, &names, |g| {
+        self.define_with(&name, |g, params| {
+            let (source, target) = (params[0], params[1]);
+            let value = plan.data.then(|| params[2]);
+            let site = params[2 + usize::from(plan.data)];
             let graph = g.graph(id);
-            let source = g.get("source");
-            let target = g.get("target");
-            let site = g.get("site");
-            let found = if plan.exclusive {
+            let row = if plan.exclusive {
                 g.call("recs_pair_first", &[graph, g.u32(0), source])
             } else {
                 g.call("recs_pair_find", &[graph, source, target, g.bool(false)])
             };
-            let row = g.let_("row", found);
-            let row = g.load(row);
             let present = g.ne(row, g.u32(0));
             if check {
-                let check = g.get("check");
+                let check = params[params.len() - 1];
                 let test = g.and(check, |g| {
                     if plan.exclusive {
                         g.or(g.not(present), |g| {
@@ -405,14 +392,14 @@ impl Gen<'_> {
                     let at = g.sub(row, g.u32(1));
                     let slot = g.index(values, at);
                     g.drop_value(ty, slot);
-                    let value = g.get("value");
+                    let value = value.unwrap();
                     g.store(slot, value);
                 }
                 g.ret(None);
             });
             let mut args = vec![source, target];
             if plan.data {
-                args.push(g.get("value"));
+                args.push(value.unwrap());
             }
             args.push(site);
             g.call(&format!("recs_insert_pair_{id}"), &args);
@@ -428,13 +415,11 @@ impl Gen<'_> {
         let name = format!("recs_check_cycle_{id}");
         self.func(&name, VOID, &[U64, U64, PCHAR], attr::INLINE);
         let declared = self.location(plan.declaration);
-        self.define(&name, &["source", "target", "site"], |g| {
+        self.define(&name, |g, [source, target, site]| {
+            let target = g.spill(target);
             let graph = g.graph(id);
-            let source = g.get("source");
-            let site = g.get("site");
             // Reaching source settles the check before following its old edge.
             if exclusive {
-                let target = g.var("target");
                 g.while_(
                     |g| g.bool(true),
                     |g| {
@@ -451,7 +436,7 @@ impl Gen<'_> {
             } else {
                 let scratch = g.g(&format!("r{id}_scratch"));
                 let scratch = g.addr(scratch);
-                let target = g.get("target");
+                let target = g.load(target);
                 let reaches = g.call("recs_pair_reaches", &[graph, scratch, target, source, site]);
                 g.if_(g.not(reaches), |g| g.ret(None));
             }
@@ -525,8 +510,7 @@ impl Gen<'_> {
                 self.memcpy(target, source, bytes);
             }
             let endpoints = self.g(&format!("r{id}_endpoints"));
-            self.range("row", SIZE, self.size(0), self.size(count), |g| {
-                let row = g.get("row");
+            self.range(SIZE, self.size(0), self.size(count), |g, row| {
                 let pair = g.elem(endpoints, row);
                 let source = g.load(g.elem(pair, g.u32(0)));
                 let target = g.load(g.elem(pair, g.u32(1)));
@@ -550,8 +534,7 @@ impl Gen<'_> {
                 let values = self.get(&format!("r{id}_values"));
                 if module.layouts.get(ty).owned {
                     let count = self.load(self.arrow(graph, "count"));
-                    self.range("row", U32, self.u32(0), count, |g| {
-                        let row = g.get("row");
+                    self.range(U32, self.u32(0), count, |g, row| {
                         let slot = g.index(values, row);
                         g.drop_value(ty, slot);
                     });
@@ -644,8 +627,9 @@ impl Gen<'_> {
     /// Define the relation runtime, after the incidence helpers it uses.
     fn pair_runtime(&mut self) {
         let incidence = self.pair_incidence();
-        self.define("recs_pair_bucket", &["entity", "capacity"], |g| {
-            let e = g.var("entity");
+        self.define("recs_pair_bucket", |g, [entity, capacity]| {
+            let entity = g.spill(entity);
+            let e = entity;
             let shift = |g: &mut Self| {
                 let v = g.load(e);
                 let high = g.shr(v, g.u64(33));
@@ -659,14 +643,11 @@ impl Gen<'_> {
             shift(g);
             let v = g.load(e);
             let low = g.convert(v, U32);
-            let capacity = g.get("capacity");
             let mask = g.sub(capacity, g.u32(1));
             let bucket = g.band(low, mask);
             g.ret(Some(bucket));
         });
-        self.define("recs_edge_bucket", &["pair", "axis", "capacity"], |g| {
-            let pair = g.get("pair");
-            let axis = g.get("axis");
+        self.define("recs_edge_bucket", |g, [pair, axis, capacity]| {
             let endpoint = g.arrow(pair, "endpoint");
             let single = g.lt(axis, g.u32(2));
             let key = g.ternary(
@@ -679,15 +660,11 @@ impl Gen<'_> {
                     g.arith(Arith::Xor, source, mixed)
                 },
             );
-            let capacity = g.get("capacity");
             let bucket = g.call("recs_pair_bucket", &[key, capacity]);
             g.ret(Some(bucket));
         });
-        self.define("recs_pair_next", &["graph", "axis", "entity", "row"], |g| {
-            let graph = g.get("graph");
-            let axis = g.get("axis");
-            let entity = g.get("entity");
-            let row = g.var("row");
+        self.define("recs_pair_next", |g, [graph, axis, entity, row]| {
+            let row = g.spill(row);
             g.while_(
                 |g| {
                     let r = g.load(row);
@@ -706,10 +683,7 @@ impl Gen<'_> {
             let r = g.load(row);
             g.ret(Some(r));
         });
-        self.define("recs_pair_first", &["graph", "axis", "entity"], |g| {
-            let graph = g.get("graph");
-            let axis = g.get("axis");
-            let entity = g.get("entity");
+        self.define("recs_pair_first", |g, [graph, axis, entity]| {
             let capacity = g.load(g.arrow(graph, "capacity"));
             let empty = g.eq(capacity, g.u32(0));
             g.if_(empty, |g| {
@@ -722,66 +696,55 @@ impl Gen<'_> {
             let row = g.call("recs_pair_next", &[graph, axis, entity, head]);
             g.ret(Some(row));
         });
-        self.define(
-            "recs_pair_find",
-            &["graph", "source", "target", "exclusive"],
-            |g| {
-                let graph = g.get("graph");
-                let source = g.get("source");
-                let target = g.get("target");
-                let exclusive = g.get("exclusive");
-                g.if_(exclusive, |g| {
-                    let row = g.call("recs_pair_first", &[graph, g.u32(0), source]);
-                    let found = g.and(row, |g| {
-                        let old = g.pair_endpoint(graph, row, 1);
-                        g.eq(old, target)
-                    });
-                    let result = g.select(found, row, g.u32(0));
-                    g.ret(Some(result));
+        self.define("recs_pair_find", |g, [graph, source, target, exclusive]| {
+            g.if_(exclusive, |g| {
+                let row = g.call("recs_pair_first", &[graph, g.u32(0), source]);
+                let found = g.and(row, |g| {
+                    let old = g.pair_endpoint(graph, row, 1);
+                    g.eq(old, target)
                 });
-                let capacity = g.load(g.arrow(graph, "capacity"));
-                let empty = g.eq(capacity, g.u32(0));
-                g.if_(empty, |g| {
-                    let none = g.u32(0);
-                    g.ret(Some(none));
-                });
-                let pair = g.named("recs_pair");
-                let key = g.temp(pair);
-                g.clear(key);
-                let endpoint = g.member(key, "endpoint");
-                g.store(g.elem(endpoint, g.u32(0)), source);
-                g.store(g.elem(endpoint, g.u32(1)), target);
-                let key = g.addr(key);
-                let bucket = g.call("recs_edge_bucket", &[key, g.u32(2), capacity]);
-                let buckets = g.load(g.elem(g.arrow(graph, "buckets"), g.u32(2)));
-                let head = g.load(g.index(buckets, bucket));
-                let row = g.let_("row", head);
-                g.while_(
-                    |g| {
-                        let r = g.load(row);
-                        g.ne(r, g.u32(0))
-                    },
-                    |g| {
-                        let r = g.load(row);
-                        let pair = g.pair_row(graph, r);
-                        let endpoint = g.member(pair, "endpoint");
-                        let s = g.load(g.elem(endpoint, g.u32(0)));
-                        let t = g.load(g.elem(endpoint, g.u32(1)));
-                        let same = g.eq(s, source);
-                        let both = g.and(same, |g| g.eq(t, target));
-                        g.if_(both, |g| g.ret(Some(r)));
-                        let next = g.pair_link_next(graph, r, g.u32(2));
-                        g.store(row, next);
-                    },
-                );
+                let result = g.select(found, row, g.u32(0));
+                g.ret(Some(result));
+            });
+            let capacity = g.load(g.arrow(graph, "capacity"));
+            let empty = g.eq(capacity, g.u32(0));
+            g.if_(empty, |g| {
                 let none = g.u32(0);
                 g.ret(Some(none));
-            },
-        );
-        self.define("recs_pair_link", &["graph", "axis", "row"], |g| {
-            let graph = g.get("graph");
-            let axis = g.get("axis");
-            let row = g.get("row");
+            });
+            let pair = g.named("recs_pair");
+            let key = g.temp(pair);
+            g.clear(key);
+            let endpoint = g.member(key, "endpoint");
+            g.store(g.elem(endpoint, g.u32(0)), source);
+            g.store(g.elem(endpoint, g.u32(1)), target);
+            let key = g.addr(key);
+            let bucket = g.call("recs_edge_bucket", &[key, g.u32(2), capacity]);
+            let buckets = g.load(g.elem(g.arrow(graph, "buckets"), g.u32(2)));
+            let head = g.load(g.index(buckets, bucket));
+            let row = g.spill(head);
+            g.while_(
+                |g| {
+                    let r = g.load(row);
+                    g.ne(r, g.u32(0))
+                },
+                |g| {
+                    let r = g.load(row);
+                    let pair = g.pair_row(graph, r);
+                    let endpoint = g.member(pair, "endpoint");
+                    let s = g.load(g.elem(endpoint, g.u32(0)));
+                    let t = g.load(g.elem(endpoint, g.u32(1)));
+                    let same = g.eq(s, source);
+                    let both = g.and(same, |g| g.eq(t, target));
+                    g.if_(both, |g| g.ret(Some(r)));
+                    let next = g.pair_link_next(graph, r, g.u32(2));
+                    g.store(row, next);
+                },
+            );
+            let none = g.u32(0);
+            g.ret(Some(none));
+        });
+        self.define("recs_pair_link", |g, [graph, axis, row]| {
             let pair = g.pair_row(graph, row);
             let pointer = g.addr(pair);
             let capacity = g.load(g.arrow(graph, "capacity"));
@@ -802,12 +765,7 @@ impl Gen<'_> {
         });
         self.define(
             "recs_grow_relation",
-            &["graph", "indexes", "capacity", "site"],
-            |g| {
-                let graph = g.get("graph");
-                let indexes = g.get("indexes");
-                let capacity = g.get("capacity");
-                let site = g.get("site");
+            |g, [graph, indexes, capacity, site]| {
                 let rows = g.arrow(graph, "rows");
                 let none = g.null(PVOID);
                 g.grow(rows, none, g.u32(0), capacity, site);
@@ -816,8 +774,7 @@ impl Gen<'_> {
                     let set = g.band(indexes, bit);
                     g.ne(set, g.u32(0))
                 };
-                g.range("axis", U32, g.u32(0), g.u32(3), |g| {
-                    let axis = g.get("axis");
+                g.range(U32, g.u32(0), g.u32(3), |g, axis| {
                     let on = enabled(g, axis);
                     g.if_(on, |g| {
                         let buckets = g.elem(g.arrow(graph, "buckets"), axis);
@@ -826,8 +783,7 @@ impl Gen<'_> {
                 });
                 // Preserve the old mask and chains until every allocation has succeeded.
                 g.store(g.arrow(graph, "capacity"), capacity);
-                g.range("axis", U32, g.u32(0), g.u32(3), |g| {
-                    let axis = g.get("axis");
+                g.range(U32, g.u32(0), g.u32(3), |g, axis| {
                     let on = enabled(g, axis);
                     g.if_(g.not(on), |g| g.cont());
                     let buckets = g.load(g.elem(g.arrow(graph, "buckets"), axis));
@@ -836,8 +792,7 @@ impl Gen<'_> {
                     let bytes = g.mul(wide, g.size(4));
                     g.memset(buckets, 0, bytes);
                     let count = g.load(g.arrow(graph, "count"));
-                    g.range("index", U32, g.u32(0), count, |g| {
-                        let index = g.get("index");
+                    g.range(U32, g.u32(0), count, |g, index| {
                         let row = g.add(index, g.u32(1));
                         g.call("recs_pair_link", &[graph, axis, row]);
                     });
@@ -846,17 +801,11 @@ impl Gen<'_> {
         );
         self.define(
             "recs_pair_insert",
-            &["graph", "relation", "indexes", "source", "target"],
-            |g| {
-                let graph = g.get("graph");
-                let relation = g.get("relation");
-                let indexes = g.get("indexes");
+            |g, [graph, relation, indexes, source, target]| {
                 let count = g.arrow(graph, "count");
                 let row = g.inc(count);
                 let pair = g.pair_row(graph, row);
                 let endpoint = g.member(pair, "endpoint");
-                let source = g.get("source");
-                let target = g.get("target");
                 g.store(g.elem(endpoint, g.u32(0)), source);
                 g.store(g.elem(endpoint, g.u32(1)), target);
                 for axis in 0..3 {
@@ -875,37 +824,26 @@ impl Gen<'_> {
                 }
             },
         );
-        self.define(
-            "recs_pair_redirect",
-            &["graph", "pair", "axis", "row"],
-            |g| {
-                let graph = g.get("graph");
-                let pair = g.get("pair");
-                let axis = g.get("axis");
-                let row = g.get("row");
-                let link = g.elem(g.arrow(pair, "link"), axis);
-                let previous = g.load(g.member(link, "previous"));
-                let some = g.ne(previous, g.u32(0));
-                g.if_else(
-                    some,
-                    |g| {
-                        let other = g.pair_row(graph, previous);
-                        let link = g.elem(g.member(other, "link"), axis);
-                        g.store(g.member(link, "next"), row);
-                    },
-                    |g| {
-                        let capacity = g.load(g.arrow(graph, "capacity"));
-                        let bucket = g.call("recs_edge_bucket", &[pair, axis, capacity]);
-                        let buckets = g.load(g.elem(g.arrow(graph, "buckets"), axis));
-                        g.store(g.index(buckets, bucket), row);
-                    },
-                );
-            },
-        );
-        self.define("recs_pair_unlink", &["graph", "pair", "axis"], |g| {
-            let graph = g.get("graph");
-            let pair = g.get("pair");
-            let axis = g.get("axis");
+        self.define("recs_pair_redirect", |g, [graph, pair, axis, row]| {
+            let link = g.elem(g.arrow(pair, "link"), axis);
+            let previous = g.load(g.member(link, "previous"));
+            let some = g.ne(previous, g.u32(0));
+            g.if_else(
+                some,
+                |g| {
+                    let other = g.pair_row(graph, previous);
+                    let link = g.elem(g.member(other, "link"), axis);
+                    g.store(g.member(link, "next"), row);
+                },
+                |g| {
+                    let capacity = g.load(g.arrow(graph, "capacity"));
+                    let bucket = g.call("recs_edge_bucket", &[pair, axis, capacity]);
+                    let buckets = g.load(g.elem(g.arrow(graph, "buckets"), axis));
+                    g.store(g.index(buckets, bucket), row);
+                },
+            );
+        });
+        self.define("recs_pair_unlink", |g, [graph, pair, axis]| {
             let link = g.elem(g.arrow(pair, "link"), axis);
             let next = g.load(g.member(link, "next"));
             let previous = g.load(g.member(link, "previous"));
@@ -920,13 +858,7 @@ impl Gen<'_> {
         // An exclusive relation never has the third (full pair) index.
         self.define(
             "recs_pair_retarget",
-            &["graph", "relation", "indexes", "row", "target"],
-            |g| {
-                let graph = g.get("graph");
-                let relation = g.get("relation");
-                let indexes = g.get("indexes");
-                let row = g.get("row");
-                let target = g.get("target");
+            |g, [graph, relation, indexes, row, target]| {
                 let pair = g.pair_row(graph, row);
                 let pointer = g.addr(pair);
                 let endpoint = g.elem(g.member(pair, "endpoint"), g.u32(1));
@@ -951,74 +883,65 @@ impl Gen<'_> {
                 }
             },
         );
-        self.define(
-            "recs_pair_erase",
-            &["graph", "relation", "indexes", "row"],
-            |g| {
-                let graph = g.get("graph");
-                let relation = g.get("relation");
-                let indexes = g.get("indexes");
-                let row = g.get("row");
-                let count = g.arrow(graph, "count");
-                let last = g.post_dec(count);
-                let removed = g.pair_row(graph, row);
-                let removed = g.addr(removed);
-                let enabled = |g: &mut Self, axis: u64| {
-                    let set = g.band(indexes, g.u32(1 << axis));
-                    g.ne(set, g.u32(0))
-                };
+        self.define("recs_pair_erase", |g, [graph, relation, indexes, row]| {
+            let count = g.arrow(graph, "count");
+            let last = g.post_dec(count);
+            let removed = g.pair_row(graph, row);
+            let removed = g.addr(removed);
+            let enabled = |g: &mut Self, axis: u64| {
+                let set = g.band(indexes, g.u32(1 << axis));
+                g.ne(set, g.u32(0))
+            };
+            for axis in 0..3 {
+                let on = enabled(g, axis);
+                g.if_(on, |g| {
+                    g.call("recs_pair_unlink", &[graph, removed, g.u32(axis)]);
+                });
+            }
+            if incidence {
+                for axis in 0..2 {
+                    g.call("recs_incidence_unlink", &[removed, g.u32(axis)]);
+                }
+            }
+            let moved = g.ne(row, last);
+            g.if_(moved, |g| {
+                let ty = g.named("recs_pair");
+                let pair = g.temp(ty);
+                let source = g.pair_row(graph, last);
+                g.copy(pair, source);
+                let target = g.pair_row(graph, row);
+                g.copy(target, pair);
+                let pointer = g.addr(pair);
                 for axis in 0..3 {
                     let on = enabled(g, axis);
                     g.if_(on, |g| {
-                        g.call("recs_pair_unlink", &[graph, removed, g.u32(axis)]);
+                        g.call("recs_pair_redirect", &[graph, pointer, g.u32(axis), row]);
+                        let link = g.elem(g.member(pair, "link"), g.u32(axis));
+                        let next = g.load(g.member(link, "next"));
+                        let some = g.ne(next, g.u32(0));
+                        g.if_(some, |g| {
+                            let other = g.pair_row(graph, next);
+                            let link = g.elem(g.member(other, "link"), g.u32(axis));
+                            g.store(g.member(link, "previous"), row);
+                        });
                     });
                 }
                 if incidence {
+                    let reference = g.pair_reference(relation, row);
                     for axis in 0..2 {
-                        g.call("recs_incidence_unlink", &[removed, g.u32(axis)]);
-                    }
-                }
-                let moved = g.ne(row, last);
-                g.if_(moved, |g| {
-                    let ty = g.named("recs_pair");
-                    let pair = g.temp(ty);
-                    let source = g.pair_row(graph, last);
-                    g.copy(pair, source);
-                    let target = g.pair_row(graph, row);
-                    g.copy(target, pair);
-                    let pointer = g.addr(pair);
-                    for axis in 0..3 {
-                        let on = enabled(g, axis);
-                        g.if_(on, |g| {
-                            g.call("recs_pair_redirect", &[graph, pointer, g.u32(axis), row]);
-                            let link = g.elem(g.member(pair, "link"), g.u32(axis));
-                            let next = g.load(g.member(link, "next"));
-                            let some = g.ne(next, g.u32(0));
-                            g.if_(some, |g| {
-                                let other = g.pair_row(graph, next);
-                                let link = g.elem(g.member(other, "link"), g.u32(axis));
-                                g.store(g.member(link, "previous"), row);
-                            });
+                        g.call("recs_incidence_set", &[pointer, g.u32(axis), reference]);
+                        let next = g.load(g.elem(g.member(pair, "next"), g.u32(axis)));
+                        let some = g.ne(next, g.u64(0));
+                        g.if_(some, |g| {
+                            let edge = g.call("recs_edge_at", &[next]);
+                            let previous = g.elem(g.arrow(edge, "previous"), g.u32(axis));
+                            g.store(previous, reference);
                         });
                     }
-                    if incidence {
-                        let reference = g.pair_reference(relation, row);
-                        for axis in 0..2 {
-                            g.call("recs_incidence_set", &[pointer, g.u32(axis), reference]);
-                            let next = g.load(g.elem(g.member(pair, "next"), g.u32(axis)));
-                            let some = g.ne(next, g.u64(0));
-                            g.if_(some, |g| {
-                                let edge = g.call("recs_edge_at", &[next]);
-                                let previous = g.elem(g.arrow(edge, "previous"), g.u32(axis));
-                                g.store(previous, reference);
-                            });
-                        }
-                    }
-                });
-            },
-        );
-        self.define("recs_drop_relation", &["graph"], |g| {
-            let graph = g.get("graph");
+                }
+            });
+        });
+        self.define("recs_drop_relation", |g, [graph]| {
             let rows = g.load(g.arrow(graph, "rows"));
             let rows = g.cast(rows, PVOID);
             g.call("free", &[rows]);
@@ -1048,8 +971,8 @@ impl Gen<'_> {
         self.func("recs_incidence_set", VOID, &[ppair, U32, U64], inline);
         self.func("recs_incidence_link", VOID, &[ppair, U32, U64], inline);
         self.func("recs_incidence_unlink", VOID, &[ppair, U32], inline);
-        self.define("recs_edge_at", &["ref"], |g| {
-            let reference = g.get("ref");
+        self.define("recs_edge_at", |g, [ref_]| {
+            let reference = ref_;
             let id = g.shr(reference, g.u64(32));
             let id = g.convert(id, U32);
             let graph = g.call("recs_pair_graph", &[id]);
@@ -1065,10 +988,8 @@ impl Gen<'_> {
             let slot = g.index(slots, index);
             g.elem(g.member(slot, "pairs"), axis)
         };
-        self.define("recs_incidence_set", &["pair", "axis", "ref"], |g| {
-            let pair = g.get("pair");
-            let axis = g.get("axis");
-            let reference = g.get("ref");
+        self.define("recs_incidence_set", |g, [pair, axis, ref_]| {
+            let reference = ref_;
             let previous = g.load(g.elem(g.arrow(pair, "previous"), axis));
             let some = g.ne(previous, g.u64(0));
             g.if_else(
@@ -1083,10 +1004,8 @@ impl Gen<'_> {
                 },
             );
         });
-        self.define("recs_incidence_link", &["pair", "axis", "ref"], |g| {
-            let pair = g.get("pair");
-            let axis = g.get("axis");
-            let reference = g.get("ref");
+        self.define("recs_incidence_link", |g, [pair, axis, ref_]| {
+            let reference = ref_;
             let head = head(g, pair, axis);
             let first = g.load(head);
             g.store(g.elem(g.arrow(pair, "next"), axis), first);
@@ -1098,9 +1017,7 @@ impl Gen<'_> {
             });
             g.store(head, reference);
         });
-        self.define("recs_incidence_unlink", &["pair", "axis"], |g| {
-            let pair = g.get("pair");
-            let axis = g.get("axis");
+        self.define("recs_incidence_unlink", |g, [pair, axis]| {
             let next = g.load(g.elem(g.arrow(pair, "next"), axis));
             g.call("recs_incidence_set", &[pair, axis, next]);
             let some = g.ne(next, g.u64(0));
@@ -1135,20 +1052,14 @@ impl Gen<'_> {
         );
         self.define(
             "recs_pair_reaches",
-            &["graph", "scratch", "start", "goal", "site"],
-            |g| {
-                let graph = g.get("graph");
-                let scratch = g.get("scratch");
-                let start = g.get("start");
-                let goal = g.get("goal");
-                let site = g.get("site");
+            |g, [graph, scratch, start, goal, site]| {
                 let same = g.eq(start, goal);
                 g.if_(same, |g| {
                     let yes = g.bool(true);
                     g.ret(Some(yes));
                 });
                 let found = g.call("recs_pair_first", &[graph, g.u32(0), start]);
-                let first = g.let_("first", found);
+                let first = g.spill(found);
                 let none = g.eq(found, g.u32(0));
                 g.if_(none, |g| {
                     let no = g.bool(false);
@@ -1185,7 +1096,7 @@ impl Gen<'_> {
                     g.memset(marks, 0, bytes);
                     g.inc(stamp);
                 });
-                let used = g.let_("used", g.size(0));
+                let used = g.spill(g.size(0));
                 let mark = |g: &mut Self, row: V| {
                     let marks = g.load(g.arrow(scratch, "marks"));
                     let at = g.sub(row, g.u32(1));
@@ -1200,7 +1111,7 @@ impl Gen<'_> {
                     |g| {
                         let f = g.load(first);
                         let source = g.pair_endpoint(graph, f, 0);
-                        let row = g.let_("row", f);
+                        let row = g.spill(f);
                         g.while_(
                             |g| {
                                 let r = g.load(row);

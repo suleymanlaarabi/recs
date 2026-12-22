@@ -107,7 +107,7 @@ struct Frame {
 enum Binding {
     Owned(Value),
     Alias(Address),
-    Absent(Option<Root>),
+    Absent,
 }
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -141,7 +141,7 @@ pub(super) struct Machine<'a> {
     pub entities: world::Entities,
     pub pairs: world::Pairs,
     pub handles: world::Handles,
-    commands: Vec<(Vec<world::Row>, world::Command)>,
+    commands: Vec<world::Command>,
     frames: Vec<Frame>,
     host: host::Host,
     projections: projections::Projections,
@@ -308,7 +308,7 @@ impl<'a> Machine<'a> {
                     self.check(Site::Value(target), AccessMode::Write, None, &place)?;
                     // Storing an equal value changes nothing.
                     let changed = !host::equal(self.read(&place), &value);
-                    self.record_write(&place, node.span, changed)?;
+                    self.record_write(&place, changed);
                     *self.write(&place) = value;
                     next
                 }
@@ -334,7 +334,6 @@ impl<'a> Machine<'a> {
                 }
                 Flow::QueryStart { query, next } => {
                     self.host.traverse(self.hir, query);
-                    self.capture_composition_query(query);
                     let matching = self.matching(query);
                     self.frame_mut().scans.insert(next, matching.into_iter());
                     next
@@ -384,7 +383,7 @@ impl<'a> Machine<'a> {
                 }
                 Flow::Despawn(value, next) => {
                     let entity = self.value(value)?.entity();
-                    self.queue_command(world::Command::Despawn(entity, node.span));
+                    self.queue_command(world::Command::Despawn(entity));
                     next
                 }
                 Flow::Stop(next) => {
@@ -392,8 +391,7 @@ impl<'a> Machine<'a> {
                     next
                 }
                 Flow::Transition(state, variant, next) => {
-                    let rows = self.current_feedback_rows().to_vec();
-                    self.host.request(state, variant, node.span, rows);
+                    self.host.request(state, variant, node.span);
                     next
                 }
                 Flow::Emit(event, ref args, next) => {
@@ -401,8 +399,7 @@ impl<'a> Machine<'a> {
                         .clone()
                         .map(|index| self.value(hir.operands[index as usize]))
                         .collect::<Result<Vec<_>>>()?;
-                    let rows = self.current_feedback_rows().to_vec();
-                    self.host.emit(event, Value::Record(event, values), rows);
+                    self.host.emit(event, Value::Record(event, values));
                     next
                 }
             };
@@ -441,7 +438,6 @@ impl<'a> Machine<'a> {
             {
                 let place = self.address(id)?;
                 self.check(Site::Value(id), AccessMode::Read, None, &place)?;
-                self.capture_read(&place);
                 self.read_value(&place)?
             }
             Operation::Global(decl)
@@ -453,7 +449,6 @@ impl<'a> Machine<'a> {
                 self.derived(*decl)?
             }
             Operation::Variant { state, index } => {
-                self.capture_state(*state, *index);
                 Value::Scalar(Constant::Bool(self.host.state(*state) == *index))
             }
             Operation::Time {
@@ -540,7 +535,6 @@ impl<'a> Machine<'a> {
             Operation::QueryRows { query, index } => {
                 let index = index.map(|id| self.value(id)).transpose()?;
                 self.host.traverse(self.hir, *query);
-                self.capture_composition_query(*query);
                 let rows = self.matching(*query);
                 if let Some(index) = index {
                     let Constant::Int(index) = index.scalar() else {
@@ -691,7 +685,6 @@ impl<'a> Machine<'a> {
             Operation::Access(input, key) => {
                 let source = self.value(input)?.entity();
                 let key = self.key(key)?;
-                self.capture_presence(key.root(source));
                 self.existing(source, key).map(|root| Address {
                     root,
                     fields: Vec::new(),
@@ -700,15 +693,9 @@ impl<'a> Machine<'a> {
             Operation::Local(local) => match &self.frame().locals[&local] {
                 Binding::Alias(address) => {
                     let address = address.clone();
-                    self.capture_presence(address.root);
                     Some(address)
                 }
-                Binding::Absent(root) => {
-                    if let Some(root) = *root {
-                        self.capture_presence(root);
-                    }
-                    None
-                }
+                Binding::Absent => None,
                 Binding::Owned(_) => Some(Address {
                     root: Root::Local(self.frames.len() - 1, local),
                     fields: Vec::new(),
@@ -777,7 +764,7 @@ impl<'a> Machine<'a> {
                             address.fields.extend(fields);
                             address
                         }
-                        Binding::Absent(_) => unreachable!("absent address"),
+                        Binding::Absent => unreachable!("absent address"),
                     };
                 }
                 _ => unreachable!("unsupported address"),

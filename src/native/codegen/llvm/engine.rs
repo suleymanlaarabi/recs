@@ -1185,7 +1185,7 @@ impl Gen<'_> {
         );
     }
 
-    pub(super) fn engine_draw(&mut self) {
+    pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
         let surfaces =
             self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES) != 0;
@@ -1261,7 +1261,6 @@ impl Gen<'_> {
             });
             g.clear_dirty(446);
             if surfaces {
-                let simulation = g.get("simulation");
                 g.call("eng_sample_surfaces", &[simulation]);
             }
             if engine.host_work[Engine::UI].is_some() {

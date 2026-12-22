@@ -510,14 +510,6 @@ impl Gen<'_> {
         };
         self.assign(target, v);
         if matches!(binding, Binding::PairData { .. }) {
-            if self.feedback_scans.binary_search(&id).is_ok() {
-                let graph = self.graph(relation);
-                let some = self.ne(p, self.u32(0));
-                let source = self.ternary(some, |g| g.pair_endpoint(graph, p, 0), |g| g.u64(0));
-                let endpoint = self.ternary(some, |g| g.pair_endpoint(graph, p, 1), |g| g.u64(0));
-                let pointer = self.load(target);
-                self.capture_value_binding(true, source, relation, endpoint, pointer);
-            }
             self.binding_loan_checks(Site::Flow(scan.next), local, optional);
         }
         true

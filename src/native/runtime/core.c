@@ -47,7 +47,7 @@ extern const uint32_t recs_max_catch_up;
 #include "transition_limit.c"
 
 // Layouts the generated code relies on.
-_Static_assert(sizeof(recs_read_log) == 80 && sizeof(recs_feedback_log) == 104, "read logs");
+_Static_assert(sizeof(recs_read_log) == 80, "read log");
 _Static_assert(sizeof(recs_options) == 24 && offsetof(recs_options, report_lag) == 17, "options");
 _Static_assert(sizeof(recs_timer) == 48 && offsetof(recs_timer, site) == 40, "timer");
 _Static_assert(sizeof(recs_deadlines) == 16, "deadlines");

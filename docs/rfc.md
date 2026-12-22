@@ -130,7 +130,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Derivations & Reactions**:
   - `derive name = expr;` (global) / `derive Proj for (local_query) { f = expr; ... }` (per-entity read-only computed component; no multi-row relations, pure fn may read targets; `&mut`/`add`/`remove` rejected).
   - Pure, inferred owned comparable type (strings by content, structs by fields, floats bitwise; no borrows/cycles). Stabilizes at pub only if observed; unchanged result suppresses wakeup. Projection aliases (`&` or `e[Proj]`) always read current value (`copy(p)` snapshots).
-  - `when changed x` / `when changed (a, b)`: runs once initially, then <= 1x per pass (or due deadline). Pending flags merge and persist while state guard is inactive. Cannot mutate own sources directly/indirectly. Never moves producers (`before`/`after` determines old vs new observation).
+  - `when changed x` / `when changed (a, b)`: runs once initially, then <= 1x per pass (or due deadline). Pending flags merge and persist while state guard is inactive. Compile error (`E327`) if the reaction, or any handler/hook it can trigger, may change a source: a write to the same field, adding/removing the same component or relation, despawning a source row, spawning into a scanned query, or a transition of an observed state. Entities the compiler cannot tell apart count as the same one. Never moves producers (`before`/`after` determines old vs new observation).
   - Per-entity system: `system S for (bindings) [when changed row[.field]]` runs per eligible row as one batch; new/re-entering rows run once; inactive rows keep invalidation.
 
 ## 7. States, Time, Events, Phases & Scheduling
@@ -254,7 +254,7 @@ Native deps: SDL3 GPU, PangoCairo (text), Cairo (icons), GdkPixbuf (images), Lin
 
 - **Closed-world AOT**: Component/tag/relation layouts, offsets, cleanup/migration plans and hook lists are compiled ahead of time (no runtime type registry). Unused services are omitted (preserving arg effects/errors). Archetype tables bind columns & table-invariant filters outside hot loops for contiguous slice scans; dynamic handles use table column maps; field splitting and shared typed kernels allowed; compact mutable groups derive handles/internal targets from slot range + template offsets, allocating only sparse mutation pages and location/generation exception tables.
 - **Guarantees**:
-  - Static checks where provable, deterministic runtime checks otherwise (valid borrows, no implicit string copies, no stale entity access, no cyclic schedules/derivations/reactive feedback, no impossible queries).
+  - Static checks where provable, deterministic runtime checks otherwise (valid borrows, no implicit string copies, no stale entity access, no cyclic schedules/derivations, no impossible queries). Reactive feedback is only checked statically.
   - Unconstrained work order and entity/pair traversal order are unspecified (including on virtual clock). Between ordered producers, events follow publication order; within a batch, emission order.
   - Any runtime error halts immediately with diagnostic; prior writes and published effects are NOT undone.
   - Only transition waves are capped per publication (default 1,024); no cap on events, reactive rows, derivations, or hooks.

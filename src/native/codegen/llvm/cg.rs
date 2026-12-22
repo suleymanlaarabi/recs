@@ -784,17 +784,7 @@ impl Gen<'_> {
     /// A runtime function from the archive.
     pub fn runtime(&mut self, name: &str, ret: Ty, params: &[Ty]) -> Value {
         let f = self.func(name, ret, params, attr::EXTERN);
-        if !self.module.host.feedback.is_empty()
-            && matches!(
-                name,
-                "recs_begin_reads" | "recs_merge_reads" | "recs_drop_reads"
-            )
-        {
-            let symbol = name.replace("_reads", "_feedback_reads");
-            unsafe {
-                LLVMSetValueName2(f, symbol.as_ptr().cast(), symbol.len());
-            }
-        }
+
         let memory = match name {
             "atan2"
             | "atan2f"
@@ -802,7 +792,6 @@ impl Gen<'_> {
             | "fmod"
             | "fmodf"
             | "recs_seconds"
-            | "recs_ranges_overlap"
             | "recs_sample_alpha"
             | "recs_sample_signed"
             | "recs_sample_unsigned" => 0,
@@ -812,8 +801,6 @@ impl Gen<'_> {
             | "recs_sample_tint"
             | "recs_has_row_notice"
             | "recs_reads_overlap"
-            | "recs_reads_replaced_value"
-            | "recs_reads_membership"
             | "recs_read_sources"
             | "eng_button" => 0x555,
             _ => return f,
@@ -847,9 +834,34 @@ impl Gen<'_> {
 
     // Function bodies
 
-    /// Build the body of a declared function. Parameters become named
-    /// variables. The builder position is restored afterwards.
-    pub fn define(&mut self, name: &str, params: &[&str], body: impl FnOnce(&mut Self)) {
+    /// Build the body of a declared function from its parameter values. The
+    /// builder position is restored afterwards.
+    pub fn define<const N: usize>(&mut self, name: &str, body: impl FnOnce(&mut Self, [V; N])) {
+        self.define_with(name, |g, params| {
+            let Ok(params) = params.try_into() else {
+                panic!("wrong parameter count for {name}");
+            };
+            body(g, params);
+        });
+    }
+
+    /// A definition whose parameters are found by name. For program functions,
+    /// where they depend on the source.
+    pub fn define_named(&mut self, name: &str, names: &[&str], body: impl FnOnce(&mut Self)) {
+        self.define_with(name, |g, params| {
+            for (name, value) in names.iter().zip(params) {
+                if g.indirect(value.t) {
+                    g.bind_place(name, L::new(value.v, value.t));
+                } else {
+                    g.let_(name, value);
+                }
+            }
+            body(g);
+        });
+    }
+
+    /// A definition whose parameter count depends on the program.
+    pub fn define_with(&mut self, name: &str, body: impl FnOnce(&mut Self, Vec<V>)) {
         let sym = self.fn_sym(name);
         let b = self.o.builder;
         unsafe {
@@ -876,19 +888,19 @@ impl Gen<'_> {
                 resume,
             });
             LLVMPositionBuilderAtEnd(b, start);
-            for (i, (&name, &t)) in params.iter().zip(&sym.params).enumerate() {
-                let place = self.local(name, t);
-                let mut v = LLVMGetParam(sym.v, i as u32 + u32::from(self.frame().sret.is_some()));
-                if self.indirect(t) {
+            let sret = u32::from(self.frame().sret.is_some());
+            let mut params = Vec::with_capacity(sym.params.len());
+            for (i, &t) in sym.params.iter().enumerate() {
+                let v = LLVMGetParam(sym.v, i as u32 + sret);
+                params.push(if self.indirect(t) {
+                    let place = self.temp(t);
                     self.copy(place, L::new(v, t));
-                    continue;
-                }
-                if self.kind(t) == &Kind::Bool {
-                    v = LLVMBuildZExt(b, v, self.o.int(8), EMPTY);
-                }
-                LLVMBuildStore(b, v, place.p);
+                    self.load(place)
+                } else {
+                    V { v, t }
+                });
             }
-            body(self);
+            body(self, params);
             let frame = self.ir.frames.pop().unwrap();
             let void = self.kind(frame.ret) == &Kind::Void;
             let mut block = LLVMGetFirstBasicBlock(sym.v);
@@ -984,12 +996,6 @@ impl Gen<'_> {
     pub fn let_(&mut self, name: &str, value: V) -> L {
         let place = self.local(name, value.t);
         self.store(place, value);
-        place
-    }
-
-    pub fn let_as(&mut self, name: &str, ty: Ty, value: V) -> L {
-        let place = self.local(name, ty);
-        self.assign(place, value);
         place
     }
 
@@ -1188,20 +1194,22 @@ impl Gen<'_> {
     }
 
     /// `for (T name = from; name < to; ++name)` with C comparison semantics.
-    pub fn range(&mut self, name: &str, ty: Ty, from: V, to: V, body: impl FnOnce(&mut Self)) {
-        self.scope(|g| {
-            let i = g.let_as(name, ty, from);
-            g.for_(
-                |g| {
-                    let v = g.load(i);
-                    g.cmp(Cmp::Lt, v, to)
-                },
-                |g| {
-                    g.inc(i);
-                },
-                body,
-            );
-        });
+    pub fn range(&mut self, ty: Ty, from: V, to: V, body: impl FnOnce(&mut Self, V)) {
+        let from = self.convert(from, ty);
+        let i = self.spill(from);
+        self.for_(
+            |g| {
+                let v = g.load(i);
+                g.cmp(Cmp::Lt, v, to)
+            },
+            |g| {
+                g.inc(i);
+            },
+            |g| {
+                let i = g.load(i);
+                body(g, i);
+            },
+        );
     }
 
     /// `do { body } while (cond);`
@@ -1885,6 +1893,16 @@ impl Gen<'_> {
                 g.truth(b)
             },
         )
+    }
+
+    /// `place.name`
+    pub fn field(&self, place: L, name: &str) -> V {
+        self.load(self.member(place, name))
+    }
+
+    /// `pointer->name`
+    pub fn follow(&self, pointer: V, name: &str) -> V {
+        self.load(self.arrow(pointer, name))
     }
 
     /// `++place`, returning the new value.

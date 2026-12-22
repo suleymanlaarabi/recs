@@ -306,7 +306,6 @@ pub struct Analysis {
     pub dependencies: Vec<Dependency>,
     pub subscriptions: Vec<Subscription>,
     pub dynamic_cycles: Vec<Calculation>,
-    pub dynamic_feedback: Vec<DeclId>,
     pub cadences: Vec<Option<Cadence>>,
     /// Own cadence or the cadence inherited from the enclosing phase.
     pub cadence_owner: Vec<Option<DeclId>>,

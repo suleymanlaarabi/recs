@@ -167,9 +167,7 @@ impl Gen<'_> {
             self.func(&name, VOID, &[pu32, pf32], 0);
             let fields = cells.fields();
             let expressions = cells.expressions.clone();
-            self.define(&name, &["lo", "out"], |g| {
-                let lo = g.get("lo");
-                let out = g.get("out");
+            self.define(&name, |g, [lo, out]| {
                 // eng_pose is ten consecutive floats.
                 for axis in 0..10 {
                     let value = match &expressions[axis] {
@@ -187,10 +185,7 @@ impl Gen<'_> {
             self.func(&name, VOID, &[pu32, pu32, pf32], 0);
             let base = cells.root.position;
             let expressions = cells.expressions.clone();
-            self.define(&name, &["lo", "hi", "out"], |g| {
-                let lo = g.get("lo");
-                let hi = g.get("hi");
-                let out = g.get("out");
+            self.define(&name, |g, [lo, hi, out]| {
                 for axis in 0..3 {
                     let (low, high) = match &expressions[axis] {
                         Some(value) => g.scene_interval(value, lo, hi),

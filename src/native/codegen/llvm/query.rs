@@ -140,10 +140,7 @@ impl Gen<'_> {
         let module = self.module;
         let out = self.output_slot(out);
         let matched = module.world_use.query_rows[&query.index()];
-        if self.has_row_access_feedback() {
-            let id = module.scans.len() + 2 * query.index() + usize::from(index.is_some());
-            self.record_query_membership(id);
-        }
+
         if module.dense_queries.contains_key(&query.index()) {
             let entities = self.dense_entities(query.index());
             if let Some(index) = index {
@@ -168,8 +165,8 @@ impl Gen<'_> {
             let index = self.tp(index);
             self.assign(out, self.u64(0));
             let count = self.get(&format!("recs_matches_{matched}_count"));
-            self.range("table", SIZE, self.size(0), count, |g| {
-                let t = g.get("table");
+            self.range(SIZE, self.size(0), count, |g, table| {
+                let t = table;
                 let matches = g.var(&format!("recs_matches_{matched}"));
                 let storage = g.load(g.member(g.elem(matches, t), "table"));
                 let rows = g.load(g.arrow(storage, "count"));
@@ -191,8 +188,8 @@ impl Gen<'_> {
         } else {
             self.assign(out, self.u32(0));
             let count = self.get(&format!("recs_matches_{matched}_count"));
-            self.range("table", SIZE, self.size(0), count, |g| {
-                let t = g.get("table");
+            self.range(SIZE, self.size(0), count, |g, table| {
+                let t = table;
                 let matches = g.var(&format!("recs_matches_{matched}"));
                 let storage = g.load(g.member(g.elem(matches, t), "table"));
                 let rows = g.load(g.arrow(storage, "count"));
@@ -289,13 +286,7 @@ impl Gen<'_> {
                     }
                 }
                 let nullable = col.availability != Availability::Always;
-                if self.feedback_scans.binary_search(&id).is_ok() {
-                    let sources = self.var(&format!("q{id}_virtual_sources"));
-                    let source = self.load(self.elem(sources, row));
-                    let zero = self.u64(0);
-                    let value = self.load(target);
-                    self.capture_value_binding(true, source, component.index(), zero, value);
-                }
+
                 self.binding_loan_checks(Site::Flow(scan.next), local, nullable);
             }
         }

@@ -135,9 +135,8 @@ impl WorldUse {
         }
         for source in module
             .host
-            .row_reactions
-            .values()
-            .flat_map(|reaction| &reaction.groups)
+            .row_reactions()
+            .flat_map(|(_, reaction)| &reaction.groups)
             .flat_map(|group| &group.sources)
         {
             if let crate::native::publication::RowSourceRoot::Local(local) = source.root {
@@ -199,15 +198,7 @@ impl WorldUse {
             }
         }
         let mut scan_columns = vec![BTreeMap::new(); module.scans.len()];
-        let mut membership_sources = vec![false; module.scans.len()];
-        for scan in module.feedback_scans() {
-            membership_sources[scan] =
-                module.scans[scan].bindings.iter().any(|&(local, binding)| {
-                    matches!(binding, Binding::Column(key) if !is_projection(key))
-                        && result.locals[local.index()]
-                });
-        }
-        for (index, block) in module.blocks.iter().enumerate() {
+        for block in &module.blocks {
             match block.exit {
                 Exit::StaticPresence {
                     location: Some(at),
@@ -239,11 +230,6 @@ impl WorldUse {
                         }
                         Presence::Pair { .. } | Presence::OptionalLocal { .. } => unreachable!(),
                         Presence::Scan { scan, .. } => {
-                            if !module.host.feedback.is_empty()
-                                && module.host.subscription_blocks.contains(&index)
-                            {
-                                membership_sources[scan] = true;
-                            }
                             *scan_columns[scan].entry(component.index()).or_insert(false) |=
                                 address;
                         }
@@ -264,8 +250,7 @@ impl WorldUse {
                 continue;
             }
             let mut handles = Handles::Unused;
-            let virtual_sources = membership_sources[result.scans.len()]
-                || !scan.projections.is_empty()
+            let virtual_sources = !scan.projections.is_empty()
                 || module.host.scans[result.scans.len()].reaction.is_some();
             if virtual_sources {
                 for &table in scan.tables.iter() {

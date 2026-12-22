@@ -6,28 +6,6 @@ use crate::native::commands::{Action, Command, Payload, SpawnPair};
 use crate::syntax::ast::DeclId;
 
 impl Gen<'_> {
-    /// `(recs_payload_{id} *)(recs_payloads + cmd.payload)`
-    fn pair_command_payload(&mut self, id: usize) -> V {
-        let payloads = self.get("recs_payloads");
-        let cmd = self.var("cmd");
-        let offset = self.load(self.member(cmd, "payload"));
-        let at = self.index(payloads, offset);
-        let at = self.addr(at);
-        let ty = self.named(&format!("recs_payload_{id}"));
-        let pointer = self.ptr(ty);
-        self.cast(at, pointer)
-    }
-
-    fn command_entity(&mut self) -> V {
-        let cmd = self.var("cmd");
-        self.load(self.member(cmd, "entity"))
-    }
-
-    fn command_site(&mut self) -> V {
-        let cmd = self.var("cmd");
-        self.load(self.member(cmd, "site"))
-    }
-
     /// Whether `entity` names a live slot.
     fn live(&mut self, entity: V) -> V {
         let slot = self.call("recs_live_slot", &[entity]);
@@ -41,15 +19,7 @@ impl Gen<'_> {
             })
     }
 
-    /// `recs_slots[(uint32_t)entity].table`
-    pub(super) fn slot_table(&mut self, entity: V) -> V {
-        let slots = self.get("recs_slots");
-        let index = self.convert(entity, U32);
-        let slot = self.index(slots, index);
-        self.load(self.member(slot, "table"))
-    }
-
-    pub(super) fn apply_pair_command(&mut self, id: usize, command: &Command) {
+    pub(super) fn apply_pair_command(&mut self, id: usize, command: &Command, cmd: L) {
         let Action::Pair {
             relation,
             add,
@@ -62,12 +32,11 @@ impl Gen<'_> {
         let module = self.module;
         let relation = relation.index();
         let plan = &module.relations[&relation];
-        let payload = self.pair_command_payload(id);
-        let entity = self.command_entity();
-        let site = self.command_site();
+        let payload = self.payload_pointer(id, cmd);
+        let entity = self.field(cmd, "entity");
+        let site = self.field(cmd, "site");
         let target = self.load(self.arrow(payload, "t0"));
         let graph = self.graph(relation);
-        let resource = self.u32(relation as u64);
         if add {
             if self.ui_parent(relation) {
                 let found = self.call("recs_pair_find", &[graph, entity, target, self.bool(true)]);
@@ -99,48 +68,7 @@ impl Gen<'_> {
                     });
                 }
             }
-            if !module.host.feedback.is_empty() {
-                let exclusive = self.bool(plan.exclusive);
-                let previous = self.call("recs_pair_find", &[graph, entity, target, exclusive]);
-                let fresh = self.eq(previous, self.u32(0));
-                if plan.acyclic {
-                    self.if_(fresh, |g| {
-                        g.call(
-                            &format!("recs_check_cycle_{relation}"),
-                            &[entity, target, site],
-                        );
-                    });
-                }
-                self.check_feedback_membership(fresh, resource, target);
-                if plan.data {
-                    let values = self.get(&format!("r{relation}_values"));
-                    let at = self.sub(previous, self.u32(1));
-                    let address = self.index(values, at);
-                    let replaced = self.ne(previous, self.u32(0));
-                    self.check_feedback_replacement(replaced, relation, target, address);
-                }
-                let removed = if plan.exclusive {
-                    let existing = self.call("recs_pair_first", &[graph, self.u32(0), entity]);
-                    let some = self.ne(existing, self.u32(0));
-                    let old =
-                        self.ternary(some, |g| g.pair_endpoint(graph, existing, 1), |g| g.u64(0));
-                    let moved = self.band(some, fresh);
-                    self.check_feedback_membership(moved, resource, old);
-                    old
-                } else {
-                    self.u64(0)
-                };
-                if self.has_composition_feedback() {
-                    let change = [
-                        ("source", entity),
-                        ("component", self.u32(u32::MAX.into())),
-                        ("relation", resource),
-                        ("removed", removed),
-                        ("added", target),
-                    ];
-                    self.composition_change(fresh, &change, Some(entity));
-                }
-            }
+
             let mut args = vec![entity, target];
             if plan.data {
                 let value = if command
@@ -157,7 +85,7 @@ impl Gen<'_> {
             }
             args.push(site);
             if plan.acyclic {
-                args.push(self.bool(module.host.feedback.is_empty()));
+                args.push(self.bool(true));
             }
             self.call(&format!("recs_store_pair_{relation}"), &args);
             if plan.data {
@@ -180,49 +108,42 @@ impl Gen<'_> {
             let exclusive = self.bool(plan.exclusive);
             let row = self.call("recs_pair_find", &[graph, entity, target, exclusive]);
             let found = self.ne(row, self.u32(0));
-            self.check_feedback_membership(found, resource, target);
-            if self.has_composition_feedback() {
-                let change = [
-                    ("source", entity),
-                    ("component", self.u32(u32::MAX.into())),
-                    ("relation", resource),
-                    ("removed", target),
-                ];
-                self.composition_change(found, &change, Some(entity));
-            }
+
             self.if_(found, |g| {
                 g.call(&format!("recs_remove_pair_{relation}"), &[row]);
             });
         }
     }
 
-    fn spawn_pair(&mut self, pair: SpawnPair) -> (usize, V) {
+    fn spawn_pair(&mut self, pair: SpawnPair, payload: Option<V>) -> (usize, V) {
         match pair {
             SpawnPair::Prepared(relation, target, _) => (
                 relation.index(),
                 self.u64(self.module.world.location(target).handle()),
             ),
             SpawnPair::Override(relation, entry, _) => {
-                let payload = self.get("pair_payload");
-                let target = self.load(self.arrow(payload, &format!("t{entry}")));
+                let target = self.follow(payload.unwrap(), &format!("t{entry}"));
                 (relation.index(), target)
             }
         }
     }
 
-    pub(super) fn prepare_spawn_pairs(&mut self, id: usize, pairs: &[SpawnPair]) {
-        if pairs
+    /// Returns the payload when a pair reads it.
+    pub(super) fn prepare_spawn_pairs(
+        &mut self,
+        id: usize,
+        pairs: &[SpawnPair],
+        cmd: L,
+    ) -> Option<V> {
+        let payload = pairs
             .iter()
             .any(|pair| matches!(pair, SpawnPair::Override(..)))
-        {
-            let payload = self.pair_command_payload(id);
-            self.let_("pair_payload", payload);
-        }
+            .then(|| self.payload_pointer(id, cmd));
         for &pair in pairs {
             if self.module.commands.has_despawn() || matches!(pair, SpawnPair::Override(..)) {
-                let (_, target) = self.spawn_pair(pair);
+                let (_, target) = self.spawn_pair(pair, payload);
                 let live = self.live(target);
-                let site = self.command_site();
+                let site = self.field(cmd, "site");
                 self.fail_at(
                     self.not(live),
                     "N106",
@@ -233,12 +154,12 @@ impl Gen<'_> {
         }
         let mut exclusive = std::collections::BTreeMap::new();
         for &pair in pairs {
-            let (id, target) = self.spawn_pair(pair);
+            let (id, target) = self.spawn_pair(pair, payload);
             if self.module.relations[&id].exclusive
                 && let Some(previous) = exclusive.insert(id, target)
             {
                 let differs = self.ne(target, previous);
-                let site = self.command_site();
+                let site = self.field(cmd, "site");
                 self.fail_at(
                     differs,
                     "N109",
@@ -247,54 +168,23 @@ impl Gen<'_> {
                 );
             }
         }
+        payload
     }
 
-    pub(super) fn check_spawn_query_feedback(&mut self, table: usize, pairs: &[SpawnPair]) {
-        if self.feedback_scans.is_empty() {
-            return;
-        }
-        let entity = self.command_entity();
-        let mut change = vec![
-            ("source", entity),
-            ("table", self.u32(table as u64)),
-            ("component", self.u32(u32::MAX.into())),
-            ("relation", self.u32(u32::MAX.into())),
-            ("spawn", self.bool(true)),
-        ];
-        if !pairs.is_empty() {
-            let entry = self.named("recs_membership_pair_entry");
-            let array = self.array(entry, pairs.len() as u64);
-            let entries = self.temp(array);
-            for (index, &pair) in pairs.iter().enumerate() {
-                let (relation, target) = self.spawn_pair(pair);
-                let slot = self.elem(entries, self.u32(index as u64));
-                let relation = self.u32(relation as u64);
-                let value = self.record(entry, &[("relation", relation), ("target", target)]);
-                self.store(slot, value);
-            }
-            let first = self.decay(entries);
-            change.push(("pairs", first));
-            change.push(("pair_count", self.size(pairs.len() as u64)));
-        }
-        let always = self.bool(true);
-        self.check_feedback_composition(always, &change);
-    }
-
-    pub(super) fn apply_spawn_pairs(&mut self, pairs: &[SpawnPair]) {
+    pub(super) fn apply_spawn_pairs(&mut self, pairs: &[SpawnPair], cmd: L, payload: Option<V>) {
         let module = self.module;
         for &pair in pairs {
-            let (id, target) = self.spawn_pair(pair);
+            let (id, target) = self.spawn_pair(pair, payload);
             let plan = &module.relations[&id];
             let ty = Type::Record(DeclId::from_index(id));
-            let entity = self.command_entity();
-            let site = self.command_site();
+            let entity = self.field(cmd, "entity");
+            let site = self.field(cmd, "site");
             let mut args = vec![entity, target];
             if plan.data {
                 let value = match pair {
                     SpawnPair::Prepared(_, _, Some(value)) => self.prepared(value, ty),
                     SpawnPair::Override(_, index, true) => {
-                        let payload = self.get("pair_payload");
-                        self.load(self.arrow(payload, &format!("p{index}")))
+                        self.follow(payload.unwrap(), &format!("p{index}"))
                     }
                     _ => {
                         let t = self.rty(ty);
@@ -321,8 +211,7 @@ impl Gen<'_> {
             if let SpawnPair::Override(_, index, true) = pair
                 && module.layouts.get(ty).owned
             {
-                let payload = self.get("pair_payload");
-                let place = self.arrow(payload, &format!("p{index}"));
+                let place = self.arrow(payload.unwrap(), &format!("p{index}"));
                 if !plan.data {
                     self.drop_value(ty, place);
                 }

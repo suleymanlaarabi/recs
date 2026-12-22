@@ -99,7 +99,7 @@ impl Gen<'_> {
             return false;
         }
         self.func("recs_world_init", VOID, &[], 0);
-        self.define("recs_world_init", &[], |g| {
+        self.define("recs_world_init", |g, []| {
             for (table, storage) in module.world.tables.iter().enumerate() {
                 for (col, &initial) in storage.columns.iter().zip(&module.world_use.initial[table])
                 {
@@ -111,8 +111,7 @@ impl Gen<'_> {
                     let ty = Type::Record(col.component);
                     let column = g.var(&column(table, col.component));
                     let value = g.prepared(col.values[0], ty);
-                    g.range("row", U32, g.u32(0), len, |g| {
-                        let row = g.get("row");
+                    g.range(U32, g.u32(0), len, |g, row| {
                         g.store(g.elem(column, row), value);
                     });
                 }
@@ -153,7 +152,6 @@ impl Gen<'_> {
         yes: &str,
         no: &str,
         site: Site,
-        capture: bool,
         memo: bool,
     ) {
         let local = alias.index();
@@ -182,8 +180,6 @@ impl Gen<'_> {
                     let place = self.index(values, at);
                     let pointer = self.addr(place);
                     self.set(&l, pointer);
-                    let value = self.get(&l);
-                    self.capture_value_binding(capture, s, id, t, value);
                 }
             }
             Presence::OptionalLocal { source, .. } => {
@@ -241,10 +237,6 @@ impl Gen<'_> {
                     let value = self.get(&l);
                     let missing = self.eq(value, self.null(value.t));
                     self.goto_if(missing, no);
-                    if !self.module.projections.contains_key(&index) {
-                        let zero = self.u64(0);
-                        self.capture_value_binding(capture, input, index, zero, value);
-                    }
                 } else {
                     let missing = self.not(found);
                     self.goto_if(missing, no);
@@ -271,13 +263,6 @@ impl Gen<'_> {
                     let place = self.elem(self.var(&base), row);
                     let pointer = self.addr(place);
                     self.set(&l, pointer);
-                    if capture {
-                        let sources = self.var(&format!("q{scan}_virtual_sources"));
-                        let source = self.load(self.elem(sources, row));
-                        let zero = self.u64(0);
-                        let value = self.get(&l);
-                        self.capture_value_binding(true, source, component.index(), zero, value);
-                    }
                 }
             }
         }

@@ -50,19 +50,10 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
             }
         }
     }
-    let feedback_scans = module.feedback_scans().collect::<Vec<_>>();
-    for id in module.feedback_projections(&feedback_scans) {
-        for term in &module.projections[&id].pairs {
-            use_relation(&mut used, hir, term.relation).indexes |= SOURCE;
-        }
-    }
-    for (id, scan) in module.scans.iter().enumerate() {
+    for scan in &module.scans {
         if !scan.tables.is_empty() || module.commands.creates_tables() {
             for term in &scan.pairs {
                 let plan = use_relation(&mut used, hir, term.relation);
-                if feedback_scans.contains(&id) {
-                    plan.indexes |= SOURCE;
-                }
                 plan.driven |= scan.pair_driver;
                 plan.indexes |= match (scan.pair_driver, term.target) {
                     (true, Some(_)) => TARGET,
@@ -152,7 +143,7 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
             && !module.commands.has_despawn()
             && !module.host.versioned_pairs.contains(&id)
             && module.projections.is_empty()
-            && module.host.row_reactions.is_empty()
+            && !module.host.has_row_reactions()
             && !module.host.uses_subscriptions();
         plan.direct = fixed
             && !module.commands.has_spawn()

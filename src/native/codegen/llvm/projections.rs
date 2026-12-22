@@ -52,15 +52,13 @@ impl Gen<'_> {
             if !projects {
                 return;
             }
-            if self.module.host.feedback.is_empty() {
-                if refreshed
-                    .iter()
-                    .any(|&(read, head)| read == local && (head.is_none() || head == field))
-                {
-                    return;
-                }
-                refreshed.push((local, field));
+            if refreshed
+                .iter()
+                .any(|&(read, head)| read == local && (head.is_none() || head == field))
+            {
+                return;
             }
+            refreshed.push((local, field));
             self.refresh_projection_local(local, field);
         }
     }
@@ -152,13 +150,7 @@ impl Gen<'_> {
                 self.constant(base);
             }
             let name = format!("recs_find_{id}");
-            let implementation = format!("{name}_impl");
-            self.func(&implementation, ptr, &[U64, BOOL], 0);
-            self.func(&name, ptr, &[U64], attr::INLINE);
-            self.define(&name, &["e"], |g| {
-                let v = g.call(&implementation, &[g.get("e"), g.bool(true)]);
-                g.ret(Some(v));
-            });
+            self.func(&name, ptr, &[U64], 0);
             for (field, _) in &plan.fields {
                 self.func(
                     &format!("recs_refresh_projection_{}", field.index()),
@@ -186,10 +178,9 @@ impl Gen<'_> {
         if m.commands.has_spawn() {
             let cap = self.global("recs_projection_capacity", U32, Some(self.u32(slots).v));
             self.func("recs_grow_projections", VOID, &[U32, PCHAR], 0);
-            self.define("recs_grow_projections", &["count", "site"], |g| {
+            self.define("recs_grow_projections", |g, [count, site]| {
                 let old = g.load(cap);
-                let n = g.get("count");
-                let site = g.get("site");
+                let n = count;
                 g.if_(g.le(n, old), |g| g.ret(None));
                 g.if_(g.gt(n, g.u32(limit)), |g| {
                     g.call("recs_storage_error", &[site]);
@@ -235,7 +226,7 @@ impl Gen<'_> {
         if m.projections.is_empty() {
             return;
         }
-        self.define("recs_next_projection_epoch", &[], |g| {
+        self.define("recs_next_projection_epoch", |g, []| {
             let epoch = g.g("recs_projection_epoch");
             let at = g.cstr("projection cache");
             g.fail_at(
@@ -248,39 +239,19 @@ impl Gen<'_> {
             for &derive in &m.host.projection_derives {
                 g.invalidate_derivation(derive);
             }
-            if !m.host.row_reactions.is_empty() {
+            if m.host.has_row_reactions() {
                 g.set("recs_rows_dirty", g.bool(true));
             }
             g.ret(Some(g.load(epoch)));
         });
-        self.define("recs_invalidate_projections", &[], |g| {
+        self.define("recs_invalidate_projections", |g, []| {
             let epoch = g.call("recs_next_projection_epoch", &[]);
             g.set("recs_projection_structure", epoch);
         });
         for (&id, plan) in &m.projections {
-            self.define(&format!("recs_find_{id}_impl"), &["entity", "track"], |g| {
-                let entity = g.get("entity");
-                let track = g.get("track");
+            self.define(&format!("recs_find_{id}"), |g, [entity]| {
                 let ptr = g.column_pointer(DeclId::from_index(id));
                 let absent = |g: &mut Self| g.ret(Some(g.null(ptr)));
-                if m.host.uses_subscriptions() {
-                    g.if_(track, |g| {
-                        for &(key, filter) in &plan.components {
-                            if filter != Filter::Optional
-                                && !m.projections.contains_key(&key.index())
-                            {
-                                g.capture_membership(entity, key.index(), g.u64(0));
-                            }
-                        }
-                        for term in &plan.pairs {
-                            if term.filter != Filter::Optional {
-                                let target =
-                                    term.target.map_or(0, |t| m.world.location(t).handle());
-                                g.capture_membership(entity, term.relation.index(), g.u64(target));
-                            }
-                        }
-                    });
-                }
                 let index = g.cast(entity, U32);
                 let components: Vec<_> = plan
                     .components
@@ -336,8 +307,7 @@ impl Gen<'_> {
                 }
                 for &(key, filter) in &plan.components {
                     if filter != Filter::Optional && m.projections.contains_key(&key.index()) {
-                        let v =
-                            g.call(&format!("recs_find_{}_impl", key.index()), &[entity, track]);
+                        let v = g.call(&format!("recs_find_{}", key.index()), &[entity]);
                         g.if_(g.eq(g.truth(v), g.bool(filter == Filter::Excluded)), absent);
                     }
                 }
@@ -357,16 +327,14 @@ impl Gen<'_> {
             });
             for (f, expr) in &plan.fields {
                 let field = f.index();
-                self.define(&format!("recs_refresh_projection_{field}"), &["row"], |g| {
-                    g.projection_field(id, field, expr)
+                self.define(&format!("recs_refresh_projection_{field}"), |g, [row]| {
+                    g.projection_field(id, field, expr, row)
                 });
             }
             if !m.host.projection_parameters.is_empty() {
                 self.define(
                     &format!("recs_refresh_projected_{id}"),
-                    &["row", "field"],
-                    |g| {
-                        let field = g.get("field");
+                    |g, [row, field]| {
                         for (f, _) in &plan.fields {
                             let k = f.index();
                             let run = g.bor(
@@ -374,7 +342,7 @@ impl Gen<'_> {
                                 g.eq(field, g.u32(u32::MAX as u64)),
                             );
                             g.if_(run, |g| {
-                                g.call(&format!("recs_refresh_projection_{k}"), &[g.get("row")]);
+                                g.call(&format!("recs_refresh_projection_{k}"), &[row]);
                             });
                         }
                     },
@@ -384,11 +352,10 @@ impl Gen<'_> {
         self.projection_membership_helpers();
         self.projection_change_helpers();
     }
-    fn projection_field(&mut self, id: usize, k: usize, expr: &Expression) {
+    fn projection_field(&mut self, id: usize, k: usize, expr: &Expression, row: V) {
         let m = self.module;
         let h = &m.host;
         let plan = &m.projections[&id];
-        let row = self.get("row");
         let cached = self.arrow(row, &format!("version_{k}"));
         let old = self.load(cached);
         let mut fixed = self.get(if h.field(k).isolated {
@@ -411,15 +378,11 @@ impl Gen<'_> {
         } else {
             fixed
         };
-        let feedback = h.field(k).feedback;
         let log = h
             .field(k)
             .logged
             .then(|| self.addr(self.arrow(row, &format!("reads_{k}"))));
         let done = |g: &mut Self| {
-            if feedback {
-                g.include_reads(log.unwrap());
-            }
             g.ret(None);
         };
         self.if_(self.eq(old, version), done);
@@ -484,9 +447,7 @@ impl Gen<'_> {
                 Binding::Source => entity,
                 Binding::Column(c) => {
                     let key = c.index();
-                    if feedback && !m.projections.contains_key(&key) {
-                        self.capture_membership(entity, key, self.u64(0));
-                    }
+
                     let mut args = vec![entity];
                     if h.point_version_components.contains(&key) {
                         args.extend([self.null(PVOID); 2]);
@@ -498,10 +459,7 @@ impl Gen<'_> {
                     let key = desc.relation.index();
                     let p = *pairs.entry(term).or_insert_with(|| {
                         let p = self.projection_pair(desc, entity);
-                        if feedback {
-                            let t = desc.target.map_or(0, |t| m.world.location(t).handle());
-                            self.capture_membership(entity, key, self.u64(t));
-                        }
+
                         p
                     });
                     if matches!(binding, Binding::PairData { .. }) {
@@ -536,9 +494,6 @@ impl Gen<'_> {
                 self.set("recs_projection_capture", c);
             }
             self.call("recs_finish_reads", &[reads]);
-            if feedback {
-                self.include_reads(reads);
-            }
         }
         let dst = self.member(self.arrow(row, "value"), &format!("m{k}"));
         self.drop_value(m.field_types[k], dst);
@@ -628,10 +583,9 @@ impl Gen<'_> {
         let mut bound = std::collections::BTreeMap::new();
         for &(key, filter) in &scan.projections {
             let k = key.index();
-            let ptr = *bound.entry(k).or_insert_with(|| {
-                let track = filter == Filter::Optional || scan.membership_filters.is_none();
-                self.call(&format!("recs_find_{k}_impl"), &[entity, self.bool(track)])
-            });
+            let ptr = *bound
+                .entry(k)
+                .or_insert_with(|| self.call(&format!("recs_find_{k}"), &[entity]));
             if filter != Filter::Optional {
                 self.goto_if(
                     self.eq(self.truth(ptr), self.bool(filter == Filter::Excluded)),
@@ -712,8 +666,8 @@ impl Gen<'_> {
                 } else {
                     self.u32(m.world.entities.len() as u64)
                 };
-                self.range("i", U32, self.u32(0), n, |g| {
-                    g.release_projection(id, g.elem(rows, g.get("i")), true)
+                self.range(U32, self.u32(0), n, |g, i| {
+                    g.release_projection(id, g.elem(rows, i), true)
                 });
             }
             if m.commands.has_spawn() {
@@ -735,8 +689,8 @@ impl Gen<'_> {
         let dirty = self.global("recs_projection_dirty", p, None);
         let count = self.global("recs_projection_dirty_count", SIZE, None);
         let capacity = self.global("recs_projection_dirty_capacity", SIZE, None);
-        self.define("recs_mark_projection_membership", &["entity"], |g| {
-            let e = g.get("entity");
+        self.define("recs_mark_projection_membership", |g, [entity]| {
+            let e = entity;
             let slot = g.elem(g.g("recs_slots"), g.cast(e, U32));
             let flag = g.member(slot, "projection_dirty");
             g.if_(g.load(flag), |g| g.ret(None));
@@ -758,9 +712,9 @@ impl Gen<'_> {
             g.store(g.elem(dirty, n), e);
             g.inc(count);
         });
-        self.define("recs_reconcile_projections", &[], |g| {
-            g.range("i", SIZE, g.size(0), g.load(count), |g| {
-                let e = g.load(g.elem(dirty, g.get("i")));
+        self.define("recs_reconcile_projections", |g, []| {
+            g.range(SIZE, g.size(0), g.load(count), |g, i| {
+                let e = g.load(g.elem(dirty, i));
                 let index = g.cast(e, U32);
                 let slot = g.elem(g.g("recs_slots"), index);
                 g.store(g.member(slot, "projection_dirty"), g.bool(false));
@@ -785,17 +739,17 @@ impl Gen<'_> {
             return;
         }
         let published = self.global("recs_projection_published_epoch", U64, None);
-        self.define("recs_publish_projection_changes", &[], |g| {
+        self.define("recs_publish_projection_changes", |g, []| {
             let epoch = g.get("recs_projection_epoch");
             let last = g.load(published);
             g.if_(g.eq(epoch, last), |g| g.ret(None));
             g.store(published, epoch);
-            let changed = g.let_("changed", g.bool(false));
+            let changed = g.spill(g.bool(false));
             let count = g.get("recs_slot_count");
             for &id in &m.host.versioned_projections {
                 let ty = Type::Record(DeclId::from_index(id));
-                g.range("i", U32, g.u32(0), count, |g| {
-                    let index = g.get("i");
+                g.range(U32, g.u32(0), count, |g, i| {
+                    let index = i;
                     let e = {
                         let slot = g.elem(g.g("recs_slots"), index);
                         let generation = g.load(g.member(slot, "generation"));

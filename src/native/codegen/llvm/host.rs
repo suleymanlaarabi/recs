@@ -1,6 +1,6 @@
 //! The host lifecycle and the fixed-step deadline loop.
 use super::cg::*;
-use super::{Gen, profile::Series};
+use super::{Gen, cadences::Tick, profile::Series};
 use crate::ir::Engine;
 use crate::native::ecs::Stage;
 
@@ -27,7 +27,7 @@ impl Gen<'_> {
         self.runtime("recs_clock_add", U64, &[U64, U64]);
         self.runtime("fputs", I32, &[PCHAR, PVOID]);
         self.extern_global("stderr", PVOID);
-        let limit = if self.module.host.timers.is_empty() {
+        let limit = if !self.module.host.has_timers() {
             0
         } else {
             self.max_catch_up
@@ -44,17 +44,15 @@ impl Gen<'_> {
         self.finite_ticks();
         let argv = self.ptr(PCHAR);
         self.func("main", I32, &[I32, argv], attr::EXTERN);
-        self.define("main", &["argc", "argv"], |g| {
+        self.define("main", |g, [argc, argv]| {
             let options_ty = g.named("recs_options");
-            let options = g.local("options", options_ty);
+            let options = g.temp(options_ty);
             g.clear(options);
             g.assign(g.member(options, "period"), g.u64(plan.tick_period));
-            let argc = g.get("argc");
-            let argv = g.get("argv");
             let pointer = g.addr(options);
             let parsed = g.call("recs_parse_options", &[argc, argv, pointer]);
             g.if_(g.not(parsed), |g| {
-                let lag = if plan.timers.is_empty() {
+                let lag = if !plan.has_timers() {
                     ""
                 } else {
                     " [--report-lag]"
@@ -62,16 +60,16 @@ impl Gen<'_> {
                 let usage = g.cstr(&format!(
                     "Usage: program [--ticks N] [--tick-period D]{lag}\n"
                 ));
-                let stderr = g.get("stderr");
+                let stderr = g.load(g.g("stderr"));
                 g.call("fputs", &[usage, stderr]);
                 g.ret(Some(g.i32(2)));
             });
-            if !plan.timers.is_empty() {
+            if plan.has_timers() {
                 let lag = g.load(g.member(options, "report_lag"));
                 g.set("recs_report_lag", lag);
             }
             let sigset = g.array(U64, 16);
-            let signals = g.local("signals", sigset);
+            let signals = g.temp(sigset);
             let pointer = g.addr(signals);
             g.call("recs_install_signals", &[pointer]);
             if g.services.print {
@@ -86,7 +84,6 @@ impl Gen<'_> {
             g.profile_begin(Series::Startup);
             let finite = g.load(g.member(options, "finite"));
             let now = g.ternary(finite, |g| g.u64(0), |g| g.call("recs_now", &[]));
-            g.let_("initial", now);
             if construct {
                 g.call("recs_world_init", &[]);
             }
@@ -104,8 +101,8 @@ impl Gen<'_> {
             g.initialize_derivation();
             g.publish_row_observations();
             for id in &g.module.schedule.facts.initial_hooks {
-                if let Some(span) = plan.cascading_hooks.get(&id.index()) {
-                    let site = g.location(*span);
+                if let Some(span) = plan.works[id.index()].cascade {
+                    let site = g.location(span);
                     g.set("recs_transition_hook", site);
                 }
                 g.begin_changes(*id);
@@ -113,7 +110,7 @@ impl Gen<'_> {
                     g.call(&format!("f{}", id.index()), &[]);
                 });
                 g.ack_changes(*id);
-                if plan.cascading_hooks.contains_key(&id.index()) {
+                if plan.works[id.index()].cascade.is_some() {
                     g.set("recs_transition_hook", g.null(PCHAR));
                 }
                 g.publish_commands(*id);
@@ -127,7 +124,7 @@ impl Gen<'_> {
             g.initialize_ready();
             g.publish_observers(&initial);
             for slots in g.module.schedule.stage_slots(Stage::Startup) {
-                g.run_slots(slots);
+                g.run_slots(slots, None);
             }
             if g.module.engine_graphics {
                 let finite = g.load(g.member(options, "finite"));
@@ -140,8 +137,8 @@ impl Gen<'_> {
             }
             g.profile_end();
             g.test_boundary(0, g.u64(0), g.u64(0));
-            let simulation = g.let_("simulation", g.u64(0));
-            let real = g.let_("real", g.u64(0));
+            let simulation = g.spill(g.u64(0));
+            let real = g.spill(g.u64(0));
             g.if_else(
                 finite,
                 |g| {
@@ -151,12 +148,12 @@ impl Gen<'_> {
                     g.store(simulation, s);
                     g.store(real, s);
                 },
-                |g| g.real_ticks(),
+                |g| g.real_ticks(options, signals, now, simulation, real),
             );
             g.profile_call("recs_profile_shutdown");
             g.profile_begin(Series::Shutdown);
             for slots in g.module.schedule.stage_slots(Stage::Shutdown) {
-                g.run_slots(slots);
+                g.run_slots(slots, None);
             }
             let (s, r) = (g.load(simulation), g.load(real));
             g.test_boundary(2, s, r);
@@ -165,15 +162,11 @@ impl Gen<'_> {
             }
             g.drop_tweens();
             g.drop_events();
-            if !g.module.host.feedback.is_empty() {
-                let bindings = g.var("recs_write_bindings");
-                let pointer = g.addr(bindings);
-                g.call("recs_drop_reads", &[pointer]);
-            }
+
             g.drop_changes();
             g.drop_projections();
             g.drop_row_reactions();
-            if !plan.cascading_hooks.is_empty() {
+            if plan.has_cascades() {
                 let notes = g.get("recs_transition_notes");
                 g.call("free", &[notes]);
             }
@@ -222,21 +215,23 @@ impl Gen<'_> {
     fn host_tick(&mut self) {
         let plan = &self.module.host;
         let mut params = vec![U64, U64];
-        let mut names = vec!["simulation", "real"];
         if plan.time_delta {
             params.push(U64);
-            names.push("delta");
         }
-        if self.budget_periodic_phases() {
+        let budget = self.budget_periodic_phases();
+        if budget {
             params.extend([U64, U64]);
-            names.extend(["frame_start", "frame_period"]);
         }
         self.func("recs_tick", VOID, &params, 0);
-        self.define("recs_tick", &names, |g| {
+        self.define_with("recs_tick", |g, params| {
+            let (simulation, real) = (params[0], params[1]);
+            let tick = Tick {
+                simulation,
+                budget: budget.then(|| (params[params.len() - 2], params[params.len() - 1])),
+            };
             g.profile_call("recs_profile_next_frame");
             g.profile_begin(Series::Frame);
             if g.has_state_cadences() {
-                let simulation = g.get("simulation");
                 g.set("recs_simulation", simulation);
             }
             if g.hooks().tick_entry {
@@ -244,11 +239,10 @@ impl Gen<'_> {
                 g.call("recs_test_tick_entry", &[]);
             }
             if plan.time_elapsed {
-                let simulation = g.get("simulation");
                 g.set("recs_elapsed", simulation);
             }
             if plan.time_delta {
-                let delta = g.get("delta");
+                let delta = params[2];
                 if plan.frame_delta.derives.is_empty() && plan.projection_delta.is_empty() {
                     g.set("recs_delta", delta);
                 } else {
@@ -300,7 +294,7 @@ impl Gen<'_> {
                     g.call("ui_finish", &[g.bool(true)]);
                 });
             }
-            g.tick_phases();
+            g.tick_phases(tick);
             if g.module.engine_graphics {
                 let close = g.get("eng_any_close");
                 g.if_(close, |g| g.engine_invoke(Engine::CLOSE));
@@ -310,10 +304,9 @@ impl Gen<'_> {
                     g.engine_sync();
                     g.engine_snapshots();
                 });
-                g.engine_draw();
+                g.engine_draw(simulation);
             }
-            let (s, r) = (g.get("simulation"), g.get("real"));
-            g.test_boundary(1, s, r);
+            g.test_boundary(1, simulation, real);
             g.profile_end();
         });
     }
@@ -355,9 +348,9 @@ impl Gen<'_> {
 
     fn finite_ticks(&mut self) {
         self.func("recs_finite_ticks", U64, &[U64, U64], 0);
-        self.define("recs_finite_ticks", &["ticks", "period"], |g| {
-            let simulation = g.let_("simulation", g.u64(0));
-            let ticks = g.var("ticks");
+        self.define("recs_finite_ticks", |g, [ticks, period]| {
+            let ticks = g.spill(ticks);
+            let simulation = g.spill(g.u64(0));
             g.while_(
                 |g| {
                     let stopped = g.stop_flag();
@@ -369,7 +362,6 @@ impl Gen<'_> {
                 |g| {
                     g.dec(ticks);
                     let s = g.load(simulation);
-                    let period = g.get("period");
                     let next = g.call("recs_clock_add", &[s, period]);
                     g.store(simulation, next);
                     let mut args = vec![next, next];
@@ -387,26 +379,23 @@ impl Gen<'_> {
         });
     }
 
-    fn real_ticks(&mut self) {
+    fn real_ticks(&mut self, options: L, signals: L, initial: V, simulation: L, real: L) {
         let stopped = self.stop_flag();
         let now = self.ternary(stopped, |g| g.u64(0), |g| g.call("recs_now", &[]));
-        let previous = self.let_("previous", now);
+        let previous = self.spill(now);
         self.while_(
             |g| {
                 let stopped = g.stop_flag();
                 g.not(stopped)
             },
             |g| {
-                let options = g.var("options");
                 let period = g.load(g.member(options, "period"));
                 let p = g.load(previous);
                 let target = g.call("recs_clock_add", &[p, period]);
-                let signals = g.var("signals");
                 let signals = g.addr(signals);
                 let start = g.call("recs_wait", &[target, signals]);
                 let stopped = g.stop_flag();
                 g.if_(stopped, |g| g.brk());
-                let initial = g.get("initial");
                 let p = g.load(previous);
                 let early = g.lt(start, p);
                 let before = g.lt(start, initial);
@@ -417,15 +406,13 @@ impl Gen<'_> {
                     g.unreachable();
                 });
                 let delta = g.sub(start, p);
-                let simulation = g.var("simulation");
                 let s = g.load(simulation);
                 let s = g.call("recs_clock_add", &[s, delta]);
                 g.store(simulation, s);
-                let real = g.sub(start, initial);
-                g.assign(g.var("real"), real);
+                let elapsed = g.sub(start, initial);
+                g.store(real, elapsed);
                 g.store(previous, start);
-                let real = g.get("real");
-                let mut args = vec![s, real];
+                let mut args = vec![s, elapsed];
                 if g.module.host.time_delta {
                     args.push(delta);
                 }

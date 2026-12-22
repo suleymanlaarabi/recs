@@ -4,21 +4,16 @@ pub(super) mod state_dispatch;
 
 use super::low::Module;
 use crate::syntax::ast::DeclId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Plan {
     pub parallel: BTreeMap<usize, row_kernels::Loop>,
     pub state_dispatch: state_dispatch::StateDispatch,
-    pub feedback_scans: Vec<usize>,
-    pub feedback_projections: BTreeSet<usize>,
 }
 
 impl Plan {
     pub fn bind(module: &Module<'_>) -> Self {
-        let mut feedback_scans = module.feedback_scans().collect::<Vec<_>>();
-        feedback_scans.sort_unstable();
-        let feedback_projections = module.feedback_projections(&feedback_scans);
         let mut summaries = effects::Summaries::new();
         let parallel = module
             .schedule
@@ -31,8 +26,6 @@ impl Plan {
         Self {
             parallel,
             state_dispatch: state_dispatch::StateDispatch::plan(module),
-            feedback_scans,
-            feedback_projections,
         }
     }
 }

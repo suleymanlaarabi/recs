@@ -5,9 +5,17 @@ use crate::ir::Phase;
 use crate::native::publication::{Activation, StateTest};
 use std::ops::Range;
 
+/// The clocks of the frame being run.
+#[derive(Clone, Copy)]
+pub(super) struct Tick {
+    pub simulation: V,
+    /// Wall clock start and period, when repeated steps share a frame budget.
+    pub budget: Option<(V, V)>,
+}
+
 impl Gen<'_> {
     pub(super) fn has_state_cadences(&self) -> bool {
-        self.module.host.timers.values().any(|timer| {
+        self.module.host.timers().any(|(_, timer)| {
             timer
                 .activation
                 .states
@@ -25,7 +33,7 @@ impl Gen<'_> {
         if plan.time_elapsed {
             self.global("recs_elapsed", U64, None);
         }
-        if plan.timers.is_empty() {
+        if !plan.has_timers() {
             return;
         }
         let timer = self.struct_ty(
@@ -53,7 +61,7 @@ impl Gen<'_> {
         if self.has_state_cadences() {
             self.global("recs_simulation", U64, None);
         }
-        for (&id, data) in &plan.timers {
+        for (id, data) in plan.timers() {
             let site = self.location(data.span);
             let init = self.const_struct(
                 timer,
@@ -84,7 +92,7 @@ impl Gen<'_> {
     pub(super) fn cadence_helpers(&mut self) {
         let module = self.module;
         let plan = &module.host;
-        for (&id, timer) in &plan.timers {
+        for (id, timer) in plan.timers() {
             let group = timer.group;
             let single = plan.cadence_groups[group].timers.len() == 1;
             let state_dependent = timer
@@ -95,7 +103,7 @@ impl Gen<'_> {
             let activation = &timer.activation;
             let name = format!("recs_update_timer_{id}");
             self.func(&name, VOID, &[], 0);
-            self.define(&name, &[], |g| {
+            self.define(&name, |g, []| {
                 let now = if state_dependent {
                     g.get("recs_simulation")
                 } else {
@@ -175,12 +183,12 @@ impl Gen<'_> {
 
     pub(super) fn initialize_cadences(&mut self) {
         let module = self.module;
-        for id in module.host.timers.keys() {
+        for (id, _) in module.host.timers() {
             self.call(&format!("recs_update_timer_{id}"), &[]);
         }
     }
 
-    pub(super) fn tick_phases(&mut self) {
+    pub(super) fn tick_phases(&mut self, tick: Tick) {
         let module = self.module;
         let plan = &module.host;
         let facts = module.schedule.facts;
@@ -193,12 +201,12 @@ impl Gen<'_> {
             if let Phase::Custom(id) = phase.phase
                 && let Some(&group) = plan.phase_groups.get(&id.index())
             {
-                self.cadence_group(group, Some((id, phase.slots.clone())));
+                self.cadence_group(group, Some((id, phase.slots.clone())), tick);
             } else if phase.phase != Phase::Startup && phase.phase != Phase::Shutdown {
-                self.run_slots(phase.slots.clone());
+                self.run_slots(phase.slots.clone(), Some(tick));
             }
             if let Some((_, slots)) = adjacent.next_if(|entry| entry.0 == phase.phase) {
-                self.run_slots(slots.clone());
+                self.run_slots(slots.clone(), Some(tick));
             }
             if measures_phase {
                 self.profile_end();
@@ -210,37 +218,39 @@ impl Gen<'_> {
         &mut self,
         group: usize,
         slots: Option<(crate::syntax::ast::DeclId, Range<u32>)>,
+        tick: Tick,
     ) {
         let module = self.module;
         let plan = &module.host;
         let data = &plan.cadence_groups[group];
         let single = data.timers.len() == 1;
         let may_rearm = !single
-            || plan.timers[&data.timers[0].index()]
+            || plan.works[data.timers[0].index()]
+                .timer
+                .as_ref()
+                .unwrap()
                 .activation
                 .states
                 .iter()
                 .any(|state| plan.machines.contains(state));
         self.scope(|g| {
-            let timer_ty = g.named("recs_timer");
-            let ptimer = g.ptr(timer_ty);
-            let simulation = g.get("simulation");
+            let simulation = tick.simulation;
             let queue = (!single).then(|| g.var(&format!("recs_due_{group}")));
             let fixed = single.then(|| {
                 let work = data.timers[0].index();
                 let timer = g.var(&format!("recs_timer_{work}"));
                 g.addr(timer)
             });
-            let ran = (slots.is_some() && g.budget_periodic_phases())
-                .then(|| g.let_("ran_step", g.bool(false)));
+            let budget = tick
+                .budget
+                .filter(|_| slots.is_some())
+                .map(|(start, period)| (g.spill(g.bool(false)), start, period));
             let body = |g: &mut Self| {
                 let timer = match (fixed, queue) {
                     (Some(timer), _) => timer,
                     (None, Some(queue)) => {
                         let heap = g.load(g.member(queue, "heap"));
-                        let first = g.load(g.index(heap, g.size(1)));
-                        g.let_as("timer", ptimer, first);
-                        g.get("timer")
+                        g.load(g.index(heap, g.size(1)))
                     }
                     _ => unreachable!(),
                 };
@@ -250,12 +260,11 @@ impl Gen<'_> {
                 // Always make progress. Only sample the wall clock for an
                 // additional due step in a real window. Keep its deadline
                 // armed if the current frame has exhausted its budget.
-                if let Some(ran) = ran {
-                    let period = g.get("frame_period");
+                if let Some((ran, start, period)) = budget {
                     let check = g.band(g.load(ran), g.ne(period, g.u64(0)));
                     g.if_(check, |g| {
                         let now = g.call("recs_now", &[]);
-                        let elapsed = g.sub(now, g.get("frame_start"));
+                        let elapsed = g.sub(now, start);
                         g.if_(g.ge(elapsed, period), |g| g.brk());
                     });
                     g.store(ran, g.bool(true));
@@ -268,7 +277,7 @@ impl Gen<'_> {
                 }
                 if let Some((phase, slots)) = slots.clone() {
                     g.profile_begin(Series::Step(phase));
-                    g.run_slots(slots);
+                    g.run_slots(slots, Some(tick));
                     g.profile_end();
                 } else if let [work] = data.timers.as_slice() {
                     g.profile_begin(Series::Cadence(*work));
@@ -309,7 +318,9 @@ impl Gen<'_> {
             match (fixed, queue) {
                 (Some(timer), _) => {
                     let work = data.timers[0].index();
-                    if plan.timers[&work].activation.tests == [StateTest::Constant(true)] {
+                    if plan.works[work].timer.as_ref().unwrap().activation.tests
+                        == [StateTest::Constant(true)]
+                    {
                         g.while_(|g| g.bool(true), body);
                     } else {
                         g.while_(

@@ -941,441 +941,205 @@ system Draw in Render { trace = "{trace} D"; }
     }
 }
 
+/// A reaction whose own effects, or those of the work it triggers, can change
+/// what it observes is a compile error at that effect.
 #[test]
-fn aggregate_feedback_checks_the_rows_and_values_it_read() {
-    let reaction = r#"
+fn reactions_cannot_change_their_sources() {
+    let count = |body: &str, effect: &str| {
+        format!(
+            r#"{body}
+tag Extra()
+prefab Plain {{}}
 derive Count = count();
-system React when changed Count {
+system React when changed Count {{
     println(Count);
-    EFFECT
-}
-system Finish in Shutdown { println("finished"); }
-"#;
-    let scan = r#"prefab Empty {}
-anchor {}
-mut enabled = ENABLED;
+    {effect}
+}}
+system Finish in Shutdown {{ println("finished"); }}
+"#
+        )
+    };
+    let entities = r#"anchor {}
 query Entities(row: entity)
 fn count() -> i32 {
     mut total = 0;
-    if enabled {
-        for row in Entities { total += 1; }
-    }
+    for row in Entities { total += 1; }
     return total;
 }"#;
-    let membership = r#"tag Visible()
+    let tagged = r#"tag Visible()
 tag Hidden()
 prefab Seed { Visible }
-prefab Other { Visible Hidden }
 anchor : Seed {}
-other : Other {}
 fn count() -> i32 {
     mut total = 0;
     for row: entity, Visible, !Hidden { total += 1; }
     return total;
 }"#;
     let pairs = r#"relation Link(weight: i32 = 1) exclusive
-tag Counted()
 target {}
-right {}
-left { Counted INITIAL }
-other {}
-prefab Seed { Counted (Link, target) }
+left {}
+prefab Seed { (Link, target) }
 fn count() -> i32 {
     mut total = 0;
-    for edge: (Link, as to), Counted { total += 1; }
+    for edge: (Link, as to) { total += 1; }
     return total;
 }"#;
     let optional = r#"struct Data(value: i32)
-anchor { INITIAL }
+anchor { Data: {1} }
 fn count() -> i32 {
     mut total = 0;
-    for row: entity, input: ?Data {
-        if let data = input { READ }
-    }
+    for row: entity, input: ?Data { if let data = input { total += data.value; } }
     return total;
 }"#;
     let nested = r#"tag Visible()
 tag Hidden()
-tag Selected()
-anchor { Visible Selected }
-other { Selected }
+anchor { Visible }
 derive View for (Visible, !Hidden) { value = 1; }
-derive SelectedView for (view: View, Selected) { value = view.value; }
 fn count() -> i32 {
     mut total = 0;
-    for view: SelectedView { total += 1; }
+    for view: View { total += view.value; }
     return total;
 }"#;
-    let one = "(Link, target)";
-    let data = "Data: {1}";
-    // (program, substitutions, effect, count printed, rejected)
-    let cases: &[(&str, &[(&str, &str)], &str, &str, bool)] = &[
-        (scan, &[("ENABLED", "true")], "spawn Empty {};", "1", true),
-        (scan, &[("ENABLED", "true")], "despawn anchor;", "1", true),
-        (scan, &[("ENABLED", "false")], "spawn Empty {};", "0", false),
-        (membership, &[], "spawn Seed {};", "1", true),
-        (membership, &[], "spawn Other {};", "1", false),
-        (membership, &[], "anchor.add(Hidden);", "1", true),
-        (membership, &[], "anchor.remove(Visible);", "1", true),
-        (membership, &[], "anchor.add(Visible);", "1", false),
-        (membership, &[], "other.add(Visible);", "1", false),
+    let point = r#"struct Data(value: i32)
+left { Data: {1} }
+right { Data: {2} }
+fn count() -> i32 {
+    if let data = left[Data] { return data.value; }
+    return 0;
+}"#;
+    // (program, effect, count printed when it is accepted)
+    let cases = [
+        (entities, "spawn Plain {};", None),
+        (entities, "despawn anchor;", None),
+        (entities, "anchor.add(Extra);", Some("1")),
+        (tagged, "spawn Seed {};", None),
+        (tagged, "spawn Plain { Visible };", None),
+        (tagged, "anchor.add(Hidden);", None),
+        (tagged, "anchor.remove(Visible);", None),
+        (tagged, "spawn Plain {};", Some("1")),
+        (tagged, "anchor.add(Extra);", Some("1")),
+        (pairs, "left.add((Link, target));", None),
+        (pairs, "left.remove((Link, target));", None),
+        (pairs, "spawn Seed {};", None),
+        (pairs, "despawn target;", None),
+        (pairs, "spawn Plain {};", Some("0")),
+        (optional, "anchor.add(Data, {2});", None),
+        (optional, "anchor.remove(Data);", None),
+        (nested, "anchor.add(Hidden);", None),
+        (nested, "spawn Plain { Visible };", None),
+        (nested, "anchor.add(Extra);", Some("1")),
+        (point, "if let data = left[Data] { data.value = 3; }", None),
+        (point, "left.remove(Data);", None),
+        (point, "despawn left;", None),
         (
-            pairs,
-            &[("INITIAL", "")],
-            "left.add((Link, target));",
-            "0",
-            true,
+            point,
+            "if let data = right[Data] { data.value = 3; }",
+            Some("1"),
         ),
-        (
-            pairs,
-            &[("INITIAL", "")],
-            "other.add((Link, target));",
-            "0",
-            false,
-        ),
-        (pairs, &[("INITIAL", "")], "spawn Seed {};", "0", true),
-        (
-            pairs,
-            &[("INITIAL", one)],
-            "left.remove((Link, target));",
-            "1",
-            true,
-        ),
-        (pairs, &[("INITIAL", one)], "despawn target;", "1", true),
-        (
-            pairs,
-            &[("INITIAL", one)],
-            "left.add((Link, right));",
-            "1",
-            true,
-        ),
-        (
-            pairs,
-            &[("INITIAL", one)],
-            "left.add((Link, target));",
-            "1",
-            false,
-        ),
-        (
-            optional,
-            &[("INITIAL", ""), ("READ", "total += 1;")],
-            "anchor.add(Data, {2});",
-            "0",
-            true,
-        ),
-        (
-            optional,
-            &[("INITIAL", data), ("READ", "total += 1;")],
-            "anchor.add(Data, {2});",
-            "1",
-            false,
-        ),
-        (
-            optional,
-            &[("INITIAL", data), ("READ", "total += data.value;")],
-            "anchor.add(Data, {2});",
-            "1",
-            true,
-        ),
-        (
-            optional,
-            &[("INITIAL", data), ("READ", "total += 1;")],
-            "anchor.remove(Data);",
-            "1",
-            true,
-        ),
-        (nested, &[], "anchor.add(Hidden);", "1", true),
-        (nested, &[], "other.add(Hidden);", "1", false),
+        (point, "right.remove(Data);", Some("1")),
+        (point, "spawn Plain { Data: {4} };", Some("1")),
     ];
-    each_case(
-        cases,
-        |&(program, substitutions, effect, count, rejected)| {
-            let mut text = format!("{program}{}", reaction.replace("EFFECT", effect));
-            for (from, to) in substitutions {
-                text = text.replace(from, to);
-            }
-            if rejected {
-                check_run(&text, 1, 1, &format!("{count}\n"), Some(("R013", effect)));
-            } else {
+    each_case(&cases, |&(body, effect, accepted)| {
+        let text = count(body, effect);
+        match accepted {
+            Some(count) => {
                 check(&text, 1, 1, &format!("{count}\nfinished\n"));
             }
-        },
-    );
+            None => rejects_feedback(&text, effect),
+        }
+    });
 }
 
 #[test]
-fn reaction_feedback_checks_the_recipient_at_publication() {
-    let events = r#"struct Data(value: i32)
-struct Selection(target: entity)
+fn reactions_cannot_change_their_sources_through_other_work() {
+    let rows = |rest: &str| {
+        format!(
+            r#"struct Data(value: i32)
+struct Other(value: i32)
+state Mode {{ First, Second }}
 event Write()
-left { Data: {1} }
-right { Data: {2} }
-first { Selection: {left} }
-second { Selection: {right} }
-fn value_of(target: entity) -> i32 {
-    if let data = target[Data] { return data.value; }
-    return 0;
-}
-derive Label for (selection: Selection) { value = value_of(selection.target); }
-system React for (row: entity, label: Label) when changed label.value {
-    if row == REQUESTER { emit Write(); }
-}
-on Write(write) as Apply after React {
-    if let data = left[Data] { data.value = 3; }
-    println("handler finished");
-}
-"#;
-    let retained = r#"struct Data(value: i32)
-tag Extra()
-anchor { Data: {1} }
-other { Data: {1} }
-mut selected = anchor;
-fn value_of(chosen: entity) -> i32 {
-    if let data = chosen[Data] { return data.value; }
-    return 0;
-}
-derive Total = value_of(selected);
-system React when changed Total {
-    anchor.add(Extra);
-    EFFECT
-}
-"#;
-    let moved = r#"struct Data(value: i32)
-tag Extra()
-anchor { Data: {1} }
-other { Data: {1} }
-mut selected = anchor;
-event Move()
-event Store()
-fn value_of(chosen: entity) -> i32 {
-    if let data = chosen[Data] { return data.value; }
-    return 0;
-}
-derive Total = value_of(selected);
-system React when changed Total { emit Move(); }
-on Move(move) as Relocate after React {
-    anchor.add(Extra);
-    emit Store();
-}
-on Store(store) as Write after Relocate {
-    if let data = RECEIVER[Data] { data.value = 2; }
-    println("finished");
-}
-"#;
-    let hooks = r#"struct Data(value: i32)
-struct Selection(target: entity)
-state Mode { Initial, Next }
-state Other { Idle, Ready }
-left { Data: {1} }
-right { Data: {2} }
-first { Selection: {left} }
-second { Selection: {right} }
-fn value_of(target: entity) -> i32 {
-    if let data = target[Data] { return data.value; }
-    return 0;
-}
-derive Label for (selection: Selection) { value = value_of(selection.target); }
-system React for (row: entity, label: Label) when changed label.value {
-    if row == REQUESTER { transition Mode.Next; }
-}
-on enter Mode.Next as Forward { transition Other.Ready; }
-on enter Other.Ready as Write after Forward {
-    if let data = left[Data] { data.value = 3; }
-    println("hook finished");
-}
-"#;
-    let deferred = r#"
-struct Data(value: i32)
-struct Selection(entity: entity)
-left { Data: {1} }
-right { Data: {2} }
-first { Selection: {left} }
-second { Selection: {right} }
-fn value_of(chosen: entity) -> i32 {
-    if let data = chosen[Data] { return data.value; }
-    return 0;
-}
-derive Label for (selection: Selection) { value = value_of(selection.entity); }
-system React for (row: entity, label: Label) when changed label.value {
-    if row == first { left.remove(Data); }
-    println(label.value);
-}
-"#
-    .replace("println(label.value);", "println(\"row\");");
-    let mut cases: Vec<(String, u64, &str, Option<&str>)> = vec![
+left {{ Data: {{1}} Other: {{1}} }}
+right {{ Data: {{2}} Other: {{1}} }}
+derive Label for (data: Data) {{ value = data.value; }}
+{rest}"#
+        )
+    };
+    let react = "system React for (row: entity, label: Label) when changed label.value";
+    let cases = [
         (
-            r#"mut health = 100;
-event Hit()
-event Damage()
-system React when changed health {
-    println(health);
-    emit Hit();
-}
-on Hit(hit) as Relay after React { emit Damage(); }
-on Damage(damage) as Apply after Relay { health -= 1; }
-"#
-            .into(),
-            1,
-            "100\n",
+            "mut health = 100;\nevent Hit()\nevent Damage()\nsystem React when changed health { emit Hit(); }\n\
+             on Hit(hit) as Relay after React { emit Damage(); }\n\
+             on Damage(damage) as Apply after Relay { health -= 1; }"
+                .to_owned(),
             Some("health -= 1;"),
         ),
         (
-            r#"struct Data(value: i32)
-struct Selection(target: entity)
-event Write()
-left { Data: {1} }
-row { Selection: {left} }
-fn value_of(target: entity) -> i32 {
-    if let data = target[Data] { return data.value; }
-    return 0;
-}
-derive Label for (selection: Selection) { value = value_of(selection.target); }
-system React for (label: Label) when changed label.value { emit Write(); }
-fn accepts() -> bool {
-    left.remove(Data);
-    return false;
-}
-on Write(write) as Apply when accepts() after React { println("handler"); }
-"#
-            .into(),
-            1,
-            "",
+            rows(&format!(
+                "{react} {{ emit Write(); }}\n\
+                 on Write(write) as Apply after React {{ if let data = left[Data] {{ data.value = 3; }} }}"
+            )),
+            Some("data.value = 3;"),
+        ),
+        (
+            rows(&format!(
+                "{react} {{ emit Write(); }}\n\
+                 fn accepts() -> bool {{ left.remove(Data); return false; }}\n\
+                 on Write(write) as Apply when accepts() after React {{}}"
+            )),
             Some("left.remove(Data);"),
         ),
         (
-            r#"
-struct Data(value: i32)
-left { Data: {1} }
-right { Data: {9} }
-mut selected = right;
-fn get() -> i32 {
-    if let data = selected[Data] { return data.value; }
-    return 0;
-}
-derive SelectedValue = get();
-system React when changed SelectedValue {
-    println(SelectedValue);
-    if let data = left[Data] { data.value += 1; }
-    println("completed");
-}
-system Select after React { selected = left; }
-"#
-            .into(),
-            2,
-            "9\ncompleted\n2\n",
-            Some("data.value += 1;"),
+            rows(&format!(
+                "{react} {{ transition Mode.Second; }}\n\
+                 on enter Mode.Second as Apply {{ if let data = left[Data] {{ data.value = 3; }} }}"
+            )),
+            Some("data.value = 3;"),
         ),
         (
-            r#"
-struct Data(value: i32)
-struct Selection(entity: entity)
-left { Data: {1} }
-right { Data: {9} }
-row { Selection: {right} }
-fn value_of(chosen: entity) -> i32 {
-    if let data = chosen[Data] { return data.value; }
-    return 0;
-}
-derive Label for (selection: Selection) {
-    value = value_of(selection.entity);
-}
-system React for (label: Label) when changed label.value {
-    println(label.value);
-    if let data = left[Data] { data.value += 1; }
-    println("completed");
-}
-system Select for (selection: Selection) after React { selection.entity = left; }
-"#
-            .into(),
-            2,
-            "9\ncompleted\n2\n",
-            Some("data.value += 1;"),
+            "state Mode { A, B }\nmut raw = 0;\non enter Mode.B { raw = 1; }\n\
+             system Watch when Mode.A && changed raw { transition Mode.B; }"
+                .to_owned(),
+            Some("raw = 1;"),
         ),
         (
-            r#"
-struct Data(value: i32)
-left { Data: {1} }
-right { Data: {9} }
-mut selected = left;
-fn get() -> i32 {
-    if let data = selected[Data] { return data.value; }
-    return 0;
-}
-derive SelectedValue = get();
-system React when changed SelectedValue {
-    println(SelectedValue);
-    right.remove(Data);
-    println("queued");
-}
-system Select after React { selected = right; right.add(Data, {9}); }
-"#
-            .into(),
-            2,
-            "1\nqueued\n9\nqueued\n",
-            Some("right.remove(Data);"),
+            rows(&format!("{react} {{ despawn row; }}")),
+            Some("despawn row;"),
         ),
         (
-            r#"
-state Mode { First, Second }
-mut enabled = false;
-fn read() -> bool {
-    if enabled { return Mode.First; }
-    return false;
-}
-derive Ready = read();
-on exit Mode.First { println("exit"); }
-system React when changed Ready {
-    transition Mode.Second;
-    println("queued");
-}
-system Enable after React {
-    enabled = true;
-    transition Mode.First;
-}
-"#
-            .into(),
-            2,
-            "queued\nexit\nqueued\n",
+            "state Mode { First, Second }\nderive Ready = Mode.First;\n\
+             system React when changed Ready { transition Mode.Second; }"
+                .to_owned(),
             Some("transition Mode.Second;"),
         ),
-        (deferred, 1, "row\nrow\n", Some("left.remove(Data);")),
+        (
+            rows(&format!(
+                "{react} {{ emit Write(); transition Mode.Second; row.add(Other, {{2}}); }}\n\
+                 on Write(write) as Apply after React {{ if let data = left[Other] {{ data.value = 3; }} }}\n\
+                 on enter Mode.Second as Enter {{ if let data = right[Other] {{ data.value = 3; }} }}"
+            )),
+            None,
+        ),
     ];
-    let pass = |text: &str, receiver: &str| {
-        text.replace("REQUESTER", receiver)
-            .replace("RECEIVER", receiver)
-    };
-    for (first, second, rejected) in [("first", "anchor", true), ("second", "other", false)] {
-        let finish = |line: &'static str| if rejected { "" } else { line };
-        let at = |effect: &'static str| rejected.then_some(effect);
-        cases.push((
-            pass(&events, first),
-            1,
-            finish("handler finished\n"),
-            at("data.value = 3;"),
-        ));
-        cases.push((
-            pass(&hooks, first),
-            1,
-            finish("hook finished\n"),
-            at("data.value = 3;"),
-        ));
-        cases.push((
-            pass(&moved, second),
-            1,
-            finish("finished\n"),
-            at("data.value = 2;"),
-        ));
-        let effect = format!("{second}.add(Data, {{2}});");
-        cases.push((
-            retained.replace("EFFECT", &effect),
-            1,
-            "",
-            at("anchor.add(Data, {2});"),
-        ));
-    }
-    each_case(&cases, |(text, ticks, expected, at)| {
-        check_run(text, *ticks, 1, expected, at.map(|at| ("R013", at)));
+    each_case(&cases, |(text, rejected)| match rejected {
+        Some(effect) => rejects_feedback(text, effect),
+        None => {
+            check(text, 1, 1, "");
+        }
     });
+}
+
+fn rejects_feedback(text: &str, effect: &str) {
+    let Err(errors) = crate::lower(&source(text)) else {
+        panic!("accepted: {text}")
+    };
+    assert_eq!(errors.len(), 1, "{text}\n{errors:?}");
+    let start = errors[0].primary.start as usize;
+    let at = text.find(effect).unwrap();
+    assert_eq!(errors[0].code, "E327", "{text}");
+    assert!(
+        (at..at + effect.len()).contains(&start),
+        "{text}\n{errors:?}"
+    );
 }
 
 #[test]
@@ -2093,24 +1857,6 @@ system End in Shutdown { trace = "unexpected shutdown"; }
             "18446744073709551615ns",
             "18446744073709551615ns",
             "deadline",
-        ),
-        (
-            r#"
-state Mode { A, B }
-mut raw = 0;
-mut trace = "initial";
-on enter Mode.B {
-    trace = "entry";
-    raw = 1;
-    trace = "unexpected completion";
-}
-system Watch when Mode.A && changed raw { transition Mode.B; }
-system End in Shutdown { trace = "unexpected shutdown"; }
-"#,
-            "R013",
-            "raw = 1",
-            "1ns",
-            "entry",
         ),
     ] {
         let source = source(text);

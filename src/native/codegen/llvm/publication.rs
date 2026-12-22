@@ -18,11 +18,11 @@ impl Gen<'_> {
         self.state_storage();
         self.ready_storage();
         let log = plan
-            .logged_derives
+            .dynamic_derives
             .iter()
             .next()
             .map(|_| self.named("recs_read_log"));
-        for id in &plan.logged_derives {
+        for id in &plan.dynamic_derives {
             self.global(&format!("recs_reads_{id}"), log.unwrap(), None);
         }
         for derive in plan
@@ -89,7 +89,7 @@ impl Gen<'_> {
         let subscribed = derive.invalidated && !derive.groups.is_empty();
         let refresh = format!("recs_refresh_{id}");
         self.func(&refresh, VOID, &[], attr::INLINE);
-        self.define(&refresh, &[], |g| {
+        self.define(&refresh, |g, []| {
             let status = g.var(&format!("recs_derive_status_{id}"));
             if host.cycle_checks.contains(&id) {
                 let s = g.load(status);
@@ -116,13 +116,13 @@ impl Gen<'_> {
                 });
                 g.store(changed, g.bool(false));
             }
-            let track = host.logged_derives.contains(&id);
+            let track = host.dynamic_derives.contains(&id);
             let reads = format!("recs_reads_{id}");
             let mut restore = None;
             if track {
                 let active = g.var("recs_active_reads");
                 let previous_init = g.load(active);
-                let previous = g.let_("previous_reads", previous_init);
+                let previous = g.spill(previous_init);
                 let log = g.var(&reads);
                 let log = g.addr(log);
                 g.call("recs_begin_reads", &[log]);
@@ -130,7 +130,7 @@ impl Gen<'_> {
                 let capture = (host.scopes_captures()).then(|| {
                     let capture = g.var("recs_projection_capture");
                     let saved_init = g.load(capture);
-                    let saved = g.let_("previous_capture", saved_init);
+                    let saved = g.spill(saved_init);
                     g.store(capture, g.u32(0));
                     (capture, saved)
                 });
@@ -144,7 +144,7 @@ impl Gen<'_> {
                 next
             } else {
                 let next = g.call(&function, &[]);
-                g.let_("next", next)
+                g.spill(next)
             };
             if let Some((active, previous, log, capture)) = restore {
                 let p = g.load(previous);
@@ -195,8 +195,8 @@ impl Gen<'_> {
         let cache_name = format!("recs_derived_{id}");
         if derive.reads {
             let observe = format!("recs_observe_{id}");
-            let track = host.logged_derives.contains(&id);
-            self.define(&observe, &[], |g| {
+            let track = host.dynamic_derives.contains(&id);
+            self.define(&observe, |g, []| {
                 g.call(&format!("recs_refresh_{id}"), &[]);
                 let cache = g.var(&cache_name);
                 g.retain_value(ty, cache);
@@ -214,7 +214,7 @@ impl Gen<'_> {
         }
         let compare = format!("recs_compare_derived_{id}");
         self.func(&compare, VOID, &[], attr::INLINE);
-        self.define(&compare, &[], |g| {
+        self.define(&compare, |g, []| {
             let status = g.var(&format!("recs_derive_status_{id}"));
             let s = g.load(status);
             let clean = g.eq(s, g.u8(0));
@@ -268,7 +268,7 @@ impl Gen<'_> {
     pub(super) fn drop_derivation(&mut self) {
         let module = self.module;
         for (&id, derive) in &module.host.derives {
-            if module.host.logged_derives.contains(&id) {
+            if module.host.dynamic_derives.contains(&id) {
                 let log = self.var(&format!("recs_reads_{id}"));
                 let log = self.addr(log);
                 self.call("recs_drop_reads", &[log]);
@@ -300,7 +300,6 @@ impl Gen<'_> {
             .writes
             .get(&place)
             .map_or(&[][..], Vec::as_slice);
-        self.check_feedback_store(place, address, span);
         self.check_bound_store(place, address, span);
         let ty = module.ty(input);
         let tracked = !writes.is_empty() || dirty != 0;
@@ -408,8 +407,7 @@ impl Gen<'_> {
         } else {
             self.u32(tables.len() as u64)
         };
-        self.range("bi", U32, self.u32(0), count, |g| {
-            let bi = g.get("bi");
+        self.range(U32, self.u32(0), count, |g, bi| {
             let all = g.var("recs_tables");
             let table = g.load(g.elem(all, bi));
             let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
@@ -462,7 +460,7 @@ impl Gen<'_> {
         let pointer = self.addr(address);
         let pointer = self.cast(pointer, PVOID);
         self.scope(|g| {
-            let epoch_slot = shared_epoch.then(|| g.let_("projection_epoch", g.u64(0)));
+            let epoch_slot = shared_epoch.then(|| g.spill(g.u64(0)));
             let mut owner_notices = std::collections::BTreeMap::new();
             for &resource in &owners {
                 let notice = g.call(&format!("recs_row_write_owner_{resource}"), &[pointer]);
@@ -654,7 +652,7 @@ impl Gen<'_> {
 
     pub(super) fn invalidate_derivation(&mut self, id: usize) {
         let derive = &self.module.host.derives[&id];
-        if !self.module.host.row_reactions.is_empty() {
+        if self.module.host.has_row_reactions() {
             self.set("recs_rows_dirty", self.bool(true));
         }
         let status = self.var(&format!("recs_derive_status_{id}"));
@@ -697,30 +695,29 @@ impl Gen<'_> {
         let module = self.module;
         let plan = &module.host;
         let index = id.index();
-        if let Some(&(event, _, _)) = plan.handlers.get(&index) {
+        if let Some((event, _, _)) = plan.works[index].handler {
             self.invoke_handler(id, event);
             return;
         }
-        let reaction = plan.reactions.get(&index);
+        let reaction = plan.works[index].reaction.as_ref();
         let function = module.functions[index].as_ref().unwrap();
         let guarded = function.expression.is_some()
             && !plan.activation_handles_condition(index)
             && !plan.scans.iter().any(|scan| scan.guard == Some(index));
         let state_only = reaction.is_none()
-            && plan.work_activation.contains_key(&index)
+            && plan.works[index].activation.is_some()
             && !self.state_dispatch.contains(index);
-        let publish_after_guard = guarded && plan.guard_publishes[index];
+        let publish_after_guard = guarded && plan.works[index].guard_publishes;
         let run = |g: &mut Self| {
             g.profile_begin(super::profile::Series::Work(id));
-            if plan.row_reactions.contains_key(&index) {
+            if plan.works[index].rows.is_some() {
                 g.call(&format!("f{index}"), &[g.bool(false)]);
-                g.reset_row_feedback();
             } else {
                 g.call(&format!("f{index}"), &[]);
             }
             g.ack_changes(id);
             if let Some(groups) = reaction {
-                if plan.row_reactions.contains_key(&index) {
+                if plan.works[index].rows.is_some() {
                     g.update_row_reaction_ready(index);
                 } else {
                     g.set_ready(index, false);
@@ -753,21 +750,15 @@ impl Gen<'_> {
         };
         if reaction.is_some() {
             let pending = self.pending_reaction(index);
-            let ready = if plan.work_activation.contains_key(&index) {
+            let ready = if plan.works[index].activation.is_some() {
                 let active = self.get(&format!("recs_active_{index}"));
                 self.and(active, |_| pending)
             } else {
                 pending
             };
             self.if_(ready, |g| {
-                if plan.feedback.contains(&index) {
-                    g.set("recs_reacting", g.u32(index as u64 + 1));
-                }
                 core(g);
                 tail(g);
-                if plan.feedback.contains(&index) {
-                    g.set("recs_reacting", g.u32(0));
-                }
             });
         } else if state_only {
             let active = self.get(&format!("recs_active_{index}"));

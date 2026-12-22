@@ -1,12 +1,25 @@
-use super::borrow::{Overlap, overlap};
+use super::borrow::{Overlap, identity, overlap};
 use super::*;
 use crate::semantic::graph::strongly_connected;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Signal {
-    Membership(DeclId),
-    State(DeclId),
-    EntityMembership,
+/// What a reaction observes.
+#[derive(Default)]
+struct Sources {
+    reads: Vec<AccessId>,
+    /// Component presence, on one row or, without one, on any entity.
+    members: Vec<(DeclId, Option<EntityIdentity>)>,
+    states: Vec<DeclId>,
+    /// A scan that any entity can match.
+    entities: bool,
+}
+
+impl Sources {
+    fn read(&mut self, access: AccessId, path: &AccessPath) {
+        self.reads.push(access);
+        if let AccessRoot::Data { data, source, .. } = path.root {
+            self.members.push((data, Some(source)));
+        }
+    }
 }
 
 impl Pass<'_> {
@@ -120,102 +133,82 @@ impl Pass<'_> {
         }
         self.derivation_cycles(&computations, &edges);
 
-        for (owner, declaration) in self.hir.declarations.iter().enumerate() {
-            if declaration.condition.is_none() {
-                continue;
-            }
-            let consumer = DeclId::from_index(owner);
-            let sources: Vec<_> = self.summaries[owner]
-                .direct
-                .iter()
-                .filter_map(|&id| {
-                    let effect = self.out.effects[id.index()];
-                    match (effect.kind, effect.site) {
-                        (EffectKind::Observe(access), Site::Value(site)) => Some((access, site)),
-                        _ => None,
-                    }
-                })
-                .collect();
-            if sources.is_empty() {
-                continue;
-            }
-            let mut writes = Vec::new();
-            let mut structures = Vec::new();
-            let mut transitions = Vec::new();
-            let mut observed = Vec::new();
-            let mut signals = Vec::new();
-            let mut published = Vec::new();
-            self.publication_effects(owner, &mut published);
-            for (&effect, deferred) in self.summaries[owner]
-                .effects
-                .iter()
-                .map(|id| (id, false))
-                .chain(published.iter().map(|id| (id, true)))
-            {
-                match self.out.effects[effect.index()].kind {
-                    EffectKind::Access(access, AccessMode::Write) => {
-                        writes.push((access, effect, deferred))
-                    }
-                    EffectKind::Structure(structure) => structures.push(structure),
-                    EffectKind::Transition(state, _) => transitions.push(state),
-                    _ => {}
-                }
-            }
-            for (access, source) in sources {
-                self.out.subscriptions.push(Subscription {
-                    consumer,
-                    access,
-                    site: source,
-                });
-                observed.clear();
-                signals.clear();
-                self.expand_observed(access, &mut observed, &mut signals);
-                let reads = observed
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once((access, false)));
-                let mut dynamic = false;
-                for &(written, witness, deferred) in &writes {
-                    for (read, uncertain) in reads.clone() {
-                        match overlap(
-                            &self.out.accesses[written.index()],
-                            &self.out.accesses[read.index()],
-                        ) {
-                            Overlap::Same if !uncertain && !deferred => {
-                                self.feedback(source, witness)
-                            }
-                            Overlap::Same | Overlap::Dynamic => dynamic = true,
-                            _ => {}
-                        }
-                    }
-                }
-                for &structure in &structures {
-                    let affects = |data| match structure {
-                        Structural::Add(key) | Structural::Remove(key) => {
-                            matches!(self.out.accesses[key.index()].root, AccessRoot::Data { data: key, .. } if data == key)
-                        }
-                        Structural::Reserve(_) | Structural::Despawn(_) => true,
-                    };
-                    dynamic |= signals.iter().any(|signal| match signal {
-                        Signal::Membership(data) => affects(*data),
-                        Signal::EntityMembership => {
-                            matches!(structure, Structural::Reserve(_) | Structural::Despawn(_))
-                        }
-                        Signal::State(_) => false,
-                    }) || reads.clone().any(|(path, _)| {
-                        matches!(self.out.accesses[path.index()].root,
-                            AccessRoot::Data { data, .. } if affects(data))
-                    });
-                }
-                dynamic |= transitions
-                    .iter()
-                    .any(|state| signals.contains(&Signal::State(*state)));
-                if dynamic {
-                    self.out.dynamic_feedback.push(consumer);
-                }
+        for owner in 0..count {
+            if self.hir.declarations[owner].condition.is_some() {
+                self.reaction(DeclId::from_index(owner));
             }
         }
-        self.out.dynamic_feedback.dedup();
+    }
+
+    /// Records what a reaction observes and rejects effects that can change it,
+    /// including those of the handlers and hooks it can trigger.
+    fn reaction(&mut self, consumer: DeclId) {
+        let owner = consumer.index();
+        let observed: Vec<_> = self.summaries[owner]
+            .direct
+            .iter()
+            .filter_map(|&id| {
+                let effect = self.out.effects[id.index()];
+                match (effect.kind, effect.site) {
+                    (EffectKind::Observe(access), Site::Value(site)) => Some((access, site)),
+                    _ => None,
+                }
+            })
+            .collect();
+        if observed.is_empty() {
+            return;
+        }
+        let mut effects = self.summaries[owner].effects.to_vec();
+        self.publication_effects(owner, &mut effects);
+        for (access, site) in observed {
+            self.out.subscriptions.push(Subscription {
+                consumer,
+                access,
+                site,
+            });
+            let sources = self.sources(access);
+            if let Some(&effect) = effects.iter().find(|&&id| self.changes(id, &sources)) {
+                self.feedback(site, effect);
+            }
+        }
+    }
+
+    fn changes(&self, effect: EffectId, sources: &Sources) -> bool {
+        let effect = self.out.effects[effect.index()];
+        let structure = match effect.kind {
+            EffectKind::Access(written, AccessMode::Write) => {
+                let written = &self.out.accesses[written.index()];
+                return sources.reads.iter().any(|read| {
+                    overlap(written, &self.out.accesses[read.index()]) != Overlap::Disjoint
+                });
+            }
+            EffectKind::Transition(state, _) => return sources.states.contains(&state),
+            EffectKind::Structure(structure) => structure,
+            _ => return false,
+        };
+        let reaches = |entity, source: Option<EntityIdentity>| {
+            source.is_none_or(|source| identity(entity, source) != Overlap::Disjoint)
+        };
+        match structure {
+            Structural::Add(key) | Structural::Remove(key) => {
+                let AccessRoot::Data { data, source, .. } = self.out.accesses[key.index()].root
+                else {
+                    return false;
+                };
+                let mut members = sources.members.iter();
+                members.any(|&(member, row)| member == data && reaches(source, row))
+            }
+            Structural::Despawn(entity) => {
+                sources.entities || sources.members.iter().any(|&(_, row)| reaches(entity, row))
+            }
+            // A new entity is not one of the rows already observed: only a scan finds it.
+            Structural::Reserve(prefab) => {
+                sources.entities
+                    || sources.members.iter().any(|&(member, row)| {
+                        row.is_none() && self.hir.spawns_component(prefab, effect.site, member)
+                    })
+            }
+        }
     }
 
     #[cold]
@@ -334,27 +327,18 @@ impl Pass<'_> {
         }
     }
 
-    fn expand_observed(
-        &mut self,
-        access: AccessId,
-        reads: &mut Vec<(AccessId, bool)>,
-        signals: &mut Vec<Signal>,
-    ) {
-        let path = &self.out.accesses[access.index()];
+    /// Everything an observed path is computed from, through derivations.
+    fn sources(&mut self, access: AccessId) -> Sources {
+        let mut sources = Sources::default();
+        sources.read(access, &self.out.accesses[access.index()]);
         let mut targets = Vec::new();
-        self.calculations(path, &mut targets);
-        if targets.is_empty() {
-            return;
-        }
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
-        pending.extend(
-            targets
-                .drain(..)
-                .map(|calculation| (calculation, row(path), dynamic_path(path))),
-        );
-        while let Some((calculation, source, dynamic)) = pending.pop() {
-            if !seen.insert((calculation, source, dynamic)) {
+        let path = &self.out.accesses[access.index()];
+        self.calculations(path, &mut targets);
+        pending.extend(targets.drain(..).map(|target| (target, row(path))));
+        while let Some((calculation, source)) = pending.pop() {
+            if !seen.insert((calculation, source)) {
                 continue;
             }
             let (owner, index) = match calculation {
@@ -364,91 +348,89 @@ impl Pass<'_> {
                 ),
                 Calculation::Global(id) | Calculation::Membership(id) => (id, id.index()),
             };
-            let decl = &self.hir.declarations[owner.index()];
-            let local = slice(&self.hir.local_lists, decl.row_locals.clone())
+            let declaration = &self.hir.declarations[owner.index()];
+            let own_query = declaration.query;
+            let local = slice(&self.hir.local_lists, declaration.row_locals.clone())
                 .first()
                 .copied();
             for i in 0..self.summaries[index].effects.len() {
                 let effect = self.summaries[index].effects[i];
                 match self.out.effects[effect.index()].kind {
-                    EffectKind::Access(access, AccessMode::Read | AccessMode::Presence) => {
+                    EffectKind::Access(
+                        access,
+                        mode @ (AccessMode::Read | AccessMode::Presence),
+                    ) => {
+                        let access = self.bind_row(access, local, source);
                         let path = &self.out.accesses[access.index()];
-                        let access = if let (
-                            Some(source),
-                            Some(local),
-                            AccessRoot::Data {
-                                data,
-                                source: EntityIdentity::Row(row),
-                                target,
-                                query,
-                            },
-                        ) = (source, local, path.root)
-                            && local == row
-                        {
-                            self.intern(AccessPath {
-                                root: AccessRoot::Data {
-                                    data,
-                                    source,
-                                    target,
-                                    query,
-                                },
-                                fields: path.fields.clone(),
-                            })
-                        } else {
-                            access
-                        };
-                        let path = &self.out.accesses[access.index()];
-                        let uncertain = dynamic
-                            || dynamic_path(path)
-                            || self.out.effects[effect.index()].conditional;
-                        if matches!(
-                            self.out.effects[effect.index()].kind,
-                            EffectKind::Access(_, AccessMode::Read)
-                        ) {
-                            reads.push((access, uncertain));
-                        } else if let AccessRoot::Data { data, .. } = path.root {
-                            signals.push(Signal::Membership(data));
+                        if mode == AccessMode::Read {
+                            sources.read(access, path);
+                        } else if let AccessRoot::Data { data, source, .. } = path.root {
+                            sources.members.push((data, Some(source)));
                         }
                         self.calculations(path, &mut targets);
-                        pending.extend(
-                            targets
-                                .drain(..)
-                                .map(|calculation| (calculation, row(path), uncertain)),
-                        );
+                        pending.extend(targets.drain(..).map(|target| (target, row(path))));
                     }
                     EffectKind::Scan(query) => {
-                        if self.terms(query).iter().all(|term| {
-                            matches!(term.selector, Match::Source)
-                                || matches!(term.filter, Filter::Optional | Filter::Excluded)
-                        }) {
-                            signals.push(Signal::EntityMembership);
-                        }
+                        let source = source.filter(|_| own_query == Some(query));
+                        let mut entities = source.is_none();
                         for term in self.terms(query) {
-                            match term.selector {
-                                Match::Component(data) => {
-                                    signals.push(Signal::Membership(data));
-                                    if term.filter != Filter::Optional
-                                        && matches!(self.kind(data), DeclarationKind::Projection)
-                                    {
-                                        pending.push((
-                                            Calculation::Membership(data),
-                                            source,
-                                            dynamic,
-                                        ));
-                                    }
-                                }
-                                Match::Pair { relation, .. } => {
-                                    signals.push(Signal::Membership(relation))
-                                }
-                                Match::Source => {}
+                            let data = match term.selector {
+                                Match::Component(data) => data,
+                                Match::Pair { relation, .. } => relation,
+                                Match::Source => continue,
+                            };
+                            sources.members.push((data, source));
+                            if term.filter == Filter::Required {
+                                entities = false;
+                            }
+                            if term.filter != Filter::Optional
+                                && matches!(self.kind(data), DeclarationKind::Projection)
+                            {
+                                pending.push((Calculation::Membership(data), source));
                             }
                         }
+                        sources.entities |= entities;
                     }
-                    EffectKind::State(state) => signals.push(Signal::State(state)),
+                    EffectKind::State(state) => sources.states.push(state),
                     _ => {}
                 }
             }
         }
+        sources
+    }
+
+    /// Replaces a projection's own row by the row it is read from.
+    fn bind_row(
+        &mut self,
+        access: AccessId,
+        local: Option<LocalId>,
+        source: Option<EntityIdentity>,
+    ) -> AccessId {
+        let path = &self.out.accesses[access.index()];
+        let (
+            Some(source),
+            Some(local),
+            AccessRoot::Data {
+                data,
+                source: EntityIdentity::Row(row),
+                target,
+                query,
+            },
+        ) = (source, local, path.root)
+        else {
+            return access;
+        };
+        if local != row {
+            return access;
+        }
+        let root = AccessRoot::Data {
+            data,
+            source,
+            target,
+            query,
+        };
+        let fields = path.fields.clone();
+        self.intern(AccessPath { root, fields })
     }
 }
 

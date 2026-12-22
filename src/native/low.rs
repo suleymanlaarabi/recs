@@ -446,49 +446,6 @@ impl Module<'_> {
     }
 }
 
-impl Module<'_> {
-    pub fn feedback_scans(&self) -> impl Iterator<Item = usize> + '_ {
-        self.host
-            .subscription_blocks
-            .iter()
-            .filter_map(|&block| match self.blocks[block].exit {
-                Exit::ScanStart { scan, .. }
-                    if !self.host.feedback.is_empty()
-                        && self.scans[scan].membership_filters.is_some()
-                        && (!self.scans[scan].tables.is_empty()
-                            || self.commands.creates_tables()) =>
-                {
-                    Some(scan)
-                }
-                _ => None,
-            })
-    }
-
-    pub fn feedback_projections(&self, scans: &[usize]) -> std::collections::BTreeSet<usize> {
-        let mut pending = Vec::new();
-        for &scan in scans {
-            pending.extend(
-                self.scans[scan]
-                    .projections
-                    .iter()
-                    .filter_map(|&(id, filter)| (filter != Filter::Optional).then_some(id.index())),
-            );
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if seen.insert(id) {
-                pending.extend(self.projections[&id].components.iter().filter_map(
-                    |&(id, filter)| {
-                        (filter != Filter::Optional && self.projections.contains_key(&id.index()))
-                            .then_some(id.index())
-                    },
-                ));
-            }
-        }
-        seen
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ChangeMode {
     Initial,

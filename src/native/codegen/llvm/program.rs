@@ -1,16 +1,12 @@
 //! Functions, blocks, steps, values and ownership of the planned module.
 use super::cg::*;
-use super::{EMPTY, Gen, Object, Result, Value};
-use crate::ir::{AccessMode, Constant, ConstantId, Site, Type};
+use super::{Gen, Object, Result, Value};
+use crate::ir::{Constant, ConstantId, Site, Type};
 use crate::native::low::*;
 use crate::source::{Source, Span};
-use llvm_sys::core::*;
 use std::collections::BTreeSet;
 
 pub(super) const RANGE_GRAIN: u64 = 16;
-
-/// The resource of a query membership in a read log.
-pub(super) const QUERY_MEMBERSHIP: u32 = u32::MAX - 1;
 
 #[derive(Default)]
 pub(super) struct Services {
@@ -42,8 +38,6 @@ pub(super) fn emit(
         ir: Ir::new(),
         module,
         spawn_batches,
-        feedback_scans: &module.execution.feedback_scans,
-        feedback_projections: &module.execution.feedback_projections,
         state_dispatch: &module.execution.state_dispatch,
         source,
         lines,
@@ -161,7 +155,6 @@ impl Gen<'_> {
             self.derived_reads();
         }
         self.tween_storage();
-        self.feedback_storage();
         self.dynamic_storage();
         self.change_runtime();
         self.world_storage();
@@ -243,11 +236,7 @@ impl Gen<'_> {
             profile.caller = None;
         }
         self.host_helpers();
-        self.feedback_helpers();
-        self.feedback_bound_value_helper();
-        if self.has_composition_feedback() {
-            self.composition_feedback_helpers();
-        }
+
         self.row_reaction_helpers();
         self.event_routes();
         self.host(construct);
@@ -267,38 +256,17 @@ impl Gen<'_> {
             ("capacity", SIZE),
             ("bucket_count", SIZE),
             ("epoch", U64),
-            ("memberships", PVOID),
-            ("membership_count", SIZE),
-            ("membership_capacity", SIZE),
         ];
-        let fields = if self.module.host.feedback.is_empty() {
-            &fields[..7]
-        } else {
-            &fields[..]
-        };
-        let log = self.struct_ty("recs_read_log", fields);
+        let log = self.struct_ty("recs_read_log", &fields);
         let plog = self.ptr(log);
         self.extern_global("recs_active_reads", plog);
         self.runtime("recs_record_read", VOID, &[plog, PVOID, SIZE]);
         self.runtime("recs_finish_reads", VOID, &[plog]);
         self.runtime("recs_begin_reads", VOID, &[plog]);
         self.runtime("recs_reads_overlap", BOOL, &[plog, PVOID, SIZE]);
-        self.runtime("recs_record_membership", VOID, &[plog, U64, U32, U64]);
-        self.runtime(
-            "recs_record_binding",
-            VOID,
-            &[plog, U64, U32, U64, PVOID, SIZE],
-        );
-        self.runtime(
-            "recs_reads_replaced_value",
-            BOOL,
-            &[plog, U64, U32, U64, PVOID, SIZE, SIZE],
-        );
         self.runtime("recs_merge_reads", VOID, &[plog, plog]);
 
         self.runtime("recs_drop_reads", VOID, &[plog]);
-        self.runtime("recs_reads_membership", BOOL, &[plog, U64, U32, U64]);
-        self.runtime("recs_ranges_overlap", BOOL, &[PVOID, SIZE, PVOID, SIZE]);
         if self.module.host.scopes_captures() {
             self.global("recs_projection_capture", U32, None);
         }
@@ -312,7 +280,7 @@ impl Gen<'_> {
     }
 
     /// Record a dynamic read of `pointer` in the active read log.
-    fn record_read(&mut self, step: usize, pointer: V, ty: Ty) {
+    pub(super) fn record_read(&mut self, step: usize, pointer: V, ty: Ty) {
         let active = self.get("recs_active_reads");
         let mut check = self.ne(active, self.null(active.t));
         if let Some(excluded) = self.module.host.subscription_read_exclusions.get(&step) {
@@ -329,29 +297,6 @@ impl Gen<'_> {
         });
     }
 
-    /// Record a membership dependency in the active read log.
-    pub(super) fn record_membership(&mut self, source: V, resource: V, target: V) {
-        if self.module.host.feedback.is_empty() {
-            return;
-        }
-        let active = self.get("recs_active_reads");
-        let some = self.ne(active, self.null(active.t));
-        self.if_(some, |g| {
-            g.call(
-                "recs_record_membership",
-                &[active, source, resource, target],
-            );
-        });
-    }
-
-    /// The membership of a query, keyed by `id`.
-    pub(super) fn record_query_membership(&mut self, id: usize) {
-        let zero = self.u64(0);
-        let query = self.u32(QUERY_MEMBERSHIP.into());
-        let id = self.u64(id as u64);
-        self.record_membership(zero, query, id);
-    }
-
     fn expression(&mut self, index: usize, function: &Function, expr: &Expression) {
         let name = if function.blocks.is_empty() {
             self.signature(index, function)
@@ -362,7 +307,7 @@ impl Gen<'_> {
         };
         let (name, params) = name;
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
-        self.define(&name, &params, |g| {
+        self.define_named(&name, &params, |g| {
             if g.hooks().count == Some(index) {
                 g.runtime("recs_test_count", VOID, &[]);
                 g.call("recs_test_count", &[]);
@@ -387,12 +332,12 @@ impl Gen<'_> {
         let mut names = Vec::new();
         let mut types = Vec::new();
         let hidden = &self.module.loans.parameters[index];
-        let event = self.module.host.handlers.get(&index);
-        if let Some(&(event, local, _)) = event {
+        let event = self.module.host.works[index].handler;
+        if let Some((event, local, _)) = event {
             let ty = self.rty(Type::Record(event));
             names.push(format!("l{}", local.index()));
             types.push(self.ptr(ty));
-        } else if self.module.host.row_reactions.contains_key(&index) {
+        } else if self.module.host.works[index].rows.is_some() {
             names.push("recs_observe_rows".into());
             types.push(BOOL);
         }
@@ -446,8 +391,8 @@ impl Gen<'_> {
     }
 
     pub(super) fn function_locals(&mut self, index: usize, function: &Function) {
-        let inputs =
-            function.parameters.len() + usize::from(self.module.host.handlers.contains_key(&index));
+        let inputs = function.parameters.len()
+            + usize::from(self.module.host.works[index].handler.is_some());
         for local in function.locals.iter().skip(inputs) {
             let index = local.index();
 
@@ -518,7 +463,7 @@ impl Gen<'_> {
     fn function(&mut self, index: usize, function: &Function) {
         let (name, params) = self.signature(index, function);
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
-        self.define(&name, &params, |g| {
+        self.define_named(&name, &params, |g| {
             g.function_body(index, function);
         });
     }
@@ -681,8 +626,8 @@ impl Gen<'_> {
         for variant in 0..mode.map_or(1, |(_, count)| count) {
             let worker_name = format!("recs_pfor_{fn_index}_{loop_id}_{variant}");
             self.func(&worker_name, VOID, &[U32, U32, PVOID], 0);
-            self.define(&worker_name, &["first", "end", "raw_ctx"], |g| {
-                let ctx = g.cast(g.get("raw_ctx"), pctx_ty);
+            self.define(&worker_name, |g, [first, end, raw_ctx]| {
+                let ctx = g.cast(raw_ctx, pctx_ty);
                 for &cap in captures.iter() {
                     if mode.is_some_and(|(i, _)| i == cap.index()) {
                         let local = g.local(&format!("l{}", cap.index()), U8);
@@ -698,7 +643,7 @@ impl Gen<'_> {
                     g.let_(&format!("pgen_{}", id.index()), epoch);
                 }
                 let inputs = function.parameters.len()
-                    + usize::from(g.module.host.handlers.contains_key(&fn_index));
+                    + usize::from(g.module.host.works[fn_index].handler.is_some());
                 for local in function.locals.iter().skip(inputs) {
                     let li = local.index();
                     if captured_set.contains(&li) {
@@ -722,10 +667,8 @@ impl Gen<'_> {
                 g.temps(function.temps.clone());
                 let done_label = format!("pfor_done_{loop_id}");
                 g.parallel_done = Some(done_label.clone());
-                let first = g.get("first");
-                let end = g.get("end");
-                g.range("pfor_iter", U32, first, end, |g| {
-                    let iter_val = g.get("pfor_iter");
+                g.range(U32, first, end, |g, pfor_iter| {
+                    let iter_val = pfor_iter;
                     g.assign(g.lp(index_local.index()), iter_val);
                     g.goto(&format!("b{}", body.0));
                     for (pos, &b) in body_blocks.iter().enumerate() {
@@ -848,7 +791,7 @@ impl Gen<'_> {
             .unwrap() = value;
     }
 
-    fn temp_type(&self, temp: Temp) -> Ty {
+    pub(super) fn temp_type(&self, temp: Temp) -> Ty {
         match self.temporary(temp) {
             Temporary::Pending(t)
             | Temporary::Scalar(V { t, .. })
@@ -866,7 +809,7 @@ impl Gen<'_> {
         }
     }
 
-    fn put_constant(&mut self, temp: Temp, value: V) {
+    pub(super) fn put_constant(&mut self, temp: Temp, value: V) {
         if self.indirect(value.t) {
             let image = self.image_place(value);
             self.set_temporary(temp, Temporary::Place(image));
@@ -875,7 +818,7 @@ impl Gen<'_> {
         }
     }
 
-    fn assign_temp(&self, dest: L, input: Temp) {
+    pub(super) fn assign_temp(&self, dest: L, input: Temp) {
         if let Temporary::Place(src) = self.temporary(input)
             && src.t == dest.t
         {
@@ -939,25 +882,7 @@ impl Gen<'_> {
                 ..
             } => {
                 if let Some(at) = location {
-                    if self.module.host.subscription_blocks.contains(&id.0) {
-                        let Type::Record(key) = self.module.local_types[alias.index()] else {
-                            unreachable!("point record")
-                        };
-                        let entity = self.u64(at.handle());
-                        let zero = self.u64(0);
-                        self.capture_membership(entity, key.index(), zero);
-                    }
                     self.bind_static(at, alias, Site::Flow(block.origin));
-                    if self.module.world_use.locals[alias.index()] {
-                        let Type::Record(key) = self.module.local_types[alias.index()] else {
-                            unreachable!()
-                        };
-                        let capture = self.module.host.subscription_blocks.contains(&id.0);
-                        let entity = self.u64(at.handle());
-                        let zero = self.u64(0);
-                        let value = self.get(&format!("l{}", alias.index()));
-                        self.capture_value_binding(capture, entity, key.index(), zero, value);
-                    }
                 }
                 self.goto(&label(next));
             }
@@ -969,56 +894,17 @@ impl Gen<'_> {
                 no,
                 ..
             } => {
-                if self.module.host.subscription_blocks.contains(&id.0) {
-                    match input {
-                        Presence::Dynamic(entity) => {
-                            let Type::Record(key) = self.module.local_types[alias.index()] else {
-                                unreachable!("point record")
-                            };
-                            if !self.module.projections.contains_key(&key.index()) {
-                                let entity = self.tv(entity);
-                                let zero = self.u64(0);
-                                self.capture_membership(entity, key.index(), zero);
-                            }
-                        }
-                        Presence::Pair {
-                            relation,
-                            source,
-                            target,
-                        } => {
-                            let source = self.tv(source);
-                            let target = self.tv(target);
-                            self.capture_membership(source, relation.index(), target);
-                        }
-                        Presence::Scan { scan, .. } => {
-                            let Type::Record(key) = self.module.local_types[alias.index()] else {
-                                unreachable!("optional query component")
-                            };
-                            let sources = self.var(&format!("q{scan}_virtual_sources"));
-                            let row = self.get(&format!("q{scan}_row"));
-                            let entity = self.load(self.elem(sources, row));
-                            let zero = self.u64(0);
-                            self.capture_membership(entity, key.index(), zero);
-                        }
-                        Presence::OptionalLocal { .. } => {}
-                    }
-                }
                 let memo = self.memoized_presence(id.0, input, alias);
-                let capture = self.module.host.subscription_blocks.contains(&id.0);
                 self.present(
                     input,
                     alias,
                     &label(yes),
                     &label(no),
                     Site::Flow(block.origin),
-                    capture,
                     memo,
                 );
             }
             Exit::ScanStart { scan, next } => {
-                if self.feedback_scans.binary_search(&scan).is_ok() {
-                    self.record_query_membership(scan);
-                }
                 self.scan_start(scan, next);
             }
             Exit::ScanNext { scan, row, end } => {
@@ -1048,548 +934,6 @@ impl Gen<'_> {
         }
     }
 
-    /// Float results of `local = local op value`. These sums and products can
-    /// be regrouped, which lets LLVM keep one partial result per vector lane.
-    fn accumulations(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
-        let m = self.module;
-        let steps = &m.steps[range];
-        let local = |place: PlaceId| match m.places[place.0].address {
-            Address::Local(local) if m.storage[local.index()] == Storage::Value => Some(local),
-            _ => None,
-        };
-        let mut result = BTreeSet::new();
-        for (i, step) in steps.iter().enumerate() {
-            let Op::Store(place, value) = step.op else {
-                continue;
-            };
-            let Some(target) = local(place) else { continue };
-            if !matches!(m.ty(value), Type::Float { .. }) {
-                continue;
-            }
-            for before in steps[..i].iter().rev() {
-                if let Op::Compute {
-                    out,
-                    scalar: Scalar::Binary(op, a, b),
-                    ..
-                } = before.op
-                    && out == value
-                {
-                    use crate::syntax::ast::Binary;
-                    let previous = |t: Temp| {
-                        steps[..i].iter().any(|s| {
-                            matches!(s.op, Op::Read { out, place, .. }
-                                if out == t && local(place) == Some(target))
-                        })
-                    };
-                    let commutes = matches!(op, Binary::Add | Binary::Multiply);
-                    if (commutes || op == Binary::Subtract) && previous(a)
-                        || commutes && previous(b)
-                    {
-                        result.insert(value.0);
-                    }
-                    break;
-                }
-            }
-        }
-        result
-    }
-
-    fn allow_reassociation(&self, value: V) {
-        use llvm_sys::{LLVMFastMathAllowReassoc, LLVMOpcode::*};
-        unsafe {
-            if !LLVMIsAInstruction(value.v).is_null()
-                && matches!(
-                    LLVMGetInstructionOpcode(value.v),
-                    LLVMFAdd | LLVMFSub | LLVMFMul
-                )
-            {
-                LLVMSetFastMathFlags(value.v, LLVMFastMathAllowReassoc);
-            }
-        }
-    }
-
-    pub(super) fn steps(&mut self, range: std::ops::Range<usize>) {
-        let mut refreshed = Vec::new();
-        let mut table_loans = Vec::new();
-        let sums = self.accumulations(range.clone());
-        for index in range {
-            let step = &self.module.steps[index];
-            // These operations can change a source, enter a different capture
-            // scope, or rebind an alias. Start a new proof after each one.
-            if matches!(
-                step.op,
-                Op::Store(..)
-                    | Op::Call(..)
-                    | Op::Command { .. }
-                    | Op::Observe(..)
-                    | Op::Derived(..)
-                    | Op::ShortCircuit { .. }
-                    | Op::Emit(..)
-                    | Op::Transition(..)
-                    | Op::Bind(..)
-                    | Op::EndLocal(..)
-            ) {
-                refreshed.clear();
-            }
-            match &step.op {
-                Op::Literal(out, constant) => {
-                    let ty = self.module.ty(*out);
-                    let value = self.constant_value(constant, ty);
-                    self.put_constant(*out, value);
-                }
-                Op::Prepared(out, id) => {
-                    let value = self.prepared(*id, self.module.ty(*out));
-                    self.put_constant(*out, value);
-                }
-                Op::Read { out, place, .. } => {
-                    if let Some((byte, mask)) = self.dense_bit(*place) {
-                        let bit = self.band(self.cast(self.load(byte), U32), mask);
-                        self.put(*out, self.ne(bit, self.u32(0)));
-                        continue;
-                    }
-                    self.refresh_projection_read(*place, &mut refreshed);
-                    let site = Site::Value(self.module.places[place.0].origin);
-                    let place = self.address(*place);
-                    let ty = self.module.ty(*out);
-                    let pointer = self.addr(place);
-                    self.loan_checks(site, AccessMode::Read, None, pointer, ty, false);
-                    if self.module.host.dynamic_read_steps.contains(&index)
-                        || self.module.host.subscription_reads.contains(&index)
-                    {
-                        self.record_read(index, pointer, place.t);
-                    }
-                    if self.module.views[out.0] {
-                        self.put(*out, pointer);
-                    } else if matches!(self.kind(place.t), Kind::Struct(_) | Kind::Array(..)) {
-                        let target = self.output_slot(*out);
-                        self.copy(target, place);
-                        self.retain_value(ty, target);
-                    } else {
-                        self.put(*out, self.load(place));
-                    }
-                }
-                Op::Borrow(out, place, site) => {
-                    if self.module.references[out.0] == Storage::Exclusive
-                        && !self.module.buffers.versioned.is_empty()
-                        && self.parallel_done.is_none()
-                    {
-                        table_loans.push((*out, *place));
-                    }
-                    let target = self.address(*place);
-                    let pointer = self.addr(target);
-                    self.put(*out, pointer);
-                    let mode = if self.module.references[out.0] == Storage::Exclusive {
-                        AccessMode::Write
-                    } else {
-                        AccessMode::Read
-                    };
-                    self.loan_checks(
-                        Site::Value(*site),
-                        mode,
-                        None,
-                        pointer,
-                        self.module.ty(*out),
-                        false,
-                    );
-                    // A borrowed field reaches the callee without its ECS
-                    // component type, so the callee cannot mark the store.
-                    if mode == AccessMode::Write
-                        && matches!(
-                            self.module.places[place.0].address,
-                            Address::Field(..) | Address::Index(..)
-                        )
-                    {
-                        let dirty = self.store_dirty(*place);
-                        if dirty != 0 {
-                            self.mark_dirty(dirty.into());
-                        }
-                    }
-                }
-                Op::TakeField(out, base, field) => {
-                    let ty = self.module.ty(*base);
-                    let Type::Record(owner) = ty else {
-                        unreachable!("verified field");
-                    };
-                    let base = self.tp(*base);
-                    let member = self.member(base, &format!("m{}", field.index()));
-                    let value = self.load(member);
-                    self.put(*out, value);
-                    for raw in self.module.records[owner.index()].clone() {
-                        if raw as usize != field.index() {
-                            let ty = self.module.field_types[raw as usize];
-                            if self.module.layouts.get(ty).owned {
-                                let member = self.member(base, &format!("m{raw}"));
-                                self.drop_value(ty, member);
-                            }
-                        }
-                    }
-                }
-                Op::Compute {
-                    out, scalar, guard, ..
-                } => {
-                    self.scalar(*out, *scalar, *guard, step.span);
-                    if sums.contains(&out.0) {
-                        self.allow_reassociation(self.tv(*out));
-                    }
-                }
-                Op::ShortCircuit {
-                    out,
-                    left,
-                    on,
-                    right,
-                    result,
-                    otherwise,
-                    ..
-                } => {
-                    let left_value = self.tv(*left);
-                    let condition = if *on {
-                        left_value
-                    } else {
-                        self.not(left_value)
-                    };
-                    let (out, result, left) = (*out, *result, *left);
-                    let dest = self.output_slot(out);
-                    let right = right.clone();
-                    let otherwise = otherwise.clone();
-                    self.if_else(
-                        condition,
-                        |g| {
-                            g.steps(right);
-                            g.assign_temp(dest, result);
-                        },
-                        |g| {
-                            let alternative = if let Some((code, result)) = otherwise {
-                                g.steps(code);
-                                result
-                            } else {
-                                left
-                            };
-                            g.assign_temp(dest, alternative);
-                        },
-                    );
-                }
-                Op::Call(out, func, range, site) => {
-                    let args = &self.module.args[range.clone()];
-                    let mut values = Vec::new();
-                    let parameters = self.module.functions[func.index()]
-                        .as_ref()
-                        .unwrap()
-                        .parameters
-                        .clone();
-                    for (param, &arg) in parameters.zip(args) {
-                        values.push(self.tv(arg));
-                        if self.module.host.projection_parameters.contains(&param) {
-                            values.push(self.projection_argument(arg.0));
-                        }
-                    }
-                    for param in self.module.loans.parameters[func.index()].clone() {
-                        self.loan_argument(&mut values, *site, param);
-                    }
-                    let name = format!("f{}", func.index());
-                    let sample = self.profile.is_some()
-                        && !self.module.functions[func.index()].as_ref().unwrap().inline;
-                    if sample {
-                        let caller = self.profile.as_ref().and_then(|p| p.caller);
-                        self.profile_begin(super::profile::Series::Function(
-                            *func, step.span, caller,
-                        ));
-                    }
-                    if self.indirect(self.temp_type(*out)) {
-                        let dest = self.output_slot(*out);
-                        self.call_into(&name, &values, dest);
-                    } else {
-                        let result = self.call(&name, &values);
-                        if self.module.ty(*out) == Type::Unit {
-                            self.put(*out, self.u8(0));
-                        } else {
-                            self.put(*out, result);
-                        }
-                    }
-                    if sample {
-                        self.profile_end();
-                    }
-                    // Other arguments may dispatch a partition before the
-                    // callee writes through the borrowed table element.
-                    for &(arg, place) in &table_loans {
-                        if args.contains(&arg) {
-                            self.invalidate_place(place);
-                        }
-                    }
-                }
-                Op::Print {
-                    out,
-                    parts,
-                    newline,
-                    interpolation,
-                    ..
-                } => {
-                    self.print(
-                        *out,
-                        &self.module.args[parts.clone()],
-                        *newline,
-                        *interpolation,
-                        step.span,
-                    );
-                }
-                Op::Interpolate(out, range) => {
-                    self.interpolate(*out, &self.module.args[range.clone()], step.span)
-                }
-                Op::TakeIndex(out, base, index) => {
-                    let i = self.tv(*index);
-                    if matches!(self.module.ty(*base), Type::Simd { .. }) {
-                        let vec = self.tv(*base);
-                        let lane = V {
-                            v: unsafe {
-                                LLVMBuildExtractElement(self.builder(), vec.v, i.v, EMPTY)
-                            },
-                            t: F32,
-                        };
-                        self.put(*out, lane);
-                    } else {
-                        let slot = self.elem(self.tp(*base), i);
-                        if matches!(self.kind(slot.t), Kind::Struct(_) | Kind::Array(..)) {
-                            let dest = self.output_slot(*out);
-                            self.copy(dest, slot);
-                        } else {
-                            self.put(*out, self.load(slot));
-                        }
-                    }
-                }
-                Op::QueryIndex(out, query, entity, ..) => {
-                    let index = self.dense_index(
-                        *query,
-                        self.tv(*entity),
-                        self.module.buffers.members.get(&out.0) == Some(query),
-                    );
-                    self.put(*out, index);
-                }
-                Op::QueryRows {
-                    out, query, index, ..
-                } => {
-                    self.query_rows(*out, *query, *index, step.span);
-                }
-                Op::Subscript(_, None) => {}
-                Op::Subscript(index, Some(length)) => {
-                    let i = self.tv(*index);
-                    let i = self.cast(i, U64);
-                    let outside = self.ge(i, self.u64((*length).into()));
-                    self.fail_if(outside, "N111", "array index out of bounds", step.span);
-                }
-                Op::BufferSubscript(base, index) => {
-                    if let Address::Global(id) = self.module.places[base.0].address
-                        && self.module.buffers.proves_index(id, *index)
-                    {
-                        continue;
-                    }
-                    if self.module.buffers.partition_entries.contains(&index.0) {
-                        // The dispatcher validated all non-sentinel entries.
-                        self.fail_if(
-                            self.eq(self.tv(*index), self.u32(u32::MAX.into())),
-                            "N111",
-                            "buffer index out of bounds",
-                            step.span,
-                        );
-                        continue;
-                    }
-                    let count = if let Some(query) = self.dense_buffer(*base) {
-                        self.dense_count(query)
-                    } else {
-                        let storage = self.address(*base);
-                        self.load(self.member(storage, "count"))
-                    };
-                    self.check_buffer_index(count, self.tv(*index), step.span);
-                }
-                Op::ParallelClaim {
-                    global,
-                    index,
-                    iter,
-                    write,
-                } => {
-                    let claims = self.addr(self.g(&format!("recs_claims_{}", global.index())));
-                    let idx = self.tv(*index);
-                    let epoch = self.get(&format!("pgen_{}", global.index()));
-                    let k = self.load(self.lp(iter.index()));
-                    let site = self.location(step.span);
-                    self.call(
-                        "recs_claims_check",
-                        &[claims, idx, epoch, k, self.u32(*write as u64), site],
-                    );
-                }
-                Op::Buffer {
-                    out,
-                    base,
-                    op,
-                    argument,
-                    ..
-                } => {
-                    self.buffer_op(*out, *base, *op, *argument, step.span);
-                }
-                Op::Array(out, range) => {
-                    let out = self.output_slot(*out);
-                    for (i, &item) in self.module.args[range.clone()].iter().enumerate() {
-                        let v = self.tv(item);
-                        let slot = self.elem(out, self.u32(i as u64));
-                        self.assign(slot, v);
-                    }
-                }
-                Op::Simd(out, range) => {
-                    let Type::Simd { lanes } = self.module.ty(*out) else {
-                        unreachable!("verified SIMD");
-                    };
-                    let target = self.rty(Type::Simd { lanes });
-                    let args: Vec<_> = self.module.args[range.clone()]
-                        .iter()
-                        .map(|&item| self.tv(item))
-                        .collect();
-                    let raw = self.raw(target);
-                    let vec = unsafe {
-                        let b = self.builder();
-                        if args.len() == 1 {
-                            let undef = LLVMGetUndef(raw);
-                            let zero = self.u32(0).v;
-                            let inserted = LLVMBuildInsertElement(b, undef, args[0].v, zero, EMPTY);
-                            let mut zeros = vec![zero; usize::from(lanes)];
-                            let mask = LLVMConstVector(zeros.as_mut_ptr(), u32::from(lanes));
-                            LLVMBuildShuffleVector(b, inserted, undef, mask, EMPTY)
-                        } else {
-                            let mut acc = LLVMGetUndef(raw);
-                            for (i, item) in args.iter().enumerate() {
-                                acc = LLVMBuildInsertElement(
-                                    b,
-                                    acc,
-                                    item.v,
-                                    self.u32(i as u64).v,
-                                    EMPTY,
-                                );
-                            }
-                            acc
-                        }
-                    };
-                    self.put(*out, V { v: vec, t: target });
-                }
-                Op::Repeat(out, item) => {
-                    let Type::Array(id) = self.module.ty(*out) else {
-                        unreachable!("verified array");
-                    };
-                    let length = self.module.layouts.arrays[id.index()].length;
-                    let out = self.output_slot(*out);
-                    let v = self.tv(*item);
-                    self.range("i", U32, self.u32(0), self.u32(length.into()), |g| {
-                        let i = g.get("i");
-                        g.assign(g.elem(out, i), v);
-                    });
-                }
-                Op::Record(out, range) => {
-                    let fields = &self.module.fields[range.clone()];
-                    let out = self.output_slot(*out);
-                    if fields.is_empty() {
-                        self.assign(self.member(out, "unit"), self.u8(0));
-                    }
-                    for &(field, value) in fields {
-                        let v = self.tv(value);
-                        self.assign(self.member(out, &format!("m{}", field.index())), v);
-                    }
-                }
-                Op::Bind(local, temp) => {
-                    self.assign_temp(self.lp(local.index()), *temp);
-                }
-                Op::Store(place, temp) => {
-                    self.invalidate_place(*place);
-                    if let Some((byte, mask)) = self.dense_bit(*place) {
-                        let keep = self.band(self.cast(self.load(byte), U32), self.compl(mask));
-                        let bits = self.select(self.tv(*temp), mask, self.u32(0));
-                        let value = self.bor(keep, bits);
-                        self.assign(byte, value);
-                        continue;
-                    }
-                    let site = Site::Value(self.module.places[place.0].origin);
-                    let id = place.0;
-                    let target = self.address(*place);
-                    let ty = self.module.ty(*temp);
-                    let pointer = self.addr(target);
-                    self.loan_checks(site, AccessMode::Write, None, pointer, ty, false);
-                    let dirty = self.store_dirty(PlaceId(id));
-                    self.store_value(id, target, *temp, step.span, dirty);
-                }
-                Op::State(out, machine, variant, _) => {
-                    let machine = machine.index();
-                    if self.module.host.machines.contains(&machine) {
-                        if self.module.host.subscription_reads.contains(&index) {
-                            let zero = self.u64(0);
-                            let target = self.u64(u64::from(*variant) + 1);
-                            self.capture_membership(zero, machine, target);
-                        }
-                        let state = self.var(&format!("recs_state_{machine}"));
-                        let active = self.load(self.member(state, "active"));
-                        let same = self.eq(active, self.u32((*variant).into()));
-                        self.put(*out, same);
-                    } else {
-                        let v = self.bool(*variant == 0);
-                        self.put(*out, v);
-                    }
-                }
-                Op::Time(out, _, Some(system), _) => {
-                    // The last deadline is one period before the next one.
-                    let id = system.index();
-                    let timer = self.var(&format!("recs_timer_{id}"));
-                    let deadline = self.load(self.member(timer, "deadline"));
-                    let period = self.load(self.member(timer, "period"));
-                    let elapsed = self.get("recs_elapsed");
-                    let next = self.add(elapsed, period);
-                    let late = self.le(deadline, next);
-                    let since = self.sub(next, deadline);
-                    let v = self.select(late, since, self.u64(0));
-                    self.put(*out, v);
-                }
-                Op::Time(out, elapsed, None, _) => {
-                    let field = if *elapsed { "elapsed" } else { "delta" };
-                    let v = self.get(&format!("recs_{field}"));
-                    self.put(*out, v);
-                }
-                Op::Observe(out, id) => {
-                    if let Some(group) = self.module.host.row_observations.get(&id.index()) {
-                        let row = self.get("recs_observed_row");
-                        let v = self.load(self.arrow(row, &format!("pending_{group}")));
-                        self.put(*out, v);
-                    } else {
-                        let group = self.module.host.changed[&id.index()];
-                        let v = self.get(&format!("recs_eligible_{group}"));
-                        self.put(*out, v);
-                    }
-                }
-                Op::Derived(out, id, _) => self.load_derived(*out, *id),
-                Op::NoopCommand { out, .. } => self.put(*out, self.u64(0)),
-                Op::Command {
-                    command,
-                    out,
-                    target,
-                    payload,
-                    ..
-                } => self.enqueue_command(
-                    *command,
-                    *out,
-                    *target,
-                    &self.module.payloads[payload.clone()],
-                    step.span,
-                ),
-                Op::Emit(event, args) => {
-                    self.emit_event(*event, &self.module.args[args.clone()], step.span)
-                }
-                Op::Transition(machine, variant) => {
-                    self.request_transition(*machine, *variant, step.span)
-                }
-                Op::Stop => self.request_stop(),
-                Op::Drop(temp) => self.drop_temp(*temp),
-                Op::EndLocal(id) => {
-                    let local = id.index();
-                    if self.module.storage[local] == Storage::Value {
-                        self.drop_value(self.module.local_types[local], self.lp(local));
-                    }
-                }
-            }
-        }
-    }
-
     /// The stop flag shared with the signal handlers.
     pub(super) fn stop_flag(&mut self) -> V {
         let stop = self.extern_global("recs_stop", I32);
@@ -1605,7 +949,7 @@ impl Gen<'_> {
         unsafe { llvm_sys::core::LLVMSetVolatile(s, 1) };
     }
 
-    fn interpolate(&mut self, out: Temp, args: &[Temp], span: Span) {
+    pub(super) fn interpolate(&mut self, out: Temp, args: &[Temp], span: Span) {
         let place = self.location(span);
         let parts = self.text_pieces(args);
         let n = self.size(args.len() as u64);
@@ -1616,7 +960,7 @@ impl Gen<'_> {
         }
     }
 
-    fn print(
+    pub(super) fn print(
         &mut self,
         out: Temp,
         args: &[Temp],
@@ -1796,7 +1140,7 @@ impl Gen<'_> {
         }
     }
 
-    fn invalidate_place(&mut self, mut place: PlaceId) {
+    pub(super) fn invalidate_place(&mut self, mut place: PlaceId) {
         if self.parallel_done.is_some() || self.module.buffers.versioned.is_empty() {
             return;
         }
@@ -1809,7 +1153,7 @@ impl Gen<'_> {
         }
     }
 
-    fn check_buffer_index(&mut self, count: V, index: V, span: Span) {
+    pub(super) fn check_buffer_index(&mut self, count: V, index: V, span: Span) {
         self.fail_if(
             self.ge(index, count),
             "N111",
@@ -1818,7 +1162,7 @@ impl Gen<'_> {
         );
     }
 
-    fn buffer_op(
+    pub(super) fn buffer_op(
         &mut self,
         out: Temp,
         base: PlaceId,
@@ -2035,8 +1379,8 @@ impl Gen<'_> {
                 match action {
                     "retain" => {
                         self.func(&name, VOID, &[string], attr::INLINE);
-                        self.define(&name, &["value"], |g| {
-                            let value = g.var("value");
+                        self.define(&name, |g, [value]| {
+                            let value = g.spill(value);
                             let refs = g.load(g.member(value, "refs"));
                             let some = g.ne(refs, g.null(refs.t));
                             g.if_(some, |g| {
@@ -2046,8 +1390,8 @@ impl Gen<'_> {
                     }
                     "drop" => {
                         self.func(&name, VOID, &[string], attr::INLINE);
-                        self.define(&name, &["value"], |g| {
-                            let value = g.var("value");
+                        self.define(&name, |g, [value]| {
+                            let value = g.spill(value);
                             let refs = g.load(g.member(value, "refs"));
                             let some = g.ne(refs, g.null(refs.t));
                             g.if_(some, |g| {
@@ -2061,9 +1405,9 @@ impl Gen<'_> {
                     }
                     _ => {
                         self.func(&name, BOOL, &[string, string], attr::INLINE);
-                        self.define(&name, &["left", "right"], |g| {
-                            let left = g.var("left");
-                            let right = g.var("right");
+                        self.define(&name, |g, [left, right]| {
+                            let left = g.spill(left);
+                            let right = g.spill(right);
                             let a = g.load(g.member(left, "length"));
                             let b = g.load(g.member(right, "length"));
                             let same = g.eq(a, b);
@@ -2090,9 +1434,7 @@ impl Gen<'_> {
                 let members = self.module.records[owner.index()].clone();
                 if derived || action == "equal" {
                     self.func(&name, BOOL, &[pointer, pointer], flags);
-                    self.define(&name, &["left", "right"], |g| {
-                        let left = g.get("left");
-                        let right = g.get("right");
+                    self.define(&name, |g, [left, right]| {
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];
                             let a = g.arrow(left, &format!("m{raw}"));
@@ -2113,8 +1455,7 @@ impl Gen<'_> {
                 } else {
                     self.func(&name, VOID, &[pointer], attr::INLINE);
                     let action = action.to_owned();
-                    self.define(&name, &["value"], |g| {
-                        let value = g.get("value");
+                    self.define(&name, |g, [value]| {
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];
                             if g.module.layouts.get(ty).owned {
@@ -2131,12 +1472,9 @@ impl Gen<'_> {
                 let pointer = self.ptr(c);
                 let array = self.module.layouts.arrays[id.index()];
                 self.func(&name, BOOL, &[pointer, pointer], flags);
-                self.define(&name, &["left", "right"], |g| {
-                    let left = g.get("left");
-                    let right = g.get("right");
+                self.define(&name, |g, [left, right]| {
                     let (left, right) = (g.deref(left), g.deref(right));
-                    g.range("i", U32, g.u32(0), g.u32(array.length.into()), |g| {
-                        let i = g.get("i");
+                    g.range(U32, g.u32(0), g.u32(array.length.into()), |g, i| {
                         let a = g.elem(left, i);
                         let b = g.elem(right, i);
                         let equal = if derived {
@@ -2240,14 +1578,6 @@ impl Gen<'_> {
             g.call("recs_fail", &[code, place, message]);
             g.unreachable();
         });
-    }
-
-    /// `recs_fail` without a condition.
-    pub(super) fn fail(&mut self, code: &str, place: V, message: &str) {
-        let code = self.cstr(code);
-        let message = self.cstr(message);
-        self.call("recs_fail", &[code, place, message]);
-        self.unreachable();
     }
 
     /// A global table from target bytes, typed as `count` elements.

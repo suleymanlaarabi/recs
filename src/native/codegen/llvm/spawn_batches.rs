@@ -151,8 +151,8 @@ impl Gen<'_> {
                 let entity = enqueue(self, self.size(0));
                 root.get_or_insert(entity);
             } else {
-                self.range("row", SIZE, self.size(0), self.size(run.count), |g| {
-                    enqueue(g, g.get("row"));
+                self.range(SIZE, self.size(0), self.size(run.count), |g, row| {
+                    enqueue(g, row);
                 });
             }
         }

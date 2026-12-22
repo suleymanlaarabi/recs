@@ -80,15 +80,11 @@ impl Gen<'_> {
         let module = self.module;
         let plan = &module.commands;
         let mut fields = vec![("entity", U64)];
-        if self.has_row_feedback() {
-            let log = self.named("recs_read_log");
-            let plog = self.ptr(log);
-            fields.push(("feedback", plog));
-        }
+
         if plan.has_payloads() {
             fields.push(("payload", SIZE));
         }
-        if plan.needs_application_site() || !module.host.feedback.is_empty() {
+        if plan.needs_application_site() {
             fields.push(("site", PCHAR));
         }
         if plan.commands.len() > 1 {
@@ -101,8 +97,7 @@ impl Gen<'_> {
         self.global("recs_command_capacity", SIZE, None);
         let cold = attr::COLD | attr::NOINLINE;
         self.func("recs_grow_commands", VOID, &[PCHAR], cold);
-        self.define("recs_grow_commands", &["site"], |g| {
-            let site = g.get("site");
+        self.define("recs_grow_commands", |g, [site]| {
             let limit = g.size(PTRDIFF_MAX / g.size_of(command));
             let count = g.get("recs_command_count");
             let needed = g.add(count, g.size(1));
@@ -114,8 +109,7 @@ impl Gen<'_> {
             g.set("recs_command_capacity", capacity);
         });
         self.func("recs_append", VOID, &[U32, U64, SIZE, PCHAR], attr::INLINE);
-        self.define("recs_append", &["kind", "entity", "offset", "site"], |g| {
-            let site = g.get("site");
+        self.define("recs_append", |g, [kind, entity, offset, site]| {
             let count = g.get("recs_command_count");
             let full = g.eq(count, g.get("recs_command_capacity"));
             g.if_(full, |g| {
@@ -124,18 +118,15 @@ impl Gen<'_> {
             let at = g.post_inc(g.g("recs_command_count"));
             let commands = g.get("recs_commands");
             let slot = g.index(commands, at);
-            let mut values = vec![("entity", g.get("entity"))];
-            if fields.iter().any(|&(name, _)| name == "feedback") {
-                values.push(("feedback", g.get("recs_feedback_row")));
-            }
+            let mut values = vec![("entity", entity)];
             if plan.has_payloads() {
-                values.push(("payload", g.get("offset")));
+                values.push(("payload", offset));
             }
             if fields.iter().any(|&(name, _)| name == "site") {
                 values.push(("site", site));
             }
             if plan.commands.len() > 1 {
-                values.push(("kind", g.get("kind")));
+                values.push(("kind", kind));
             }
             let value = g.record(command, &values);
             g.store(slot, value);
@@ -148,14 +139,12 @@ impl Gen<'_> {
         self.global("recs_payload_used", SIZE, None);
         self.global("recs_payload_capacity", SIZE, None);
         self.func("recs_grow_payloads", VOID, &[SIZE, PCHAR], cold);
-        self.define("recs_grow_payloads", &["end", "site"], |g| {
+        self.define("recs_grow_payloads", |g, [end, site]| {
             let capacity = g.get("recs_payload_capacity");
-            let end = g.get("end");
             let limit = g.size(PTRDIFF_MAX);
             let capacity = g.call("recs_capacity", &[capacity, end, limit]);
             let payloads = g.g("recs_payloads");
             let null = g.null(PVOID);
-            let site = g.get("site");
             g.grow(payloads, null, g.size(0), capacity, site);
             g.set("recs_payload_capacity", capacity);
         });
@@ -165,43 +154,34 @@ impl Gen<'_> {
             &[U32, U64, SIZE, SIZE, PCHAR],
             attr::INLINE,
         );
-        self.define(
-            "recs_enqueue",
-            &["kind", "entity", "size", "align", "site"],
-            |g| {
-                // Used bytes and the compiled payload size are at most
-                // PTRDIFF_MAX. Rounding up can reach PTRDIFF_MAX + 1, so the
-                // sum still fits size_t.
-                let align = g.get("align");
-                let used = g.get("recs_payload_used");
-                let mask = g.sub(align, g.size(1));
-                let offset = g.add(used, mask);
-                let offset = g.band(offset, g.compl(mask));
-                let end = g.add(offset, g.get("size"));
-                let site = g.get("site");
-                let over = g.gt(end, g.get("recs_payload_capacity"));
-                g.if_(over, |g| {
-                    g.call("recs_grow_payloads", &[end, site]);
-                });
-                g.set("recs_payload_used", end);
-                let kind = g.get("kind");
-                let entity = g.get("entity");
-                g.call("recs_append", &[kind, entity, offset, site]);
-                let payloads = g.get("recs_payloads");
-                let at = g.index(payloads, offset);
-                let at = g.addr(at);
-                let at = g.cast(at, PVOID);
-                g.ret(Some(at));
-            },
-        );
+        self.define("recs_enqueue", |g, [kind, entity, size, align, site]| {
+            // Used bytes and the compiled payload size are at most
+            // PTRDIFF_MAX. Rounding up can reach PTRDIFF_MAX + 1, so the
+            // sum still fits size_t.
+            let used = g.get("recs_payload_used");
+            let mask = g.sub(align, g.size(1));
+            let offset = g.add(used, mask);
+            let offset = g.band(offset, g.compl(mask));
+            let end = g.add(offset, size);
+            let over = g.gt(end, g.get("recs_payload_capacity"));
+            g.if_(over, |g| {
+                g.call("recs_grow_payloads", &[end, site]);
+            });
+            g.set("recs_payload_used", end);
+            g.call("recs_append", &[kind, entity, offset, site]);
+            let payloads = g.get("recs_payloads");
+            let at = g.index(payloads, offset);
+            let at = g.addr(at);
+            let at = g.cast(at, PVOID);
+            g.ret(Some(at));
+        });
     }
 
     fn live_slot(&mut self) {
         let slot = self.named("recs_slot");
         let pslot = self.ptr(slot);
         self.func("recs_live_slot", pslot, &[U64], attr::INLINE);
-        self.define("recs_live_slot", &["entity"], |g| {
-            let entity = g.get("entity");
+        self.define("recs_live_slot", |g, [entity]| {
             let index = g.cast(entity, U32);
             let outside = g.ge(index, g.get("recs_slot_count"));
             g.if_(outside, |g| {
@@ -227,10 +207,9 @@ impl Gen<'_> {
     fn reserve(&mut self) {
         let slot = self.named("recs_slot");
         self.func("recs_reserve", U64, &[PCHAR], attr::INLINE);
-        self.define("recs_reserve", &["site"], |g| {
-            let site = g.get("site");
+        self.define("recs_reserve", |g, [site]| {
             let free = g.get("recs_free_slot");
-            let index = g.let_("index", free);
+            let index = g.spill(free);
             let reuse = g.ne(free, g.u32(u32::MAX.into()));
             g.if_(reuse, |g| {
                 let slots = g.get("recs_slots");
@@ -285,8 +264,7 @@ impl Gen<'_> {
         let pslot = self.ptr(slot);
         self.func("recs_release_slot", VOID, &[pslot, U32], attr::INLINE);
         let spawn = self.module.commands.has_spawn();
-        self.define("recs_release_slot", &["slot", "index"], |g| {
-            let slot = g.get("slot");
+        self.define("recs_release_slot", |g, [slot, index]| {
             let generation = g.arrow(slot, "generation");
             let table = g.arrow(slot, "table");
             let last = g.eq(g.load(generation), g.u32(u32::MAX.into()));
@@ -299,7 +277,6 @@ impl Gen<'_> {
             if spawn {
                 let free = g.get("recs_free_slot");
                 g.store(g.arrow(slot, "row"), free);
-                let index = g.get("index");
                 g.set("recs_free_slot", index);
             }
         });
@@ -322,18 +299,12 @@ impl Gen<'_> {
             .is_ok_and(|index| self.module.world_use.columns[table][index] != ColumnUse::Unused)
     }
 
-    /// Point the reserved slot of `cmd.entity` at the new row.
-    pub(super) fn publish_row(&mut self, table: usize) {
-        let cmd = self.var("cmd");
-        let entity = self.load(self.member(cmd, "entity"));
+    /// Point the reserved slot of `entity` at the new row.
+    pub(super) fn publish_row(&mut self, table: usize, row: V, entity: V) {
         let index = self.cast(entity, U32);
         let slots = self.get("recs_slots");
-        let place = self.index(slots, index);
-        let pointer = self.addr(place);
-        let slot = self.let_("slot", pointer);
-        let slot = self.load(slot);
-        let row = self.get("row");
-        self.store(self.arrow(slot, "row"), row);
-        self.store(self.arrow(slot, "table"), self.u32(table as u64));
+        let slot = self.index(slots, index);
+        self.store(self.member(slot, "row"), row);
+        self.store(self.member(slot, "table"), self.u32(table as u64));
     }
 }

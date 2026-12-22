@@ -16,7 +16,6 @@ mod engine_cells;
 mod engine_meshes;
 mod engine_tree;
 mod events;
-mod feedback;
 mod host;
 mod loans;
 mod migration;
@@ -36,6 +35,7 @@ mod relations;
 mod row_reactions;
 mod scalar;
 mod state;
+mod steps;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -411,8 +411,6 @@ struct Gen<'a> {
     pub ir: Ir,
     pub module: &'a Module<'a>,
     spawn_batches: spawn_batches::Batches,
-    pub feedback_scans: &'a [usize],
-    pub feedback_projections: &'a std::collections::BTreeSet<usize>,
     pub state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
     pub source: &'a Source<'a>,
     pub lines: Vec<usize>,

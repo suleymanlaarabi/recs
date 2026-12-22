@@ -10,11 +10,9 @@ use std::collections::BTreeMap;
 pub(super) struct StateConfig {
     single_hooks: bool,
     merge_hooks: bool,
-    row_hook_feedback: bool,
     activation_routes: usize,
     derivation_routes: bool,
     cascade_trace: bool,
-    feedback: bool,
     defer_activations: bool,
 }
 
@@ -30,7 +28,6 @@ impl Gen<'_> {
             .iter()
             .any(|&machine| self.machine_hooks(machine).next().is_some())
         {
-            config.row_hook_feedback = self.has_row_feedback();
             config.single_hooks = machines.len() == 1;
             config.merge_hooks = machines.len() > 1;
         }
@@ -41,8 +38,7 @@ impl Gen<'_> {
         config.defer_activations = self.activation_queue();
         config.derivation_routes =
             !module.host.state_derives.is_empty() || !module.host.state_projections.is_empty();
-        config.cascade_trace = !module.host.cascading_hooks.is_empty();
-        config.feedback = !module.host.feedback.is_empty();
+        config.cascade_trace = module.host.has_cascades();
         self.state_types(config);
         let machine_ty = self.named("recs_machine");
         let route_ty = config.merge_hooks.then(|| self.named("recs_hook_route"));
@@ -100,9 +96,6 @@ impl Gen<'_> {
     fn state_types(&mut self, config: StateConfig) {
         let machine = self.opaque_struct("recs_machine");
         let pmachine = self.ptr(machine);
-        let log = config
-            .row_hook_feedback
-            .then(|| self.named("recs_read_log"));
         if config.merge_hooks {
             let mut hook = vec![("rank", U32), ("run", PVOID)];
             if config.cascade_trace {
@@ -111,9 +104,6 @@ impl Gen<'_> {
             let hook = self.struct_ty("recs_state_hook", &hook);
             let phook = self.ptr(hook);
             let mut route = vec![("next", phook), ("end", phook)];
-            if let Some(log) = log {
-                route.push(("feedback", self.ptr(log)));
-            }
             if config.cascade_trace {
                 route.push(("cause", SIZE));
             }
@@ -125,9 +115,7 @@ impl Gen<'_> {
             ("pending_destination", U32),
             ("requested", BOOL),
         ];
-        if config.row_hook_feedback {
-            fields.push(("pending_index", SIZE));
-        }
+
         if config.merge_hooks {
             fields.push(("route", PVOID));
         }
@@ -141,18 +129,13 @@ impl Gen<'_> {
         }
         self.set_body(machine, &fields);
         let mut request = vec![("machine", pmachine), ("destination", U32), ("site", PCHAR)];
-        if let Some(log) = log {
-            request.push(("feedback", log));
-        }
         if config.cascade_trace {
             request.push(("trace", SIZE));
         }
         self.struct_ty("recs_state_request", &request);
         self.global("recs_state_count", SIZE, None);
         self.global("recs_state_conflict", PCHAR, None);
-        if config.feedback {
-            self.global("recs_state_feedback", PCHAR, None);
-        }
+
         let note = self.struct_ty(
             "recs_transition_note",
             &[("site", PCHAR), ("hook", PCHAR), ("parent", SIZE)],
@@ -182,8 +165,7 @@ impl Gen<'_> {
     /// `recs_trace_transition(site)` appends a cascade note.
     fn trace_transition(&mut self) {
         self.func("recs_trace_transition", SIZE, &[PCHAR], 0);
-        self.define("recs_trace_transition", &["site"], |g| {
-            let site = g.get("site");
+        self.define("recs_trace_transition", |g, [site]| {
             let length = g.var("recs_transition_length");
             let capacity = g.var("recs_transition_capacity");
             let notes = g.var("recs_transition_notes");
@@ -256,74 +238,44 @@ impl Gen<'_> {
             &[pmachine, U32, PCHAR],
             attr::INLINE,
         );
-        self.define(
-            "recs_request_state",
-            &["machine", "destination", "site"],
-            |g| {
-                let machine = g.get("machine");
-                let destination = g.get("destination");
-                let site = g.get("site");
-                // Exit hooks observe the old state but request against the next wave's state.
-                let effective = g.load(g.arrow(machine, "effective"));
-                let same = g.eq(effective, destination);
-                g.if_(same, |g| g.ret(None));
-                let requested = g.arrow(machine, "requested");
-                let pending = g.arrow(machine, "pending_destination");
-                let r = g.load(requested);
-                g.if_else(
-                    g.not(r),
-                    |g| {
-                        g.store(requested, g.bool(true));
-                        let count = g.var("recs_state_count");
-                        if config.row_hook_feedback {
-                            let n = g.load(count);
-                            g.assign(g.arrow(machine, "pending_index"), n);
-                        }
-                        let index = g.post_inc(count);
-                        let all = g.var("recs_state_pending");
-                        let slot = g.elem(all, index);
-                        g.clear(slot);
-                        g.assign(g.member(slot, "machine"), machine);
-                        g.assign(g.member(slot, "destination"), destination);
-                        g.assign(g.member(slot, "site"), site);
-                        if config.cascade_trace {
-                            let trace = g.call("recs_trace_transition", &[site]);
-                            g.assign(g.member(slot, "trace"), trace);
-                        }
-                        g.store(pending, destination);
-                    },
-                    |g| {
-                        let p = g.load(pending);
-                        let differs = g.ne(p, destination);
-                        let conflict = g.var("recs_state_conflict");
-                        let c = g.load(conflict);
-                        let first = g.eq(c, g.null(PCHAR));
-                        let both = g.band(differs, first);
-                        g.if_(both, |g| g.store(conflict, site));
-                    },
-                );
-                if config.row_hook_feedback {
-                    let row = g.get("recs_feedback_row");
-                    let some = g.ne(row, g.null(row.t));
+        self.define("recs_request_state", |g, [machine, destination, site]| {
+            // Exit hooks observe the old state but request against the next wave's state.
+            let effective = g.load(g.arrow(machine, "effective"));
+            let same = g.eq(effective, destination);
+            g.if_(same, |g| g.ret(None));
+            let requested = g.arrow(machine, "requested");
+            let pending = g.arrow(machine, "pending_destination");
+            let r = g.load(requested);
+            g.if_else(
+                g.not(r),
+                |g| {
+                    g.store(requested, g.bool(true));
+                    let count = g.var("recs_state_count");
+
+                    let index = g.post_inc(count);
+                    let all = g.var("recs_state_pending");
+                    let slot = g.elem(all, index);
+                    g.clear(slot);
+                    g.assign(g.member(slot, "machine"), machine);
+                    g.assign(g.member(slot, "destination"), destination);
+                    g.assign(g.member(slot, "site"), site);
+                    if config.cascade_trace {
+                        let trace = g.call("recs_trace_transition", &[site]);
+                        g.assign(g.member(slot, "trace"), trace);
+                    }
+                    g.store(pending, destination);
+                },
+                |g| {
                     let p = g.load(pending);
-                    let same = g.eq(p, destination);
-                    let merge = g.band(some, same);
-                    g.if_(merge, |g| {
-                        let index = g.load(g.arrow(machine, "pending_index"));
-                        let all = g.var("recs_state_pending");
-                        let log = g.member(g.elem(all, index), "feedback");
-                        let epoch = g.load(g.member(log, "epoch"));
-                        let log = g.addr(log);
-                        let fresh = g.eq(epoch, g.u64(0));
-                        g.if_(fresh, |g| {
-                            g.call("recs_begin_reads", &[log]);
-                        });
-                        let row = g.cast(row, log.t);
-                        g.call("recs_merge_reads", &[log, row]);
-                    });
-                }
-            },
-        );
+                    let differs = g.ne(p, destination);
+                    let conflict = g.var("recs_state_conflict");
+                    let c = g.load(conflict);
+                    let first = g.eq(c, g.null(PCHAR));
+                    let both = g.band(differs, first);
+                    g.if_(both, |g| g.store(conflict, site));
+                },
+            );
+        });
     }
 
     fn run_state_hooks(&mut self, config: StateConfig, wave: V, count: V, entering: bool) {
@@ -333,23 +285,11 @@ impl Gen<'_> {
                 let trace = self.load(self.member(first, "trace"));
                 self.set("recs_transition_parent", trace);
             }
-            if config.row_hook_feedback {
-                let log = self.member(first, "feedback");
-                let epoch = self.load(self.member(log, "epoch"));
-                let some = self.ne(epoch, self.u64(0));
-                let pointer = self.addr(log);
-                let row_ty = self.var("recs_feedback_row").t;
-                let value = self.select(some, self.cast(pointer, row_ty), self.null(row_ty));
-                self.set("recs_feedback_row", value);
-            }
+
             let machine = self.load(self.member(first, "machine"));
             let active = self.load(self.arrow(machine, "active"));
             let entering = self.bool(entering);
             self.call("recs_single_state_hooks", &[active, entering]);
-            if config.row_hook_feedback {
-                let row_ty = self.var("recs_feedback_row").t;
-                self.set("recs_feedback_row", self.null(row_ty));
-            }
         } else if config.merge_hooks {
             let entering = self.bool(entering);
             self.call("recs_merge_state_hooks", &[wave, count, entering]);
@@ -367,140 +307,117 @@ impl Gen<'_> {
         let route_fn = self.fn_ty(route, vec![U32, BOOL]);
         let hook_fn = self.fn_ty(VOID, vec![]);
         self.func("recs_merge_state_hooks", VOID, &[prequest, SIZE, BOOL], 0);
-        self.define(
-            "recs_merge_state_hooks",
-            &["wave", "count", "entering"],
-            |g| {
-                let wave = g.get("wave");
-                let count = g.get("count");
-                let entering = g.get("entering");
-                let length = g.let_("length", g.size(0));
-                let rank_of = |g: &mut Self, route: L| {
-                    let next = g.load(g.member(route, "next"));
-                    g.load(g.arrow(next, "rank"))
-                };
-                g.range("i", SIZE, g.size(0), count, |g| {
-                    let i = g.get("i");
-                    let item = g.index(wave, i);
-                    let machine = g.load(g.member(item, "machine"));
-                    let callee = g.load(g.arrow(machine, "route"));
-                    let none = g.eq(callee, g.null(PVOID));
-                    g.if_(none, |g| g.cont());
-                    let active = g.load(g.arrow(machine, "active"));
-                    let found = g.call_ptr(callee, route_fn, &[active, entering]);
-                    let route_place = g.spill(found);
-                    let next = g.load(g.member(route_place, "next"));
-                    let empty = g.eq(next, g.null(next.t));
-                    g.if_(empty, |g| g.cont());
-                    if config.row_hook_feedback {
-                        let log = g.member(item, "feedback");
-                        let epoch = g.load(g.member(log, "epoch"));
-                        let some = g.ne(epoch, g.u64(0));
-                        let pointer = g.addr(log);
-                        let field = g.member(route_place, "feedback");
-                        let value = g.select(some, pointer, g.null(field.t));
-                        g.assign(field, value);
-                    }
+        self.define("recs_merge_state_hooks", |g, [wave, count, entering]| {
+            let length = g.spill(g.size(0));
+            let rank_of = |g: &mut Self, route: L| {
+                let next = g.load(g.member(route, "next"));
+                g.load(g.arrow(next, "rank"))
+            };
+            g.range(SIZE, g.size(0), count, |g, i| {
+                let item = g.index(wave, i);
+                let machine = g.load(g.member(item, "machine"));
+                let callee = g.load(g.arrow(machine, "route"));
+                let none = g.eq(callee, g.null(PVOID));
+                g.if_(none, |g| g.cont());
+                let active = g.load(g.arrow(machine, "active"));
+                let found = g.call_ptr(callee, route_fn, &[active, entering]);
+                let route_place = g.spill(found);
+                let next = g.load(g.member(route_place, "next"));
+                let empty = g.eq(next, g.null(next.t));
+                g.if_(empty, |g| g.cont());
+
+                if config.cascade_trace {
+                    let trace = g.load(g.member(item, "trace"));
+                    g.assign(g.member(route_place, "cause"), trace);
+                }
+                let at_init = g.post_inc(length);
+                let at = g.spill(at_init);
+                let rank = rank_of(g, route_place);
+                g.while_(
+                    |g| {
+                        let a = g.load(at);
+                        g.ne(a, g.size(0))
+                    },
+                    |g| {
+                        let a = g.load(at);
+                        let parent = g.sub(a, g.size(1));
+                        let parent = g.div(parent, g.size(2));
+                        let upper = g.elem(ready, parent);
+                        let upper_rank = rank_of(g, upper);
+                        let before = g.lt(upper_rank, rank);
+                        g.if_(before, |g| g.brk());
+                        g.copy(g.elem(ready, a), upper);
+                        g.store(at, parent);
+                    },
+                );
+                let a = g.load(at);
+                g.copy(g.elem(ready, a), route_place);
+            });
+            let current = g.temp(route);
+            g.while_(
+                |g| {
+                    let n = g.load(length);
+                    g.ne(n, g.size(0))
+                },
+                |g| {
+                    g.copy(current, g.elem(ready, g.size(0)));
                     if config.cascade_trace {
-                        let trace = g.load(g.member(item, "trace"));
-                        g.assign(g.member(route_place, "cause"), trace);
+                        let cause = g.load(g.member(current, "cause"));
+                        g.set("recs_transition_parent", cause);
+                        let next = g.load(g.member(current, "next"));
+                        let site = g.load(g.arrow(next, "site"));
+                        g.set("recs_transition_hook", site);
                     }
-                    let at_init = g.post_inc(length);
-                    let at = g.let_("at", at_init);
-                    let rank = rank_of(g, route_place);
+
+                    let next = g.member(current, "next");
+                    let hook = g.load(next);
+                    let run = g.load(g.arrow(hook, "run"));
+                    g.call_ptr(run, hook_fn, &[]);
+                    let advanced = g.inc(next);
+                    let end = g.load(g.member(current, "end"));
+                    let done = g.eq(advanced, end);
+                    g.if_(done, |g| {
+                        let n = g.dec(length);
+                        g.copy(current, g.elem(ready, n));
+                    });
+                    let n = g.load(length);
+                    let empty = g.eq(n, g.size(0));
+                    g.if_(empty, |g| g.brk());
+                    let at = g.spill(g.size(0));
+                    let rank = rank_of(g, current);
                     g.while_(
                         |g| {
                             let a = g.load(at);
-                            g.ne(a, g.size(0))
+                            let half = g.div(n, g.size(2));
+                            g.lt(a, half)
                         },
                         |g| {
                             let a = g.load(at);
-                            let parent = g.sub(a, g.size(1));
-                            let parent = g.div(parent, g.size(2));
-                            let upper = g.elem(ready, parent);
-                            let upper_rank = rank_of(g, upper);
-                            let before = g.lt(upper_rank, rank);
-                            g.if_(before, |g| g.brk());
-                            g.copy(g.elem(ready, a), upper);
-                            g.store(at, parent);
+                            let child = g.mul(a, g.size(2));
+                            let child_init = g.add(child, g.size(1));
+                            let child = g.spill(child_init);
+                            let c = g.load(child);
+                            let right = g.add(c, g.size(1));
+                            let has_right = g.lt(right, n);
+                            g.if_(has_right, |g| {
+                                let r = rank_of(g, g.elem(ready, right));
+                                let l = rank_of(g, g.elem(ready, c));
+                                let smaller = g.lt(r, l);
+                                g.if_(smaller, |g| g.store(child, right));
+                            });
+                            let c = g.load(child);
+                            let child_rank = rank_of(g, g.elem(ready, c));
+                            let first = g.lt(rank, child_rank);
+                            g.if_(first, |g| g.brk());
+                            g.copy(g.elem(ready, a), g.elem(ready, c));
+                            g.store(at, c);
                         },
                     );
                     let a = g.load(at);
-                    g.copy(g.elem(ready, a), route_place);
-                });
-                let current = g.temp(route);
-                g.while_(
-                    |g| {
-                        let n = g.load(length);
-                        g.ne(n, g.size(0))
-                    },
-                    |g| {
-                        g.copy(current, g.elem(ready, g.size(0)));
-                        if config.cascade_trace {
-                            let cause = g.load(g.member(current, "cause"));
-                            g.set("recs_transition_parent", cause);
-                            let next = g.load(g.member(current, "next"));
-                            let site = g.load(g.arrow(next, "site"));
-                            g.set("recs_transition_hook", site);
-                        }
-                        if config.row_hook_feedback {
-                            let log = g.load(g.member(current, "feedback"));
-                            g.set("recs_feedback_row", log);
-                        }
-                        let next = g.member(current, "next");
-                        let hook = g.load(next);
-                        let run = g.load(g.arrow(hook, "run"));
-                        g.call_ptr(run, hook_fn, &[]);
-                        let advanced = g.inc(next);
-                        let end = g.load(g.member(current, "end"));
-                        let done = g.eq(advanced, end);
-                        g.if_(done, |g| {
-                            let n = g.dec(length);
-                            g.copy(current, g.elem(ready, n));
-                        });
-                        let n = g.load(length);
-                        let empty = g.eq(n, g.size(0));
-                        g.if_(empty, |g| g.brk());
-                        let at = g.let_("at", g.size(0));
-                        let rank = rank_of(g, current);
-                        g.while_(
-                            |g| {
-                                let a = g.load(at);
-                                let half = g.div(n, g.size(2));
-                                g.lt(a, half)
-                            },
-                            |g| {
-                                let a = g.load(at);
-                                let child = g.mul(a, g.size(2));
-                                let child_init = g.add(child, g.size(1));
-                                let child = g.let_("child", child_init);
-                                let c = g.load(child);
-                                let right = g.add(c, g.size(1));
-                                let has_right = g.lt(right, n);
-                                g.if_(has_right, |g| {
-                                    let r = rank_of(g, g.elem(ready, right));
-                                    let l = rank_of(g, g.elem(ready, c));
-                                    let smaller = g.lt(r, l);
-                                    g.if_(smaller, |g| g.store(child, right));
-                                });
-                                let c = g.load(child);
-                                let child_rank = rank_of(g, g.elem(ready, c));
-                                let first = g.lt(rank, child_rank);
-                                g.if_(first, |g| g.brk());
-                                g.copy(g.elem(ready, a), g.elem(ready, c));
-                                g.store(at, c);
-                            },
-                        );
-                        let a = g.load(at);
-                        g.copy(g.elem(ready, a), current);
-                    },
-                );
-                if config.row_hook_feedback {
-                    let row_ty = g.var("recs_feedback_row").t;
-                    g.set("recs_feedback_row", g.null(row_ty));
-                }
-            },
-        );
+                    g.copy(g.elem(ready, a), current);
+                },
+            );
+        });
     }
 
     fn state_waves(&mut self, config: StateConfig) {
@@ -512,19 +429,19 @@ impl Gen<'_> {
         let pmachine = self.ptr(machine);
         let changed_fn = self.fn_ty(VOID, vec![]);
         self.func("recs_state_waves", VOID, &[BOOL], 0);
-        self.define("recs_state_waves", &["initial_wave"], |g| {
-            let initial = g.get("initial_wave");
+        self.define("recs_state_waves", |g, [initial_wave]| {
+            let initial = initial_wave;
             let touched = (config.activation_routes != 0).then(|| {
                 let array = g.array(pmachine, config.activation_routes as u64);
-                let touched = g.local("touched", array);
-                let count = g.let_("touched_count", g.size(0));
+                let touched = g.temp(array);
+                let count = g.spill(g.size(0));
                 (touched, count)
             });
             let wave = g.g("recs_state_wave");
             let pending = g.g("recs_state_pending");
             let state_count = g.g("recs_state_count");
             let first_waves = g.select(initial, g.u32(1), g.u32(0));
-            let waves = g.let_("waves", first_waves);
+            let waves = g.spill(first_waves);
             g.while_(
                 |g| {
                     let n = g.load(state_count);
@@ -556,32 +473,16 @@ impl Gen<'_> {
                         g.call("recs_transition_limit", &[site, notes, trace]);
                         g.unreachable();
                     });
-                    if config.feedback {
-                        let feedback = g.get("recs_state_feedback");
-                        let some = g.ne(feedback, g.null(PCHAR));
-                        g.fail_at(
-                            some,
-                            "R013",
-                            "reaction changed one of its own sources",
-                            feedback,
-                        );
-                    }
+
                     g.inc(waves);
                     let count_init = g.load(state_count);
-                    let count = g.let_("count", count_init);
+                    let count = g.spill(count_init);
                     let count = g.load(count);
-                    g.range("i", SIZE, g.size(0), count, |g| {
-                        let i = g.get("i");
+                    g.range(SIZE, g.size(0), count, |g, i| {
                         let item = g.elem(wave, i);
                         let source = g.elem(pending, i);
                         g.copy(item, source);
-                        if config.row_hook_feedback {
-                            let log = g.member(source, "feedback");
-                            g.clear(log);
-                            let log = g.member(item, "feedback");
-                            let log = g.addr(log);
-                            g.call("recs_finish_reads", &[log]);
-                        }
+
                         let machine = g.load(g.member(item, "machine"));
                         g.assign(g.arrow(machine, "requested"), g.bool(false));
                         let destination = g.load(g.member(item, "destination"));
@@ -604,16 +505,14 @@ impl Gen<'_> {
                     g.store(state_count, g.size(0));
                     let first = g.decay(wave);
                     g.run_state_hooks(config, first, count, false);
-                    g.range("i", SIZE, g.size(0), count, |g| {
-                        let i = g.get("i");
+                    g.range(SIZE, g.size(0), count, |g, i| {
                         let item = g.elem(wave, i);
                         let machine = g.load(g.member(item, "machine"));
                         let destination = g.load(g.member(item, "destination"));
                         g.assign(g.arrow(machine, "active"), destination);
                     });
                     if config.derivation_routes {
-                        g.range("i", SIZE, g.size(0), count, |g| {
-                            let i = g.get("i");
+                        g.range(SIZE, g.size(0), count, |g, i| {
                             let item = g.elem(wave, i);
                             let machine = g.load(g.member(item, "machine"));
                             let committed = g.load(g.arrow(machine, "committed"));
@@ -624,22 +523,11 @@ impl Gen<'_> {
                         });
                     }
                     g.run_state_hooks(config, first, count, true);
-                    if config.row_hook_feedback {
-                        g.range("i", SIZE, g.size(0), count, |g| {
-                            let i = g.get("i");
-                            let item = g.elem(wave, i);
-                            let log = g.member(item, "feedback");
-                            let pointer = g.addr(log);
-                            g.call("recs_drop_reads", &[pointer]);
-                            g.clear(log);
-                        });
-                    }
                 },
             );
             if let Some((touched, touched_count)) = touched {
                 let n = g.load(touched_count);
-                g.range("i", SIZE, g.size(0), n, |g| {
-                    let i = g.get("i");
+                g.range(SIZE, g.size(0), n, |g, i| {
                     let machine = g.load(g.elem(touched, i));
                     g.assign(g.arrow(machine, "touched"), g.bool(false));
                     let active = g.load(g.arrow(machine, "active"));
@@ -700,16 +588,14 @@ impl Gen<'_> {
 
     fn deferred_state_work(&self) -> impl Iterator<Item = usize> + use<'_> {
         let plan = &self.module.host;
-        plan.work_activation
-            .iter()
-            .filter_map(|(&work, activation)| {
-                (activation
-                    .states
-                    .intersection(&plan.machines)
-                    .nth(1)
-                    .is_some())
-                .then_some(work)
-            })
+        plan.activations().filter_map(|(work, activation)| {
+            (activation
+                .states
+                .intersection(&plan.machines)
+                .nth(1)
+                .is_some())
+            .then_some(work)
+        })
     }
 
     /// Activation updates deferred to the end of a transition. Returns
@@ -717,7 +603,7 @@ impl Gen<'_> {
     fn activation_queue(&mut self) -> bool {
         let module = self.module;
         let plan = &module.host;
-        let timers = plan.timers.iter().filter_map(|(&id, timer)| {
+        let timers = plan.timers().filter_map(|(id, timer)| {
             timer
                 .activation
                 .states
@@ -743,8 +629,7 @@ impl Gen<'_> {
             self.global(&format!("recs_activation_{name}"), activation, Some(init));
         }
         self.func("recs_mark_activation", VOID, &[pactivation], attr::INLINE);
-        self.define("recs_mark_activation", &["activation"], |g| {
-            let activation = g.get("activation");
+        self.define("recs_mark_activation", |g, [activation]| {
             let queued = g.arrow(activation, "queued");
             let q = g.load(queued);
             g.if_(q, |g| g.ret(None));
@@ -754,10 +639,9 @@ impl Gen<'_> {
         });
         let run_fn = self.fn_ty(VOID, vec![]);
         self.func("recs_flush_activations", VOID, &[], 0);
-        self.define("recs_flush_activations", &[], |g| {
+        self.define("recs_flush_activations", |g, []| {
             let n = g.load(count);
-            g.range("i", SIZE, g.size(0), n, |g| {
-                let i = g.get("i");
+            g.range(SIZE, g.size(0), n, |g, i| {
                 let activation = g.load(g.elem(queue, i));
                 g.assign(g.arrow(activation, "queued"), g.bool(false));
                 let run = g.load(g.arrow(activation, "run"));
@@ -775,7 +659,7 @@ impl Gen<'_> {
             let timers: Vec<_> = self.machine_timers(machine).collect();
             if self.has_machine_activation(machine) {
                 let name = format!("recs_changed_{machine}");
-                self.define(&name, &[], |g| {
+                self.define(&name, |g, []| {
                     for id in timers {
                         let activation = g.var(&format!("recs_activation_timer_{id}"));
                         let activation = g.addr(activation);
@@ -801,7 +685,7 @@ impl Gen<'_> {
             let projections = module.host.state_projections.get(&machine);
             if derives.is_some() || projections.is_some() {
                 let name = format!("recs_committed_{machine}");
-                self.define(&name, &[], |g| {
+                self.define(&name, |g, []| {
                     for id in derives.into_iter().flatten() {
                         g.invalidate_derivation(*id);
                     }
@@ -830,7 +714,7 @@ impl Gen<'_> {
                     if self.wrap_state_hook(route.hook) {
                         let name = format!("recs_hook_{hook}");
                         self.func(&name, VOID, &[], 0);
-                        self.define(&name, &[], |g| {
+                        self.define(&name, |g, []| {
                             g.begin_changes(route.hook);
                             g.call(&format!("f{hook}"), &[]);
                             g.ack_changes(route.hook);
@@ -854,9 +738,9 @@ impl Gen<'_> {
                         ("rank", self.u32(route.rank.into())),
                         ("run", self.fn_addr(&function)),
                     ];
-                    if !module.host.cascading_hooks.is_empty() {
-                        let site = match module.host.cascading_hooks.get(&hook) {
-                            Some(&span) => self.location(span),
+                    if module.host.has_cascades() {
+                        let site = match module.host.works[hook].cascade {
+                            Some(span) => self.location(span),
                             None => self.null(PCHAR),
                         };
                         fields.push(("site", site));
@@ -876,10 +760,8 @@ impl Gen<'_> {
                 continue;
             }
             let name = format!("recs_route_{machine}");
-            self.define(&name, &["variant", "entering"], |g| {
+            self.define(&name, |g, [variant, entering]| {
                 let route_ty = g.named("recs_hook_route");
-                let variant = g.get("variant");
-                let entering = g.get("entering");
                 let key = g.cast(variant, U64);
                 let key = g.mul(key, g.u64(2));
                 let entering = g.cast(entering, U64);
@@ -903,15 +785,13 @@ impl Gen<'_> {
     fn wrap_state_hook(&self, hook: DeclId) -> bool {
         let host = &self.module.host;
         host.for_work(&self.module.schedule, hook).structure
-            || host.change_queries.contains_key(&hook.index())
+            || !host.works[hook.index()].change_queries.is_empty()
     }
 
     fn single_state_hooks(&mut self, routes: BTreeMap<(bool, u32), Vec<crate::ir::HookRoute>>) {
         let module = self.module;
         self.func("recs_single_state_hooks", VOID, &[U32, BOOL], 0);
-        self.define("recs_single_state_hooks", &["variant", "entering"], |g| {
-            let variant = g.get("variant");
-            let entering = g.get("entering");
+        self.define("recs_single_state_hooks", |g, [variant, entering]| {
             let key = g.cast(variant, U64);
             let key = g.mul(key, g.u64(2));
             let entering = g.cast(entering, U64);
@@ -922,10 +802,9 @@ impl Gen<'_> {
                 g.case(&s, key.into());
                 for route in hooks {
                     let hook = route.hook.index();
-                    let cascading = &module.host.cascading_hooks;
-                    if !cascading.is_empty() {
-                        let site = match cascading.get(&hook) {
-                            Some(&span) => g.location(span),
+                    if module.host.has_cascades() {
+                        let site = match module.host.works[hook].cascade {
+                            Some(span) => g.location(span),
                             None => g.null(PCHAR),
                         };
                         g.set("recs_transition_hook", site);
@@ -947,37 +826,7 @@ impl Gen<'_> {
         let machine = machine.index();
         let site = self.location(span);
         let state = self.var(&format!("recs_state_{machine}"));
-        if !self.module.host.feedback.is_empty() {
-            let reacting = self.get("recs_reacting");
-            let feedback = self.var("recs_state_feedback");
-            let reacting = self.ne(reacting, self.u32(0));
-            let f = self.load(feedback);
-            let clear = self.eq(f, self.null(PCHAR));
-            let previous = self.load(self.member(state, "effective"));
-            let differs = self.ne(previous, self.u32(variant.into()));
-            let candidate = self.band(reacting, clear);
-            let candidate = self.band(candidate, differs);
-            let has_row = self.has_row_feedback();
-            self.if_(candidate, |g| {
-                let row = if has_row {
-                    g.get("recs_feedback_row")
-                } else {
-                    let log = g.named("recs_read_log");
-                    let plog = g.ptr(log);
-                    g.null(plog)
-                };
-                let machine_key = g.u32(machine as u64);
-                let previous = g.cast(previous, U64);
-                let old = g.add(previous, g.u64(1));
-                let zero = g.u64(0);
-                let hit = g.call("recs_feedback_membership", &[row, zero, machine_key, old]);
-                let hit = g.or(hit, |g| {
-                    let next = g.u64(u64::from(variant) + 1);
-                    g.call("recs_feedback_membership", &[row, zero, machine_key, next])
-                });
-                g.if_(hit, |g| g.store(feedback, site));
-            });
-        }
+
         let pointer = self.addr(state);
         let destination = self.u32(variant.into());
         self.call("recs_request_state", &[pointer, destination, site]);

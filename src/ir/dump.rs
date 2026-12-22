@@ -66,7 +66,6 @@ impl Hir {
             dependencies,
             subscriptions,
             dynamic_cycles,
-            dynamic_feedback,
             cadences,
             cadence_owner,
             phases,

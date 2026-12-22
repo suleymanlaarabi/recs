@@ -48,23 +48,20 @@ impl Gen<'_> {
             self.discard_commands();
         }
         self.func("recs_publish_commands", VOID, &[], 0);
-        self.define("recs_publish_commands", &[], |g| {
-            if !module.host.feedback.is_empty() {
-                let bindings = g.g("recs_write_bindings");
-                g.store(g.member(bindings, "membership_count"), g.size(0));
-            }
+        self.define("recs_publish_commands", |g, []| {
             if !module.projections.is_empty() && plan.has_spawn() {
                 let count = g.get("recs_slot_count");
                 let what = g.cstr("projection storage");
                 g.call("recs_grow_projections", &[count, what]);
             }
-            if module.host.isolates_ui_fields() {
-                g.let_("ui_model_changed", g.bool(false));
-            }
+            let ui_model = module
+                .host
+                .isolates_ui_fields()
+                .then(|| g.spill(g.bool(false)));
             let cursor = if plan.owns_payloads() {
                 g.g("recs_command_next")
             } else {
-                g.let_("cursor", g.size(0))
+                g.spill(g.size(0))
             };
             let command = g.named("recs_command");
             g.do_while(
@@ -72,16 +69,16 @@ impl Gen<'_> {
                     let commands = g.get("recs_commands");
                     let at = g.load(cursor);
                     let value = g.load(g.index(commands, at));
-                    let cmd = g.local("cmd", command);
+                    let cmd = g.temp(command);
                     g.store(cmd, value);
                     if let [command] = plan.commands.as_slice() {
-                        g.apply_command(0, command);
+                        g.apply_command(0, command, cmd, ui_model);
                     } else {
                         let kind = g.load(g.member(cmd, "kind"));
                         let s = g.switch(kind);
                         for (id, command) in plan.commands.iter().enumerate() {
                             g.case(&s, id as i128);
-                            g.scope(|g| g.apply_command(id, command));
+                            g.scope(|g| g.apply_command(id, command, cmd, ui_model));
                             g.brk();
                         }
                         g.default(&s);
@@ -108,8 +105,8 @@ impl Gen<'_> {
             }
             if !module.projections.is_empty() {
                 g.call("recs_invalidate_projections", &[]);
-                if module.host.isolates_ui_fields() {
-                    let changed = g.get("ui_model_changed");
+                if let Some(changed) = ui_model {
+                    let changed = g.load(changed);
                     g.if_(changed, |g| {
                         let structure = g.get("recs_projection_structure");
                         g.set("recs_ui_model_structure", structure);
@@ -119,32 +116,20 @@ impl Gen<'_> {
             if module.host.reconciles_projections() {
                 g.call("recs_reconcile_projections", &[]);
             }
-            if !module.host.row_reactions.is_empty() {
+            if module.host.has_row_reactions() {
                 g.set("recs_rows_dirty", g.bool(true));
             }
         });
     }
 
-    /// `cmd.field`
-    pub(super) fn cmd(&self, field: &str) -> V {
-        let cmd = self.var("cmd");
-        self.load(self.member(cmd, field))
-    }
-
-    /// `slot->field`
-    pub(super) fn slot_field(&self, field: &str) -> V {
-        let slot = self.get("slot");
-        self.load(self.arrow(slot, field))
-    }
-
-    fn apply_command(&mut self, id: usize, command: &Command) {
+    fn apply_command(&mut self, id: usize, command: &Command, cmd: L, ui_model: Option<L>) {
         let module = self.module;
-        if module.host.isolates_ui_fields() {
+        if let Some(ui_model) = ui_model {
             let link = module.engine.unwrap().ui_row_source.unwrap();
             match &command.action {
                 Action::Spawn { table, .. } if module.world.tables[*table].contains(link) => {}
                 Action::Despawn => {
-                    let entity = self.cmd("entity");
+                    let entity = self.field(cmd, "entity");
                     let slot = self.call("recs_live_slot", &[entity]);
                     let live = self.ne(slot, self.null(slot.t));
                     let changed = self.and(live, |g| {
@@ -158,9 +143,9 @@ impl Gen<'_> {
                         }
                         outside
                     });
-                    self.if_(changed, |g| g.set("ui_model_changed", g.bool(true)));
+                    self.if_(changed, |g| g.store(ui_model, g.bool(true)));
                 }
-                _ => self.set("ui_model_changed", self.bool(true)),
+                _ => self.store(ui_model, self.bool(true)),
             }
         }
         let mut flags = self.engine_command_mask(command);
@@ -169,7 +154,7 @@ impl Gen<'_> {
             flags |= 64;
         }
         if flags & crate::ir::Engine::UI_COLLECTION != 0 {
-            let entity = self.cmd("entity");
+            let entity = self.field(cmd, "entity");
             self.call("ui_rows_touch", &[entity]);
             flags &= !crate::ir::Engine::UI_COLLECTION;
         }
@@ -186,7 +171,7 @@ impl Gen<'_> {
                     self.call("ui_mark_structure", &[]);
                 }
                 _ => {
-                    let entity = self.cmd("entity");
+                    let entity = self.field(cmd, "entity");
                     let contained = self.call("ui_contains", &[entity]);
                     self.if_(contained, |g| {
                         g.call("ui_mark_structure", &[]);
@@ -202,28 +187,18 @@ impl Gen<'_> {
         }
         match &command.action {
             Action::Spawn { table, pairs, .. } => {
-                self.prepare_spawn_pairs(id, pairs);
-                self.check_spawn_query_feedback(*table, pairs);
-                self.archetype_spawn(id, *table, command);
-                self.apply_spawn_pairs(pairs);
-                self.touch_dense_spawn(*table, self.cmd("entity"));
+                let payload = self.prepare_spawn_pairs(id, pairs, cmd);
+                self.archetype_spawn(id, *table, command, cmd);
+                self.apply_spawn_pairs(pairs, cmd, payload);
+                self.touch_dense_spawn(*table, self.field(cmd, "entity"));
             }
-            Action::Pair { .. } => self.apply_pair_command(id, command),
+            Action::Pair { .. } => self.apply_pair_command(id, command, cmd),
             Action::Mutate { component, add } => {
-                self.live_receiver();
-                self.guard_bound_command(*component);
+                let slot = self.live_receiver(cmd);
+                self.guard_bound_command(*component, cmd, slot);
                 if !add {
-                    self.cancel_tweens(Some(*component));
+                    self.cancel_tweens(Some(*component), self.field(cmd, "entity"));
                 }
-                let change = [
-                    ("source", self.cmd("entity")),
-                    ("table", self.slot_field("table")),
-                    ("component", self.u32(component.index() as u64)),
-                    ("relation", self.u32(u32::MAX.into())),
-                    ("add_component", self.bool(*add)),
-                ];
-                let yes = self.bool(true);
-                self.check_feedback_composition(yes, &change);
                 if module.pose_tables.is_some() && flags & 64 == 0 {
                     // Input snapshots on windows without transforms do not
                     // invalidate the fixed pose table plan.
@@ -236,7 +211,7 @@ impl Gen<'_> {
                         .collect();
                     let name = format!("recs_has_pose_{id}");
                     let has_pose = self.table_global(&name, U8, &mask, true);
-                    let table = self.slot_field("table");
+                    let table = self.follow(slot, "table");
                     let known = self.lt(table, self.u32(mask.len() as u64));
                     let posed = self.ternary(
                         known,
@@ -258,80 +233,30 @@ impl Gen<'_> {
                         g.compound(Arith::Or, dirty, bit);
                     });
                 }
-                let cmd = self.load(self.var("cmd"));
-                let slot = self.get("slot");
-                self.call(&format!("recs_apply_mutation_{id}"), &[cmd, slot]);
-                self.touch_dense_mutation(*component, self.cmd("entity"));
+                let value = self.load(cmd);
+                self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);
+                self.touch_dense_mutation(*component, self.field(cmd, "entity"));
                 if module
                     .host
                     .projection_membership_components
                     .contains(&component.index())
                 {
-                    let entity = self.cmd("entity");
+                    let entity = self.field(cmd, "entity");
                     self.call("recs_mark_projection_membership", &[entity]);
                 }
             }
             Action::Despawn => {
-                let entity = self.cmd("entity");
+                let entity = self.field(cmd, "entity");
                 let slot = self.call("recs_live_slot", &[entity]);
-                self.let_("slot", slot);
                 let live = self.ne(slot, self.null(slot.t));
-                self.if_(live, |g| g.despawn_command());
+                self.if_(live, |g| g.despawn_command(entity, slot));
             }
         }
     }
 
-    fn despawn_command(&mut self) {
+    fn despawn_command(&mut self, entity: V, slot: V) {
         let module = self.module;
-        let entity = self.cmd("entity");
-        let slot = self.get("slot");
-        self.cancel_tweens(None);
-        let change = [
-            ("source", entity),
-            ("table", self.slot_field("table")),
-            ("component", self.u32(u32::MAX.into())),
-            ("relation", self.u32(u32::MAX.into())),
-            ("deleted", entity),
-        ];
-        let yes = self.bool(true);
-        self.check_feedback_composition(yes, &change);
-        if self.has_pair_membership_feedback() {
-            let reacting = self.get("recs_reacting");
-            let reacting = self.ne(reacting, self.u32(0));
-            self.if_(reacting, |g| {
-                let first = g.load(g.elem(g.arrow(slot, "pairs"), g.u32(1)));
-                let edge_ref = g.let_("ref", first);
-                g.while_(
-                    |g| {
-                        let r = g.load(edge_ref);
-                        g.ne(r, g.u64(0))
-                    },
-                    |g| {
-                        let r = g.load(edge_ref);
-                        let edge = g.call("recs_edge_at", &[r]);
-                        let next = g.load(g.elem(g.arrow(edge, "next"), g.u32(1)));
-                        g.store(edge_ref, next);
-                        let source = g.load(g.elem(g.arrow(edge, "endpoint"), g.u32(0)));
-                        let slots = g.get("recs_slots");
-                        let index = g.cast(source, U32);
-                        let table = g.load(g.member(g.index(slots, index), "table"));
-                        let other = g.ne(source, entity);
-                        let change = [
-                            ("source", source),
-                            ("table", table),
-                            ("component", g.u32(u32::MAX.into())),
-                            ("relation", g.u32(u32::MAX.into())),
-                            ("deleted", entity),
-                        ];
-                        g.check_feedback_composition(other, &change);
-                    },
-                );
-            });
-        }
-        let yes = self.bool(true);
-        let resource = self.u32(u32::MAX.into());
-        let target = self.u64(0);
-        self.check_feedback_membership(yes, resource, target);
+        self.cancel_tweens(None, entity);
         if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
             let sources: Vec<_> = module
                 .world
@@ -348,7 +273,7 @@ impl Gen<'_> {
                 .map(|(i, _)| i)
                 .collect();
             if !sources.is_empty() {
-                let table = self.slot_field("table");
+                let table = self.follow(slot, "table");
                 let mut any = self.bool(false);
                 for i in sources {
                     let same = self.eq(table, self.u32(i as u64));
@@ -364,8 +289,8 @@ impl Gen<'_> {
         if !module.relations.is_empty() {
             self.call("recs_unlink_entity", &[entity]);
         }
-        let row = self.slot_field("row");
-        let table = self.slot_field("table");
+        let row = self.follow(slot, "row");
+        let table = self.follow(slot, "table");
         let storage = self.table_at(table);
         self.call("recs_erase_row", &[storage, row]);
         let index = self.cast(entity, U32);
@@ -373,14 +298,14 @@ impl Gen<'_> {
         self.call("recs_release_slot", &[slot, index]);
     }
 
-    fn guard_bound_command(&mut self, component: DeclId) {
+    fn guard_bound_command(&mut self, component: DeclId, cmd: L, slot: V) {
         let module = self.module;
         let Some(engine) = module.engine else {
             return;
         };
         for binding in engine.bindings.iter().filter(|b| b.component == component) {
             let tag = binding.tag;
-            let table = self.slot_field("table");
+            let table = self.follow(slot, "table");
             let test = if module.commands.creates_tables() {
                 let tables = self.decay(self.g("recs_tables"));
                 let storage = self.load(self.index(tables, table));
@@ -401,7 +326,7 @@ impl Gen<'_> {
                 test
             };
             if let Some(test) = test {
-                let site = self.cmd("site");
+                let site = self.field(cmd, "site");
                 self.fail_at(
                     test,
                     "R018",
@@ -412,39 +337,40 @@ impl Gen<'_> {
         }
     }
 
-    fn live_receiver(&mut self) {
-        let entity = self.cmd("entity");
+    fn live_receiver(&mut self, cmd: L) -> V {
+        let entity = self.field(cmd, "entity");
         let slot = self.call("recs_live_slot", &[entity]);
-        self.let_("slot", slot);
         let stale = self.eq(slot, self.null(slot.t));
-        let site = self.cmd("site");
+        let site = self.field(cmd, "site");
         self.fail_at(
             stale,
             "N106",
             "component command targets a stale entity handle",
             site,
         );
+        slot
     }
 
-    /// `recs_mark_change(&recs_versions_{table}_{component}, row, cmd.site)`
-    pub(super) fn mark_change(&mut self, table: usize, component: usize, row: V) {
+    /// `recs_mark_change(&recs_versions_{table}_{component}, row, site)`
+    pub(super) fn mark_change(&mut self, table: usize, component: usize, row: V, site: V) {
         let versions = self.g(&format!("recs_versions_{table}_{component}"));
         let versions = self.addr(versions);
-        let site = self.cmd("site");
         self.call("recs_mark_change", &[versions, row, site]);
     }
 
-    pub(super) fn apply_fields(&mut self, id: usize, command: &Command, table: usize, row: V) {
+    pub(super) fn apply_fields(
+        &mut self,
+        id: usize,
+        command: &Command,
+        table: usize,
+        row: V,
+        cmd: L,
+    ) {
         let fields = command.fields.iter().filter_map(|field| match field.key {
             Payload::Component(key) => Some((field, DeclId::from_index(key))),
             _ => None,
         });
-        if fields
-            .clone()
-            .any(|(field, component)| field.owned || self.uses_column(table, component))
-        {
-            self.payload_pointer(id);
-        }
+        let mut payload = None;
         let spawn_pairs =
             matches!(&command.action, Action::Spawn { pairs, .. } if !pairs.is_empty());
         for (field, component) in fields {
@@ -452,7 +378,7 @@ impl Gen<'_> {
             if !field.owned && !self.uses_column(table, component) {
                 continue;
             }
-            let payload = self.get("payload");
+            let payload = *payload.get_or_insert_with(|| self.payload_pointer(id, cmd));
             let input = self.arrow(payload, &field.key.name());
             if self.uses_column(table, component) {
                 let output = self.seed_column(table, component, row);
@@ -466,16 +392,15 @@ impl Gen<'_> {
         }
     }
 
-    /// `recs_payload_{id} *payload = recs_payloads + cmd.payload;`
-    pub(super) fn payload_pointer(&mut self, id: usize) {
+    /// `(recs_payload_{id} *)(recs_payloads + cmd.payload)`
+    pub(super) fn payload_pointer(&mut self, id: usize, cmd: L) -> V {
         let payloads = self.get("recs_payloads");
-        let offset = self.cmd("payload");
+        let offset = self.field(cmd, "payload");
         let at = self.index(payloads, offset);
         let at = self.addr(at);
         let ty = self.named(&format!("recs_payload_{id}"));
         let pointer = self.ptr(ty);
-        let at = self.cast(at, pointer);
-        self.let_("payload", at);
+        self.cast(at, pointer)
     }
 
     fn discard_commands(&mut self) {
@@ -483,7 +408,7 @@ impl Gen<'_> {
         self.global("recs_command_next", SIZE, None);
         self.func("recs_discard_commands", VOID, &[], 0);
         let command = self.named("recs_command");
-        self.define("recs_discard_commands", &[], |g| {
+        self.define("recs_discard_commands", |g, []| {
             let next = g.g("recs_command_next");
             g.for_(
                 |g| {
@@ -497,11 +422,11 @@ impl Gen<'_> {
                     let commands = g.get("recs_commands");
                     let at = g.load(next);
                     let value = g.load(g.index(commands, at));
-                    let cmd = g.local("cmd", command);
+                    let cmd = g.temp(command);
                     g.store(cmd, value);
                     let commands = &module.commands.commands;
                     if let [command] = commands.as_slice() {
-                        g.drop_payload(0, command);
+                        g.drop_payload(0, command, cmd);
                     } else {
                         let kind = g.load(g.member(cmd, "kind"));
                         let s = g.switch(kind);
@@ -510,7 +435,7 @@ impl Gen<'_> {
                                 continue;
                             }
                             g.case(&s, id as i128);
-                            g.scope(|g| g.drop_payload(id, command));
+                            g.scope(|g| g.drop_payload(id, command, cmd));
                             g.brk();
                         }
                         g.end_switch(s);
@@ -521,9 +446,8 @@ impl Gen<'_> {
         });
     }
 
-    fn drop_payload(&mut self, id: usize, command: &Command) {
-        self.payload_pointer(id);
-        let payload = self.get("payload");
+    fn drop_payload(&mut self, id: usize, command: &Command, cmd: L) {
+        let payload = self.payload_pointer(id, cmd);
         for field in command.fields.iter().filter(|field| field.owned) {
             let place = self.arrow(payload, &field.key.name());
             self.drop_value(field.key.ty(), place);

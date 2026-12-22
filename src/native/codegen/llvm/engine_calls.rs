@@ -140,10 +140,10 @@ impl Gen<'_> {
         let commands = self.g("recs_commands");
         let graph = self.g(&format!("r{parent}"));
         let graph = self.addr(graph);
-        let start = self.let_("start", self.load(count));
+        let start = self.spill(self.load(count));
         self.call("recs_append", &[kind, root, self.size(0), site]);
         // The frontier grows while it is walked: re-read the count.
-        let i = self.let_("frontier", self.load(start));
+        let i = self.spill(self.load(start));
         self.while_(
             |g| {
                 let n = g.load(count);
@@ -153,7 +153,7 @@ impl Gen<'_> {
                 let list = g.load(commands);
                 let target = g.load(g.member(g.index(list, g.load(i)), "entity"));
                 let first = g.call("recs_pair_first", &[graph, g.u32(1), target]);
-                let row = g.let_("row", first);
+                let row = g.spill(first);
                 g.while_(
                     |g| g.load(row),
                     |g| {
@@ -171,10 +171,10 @@ impl Gen<'_> {
                 g.inc(i);
             },
         );
-        let low = self.let_("low", self.load(start));
+        let low = self.spill(self.load(start));
         let high = self.load(count);
         let high = self.sub(high, self.size(1));
-        let high = self.let_("high", high);
+        let high = self.spill(high);
         self.while_(
             |g| g.lt(g.load(low), g.load(high)),
             |g| {

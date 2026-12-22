@@ -78,9 +78,8 @@ impl Gen<'_> {
         self.runtime("recs_sample_unsigned", U64, &[U64, U64, F64, U64]);
         let cubic = self.func("recs_cubic", F64, &[U32, F64], 0);
         self.export_symbol(cubic);
-        self.define("recs_cubic", &["curve", "x"], |g| {
-            let x = g.get("x");
-            let switch = g.switch(g.get("curve"));
+        self.define("recs_cubic", |g, [curve, x]| {
+            let switch = g.switch(curve);
             for (i, &[a, b, c]) in engine.curves.iter().enumerate() {
                 g.case(&switch, (7 + i) as i128);
                 let mut v = g.mul(x, g.f64(c));
@@ -126,8 +125,8 @@ impl Gen<'_> {
                 let name = format!("tween_release_{id}");
                 let f = self.func(&name, VOID, &[PVOID], 0);
                 let ptr = self.ptr(values);
-                self.define(&name, &["raw"], |g| {
-                    let data = g.cast(g.get("raw"), ptr);
+                self.define(&name, |g, [raw]| {
+                    let data = g.cast(raw, ptr);
                     g.drop_value(ty, g.arrow(data, "from"));
                     g.drop_value(ty, g.arrow(data, "to"));
                 });
@@ -152,12 +151,12 @@ impl Gen<'_> {
         self.addr(self.g(&format!("channel_{id}")))
     }
 
-    pub(super) fn cancel_tweens(&mut self, component: Option<DeclId>) {
+    pub(super) fn cancel_tweens(&mut self, component: Option<DeclId>, entity: V) {
         if let Some(engine) = self.module.engine {
             for t in &engine.tweens {
                 if component.is_none_or(|key| key == t.component) {
                     let c = self.channel(t.start.index());
-                    self.call("recs_track_cancel", &[c, self.cmd("entity")]);
+                    self.call("recs_track_cancel", &[c, entity]);
                 }
             }
         }

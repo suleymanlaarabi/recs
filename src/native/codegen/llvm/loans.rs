@@ -109,7 +109,7 @@ impl Gen<'_> {
             if let Some((id, true)) = check.context {
                 let start = self.get(&format!("c{id}"));
                 self.scope(|g| {
-                    let cursor = g.let_("frame", start);
+                    let cursor = g.spill(start);
                     g.while_(
                         |g| {
                             let f = g.load(cursor);

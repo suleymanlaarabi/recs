@@ -1,6 +1,6 @@
 //! Walk ready work in compiled rank order between mandatory slots.
-use super::Gen;
 use super::cg::*;
+use super::{Gen, cadences::Tick};
 use crate::ir::SlotKind;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -9,20 +9,20 @@ impl Gen<'_> {
     pub(super) fn ready_storage(&mut self) {
         let module = self.module;
         let plan = &module.host;
-        for work in plan.work_activation.keys() {
-            if !self.state_dispatch.contains(*work) {
+        for (work, _) in plan.activations() {
+            if !self.state_dispatch.contains(work) {
                 self.global(&format!("recs_active_{work}"), BOOL, None);
             }
         }
-        let Some(last) = plan.ready_slots.values().max() else {
+        let Some(last) = plan.ready_slots().map(|(_, slot)| slot).max() else {
             return;
         };
-        let words = *last as usize / 64 + 1;
+        let words = last as usize / 64 + 1;
         let mut initial = BTreeMap::<u32, u64>::new();
-        for (&work, &rank) in &plan.ready_slots {
-            if plan.reactions.contains_key(&work)
-                && !plan.handlers.contains_key(&work)
-                && !plan.work_activation.contains_key(&work)
+        for (work, rank) in plan.ready_slots() {
+            if plan.works[work].reaction.is_some()
+                && !plan.works[work].handler.is_some()
+                && !plan.works[work].activation.is_some()
             {
                 *initial.entry(rank / 64).or_default() |= 1u64 << (rank % 64);
             }
@@ -55,22 +55,19 @@ impl Gen<'_> {
     fn ready_runtime(&mut self, words: usize) {
         let pwords = self.ptr(U64);
         self.func("recs_next_bit", SIZE, &[pwords, SIZE, SIZE], attr::INLINE);
-        self.define("recs_next_bit", &["words", "first", "end"], |g| {
-            let first = g.get("first");
-            let end = g.get("end");
+        self.define("recs_next_bit", |g, [words, first, end]| {
             let past = g.ge(first, end);
             g.if_(past, |g| g.ret(Some(end)));
             let index_init = g.div(first, g.size(64));
-            let index = g.let_("index", index_init);
+            let index = g.spill(index_init);
             let last = g.sub(end, g.size(1));
             let last = g.div(last, g.size(64));
-            let words = g.get("words");
             let i = g.load(index);
             let word = g.load(g.index(words, i));
             let shift = g.rem(first, g.size(64));
             let mask = g.shl(g.u64(u64::MAX), shift);
             let ready_init = g.band(word, mask);
-            let ready = g.let_("ready", ready_init);
+            let ready = g.spill(ready_init);
             g.while_(
                 |g| {
                     let r = g.load(ready);
@@ -96,9 +93,7 @@ impl Gen<'_> {
         });
         self.func("recs_next_ready", SIZE, &[SIZE, SIZE], attr::INLINE);
         let summary = self.summary();
-        self.define("recs_next_ready", &["first", "end"], |g| {
-            let first = g.get("first");
-            let end = g.get("end");
+        self.define("recs_next_ready", |g, [first, end]| {
             let ready = g.g("recs_ready");
             let ready = g.decay(ready);
             if !summary {
@@ -169,20 +164,20 @@ impl Gen<'_> {
     pub(super) fn ready_helpers(&mut self) {
         let module = self.module;
         let plan = &module.host;
-        for (&work, activation) in &plan.work_activation {
+        for (work, activation) in plan.activations() {
             if self.state_dispatch.contains(work) {
                 continue;
             }
             let name = format!("recs_activate_{work}");
             self.func(&name, VOID, &[], 0);
-            self.define(&name, &[], |g| {
+            self.define(&name, |g, []| {
                 if g.hooks().activation == Some(work) {
                     g.runtime("recs_test_count", VOID, &[]);
                     g.call("recs_test_count", &[]);
                 }
                 let active = g.emit_activation(activation);
                 g.set(&format!("recs_active_{work}"), active);
-                if plan.ready_slots.contains_key(&work) && !plan.handlers.contains_key(&work) {
+                if plan.works[work].slot.is_some() && !plan.works[work].handler.is_some() {
                     let pending = g.pending_reaction(work);
                     let ready = g.band(active, pending);
                     g.if_else(
@@ -197,8 +192,8 @@ impl Gen<'_> {
 
     pub(super) fn initialize_ready(&mut self) {
         let module = self.module;
-        for work in module.host.work_activation.keys() {
-            if !self.state_dispatch.contains(*work) {
+        for (work, _) in module.host.activations() {
+            if !self.state_dispatch.contains(work) {
                 self.call(&format!("recs_activate_{work}"), &[]);
             }
         }
@@ -206,19 +201,19 @@ impl Gen<'_> {
 
     pub(super) fn pending_reaction(&mut self, work: usize) -> V {
         let module = self.module;
-        if module.host.row_reactions.contains_key(&work) {
+        if module.host.works[work].rows.is_some() {
             let rows = self.get(&format!("recs_pending_rows_{work}"));
             return self.ne(rows, self.zero(rows.t));
         }
         let mut any = self.bool(false);
-        for group in &module.host.reactions[&work] {
+        for group in module.host.works[work].reaction.as_ref().unwrap() {
             let eligible = self.get(&format!("recs_eligible_{group}"));
             any = self.bor(any, eligible);
         }
         any
     }
 
-    pub(super) fn run_slots(&mut self, slots: Range<u32>) {
+    pub(super) fn run_slots(&mut self, slots: Range<u32>, tick: Option<Tick>) {
         let module = self.module;
         let facts = module.schedule.facts;
         let plan = &module.host;
@@ -248,8 +243,7 @@ impl Gen<'_> {
                 }
                 continue;
             }
-            if matches!(slot, SlotKind::Work(work) if plan.ready_slots.contains_key(&work.index()))
-            {
+            if matches!(slot, SlotKind::Work(work) if plan.works[work.index()].slot.is_some()) {
                 pending.get_or_insert(rank);
                 continue;
             }
@@ -264,7 +258,11 @@ impl Gen<'_> {
             match slot {
                 SlotKind::Work(id) if self.state_dispatch.contains(id.index()) => {}
                 SlotKind::Work(id) => self.invocation(id),
-                SlotKind::CadenceGroup => self.cadence_group(plan.slot_groups[&rank], None),
+                SlotKind::CadenceGroup => self.cadence_group(
+                    plan.slot_groups[&rank],
+                    None,
+                    tick.expect("cadences run in a tick"),
+                ),
             }
         }
         if let Some(first) = pending {
@@ -324,7 +322,7 @@ impl Gen<'_> {
         let end_v = self.size(end.into());
         self.scope(|g| {
             let start = g.call("recs_next_ready", &[g.size(first.into()), end_v]);
-            let rank = g.let_("rank", start);
+            let rank = g.spill(start);
             g.for_(
                 |g| {
                     let r = g.load(rank);
@@ -355,7 +353,7 @@ impl Gen<'_> {
     }
 
     pub(super) fn set_ready(&mut self, work: usize, ready: bool) {
-        let Some(&rank) = self.module.host.ready_slots.get(&work) else {
+        let Some(rank) = self.module.host.works[work].slot else {
             return;
         };
         let index = u64::from(rank / 64);
@@ -400,8 +398,8 @@ impl Gen<'_> {
         let module = self.module;
         let owner = module.host.group_owners[group];
         let plan = &module.host;
-        if !plan.handlers.contains_key(&owner) {
-            if plan.work_activation.contains_key(&owner) {
+        if !plan.works[owner].handler.is_some() {
+            if plan.works[owner].activation.is_some() {
                 let active = self.get(&format!("recs_active_{owner}"));
                 self.if_(active, |g| g.set_ready(owner, true));
             } else {

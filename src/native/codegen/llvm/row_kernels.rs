@@ -10,25 +10,22 @@ impl Gen<'_> {
         let query = self.module.world_use.scans[scan].query_match;
         let name = format!("recs_rows_{}", kernel.work.index());
         self.func(&name, VOID, &[U32, U32, PVOID], 0);
-        self.define(&name, &["first", "end", "match"], |g| {
+        self.define(&name, |g, [first, end, context]| {
             let matched = g.named(&format!("recs_match_{query}"));
             let ty = g.ptr(matched);
-            let pointer = g.cast(g.get("match"), ty);
+            let pointer = g.cast(context, ty);
             let item = g.deref(pointer);
             let table = g.load(g.member(item, "table"));
             let count = g.load(g.arrow(table, "count"));
             g.row_locals(kernel);
             g.bind_archetype_scan(scan, item, table, count);
-            g.run_row_range(kernel, g.get("first"), g.get("end"));
+            g.run_row_range(kernel, first, end);
         });
         let grain = kernel.grain;
         let count = self.get(&format!("recs_matches_{query}_count"));
         self.runtime("recs_parallel_range", VOID, &[PVOID, U32, U32, U32, PVOID]);
-        self.range("match_index", SIZE, self.size(0), count, |g| {
-            let item = g.elem(
-                g.var(&format!("recs_matches_{query}")),
-                g.get("match_index"),
-            );
+        self.range(SIZE, self.size(0), count, |g, match_index| {
+            let item = g.elem(g.var(&format!("recs_matches_{query}")), match_index);
             let table = g.load(g.member(item, "table"));
             let rows = g.load(g.arrow(table, "count"));
             g.profile_kernel_rows(rows);
@@ -75,8 +72,7 @@ impl Gen<'_> {
         for block in &kernel.prelude {
             self.steps(self.module.blocks[block.0].code.clone());
         }
-        self.range("row", U32, first, end, |g| {
-            let row = g.get("row");
+        self.range(U32, first, end, |g, row| {
             g.set(&format!("q{}_row", kernel.scan), row);
             g.bind_scan_row(kernel.scan);
             let mut kept = Vec::new();

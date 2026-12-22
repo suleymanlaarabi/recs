@@ -132,9 +132,6 @@ impl Verify<'_, '_> {
         for (index, &calculation) in facts.dynamic_cycles.iter().enumerate() {
             self.calculation(row("dynamic_cycles", index, None), calculation)?;
         }
-        for (index, &id) in facts.dynamic_feedback.iter().enumerate() {
-            self.work(row("dynamic_feedback", index, None), id)?;
-        }
         for (index, sub) in facts.subscriptions.iter().enumerate() {
             let at = row("subscriptions", index, None);
             self.work(at, sub.consumer)?;

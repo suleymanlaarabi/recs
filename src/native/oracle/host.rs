@@ -10,23 +10,10 @@ pub(super) use reactions::equal;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-struct Emission {
-    reaction: Option<DeclId>,
-    values: Vec<Value>,
-    rows: Vec<Vec<super::world::Row>>,
-}
-
-struct Batch {
-    reaction: Option<DeclId>,
-    values: Rc<[Value]>,
-    rows: Vec<Vec<super::world::Row>>,
-}
-
 struct Request {
     machine: DeclId,
     destination: u32,
     span: Span,
-    rows: Vec<super::world::Row>,
 }
 
 #[derive(Default)]
@@ -39,13 +26,11 @@ pub(super) struct Host {
     pub simulation: u64,
     pub real: u64,
     requests: Vec<Request>,
-    hook_rows: Vec<super::world::Row>,
-    emissions: Vec<(DeclId, Emission)>,
-    queues: HashMap<DeclId, Vec<Rc<Batch>>>,
+    emissions: Vec<(DeclId, Vec<Value>)>,
+    queues: HashMap<DeclId, Vec<Rc<[Value]>>>,
     reactions: reactions::Reactions,
     timers: Vec<cadences::Timer>,
     consumer: Option<DeclId>,
-    reacting: Option<DeclId>,
     traversed: HashSet<QueryId>,
     cursors: HashMap<(DeclId, QueryId), u64>,
     version: u64,
@@ -79,36 +64,21 @@ impl Host {
         self.states[id.index()]
     }
 
-    pub fn request(
-        &mut self,
-        machine: DeclId,
-        destination: u32,
-        span: Span,
-        rows: Vec<super::world::Row>,
-    ) {
+    pub fn request(&mut self, machine: DeclId, destination: u32, span: Span) {
         if self.effective[machine.index()] != destination {
             self.requests.push(Request {
                 machine,
                 destination,
                 span,
-                rows,
             });
         }
     }
 
-    pub fn emit(&mut self, event: DeclId, value: Value, rows: Vec<super::world::Row>) {
-        if let Some((_, batch)) = self.emissions.iter_mut().find(|(id, _)| *id == event) {
-            batch.values.push(value);
-            batch.rows.push(rows);
+    pub fn emit(&mut self, event: DeclId, value: Value) {
+        if let Some((_, values)) = self.emissions.iter_mut().find(|(id, _)| *id == event) {
+            values.push(value);
         } else {
-            self.emissions.push((
-                event,
-                Emission {
-                    reaction: self.reacting,
-                    values: vec![value],
-                    rows: vec![rows],
-                },
-            ));
+            self.emissions.push((event, vec![value]));
         }
     }
 
@@ -304,24 +274,19 @@ impl Machine<'_> {
         ) {
             let batches = self.host.queues.remove(&id).unwrap_or_default();
             for batch in batches {
-                self.host.reacting = batch.reaction;
                 self.host.begin(id);
-                for (value, rows) in batch.values.iter().zip(&batch.rows) {
-                    self.host.hook_rows.clone_from(rows);
+                for value in batch.iter() {
                     self.call(id, vec![Binding::Owned(value.clone())], None)?;
                 }
-                self.host.hook_rows.clear();
                 self.host.acknowledge();
                 self.host.reactions.acknowledge(id);
                 self.publish(module, id)?;
-                self.host.reacting = None;
             }
             return Ok(());
         }
         if !self.host.reactions.eligible(id) {
             return Ok(());
         }
-        self.host.reacting = Some(id);
         self.host.begin(id);
         if !guard || self.hir.declarations[id.index()].query.is_some() || self.guard(id)? {
             self.call(id, Vec::new(), None)?;
@@ -329,7 +294,6 @@ impl Machine<'_> {
         }
         self.host.acknowledge();
         self.publish(module, id)?;
-        self.host.reacting = None;
         Ok(())
     }
 
@@ -364,19 +328,16 @@ impl Machine<'_> {
                     span: requests[0].span,
                 });
             }
-            for request in &requests {
-                self.check_state_feedback(request)?;
-            }
             waves += 1;
             for (&machine, &destination) in &destinations {
                 self.host.effective[machine.index()] = destination;
             }
-            self.run_hooks(module, &destinations, &requests, false)?;
+            self.run_hooks(module, &destinations, false)?;
             for (machine, destination) in &destinations {
                 self.host.states[machine.index()] = *destination;
             }
             self.published(Publication::StateWave);
-            self.run_hooks(module, &destinations, &requests, true)?;
+            self.run_hooks(module, &destinations, true)?;
         }
         Ok(waves != completed)
     }
@@ -385,7 +346,6 @@ impl Machine<'_> {
         &mut self,
         module: &ecs::Module<'_>,
         destinations: &HashMap<DeclId, u32>,
-        requests: &[Request],
         entering: bool,
     ) -> Result<()> {
         let mut routes: Vec<_> = module
@@ -401,16 +361,10 @@ impl Machine<'_> {
             .collect();
         routes.sort_unstable_by_key(|route| route.rank);
         for route in routes {
-            self.host.hook_rows = requests
-                .iter()
-                .filter(|request| request.machine == route.state)
-                .flat_map(|request| request.rows.iter().cloned())
-                .collect();
             self.host.begin(route.hook);
             self.call(route.hook, Vec::new(), None)?;
             self.host.acknowledge();
             self.publish_commands()?;
-            self.host.hook_rows.clear();
             self.published(Publication::Hook(route.hook));
         }
         Ok(())
@@ -425,19 +379,13 @@ impl Machine<'_> {
             emissions.sort_unstable_by_key(|(event, _)| event.index());
             let mut evaluated_guard = false;
             for (event, batch) in emissions {
-                let batch = Rc::new(Batch {
-                    reaction: batch.reaction,
-                    values: batch.values.into(),
-                    rows: batch.rows,
-                });
+                let batch: Rc<[Value]> = batch.into();
                 for &(source, handler) in &module.schedule.facts.event_routes {
                     if source != event {
                         continue;
                     }
                     self.host.begin(handler);
-                    self.host.hook_rows = batch.rows.iter().flatten().cloned().collect();
                     let eligible = self.guard(handler)?;
-                    self.host.hook_rows.clear();
                     self.host.acknowledge();
                     evaluated_guard |= self.hir.declarations[handler.index()].condition.is_some();
                     if eligible {
@@ -448,7 +396,7 @@ impl Machine<'_> {
                             .push(batch.clone());
                         self.published(Publication::EventBatch {
                             handler,
-                            values: batch.values.clone(),
+                            values: batch.clone(),
                         });
                     }
                 }

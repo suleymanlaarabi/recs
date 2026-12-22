@@ -154,16 +154,10 @@ Keep [events.ecs](scenes/libs/physique/events.ecs) independent of solver partici
 ## Compiler optimization handoff (2026-12-22)
 
 - **Done.** Parallel row kernels accept guards, branches, effect-free setup, calls and point reads. Legality comes from the system effect analysis and loan checks apply per system (`src/native/execution/row_kernels.rs`, `effects.rs`). Grain follows estimated row cost. Conditional row fields stay in registers so branches become vector selects. Local float accumulations carry `reassoc`. Explain reports the actual reason for each serial system.
-- **Verified.** All workspace tests. Same 200-tick output as `1a80bf7` on the five scenes. A 200,000-row synthetic scene went from 228 to 65 us per tick. Port Soleil has 7 row kernels instead of 0 at unchanged tick time, since its tables are small. The pyramid run time is unchanged.
-- **Rejected by measurement on the scripted pyramid.** Removing every remaining buffer check, removing claims, `contract` on all float arithmetic, and compiling one unsplit module each stayed within run-to-run variation (about 1%, 4 to 5 runs). The guarantees stay.
-- **Open.** `1a80bf7` itself occasionally displaces 1,382 bricks instead of 1,366, so replay is not fully deterministic. Find that race before relying on displaced counts.
-- **Next.** `pickSync` is the largest exclusive cost of the current pyramid (7.8M calls, 1.34 s of profiled time). Update the picking tree on demand, when a ray is cast.
-
-## Compiler simplification handoff (2026-12-22)
-
-- **Done.** One world layout: every table uses the archetype runtime and can migrate. Removed the static and non-migrating modes, system graphs, system fusion, field columns, arithmetic handles, small-scan clones, cardinality scans, sparse row reactions and the unused C runtime. The verifier checks invariants instead of running each planner twice. Per-scan and per-field publication data live in `ScanPlan`, `FieldPlan` and `RowReaction`. Engine functions live in `engine_calls.rs`.
-- **Verified.** All workspace tests. Same 200-tick output as `9be9d08` on the five scenes and nine examples. Scene times are unchanged. The scripted pyramid physics step averages 34.3 ms before and 34.9 ms after over 8 runs each. Without the first pair of each series the gap is 0.4%.
-- **Open.** `feedback.rs` enforces a language rule (a reaction cannot change its own sources) at run time and few programs reach it. Replacing it needs an RFC decision. `Gen` still finds locals by formatted names.
+- **Reactions.** A reaction that can change its own sources is rejected at compile time (`E327`, `semantic/analysis/reactive.rs`). The runtime check, `feedback.rs` and the membership logs are gone.
+- **Codegen.** `WorkPlan` groups the publication data of each work. `Gen::define` and `Gen::range` pass parameters as Rust values. Only variables whose number depends on the program are still found by name: source locals (`l{n}`) and query cursors (`q{n}_row`). Steps are emitted in `codegen/llvm/steps.rs` and verified in `verify/steps.rs`, with one function per larger operation.
+- **Verified.** All workspace tests. Same 200-tick output as `9be9d08` on the five scenes and nine examples. LLVM IR is equivalent on these programs apart from removed loads and dead branches. The scripted pyramid physics step averages 37.6 ms before and 37.5 ms after over 4 runs each.
+- **Open.** Long functions remain: `engine.rs` `ui_types`, `publication.rs` `bind`, `changes.rs` `change_heap`, `archetypes.rs` `archetype_runtime`, `relations.rs` `pair_runtime`.
 
 ## Delivery order and decision criteria
 

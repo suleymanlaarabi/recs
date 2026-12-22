@@ -84,8 +84,7 @@ impl Gen<'_> {
         );
         self.func("recs_row_version", U64, &[pcolumn, U32], attr::INLINE);
 
-        self.define("recs_grow_changes", &["site"], |g| {
-            let site = g.get("site");
+        self.define("recs_grow_changes", |g, [site]| {
             let limit = g.size(i64::MAX as u64 / g.size_of(pending));
             let count = g.get("recs_changes_count");
             let full = g.eq(count, limit);
@@ -117,10 +116,7 @@ impl Gen<'_> {
             g.set("recs_changes_count", next);
         };
 
-        self.define("recs_grow_change_column", &["column", "row", "site"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
-            let site = g.get("site");
+        self.define("recs_grow_change_column", |g, [column, row, site]| {
             let capacity = g.load(g.arrow(column, "capacity"));
             let used = g.convert(capacity, SIZE);
             let row = g.convert(row, SIZE);
@@ -139,10 +135,7 @@ impl Gen<'_> {
             g.memset(tail, 0, bytes);
             g.store(g.arrow(column, "capacity"), next);
         });
-        self.define("recs_mark_change", &["column", "row", "site"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
-            let site = g.get("site");
+        self.define("recs_mark_change", |g, [column, row, site]| {
             let capacity = g.load(g.arrow(column, "capacity"));
             let outside = g.ge(row, capacity);
             g.if_(outside, |g| {
@@ -159,9 +152,7 @@ impl Gen<'_> {
             append(g, column, row, count);
         });
 
-        self.define("recs_row_version", &["column", "row"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
+        self.define("recs_row_version", |g, [column, row]| {
             let capacity = g.load(g.arrow(column, "capacity"));
             let inside = g.lt(row, capacity);
             let version = g.ternary(
@@ -174,9 +165,7 @@ impl Gen<'_> {
             );
             g.ret(Some(version));
         });
-        self.define("recs_changed_since", &["column", "last"], |g| {
-            let column = g.get("column");
-            let last = g.get("last");
+        self.define("recs_changed_since", |g, [column, last]| {
             let changed = {
                 let count = g.load(g.arrow(column, "count"));
                 let some = g.ne(count, g.u32(0));
@@ -190,9 +179,7 @@ impl Gen<'_> {
             };
             g.ret(Some(changed));
         });
-        self.define("recs_sparse_window", &["column", "rows"], |g| {
-            let column = g.get("column");
-            let rows = g.get("rows");
+        self.define("recs_sparse_window", |g, [column, rows]| {
             let recent = g.load(g.arrow(column, "recent_version"));
             let version = g.get("recs_change_version");
             let stale = g.ne(recent, version);
@@ -265,20 +252,15 @@ impl Gen<'_> {
             let rows = g.load(g.arrow(column, "rows"));
             g.load(g.member(g.index(rows, row), "version"))
         };
-        self.define("recs_heap_write", &["column", "at", "row"], |g| {
-            let column = g.get("column");
-            let at = g.get("at");
-            let row = g.get("row");
+        self.define("recs_heap_write", |g, [column, at, row]| {
             let slot = heap_at(g, column, at);
             g.store(slot, row);
             let rows = g.load(g.arrow(column, "rows"));
             let position = g.add(at, g.u32(1));
             g.store(g.member(g.index(rows, row), "position"), position);
         });
-        self.define("recs_heap_up", &["column", "at", "row"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
-            let at = g.var("at");
+        self.define("recs_heap_up", |g, [column, at, row]| {
+            let at = g.spill(at);
             let version = version_of(g, column, row);
             g.while_(
                 |g| {
@@ -300,10 +282,8 @@ impl Gen<'_> {
             let a = g.load(at);
             g.call("recs_heap_write", &[column, a, row]);
         });
-        self.define("recs_heap_down", &["column", "at", "row"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
-            let at = g.var("at");
+        self.define("recs_heap_down", |g, [column, at, row]| {
+            let at = g.spill(at);
             let version = version_of(g, column, row);
             g.while_(
                 |g| {
@@ -316,7 +296,7 @@ impl Gen<'_> {
                     let a = g.load(at);
                     let twice = g.mul(a, g.u32(2));
                     let first = g.add(twice, g.u32(1));
-                    let child = g.let_("child", first);
+                    let child = g.spill(first);
                     let right = g.add(first, g.u32(1));
                     let count = g.load(g.arrow(column, "count"));
                     let exists = g.lt(right, count);
@@ -342,9 +322,7 @@ impl Gen<'_> {
             let a = g.load(at);
             g.call("recs_heap_write", &[column, a, row]);
         });
-        self.define("recs_grow_change_heap", &["column", "site"], |g| {
-            let column = g.get("column");
-            let site = g.get("site");
+        self.define("recs_grow_change_heap", |g, [column, site]| {
             let count = g.load(g.arrow(column, "count"));
             let full = g.eq(count, g.u32(u32::MAX.into()));
             g.if_(full, |g| g.storage_error(site));
@@ -360,54 +338,43 @@ impl Gen<'_> {
             g.grow(heap, g.null(PVOID), count, next, site);
             g.store(g.arrow(column, "heap_capacity"), g.convert(next, U32));
         });
-        self.define(
-            "recs_heap_version",
-            &["column", "row", "version", "site"],
-            |g| {
-                let column = g.get("column");
-                let row = g.get("row");
-                let version = g.get("version");
-                let site = g.get("site");
-                let rows = g.load(g.arrow(column, "rows"));
-                let cell = g.index(rows, row);
-                let recent_version = g.arrow(column, "recent_version");
+        self.define("recs_heap_version", |g, [column, row, version, site]| {
+            let rows = g.load(g.arrow(column, "rows"));
+            let cell = g.index(rows, row);
+            let recent_version = g.arrow(column, "recent_version");
+            let current = g.load(recent_version);
+            let fresh = g.ge(version, current);
+            let had = g.load(g.member(cell, "version"));
+            let differs = g.ne(had, version);
+            let counted = g.band(fresh, differs);
+            g.if_(counted, |g| {
                 let current = g.load(recent_version);
-                let fresh = g.ge(version, current);
-                let had = g.load(g.member(cell, "version"));
-                let differs = g.ne(had, version);
-                let counted = g.band(fresh, differs);
-                g.if_(counted, |g| {
-                    let current = g.load(recent_version);
-                    let other = g.ne(current, version);
-                    g.if_(other, |g| {
-                        g.store(recent_version, version);
-                        g.store(g.arrow(column, "recent"), g.u32(0));
-                    });
-                    g.inc(g.arrow(column, "recent"));
+                let other = g.ne(current, version);
+                g.if_(other, |g| {
+                    g.store(recent_version, version);
+                    g.store(g.arrow(column, "recent"), g.u32(0));
                 });
-                g.store(g.member(cell, "version"), version);
-                let position = g.load(g.member(cell, "position"));
-                let at = g.let_("at", position);
-                let absent = g.eq(position, g.u32(0));
-                g.if_(absent, |g| {
-                    let count = g.load(g.arrow(column, "count"));
-                    let capacity = g.load(g.arrow(column, "heap_capacity"));
-                    let full = g.eq(count, capacity);
-                    g.if_(full, |g| {
-                        g.call("recs_grow_change_heap", &[column, site]);
-                    });
-                    let next = g.inc(g.arrow(column, "count"));
-                    g.store(at, next);
+                g.inc(g.arrow(column, "recent"));
+            });
+            g.store(g.member(cell, "version"), version);
+            let position = g.load(g.member(cell, "position"));
+            let at = g.spill(position);
+            let absent = g.eq(position, g.u32(0));
+            g.if_(absent, |g| {
+                let count = g.load(g.arrow(column, "count"));
+                let capacity = g.load(g.arrow(column, "heap_capacity"));
+                let full = g.eq(count, capacity);
+                g.if_(full, |g| {
+                    g.call("recs_grow_change_heap", &[column, site]);
                 });
-                let a = g.load(at);
-                let a = g.sub(a, g.u32(1));
-                g.call("recs_heap_up", &[column, a, row]);
-            },
-        );
-        self.define("recs_erase_heap_row", &["column", "row", "last"], |g| {
-            let column = g.get("column");
-            let row = g.get("row");
-            let last = g.get("last");
+                let next = g.inc(g.arrow(column, "count"));
+                g.store(at, next);
+            });
+            let a = g.load(at);
+            let a = g.sub(a, g.u32(1));
+            g.call("recs_heap_up", &[column, a, row]);
+        });
+        self.define("recs_erase_heap_row", |g, [column, row, last]| {
             let capacity = g.load(g.arrow(column, "capacity"));
             let outside = g.ge(row, capacity);
             g.if_(outside, |g| g.ret(None));
@@ -476,14 +443,7 @@ impl Gen<'_> {
         });
         self.define(
             "recs_transfer_heap_row",
-            &["target", "to", "source", "from", "last", "site"],
-            |g| {
-                let target = g.get("target");
-                let to = g.get("to");
-                let source = g.get("source");
-                let from = g.get("from");
-                let last = g.get("last");
-                let site = g.get("site");
+            |g, [target, to, source, from, last, site]| {
                 let capacity = g.load(g.arrow(source, "capacity"));
                 let inside = g.lt(from, capacity);
                 g.if_(inside, |g| {
@@ -519,10 +479,8 @@ impl Gen<'_> {
                 g.call("recs_erase_heap_row", &[source, from, last]);
             },
         );
-        self.define("recs_next_heap_change", &["column", "at", "last"], |g| {
-            let column = g.get("column");
-            let at = g.var("at");
-            let last = g.get("last");
+        self.define("recs_next_heap_change", |g, [column, at, last]| {
+            let at = g.spill(at);
             let count = g.load(g.arrow(column, "count"));
             let a = g.load(at);
             let half = g.div(count, g.u32(2));
@@ -569,8 +527,7 @@ impl Gen<'_> {
             );
             g.ret(Some(g.u32(u32::MAX.into())));
         });
-        self.define("recs_drop_change_heap", &["column"], |g| {
-            let column = g.get("column");
+        self.define("recs_drop_change_heap", |g, [column]| {
             let rows = g.load(g.arrow(column, "rows"));
             let image = g.load(g.arrow(column, "image"));
             let owned = g.ne(rows, image);
@@ -585,9 +542,9 @@ impl Gen<'_> {
     }
 
     fn publish_changes_function(&mut self) {
-        self.define("recs_publish_changes", &[], |g| {
+        self.define("recs_publish_changes", |g, []| {
             let count = g.get("recs_changes_count");
-            let first = g.let_("first", g.size(0));
+            let first = g.spill(g.size(0));
             let changes = g.get("recs_changes");
             g.while_(
                 |g| {
@@ -616,9 +573,8 @@ impl Gen<'_> {
             let place = g.cstr("change tracking");
             g.fail_at(overflow, "R017", "change version overflow", place);
             let version = g.inc(g.g("recs_change_version"));
-            let published = (g.profile.is_some()).then(|| g.let_("profile_changes", g.size(0)));
-            g.range("i", SIZE, f, count, |g| {
-                let i = g.get("i");
+            let published = (g.profile.is_some()).then(|| g.spill(g.size(0)));
+            g.range(SIZE, f, count, |g, i| {
                 let change = g.index(changes, i);
                 let column = g.load(g.member(change, "column"));
                 let none = g.eq(column, g.null(column.t));
@@ -675,11 +631,10 @@ impl Gen<'_> {
             &[PVOID, SIZE, U32, PCHAR],
             attr::INLINE,
         );
-        self.define("recs_change_address_after", &["address"], |g| {
-            let address = g.get("address");
-            let low = g.let_("low", g.size(0));
+        self.define("recs_change_address_after", |g, [address]| {
+            let low = g.spill(g.size(0));
             let count = g.get("recs_change_range_count");
-            let high = g.let_("high", count);
+            let high = g.spill(count);
             let ranges = g.get("recs_change_ranges");
             g.while_(
                 |g| {
@@ -708,8 +663,7 @@ impl Gen<'_> {
             let l = g.load(low);
             g.ret(Some(l));
         });
-        self.define("recs_remove_change_address", &["base"], |g| {
-            let base = g.get("base");
+        self.define("recs_remove_change_address", |g, [base]| {
             let after = g.call("recs_change_address_after", &[base]);
             let count = g.dec(g.g("recs_change_range_count"));
             let start = g.sub(after, g.size(1));
@@ -724,11 +678,8 @@ impl Gen<'_> {
         });
         self.define(
             "recs_add_change_address",
-            &["base", "bytes", "versions", "resource", "site"],
-            |g| {
-                let base = g.get("base");
+            |g, [base, size, versions, resource, site]| {
                 let key = g.cast(base, U64);
-                let site = g.get("site");
                 let at = g.call("recs_change_address_after", &[key]);
                 let count = g.get("recs_change_range_count");
                 let capacity = g.get("recs_change_range_capacity");
@@ -753,11 +704,8 @@ impl Gen<'_> {
                 let bytes = g.mul(moved, g.size(g.size_of(range)));
                 g.memmove(to, from_pointer, bytes);
                 g.store(g.member(from, "base"), key);
-                let size = g.get("bytes");
                 g.store(g.member(from, "bytes"), size);
-                let versions = g.get("versions");
                 g.store(g.member(from, "versions"), versions);
-                let resource = g.get("resource");
                 g.store(g.member(from, "resource"), resource);
                 let next = g.add(count, g.size(1));
                 g.set("recs_change_range_count", next);
@@ -765,9 +713,7 @@ impl Gen<'_> {
         );
         self.define(
             "recs_mark_change_address",
-            &["address", "stride", "resource", "site"],
-            |g| {
-                let address = g.get("address");
+            |g, [address, stride, resource, site]| {
                 let key = g.cast(address, U64);
                 let after = g.call("recs_change_address_after", &[key]);
                 let some = g.ne(after, g.size(0));
@@ -780,15 +726,12 @@ impl Gen<'_> {
                     let bytes = g.load(g.member(range, "bytes"));
                     let inside = g.lt(offset, bytes);
                     let owner = g.load(g.member(range, "resource"));
-                    let resource = g.get("resource");
                     let same = g.eq(owner, resource);
                     let hit = g.band(inside, same);
                     g.if_(hit, |g| {
                         let versions = g.load(g.member(range, "versions"));
-                        let stride = g.get("stride");
                         let row = g.div(offset, stride);
                         let row = g.convert(row, U32);
-                        let site = g.get("site");
                         g.call("recs_mark_change", &[versions, row, site]);
                     });
                 });
@@ -836,8 +779,8 @@ impl Gen<'_> {
         let cursor = self.named("recs_change_cursor");
         let pcursor = self.ptr(cursor);
         let mut queries = BTreeSet::new();
-        for (&work, required) in &plan.change_queries {
-            for &query in required {
+        for (work, plan) in plan.works.iter().enumerate() {
+            for &query in &plan.change_queries {
                 queries.insert(query);
                 self.global(&format!("recs_window_{work}_{query}"), cursor, None);
             }
@@ -875,9 +818,7 @@ impl Gen<'_> {
             let stride = self.size_of(record).max(1);
             let name = format!("recs_touch_{resource}");
             self.func(&name, VOID, &[PVOID, PCHAR], attr::INLINE);
-            self.define(&name, &["address", "site"], |g| {
-                let address = g.get("address");
-                let site = g.get("site");
+            self.define(&name, |g, [address, site]| {
                 let stride = g.size(stride);
                 let resource = g.u32(resource as u64);
                 g.call(
@@ -898,9 +839,7 @@ impl Gen<'_> {
             let stride = self.size_of(record).max(1);
             let name = format!("recs_touch_{resource}");
             self.func(&name, VOID, &[PVOID, PCHAR], attr::INLINE);
-            self.define(&name, &["address", "site"], |g| {
-                let address = g.get("address");
-                let site = g.get("site");
+            self.define(&name, |g, [address, site]| {
                 let key = g.cast(address, U64);
                 let values = g.get(&format!("r{resource}_values"));
                 let base = g.cast(values, U64);
@@ -1001,38 +940,27 @@ impl Gen<'_> {
 
     pub(super) fn begin_changes(&mut self, work: DeclId) {
         let module = self.module;
-        if !module.host.feedback.is_empty() {
-            let reacting = self.get("recs_reacting");
-            let reacting = self.ne(reacting, self.u32(0));
-            self.if_(reacting, |g| {
-                let bindings = g.g("recs_write_bindings");
-                g.store(g.member(bindings, "membership_count"), g.size(0));
-            });
-        }
+
         let work = work.index();
-        if let Some(queries) = module.host.change_queries.get(&work) {
-            for query in queries {
-                let window = self.g(&format!("recs_window_{work}_{query}"));
-                let window = self.addr(window);
-                self.set(&format!("recs_cursor_{query}"), window);
-            }
+        for query in &module.host.works[work].change_queries {
+            let window = self.g(&format!("recs_window_{work}_{query}"));
+            let window = self.addr(window);
+            self.set(&format!("recs_cursor_{query}"), window);
         }
     }
 
     pub(super) fn ack_changes(&mut self, work: DeclId) {
         let module = self.module;
         let work = work.index();
-        if let Some(queries) = module.host.change_queries.get(&work) {
-            for query in queries {
-                let cursor = self.g(&format!("recs_window_{work}_{query}"));
-                let traversed = self.load(self.member(cursor, "traversed"));
-                self.if_(traversed, |g| {
-                    let version = g.get("recs_change_version");
-                    g.store(g.member(cursor, "last"), version);
-                    g.store(g.member(cursor, "seen"), g.bool(true));
-                    g.store(g.member(cursor, "traversed"), g.bool(false));
-                });
-            }
+        for query in &module.host.works[work].change_queries {
+            let cursor = self.g(&format!("recs_window_{work}_{query}"));
+            let traversed = self.load(self.member(cursor, "traversed"));
+            self.if_(traversed, |g| {
+                let version = g.get("recs_change_version");
+                g.store(g.member(cursor, "last"), version);
+                g.store(g.member(cursor, "seen"), g.bool(true));
+                g.store(g.member(cursor, "traversed"), g.bool(false));
+            });
         }
     }
 

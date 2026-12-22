@@ -1081,7 +1081,24 @@ impl Hir {
         self.engine.as_ref()?.primary_keys.get(name).copied()
     }
 
-    #[cfg(feature = "native")]
+    /// Whether a spawn at `site` creates an entity with this component or relation.
+    pub(crate) fn spawns_component(
+        &self,
+        prefab: Option<DeclId>,
+        site: Site,
+        component: DeclId,
+    ) -> bool {
+        self.spawn_template(prefab).iter().any(|entry| {
+            let (StaticKey::Component(key) | StaticKey::Pair(key, _)) = entry.key;
+            key == component
+        }) || matches!(site, Site::Value(value) if
+        matches!(&self.values[value.index()].operation, Operation::Spawn(_, entries) if
+            self.entries[entries.start as usize..entries.end as usize].iter().any(|entry| {
+                let (Key::Component(key) | Key::Pair { relation: key, .. }) = entry.key;
+                key == component
+            })))
+    }
+
     pub(crate) fn spawn_template(&self, prefab: Option<DeclId>) -> &[InitialEntry] {
         let Some(prefab) = prefab else { return &[] };
         let entries = &self.declarations[prefab.index()].initial_entries;

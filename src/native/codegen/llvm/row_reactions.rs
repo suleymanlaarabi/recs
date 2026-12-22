@@ -30,8 +30,8 @@ impl Gen<'_> {
         let m = self.module;
         let name = format!("recs_row_write_owner_{resource}");
         self.func(&name, notice, &[PVOID], attr::INLINE);
-        self.define(&name, &["address"], |g| {
-            let address = g.cast(g.get("address"), SIZE);
+        self.define(&name, |g, [address]| {
+            let address = g.cast(address, SIZE);
             let probe = |g: &mut Self, base: V, count: V, entities: Option<L>| {
                 let offset = g.sub(address, g.cast(base, SIZE));
                 let extent = g.mul(stride, g.cast(count, SIZE));
@@ -62,8 +62,8 @@ impl Gen<'_> {
                 } else {
                     g.u32(m.world.tables.len() as u64)
                 };
-                g.range("i", U32, g.u32(0), n, |g| {
-                    let t = g.table_at(g.get("i"));
+                g.range(U32, g.u32(0), n, |g, i| {
+                    let t = g.table_at(i);
                     let col = g.call("recs_key_index", &[t, g.u32(resource as u64)]);
                     g.if_(g.eq(col, g.u32(u32::MAX as u64)), |g| g.cont());
                     let entry = g.entry_at(t, col);
@@ -112,9 +112,8 @@ impl Gen<'_> {
         for group in self
             .module
             .host
-            .row_reactions
-            .values()
-            .flat_map(|r| &r.groups)
+            .row_reactions()
+            .flat_map(|(_, r)| &r.groups)
         {
             for (i, s) in group.sources.iter().enumerate() {
                 if let RowSourceRoot::Local(l) = s.root
@@ -149,24 +148,22 @@ impl Gen<'_> {
                 self.row_write_owner(key, notice);
             }
         }
-        if h.row_reactions.is_empty() {
+        if !h.has_row_reactions() {
             return;
         }
         self.global("recs_rows_dirty", BOOL, Some(self.u8(1).v));
         self.global("recs_observation_epoch", U64, None);
         self.func("recs_observe_rows_now", VOID, &[], 0);
-        for (&work, reaction) in &h.row_reactions {
+        for (work, reaction) in h.row_reactions() {
             let groups = &reaction.groups;
             let scan = m.functions[work].as_ref().unwrap().scans.start;
             let pairs = row_pairs(&m.scans[scan]).count();
-            let indexed = h.row_reactions[&work].indexed;
+            let indexed = h.works[work].rows.as_ref().unwrap().indexed;
             let mut fields = vec![("entity".to_string(), U64), ("seen".into(), U64)];
             if pairs > 0 || indexed {
                 fields.push(("targets".into(), self.array(U64, pairs.max(1) as u64)));
             }
-            if h.feedback.contains(&work) {
-                fields.push(("reads".into(), self.named("recs_read_log")));
-            }
+
             for group in groups {
                 let id = group.index;
                 fields.push((format!("pending_{id}"), BOOL));
@@ -253,7 +250,7 @@ impl Gen<'_> {
         };
         let rehash = format!("recs_rehash_rows_{work}");
         self.func(&rehash, VOID, &[], attr::COLD | attr::NOINLINE);
-        self.define(&rehash, &[], |g| {
+        self.define(&rehash, |g, []| {
             let old = g.load(cap);
             let quarter = g.div(old, g.size(4));
             let twice = g.mul(old, g.size(2));
@@ -269,13 +266,13 @@ impl Gen<'_> {
             g.if_(g.not(data), fail);
             let next = g.cast(data, rows.t);
             let mask = g.sub(n, g.size(1));
-            g.range("j", SIZE, g.size(0), old, |g| {
-                let row = g.elem(rows, g.get("j"));
+            g.range(SIZE, g.size(0), old, |g, j| {
+                let row = g.elem(rows, j);
                 let e = g.load(g.member(row, "entity"));
                 g.if_(g.not(e), |g| g.cont());
                 let keys = g.addr(g.member(row, "targets"));
                 let hash = g.row_bucket(e, keys, width, mask);
-                let i = g.let_("bucket", hash);
+                let i = g.spill(hash);
                 g.while_(
                     |g| g.truth(g.load(g.member(g.index(next, g.load(i)), "entity"))),
                     |g| advance(g, i, mask),
@@ -289,10 +286,9 @@ impl Gen<'_> {
         });
         let name = format!("recs_find_row_observation_{work}");
         self.func(&name, rows.t, &[U64, targets, BOOL], 0);
-        self.define(&name, &["entity", "targets", "insert"], |g| {
+        self.define(&name, |g, [entity, targets, insert]| {
             let old = g.load(cap);
             let half = g.div(old, g.size(2));
-            let insert = g.get("insert");
             let full = g.band(insert, g.ge(g.load(used), half));
             g.if_(full, |g| {
                 g.call(&rehash, &[]);
@@ -301,11 +297,10 @@ impl Gen<'_> {
             let missing = |g: &mut Self| g.ret(Some(g.null(rows.t)));
             g.if_(g.not(n), missing);
             let mask = g.sub(n, g.size(1));
-            let entity = g.get("entity");
-            let keys = g.get("targets");
+            let keys = targets;
             let hash = g.row_bucket(entity, keys, width, mask);
-            let i = g.let_("i", hash);
-            let reuse = g.let_("reuse", g.null(rows.t));
+            let i = g.spill(hash);
+            let reuse = g.spill(g.null(rows.t));
             g.while_(
                 |g| g.bool(true),
                 |g| {
@@ -349,7 +344,7 @@ impl Gen<'_> {
     pub(super) fn acknowledge_row_reaction(&mut self, scan: usize) {
         if let Some(work) = self.module.host.scans[scan].reaction {
             let row = self.get("recs_observed_row");
-            for group in &self.module.host.row_reactions[&work].groups {
+            for group in &self.module.host.works[work].rows.as_ref().unwrap().groups {
                 self.store(
                     self.arrow(row, &format!("pending_{}", group.index)),
                     self.bool(false),
@@ -360,11 +355,11 @@ impl Gen<'_> {
     }
 
     pub(super) fn update_row_reaction_ready(&mut self, work: usize) {
-        if !self.module.host.ready_slots.contains_key(&work) {
+        if !self.module.host.works[work].slot.is_some() {
             return;
         }
         let mut active = self.truth(self.get(&format!("recs_pending_rows_{work}")));
-        if self.module.host.work_activation.contains_key(&work) {
+        if self.module.host.works[work].activation.is_some() {
             active = self.band(active, self.get(&format!("recs_active_{work}")));
         }
         self.if_else(
@@ -374,7 +369,7 @@ impl Gen<'_> {
         );
     }
     pub(super) fn publish_row_observations(&mut self) {
-        if !self.module.host.row_reactions.is_empty() {
+        if self.module.host.has_row_reactions() {
             self.if_(self.get("recs_rows_dirty"), |g| {
                 g.call("recs_observe_rows_now", &[]);
             });
@@ -385,9 +380,8 @@ impl Gen<'_> {
         for group in self
             .module
             .host
-            .row_reactions
-            .values()
-            .flat_map(|r| &r.groups)
+            .row_reactions()
+            .flat_map(|(_, r)| &r.groups)
         {
             for (i, s) in group.sources.iter().enumerate() {
                 let id = group.index;
@@ -415,23 +409,22 @@ impl Gen<'_> {
     pub(super) fn drop_row_reactions(&mut self) {
         self.row_logs(false, true);
         let m = self.module;
-        for (&work, reaction) in &m.host.row_reactions {
+        for (work, reaction) in m.host.row_reactions() {
             let groups = &reaction.groups;
             let rows = self.g(&format!("recs_observations_{work}"));
-            if m.host.feedback.contains(&work)
-                || groups
-                    .iter()
-                    .flat_map(|group| &group.sources)
-                    .any(|s| m.layouts.get(s.ty).owned)
+            if groups
+                .iter()
+                .flat_map(|group| &group.sources)
+                .any(|s| m.layouts.get(s.ty).owned)
             {
                 let cap = self.get(&format!("recs_observations_capacity_{work}"));
-                self.range("i", SIZE, self.size(0), cap, |g| {
-                    let p = g.addr(g.elem(rows, g.get("i")));
+                self.range(SIZE, self.size(0), cap, |g, i| {
+                    let p = g.addr(g.elem(rows, i));
                     g.call(&format!("recs_clear_observation_{work}"), &[p]);
                 });
             }
             let ptr = self.load(rows);
-            if m.host.row_reactions[&work].indexed {
+            if m.host.works[work].rows.as_ref().unwrap().indexed {
                 self.call("free", &[ptr]);
             } else if m.commands.has_spawn() {
                 let image = self.addr(self.g(&format!("recs_observations_image_{work}")));
@@ -444,22 +437,19 @@ impl Gen<'_> {
     pub(super) fn row_reaction_helpers(&mut self) {
         let m = self.module;
         let h = &m.host;
-        if h.row_reactions.is_empty() {
+        if !h.has_row_reactions() {
             return;
         }
-        for (&work, reaction) in &h.row_reactions {
+        for (work, reaction) in h.row_reactions() {
             let groups = &reaction.groups;
-            self.define(&format!("recs_clear_observation_{work}"), &["p"], |g| {
-                let row = g.deref(g.get("p"));
+            self.define(&format!("recs_clear_observation_{work}"), |g, [p]| {
+                let row = g.deref(p);
                 for group in groups {
                     for (i, s) in group.sources.iter().enumerate() {
                         g.drop_value(s.ty, g.member(row, &format!("value_{}_{i}", group.index)));
                     }
                 }
-                if h.feedback.contains(&work) {
-                    let log = g.addr(g.member(row, "reads"));
-                    g.call("recs_drop_reads", &[log]);
-                }
+
                 g.store(row, g.zero(row.t));
             });
         }
@@ -481,7 +471,7 @@ impl Gen<'_> {
             } else {
                 "recs_observe_rows_now"
             };
-            self.define(name, &[], |g| {
+            self.define(name, |g, []| {
                 if !bindings.is_empty() {
                     g.set("recs_bindings_dirty", g.bool(!ui));
                 }
@@ -500,14 +490,14 @@ impl Gen<'_> {
                 if !ui {
                     g.row_logs(true, false);
                 }
-                for (&work, reaction) in &h.row_reactions {
+                for (work, reaction) in h.row_reactions() {
                     let groups = &reaction.groups;
                     if bindings.contains(&work) != ui {
                         continue;
                     }
                     let f = format!("f{work}");
 
-                    let indexed = h.row_reactions[&work].indexed;
+                    let indexed = h.works[work].rows.as_ref().unwrap().indexed;
                     let rows = g.g(&format!("recs_observations_{work}"));
                     let cap = g.g(&format!("recs_observations_capacity_{work}"));
                     let slots = g.cast(g.get("recs_slot_count"), SIZE);
@@ -530,8 +520,8 @@ impl Gen<'_> {
                     let count = g.g(&format!("recs_pending_rows_{work}"));
                     g.store(count, g.size(0));
                     let n = if indexed { g.load(cap) } else { slots };
-                    g.range("i", SIZE, g.size(0), n, |g| {
-                        let row = g.elem(rows, g.get("i"));
+                    g.range(SIZE, g.size(0), n, |g, i| {
+                        let row = g.elem(rows, i);
                         g.if_(g.not(g.load(g.member(row, "entity"))), |g| g.cont());
                         let seen = g.member(row, "seen");
                         g.if_(g.ne(g.load(seen), g.load(epoch)), |g| {
@@ -562,9 +552,8 @@ impl Gen<'_> {
         let Some(work) = h.scans[scan].reaction else {
             return;
         };
-        let groups = &h.row_reactions[&work].groups;
+        let groups = &h.works[work].rows.as_ref().unwrap().groups;
         let sparse = false;
-        let feedback = h.feedback.contains(&work);
         let plan = &m.scans[scan];
         let observe = self.get("recs_observe_rows");
         let entity = if plan.pair_driver {
@@ -577,7 +566,7 @@ impl Gen<'_> {
                 self.get(&format!("q{scan}_row")),
             ))
         };
-        let indexed = h.row_reactions[&work].indexed;
+        let indexed = h.works[work].rows.as_ref().unwrap().indexed;
         let mut targets = Vec::new();
         for term in row_pairs(plan) {
             let p = self.get(&format!("q{scan}_p{}", term.index));
@@ -609,7 +598,6 @@ impl Gen<'_> {
         };
         self.let_("recs_observed_row", ptr);
         let row = self.deref(ptr);
-        let reads = feedback.then(|| self.addr(self.member(row, "reads")));
         self.if_(observe, |g| {
             let was = sparse.then(|| g.row_pending(row, groups));
             let owner = g.member(row, "entity");
@@ -628,10 +616,6 @@ impl Gen<'_> {
                 g.store(g.elem(g.member(row, "targets"), g.size(i as u64)), t);
             }
             g.store(g.member(row, "seen"), g.get("recs_observation_epoch"));
-            if let Some(log) = reads {
-                g.call("recs_begin_reads", &[log]);
-                g.set("recs_active_reads", log);
-            }
             for group in groups {
                 let id = group.index;
                 let pending = g.member(row, &format!("pending_{id}"));
@@ -643,13 +627,9 @@ impl Gen<'_> {
                 for (i, s) in group.sources.iter().enumerate() {
                     let stored = g.member(row, &format!("value_{id}_{i}"));
                     let ty = s.ty;
-                    let mut capture = false;
                     match s.root {
-                        RowSourceRoot::Global(global) => {
+                        RowSourceRoot::Global(_) => {
                             mark(g, g.get(&format!("recs_row_written_{id}_{i}")));
-                            capture = m.globals[global.index()]
-                                .as_ref()
-                                .is_some_and(|v| v.mutable);
                         }
                         RowSourceRoot::Local(l) => {
                             let mut target = g.u64(0);
@@ -657,30 +637,15 @@ impl Gen<'_> {
                                 plan.bindings.iter().find(|(local, _)| *local == l)
                             {
                                 match *binding {
-                                    Binding::Column(c) if feedback => {
-                                        if m.projections.contains_key(&c.index()) {
-                                            g.call(&format!("recs_find_{}", c.index()), &[entity]);
-                                        } else {
-                                            g.capture_membership(entity, c.index(), target);
-                                        }
-                                    }
                                     Binding::PairData { term, .. } | Binding::PairTarget(term) => {
                                         let pos =
                                             row_pairs(plan).position(|p| p.index == term).unwrap();
                                         target = targets[pos];
-                                        if feedback {
-                                            let pair = row_pairs(plan).nth(pos).unwrap();
-                                            let t = pair.target.map_or(target, |t| {
-                                                g.u64(m.world.location(t).handle())
-                                            });
-                                            g.capture_membership(entity, pair.relation.index(), t);
-                                        }
                                     }
                                     _ => {}
                                 }
                             }
                             if g.row_source_resource(l).is_some() {
-                                capture = true;
                                 let log = g.addr(g.g(&format!("recs_row_writes_{id}_{i}")));
                                 let written = g.call("recs_has_row_notice", &[log, entity, target]);
                                 mark(g, written);
@@ -719,13 +684,7 @@ impl Gen<'_> {
                         for f in &s.fields {
                             input = g.member(input, &format!("m{}", f.index()));
                         }
-                        if feedback && capture {
-                            let p = g.addr(input);
-                            g.call(
-                                "recs_record_read",
-                                &[reads.unwrap(), p, g.size(g.size_of(input.t))],
-                            );
-                        }
+
                         let equal = g.derived_equal(ty, input, stored);
                         g.if_(g.not(equal), |g| {
                             g.store(pending, g.bool(true));
@@ -758,10 +717,6 @@ impl Gen<'_> {
                     }
                 }
             }
-            if let Some(log) = reads {
-                g.set("recs_active_reads", g.null(log.t));
-                g.call("recs_finish_reads", &[log]);
-            }
             if let Some(was) = was {
                 let pending = g.row_pending(row, groups);
                 let newly = g.band(g.not(was), pending);
@@ -776,8 +731,5 @@ impl Gen<'_> {
         });
         let pending = self.row_pending(row, groups);
         self.goto_if(self.not(pending), repeat);
-        if let Some(log) = reads {
-            self.set("recs_feedback_row", log);
-        }
     }
 }

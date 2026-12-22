@@ -249,7 +249,7 @@ pub(super) fn row_effects(
     let h = &m.host;
     let work = DeclId::from_index(id);
     if f.blocks.is_empty()
-        || h.change_queries.contains_key(&id)
+        || !h.works[id].change_queries.is_empty()
         || m.engine.is_some_and(|e| {
             e.host_work.contains(&Some(work))
                 || e.bindings.iter().any(|b| b.writer == work)

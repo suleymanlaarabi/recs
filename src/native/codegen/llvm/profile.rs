@@ -78,7 +78,7 @@ impl Gen<'_> {
             };
             labels[index as usize] = name;
         }
-        self.define("recs_profile_init", &[], |g| {
+        self.define("recs_profile_init", |g, []| {
             let len = labels.len() as u64;
             let mut labels: Vec<_> = labels.iter().map(|label| g.cstr(label).v).collect();
             let init = g.const_array(PCHAR, &mut labels);

@@ -20,7 +20,7 @@ impl StateDispatch {
     pub fn plan(module: &Module<'_>) -> Self {
         let mut result = Self::default();
         let host = &module.host;
-        if host.work_activation.is_empty() || host.machines.is_empty() {
+        if host.activations().next().is_none() || host.machines.is_empty() {
             return result;
         }
         let facts = module.schedule.facts;
@@ -66,7 +66,7 @@ impl StateDispatch {
     fn case(module: &Module<'_>, id: DeclId) -> Option<(usize, u32, DeclId)> {
         let host = &module.host;
         let index = id.index();
-        let activation = host.work_activation.get(&index)?;
+        let activation = host.works[index].activation.as_ref()?;
         let [
             StateTest::Variant {
                 machine,
@@ -81,8 +81,8 @@ impl StateDispatch {
         // A routed event can run an effectful guard before the next slot.
         if activation.exact
             && host.machines.contains(&machine)
-            && !host.ready_slots.contains_key(&index)
-            && !host.handlers.contains_key(&index)
+            && !host.works[index].slot.is_some()
+            && !host.works[index].handler.is_some()
             && !publication.transitions
             && publication.events.is_empty()
         {

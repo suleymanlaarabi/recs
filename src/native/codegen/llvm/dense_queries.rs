@@ -216,10 +216,10 @@ impl Gen<'_> {
         for plan in self.module.dense_queries.values() {
             for event in plan.events.into_iter().flatten() {
                 let raw = event.index();
-                self.define(&format!("recs_dense_event_{raw}"), &["entity"], |g| {
+                self.define(&format!("recs_dense_event_{raw}"), |g, [entity]| {
                     let ty = g.rty(Type::Record(event));
                     let field = format!("m{}", g.module.records[raw].start);
-                    let value = g.record(ty, &[(&field, g.get("entity"))]);
+                    let value = g.record(ty, &[(&field, entity)]);
                     let site = g.cstr("query membership publication");
                     g.call(&format!("recs_emit_{raw}"), &[value, site]);
                 });
@@ -230,8 +230,8 @@ impl Gen<'_> {
     fn dense_query_predicate(&mut self, id: usize, plan: &DenseQuery) {
         let name = format!("recs_dense_match_{id}");
         self.func(&name, BOOL, &[U64], 0);
-        self.define(&name, &["entity"], |g| {
-            let slot = g.call("recs_live_slot", &[g.get("entity")]);
+        self.define(&name, |g, [entity]| {
+            let slot = g.call("recs_live_slot", &[entity]);
             g.if_(g.eq(slot, g.null(slot.t)), |g| g.ret(Some(g.bool(false))));
             let table = g.load(g.arrow(slot, "table"));
             let known = g.switch(table);

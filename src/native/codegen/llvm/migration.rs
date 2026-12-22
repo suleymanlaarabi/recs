@@ -110,28 +110,29 @@ impl Gen<'_> {
             let Some(m) = m else { continue };
             let name = format!("recs_apply_mutation_{id}");
             self.func(&name, VOID, &[command, slot], attr::INLINE);
-            self.define(&name, &["cmd", "slot"], |g| {
+            self.define(&name, |g, [cmd, slot]| {
+                let cmd = g.spill(cmd);
                 if !m.cached
                     && let [route] = m.routes.as_slice()
                 {
                     if route.bound {
-                        g.bound_mutation(id, m, route);
+                        g.bound_mutation(id, m, route, cmd, slot);
                         return;
                     }
                     let data = g.migration_edge(id, route);
                     let edge = g.addr(data);
                     let table = g.addr(g.g(&format!("recs_table_{}", route.source)));
-                    g.apply_edge(id, m, edge, table);
+                    g.apply_edge(id, m, edge, table, cmd, slot);
                     return;
                 }
-                let tid = g.slot_field("table");
+                let tid = g.follow(slot, "table");
                 let source = g.table_at(tid);
-                let selected = g.local("selected", pedge);
+                let selected = g.temp(pedge);
                 let switch = g.switch(tid);
                 for route in &m.routes {
                     g.case(&switch, route.source as i128);
                     if route.bound {
-                        g.scope(|g| g.bound_mutation(id, m, route));
+                        g.scope(|g| g.bound_mutation(id, m, route, cmd, slot));
                         g.ret(None);
                         continue;
                     }
@@ -160,7 +161,7 @@ impl Gen<'_> {
                                 info,
                                 g.bool(m.add),
                                 addr,
-                                g.cmd("site"),
+                                g.field(cmd, "site"),
                             ],
                         );
                         g.store(last, tid);
@@ -175,42 +176,36 @@ impl Gen<'_> {
                     return;
                 }
                 let edge = g.load(selected);
-                g.apply_edge(id, m, edge, source);
+                g.apply_edge(id, m, edge, source, cmd, slot);
             });
         }
     }
 
-    fn bound_mutation(&mut self, id: usize, m: &Mutation, route: &MutationRoute) {
+    fn bound_mutation(&mut self, id: usize, m: &Mutation, route: &MutationRoute, cmd: L, slot: V) {
         let key = m.component.index();
-        let entity = self.cmd("entity");
-        let site = self.cmd("site");
+        let entity = self.field(cmd, "entity");
+        let site = self.field(cmd, "site");
         let moving = matches!(route.effect, MutationEffect::Migrate { .. });
-        if moving {
-            self.check_feedback_membership(self.bool(true), self.u32(key as u64), self.u64(0));
-        }
-        if m.add && m.stored || m.discard_payload {
-            self.payload_pointer(id);
-        }
+        let payload = (m.add && m.stored || m.discard_payload).then(|| {
+            let payload = self.payload_pointer(id, cmd);
+            self.arrow(payload, &format!("c{key}"))
+        });
         let (table, row) = match &route.effect {
             MutationEffect::Migrate { target, .. } => {
                 let name = format!("recs_typed_migrate_{id}_{}", route.source);
-                let slot = self.get("slot");
                 self.func(&name, U32, &[slot.t, U64, PCHAR], attr::INLINE);
-                self.define(&name, &["slot", "entity", "site"], |g| {
-                    g.typed_migration(m, route)
+                self.define(&name, |g, [slot, entity, site]| {
+                    g.typed_migration(m, route, slot, entity, site)
                 });
                 (*target, self.call(&name, &[slot, entity, site]))
             }
-            MutationEffect::Replace { .. } => (route.source, self.slot_field("row")),
+            MutationEffect::Replace { .. } => (route.source, self.follow(slot, "row")),
             MutationEffect::Unchanged { .. } if m.add && m.tracked && m.has_payload => {
-                (route.source, self.slot_field("row"))
+                (route.source, self.follow(slot, "row"))
             }
             MutationEffect::Unchanged { .. } => {
                 if m.discard_payload {
-                    self.drop_value(
-                        Type::Record(m.component),
-                        self.arrow(self.get("payload"), &format!("c{key}")),
-                    );
+                    self.drop_value(Type::Record(m.component), payload.unwrap());
                 }
                 return;
             }
@@ -219,24 +214,27 @@ impl Gen<'_> {
             self.record_structural_row_write(key, entity, self.u64(0), site);
             let out = self.seed_column(table, m.component, row);
             if !moving {
-                self.check_feedback_replacement(self.bool(true), key, self.u64(0), out);
                 self.drop_value(Type::Record(m.component), out);
             }
-            self.copy(out, self.arrow(self.get("payload"), &format!("c{key}")));
+            self.copy(out, payload.unwrap());
         }
         if m.add && m.tracked && (moving || m.has_payload) {
             let versions = self.addr(self.g(&format!("recs_versions_{table}_{key}")));
             self.call("recs_mark_change", &[versions, row, site]);
         }
         if m.discard_payload {
-            self.drop_value(
-                Type::Record(m.component),
-                self.arrow(self.get("payload"), &format!("c{key}")),
-            );
+            self.drop_value(Type::Record(m.component), payload.unwrap());
         }
     }
 
-    fn typed_migration(&mut self, m: &Mutation, route: &MutationRoute) {
+    fn typed_migration(
+        &mut self,
+        m: &Mutation,
+        route: &MutationRoute,
+        slot: V,
+        entity: V,
+        site: V,
+    ) {
         let MutationEffect::Migrate {
             target,
             moves,
@@ -249,9 +247,7 @@ impl Gen<'_> {
         let source = route.source;
         let src = self.addr(self.g(&format!("recs_table_{source}")));
         let dst = self.addr(self.g(&format!("recs_table_{target}")));
-        let site = self.get("site");
-        let to = self.call("recs_append_row", &[dst, self.get("entity"), site]);
-        let slot = self.get("slot");
+        let to = self.call("recs_append_row", &[dst, entity, site]);
         let from = self.load(self.arrow(slot, "row"));
         if !m.add && m.owned {
             let old = self.seed_column(source, m.component, from);
@@ -306,19 +302,18 @@ impl Gen<'_> {
         self.ret(Some(to));
     }
 
-    fn apply_edge(&mut self, id: usize, m: &Mutation, edge: V, source: V) {
+    fn apply_edge(&mut self, id: usize, m: &Mutation, edge: V, source: V, cmd: L, slot: V) {
         let target = self.load(self.arrow(edge, "target"));
         let changes = self.ne(target, self.null(target.t));
         let key = m.component.index();
         let ty = Type::Record(m.component);
         let col = self.load(self.arrow(edge, "column"));
-        let entity = self.cmd("entity");
-        let site = self.cmd("site");
-        let slot = self.get("slot");
-        self.check_feedback_membership(changes, self.u32(key as u64), self.u64(0));
-        if m.add && m.stored || m.discard_payload {
-            self.payload_pointer(id);
-        }
+        let entity = self.field(cmd, "entity");
+        let site = self.field(cmd, "site");
+        let payload = (m.add && m.stored || m.discard_payload).then(|| {
+            let payload = self.payload_pointer(id, cmd);
+            self.arrow(payload, &format!("c{key}"))
+        });
         if m.add && m.stored {
             self.record_structural_row_write(key, entity, self.u64(0), site);
         }
@@ -342,10 +337,9 @@ impl Gen<'_> {
                 let base = g.cast(g.load(g.arrow(entry, "base")), ptr);
                 let out = g.index(base, row);
                 if replace {
-                    g.check_feedback_replacement(g.bool(true), key, g.u64(0), out);
                     g.drop_value(ty, out);
                 }
-                g.store(out, g.load(g.arrow(g.get("payload"), &format!("c{key}"))));
+                g.store(out, g.load(payload.unwrap()));
             }
             if m.tracked {
                 let versions = g.load(g.arrow(entry, "versions"));
@@ -362,11 +356,10 @@ impl Gen<'_> {
                 g.profile_add(super::profile::MIGRATIONS, g.u64(1));
                 write(g, target, row, false);
             },
-            |g| write(g, source, g.slot_field("row"), true),
+            |g| write(g, source, g.follow(slot, "row"), true),
         );
         if m.discard_payload {
-            let payload = self.arrow(self.get("payload"), &format!("c{key}"));
-            self.drop_value(ty, payload);
+            self.drop_value(ty, payload.unwrap());
         }
     }
 }

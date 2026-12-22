@@ -431,7 +431,6 @@ pub(super) struct FieldPlan {
     pub row: bool,
     /// Reads are logged.
     pub logged: bool,
-    pub feedback: bool,
     /// Structural UI edits cannot change the value.
     pub isolated: bool,
     /// Some reads are excluded from the log.
@@ -445,20 +444,38 @@ pub(super) struct RowReaction {
     pub indexed: bool,
 }
 
+/// How one system, handler or hook runs and publishes.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct WorkPlan {
+    pub timer: Option<Cadence>,
+    /// The states that enable the work.
+    pub activation: Option<Activation>,
+    /// The handled event, its parameter and the handler name.
+    pub handler: Option<(DeclId, LocalId, Span)>,
+    /// Groups of observed sources. Row reactions keep theirs in `rows`.
+    pub reaction: Option<Vec<usize>>,
+    pub rows: Option<RowReaction>,
+    /// The schedule slot of work that waits for an event or a change.
+    pub slot: Option<u32>,
+    /// The declaration of a hook that can start another transition.
+    pub cascade: Option<Span>,
+    pub change_queries: Vec<usize>,
+    pub guard_publishes: bool,
+    pub guard_commands: bool,
+    /// The guard of an event handler has effects to publish.
+    pub event_guard: bool,
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct Plan {
     pub stages: Vec<Stages>,
-    pub guard_publishes: Vec<bool>,
-    pub guard_commands: Vec<bool>,
-    pub event_guard_effects: BTreeSet<usize>,
     pub event_guard_stages: Stages,
     pub initial: Stages,
     pub transition: Stages,
     pub machines: BTreeSet<usize>,
-    pub cascading_hooks: BTreeMap<usize, Span>,
     pub events: BTreeMap<usize, Vec<DeclId>>,
-    pub feedback_events: BTreeSet<usize>,
-    pub handlers: BTreeMap<usize, (DeclId, LocalId, Span)>,
+    /// One entry per declaration.
+    pub works: Vec<WorkPlan>,
     /// One entry per lowered scan.
     pub scans: Vec<ScanPlan>,
     pub projection_fields: BTreeMap<usize, FieldPlan>,
@@ -476,16 +493,12 @@ pub(super) struct Plan {
     pub projection_parameters: BTreeSet<u32>,
     pub projection_arguments: BTreeMap<usize, PlaceId>,
     pub dynamic_derives: BTreeSet<usize>,
-    pub logged_derives: BTreeSet<usize>,
     pub subscription_blocks: BTreeSet<usize>,
     pub subscription_reads: BTreeSet<usize>,
     pub subscription_read_exclusions: BTreeMap<usize, Vec<usize>>,
-    pub feedback_derives: BTreeMap<usize, BTreeSet<usize>>,
-    pub feedback_globals: BTreeMap<usize, BTreeSet<Path>>,
     pub dynamic_read_steps: BTreeSet<usize>,
     pub frame_delta: Stages,
     pub cycle_checks: BTreeSet<usize>,
-    pub timers: BTreeMap<usize, Cadence>,
     pub cadence_groups: Vec<CadenceGroup>,
     pub slot_groups: BTreeMap<u32, usize>,
     pub phase_groups: BTreeMap<usize, usize>,
@@ -494,16 +507,11 @@ pub(super) struct Plan {
     pub time_elapsed: bool,
     pub tick_period: u64,
     pub max_transition_waves: u32,
-    pub reactions: BTreeMap<usize, Vec<usize>>,
-    pub row_reactions: BTreeMap<usize, RowReaction>,
     pub row_observed_resources: BTreeSet<usize>,
     pub row_address_resources: BTreeSet<usize>,
     pub row_observations: BTreeMap<usize, usize>,
     pub group_owners: Vec<usize>,
-    pub ready_slots: BTreeMap<usize, u32>,
-    pub work_activation: BTreeMap<usize, Activation>,
     pub state_work: BTreeMap<usize, Vec<usize>>,
-    pub feedback: BTreeSet<usize>,
     pub changed: BTreeMap<usize, usize>,
     pub versioned_projections: BTreeSet<usize>,
     pub versioned_pairs: BTreeSet<usize>,
@@ -512,7 +520,6 @@ pub(super) struct Plan {
     pub bound_version_writes: BTreeMap<(usize, usize), VersionWrite>,
     pub point_version_locals: BTreeSet<u32>,
     pub point_version_components: BTreeSet<usize>,
-    pub change_queries: BTreeMap<usize, Vec<usize>>,
     pub writes: BTreeMap<usize, Vec<Write>>,
     pub global_groups: BTreeSet<usize>,
 }
@@ -537,13 +544,54 @@ impl Plan {
         !self.no_field(|field| field.scoped)
     }
 
+    fn each<'a, T: 'a>(
+        &'a self,
+        part: impl Fn(&'a WorkPlan) -> Option<&'a T>,
+    ) -> impl Iterator<Item = (usize, &'a T)> {
+        let works = self.works.iter().enumerate();
+        works.filter_map(move |(id, work)| Some((id, part(work)?)))
+    }
+
+    pub fn timers(&self) -> impl Iterator<Item = (usize, &Cadence)> {
+        self.each(|work| work.timer.as_ref())
+    }
+
+    pub fn activations(&self) -> impl Iterator<Item = (usize, &Activation)> {
+        self.each(|work| work.activation.as_ref())
+    }
+
+    pub fn row_reactions(&self) -> impl Iterator<Item = (usize, &RowReaction)> {
+        self.each(|work| work.rows.as_ref())
+    }
+
+    pub fn ready_slots(&self) -> impl Iterator<Item = (usize, u32)> {
+        self.each(|work| work.slot.as_ref())
+            .map(|(id, &slot)| (id, slot))
+    }
+
+    pub fn has_timers(&self) -> bool {
+        self.works.iter().any(|work| work.timer.is_some())
+    }
+
+    pub fn has_row_reactions(&self) -> bool {
+        self.works.iter().any(|work| work.rows.is_some())
+    }
+
+    pub fn has_cascades(&self) -> bool {
+        self.works.iter().any(|work| work.cascade.is_some())
+    }
+
+    pub fn has_event_guards(&self) -> bool {
+        self.works.iter().any(|work| work.event_guard)
+    }
+
     pub fn activation_handles_condition(&self, work: usize) -> bool {
-        self.timers
-            .get(&work)
-            .is_some_and(|timer| timer.activation.exact)
-            || self
-                .work_activation
-                .get(&work)
+        let work = &self.works[work];
+        let timer = work.timer.as_ref().map(|timer| &timer.activation);
+        timer.is_some_and(|activation| activation.exact)
+            || work
+                .activation
+                .as_ref()
                 .is_some_and(|activation| activation.exact)
     }
 
@@ -552,37 +600,6 @@ impl Plan {
             .publication(ecs::WorkId(work))
             .expect("publication owner")
             .0]
-    }
-
-    fn bind_feedback_events(&mut self, hir: &crate::ir::Hir) {
-        let facts = &hir.analysis;
-        let mut pending = self.feedback.iter().copied().collect::<Vec<_>>();
-        let mut seen = BTreeSet::new();
-        while let Some(work) = pending.pop() {
-            if !seen.insert(work) {
-                continue;
-            }
-            for effect in hir.effects(facts.bodies[work].effects.clone()) {
-                match effect.kind {
-                    EffectKind::Emit(event) => {
-                        let event = event.index();
-                        if let Some(handlers) = self.events.get(&event)
-                            && self.feedback_events.insert(event)
-                        {
-                            pending.extend(handlers.iter().map(|handler| handler.index()));
-                        }
-                    }
-                    EffectKind::Transition(state, destination) => {
-                        pending.extend(facts.hook_routes.iter().filter_map(|route| {
-                            (route.state == state
-                                && route.entering == (route.variant == destination))
-                                .then_some(route.hook.index())
-                        }));
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
 
     pub fn bind(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Self {
@@ -597,8 +614,11 @@ impl Plan {
             max_transition_waves: hir.analysis.defaults.max_transition_waves,
             stages: vec![Stages::default(); ecs.schedule.points.len()],
             scans: vec![ScanPlan::default(); module.scans.len()],
-            guard_publishes: vec![false; hir.declarations.len()],
-            guard_commands: vec![false; hir.declarations.len()],
+            works: hir
+                .declarations
+                .iter()
+                .map(|_| WorkPlan::default())
+                .collect(),
             ..Self::default()
         };
         for (index, function) in module.functions.iter().enumerate() {
@@ -634,10 +654,8 @@ impl Plan {
             let Some(Trigger::Event(_, local)) = hir.declarations[handler.index()].trigger else {
                 unreachable!("verified event route");
             };
-            plan.handlers.insert(
-                handler.index(),
-                (event, local, hir.declaration_info[handler.index()].span),
-            );
+            plan.works[handler.index()].handler =
+                Some((event, local, hir.declaration_info[handler.index()].span));
         }
         let mut emitted_events: BTreeSet<_> = module
             .steps
@@ -692,9 +710,9 @@ impl Plan {
                                     engine.bindings.iter().any(|b| b.writer.index() == owner)
                                 })
                             {
-                                plan.row_reactions.entry(owner).or_default().indexed = true;
+                                plan.works[owner].rows.get_or_insert_default().indexed = true;
                             }
-                            plan.reactions.entry(owner).or_default();
+                            plan.works[owner].reaction = Some(Vec::new());
                             let sources = range
                                 .clone()
                                 .map(|operand| {
@@ -737,16 +755,19 @@ impl Plan {
                                     }
                                 })
                                 .collect();
-                            plan.row_reactions
-                                .entry(owner)
-                                .or_default()
+                            plan.works[owner]
+                                .rows
+                                .get_or_insert_default()
                                 .groups
                                 .push(RowGroup { index, sources });
                             continue;
                         }
                         let group = plan.changed.len();
                         plan.changed.insert(id.index(), group);
-                        plan.reactions.entry(owner).or_default().push(group);
+                        plan.works[owner]
+                            .reaction
+                            .get_or_insert_default()
+                            .push(group);
                         plan.group_owners.push(owner);
                         for arg in range.clone() {
                             let source = hir.operands[arg as usize];
@@ -782,10 +803,10 @@ impl Plan {
                 Op::Command { site, out, .. } => {
                     emitted_commands.insert(site);
                     if let Some(guard) = out.and_then(|out| guards[out.0]) {
-                        plan.guard_publishes[guard] = true;
-                        plan.guard_commands[guard] = true;
-                        if plan.handlers.contains_key(&guard) {
-                            plan.event_guard_effects.insert(guard);
+                        plan.works[guard].guard_publishes = true;
+                        plan.works[guard].guard_commands = true;
+                        if plan.works[guard].handler.is_some() {
+                            plan.works[guard].event_guard = true;
                         }
                     }
                 }
@@ -794,10 +815,10 @@ impl Plan {
                 }
                 Op::Call(out, callee, ..) => {
                     if let Some(guard) = guards[out.0] {
-                        plan.guard_commands[guard] |= ecs
+                        plan.works[guard].guard_commands |= ecs
                             .effects(callee)
                             .any(|kind| matches!(kind, EffectKind::Structure(_)));
-                        plan.guard_publishes[guard] |= ecs.effects(callee).any(|kind| {
+                        plan.works[guard].guard_publishes |= ecs.effects(callee).any(|kind| {
                             matches!(
                                 kind,
                                 EffectKind::Transition(..)
@@ -807,8 +828,8 @@ impl Plan {
                                     | EffectKind::Access(_, AccessMode::Write)
                             )
                         });
-                        plan.guard_publishes[guard] |= plan.guard_commands[guard];
-                        if plan.handlers.contains_key(&guard)
+                        plan.works[guard].guard_publishes |= plan.works[guard].guard_commands;
+                        if plan.works[guard].handler.is_some()
                             && ecs.effects(callee).any(|kind| {
                                 matches!(
                                     kind,
@@ -819,7 +840,7 @@ impl Plan {
                                 )
                             })
                         {
-                            plan.event_guard_effects.insert(guard);
+                            plan.works[guard].event_guard = true;
                         }
                     }
                 }
@@ -839,12 +860,12 @@ impl Plan {
                 continue;
             }
             let index = work.index();
-            let reactive = plan.reactions.contains_key(&index);
-            let handler = plan.handlers.get(&index);
+            let reactive = plan.works[index].reaction.is_some();
+            let handler = plan.works[index].handler;
             let receives =
                 handler.is_some_and(|(event, _, _)| plan.events.contains_key(&event.index()));
             if receives || reactive {
-                plan.ready_slots.insert(index, slot.index() as u32);
+                plan.works[index].slot = Some(slot.index() as u32);
             }
             let condition = hir.declarations[index].condition;
             if condition.is_some() && (handler.is_none() || receives) {
@@ -857,7 +878,7 @@ impl Plan {
                             plan.state_work.entry(state).or_default().push(index);
                         }
                     }
-                    plan.work_activation.insert(index, activation);
+                    plan.works[index].activation = Some(activation);
                 }
             }
         }
@@ -878,16 +899,8 @@ impl Plan {
                 );
         }
         plan.bind_changed_scans(hir, module);
-        plan.feedback.extend(
-            hir.analysis
-                .dynamic_feedback
-                .iter()
-                .map(|id| id.index())
-                .filter(|&id| module.functions[id].is_some()),
-        );
         plan.bind_dynamic_derivations(hir, module);
         plan.bind_subscriptions(hir, module);
-        plan.bind_feedback_events(hir);
         let DerivationWrites {
             mut data_writes,
             membership,
@@ -969,10 +982,7 @@ impl Plan {
         }
         for &(work, query) in &hir.analysis.changed_consumers {
             if change_queries.contains(&query.index()) {
-                self.change_queries
-                    .entry(work.index())
-                    .or_default()
-                    .push(query.index());
+                self.works[work.index()].change_queries.push(query.index());
             }
         }
     }
@@ -984,7 +994,8 @@ impl Plan {
         watched: &mut BTreeSet<(Path, Signal)>,
         data_writes: &mut BTreeSet<(Path, Signal)>,
     ) {
-        for group in self.row_reactions.values().flat_map(|r| &r.groups) {
+        let rows = self.works.iter().filter_map(|work| work.rows.as_ref());
+        for group in rows.flat_map(|rows| &rows.groups) {
             for (index, source) in group.sources.iter().enumerate() {
                 match source.root {
                     RowSourceRoot::Global(global) => {
@@ -1153,13 +1164,14 @@ impl Plan {
     /// Stages shared by event guards, startup and state transitions.
     fn bind_shared_stages(&mut self, ecs: &ecs::Module<'_>, module: &Module<'_>) {
         let hir = ecs.hir;
-        self.event_guard_effects.retain(|handler| {
-            let event = self.handlers[handler].0;
-            self.events.contains_key(&event.index())
-        });
+        for work in &mut self.works {
+            work.event_guard &= work
+                .handler
+                .is_some_and(|(event, ..)| self.events.contains_key(&event.index()));
+        }
         for handlers in self.events.values() {
             for handler in handlers {
-                if self.event_guard_effects.contains(&handler.index()) {
+                if self.works[handler.index()].event_guard {
                     let stages = self.for_work(&ecs.schedule, *handler).clone();
                     self.event_guard_stages.structure |= stages.structure;
                     for &id in &stages.structure_derives {
@@ -1181,10 +1193,8 @@ impl Plan {
         for route in &hir.analysis.hook_routes {
             let stages = self.for_work(&ecs.schedule, route.hook).clone();
             if stages.transitions && !self.machines.is_empty() {
-                self.cascading_hooks.insert(
-                    route.hook.index(),
-                    hir.declaration_info[route.hook.index()].span,
-                );
+                self.works[route.hook.index()].cascade =
+                    Some(hir.declaration_info[route.hook.index()].span);
             }
             self.transition.merge_observers(stages);
         }
@@ -1589,7 +1599,7 @@ impl Plan {
     fn bind_fixed_derived_readers(&mut self, hir: &crate::ir::Hir) {
         let mut fixed = BTreeMap::<usize, (usize, Vec<Vec<FieldId>>)>::new();
         let mut excluded = self.cycle_checks.clone();
-        excluded.extend(self.logged_derives.iter().copied());
+        excluded.extend(self.dynamic_derives.iter().copied());
         for dependency in &hir.analysis.dependencies {
             let Calculation::Global(owner) = dependency.calculation else {
                 continue;
@@ -1671,19 +1681,17 @@ impl Plan {
         for (rank, &id) in members.iter().enumerate() {
             let index = id.index();
             let period = hir.declarations[index].period.unwrap();
-            self.timers.insert(
-                index,
-                Cadence {
-                    period: hir.analysis.cadences[index].unwrap().period_ns,
-                    span: hir.values[period.index()].span,
-                    group,
-                    rank,
-                    activation: Activation::for_condition(hir, hir.declarations[index].condition),
-                },
-            );
+            self.works[index].timer = Some(Cadence {
+                period: hir.analysis.cadences[index].unwrap().period_ns,
+                span: hir.values[period.index()].span,
+                group,
+                rank,
+                activation: Activation::for_condition(hir, hir.declarations[index].condition),
+            });
         }
         for id in members {
-            for &state in &self.timers[&id.index()].activation.states {
+            let timer = self.works[id.index()].timer.as_ref().unwrap();
+            for &state in &timer.activation.states {
                 self.state_timers.entry(state).or_default().push(id.index());
             }
         }
