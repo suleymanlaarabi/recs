@@ -51,23 +51,23 @@ prefab Booth : Spatial {
     Pendant {}
 }
 prefab Register : Spatial {
-    Cube { position: {0,0.54,0} scale: {5.76,1.08,0.93} color: JADE }
-    Cube { position: {0,1.09,0} scale: {5.9,0.13,1.06} color: #eab279 }
-    for i in 0..23 {
-        Cube { position: {i*0.247-2.72,0.56,0.48} scale: {0.06,0.87,0.04} color: #298571 }
+    Cube { position: {0,0.54,0} scale: {2.21,1.08,0.93} color: JADE }
+    Cube { position: {0,1.09,0} scale: {2.33,0.13,1.06} color: #eab279 }
+    for i in 0..9 {
+        Cube { position: {i*0.247-0.99,0.56,0.48} scale: {0.06,0.87,0.04} color: #298571 }
     }
-    Cube { position: {-1.42,1.24,0} scale: {0.94,0.17,0.74} color: STEEL }
-    Cube { position: {-1.42,1.57,0.15} rotation: {-12deg,0,0} scale: {0.84,0.55,0.13} color: STEEL }
-    Cube { position: {-1.42,1.57,0.077} rotation: {-12deg,0,0} scale: {0.75,0.43,0.02} color: #54deac }
+    Cube { position: {-0.52,1.24,0} scale: {0.94,0.17,0.74} color: STEEL }
+    Cube { position: {-0.52,1.57,0.15} rotation: {-12deg,0,0} scale: {0.84,0.55,0.13} color: STEEL }
+    Cube { position: {-0.52,1.57,0.077} rotation: {-12deg,0,0} scale: {0.75,0.43,0.02} color: #54deac }
     for i in 0..4 {
         for j in 0..3 {
-            Cube { position: {-1.68+0.16*i,1.345,-0.27+0.11*j} scale: {0.128,0.05,0.08} color: if i == 3 { RED } else { MILK } }
+            Cube { position: {-0.78+0.16*i,1.345,-0.27+0.11*j} scale: {0.128,0.05,0.08} color: if i == 3 { RED } else { MILK } }
         }
-        Parcel { position: {2.13,1.22+i*0.12,0} scale: 0.76 }
+        Parcel { position: {0.75,1.22+i*0.12,0} scale: 0.56 }
     }
-    Cylinder { position: {1.09,1.2,0} scale: {0.39,0.08,0.39} color: STEEL }
-    Sphere { position: {1.09,1.24,0} scale: {0.34,0.25,0.34} color: #ffb82b }
-    Cylinder { position: {1.09,1.39,0} scale: {0.09,0.11,0.09} color: STEEL }
+    Cylinder { position: {0.19,1.2,0} scale: {0.39,0.08,0.39} color: STEEL }
+    Sphere { position: {0.19,1.24,0} scale: {0.34,0.25,0.34} color: #ffb82b }
+    Cylinder { position: {0.19,1.39,0} scale: {0.09,0.11,0.09} color: STEEL }
 }
 prefab PrepBench : Spatial {
     Cube { position: {3,0.5,0} scale: {7.9,1,1.23} color: JADE }
@@ -84,7 +84,7 @@ prefab PrepBench : Spatial {
                     }
                 }
             } else {
-                Cube { position: {0,1.18,0} scale: {1.18,0.04,0.97} color: SHOP[i-1].tint }
+                Cube { position: {0,1.18,0} scale: {1.18,0.04,0.97} color: PAINT[i] }
                 for j in 0..4 {
                     for k in 0..3 {
                         if i == 2 {
@@ -130,11 +130,13 @@ prefab Trattoria : Spatial {
         Cube { position: {side*11.78,2.4,-0.44} scale: {0.38,4.76,14} color: #f2bf8e }
         Cube { position: {side*11.56,0.67,-0.44} scale: {0.12,1.31,13.85} color: JADE }
         for i in 0..4 {
-            Spatial { position: {side*11.42,2.63,-5.25+i*3.1} rotation: {0,-90deg*side,0}
-                Cube { scale: {2.16,1.91,0.14} color: OAK }
-                Cube { position: {0,0,0.08} scale: {1.96,1.72,0.05} color: if i%2 == 0 { JADE } else { RED } }
-                if i%2 == 0 { PizzaSign { position: {0,0,0.11} scale: 0.63 } }
-                else { HarborPrint { position: {0,0,0.11} } }
+            if side != -1 || i != 2 {
+                Spatial { position: {side*11.42,2.63,-5.25+i*3.1} rotation: {0,-90deg*side,0}
+                    Cube { scale: {2.16,1.91,0.14} color: OAK }
+                    Cube { position: {0,0,0.08} scale: {1.96,1.72,0.05} color: if i%2 == 0 { JADE } else { RED } }
+                    if i%2 == 0 { PizzaSign { position: {0,0,0.11} scale: 0.63 } }
+                    else { HarborPrint { position: {0,0,0.11} } }
+                }
             }
         }
     }
@@ -169,10 +171,7 @@ prefab Trattoria : Spatial {
         }
     }
     Pantry {}
-    for i in [1,2] { Booth { position: {tableX(i),0,3.28} } }
-    Register { position: {4.7,0,3.56} }
     PrepBench { position: {0,0,-0.72} }
-    for x in [2.85,5.04,7.22] { Pendant { position: {x,0,3.55} } }
 }
 tag Charred()
 tag Hands()
@@ -204,28 +203,28 @@ prefab KitchenHands : Spatial {
 }
 system ShowFood after LocalShop {
     for Hands, &mut v: Visible { v.shown = holding >= 0; }
-    for label: LidMark, &mut v: Visible { v.shown = label.kind == recipeLine(nearby.recipe); }
-    for BoxInHand, &mut v: Visible { v.shown = nearby.step == Task.Serve && nearby.table == 0; }
+    for label: LidMark, &mut v: Visible { v.shown = label.kind == recipeLine(selected.recipe); }
+    for BoxInHand, &mut v: Visible { v.shown = selected.step == Task.Serve && selected.table == 0; }
     for Basil, &mut v: Visible {
-        v.shown = nearby.step == Task.Serve && nearby.table > 0 && nearby.recipe != Recipe.Pepperoni;
+        v.shown = selected.step == Task.Serve && selected.table > 0 && selected.recipe != Recipe.Pepperoni;
     }
     for layer: Layer, &mut v: Visible {
-        let step = nearby.step;
-        let plated = step == Task.Serve && nearby.table > 0;
+        let step = selected.step;
+        let plated = step == Task.Serve && selected.table > 0;
         v.shown = (step != Task.Serve || plated) && match layer.step {
             Sauce => true,
             Cheese => step != Task.Sauce,
             Bake => step == Task.Pepperoni || step == Task.Bake || plated,
-            _ => (step == Task.Bake || plated) && nearby.recipe != Recipe.Classic
+            _ => (step == Task.Bake || plated) && selected.recipe != Recipe.Classic
         };
     }
     for &mut m: Meal, &mut v: Visible, b: Branch of ChildOf {
-        m.recipe = if m.place == 0 { b.recipe } else { if m.place == 1 { b.dishOne } else { b.dishTwo } };
-        v.shown = if m.place == 0 { b.step == Task.Cooking || b.step == Task.Ready }
-                  else { time.elapsed < (if m.place == 1 { b.eatenOne } else { b.eatenTwo }) };
+        m.recipe = if m.place == 0 { b.tills[b.current].recipe } else { b.meals[m.place] };
+        v.shown = if m.place == 0 { b.tills[b.current].step == Task.Cooking || b.tills[b.current].step == Task.Ready }
+                  else { time.elapsed < b.eaten[m.place] };
     }
     for Salami, &mut v: Visible, m: Meal of ChildOf { v.shown = m.recipe != Recipe.Classic; }
-    for Charred, &mut v: Visible, b: Branch of ChildOf { v.shown = b.step == Task.Burnt; }
+    for Charred, &mut v: Visible, b: Branch of ChildOf { v.shown = b.tills[b.current].step == Task.Burnt; }
 }
 
 prefab HarborPrint : Spatial {
@@ -259,12 +258,12 @@ prefab ActionPin : Spatial {
 }
 system ShowStation after LocalShop {
     for Cue, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.number == nearby.number && b.tier >= 0 && !b.automatic;
+        v.shown = b.number == nearby.number && b.purchased && !selected.automatic && task != Task.Wait && !shopping;
         if !v.shown { continue; }
         let goalPoint = if atPass { correctLine } else { targetFor(b) };
         let size = clamp((distance(offset,goalPoint)-0.85)*0.54,0,1);
         t.scale = Vec3 {size,size,size};
-        let height: f32 = if goalPoint.y == REGISTER.y { 2.12 } else { if goalPoint.x == OVEN.x { 1.68 } else { 1.85 } };
+        let height: f32 = if goalPoint.y == 2.38 { 2.12 } else { if goalPoint.x == OVEN.x { 1.68 } else { 1.85 } };
         t.position = from_xz(focusPoint(goalPoint),height + 0.06*sin((time.elapsed.seconds()%1) as f32*360deg));
     }
 }

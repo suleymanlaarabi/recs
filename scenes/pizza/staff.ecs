@@ -1,0 +1,99 @@
+const STAFF_AREAS = [NavArea {{21.9,2.9}},NavArea {{1.05,9.4}}];
+const STAFF_CENTRES = [Vec3 {0,0,1.45},Vec3 {8.075,0,-1.8}];
+const UNIFORM = Look {#a86548,#302434,RED,STEEL,MILK,Outfit.Cap,1,1,1};
+struct Server(lane: i32, since: duration = 0ns, task: Task = Task.Wait,
+              reach: f32 = 0, boxed: bool = false, recipe: Recipe = Recipe.Classic)
+tag StaffBox()
+prefab Employee(const lane: i32) : Figure(look: UNIFORM) {
+    Server: {lane}
+    Visible: {false}
+    Stride
+    ServicePose
+    Navigator: {speed: 4.1, goal: counter(lane)}
+    Parcel { StaffBox Visible scale: 0.72 }
+    BakedPie(place: 0) { scale: 0.8 }
+}
+
+system DirectStaff after Shop {
+    for &mut s: Server, &mut n: Navigator, &mut v: Visible, &mut b: Branch of ChildOf {
+        let q = b.tills[s.lane];
+        v.shown = q.automatic;
+        if !v.shown { continue; }
+        let stationPoint = station(q,s.lane,b.lines[recipeLine(q.recipe)]);
+        let goal = if q.step == Task.Dough { stationPoint-Vec2 {0.26,0} } else {
+            if q.step == Task.Serve && q.table > 0 { stationPoint+Vec2 {0,0.42} } else { stationPoint+Vec2 {0,0.24} }
+        };
+        let arrived = n.arrived && n.goal.x == goal.x && n.goal.y == goal.y;
+        n.goal = goal;
+        if !arrived || s.task != q.step || (q.step == Task.Serve && !q.seated)
+            || (q.step == Task.Dough && b.bins[recipeLine(q.recipe)] == 0) {
+            s.since = time.elapsed;
+        }
+        if arrived { n.yaw = heading(focusPoint(stationPoint)-goal); }
+        s.task = q.step;
+        s.boxed = q.table == 0;
+        s.recipe = q.recipe;
+        let progress = min(1.0,(time.elapsed-s.since).seconds() as f32 / 0.72);
+        let extension = progress*progress*(3-2*progress);
+        s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.delta.seconds() as f32) } else { extension };
+        b.tills[s.lane].atPost = arrived && progress >= 1;
+    }
+}
+
+system ShowStaff after Navigate before PoseStrides {
+    for &mut s: Server, &mut pose: ServicePose, n: Navigator, &mut stride: Stride, v: Visible, &mut t: Transform3d, b: Branch of ChildOf {
+        if !v.shown { continue; }
+        let step = b.tills[s.lane].step;
+        if step != s.task {
+            s.reach = if step == Task.Serve { 1 } else { 0 };
+            s.task = step;
+            s.since = time.elapsed;
+        }
+        pose.task = s.task;
+        pose.reach = s.reach;
+        stride.beat = if n.arrived { 0 } else { n.walked*3.1 };
+        if n.arrived { t.rotation = rotation_y(n.yaw); }
+    }
+    for StaffBox, &mut t: Transform3d, &mut v: Visible, s: Server of ChildOf {
+        v.shown = s.task == Task.Serve && s.boxed;
+        if v.shown { t.position = trayPosition(s.reach); }
+    }
+    for &mut m: Meal, &mut t: Transform3d, &mut v: Visible, s: Server of ChildOf {
+        v.shown = s.task == Task.Serve && !s.boxed;
+        if v.shown { m.recipe = s.recipe; t.position = trayPosition(s.reach); }
+    }
+}
+// Follow the two arm segments of Figure. The forearms stay nearly horizontal
+// while walking, then extend over the counter as the ticket is delivered.
+inline const fn trayPosition(reach: f32) -> Vec3 {
+    let lift = 38deg+36deg*reach;
+    return Vec3 {0,1.186-0.227*cos(lift)+0.117,0.227*sin(lift)+0.34};
+}
+struct ServicePose(task: Task = Task.Wait, reach: f32 = 0, bite: f32 = 0)
+system ServeGestures after PoseStrides {
+    for bone: Bone, &mut t: Transform3d, s: ServicePose of BoneOf {
+        let carrying = s.task == Task.Serve;
+        let taking = s.task == Task.Order;
+        let picking = s.task == Task.Dough;
+        let tap = sin(s.reach*180deg);
+        let lift = if carrying { 38deg+36deg*s.reach } else {
+            if picking { 74deg*s.reach } else { if taking && bone.side < 0 { 68deg*tap } else { 0deg } }
+        };
+        match bone.kind {
+            Shoulder => {
+                if s.bite > 0 && bone.side > 0 { t.rotation = rotation_euler(-60deg,0,0); }
+                else if lift > 0 { t.rotation = rotation_euler(-lift,0,0); }
+            },
+            Elbow => {
+                mut bend: f32 = 0;
+                if s.bite > 0 && bone.side > 0 { bend = 38deg+70deg*s.bite; }
+                else if carrying { bend = 100deg-lift; }
+                else if picking { bend = 26deg*s.reach; }
+                else if taking && bone.side < 0 { bend = (28deg+9deg*sin(s.reach*1080deg))*tap; }
+                t.rotation = rotation_euler(-bend,0,0);
+            },
+            Head => { t.rotation = rotation_euler(if taking || picking { 14deg*tap } else { 12deg*s.bite },0,0); },
+            _ => {}
+        }
+    }
+}

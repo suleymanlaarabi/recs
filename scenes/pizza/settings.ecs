@@ -1,0 +1,92 @@
+mut captured = true;
+mut fullscreen = false;
+mut sensitivity: f32 = 30;
+mut fieldOfView: f32 = 74;
+mut showDot = true;
+
+system SettingsKeys before ApplySettings {
+    if key_pressed(screen,Key.Escape) { captured = !captured; }
+    if key_pressed(screen,Key.F11) { fullscreen = !fullscreen; }
+}
+system ApplySettings when changed (captured,fullscreen,sensitivity,fieldOfView) before LookAround {
+    if let window = screen[Window] {
+        window.relative_mouse = captured;
+        window.fullscreen = fullscreen;
+    }
+    if let look, lens = player.eye[FirstPerson,Camera3d] {
+        look.enabled = captured;
+        look.sensitivity = sensitivity*0.00005;
+        lens.fov_y_degrees = fieldOfView;
+    }
+}
+
+prefab AimDot : Column {
+    position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center
+    visibility: bind if captured && showDot { UiVisibility.Visible } else { UiVisibility.Collapsed }
+    Column { width: 8 height: 8 radius: 4 background: #10251fe0 align: Center justify: Center
+        Column { width: 5 height: 5 radius: 3 background: #ffffff }
+    }
+}
+
+const fn fornoTheme() -> UiTheme {
+    mut p = UiLight.palette;
+    p.text = #163932;
+    p.muted = #506962;
+    p.raised = #f6ecd2;
+    p.surface = #fff8e6;
+    p.border = #d6d6ba;
+    p.accent = #117451;
+    p.focus = #169466;
+    p.on_accent = #ffffff;
+    return ui_theme(p, UiTypography {}, UiMetrics {control_radius: 12, control_height: 44});
+}
+prefab GameSettings : Column {
+    position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center
+    visibility: bind if captured { UiVisibility.Collapsed } else { UiVisibility.Visible }
+    background: #071d19ae
+    theme: fornoTheme()
+    Column { width: 460 max_width: 96% radius: 22 background: #fff8e6 padding: 12
+        Row { background: #123631 radius: 15 padding: {16,18} align: Center gap: 12
+            Icon { name: IconName.Settings size: 26 color: #ffda71 }
+            Text { value: "Settings" size: 24 weight: 800 color: #fff8e6 grow: 1 }
+            Row { padding: {6,10} background: #b42c39 radius: 10 gap: 6 align: Center
+                Icon { name: IconName.Pizza size: 18 color: #ffda71 }
+                Text { value: "FORNO" size: 14 weight: 800 color: #ffffff }
+            }
+        }
+        Column { padding: {12,14} gap: 6
+            Switch { label: "Fullscreen   ·   F11" checked: bind fullscreen
+                on ToggleRequested(a) { fullscreen = a.checked; }
+            }
+            Switch { label: "Crosshair" checked: bind showDot
+                on ToggleRequested(a) { showDot = a.checked; }
+            }
+            Separator {}
+            Row { padding: {10,12,0,12} align: Center
+                Text { value: "Mouse sensitivity" grow: 1 weight: 600 }
+                Text { value: bind "{sensitivity as i32}%" weight: 800 color: #117451 }
+            }
+            Slider { accessible_name: "Mouse sensitivity" value: bind sensitivity min: 5 max: 200 step: 5
+                on SliderRequested(a) { sensitivity = a.value; }
+            }
+            Row { padding: {0,12} align: Center
+                Text { value: "Field of view" grow: 1 weight: 600 }
+                Text { value: bind "{fieldOfView as i32}°" weight: 800 color: #117451 }
+            }
+            Slider { accessible_name: "Field of view" value: bind fieldOfView min: 55 max: 105 step: 1
+                on SliderRequested(a) { fieldOfView = a.value; }
+            }
+        }
+        Row { gap: 10 padding: {0,10,10,10}
+            Button { label: "Reset" on Activate {
+                sensitivity = 100;
+                fieldOfView = 74;
+                showDot = true;
+                fullscreen = false;
+            } }
+            Button { label: "Resume   ·   Esc" variant: Primary grow: 1
+                on Activate { captured = true; }
+            }
+        }
+    }
+}

@@ -687,9 +687,10 @@ impl Gen<'_> {
                 let clear = call.component(self, 1, 3, "eng_color", 3);
                 let id = call.value(self, 0);
                 let relative = call.scalar(self, 1, 5);
+                let fullscreen = call.scalar(self, 1, 6);
                 self.call(
                     "eng_set_window",
-                    &[id, data, length, width, height, clear, relative],
+                    &[id, data, length, width, height, clear, relative, fullscreen],
                 );
             }
             "__engine_water" | "__engine_trail" | "__engine_particles" => {

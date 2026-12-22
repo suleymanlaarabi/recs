@@ -1,159 +1,111 @@
-// One open ticket per restaurant. A guest keeps the same ticket while walking
-// to their booth, so an order cannot be collected by the next person in line.
+// Each register owns one ticket. Only manual orders use the shared oven.
 enum Recipe { Classic, Pepperoni, Royal }
 enum Task { Wait, Order, Dough, Sauce, Cheese, Pepperoni, Bake, Cooking, Ready, Burnt, Serve }
-const REGISTER = Vec2 {4.7,2.38};
+inline const fn counter(lane: i32) -> Vec2 { return Vec2 {2.35+lane as f32*2.45,2.38}; }
 const OVEN = Vec2 {6.1,0.44};
-inline const fn tableX(table: i32) -> f32 { return -4.15 - (table-1) as f32 * 4; }
+inline const fn tableX(table: i32) -> f32 { return -3.1 - (table-1) as f32 * 3.2; }
 const BOARD = Vec2 {-0.1,0.5};
-inline const fn targetFor(b: Branch) -> Vec2 {
-    return match b.step {
-        Dough => if onMenu(b) { outletPoint(recipeLine(b.recipe)) } else { BOARD },
+inline const fn station(q: Till, lane: i32, automated: bool) -> Vec2 {
+    return match q.step {
+        Dough => if automated { outletPoint(recipeLine(q.recipe)) } else { BOARD },
         Sauce => Vec2 {1.38,0.5},
         Cheese => Vec2 {2.86,0.5},
         Pepperoni => Vec2 {4.34,0.5},
         Bake | Cooking | Ready | Burnt => OVEN,
-        Serve => if b.table == 0 { REGISTER } else { Vec2 {tableX(b.table),1.75} },
-        _ => REGISTER
+        Serve => if q.table == 0 { counter(lane) } else { Vec2 {tableX(q.table),1.75} },
+        _ => counter(lane)
     };
+}
+inline const fn targetFor(b: Branch) -> Vec2 {
+    return station(b.tills[b.current],b.current,onMenu(b));
 }
 // Stand on the working side of a station and look at the actual prop.
 inline const fn focusPoint(goal: Vec2) -> Vec2 {
     if goal.x == PASS_X { return Vec2 {6.22,goal.y}; }
-    if goal.y == REGISTER.y || goal.y == 1.75 { return goal+Vec2 {0,1.3}; }
+    if goal.y == 2.38 || goal.y == 1.75 { return goal+Vec2 {0,1.3}; }
     return goal-Vec2 {0,1.1};
 }
 inline const fn inReach(p: Vec2, goal: Vec2, yaw: f32) -> bool {
     if goal.x == PASS_X && abs(goal.y-p.y) > 0.855 { return false; }
     return distance(p,goal) < 1.18 && in_reach(p,yaw,focusPoint(goal),2.6,75deg);
 }
-event AtRegister(store: i32)
-event AtTable(store: i32)
-on AtRegister(e) as Welcome {
-    for &mut b: Branch {
-        if b.number == e.store && b.step == Task.Wait {
-            b.step = Task.Order;
-            b.started = time.elapsed;
-            b.recipe = if b.tier == 6 && b.ticket%3 == 2 { Recipe.Royal } else {
-                if b.ticket%2 == 1 { Recipe.Pepperoni } else { Recipe.Classic }
-            };
-            b.taken = 0;
-            b.automatic = false;
-            b.table = b.ticket%3;
-            b.seated = b.table == 0;
-        }
-    }
-}
-on AtTable(e) as Seat after Welcome {
-    for &mut b: Branch {
-        if b.number == e.store { b.seated = true; }
-    }
-}
 
-system Service after Shop {
+system Service after DirectStaff {
     for w: Walker {
         for &mut b: Branch, t: Transform3d {
-            if b.tier < 0 { continue; }
+            if !b.purchased { continue; }
             let p = w.pos-to_xz(t.position);
-            let elapsed = time.elapsed-b.started;
-            if b.step == Task.Cooking && time.elapsed-b.loaded >= 4s { b.step = Task.Ready; }
-            if b.step == Task.Ready && time.elapsed-b.loaded >= 12s { b.step = Task.Burnt; }
-            let available = holding < 0 || holding == b.number;
-            let kind = recipeLine(b.recipe);
-            let byRack = available && onMenu(b) && inReach(p,outletPoint(kind),w.yaw);
-            if byRack && key_pressed(Key.R) && b.taken == kind {
-                b.bins[kind] += 1;
-                b.step = Task.Dough;
-                b.taken = 0;
-                b.premium = 0;
-                holding = -1;
-                continue;
-            }
-            let act = available && inReach(p,targetFor(b),w.yaw) && key_pressed(Key.E);
-            let remote = abs(p.x) > 11.7 || p.y > 6.6 || p.y < -7;
-            let delegate = b.staff && holding != b.number && (b.automatic || remote || elapsed >= 12s);
-            let destination = if delegate && b.step != Task.Wait { targetFor(b) } else { Vec2 {6.81,2.52} };
-            let atPost = b.atPost && b.post.x == destination.x && b.post.y == destination.y;
-            b.post = destination;
-            if b.step == Task.Wait { continue; }
-            let assisting = delegate && atPost;
-            let express = byRack && !b.automatic && b.bins[kind] > 0 && key_pressed(Key.E);
-            if b.step == Task.Order && (act || assisting || express) {
-                b.step = Task.Dough;
-                b.started = time.elapsed;
-                b.automatic = !act;
-                b.premium = 0;
-                if !express { continue; }
-            }
-            if b.step == Task.Dough {
-                let royal = b.recipe == Recipe.Royal;
-                let manual = available && !royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E);
-                if manual {
-                    b.automatic = false;
-                    b.premium = 0;
-                    b.step = Task.Sauce;
-                    holding = b.number;
-                } else if b.bins[kind] > 0 && (express || (assisting && elapsed >= 2s)) {
-                    b.premium = b.rewards[kind];
-                    b.bins[kind] -= 1;
-                    b.automatic = !express;
-                    b.taken = if express { kind } else { 0 };
-                    b.step = Task.Serve;
-                    if express { holding = b.number; }
+            mut index: i32 = 0;
+            while index < 4 {
+                let lane = index;
+                index += 1;
+                mut q = copy(b.tills[lane]);
+                if q.step == Task.Wait || (!q.automatic && lane != b.current) { continue; }
+                if q.automatic && !q.atPost { continue; }
+                let kind = recipeLine(q.recipe);
+                let goal = station(q,lane,b.lines[kind]);
+                let manual = !q.automatic && captured && (holding < 0 || holding == b.number);
+                let rack = manual && b.lines[kind] && inReach(p,outletPoint(kind),w.yaw);
+                let act = if q.automatic { q.atPost } else { manual && inReach(p,goal,w.yaw) && key_pressed(Key.E) };
+                let express = rack && key_pressed(Key.E) && b.bins[kind] > 0;
+                if q.step == Task.Order && (act || express) {
+                    q.step = Task.Dough;
+                    q.started = time.elapsed;
+                    if !express { b.tills[lane] = q; continue; }
                 }
-                continue;
-            }
-            if b.step == Task.Serve {
-                if !b.seated || !(if b.automatic { assisting } else { act }) { continue; }
-                let base: i64 = match b.recipe { Classic => 30, Pepperoni => 44, Royal => 70 };
-                let quick = elapsed < 24s && !b.automatic;
-                b.chain = if quick { min(5,b.chain+1) } else { 0 };
-                let tip = if quick { (6+b.chain*3) as i64 } else { 0i64 };
-                receipt = (base + tip + b.premium as i64)*multiplier;
-                cash += receipt;
-                paidAt = time.elapsed;
-                b.served += 1;
-                b.ticket += 1;
-                let point = targetFor(b);
-                if b.table == 1 { b.eatenOne = time.elapsed+7s; b.dishOne = b.recipe; }
-                if b.table == 2 { b.eatenTwo = time.elapsed+7s; b.dishTwo = b.recipe; }
-                b.taken = 0;
-                b.step = Task.Wait;
-                if holding == b.number { holding = -1; }
-                if !b.automatic { emit Built(t.position+from_xz(point,1)); }
-                continue;
-            }
-            if (act && !b.automatic) || assisting {
-                b.taken = 0;
-                match b.step {
-                    Sauce => { b.step = Task.Cheese; },
-                    Cheese => { b.step = if b.recipe == Recipe.Pepperoni { Task.Pepperoni } else { Task.Bake }; },
-                    Pepperoni => { b.step = Task.Bake; },
-                    Bake => {
-                        b.step = Task.Cooking;
-                        b.loaded = time.elapsed;
+                if q.step == Task.Dough {
+                    if manual && q.recipe != Recipe.Royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E) {
+                        q.step = Task.Sauce;
+                        holding = b.number;
+                    } else if express || (q.automatic && q.atPost && b.bins[kind] > 0) {
+                        b.bins[kind] -= 1;
+                        q.premium = b.rewards[kind];
+                        q.step = Task.Serve;
+                        if manual { b.taken = kind; holding = b.number; }
+                    }
+                } else if q.step == Task.Serve {
+                    if rack && b.taken == kind && key_pressed(Key.R) {
+                        b.bins[kind] += 1;
+                        q.step = Task.Dough;
+                        b.taken = 0;
+                        q.premium = 0;
                         holding = -1;
-                    },
-                    Ready => {
-                        b.step = Task.Serve;
-                        b.automatic = assisting;
-                        if !assisting { holding = b.number; }
-                    },
-                    Burnt => { b.step = Task.Dough; b.chain = 0; },
-                    _ => {}
+                    } else if act && q.seated {
+                        let base: i64 = match q.recipe { Classic => 30, Pepperoni => 44, Royal => 70 };
+                        mut tip = 0i64;
+                        if manual {
+                            b.chain = if time.elapsed-q.started < 24s { min(5,b.chain+1) } else { 0 };
+                            if b.chain > 0 { tip = (6+b.chain*3) as i64; }
+                            b.taken = 0;
+                            holding = -1;
+                            emit Built(t.position+from_xz(goal,1));
+                        }
+                        receipt = (base+tip+q.premium as i64)*multiplier;
+                        cash += receipt;
+                        paidAt = time.elapsed;
+                        if q.table > 0 {
+                            b.eaten[q.table] = time.elapsed+7s;
+                            b.meals[q.table] = q.recipe;
+                        }
+                        q = Till {ticket: q.ticket+1, automatic: q.automatic};
+                    }
+                } else if q.step == Task.Cooking {
+                    if time.elapsed-b.loaded >= 4s { q.step = Task.Ready; }
+                } else if q.step == Task.Ready && time.elapsed-b.loaded >= 12s {
+                    q.step = Task.Burnt;
+                } else if act {
+                    match q.step {
+                        Sauce => { q.step = Task.Cheese; },
+                        Cheese => { q.step = if q.recipe == Recipe.Pepperoni { Task.Pepperoni } else { Task.Bake }; },
+                        Pepperoni => { q.step = Task.Bake; },
+                        Bake => { q.step = Task.Cooking; b.loaded = time.elapsed; holding = -1; },
+                        Ready => { q.step = Task.Serve; holding = b.number; },
+                        Burnt => { q.step = Task.Dough; b.chain = 0; },
+                        _ => {}
+                    }
                 }
+                b.tills[lane] = q;
             }
         }
-    }
-}
-// Both lines discharge east of the bench. The service aisle and the pass meet
-// behind it, so a hot box never crosses the counter.
-const STAFF_AREAS = [NavArea {{19.4,2.9}},NavArea {{1.05,9.4}}];
-const STAFF_CENTRES = [Vec3 {-1.3,0,1.45},Vec3 {8.075,0,-1.8}];
-system DirectStaff after Service before Navigate {
-    for Manager, &mut n: Navigator, t: Transform3d, &mut b: Branch of ChildOf {
-        n.goal = b.post;
-        b.atPost = distance(to_xz(t.position),b.post) < 0.2;
-        if n.arrived { n.yaw = 0; }
     }
 }

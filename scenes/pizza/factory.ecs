@@ -2,30 +2,6 @@ const STEEL: Color = #344259;
 const MILK: Color = #fff1d2;
 const RED: Color = #df3540;
 
-prefab Chef : Spatial {
-    for s in [-1,1] {
-        Cube { position: {s*0.22,0.18,0.08} scale: {0.37,0.35,0.54} color: STEEL }
-        Sphere { position: {s*0.49,0.87,0} scale: {0.39,0.58,0.44} color: MILK }
-        Sphere { position: {s*0.51,0.59,0.09} scale: 0.33 color: #e09868 }
-        Sphere { position: {s*0.17,1.42,0.38} scale: {0.09,0.14,0.09} color: #392332 }
-        Sphere { position: {s*0.12,1.25,0.42} scale: {0.31,0.14,0.14} color: #553327 }
-        Sphere { position: {s*0.35,2.1,0} scale: 0.57 color: #fffcf0 }
-    }
-    Cylinder { position: {0,0.72,0} scale: {0.91,0.84,0.79} color: RED }
-    Cube { position: {0,0.68,0.36} scale: {0.62,0.68,0.1} color: MILK }
-    Sphere { position: {0,1.43,0} scale: {0.98,0.9,0.86} color: #ffbc83 }
-    Cylinder { position: {0,1.86,0} scale: {0.95,0.38,0.86} color: MILK }
-    Sphere { position: {0,2.17,0} scale: {0.78,0.68,0.91} color: #fffcf0 }
-}
-
-prefab Pad(const index: i32) : Cylinder {
-    SwitchPad: {index} Visible scale: {1.19,0.12,1.19} color: #3bf693
-    Cylinder { position: {0,0.51,0} scale: {0.78,0.2,0.78} color: MILK }
-    Cylinder { position: {0,0.66,0} scale: {0.69,0.2,0.69} color: SHOP[index].tint }
-    for s in [-1,1] {
-        Cube { position: {s*0.092,0.8,0} rotation: {0,s*38deg,0} scale: {0.27,0.2,0.075} color: MILK }
-    }
-}
 
 prefab Gantry(const kind: i32, const paint: Color) : Spatial {
     for s in [-1,1] {
@@ -118,8 +94,9 @@ prefab Canopy(const count: u32, const depth: f32, const shade: Color) : Spatial 
 prefab Outlet(const number: i32) : Spatial {
     Branch: {number}
     ActionPin {}
+    Terminal { position: {-11.36,1.77,0.95} rotation: {0,90deg,0} }
     Cube { position: {0,-0.196,0} scale: {23.98,0.4,14.98} color: #81b855 }
-    Spatial { Extension: {-1,0} Visible
+    Spatial { Extension: {false} Visible
         for s in [-1,1] {
             Cube { position: {s*11.8,0,0} scale: {0.25,0.06,14.9} color: MILK }
             Cube { position: {0,0,s*7.35} scale: {23.35,0.06,0.22} color: MILK }
@@ -134,7 +111,7 @@ prefab Outlet(const number: i32) : Spatial {
             Cube { position: {s*1.22,1.83,3} scale: {0.12,0.59,0.09} color: MILK }
         }
     }
-    Spatial { Extension: {0} Visible
+    Spatial { Extension: {true} Visible
         for i in 0..16 {
             for j in 0..10 {
                 Cube { position: {i*1.5-11.25,0,j*1.5-6.75} scale: {1.5,0.05,1.5}
@@ -143,26 +120,36 @@ prefab Outlet(const number: i32) : Spatial {
         }
         Trattoria {}
     }
-    FixtureBox(x: 0,z: 2.85,width: 3.4,depth: 0.21,first: -1,last: 0) {}
+    FixtureBox(x: 0,z: 2.85,width: 3.4,depth: 0.21,purchased: false) {}
     FixtureBox(x: 0,z: -7.24,width: 24,depth: 0.55) {}
     for s in [-1,1] { FixtureBox(x: s*11.78,z: -0.4,width: 0.38,depth: 13.9) {} }
     for i in 0..3 {
         FixtureBox(x: FRONT[i].x,z: 6.29,width: FRONT[i].width,depth: 0.32) {}
     }
-    for i in [1,2] {
-        FixtureBox(x: tableX(i),z: 3.59,width: 2.24,depth: 2.36) {}
+    for i in 1..4 {
+        Booth { Furniture: {i,0} Visible position: {tableX(i),0,3.28}
+            Cube { position: {0,0.83,-0.65} scale: {0.5,0.3,0.05} color: JADE }
+            Text3d { value: if i == 1 { "T1" } else { if i == 2 { "T2" } else { "T3" } }
+                position: {0,0.83,-0.68} rotation: {0,180deg,0} size: 0.19 depth: 0.012 color: MILK }
+        }
+        Blocker(x: tableX(i),z: 3.59,width: 2.24,depth: 2.36) { Furniture: {i,0} enabled: false }
+        BakedPie(place: i) { position: {tableX(i),1.04,3.28} }
     }
-    FixtureBox(x: 4.7,z: 3.56,width: 5.9,depth: 1.06) {}
+    for i in 0..4 {
+        Register { Furniture: {0,i} Visible position: {counter(i).x,0,3.56}
+            Text3d { value: if i == 0 { "1" } else { if i == 1 { "2" } else { if i == 2 { "3" } else { "4" } } }
+                position: {0,2.38,0} rotation: {0,180deg,0} size: 0.38 color: JADE depth: 0.05 }
+            Pendant {}
+        }
+        Blocker(x: counter(i).x,z: 3.56,width: 2.33,depth: 1.06) { Furniture: {0,i} enabled: false }
+        Employee(lane: i) { position: from_xz(counter(i),0.04) }
+    }
     FixtureBox(x: 3.02,z: -0.72,width: 8.04,depth: 1.34) {}
-    FixtureBox(x: 9.62,z: -5.15,width: 0.8,depth: 0.8,first: 4) {}
-    for i in 0..7 {
-        Pad(index: i) { position: from_xz(padPoint(i),0.07) }
-    }
     for k in 1..4 {
         Production(kind: k) { position: {-1,0.38,LANE[k]} }
-        FixtureBox(x: -1,z: LANE[k],width: 13.2,depth: 1.46,first: UNLOCK[k]) {}
-        PickupStand(kind: k) { Extension: {UNLOCK[k]} Visible position: {6.22,0,LANE[k]} }
-        FixtureBox(x: 6.22,z: LANE[k],width: 1.39,depth: 1.52,first: UNLOCK[k]) {}
+        FixtureBox(x: -1,z: LANE[k],width: 13.2,depth: 1.46,line: k) {}
+        PickupStand(kind: k) { Extension: {true,k} Visible position: {6.22,0,LANE[k]} }
+        FixtureBox(x: 6.22,z: LANE[k],width: 1.39,depth: 1.52,line: k) {}
         ReadyPie(kind: k) { position: {6.22,1.151,LANE[k]} }
         for j in 0..5 {
             Cube { StockLight: {k,j} Visible position: {6.94,0.841,LANE[k]} scale: {0.04,0.079,0.136} }
@@ -173,58 +160,26 @@ prefab Outlet(const number: i32) : Spatial {
             Cube { position: {0,0,s*0.598} scale: {0.064,0.243,0.058} color: #ffce35 }
         }
     }
-    for i in 0..2 {
-        BakedPie(place: i+1) { position: {tableX(i+1),1.04,3.28} }
-    }
     BakedPie(place: 0) { position: {6.1,1.12,-0.58} }
     Spatial { Charred Visible position: {6.1,1.13,-0.58}
         Cylinder { scale: {0.92,0.08,0.92} color: #482620 }
     }
-    Spatial { Extension: {4} Visible
-        Cylinder { position: {9.62,0.68,-5.15} scale: {0.74,1.36,0.74} color: STEEL }
-        Sphere { position: {9.62,1.38,-5.15} scale: 0.64 color: #33dfa8 }
+    Spatial { Awning Visible
         Canopy(count: 8,depth: 1.6,shade: RED) { position: {4.96,-0.75,7.17} }
     }
-    Spatial { Guide Visible
-        Cone { rotation: {180deg,0,0} scale: {0.64,0.51,0.64} color: #16d584 Bloom: {intensity: 0.42} }
-        Cylinder { position: {0,0.39,0} scale: {0.28,0.29,0.28} color: MILK }
-    }
     for i in 0..2 { Spatial { position: STAFF_CENTRES[i] NavArea: STAFF_AREAS[i] } }
-    Spatial { Manager StaffOrder Visible Navigator: {speed: 4.6} position: {6.81,0.04,2.52}
-        Chef { scale: 0.86 }
-        Parcel { StaffBox Visible position: {0,0.94,0.58} scale: 0.72 }
-    }
-    for j in 0..16 {
+    for j in 0..12 {
         Shopper(slot: j) {}
     }
 }
 
+tag Awning()
 system Expand after Shop {
     for ext: Extension, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.tier >= ext.minimum && b.tier < ext.maximum;
+        v.shown = b.purchased == ext.purchased && (ext.line == 0 || b.lines[ext.line]);
     }
-    for line: Conveyor, &mut v: Visible, b: Branch of ChildOf { v.shown = b.tier >= UNLOCK[line.kind]; }
-    for Manager, &mut work: StaffOrder, &mut v: Visible, b: Branch of ChildOf {
-        work.boxed = b.automatic && b.step == Task.Serve;
-        v.shown = b.staff;
-    }
-}
-struct StaffOrder(boxed: bool = false)
-tag StaffBox()
-tag Guide()
-system GuideBuyers after Expand {
-    for StaffBox, &mut v: Visible, work: StaffOrder of ChildOf { v.shown = work.boxed; }
-    let bob = sin((time.elapsed.seconds()%2) as f32 * 180deg)*0.11;
-    for Guide, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.tier >= 0;
-        if v.shown { t.position = from_xz(padPoint(b.tier),0.82+bob); }
-    }
-}
-system MarkPads after Expand {
-    for p: SwitchPad, &mut v: Visible, &mut c: Color, b: Branch of ChildOf {
-        v.shown = b.tier == p.index;
-        c = if p.index == 6 { #ffd53a } else { #3bf693 };
-    }
+    for line: Conveyor, &mut v: Visible, b: Branch of ChildOf { v.shown = b.lines[line.kind]; }
+    for Awning, &mut v: Visible, b: Branch of ChildOf { v.shown = b.turbo; }
 }
 
 prefab Pantry : Spatial {
@@ -245,5 +200,15 @@ prefab Pantry : Spatial {
                 }
             }
         }
+    }
+}
+
+struct Furniture(tables: i32, registers: i32)
+system Furnish after Shop {
+    for f: Furniture, &mut v: Visible, b: Branch of ChildOf {
+        v.shown = b.purchased && (if f.tables > 0 { b.tables[f.tables] } else { b.registers[f.registers] });
+    }
+    for f: Furniture, &mut c: Collider, b: Branch of ChildOf {
+        c.enabled = b.purchased && (if f.tables > 0 { b.tables[f.tables] } else { b.registers[f.registers] });
     }
 }

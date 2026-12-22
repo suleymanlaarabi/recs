@@ -37,10 +37,10 @@ system Convey after Shop {
     for &mut line: Conveyor, b: Branch of ChildOf {
         let k = line.kind;
         line.store = b.number;
-        line.release = b.bins[k]+line.pending+(if b.taken == k { 1 } else { 0 }) < capacity(b.tier);
-        line.active = b.open && b.tier >= UNLOCK[k] && (line.pending > 0 || line.release);
+        line.release = b.bins[k]+line.pending+(if b.taken == k { 1 } else { 0 }) < capacity(b.storage);
+        line.active = b.open && b.lines[k] && (line.pending > 0 || line.release);
         if line.active {
-            line.travel += min(time.delta.seconds() as f32, 0.1) * (if b.tier >= 5 { 4.8 } else { 2.4 });
+            line.travel += min(time.delta.seconds() as f32, 0.1) * (if b.turbo { 4.8 } else { 2.4 });
             if line.travel >= 20 { line.travel -= 20; }
         }
     }

@@ -1,14 +1,13 @@
 // The same index controls the recipe, physical line, stock and pickup prompt.
 // Zero means no automated order in hand.
 const EMPTY_RACK: [i32; 4] = [0,0,0,0];
-const UNLOCK = [0,1,2,6];
 const PAINT = [#ffffff,#179967,#d32939,#8644c2];
 const LANE: [f32; 4] = [0.0,-5.73,-3.98,-2.23];
 const PASS_X: f32 = 7.85;
-inline const fn capacity(tier: i32) -> i32 { return if tier >= 3 { 5 } else { 3 }; }
+inline const fn capacity(storage: bool) -> i32 { return if storage { 5 } else { 3 }; }
 inline const fn outletPoint(kind: i32) -> Vec2 { return Vec2 {PASS_X,LANE[kind]}; }
 inline const fn recipeLine(recipe: Recipe) -> i32 { return (recipe as i32)+1; }
-inline const fn onMenu(b: Branch) -> bool { return b.tier >= UNLOCK[recipeLine(b.recipe)]; }
+inline const fn onMenu(b: Branch) -> bool { return b.lines[recipeLine(b.tills[b.current].recipe)]; }
 
 struct Sample(kind: i32)
 struct StockLight(kind: i32, count: i32)
@@ -93,13 +92,14 @@ prefab ReadyPie(const kind: i32) : Spatial {
 system ShowRack after LocalShop {
     for s: Sample, &mut v: Visible, b: Branch of ChildOf { v.shown = b.bins[s.kind] > 0; }
     for l: StockLight, &mut t: Transform3d, &mut v: Visible, &mut c: Color, b: Branch of ChildOf {
-        v.shown = b.tier >= UNLOCK[l.kind] && l.count < capacity(b.tier);
-        t.position.z = LANE[l.kind] + (l.count - capacity(b.tier)/2) as f32 * 0.19;
+        v.shown = b.lines[l.kind] && l.count < capacity(b.storage);
+        t.position.z = LANE[l.kind] + (l.count - capacity(b.storage)/2) as f32 * 0.19;
         c = if b.bins[l.kind] > l.count { #94ffb6 } else { #435364 };
     }
     for SelectedStand, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
-        let kind = recipeLine(b.recipe);
-        v.shown = onMenu(b) && (b.step == Task.Dough || b.step == Task.Order) && !b.automatic;
+        let q = b.tills[b.current];
+        let kind = recipeLine(q.recipe);
+        v.shown = b.number == nearby.number && onMenu(b) && (q.step == Task.Dough || q.step == Task.Order) && !q.automatic;
         t.position = Vec3 {6.93,0.84,LANE[kind]};
     }
 }

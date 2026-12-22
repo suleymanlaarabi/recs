@@ -570,7 +570,7 @@ impl Gen<'_> {
             (
                 "eng_set_window",
                 VOID,
-                vec![U64, PCHAR, SIZE, U32, U32, color, BOOL],
+                vec![U64, PCHAR, SIZE, U32, U32, color, BOOL, BOOL],
             ),
             ("eng_find_window", PVOID, vec![U64]),
             ("eng_close_requested", BOOL, vec![U64]),

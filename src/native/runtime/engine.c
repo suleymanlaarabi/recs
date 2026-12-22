@@ -31,7 +31,7 @@ struct eng_window {
     bool rendering, invalidated, rendered, has_scene, scene_dirty, displayed;
     gpu_image *depth;
     eng_color clear;
-    bool seen, close_requested;
+    bool seen, close_requested, fullscreen;
     uint32_t width, height;
     char *title;
     size_t title_size, title_capacity;
@@ -395,7 +395,7 @@ static void eng_claim_window(eng_window *window)
 }
 
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
-                           uint32_t height, eng_color clear, bool relative_mouse)
+                           uint32_t height, eng_color clear, bool relative_mouse, bool fullscreen)
 {
     if (!width || !height || width > INT_MAX || height > INT_MAX)
         eng_error("Window dimensions must be positive and fit in a signed 32-bit integer");
@@ -459,6 +459,12 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
         if ((width != window->width || height != window->height)
             && !SDL_SetWindowSize(window->native, native_width, native_height))
             eng_sdl_error("cannot update Window size");
+    }
+    // SDL can apply the request asynchronously. Send it once per change.
+    if (window->fullscreen != fullscreen) {
+        if (!SDL_SetWindowFullscreen(window->native, fullscreen))
+            eng_sdl_error("cannot change Window fullscreen mode");
+        window->fullscreen = fullscreen;
     }
     if (SDL_GetWindowRelativeMouseMode(window->native) != relative_mouse
         && !SDL_SetWindowRelativeMouseMode(window->native, relative_mouse))

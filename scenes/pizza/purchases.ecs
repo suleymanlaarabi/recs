@@ -1,0 +1,145 @@
+enum Purchase { Table, Till, Line, Storage, Turbo, Server, Franchise }
+struct Offer(item: Purchase, slot: i32)
+const CATALOG = [
+    Offer {Purchase.Table,2}, Offer {Purchase.Table,3},
+    Offer {Purchase.Till,1}, Offer {Purchase.Till,2}, Offer {Purchase.Till,3},
+    Offer {Purchase.Line,1}, Offer {Purchase.Line,2}, Offer {Purchase.Line,3},
+    Offer {Purchase.Storage,0}, Offer {Purchase.Turbo,0},
+    Offer {Purchase.Server,0}, Offer {Purchase.Server,1},
+    Offer {Purchase.Server,2}, Offer {Purchase.Server,3},
+    Offer {Purchase.Franchise,0}
+];
+const START = [0,5,10,14,15];
+mut category: i32 = 0;
+mut cursor: i32 = 0;
+mut confirmReset = false;
+derive preview = (CATALOG)[cursor];
+derive section = match category { 0 => "Dining room", 1 => "Production", 2 => "Staff", _ => "Franchise" };
+derive count = (START)[category+1]-(START)[category];
+mut shopping = false;
+mut blocked = "";
+
+inline const fn price(o: Offer) -> i64 {
+    return match o.item {
+        Table => 150, Till => 350, Server => 500, Storage => 250, Turbo => 750,
+        Line => match o.slot { 1 => 80, 2 => 140, _ => 2000 },
+        Franchise => 9000
+    };
+}
+derive quote = price(preview);
+derive headline = match preview.item {
+    Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
+    Server => "Server  /  Register {preview.slot+1}",
+    Line => match preview.slot { 1 => "Margherita", 2 => "Pepperoni", _ => "Royale" },
+    Storage => "Extra shelves", Turbo => "Turbo", Franchise => "Franchise"
+};
+derive benefit = match preview.item {
+    Table => "+1 dine-in seat", Till => "+1 order at a time",
+    Server => "Auto service • Staff only", Line => "Automatic pizza line",
+    Storage => "3 → 5 pizzas per line", Turbo => "All belts ×2 speed",
+    Franchise => "Reset all shops • Income ×{multiplier+1}"
+};
+
+// The catalog stays on the wall. Walking away returns the screen to its sign.
+tag Management()
+prefab Terminal : Spatial {
+    Management Visible: {false} Interactable: {3.4,32deg,false}
+    Cube { scale: {2.61,1.62,0.16} color: OAK }
+    Cube { position: {0,0,0.09} scale: {2.49,1.5,0.06} color: STEEL }
+    Cube { (CameraDisplay,catalog): {interactive: false} position: {0,0,0.13} scale: {2.4,1.4,0.02} }
+    Cube { position: {0,-0.77,0.09} scale: {0.24,0.03,0.02} color: #80ffab }
+}
+catalog : Camera3d {
+    CameraCanvas: {width: 840, height: 490, layers: 0}
+    CameraRoot { background: #103c36 justify: Center padding: 28
+        Column { align: Center gap: 26
+            visibility: bind if shopping { UiVisibility.Collapsed } else { UiVisibility.Visible }
+            Icon { name: IconName.Store size: 96 color: #ffcd67 }
+            Text { value: "UPGRADES" size: 76 weight: 800 color: #fff3d4 }
+            Row { radius: 16 background: #ffcd67 padding: {10,32}
+                Text { value: bind if holding < 0 { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
+            }
+        }
+        Column { gap: 20
+            visibility: bind if shopping { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            Row { justify: SpaceBetween align: Center
+                Text { value: bind "←   {section}   →" size: 45 weight: 800 color: #ffcd67 }
+                Text { value: "E   Close" size: 30 color: #c1e3d3 }
+            }
+            Column { background: #fff4d9 radius: 22 padding: 26 gap: 12
+                Row { align: Center justify: SpaceBetween
+                    Text { value: bind headline weight: 800 size: 48 color: #133931 }
+                    Text { value: bind "${quote}" size: 44 weight: 800 color: #117451 }
+                }
+                Text { value: bind benefit size: 34 color: #40594e }
+            }
+            Row { align: Center justify: SpaceBetween
+                Text { value: bind if count > 1 { "↑ ↓   {cursor-(START)[category]+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
+                Row { background: #ffcd67 padding: {10,22} radius: 15
+                    Text { value: bind if blocked != "" { blocked } else { if cash < quote { "-${quote-cash}" } else {
+                        if confirmReset { "F   Confirm reset" } else { "F   Buy" }
+                    } } size: 36 weight: 800 color: #103c36 }
+                }
+            }
+        }
+    }
+}
+
+system EnableTerminal after Walk before FocusInteraction {
+    for Management, &mut v: Visible, &mut i: Interactable, b: Branch of ChildOf {
+        v.shown = b.purchased;
+        i.enabled = b.purchased && captured && holding < 0 && b.number == nearby.number && offset.x > -11.36;
+    }
+}
+system BuyEquipment after BuyLot before Shop {
+    mut active = false;
+    for id: entity, Management, &mut b: Branch of ChildOf, shopPose: Transform3d of ChildOf {
+        if id != focus || !captured || holding >= 0 { continue; }
+        active = true;
+        if key_pressed(Key.E) { shopping = !shopping; }
+        if !shopping { continue; }
+        if key_pressed(Key.Left) || key_pressed(Key.Right) {
+            category = (category + (if key_pressed(Key.Right) { 1 } else { 3 }))%4;
+            cursor = START[category];
+            confirmReset = false;
+        }
+        let first = START[category];
+        let last = START[category+1]-1;
+        if key_pressed(Key.Down) { cursor = if cursor == last { first } else { cursor+1 }; }
+        if key_pressed(Key.Up) { cursor = if cursor == first { last } else { cursor-1 }; }
+        let o = CATALOG[cursor];
+        let k = o.slot;
+        let installed = match o.item {
+            Table => b.tables[k], Till => b.registers[k], Line => b.lines[k],
+            Storage => b.storage, Turbo => b.turbo, Server => b.tills[k].automatic,
+            Franchise => false
+        };
+        blocked = "";
+        if installed { blocked = "Installed"; continue; }
+        if o.item == Purchase.Server {
+            let q = b.tills[k];
+            if !b.registers[k] { blocked = "Build register"; }
+            else if !b.lines[1] && !b.lines[2] && !b.lines[3] { blocked = "Build a line"; }
+            else if q.step != Task.Wait && (q.step != Task.Order || !b.lines[recipeLine(q.recipe)]) {
+                blocked = "Finish order";
+            }
+        }
+        if !key_pressed(Key.F) || blocked != "" || cash < price(o) { continue; }
+        if o.item == Purchase.Franchise && !confirmReset { confirmReset = true; continue; }
+        cash -= price(o);
+        blocked = "Installed";
+        let origin = shopPose.position;
+        match o.item {
+            Table => { b.tables[k] = true; emit Built(origin+Vec3 {tableX(k),1,3.28}); },
+            Till => { b.registers[k] = true; emit Built(origin+Vec3 {counter(k).x,1,3.56}); },
+            Line => { b.lines[k] = true; emit Built(origin+Vec3 {-7,1,LANE[k]}); },
+            Storage => { b.storage = true; },
+            Turbo => { b.turbo = true; },
+            Server => { b.tills[k].automatic = true; emit Built(origin+from_xz(counter(k),1)); },
+            Franchise => { shopping = false; emit Franchise(); }
+        }
+    }
+    if !active { shopping = false; }
+    if !shopping { confirmReset = false; }
+    for Walker, &mut look: FirstPerson { look.turn = if shopping { 0 } else { 2 }; }
+}

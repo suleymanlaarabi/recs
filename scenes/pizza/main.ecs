@@ -7,37 +7,34 @@ use interaction;
 use "./interior.ecs";
 use "./collision.ecs";
 use "./service.ecs";
+use "./staff.ecs";
 use "./dispatch.ecs";
 use "./hud.ecs";
+use "./settings.ecs";
 use "./city.ecs";
 use "./customers.ecs";
 use "./factory.ecs";
 use "./products.ecs";
 
-struct Upgrade(cost: i32, tint: Color)
-const SHOP: [Upgrade; 7] = [
-    Upgrade {80, #179967}, Upgrade {140, #d32939},
-    Upgrade {250, #c82b50}, Upgrade {420, #fb7226},
-    Upgrade {750, #18bbc2}, Upgrade {2000, #9653dd},
-    Upgrade {9000, #228958}
-];
+use "./purchases.ecs";
 
-struct Branch(number: i32, tier: i32 = -1, staff: bool = false, open: bool = false,
-              served: i32 = 0, bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
-              ticket: i32 = 0, next: i32 = 0, founded: duration = 0ns,
-              step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
-              table: i32 = 0, seated: bool = false, started: duration = 0ns,
-              loaded: duration = 0ns, chain: i32 = 0, automatic: bool = false,
-              taken: i32 = 0, premium: i32 = 0,
-              eatenOne: duration = 0ns, eatenTwo: duration = 0ns,
-              post: Vec2 = Vec2 {6.81,2.52}, atPost: bool = false,
-              dishOne: Recipe = Recipe.Classic, dishTwo: Recipe = Recipe.Classic)
+struct Till(ticket: i32 = 0, step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
+            table: i32 = 0, seated: bool = false, started: duration = 0ns,
+            automatic: bool = false, atPost: bool = false, premium: i32 = 0)
+struct Branch(number: i32, purchased: bool = false, open: bool = false,
+              registers: [bool; 4] = [true,false,false,false], current: i32 = 0,
+              tables: [bool; 4] = [false,true,false,false],
+              lines: [bool; 4] = [false,false,false,false], storage: bool = false, turbo: bool = false,
+              tills: [Till; 4] = [Till {},Till {},Till {},Till {}],
+              occupied: [bool; 4] = [false,false,false,false],
+              meals: [Recipe; 4] = [Recipe.Classic,Recipe.Classic,Recipe.Classic,Recipe.Classic],
+              eaten: [duration; 4] = [0ns,0ns,0ns,0ns],
+              bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
+              taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
+              nextGuest: duration = 0ns)
 struct Walker(pos: Vec2 = Vec2 {0, 12}, yaw: f32 = 0)
-struct SwitchPad(index: i32)
-// Children stand while the shop tier is in the range.
-struct Extension(minimum: i32, maximum: i32 = 7)
+struct Extension(purchased: bool, line: i32 = 0)
 tag Lot()
-tag Manager()
 event Delivery(store: i32, quality: i32, bonus: i32)
 event Franchise()
 event Built(point: Vec3)
@@ -50,34 +47,26 @@ mut nearby = Branch {1};
 mut offset = Vec2 {0,12};
 mut facing: f32 = 0;
 mut holding: i32 = -1;
-const WAGE: i64 = 500;
+derive selected = nearby.tills[nearby.current];
 derive landCost = if owned == 0 { 100i64 } else { if owned == 1 { 1800i64 } else { 4200i64 } };
-derive stage = max(0, nearby.tier);
-derive nextBuy = (SHOP)[stage];
-derive itemName = match stage { 0 => "Margherita line", 1 => "Pepperoni line", 2 => "Stock  3 → 5", 3 => "Staff access", 4 => "Turbo", 5 => "Royal line", _ => "Franchise" };
-derive district = match nearby.number { 0 => "West Park", 1 => "Central Plaza", _ => "East Market" };
 sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 65 }
 
-inline const fn padPoint(index: i32) -> Vec2 {
-    return Vec2 {-9.6 + index as f32 * 1.32,-1.15};
-}
 system Walk for (w: Walker, look: FirstPerson) after LookAround {
     if let &at, &mut c = player[Transform3d, CharacterController] {
         w.pos = to_xz(at.position);
         w.yaw = look.yaw;
         facing = look.yaw;
         let speed: f32 = if key_down(Key.LeftShift) && holding < 0 { 7.8 } else { 4.6 };
-        c.walk = rotation_y(look.yaw)*walk_input()*speed;
+        c.walk = if captured { rotation_y(look.yaw)*walk_input()*speed } else { Vec3 {} };
     }
 }
 on Interact(e) as BuyLot after Walk before Shop {
     if let lot = e.target[Lot] {
         for &mut b: Branch, t: Transform3d {
-            if b.number != nearby.number || b.tier >= 0 || cash < landCost || holding >= 0 { continue; }
+            if !captured || b.number != nearby.number || b.purchased || cash < landCost || holding >= 0 { continue; }
             cash -= landCost;
             owned += 1;
-            b.tier = 0;
-            b.founded = time.elapsed;
+            b.purchased = true;
             emit Built(t.position + Vec3 {0,0,6});
         }
     }
@@ -87,23 +76,19 @@ system Shop after Walk {
         for &mut b: Branch, t: Transform3d {
             let local = w.pos - to_xz(t.position);
             let here = abs(local.x) < 11.7 && local.y <= 6.6 && local.y >= -7;
-            if b.tier >= 0 && here {
-                if !b.staff && b.tier >= 4 && key_pressed(Key.H) && cash >= WAGE {
-                    b.staff = true;
-                    cash -= WAGE;
-                    emit Built(t.position + Vec3 {6,0,2});
-                }
-                let pad = padPoint(b.tier);
-                let cost = SHOP[b.tier].cost as i64;
-                if distance(local,pad) < 0.63 && cash >= cost && holding < 0 {
-                    if b.tier < 6 {
-                        b.tier += 1;
-                        cash -= cost;
-                        emit Built(t.position + from_xz(pad,0));
-                    } else if key_pressed(Key.F) { emit Franchise(); }
+            if !b.purchased { continue; }
+            let step = b.tills[b.current].step;
+            if here && captured {
+                // Keep the manual ticket selected through prep, baking and delivery.
+                if step == Task.Wait || step == Task.Order || b.tills[b.current].automatic {
+                    mut i: i32 = 0;
+                    while i < 4 {
+                        if b.registers[i] && distance(local,counter(i)) < 1.18 { b.current = i; }
+                        i += 1;
+                    }
                 }
             }
-            b.open = b.tier >= 0 && (b.staff || here);
+            b.open = here || b.tills[0].automatic || b.tills[1].automatic || b.tills[2].automatic || b.tills[3].automatic;
         }
     }
 }
@@ -123,7 +108,7 @@ on Built(e) {
 }
 on Delivery(e) as StockBoxes {
     for &mut b: Branch {
-        if b.number == e.store && b.tier >= 1 {
+        if b.number == e.store && b.lines[e.quality] {
             b.bins[e.quality] += 1;
             b.rewards[e.quality] = e.bonus;
         }
