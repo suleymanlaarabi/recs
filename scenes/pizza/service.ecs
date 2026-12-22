@@ -41,13 +41,14 @@ system Service after DirectStaff {
                 let lane = index;
                 index += 1;
                 mut q = copy(b.tills[lane]);
-                if q.step == Task.Wait || (!q.automatic && lane != b.current) { continue; }
-                if q.automatic && !q.atPost { continue; }
+                let automatic = b.staff[lane];
+                if q.step == Task.Wait || (!automatic && lane != b.current) { continue; }
+                if automatic && !q.atPost { continue; }
                 let kind = recipeLine(b.number,q.recipe);
                 let goal = station(q,lane,if b.lines[kind] { kind } else { 0 });
-                let manual = !q.automatic && captured && (holding < 0 || holding == b.number);
+                let manual = !automatic && captured && (holding < 0 || holding == b.number);
                 let rack = manual && b.lines[kind] && inReach(p,outletPoint(kind),w.yaw);
-                let act = if q.automatic { q.atPost } else { manual && inReach(p,goal,w.yaw) && key_pressed(Key.E) };
+                let act = if automatic { q.atPost } else { manual && inReach(p,goal,w.yaw) && key_pressed(Key.E) };
                 let express = rack && key_pressed(Key.E) && b.bins[kind] > 0;
                 if q.step == Task.Order && (act || express) {
                     q.step = Task.Dough;
@@ -58,7 +59,7 @@ system Service after DirectStaff {
                     if manual && b.number == 0 && q.recipe != Recipe.Royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E) {
                         q.step = Task.Sauce;
                         holding = b.number;
-                    } else if express || (q.automatic && q.atPost && b.bins[kind] > 0) {
+                    } else if express || (automatic && q.atPost && b.bins[kind] > 0) {
                         b.bins[kind] -= 1;
                         q.premium = b.rewards[kind];
                         q.step = Task.Serve;
@@ -83,31 +84,31 @@ system Service after DirectStaff {
                         }
                         let qualified = match b.number {
                             0 => manual, 1 => q.recipe == Recipe.Pesto, 2 => q.table > 0,
-                            3 => q.automatic, _ => q.recipe == Recipe.Truffle
+                            3 => automatic, _ => q.recipe == Recipe.Truffle
                         };
-                        if qualified && !awards[b.number] {
+                        if qualified && !Progress.awards[b.number] {
                             b.progress += 1;
                             if b.progress == TARGET[b.number] {
-                                awards[b.number] = true;
+                                Progress.awards[b.number] = true;
                                 emit Built(t.position+from_xz(goal,1.6));
                             }
                         }
-                        if awards[0] && manual { tip += 12; }
-                        if awards[1] && special(q.recipe) { tip += 25; }
-                        if awards[2] && q.table > 0 { tip += 20; }
-                        if awards[3] && q.automatic { tip += 18; }
+                        if Progress.awards[0] && manual { tip += 12; }
+                        if Progress.awards[1] && special(q.recipe) { tip += 25; }
+                        if Progress.awards[2] && q.table > 0 { tip += 20; }
+                        if Progress.awards[3] && automatic { tip += 18; }
                         if b.campaign == Campaign.Dining && q.table > 0 { tip += 15; }
                         if b.campaign == Campaign.Express && q.table == 0 && time.elapsed-q.started < 16s { tip += 28; }
                         if b.campaign == Campaign.Specials { tip += 22; }
-                        receipt = (base+tip+q.premium as i64)*multiplier;
-                        if awards[4] { receipt += receipt/4; }
-                        cash += receipt;
+                        receipt = (base+tip+q.premium as i64)*Progress.multiplier;
+                        if Progress.awards[4] { receipt += receipt/4; }
+                        Progress.cash += receipt;
                         paidAt = time.elapsed;
                         if q.table > 0 {
                             b.eaten[q.table] = time.elapsed+(if b.campaign == Campaign.Dining { 28s } else { 12s });
                             b.meals[q.table] = q.recipe;
                         }
-                        q = Till {ticket: q.ticket+1, automatic: q.automatic};
+                        q = Till {ticket: q.ticket+1};
                     }
                 } else if q.step == Task.Cooking {
                     if time.elapsed-b.loaded >= 4s { q.step = Task.Ready; }

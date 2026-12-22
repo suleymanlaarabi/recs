@@ -1262,7 +1262,9 @@ impl Checker<'_, '_> {
                     (
                         self.result(id),
                         Place::Addressable {
-                            mutable,
+                            mutable: mutable
+                                && (Some(name.span) == self.ast.persist_import
+                                    || !self.ast.persist_api.iter().any(|(_, api)| *api == id)),
                             alias: false,
                         },
                     )
@@ -1302,11 +1304,9 @@ impl Checker<'_, '_> {
                     Place::Owned,
                     Operation::Literal(Constant::Bool(
                         self.ast.subscriptions.contains(&name.symbol)
-                            || self
-                                .hir
-                                .engine
-                                .as_ref()
-                                .is_some_and(|engine| engine.play_sound == Some(id) || engine.burst == Some(id)),
+                            || self.hir.engine.as_ref().is_some_and(|engine| {
+                                engine.play_sound == Some(id) || engine.burst == Some(id)
+                            }),
                     )),
                 );
             }

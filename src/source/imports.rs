@@ -14,6 +14,7 @@ pub struct ImportResolver {
 
 struct Manifest {
     path: PathBuf,
+    game_id: Option<String>,
     dependencies: BTreeMap<String, PathBuf>,
 }
 
@@ -31,6 +32,10 @@ impl ImportResolver {
             .as_ref()
             .map(Option::as_ref)
             .map_err(String::as_str)
+    }
+
+    pub fn game_id(&self) -> Result<Option<&str>, &str> {
+        Ok(self.manifest()?.and_then(|m| m.game_id.as_deref()))
     }
 
     pub fn dependencies(&self) -> Result<impl Iterator<Item = (&str, &Path)>, &str> {
@@ -89,7 +94,7 @@ impl Manifest {
                         .map(Path::new)
                         .filter(|path| relative_ecs(path));
                     if !identifier(name)
-                        || matches!(name.as_str(), "engine" | "ui")
+                        || matches!(name.as_str(), "engine" | "ui" | "persist")
                         || target.is_none()
                     {
                         return Err(format!(
@@ -100,7 +105,15 @@ impl Manifest {
                     dependencies.insert(name.clone(), dir.join(target.unwrap()));
                 }
             }
-            return Ok(Some(Self { path, dependencies }));
+            let game_id = table
+                .get("game")
+                .and_then(|t| t.get("id"))
+                .map(|v| v.as_str().unwrap_or("").to_owned());
+            return Ok(Some(Self {
+                path,
+                dependencies,
+                game_id,
+            }));
         }
         Ok(None)
     }

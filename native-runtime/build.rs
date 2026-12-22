@@ -62,6 +62,13 @@ fn main() {
     );
     compile(&runtime.join("profile.c"), &out.join("profile.o"), &[]);
     compile(&runtime.join("workers.c"), &out.join("workers.o"), &[]);
+    for unit in ["toml", "storage"] {
+        compile(
+            &runtime.join(format!("persist/{unit}.c")),
+            &out.join(format!("persist_{unit}.o")),
+            &[],
+        );
+    }
     archive(
         &out.join("librecs.a"),
         &[
@@ -71,6 +78,8 @@ fn main() {
             out.join("tracked_edges.o"),
             out.join("profile.o"),
             out.join("workers.o"),
+            out.join("persist_toml.o"),
+            out.join("persist_storage.o"),
         ],
     );
 

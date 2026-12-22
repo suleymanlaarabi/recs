@@ -14,6 +14,7 @@ pub(super) const SOURCE: &str = concat!(
     include_str!("engine.ecs"),
     include_str!("engine_tree.ecs"),
     include_str!("ui.ecs"),
+    include_str!("persist.ecs"),
     include_str!("tween.ecs")
 );
 

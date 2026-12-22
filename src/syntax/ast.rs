@@ -781,6 +781,10 @@ pub(crate) struct Tween {
 
 #[derive(Default)]
 pub struct Ast<'source> {
+    pub(crate) persist_import: Option<Span>,
+    pub(crate) selections: Vec<(Name, Name, Option<Name>)>,
+    pub(crate) persist: Vec<PersistField>,
+    pub(crate) persist_api: Vec<(String, DeclId)>,
     /// Source targets keyed by the synthetic callee, retained only for editor parses.
     pub editor_tracks: std::collections::HashMap<ExprId, (Vec<Name>, Option<Name>)>,
     /// Compiled timeline length in nanoseconds and distinct destination count.
@@ -835,7 +839,7 @@ impl Ast<'_> {
 
     pub(crate) fn diagnostic_span(&self, source: &Source<'_>, span: Span) -> Span {
         if span.file == super::engine::file(source.id()) {
-            self.engine.unwrap_or(span)
+            self.engine.or(self.persist_import).unwrap_or(span)
         } else {
             span
         }
@@ -849,6 +853,25 @@ impl Ast<'_> {
     /// Original property initializer for editor completion.
     pub fn scene_value_text<'a>(&self, source: &Source<'a>, value: ExprId) -> Option<&'a str> {
         super::engine::literal_text(source, *self.scene_values.get(&value)?)
+    }
+
+    pub fn persist_import(&self) -> Option<Span> {
+        self.persist_import
+    }
+
+    pub fn persistent_fields(&self) -> impl Iterator<Item = (DeclId, &str)> {
+        self.persist
+            .iter()
+            .map(|field| (field.id, field.key.as_str()))
+    }
+
+    pub fn persistent_global(&self, symbol: Symbol) -> Option<DeclId> {
+        self.persist
+            .iter()
+            .find_map(|field| match self.declaration(field.id).kind {
+                Decl::Global { name, .. } if name.symbol == symbol => Some(field.id),
+                _ => None,
+            })
     }
 
     /// The source range used to anchor the built-in engine declarations.
@@ -924,4 +947,19 @@ impl Ast<'_> {
         write_table(out, "arms", &self.arms.items)?;
         write_table(out, "value_arms", &self.value_arms.items)
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PersistField {
+    pub scope: u32,
+    pub group: Name,
+    pub field: Name,
+    pub key: String,
+    pub storage_key: String,
+    pub id: DeclId,
+    pub range: Option<(f64, f64)>,
+    pub bounds: Option<[ExprId; 2]>,
+    pub step: Option<ExprId>,
+    pub label: Option<ExprId>,
+    pub description: Option<ExprId>,
 }

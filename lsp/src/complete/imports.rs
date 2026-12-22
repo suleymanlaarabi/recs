@@ -100,7 +100,7 @@ pub(super) fn complete(
         });
     };
     if !quoted {
-        for name in ["engine", "ui"] {
+        for name in ["engine", "ui", "persist"] {
             if name.starts_with(prefix) {
                 add(
                     name,

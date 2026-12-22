@@ -1,0 +1,32 @@
+use persist;
+
+// One slot holds the whole career. Orders in hand, guests and pies on the belts
+// start afresh: their clocks belong to the session that created them.
+save Progress {
+    cash: i64 = 110,
+    multiplier: i64 = 1,
+    awards: [bool; 5] = [false,false,false,false,false],
+    persist Branch.purchased;
+    persist Branch.registers;
+    persist Branch.tables;
+    persist Branch.lines;
+    persist Branch.storage;
+    persist Branch.turbo;
+    persist Branch.staff;
+    persist Branch.staffed;
+    persist Branch.progress;
+    persist Branch.campaign;
+    persist Branch.bins;
+    persist Branch.rewards;
+}
+const SLOT = "career";
+mut saveError = "";
+
+system OpenCareer in Startup {
+    save.autosave(5s);
+    if save.exists(SLOT) { save.load(SLOT); } else { save.create(SLOT); }
+}
+// Leaving keeps what the last autosave has not written yet.
+system CloseCareer in Shutdown { if save.active { save.commit(); } }
+on SaveCompleted { saveError = ""; }
+on SaveFailed(e) { saveError = copy(e.message); }

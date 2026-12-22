@@ -23,6 +23,7 @@ mod migration;
 mod pair_commands;
 mod pair_queries;
 mod partitions;
+mod persist;
 mod profile;
 mod program;
 mod row_kernels;

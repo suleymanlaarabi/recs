@@ -210,6 +210,7 @@ impl Gen<'_> {
             }
         }
         self.host_storage();
+        self.persist_runtime();
         self.event_storage();
         self.dense_query_events();
         self.projection_helpers();
@@ -473,7 +474,10 @@ impl Gen<'_> {
     }
 
     fn function_body(&mut self, index: usize, function: &Function) {
-        if self.tween_function(index, function) || self.engine_function(index, function) {
+        if self.persist_function(index, function)
+            || self.tween_function(index, function)
+            || self.engine_function(index, function)
+        {
             return;
         }
         if self.hooks().count == Some(index) {
@@ -1177,6 +1181,15 @@ impl Gen<'_> {
         use crate::ir::BufferOp;
         if matches!(op, BufferOp::Push | BufferOp::Clear | BufferOp::Truncate) {
             self.invalidate_place(base);
+            if let Address::Global(id) = self.module.places[base.0].address
+                && let Some(i) = self.module.persist.fields.iter().position(|f| f.id == id)
+            {
+                self.persist_mark(
+                    i,
+                    self.null(PVOID),
+                    if op == BufferOp::Push { 0 } else { u64::MAX },
+                );
+            }
         }
         let buffer = self.address(base);
         let metadata = self

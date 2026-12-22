@@ -128,6 +128,13 @@ impl Runner {
             .zip(compiler.as_deref())
             .and_then(|(cache, tools)| {
                 let mut files = Vec::new();
+                if source.text().contains("persist") {
+                    let path = source.path_at(0);
+                    let game = crate::source::ImportResolver::new(path);
+                    files.extend(path.canonicalize().ok()?.as_os_str().as_encoded_bytes());
+                    files.push(0);
+                    files.extend(game.game_id().ok()?.unwrap_or_default().as_bytes());
+                }
                 for file in source.files {
                     files.extend(file.start.to_le_bytes());
                     files.extend(file.name.len().to_le_bytes());

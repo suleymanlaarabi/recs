@@ -28,7 +28,9 @@ impl Verify<'_, '_> {
                     DeclarationKind::Global { mutable } => (
                         hir.declarations[id.index()].result,
                         Place::Addressable {
-                            mutable,
+                            mutable: mutable
+                                && (Some(value.span) == hir.persist.anchor
+                                    || !hir.persist.api.values().any(|api| api == id)),
                             alias: false,
                         },
                     ),

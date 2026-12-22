@@ -436,6 +436,12 @@ impl WorldUse {
                 }
             }
         }
+        for field in &hir.persist.world {
+            let at = world.location(field.entity);
+            result.use_column(world, at.table, field.component, ColumnUse::Point);
+            result.writers[field.component.index()] = true;
+            result.migration_columns[field.component.index()] = true;
+        }
         result.initial = result.initialization(hir, module);
         result
     }

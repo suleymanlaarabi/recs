@@ -1,0 +1,10 @@
+[game]
+id = "recs.forno"
+
+[dependencies]
+physique = "../libs/physique/physique.ecs"
+picking = "../libs/picking/picking.ecs"
+characters = "../libs/characters/characters.ecs"
+first_person = "../libs/first_person/first_person.ecs"
+interaction = "../libs/interaction/interaction.ecs"
+navigation = "../libs/navigation/navigation.ecs"

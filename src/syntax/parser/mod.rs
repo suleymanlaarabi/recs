@@ -1,5 +1,6 @@
 mod decl;
 mod expr;
+mod persist;
 mod scene;
 
 pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
@@ -99,6 +100,7 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         parser.imports_end = file.imports_end;
         parser.declarations();
     }
+    parser.expand_persist();
     parser
 }
 
@@ -192,6 +194,12 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 {
                     self.recover_declaration();
                 }
+            } else if self.next.kind == Kind::Name
+                && (self.word("save") || self.word("settings") || self.word("profile"))
+            {
+                if self.persist_group().is_err() {
+                    self.recover_declaration();
+                }
             } else if self.scene_group_start() {
                 match self.scene_group() {
                     Ok(group) => self.scenes.groups.push(group),
@@ -227,7 +235,9 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         self.require(Kind::Semicolon, "write ; after the import target")?;
         let span = self.span_from(start);
         let name = &self.source[target.range()];
-        if name == "ui" {
+        if name == "persist" {
+            self.ast.persist_import.get_or_insert(span);
+        } else if name == "ui" {
             if let Some(first) = *local_ui {
                 self.diagnostics.push(
                     Diagnostic::new("E208", span, "ui is already in scope")

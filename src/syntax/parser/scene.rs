@@ -4,6 +4,7 @@ use super::*;
 use std::rc::Rc;
 
 mod expand;
+mod settings;
 mod shared;
 mod ui;
 mod values;
@@ -199,6 +200,17 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut children = Vec::new();
         let mut aliases = Vec::new();
         let mut handlers = Vec::new();
+        if self.ast.ui.is_some()
+            && self.ast.persist_import.is_some()
+            && let Some(pos) = args
+                .iter()
+                .position(|arg| arg.name.is_some_and(|n| self.is(n, "bind")))
+        {
+            let target = args.remove(pos).value;
+            let widget = base.unwrap_or(name);
+            let f = self.bound_setting(target)?;
+            self.setting_control(widget, target, &f, &mut handlers, &mut children)?;
+        }
         let parsed = self.nested(|p| {
             while !p.eat(Kind::RBrace) {
                 if p.partial && p.at(Kind::Eof) {
@@ -277,7 +289,13 @@ impl<T: TokenStream> Parser<'_, T> {
                     p.ast.entries.push(entry);
                 } else if p.at(Kind::Name) {
                     let name = p.name()?;
-                    if p.at(Kind::LBrace)
+                    if p.ast.ui.is_some()
+                        && p.ast.persist_import.is_some()
+                        && p.is(name, "SettingsPanel")
+                        && p.at(Kind::LParen)
+                    {
+                        children.push(p.settings_panel(name)?);
+                    } else if p.at(Kind::LBrace)
                         && p.ast.ui.is_some()
                         && let Some((_, ty)) = [
                             ("checked", "UiChecked"),

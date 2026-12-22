@@ -89,6 +89,7 @@ module.exports = grammar({
         $.relation_declaration,
         $.event_declaration,
         $.global_declaration,
+        $.persistent_group,
         $.entity_declaration,
         $.scene_repetition,
         $.scene_condition,
@@ -150,6 +151,20 @@ module.exports = grammar({
 
     // ----- globals ----------------------------------------------------------------
 
+    persistent_group: ($) =>
+      seq(field('scope', choice('settings', 'profile', 'save')), field('name', $._type_name),
+        '{', repeat(choice(seq($.persistent_field, ','), $.persistent_selection)), optional($.persistent_field), '}'),
+
+    persistent_selection: ($) =>
+      seq('persist', $._type_name, optional(seq('.', alias($.identifier, $.field_identifier))), ';'),
+
+    persistent_field: ($) =>
+      seq(field('name', alias($.identifier, $.field_identifier)), ':', field('type', $._type),
+        '=', field('default', $._expression),
+        optional(seq('range', '(', $._expression, ',', $._expression, ')')),
+        repeat(seq(choice('step', 'label', 'description'), '(', $._expression, ')')),
+        optional(seq('renamed', '(', $.string, ')'))),
+
     global_declaration: ($) =>
       seq(
         field('kind', choice('const', 'mut')),
@@ -178,7 +193,7 @@ module.exports = grammar({
     prefab_parameter: ($) => seq(optional('const'), field('name', $.identifier), ':', field('type', $._type),
       optional(seq('=', field('default', $._expression)))),
 
-    prefab_arguments: ($) => seq('(', commaSep($.field_initializer), ')'),
+    prefab_arguments: ($) => seq('(', choice($.identifier, commaSep($.field_initializer)), ')'),
 
     world_block: ($) => seq('{', repeat(choice($.world_entry, $._scene_child, $.scene_expose, $.entity_handler)), '}'),
 

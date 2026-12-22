@@ -609,6 +609,7 @@ impl SceneFloat {
 
 #[derive(Default)]
 pub struct Hir {
+    pub(crate) persist: crate::semantic::persist::Plan,
     pub(crate) audio_clips: Vec<crate::semantic::audio::Clip>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]

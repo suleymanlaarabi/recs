@@ -88,6 +88,50 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
         // The animation collector owns bracket insertion and replacement.
         return c.finish(request, &tokens, edit_end, false);
     }
+    if ix.persist
+        && let Some(prefix) = text[..completion.span.start as usize]
+            .trim_end()
+            .strip_suffix('.')
+    {
+        let group = prefix
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        let methods: &[&str] = match group {
+            "settings" => &["begin", "apply", "cancel", "reset", "reset_all", "flush"],
+            "profile" => &["create", "select", "delete", "flush", "at"],
+            "save" => &[
+                "create", "load", "commit", "close", "discard", "delete", "autosave", "at",
+                "exists",
+            ],
+            _ => &[],
+        };
+        let properties: &[&str] = match group {
+            "settings" => &["dirty", "editing"],
+            "profile" => &["ready", "current", "dirty", "count"],
+            "save" => &["active", "current", "dirty", "saving", "progress", "count"],
+            _ => &[],
+        };
+        for property in properties {
+            c.add(*property, CompletionItemKind::FIELD, 990);
+        }
+        for method in methods {
+            c.add(*method, CompletionItemKind::METHOD, 990);
+        }
+        let mut matched = !methods.is_empty();
+        for (&id, key) in &ix.persistent {
+            if let Some((owner, name)) = key.split_once('.')
+                && owner == group
+            {
+                c.add(name, CompletionItemKind::FIELD, 990).detail =
+                    Some(ix.display(ix.def(id).ty));
+                matched = true;
+            }
+        }
+        if matched {
+            return c.finish(request, &tokens, edit_end, true);
+        }
+    }
     c.collect();
     c.finish(request, &tokens, edit_end, true)
 }
@@ -700,8 +744,11 @@ impl Collector<'_> {
     /// The built-in modules may also be imported after declarations.
     fn imports(&mut self) {
         let semicolon = self.followed_by(';');
-        for (name, description, score) in [("engine", "engine", 990), ("ui", "engine with UI", 980)]
-        {
+        for (name, description, score) in [
+            ("engine", "engine", 990),
+            ("ui", "engine with UI", 980),
+            ("persist", "settings, profiles and saves", 970),
+        ] {
             let item = self.add(name, CompletionItemKind::MODULE, score);
             item.description = Some(description.into());
             item.insert = (!semicolon).then(|| format!("{name};"));
@@ -870,6 +917,11 @@ impl Collector<'_> {
     }
 
     fn declarations(&mut self) {
+        if self.ix.persist {
+            for scope in ["settings", "profile", "save"] {
+                self.keyword(scope, &format!("{scope} ${{1:Name}} {{\n\t$0\n}}"), 980);
+            }
+        }
         let k = CompletionItemKind::SNIPPET;
         // `use engine;` goes anywhere; local modules only in the import block.
         let import = match (self.ix.engine_import.is_none(), self.followed_by(';')) {

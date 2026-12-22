@@ -5,9 +5,9 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 ## 1. Modules & Lexical Rules
 
 - **File imports**: `use "./subdirectory/module.ecs";` resolves a relative `.ecs` path from the importing file. Parent paths (`../`) and string escapes are supported. The path must be a literal without interpolation.
-- **Dependency imports**: `use name;` resolves a name in `[dependencies]` in the closest `recs.toml` above the entry file. Entries are non-reserved identifier keys and relative `.ecs` paths, for example `physique = "scenes/libs/physique/physique.ecs"`. Paths are relative to the manifest. The entry's manifest applies to the whole linked program and is loaded only if a dependency name is used.
+- **Dependency imports**: `use name;` resolves a name in `[dependencies]` in the closest `recs.toml` above the entry file. Entries are non-reserved identifier keys and relative `.ecs` paths, for example `physique = "scenes/libs/physique/physique.ecs"`. Paths are relative to the manifest. The entry's manifest applies to the whole linked program and is loaded when a dependency name or the persistence module is used.
 - **Linking**: File and dependency imports come before the first declaration. The entry is linked first, followed by imports in breadth-first, left-to-right order. Canonical files link once into a flat global namespace. Unresolved imports produce `E208` in the importing file.
-- **Built-ins**: `engine` and `ui` are reserved (`use engine;` max once/file; `use ui;` implies `engine` + [ui.ecs](../src/syntax/ui.ecs)).
+- **Built-ins**: `engine`, `ui` and `persist` are reserved (`use engine;` max once/file; `use ui;` implies `engine` + [ui.ecs](../src/syntax/ui.ecs)).
 - **Lexical**: Identifiers `[A-Za-z_][A-Za-z0-9_]*`; comments `//` and non-nested `/* ... */`. Decimals start with a digit; `.` requires following digit; exponents `e|E[+-]?digits`. Int suffixes attach to whole numerals; float/duration suffixes (`ns`, `us`, `ms`, `s`, exact ns) attach to whole or decimal numerals.
 - **Strings**: Double-quoted UTF-8; escapes `\\ \" \n \r \t \{ \}`. Interpolation `"{expr}"` formats `bool`, numbers, `duration`, `string`, `enum` (variant name) in locale-independent canonical decimal; Runtime interpolation also formats an `entity` as its unsigned decimal handle, including its generation; other types rejected.
 - **Syntax**: Simple statements end with `;`; control blocks do not. Trailing commas allowed in lists; world entries are adjacent without commas. Bare `{` starts block header body -> parenthesize record literals in headers: `if v == (Position {0, 0}) { ... }`. Globals are file-wide and unique per scope; inner blocks may shadow outer locals.
@@ -269,6 +269,55 @@ Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors (rendering,
   - Static UI query loop: `for id, item[, tgt] in Q [key (id, tgt)] [order by field] { ... }` (1 root/iter, source first, reads via `bind`/handler, attaches read-only `UiRowSource(source, target)`). Key includes generation; default order = index then gen; `order by` string UTF-8 / numeric `f64` + key tie-break; live key preserves row across moves. Errors: multi-dim targets, ambiguous/dup live keys, self-populating queries.
   - `VirtualList` (1 query group, definite height, positive literal `row_height`, `overscan=2`, case-sensitive substring `filter` on string sort key, `descending`): realizes `[floor(y/r)-k, ceil((y+h)/r)+k)` clamped; pins focused/captured; preserves scroll anchor on above-viewport insert; Arrow/PgUp/PgDn/Home/End nav.
   - `Table`: fixed header + virtual viewport (`overscan=3`, default `row_height` = theme control height, unique source per `TableRow`, controlled `selected` handle, `SelectionRequested(target, source)`).
+
+### Local persistence (`use persist;`)
+
+```ecs
+use persist;
+
+settings Audio {
+    master: f32 = 0.8 range(0.0, 1.0) step(0.05) label("Volume"),
+    muted: bool = false,
+}
+profile Player { wins: u32 = 0 }
+struct Stack(item: u32, quantity: u32)
+struct Chest(opened: bool = false)
+save Adventure {
+    bag: Buffer<Stack> = [],
+    coins: u64 = 0 renamed("gold"),
+    persist Chest.opened;
+}
+dock { Persistent: {id: "dock"} Chest: {} }
+
+system Start in Startup {
+    if save.exists("main") { save.load("main"); }
+    else { save.create("main"); }
+}
+on SaveCreated {
+    Adventure.bag.push(Stack {1, 3});
+    save.commit();
+}
+```
+
+Group names are program-wide. Each `Group.field` is a mutable global with an explicit type and constant initializer. Ordinary assignments, borrows and buffer operations apply. Settings accept booleans, integers, floats, durations, enums and strings. Profile and save fields also accept plain records, fixed arrays and top-level buffers of plain elements. Entity handles, nested strings and nested buffers cannot be persisted.
+
+A numeric `range(min, max)` requires a default in range and clamps assignments. The optional UI metadata comprises positive `step(n)`, `label("…")` and `description("…")`. A final `renamed("old")` keeps the original field key within the group. With `use ui;`, declare the group before a `SettingsPanel(Audio) {}` or an individual control such as `Switch(bind: Audio.muted) {}`. The panel generates controls for bool, string, enum and numeric fields. Sliders use f32 values.
+
+Settings are shared by all profiles. The selected profile (initially `default`) and settings load before Startup. Each profile has an independent slot catalog. One slot can be active. A save group participates in every slot. `persist Component;` selects all supported fields and `persist Component.field;` selects one. They apply to static entities carrying that component and a unique nonempty `Persistent.id`. Programs using these selectors require fixed entity membership. Loading replaces selected fields, uses defaults for missing fields and leaves unselected data intact. Closing resets selected data to initial values.
+
+| API | Effect |
+| --- | --- |
+| `settings.begin()`, `apply()`, `cancel()` | Preview edits, commit them or restore all pre-preview values. A second begin leaves the original preview intact. Shutdown cancels an open preview. |
+| `settings.reset(Group)`, `reset_all()`, `flush()` | Restore defaults for one or all groups, or request an early write. |
+| `profile.create(id)`, `select(id)`, `delete(id)`, `flush()` | Create and select a profile, switch profiles, remove an inactive profile from the catalog, or flush the current profile. |
+| `save.create(id)`, `load(id)`, `commit()` | Start a dirty slot at defaults, restore a checkpoint, or request a snapshot at publication. |
+| `save.close()`, `discard()`, `delete(id)` | Close a clean slot, close even with unsaved edits, or delete an inactive slot. |
+| `save.autosave(interval)` | Schedule dirty checkpoints using monotonic elapsed time. The default `0s` disables autosave. |
+| `profile.count`, `save.count`, `profile.at(i)`, `save.at(i)`, `save.exists(id)` | Sorted catalogs include the active slot before its first commit. A zero-based u32 index outside the catalog returns an empty string. |
+
+Read-only status includes `settings.editing`, `settings.dirty`, `profile.ready`, `profile.current`, `profile.dirty`, `save.active`, `save.current`, `save.dirty`, `save.saving` and `save.progress` (capture fraction). Use events to sequence operations. At publication, the last profile command runs before the last slot command. Update dispatches `ProfileChanged`, `ProfileFailed(message)`, `SaveCreated`, `SaveLoaded`, `SaveCompleted`, `SaveClosed` and `SaveFailed(message)` for the recorded results. A dirty active slot blocks replacement and profile switching. A commit during another write can fail with `Busy`. Shutdown drains accepted writes and flushes settings and profile edits. Uncommitted slot changes are discarded.
+
+Set `id = "studio.game"` under `[game]` in the closest `recs.toml` for stable storage across builds and moves. Without an ID, development storage follows the canonical entry path. Game, profile and slot identifiers accept 1–128 ASCII letters, digits, underscores, dots or hyphens and cannot start with a dot. See [storage and schema tools](persistence.md).
 
 ## 11. Compilation & Guarantees
 

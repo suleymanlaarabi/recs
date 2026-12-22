@@ -295,7 +295,7 @@ impl<T: TokenStream> Parser<'_, T> {
         )
     }
 
-    fn type_ref(&mut self, allow_borrow: bool) -> Parsed<TypeRef> {
+    pub(super) fn type_ref(&mut self, allow_borrow: bool) -> Parsed<TypeRef> {
         let start = self.current.start;
         let mode = if allow_borrow {
             self.binding_borrow().unwrap_or(PassMode::Value)

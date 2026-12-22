@@ -521,6 +521,8 @@ pub(super) struct Plan {
     pub bound_version_writes: BTreeMap<(usize, usize), VersionWrite>,
     pub point_version_locals: BTreeSet<u32>,
     pub point_version_components: BTreeSet<usize>,
+    pub persist_writes: BTreeMap<usize, BTreeSet<usize>>,
+    pub persist_signals: BTreeMap<u32, BTreeSet<Signal>>,
     pub writes: BTreeMap<usize, Vec<Write>>,
     pub global_groups: BTreeSet<usize>,
 }
@@ -673,7 +675,8 @@ impl Plan {
                 .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
         );
         if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.burst)
-            && module.engine_graphics && emitted_events.contains(&event.index())
+            && module.engine_graphics
+            && emitted_events.contains(&event.index())
         {
             plan.events.entry(event.index()).or_default();
             plan.time_elapsed = true;
@@ -937,6 +940,12 @@ impl Plan {
         let mut by_global = vec![Vec::new(); hir.declarations.len()];
         for (path, signal) in &watched {
             by_global[path.global.index()].push((path, *signal));
+            if let Some(field) = hir.persist.fields.iter().find(|f| f.id == path.global) {
+                plan.persist_signals
+                    .entry(field.scope)
+                    .or_default()
+                    .insert(*signal);
+            }
         }
         let mut by_data = vec![Vec::new(); hir.declarations.len()];
         for (path, signal) in &data_writes {
@@ -955,7 +964,11 @@ impl Plan {
             }
         }
         plan.bind_shared_stages(ecs, module);
-        if !watched.is_empty() || !data_writes.is_empty() {
+        if !watched.is_empty()
+            || !data_writes.is_empty()
+            || !hir.persist.fields.is_empty()
+            || !hir.persist.world.is_empty()
+        {
             plan.bind_writes(hir, module, &routes.by_global, &routes.by_data);
             plan.bind_projection_write_handles(module);
             if !plan.versioned.is_empty() {

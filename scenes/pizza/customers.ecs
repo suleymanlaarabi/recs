@@ -233,12 +233,12 @@ system Visit after Service before Navigate {
                     }
                     // The first shop also cooks by hand. Elsewhere the machines are the menu.
                     mut recipe = if b.lines[3] && number%3 == 2 { MENU[0][3] } else { MENU[0][1+number%2] };
-                    if q.automatic || b.number > 0 {
+                    if b.staff[lane] || b.number > 0 {
                         mut k = if b.campaign == Campaign.Specials { 3 } else { 1+number%3 };
                         while !b.lines[k] && (b.lines[1] || b.lines[2] || b.lines[3]) { k = if k == 1 { 3 } else { k-1 }; }
                         recipe = MENU[b.number][k];
                     }
-                    b.tills[lane] = Till {ticket: q.ticket, automatic: q.automatic, step: Task.Order,
+                    b.tills[lane] = Till {ticket: q.ticket, step: Task.Order,
                                          recipe: recipe, table: seat, seated: seat == 0};
                 }
             },

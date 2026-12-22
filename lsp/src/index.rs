@@ -254,6 +254,11 @@ impl<'a, 's> Walk<'a, 's> {
                 types,
                 generated,
                 engine_import: engine_import.map(sp),
+                persist: ast.persist_import().is_some(),
+                persistent: ast
+                    .persistent_fields()
+                    .map(|(id, key)| (id.index() as DefId, key.to_string()))
+                    .collect(),
                 ..Index::default()
             },
             local_types,
@@ -471,7 +476,8 @@ impl<'a, 's> Walk<'a, 's> {
                 Decl::Derive { name, .. } => (DefKind::Derive, Some(name)),
                 Decl::Projection { name, .. } => (DefKind::Projection, Some(name)),
             };
-            let library = Some(node.span) == self.ast.engine_import();
+            let library = Some(node.span) == self.ast.engine_import()
+                || Some(node.span) == self.ast.persist_import();
             let full = if library {
                 model::Span::default()
             } else {
@@ -491,6 +497,12 @@ impl<'a, 's> Walk<'a, 's> {
                 ),
                 None => (String::new(), model::Span::new(full.start, full.start)),
             };
+            let name_text = self
+                .ix
+                .persistent
+                .get(&(id.index() as DefId))
+                .cloned()
+                .unwrap_or(name_text);
             let ty = self.decl_type(id.index());
             let def = Def {
                 kind,
@@ -2296,7 +2308,9 @@ impl<'a, 's> Walk<'a, 's> {
 
     fn resolve_value(&mut self, name: Name, want: Want) -> Target {
         let text = self.name_text(name);
-        let target = if let Some(local) = self.find_local(text) {
+        let target = if let Some(id) = self.ast.persistent_global(name.symbol) {
+            Target::Def(id.index() as DefId)
+        } else if let Some(local) = self.find_local(text) {
             Target::Local(local)
         } else if let Some(builtin) = Builtin::value(text) {
             Target::Builtin(builtin)

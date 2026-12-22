@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize existing RECS diagnostics and run the Pyramid benchmark."""
+"""Summarize RECS diagnostics and run reproducible benchmarks."""
 
 import argparse
 import hashlib
@@ -166,9 +166,74 @@ def benchmark(args):
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
+def persist_benchmark(args):
+    """Compare virtual ticks with isolated storage. Include shutdown in wall time."""
+    import time
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    compiler = args.compiler.resolve()
+    workloads = {
+        "unused": "mut n: u64 = 0; system Tick { n += 1; } system End in Shutdown { println(n); }",
+        "idle": "use persist; settings Inputs {" + "".join(
+            f"v{i}: f32 = 0," for i in range(1000)) + "} system End in Shutdown { println(Inputs.v1); }",
+        "slider": "use persist; settings Audio { volume: f32 = 0 } system Tick { Audio.volume += 0.001; }",
+    }
+    for name, count, update in [
+        ("inventory", 100000, "Bag.items[27] += 1;"),
+        ("inventory_dense", 100000, "mut i: u32 = 0; while i < Bag.items.count { Bag.items[i] += 1; i += 1; }"),
+        ("snapshot", 13107200, "Bag.items[27] += 1;"),
+    ]:
+        workloads[name] = f"""use persist;
+save Bag {{ items: Buffer<u64> = [] }}
+system Start in Startup {{ save.create("a"); }}
+on SaveCreated {{
+    Bag.items.reserve({count});
+    mut i: u32 = 0;
+    while i < {count} {{ Bag.items.push(i as u64); i += 1; }}
+}}
+system Tick when save.active && Bag.items.count > 27 {{
+    {update}
+    if time.elapsed == 1600ms {{ save.commit(); }}
+}}
+on SaveFailed(e) {{ println(e.message); }}
+"""
+    summary = {}
+    with tempfile.TemporaryDirectory(prefix="recs-persist-") as directory:
+        for name, source in workloads.items():
+            stage = Path(directory) / name
+            stage.mkdir()
+            path = stage / "game.ecs"
+            path.write_text(source)
+            report = output / f"{name}.json"
+            env = dict(os.environ, XDG_DATA_HOME=str(stage / "data"),
+                       XDG_CONFIG_HOME=str(stage / "config"), XDG_CACHE_HOME=str(stage / "cache"))
+            command = [compiler, "run", path, "-O3", "--profile", report, "--ticks", "600",
+                       "--tick-period", "16ms"]
+            start = time.monotonic()
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=120)
+            if result.returncode or result.stderr:
+                raise ValueError(f"{name}: {result.stderr}")
+            wall = time.monotonic() - start
+            slots = list(stage.glob("data/*/profiles/default/saves/a.recs"))
+            if name in ("inventory", "inventory_dense", "snapshot") and not slots:
+                raise ValueError(f"{name}: missing checkpoint {result.stdout}")
+            rows = read_json(report)["stages"]["steady"]["series"]
+            frame = next(row for row in rows if row["kind"] == "frame")
+            publish = next((row for row in rows if label(row) == "Persist.Publish"), None)
+            summary[name] = dict(frame=timings(frame["inclusive"]),
+                                 publish=timings(publish["inclusive"]) if publish else None,
+                                 slot_bytes=sum(p.stat().st_size for p in stage.glob("data/*/profiles/default/saves/a.recs*")),
+                                 build_and_run_seconds=wall)
+            print(name, summary[name])
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    persist = commands.add_parser("persist")
+    persist.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
+    persist.add_argument("--output", type=Path, default=ROOT / "target/bench-persist")
     bench = commands.add_parser("pyramid")
     bench.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
     bench.add_argument("--scene", type=Path, default=ROOT / "scenes/pyramid/main.ecs")
@@ -182,7 +247,9 @@ def main():
     plan.add_argument("report", type=Path)
     plan.add_argument("symbol")
     args = parser.parse_args()
-    if args.command == "pyramid":
+    if args.command == "persist":
+        persist_benchmark(args)
+    elif args.command == "pyramid":
         if args.output is None:
             args.output = ROOT / "target/bench-pyramid" / args.mode
         if args.baseline and args.baseline.resolve() == (args.output / "summary.json").resolve():

@@ -18,6 +18,7 @@ use "./factory.ecs";
 use "./products.ecs";
 
 use "./purchases.ecs";
+use "./progress.ecs";
 
 // Coordinates are local to the kitchen. The dining room grows towards +Z.
 struct Venue(at: Vec2, cost: i64, seats: i32, lanes: i32, rows: i32,
@@ -34,8 +35,9 @@ inline const fn centre(n: i32) -> f32 { return (VENUES[n].east-VENUES[n].west)*0
 inline const fn span(n: i32) -> f32 { return VENUES[n].east+VENUES[n].west; }
 struct Till(ticket: i32 = 0, step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
             table: i32 = 0, seated: bool = false, started: duration = 0ns,
-            automatic: bool = false, atPost: bool = false, premium: i32 = 0)
+            atPost: bool = false, premium: i32 = 0)
 const INITIAL_REGISTERS: [bool; 8] = [for i in 0..8 { i == 0 }];
+const NO_STAFF: [bool; 8] = [for i in 0..8 { false }];
 const INITIAL_TABLES: [bool; 16] = [for i in 0..16 { i == 1 }];
 const INITIAL_TILLS: [Till; 8] = [for i in 0..8 { Till {} }];
 const INITIAL_OCCUPIED: [bool; 16] = [for i in 0..16 { false }];
@@ -43,7 +45,6 @@ const INITIAL_MEALS: [Recipe; 16] = [for i in 0..16 { Recipe.Classic }];
 const INITIAL_EATEN: [duration; 16] = [for i in 0..16 { 0ns }];
 // Local challenges unlock benefits at every branch until the next franchise.
 const TARGET = [5,4,8,6,5];
-mut awards: [bool; 5] = [false,false,false,false,false];
 enum Campaign { Regular, Dining, Express, Specials }
 struct Branch(number: i32, purchased: bool = false, open: bool = false,
               registers: [bool; 8] = INITIAL_REGISTERS, current: i32 = 0,
@@ -53,7 +54,8 @@ struct Branch(number: i32, purchased: bool = false, open: bool = false,
               occupied: [bool; 16] = INITIAL_OCCUPIED,
               meals: [Recipe; 16] = INITIAL_MEALS,
               eaten: [duration; 16] = INITIAL_EATEN,
-              staffed: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
+              // Registers run by a server, and whether the shop trades without the player.
+              staff: [bool; 8] = NO_STAFF, staffed: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
               bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
               taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
               // Tickets already promised, and the resident being called this frame.
@@ -64,11 +66,8 @@ tag Lot()
 event Delivery(store: i32, quality: i32, bonus: i32)
 event Franchise()
 event Built(point: Vec3)
-mut cash: i64 = 110;
-mut multiplier: i64 = 1;
 mut receipt: i64 = 0;
 mut paidAt: duration = 0ns;
-mut owned: i32 = 0;
 mut nearby = Branch {0};
 mut offset = Vec2 {0,12};
 mut facing: f32 = 0;
@@ -90,15 +89,14 @@ system Walk for (w: Walker, look: FirstPerson) after LookAround {
 on Interact(e) as BuyLot after Walk before Shop {
     if let lot = e.target[Lot] {
         for &mut b: Branch, t: Transform3d {
-            if !captured || b.number != nearby.number || b.purchased || cash < landCost || holding >= 0 { continue; }
-            cash -= landCost;
-            owned += 1;
+            if !captured || b.number != nearby.number || b.purchased || Progress.cash < landCost || holding >= 0 { continue; }
+            Progress.cash -= landCost;
             b.purchased = true;
             // Every shop after the first opens with one complete pizza line.
             if b.number >= 1 { b.lines[1] = true; }
             if b.number >= 2 { b.tables[2] = true; }
             if b.number >= 3 { b.registers[1] = true; b.storage = true; }
-            if b.number == 4 { b.tills[1].automatic = true; b.staffed = true; }
+            if b.number == 4 { b.staff[1] = true; b.staffed = true; }
             emit Built(t.position + Vec3 {0,0,entrance(b.number)});
         }
     }
@@ -112,7 +110,7 @@ system Shop after Walk {
             let step = b.tills[b.current].step;
             if here && captured {
                 // Keep the manual ticket selected through prep, baking and delivery.
-                if step == Task.Wait || step == Task.Order || b.tills[b.current].automatic {
+                if step == Task.Wait || step == Task.Order || b.staff[b.current] {
                     mut i: i32 = 0;
                     while i < VENUES[b.number].lanes {
                         if b.registers[i] && distance(local,counter(i)) < 1.18 { b.current = i; }
@@ -151,10 +149,9 @@ on Delivery(e) as StockBoxes {
     }
 }
 on Franchise(e) after StockBoxes {
-    awards = [false,false,false,false,false];
-    cash = 110;
-    multiplier += 1;
-    owned = 0;
+    Progress.awards = [false,false,false,false,false];
+    Progress.cash = 110;
+    Progress.multiplier += 1;
     receipt = 0;
     holding = -1;
     for &mut b: Branch { b = Branch {b.number}; }

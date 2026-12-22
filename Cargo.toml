@@ -15,10 +15,11 @@ required-features = ["native"]
 
 [features]
 default = ["native"]
-native = ["dep:object", "dep:llvm-sys", "dep:recs-runtime"]
+native = ["dep:object", "dep:llvm-sys", "dep:recs-runtime", "dep:serde_json"]
 
 [dependencies]
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 object = { version = "0.37.3", optional = true, default-features = false, features = ["write_std", "read_core", "elf"] }
 llvm-sys = { optional = true, version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }
 recs-runtime = { optional = true, path = "native-runtime" }
+serde_json = { version = "1", optional = true }

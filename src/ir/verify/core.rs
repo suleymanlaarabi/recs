@@ -9,6 +9,28 @@ impl Verify<'_, '_> {
                 && hir.declarations.len() == hir.call_groups.len(),
             "declaration tables have different lengths",
         )?;
+        for (i, field) in hir.persist.fields.iter().enumerate() {
+            let at = row("persistent fields", i, field.field.span);
+            at.check(
+                matches!(
+                    self.kind(at, field.id)?,
+                    DeclarationKind::Global { mutable: true }
+                ) && field.scope <= 2,
+                "invalid persistence binding",
+            )?;
+        }
+        for (i, field) in hir.persist.world.iter().enumerate() {
+            let at = row("persistent components", i, None);
+            self.entity(at, field.entity)?;
+            at.check(
+                !field.key.is_empty()
+                    && hir
+                        .fields
+                        .get(field.member as usize)
+                        .is_some_and(|f| f.owner == field.component),
+                "invalid persistent component field",
+            )?;
+        }
         for (index, (decl, info)) in hir
             .declarations
             .iter()

@@ -159,6 +159,22 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         separator = ",";
     }
     json.push(']');
+    if !module.persist.api.is_empty() {
+        let p = module.persist;
+        let fields = p
+            .fields
+            .iter()
+            .map(|f| quote(&f.key))
+            .collect::<Vec<_>>()
+            .join(",");
+        let world = p
+            .world
+            .iter()
+            .map(|f| quote(&f.key))
+            .collect::<Vec<_>>()
+            .join(",");
+        write!(json,r#","persistence":{{"game":{},"fields":[{fields}],"world":[{world}],"tracked_stores":{},"block_bytes":4096}}"#,quote(&p.game),module.host.persist_writes.len()).unwrap();
+    }
     json
 }
 

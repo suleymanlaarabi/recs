@@ -358,6 +358,8 @@ impl DenseQuery {
 }
 
 pub(super) struct Module<'a> {
+    pub persist: &'a crate::semantic::persist::Plan,
+    pub persist_types: Vec<String>,
     pub buffers: BufferFacts,
     pub dense_queries: BTreeMap<usize, DenseQuery>,
     pub engine: Option<&'a crate::ir::Engine>,

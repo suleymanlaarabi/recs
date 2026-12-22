@@ -301,6 +301,7 @@ impl Gen<'_> {
             .get(&place)
             .map_or(&[][..], Vec::as_slice);
         self.check_bound_store(place, address, span);
+        self.persist_before_store(place, address);
         let ty = module.ty(input);
         let audio = self.audio_write_resource(place);
         let tracked = !writes.is_empty() || dirty != 0 || audio.is_some();
@@ -311,6 +312,7 @@ impl Gen<'_> {
         self.drop_value(ty, address);
         let value = self.tv(input);
         self.store(address, value);
+        self.persist_write(place, address, input);
         let signals = |g: &mut Self| {
             g.store_signals(place, address, span);
             if let Some(resource) = audio {

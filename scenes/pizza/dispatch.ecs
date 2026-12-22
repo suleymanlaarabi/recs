@@ -130,7 +130,7 @@ system ShowRack after LocalShop {
     for SelectedStand, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
         let q = b.tills[b.current];
         let kind = recipeLine(b.number,q.recipe);
-        v.shown = b.number == nearby.number && onMenu(b) && (q.step == Task.Dough || q.step == Task.Order) && !q.automatic;
+        v.shown = b.number == nearby.number && onMenu(b) && (q.step == Task.Dough || q.step == Task.Order) && !b.staff[b.current];
         t.position = Vec3 {6.93,0.84,LANE[kind]};
     }
 }

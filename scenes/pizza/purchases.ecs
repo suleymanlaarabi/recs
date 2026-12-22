@@ -45,7 +45,7 @@ derive benefit = match preview.item {
         0 => "Mixed orders", 1 => "Long stays • +$15 per table",
         2 => "To go only • +$28 under 16s", _ => "Finest line only • +$22 each"
     },
-    Franchise => "Reset all shops • Income ×{multiplier+1}"
+    Franchise => "Reset all shops • Income ×{Progress.multiplier+1}"
 };
 
 // The catalog stays on the wall. Walking away returns the screen to its sign.
@@ -70,7 +70,7 @@ catalog : Camera3d {
             visibility: bind if shopping { UiVisibility.Collapsed } else { UiVisibility.Visible }
             Icon { name: IconName.Store size: 76 color: #ffcd67 }
             Text { value: "UPGRADES" size: 66 weight: 800 color: #fff3d4 }
-            Text { value: bind if awards[nearby.number] { "All shops   •   {reward}" } else {
+            Text { value: bind if Progress.awards[nearby.number] { "All shops   •   {reward}" } else {
                 "{objective}   {nearby.progress}/{(TARGET)[nearby.number]}   •   {reward}"
             } size: 31 weight: 700 color: #a4ead2 }
             Row { radius: 16 background: #ffcd67 padding: {10,32}
@@ -93,7 +93,7 @@ catalog : Camera3d {
             Row { align: Center justify: SpaceBetween
                 Text { value: bind if count > 1 { "↑ ↓   {cursor+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
                 Row { background: #ffcd67 padding: {10,22} radius: 15
-                    Text { value: bind if blocked != "" { blocked } else { if cash < quote { "-${quote-cash}" } else {
+                    Text { value: bind if blocked != "" { blocked } else { if Progress.cash < quote { "-${quote-Progress.cash}" } else {
                         if preview.item == Purchase.Promo { "F   Start" } else { if confirmReset { "F   Confirm reset" } else { "F   Buy" } }
                     } } size: 36 weight: 800 color: #103c36 }
                 }
@@ -129,7 +129,7 @@ system BuyEquipment after BuyLot before Shop {
         let k = o.slot;
         let installed = match o.item {
             Table => b.tables[k], Till => b.registers[k], Line => b.lines[k],
-            Storage => b.storage, Turbo => b.turbo, Server => b.tills[k].automatic,
+            Storage => b.storage, Turbo => b.turbo, Server => b.staff[k],
             Promo => (b.campaign as i32) == k, Franchise => false
         };
         blocked = "";
@@ -142,9 +142,9 @@ system BuyEquipment after BuyLot before Shop {
                 blocked = "Finish order";
             }
         }
-        if !key_pressed(Key.F) || blocked != "" || cash < price(o,b.number) { continue; }
+        if !key_pressed(Key.F) || blocked != "" || Progress.cash < price(o,b.number) { continue; }
         if o.item == Purchase.Franchise && !confirmReset { confirmReset = true; continue; }
-        cash -= price(o,b.number);
+        Progress.cash -= price(o,b.number);
         blocked = "Installed";
         let origin = shopPose.position;
         match o.item {
@@ -153,7 +153,7 @@ system BuyEquipment after BuyLot before Shop {
             Line => { b.lines[k] = true; emit Built(origin+Vec3 {-7,1,LANE[k]}); },
             Storage => { b.storage = true; },
             Turbo => { b.turbo = true; },
-            Server => { b.staffed = true; b.tills[k].automatic = true; emit Built(origin+from_xz(counter(k),1)); },
+            Server => { b.staffed = true; b.staff[k] = true; emit Built(origin+from_xz(counter(k),1)); },
             Promo => { b.campaign = k as Campaign; blocked = "Active"; },
             Franchise => { shopping = false; emit Franchise(); }
         }

@@ -6,7 +6,7 @@ derive task = selected.step;
 derive picked = recipeLine(nearby.number,selected.recipe);
 derive correctLine = outletPoint(picked);
 derive atRack = onMenu(nearby) && inReach(offset,correctLine,facing);
-derive canPick = !selected.automatic && (task == Task.Order || task == Task.Dough) && onMenu(nearby);
+derive canPick = !nearby.staff[nearby.current] && (task == Task.Order || task == Task.Dough) && onMenu(nearby);
 derive atPass = canPick && offset.x > 6.85 && offset.y < -1.6;
 derive pickup = canPick && atRack && nearby.bins[picked] > 0;
 derive mark = dishMark(selected.recipe);
@@ -50,7 +50,7 @@ derive stepIcon = if lot { IconName.Store } else { match task {
     _ => IconName.Pizza
 } };
 derive insideShop = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
-derive showTicket = (insideShop || holding >= 0) && !lot && !selected.automatic && !shopping && task != Task.Wait;
+derive showTicket = (insideShop || holding >= 0) && !lot && !nearby.staff[nearby.current] && !shopping && task != Task.Wait;
 screen : Window {
     relative_mouse: true
     title: "Forno • Pizza Factory"
@@ -60,10 +60,10 @@ screen : Window {
     hud : Root {
         background: #00000000
         Row { position: Absolute right: 18 top: 16 background: #123631ef radius: 14 padding: {8,14} gap: 9 align: Center
-            Text { visibility: bind if multiplier > 1 { UiVisibility.Visible } else { UiVisibility.Collapsed }
-                value: bind "×{multiplier}" color: #ffce58 size: 17 weight: 700 }
+            Text { visibility: bind if Progress.multiplier > 1 { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                value: bind "×{Progress.multiplier}" color: #ffce58 size: 17 weight: 700 }
             Icon { name: IconName.Coins size: 24 color: #ffd563 }
-            Text { value: bind "${cash}" size: 25 weight: 800 color: #ffffff }
+            Text { value: bind "${Progress.cash}" size: 25 weight: 800 color: #ffffff }
         }
         Row { position: Absolute top: 16 left: 18 background: #fff5d9 radius: 13 padding: {10,15} gap: 12 align: Center
             visibility: bind if showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
@@ -82,6 +82,10 @@ screen : Window {
             Icon { name: IconName.Check size: 22 color: #fff6cf }
             Text { value: bind "+${receipt}" color: #fff6cf size: 21 weight: 800 }
         }
+        Row { position: Absolute bottom: 20 right: 20 background: #a82630 radius: 12 padding: {8,13} gap: 8 align: Center
+            visibility: bind if saveError == "" { UiVisibility.Collapsed } else { UiVisibility.Visible }
+            Text { value: bind "Progress not saved   ·   {saveError}" color: #fff6cf size: 17 weight: 700 }
+        }
         Column { position: Absolute bottom: 20 left: 0 width: 100% align: Center gap: 8
             visibility: bind if (lot && metres < 6 && offset.y > entrance(nearby.number)-1.5) || showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
             Row { visibility: bind if atRack && nearby.taken > 0 { UiVisibility.Visible } else { UiVisibility.Collapsed }
@@ -92,7 +96,7 @@ screen : Window {
             Row { background: #123631f5 radius: 16 padding: {11,18} gap: 12 align: Center
                 Icon { name: bind stepIcon size: 25 color: #ffdb77 }
                 Text { value: bind action weight: 700 size: 20 color: #fff3cc }
-                Text { value: bind if close { if lot && cash < landCost { "-${landCost-cash}" } else { if !lot && isWaiting { "…" } else { "[ E ]" } } } else { if metres == 0 { "{direction}  Turn" } else { "{direction}  {metres} m" } } color: #99ffcf size: 20 weight: 800 }
+                Text { value: bind if close { if lot && Progress.cash < landCost { "-${landCost-Progress.cash}" } else { if !lot && isWaiting { "…" } else { "[ E ]" } } } else { if metres == 0 { "{direction}  Turn" } else { "{direction}  {metres} m" } } color: #99ffcf size: 20 weight: 800 }
             }
         }
         AimDot {}

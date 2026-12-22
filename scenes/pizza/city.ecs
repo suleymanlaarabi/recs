@@ -177,7 +177,7 @@ for r in 0..7 {
     }
 }
 for i in 0..5 {
-    Outlet(number: i) { position: from_xz(VENUES[i].at,0) }
+    Outlet(number: i) { Persistent: {id: "shop-{i}"} position: from_xz(VENUES[i].at,0) }
     if i < 2 { Pavement { position: from_xz(VENUES[i].at,0) } }
     else { Pavement(extra: 32) { position: {VENUES[i].at.x,0,if i == 2 { 32 } else { if i == 3 { 64 } else { -64 } }} rotation: {0,90deg,0} } }
     Spatial { position: from_xz(VENUES[i].at,0)

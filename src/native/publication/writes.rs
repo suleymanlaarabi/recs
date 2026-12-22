@@ -40,12 +40,27 @@ impl Plan {
     ) {
         let by_global: Vec<_> = by_global.iter().map(Vec::as_slice).collect();
         let by_data: Vec<_> = by_data.iter().map(Vec::as_slice).collect();
+        let persistent: BTreeMap<_, _> = hir
+            .persist
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.id.index(), i))
+            .collect();
+        let world: BTreeSet<_> = hir
+            .persist
+            .world
+            .iter()
+            .map(|f| f.component.index())
+            .collect();
         let classify = |target: Target| {
-            target
-                .index(&by_global, &by_data)
-                .iter()
-                .any(|(path, _)| path.overlaps(&target.path().fields))
-                .then_some(target)
+            (world.contains(&target.path().global.index())
+                || persistent.contains_key(&target.path().global.index())
+                || target
+                    .index(&by_global, &by_data)
+                    .iter()
+                    .any(|(path, _)| path.overlaps(&target.path().fields)))
+            .then_some(target)
         };
         let data = |local: crate::ir::LocalId, fields: Vec<FieldId>| {
             let local = &hir.locals[local.index()];
@@ -121,6 +136,18 @@ impl Plan {
             let (base, fields) = root(module, place);
             let mut signals = BTreeMap::<Signal, (bool, Vec<Path>)>::new();
             let mut add = |target: Target| {
+                if world.contains(&target.path().global.index()) {
+                    self.persist_writes
+                        .entry(place.0)
+                        .or_default()
+                        .insert(usize::MAX);
+                }
+                if let Some(&index) = persistent.get(&target.path().global.index()) {
+                    self.persist_writes
+                        .entry(place.0)
+                        .or_default()
+                        .insert(index);
+                }
                 for &(path, signal) in target.index(&by_global, &by_data) {
                     if path.overlaps(&target.path().fields) {
                         let (data, addresses) = signals.entry(signal).or_default();

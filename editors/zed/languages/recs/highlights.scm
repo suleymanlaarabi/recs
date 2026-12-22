@@ -7,6 +7,9 @@
 
 ; ----- declarations ----------------------------------------------------------
 
+(persistent_group name: (type_identifier) @namespace)
+(persistent_group scope: _ @keyword)
+(persistent_selection "persist" @keyword)
 (struct_declaration name: (type_identifier) @type)
 (tag_declaration name: (type_identifier) @type)
 (relation_declaration name: (type_identifier) @type)

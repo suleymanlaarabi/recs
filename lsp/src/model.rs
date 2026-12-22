@@ -495,6 +495,8 @@ pub struct Completion {
 
 #[derive(Default, Debug)]
 pub struct Index {
+    pub persist: bool,
+    pub persistent: HashMap<DefId, String>,
     pub clips: HashMap<DefId, String>,
     pub snapshots: std::collections::HashSet<DefId>,
     pub const_functions: std::collections::HashSet<DefId>,

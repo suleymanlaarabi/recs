@@ -29,6 +29,7 @@ pub(super) enum Series {
     Shutdown,
     Frame,
     AudioSync,
+    Persist,
     Phase(Option<DeclId>),
     Step(DeclId),
     Cadence(DeclId),
@@ -61,6 +62,7 @@ impl Gen<'_> {
             let name = match series {
                 Series::Startup => r#""kind":"phase","name":"Startup""#.into(),
                 Series::Shutdown => r#""kind":"phase","name":"Shutdown""#.into(),
+                Series::Persist => r#""kind":"phase","name":"Persist.Publish""#.into(),
                 Series::AudioSync => r#""kind":"audio_sync""#.into(),
                 Series::Frame => r#""kind":"frame""#.into(),
                 Series::Phase(None) => r#""kind":"phase","name":"Update""#.into(),

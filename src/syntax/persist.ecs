@@ -1,0 +1,92 @@
+struct Persistent(id: string = "")
+mut __save_op: u32 = 0;
+mut __save_arg: string = "";
+mut __save_current: string = "";
+mut __save_active: bool = false;
+mut __save_dirty: bool = false;
+mut __save_interval: duration = 0s;
+mut __save_result: u32 = 0;
+mut __profile_current: string = "default";
+mut __profile_op: u32 = 0;
+mut __profile_arg: string = "";
+mut __profile_result: u32 = 0;
+mut __settings_op: u32 = 0;
+
+event SaveCreated()
+event SaveLoaded()
+event SaveCompleted()
+event SaveClosed()
+event SaveFailed(message: string)
+event ProfileChanged()
+event ProfileFailed(message: string)
+
+fn __save_create(slot: string) { __save_arg = copy(slot); __save_op = 1; }
+fn __save_load(slot: string) { __save_arg = copy(slot); __save_op = 2; }
+fn __save_commit() { __save_op = 3; }
+fn __save_close() { __save_op = 4; }
+fn __save_discard() { __save_op = 5; }
+fn __save_delete(slot: string) { __save_arg = copy(slot); __save_op = 6; }
+fn __save_autosave(interval: duration) { __save_interval = interval; }
+fn __profile_create(id: string) { __profile_arg = copy(id); __profile_op = 1; }
+fn __profile_select(id: string) { __profile_arg = copy(id); __profile_op = 2; }
+fn __profile_delete(id: string) { __profile_arg = copy(id); __profile_op = 3; }
+fn __profile_flush() { __profile_op = 4; }
+fn __settings_flush() { __settings_op = 1; }
+
+system __persist_results {
+    let result = __save_result;
+    __save_result = 0;
+    if result == 1 { emit SaveCreated(); }
+    if result == 2 { emit SaveLoaded(); }
+    if result == 3 { emit SaveCompleted(); }
+    if result == 4 { emit SaveClosed(); }
+    if result == 5 { emit SaveFailed("UnsavedChanges"); }
+    if result == 6 { emit SaveFailed("InvalidData"); }
+    if result == 7 { emit SaveFailed("IoError"); }
+    if result == 8 { emit SaveFailed("AlreadyExists"); }
+    if result == 9 { emit SaveFailed("NotFound"); }
+    if result == 10 { emit SaveFailed("CapacityExceeded"); }
+    if result == 11 { emit SaveFailed("Busy"); }
+    let profile_result = __profile_result;
+    __profile_result = 0;
+    if profile_result == 1 { emit ProfileChanged(); }
+    if profile_result == 2 { emit ProfileFailed("Profile operation failed"); }
+}
+
+mut __settings_editing: bool = false;
+fn __settings_begin() {
+    if __settings_editing { return; }
+    __settings_editing = true;
+}
+fn __settings_cancel() {
+    if !__settings_editing { return; }
+    __settings_editing = false;
+}
+fn __settings_apply() {
+    __settings_editing = false;
+    __settings_flush();
+}
+fn __settings_reset_all() {}
+system __persist_shutdown in Shutdown {
+    if __settings_editing { __settings_cancel(); }
+}
+
+mut __save_count: u32 = 0;
+mut __profile_count: u32 = 0;
+mut __save_saving: bool = false;
+mut __save_progress: f32 = 0.0;
+mut __profile_ready: bool = false;
+mut __profile_dirty: bool = false;
+mut __settings_dirty: bool = false;
+
+// Native accessors return an owned copy from the in-memory catalog.
+fn __save_at(index: u32) -> string { return ""; }
+fn __profile_at(index: u32) -> string { return ""; }
+fn __save_exists(slot: string) -> bool {
+    mut i: u32 = 0;
+    while i < __save_count {
+        if __save_at(i) == slot { return true; }
+        i += 1;
+    }
+    return false;
+}

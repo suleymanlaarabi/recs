@@ -1,0 +1,96 @@
+use ui;
+use persist;
+
+enum Quality { Low, Medium, High }
+settings Preferences {
+    volume: f32 = 0.75 range(0.0, 1.0) step(0.05) label("Volume"),
+    light: bool = false label("Light theme"),
+    quality: Quality = Quality.High label("Graphics quality"),
+}
+
+profile Player {
+    opened: u32 = 0,
+}
+
+struct StackItem(quantity: u32 = 1)
+struct Chest(opened: bool = false)
+save Adventure {
+    inventory: Buffer<StackItem> = [],
+    gems: u32 = 0,
+    persist Chest.opened;
+}
+
+treasure {
+    Persistent: {id: "harbor-chest"}
+    Chest: {}
+}
+
+mut status = "Choose a profile and create or load a slot.";
+derive appearance = if Preferences.light { UiLight } else { UiDark };
+
+app : Window {
+    title: "RECS • Treasure chest"
+    size: {760, 760}
+    Root {
+        theme: bind appearance
+        padding: 24
+        gap: 12
+        Heading { value: "Treasure chest" }
+        SettingsPanel(Preferences) {}
+        Row {
+            Button { label: "Preview" on Activate { settings.begin(); } }
+            Button { label: "Apply" on Activate { settings.apply(); } }
+            Button { label: "Cancel" on Activate { settings.cancel(); } }
+            Button { label: "Defaults" on Activate { settings.reset_all(); } }
+        }
+        Panel {
+            Heading { value: "Profiles" level: Section }
+            Row {
+                Button { label: "Default" on Activate { profile.select("default"); } }
+                Button { label: "Create explorer" on Activate { profile.create("explorer"); } }
+                Button { label: "Explorer" on Activate { profile.select("explorer"); } }
+            }
+            Text { value: bind "Chests opened across slots: {Player.opened}" }
+        }
+        Panel {
+            Heading { value: "Adventure" level: Section }
+            Row {
+                Button { label: "New A" on Activate { save.create("a"); } }
+                Button { label: "Load A" on Activate { save.load("a"); } }
+                Button { label: "New B" on Activate { save.create("b"); } }
+                Button { label: "Load B" on Activate { save.load("b"); } }
+            }
+            Text { value: bind "Gems in this slot: {Adventure.gems}" }
+            Row {
+                Button {
+                    label: "Open chest"
+                    on Activate {
+                        if save.active {
+                            if let &mut chest = treasure[Chest] {
+                                if chest.opened { status = "The chest is empty."; }
+                                else {
+                                    chest.opened = true;
+                                    Adventure.inventory.push(StackItem {5});
+                                    Adventure.gems += 5;
+                                    Player.opened += 1;
+                                    status = "Found five gems. Save to keep them.";
+                                }
+                            }
+                        }
+                    }
+                }
+                Button { label: "Save" variant: Primary on Activate { save.commit(); } }
+                Button { label: "Discard and close" on Activate { save.discard(); } }
+            }
+        }
+        Text { value: bind status }
+    }
+}
+
+on SaveCreated { status = "New adventure. Open the chest."; }
+on SaveLoaded { status = "Restored {Adventure.inventory.count} stacks."; }
+on SaveCompleted { status = "Checkpoint saved."; }
+on SaveClosed { status = "Adventure closed."; }
+on SaveFailed(e) { status = copy(e.message); }
+on ProfileChanged { status = "Profile: {profile.current}"; }
+on ProfileFailed(e) { status = copy(e.message); }

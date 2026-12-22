@@ -213,6 +213,7 @@ dependencies = [
  "llvm-sys",
  "object",
  "recs-runtime",
+ "serde_json",
  "toml",
 ]
 

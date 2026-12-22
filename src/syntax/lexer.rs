@@ -620,7 +620,7 @@ impl Import {
     }
 
     pub fn builtin(self, text: &str) -> bool {
-        !self.quoted && matches!(self.target(text), "engine" | "ui")
+        !self.quoted && matches!(self.target(text), "engine" | "ui" | "persist")
     }
 }
 

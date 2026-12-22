@@ -1,28 +1,30 @@
 mut captured = true;
-mut fullscreen = false;
-mut sensitivity: f32 = 30;
-mut fieldOfView: f32 = 74;
-mut showDot = true;
+settings Options {
+    fullscreen: bool = false,
+    sensitivity: f32 = 30 range(5, 200),
+    fieldOfView: f32 = 74 range(55, 105),
+    showDot: bool = true,
+}
 
 system SettingsKeys before ApplySettings {
     if key_pressed(screen,Key.Escape) { captured = !captured; }
-    if key_pressed(screen,Key.F11) { fullscreen = !fullscreen; }
+    if key_pressed(screen,Key.F11) { Options.fullscreen = !Options.fullscreen; }
 }
-system ApplySettings when changed (captured,fullscreen,sensitivity,fieldOfView) before LookAround {
+system ApplySettings when changed (captured,Options.fullscreen,Options.sensitivity,Options.fieldOfView) before LookAround {
     if let window = screen[Window] {
         window.relative_mouse = captured;
-        window.fullscreen = fullscreen;
+        window.fullscreen = Options.fullscreen;
     }
     if let look, lens = player.eye[FirstPerson,Camera3d] {
         look.enabled = captured;
-        look.sensitivity = sensitivity*0.00005;
-        lens.fov_y_degrees = fieldOfView;
+        look.sensitivity = Options.sensitivity*0.00005;
+        lens.fov_y_degrees = Options.fieldOfView;
     }
 }
 
 prefab AimDot : Column {
     position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center
-    visibility: bind if captured && showDot { UiVisibility.Visible } else { UiVisibility.Collapsed }
+    visibility: bind if captured && Options.showDot { UiVisibility.Visible } else { UiVisibility.Collapsed }
     Column { width: 8 height: 8 radius: 4 background: #10251fe0 align: Center justify: Center
         Column { width: 5 height: 5 radius: 3 background: #ffffff }
     }
@@ -55,35 +57,30 @@ prefab GameSettings : Column {
             }
         }
         Column { padding: {12,14} gap: 6
-            Switch { label: "Fullscreen   ·   F11" checked: bind fullscreen
-                on ToggleRequested(a) { fullscreen = a.checked; }
+            Switch { label: "Fullscreen   ·   F11" checked: bind Options.fullscreen
+                on ToggleRequested(a) { Options.fullscreen = a.checked; }
             }
-            Switch { label: "Crosshair" checked: bind showDot
-                on ToggleRequested(a) { showDot = a.checked; }
+            Switch { label: "Crosshair" checked: bind Options.showDot
+                on ToggleRequested(a) { Options.showDot = a.checked; }
             }
             Separator {}
             Row { padding: {10,12,0,12} align: Center
-                Text { value: "Mouse sensitivity" grow: 1 weight: 600 }
-                Text { value: bind "{sensitivity as i32}%" weight: 800 color: #117451 }
+                Text { value: "Mouse Options.sensitivity" grow: 1 weight: 600 }
+                Text { value: bind "{Options.sensitivity as i32}%" weight: 800 color: #117451 }
             }
-            Slider { accessible_name: "Mouse sensitivity" value: bind sensitivity min: 5 max: 200 step: 5
-                on SliderRequested(a) { sensitivity = a.value; }
+            Slider { accessible_name: "Mouse Options.sensitivity" value: bind Options.sensitivity min: 5 max: 200 step: 5
+                on SliderRequested(a) { Options.sensitivity = a.value; }
             }
             Row { padding: {0,12} align: Center
                 Text { value: "Field of view" grow: 1 weight: 600 }
-                Text { value: bind "{fieldOfView as i32}°" weight: 800 color: #117451 }
+                Text { value: bind "{Options.fieldOfView as i32}°" weight: 800 color: #117451 }
             }
-            Slider { accessible_name: "Field of view" value: bind fieldOfView min: 55 max: 105 step: 1
-                on SliderRequested(a) { fieldOfView = a.value; }
+            Slider { accessible_name: "Field of view" value: bind Options.fieldOfView min: 55 max: 105 step: 1
+                on SliderRequested(a) { Options.fieldOfView = a.value; }
             }
         }
         Row { gap: 10 padding: {0,10,10,10}
-            Button { label: "Reset" on Activate {
-                sensitivity = 100;
-                fieldOfView = 74;
-                showDot = true;
-                fullscreen = false;
-            } }
+            Button { label: "Reset" on Activate { settings.reset(Options); } }
             Button { label: "Resume   ·   Esc" variant: Primary grow: 1
                 on Activate { captured = true; }
             }

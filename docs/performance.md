@@ -42,3 +42,13 @@ Add `MODE=window` to both commands for a window comparison. Use `python3 tools/r
 For the physics optimization plan, see [PLAN.md](../PLAN.md).
 
 The previous light-impact experiment reported 29.35 ms to 6.30 ms headless with 11,325 bricks. A separate 529-body fully active case reported 2.85 ms to 2.63 ms. These historical workloads used different impacts and should stay separate from the scripted collapse baseline. The 240 FPS goal remains open.
+
+## Persistence
+
+Run `make bench-persist` to generate isolated workloads and write per-case profiles plus `summary.json` in `target/bench-persist/`. Each program runs at `-O3` for 600 virtual ticks of 16 ms. Cases include a program without persistence, 1,000 idle settings, a moving slider, sparse and dense edits to 100,000 inventory elements, and a 100 MiB checkpoint. Compare runs on the same host and filesystem. The total wall time includes compilation and shutdown.
+
+Inspect `--explain` for compiled persistence bindings. `Persist.Publish` measures work on the host publication path. The whole frame also includes write barriers within gameplay code. Worker I/O and blocking shutdown fall outside the steady-frame histogram. A frame percentile cannot establish checkpoint completion latency. Use `SaveCompleted` to observe completion.
+
+Capture aims for 250 µs per pump and 4 KiB blocks aligned to whole elements. A larger element forms one block. The worker consumes frozen copies while gameplay writes preserve any needed old bytes. The payload queue has a 16 MiB ceiling and copy-on-write can fail earlier to leave space for forward progress. Metadata, scratch buffers, settings copies and load staging are additional allocations. The time target excludes scheduling, large indivisible copies, write barriers and blocking transitions.
+
+The writer scans the page directory and appends changed blocks for fields of at least 64 KiB. Smaller fields are fully rewritten. Run `cargo test --test persistence second_checkpoint` to verify physical payload growth. A 200,000-byte inventory grows by one 4,096-byte block after a single indexed write and again after reloading and editing another page. The manifest is rewritten separately.

@@ -8,6 +8,7 @@ mod expr;
 mod graph;
 mod instances;
 pub(crate) mod numeric;
+pub(crate) mod persist;
 mod projection;
 mod query;
 mod world;
@@ -406,6 +407,9 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     eval::bake_spawns(&mut checker);
     eval::fold_calls(&mut checker);
     engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
+    if checker.diagnostics.is_empty() {
+        checker.hir.persist = persist::plan(source, ast, &checker.hir, &mut checker.diagnostics);
+    }
     (checker.hir, checker.diagnostics)
 }
 

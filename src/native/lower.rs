@@ -506,6 +506,8 @@ fn lower_bodies<'a, 'p>(
         flow_parallel: vec![None; hir.flows.len()],
         active_parallel: None,
         module: Module {
+            persist: &hir.persist,
+            persist_types: super::persist::descriptors(hir, &layouts),
             buffers: Default::default(),
             dense_queries: Default::default(),
             engine: hir.engine.as_ref(),
@@ -590,6 +592,17 @@ fn lower_bodies<'a, 'p>(
             fields: Vec::new(),
         },
     };
+    for field in &hir.persist.fields {
+        lower.global(field.id);
+    }
+    for &id in hir.persist.api.values() {
+        if matches!(
+            hir.declaration_info[id.index()].kind,
+            DeclarationKind::Global { .. }
+        ) {
+            lower.global(id);
+        }
+    }
     for &id in &lower.work {
         lower.queued[id.index()] = true;
     }

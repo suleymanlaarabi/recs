@@ -85,6 +85,7 @@ impl Gen<'_> {
             if construct {
                 g.call("recs_world_init", &[]);
             }
+            g.persist_start();
             if g.module.commands.owns_payloads() {
                 let cleanup = g.fn_addr("recs_discard_commands");
                 let failed = g.call("atexit", &[cleanup]);
@@ -136,6 +137,7 @@ impl Gen<'_> {
                 });
             }
             g.profile_end();
+            g.persist_tick(false);
             g.test_boundary(0, g.u64(0), g.u64(0));
             let simulation = g.spill(g.u64(0));
             let real = g.spill(g.u64(0));
@@ -156,6 +158,7 @@ impl Gen<'_> {
                 g.run_slots(slots, None);
             }
             let (s, r) = (g.load(simulation), g.load(real));
+            g.persist_tick(true);
             g.test_boundary(2, s, r);
             if g.module.uses_audio() {
                 let rejected = g.call("recs_audio_shutdown", &[]);
@@ -320,6 +323,7 @@ impl Gen<'_> {
             if g.module.engine_graphics {
                 g.engine_draw(simulation);
             }
+            g.persist_tick(false);
             g.test_boundary(1, simulation, real);
             g.profile_end();
         });

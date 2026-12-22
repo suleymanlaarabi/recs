@@ -15,7 +15,7 @@ prefab Employee(const lane: i32) : Figure(look: UNIFORM) {
 system DirectStaff after Shop {
     for &mut s: Server, &mut n: Navigator, &mut v: Visible, &mut b: Branch of ChildOf {
         let q = b.tills[s.lane];
-        v.shown = q.automatic;
+        v.shown = b.staff[s.lane];
         if !v.shown { continue; }
         let stationPoint = station(q,s.lane,servingLine(b,q.recipe));
         let goal = if q.step == Task.Dough { stationPoint-Vec2 {0.26,0} } else {
