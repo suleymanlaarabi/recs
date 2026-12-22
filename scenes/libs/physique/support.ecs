@@ -87,8 +87,8 @@ mut phyTrials: Buffer<PhyState> = [];
 mut phyTouched: Buffer<u32> = [];
 mut phyGeneration: u64 = 0;
 mut phyVisits: u32 = 0;
-mut phyRetries: u32 = 0;
 mut phyConstraints: u32 = 0;
+// Leaves survive the row moves between an interrupted step and its repeat.
 mut phyWork: Buffer<u32> = [];
 
 fn phyReadState(slot: u32) -> PhyState {
@@ -120,13 +120,12 @@ fn phyFinishTrial(accept: bool) {
 }
 fn phyBeginWake() {
     phyVisits = 0;
-    phyRetries = 0;
     phyGeneration += 1;
 }
 fn phyEnqueue(i: u32) {
     if Bodies.settled[i] && Bodies.queued[i] != phyGeneration {
         Bodies.queued[i] = phyGeneration;
-        phyWork.push(i);
+        phyWork.push(Bodies.leaf[i]);
     }
 }
 fn phyWake(i: u32) {
@@ -399,23 +398,15 @@ fn phyWithinReserve(i: u32) -> bool {
     return supported && phyReaction(i,f,t) < limit*limit;
 }
 
-fn phyWakeLoads(trial: bool) {
+fn phyWakeLoads() {
     mut k: u32 = 0;
     while k < phyWork.count {
-        let i = phyWork[k];
+        let i = phyTree[phyWork[k]].row;
         k += 1;
+        if i == PHY_END { continue; }
         Bodies.queued[i] = 0;
         if !Bodies.settled[i] { continue; }
         phyVisits += 1;
-        // A pressure test walks the incident contacts even when the
-        // active packet set is small. Budget this work per island.
-        if trial {
-            let root = phyTree[phyRoot(Bodies.leaf[i])].row;
-            if Bodies.replay[root].generation != phyGeneration {
-                Bodies.replay[root] = PhyReplayCost {phyGeneration};
-            }
-            Bodies.replay[root].spent += 1;
-        }
         if phyWithinReserve(i) { continue; }
         if !phyCertify(i,false) {
             phyWake(i);
@@ -435,6 +426,8 @@ fn phyWakeLoads(trial: bool) {
                         Bodies.quiet[j] = 0;
                         phyManifolds[slot].cached = 0;
                         phyManifolds[slot].prepared = false;
+                        let pending = phyPending[slot];
+                        if pending != PHY_END { phyTrials[pending].count = 0; }
                         phyEnqueue(j);
                     }
                 }
@@ -446,8 +439,8 @@ fn phyWakeLoads(trial: bool) {
 }
 
 // A sleeping body with no stationary support cannot pass phyCertify.
-// Close this dependency before replay so a whole unsupported column
-// costs one retry. A second resting support must still get a pressure test.
+// Close this dependency at once so a whole unsupported column starts to
+// fall together. A second resting support must still get a pressure test.
 fn phyHasSupport(i: u32) -> bool {
     mut edge = Bodies.incident[i];
     while edge != PHY_END {
@@ -461,66 +454,49 @@ fn phyHasSupport(i: u32) -> bool {
     return false;
 }
 
-// Charge failed constraints to their own dynamic island. An unrelated
-// active pile must not spend a small stack's replay budget.
-struct PhyReplayCost(generation: u64 = 0, total: u32 = 0, spent: u64 = 0)
-// Count each constraint once, from its first dynamic endpoint. Walk
-// only the circular member list of an island that actually needs a retry.
-fn phyIslandSize(root: u32) -> u32 {
-    let first = Bodies.leaf[root];
-    mut node = first;
-    mut total: u32 = 0;
-    while true {
-        let row = phyTree[node].row;
-        mut edge = Bodies.incident[row];
-        while edge != PHY_END {
-            let slot = edge >> 1;
-            if edge & 1 == 0 || !phyPlacement[slot].dynamicI { total += 1; }
-            edge = phyLinks[edge].next;
-        }
-        node = phyTree[node].member;
-        if node == first { break; }
+// Velocity that the retained contact impulses give a body per substep.
+fn phyCarried(i: u32) -> Motion {
+    mut f = Vec3 {};
+    mut t = Vec3 {};
+    mut edge = Bodies.incident[i];
+    while edge != PHY_END {
+        let slot = edge >> 1;
+        edge = phyLinks[edge].next;
+        let load = phyWrench(phyReadState(slot),phyManifolds[slot].i == i);
+        f += load.v;
+        t += load.w;
     }
-    return total;
+    return Motion {f*Bodies.inverseMass[i],phyApply(Bodies.tensor[i],t)};
 }
 
-fn phyExpand(start: u32) {
-    mut k: u32 = 0;
-    while k < phyBatches.count {
-        if !phyBatches[k].trial { k += 1; continue; }
-        mut point: u32 = 0;
-        while point < phyPackets[k].count {
-            phyPackets[k].impulses[point] = phySeeds[k][point];
-            point += 1;
-        }
-        mut lane: u32 = 0;
-        while lane < phyBatches[k].lanes {
-            let slot = phyBatches[k].slots[lane];
-            // phyUpdateLane invalidates endpoints that change writable mass.
-            phyManifolds[slot].prepared = true;
-            let root = phyIslandRow(slot);
-            if Bodies.replay[root].generation != phyGeneration {
-                Bodies.replay[root] = PhyReplayCost {phyGeneration};
-            }
-            Bodies.replay[root].spent += 1;
-            lane += 1;
-        }
-        k += 1;
-    }
-    k = start;
+// Bodies woken by a substep join the next one. During the finished substep
+// they acted as fixed supports. Their retained impulses, including the
+// reactions they just gave, enter through the next warm start.
+fn phyAdmit(start: u32, last: bool) {
+    mut k = start;
     while k < phyAwake.count {
-        let i = phyAwake[k];
-        k += 1;
-        let root = phyTree[phyRoot(Bodies.leaf[i])].row;
-        if Bodies.replay[root].total == 0 { Bodies.replay[root].total = phyIslandSize(root); }
-        let cost = Bodies.replay[root];
-        let expand = cost.spent >= cost.total as u64;
-        mut edge = Bodies.incident[i];
+        mut edge = Bodies.incident[phyAwake[k]];
         while edge != PHY_END {
             let slot = edge >> 1;
             edge = phyLinks[edge].next;
-            let j = phyOther(slot,i);
-            if Bodies.settled[j] && (expand || !phyHasSupport(j)) { phyWake(j); }
+            let j = phyOther(slot,phyAwake[k]);
+            if Bodies.settled[j] && !phyHasSupport(j) { phyWake(j); }
         }
+        k += 1;
     }
+    // Only sleeping boundaries change packets. Others keep their impulses.
+    phyFinishTrial(true);
+    while phyVelocity.count < phyAwake.count { phyVelocity.push(Motion {}); }
+    k = start;
+    while k < phyAwake.count {
+        phyVelocity[k] = Motion {};
+        if !last {
+            // phyKick replays the difference to the free motion.
+            let i = phyAwake[k];
+            let carried = phyCarried(i);
+            phyMoving.push(PhyIntegration {k,i,Bodies.acceleration[i],Motion {carried.v * -1,carried.w * -1}});
+        }
+        k += 1;
+    }
+    if !last { phyPrepare(true); }
 }

@@ -44,6 +44,8 @@ const PHY_PERIOD = 16666667ns;
 const PHY_STEPS: u32 = 4;
 const PHY_REST_SPEED2: f32 = 0.0009; // 3 cm/s at the body extremities
 phase Physics every 16666667ns after Update
+// Advances a large step between two deadlines.
+phase PhysicsWork after Physics
 
 struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {},
              c: Collider = Collider {Vec3 {}}, extent: Vec3 = Vec3 {},
@@ -88,8 +90,8 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local lost: bool = false;
     local reserve: f32 = 0;
     local motion: Motion = Motion {};
-    local trialEpoch: u64 = 0;
-    local replay: PhyReplayCost = PhyReplayCost {};
+    // Component velocity at the start of the step, to recognize later edits.
+    local given: Motion = Motion {};
     local quiet: u32 = 0;
 }
 inline fn phyProxy(i: u32) -> Proxy {
@@ -151,7 +153,7 @@ fn phyExclude(i: u32) {
 
 // Dense, tick-local inputs. Each worker writes only its output fields.
 // Keep entity lookup and the change-tracked component writes in one pass.
-struct PhyInput(row: u32, body: RigidBody, half: Vec3, radius: f32, inv: f32,
+struct PhyInput(id: entity, row: u32, body: RigidBody, half: Vec3, radius: f32, inv: f32,
     sameInput: bool, shapeChanged: bool, q: Quat, extent: Vec3,
     motion: Motion = Motion {}, acceleration: Vec3 = Vec3 {})
 mut phyInputs: Buffer<PhyInput> = [];
@@ -160,14 +162,110 @@ mut phyDeparted = false;
 mut phyGlobalWake = false;
 mut phyH: f32 = 0;
 
+// A step is a fixed list of stages. Nothing outside reads its state before
+// publication, so the result does not depend on when each stage runs.
+const PHY_DONE: u32 = 7;
+const PHY_SHARE: [f32; 7] = [0.15, 0.3, 0.4, 0.55, 0.7, 0.85, 1.0];
+mut phyPart: u32 = 7;
+// Awake bodies plus constraints that one frame can take in a single piece.
+const PHY_WHOLE: u32 = 4096;
+mut phySpread = false;
+mut phyRepeated = false;
+mut phyCalm: u32 = 0;
+
+fn phyRunStage() {
+    if phyPart == 0 {
+        phyActivePairs.clear();
+        phyUpdateBounds();
+        phyRefreshCandidates(phyDeparted);
+        phyAddCandidates();
+    } else if phyPart == 1 { phyPublishContacts(phyDeparted); }
+    else if phyPart == 2 { phyIslands(); }
+    else {
+        let step = phyPart-3;
+        if step == 0 { phySolve(); }
+        phyAdvance(step,phyH);
+        if step+1 == PHY_STEPS { phyKeepImpulses(); }
+    }
+    phyPart += 1;
+}
+
+// A departure moves dense rows under an unfinished step. Return its forces
+// to the bodies and compute it again from the unpublished components.
+fn phyRepeat() {
+    phyRepeated = true;
+    phyFinishTrial(false);
+    if PHY_TRACK { phyForgetPairs(); }
+    mut k: u32 = 0;
+    while k < phyInputs.count {
+        if let b = phyInputs[k].id[RigidBody] {
+            b.force += phyInputs[k].body.force;
+            b.impulse += phyInputs[k].body.impulse;
+        }
+        k += 1;
+    }
+    phyBegin();
+    phyRepeated = false;
+    // Repeated steps cost twice. Stop spreading while bodies keep leaving.
+    phyCalm = 60;
+}
+
 system StepPhysics in Physics {
+    if phyRunning {
+        if phyRemoved.count > 0 { phyRepeat(); }
+        while phyPart != PHY_DONE { phyRunStage(); }
+        phyPublish();
+    }
+    phyBroken = false;
+    phyBegin();
+    if phyCalm > 0 { phyCalm -= 1; }
+    let work = phyAwake.count + phyConstraints;
+    phySpread = phyRunning && !phyNew && phyCalm == 0
+        && work > (if phySpread { PHY_WHOLE/2 } else { PHY_WHOLE });
+}
+
+system SolvePhysics in Physics after StepPhysics {
+    if !phySpread { while phyPart != PHY_DONE { phyRunStage(); } }
+}
+
+mut phyBroken = false;
+on leave Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics {
+    if phyTracks(id) { phyBroken = true; }
+}
+// Keep pace with the next deadline. Whatever is left there runs at once.
+system ContinuePhysics in PhysicsWork {
+    // Behind schedule, the next frame starts by finishing this step. Working
+    // ahead now would put two whole steps in every frame.
+    if !phyBroken && time.since(Physics) < PHY_PERIOD {
+        // A slow frame must not make the next one take a larger share.
+        let frame = min(time.delta.seconds(),PHY_PERIOD.seconds()*0.25);
+        let due = ((time.since(Physics).seconds()+frame) / PHY_PERIOD.seconds()) as f32;
+        while phyPart != PHY_DONE {
+            if phyPart > 0 && PHY_SHARE[phyPart-1] >= due { break; }
+            phyRunStage();
+        }
+    }
+}
+
+fn phyBegin() {
     let dg = gravity - phyOldGravity;
-    let dt = time.step.seconds() as f32 * clamp(physicsSpeed, 0.1, 1);
+    let dt = PHY_PERIOD.seconds() as f32 * clamp(physicsSpeed, 0.1, 1);
     let globalWake = dot(dg,dg) > 0 || dt != phyOldDt;
     let departed = phyRemoved.count > 0;
     bodyCount = Bodies.count;
     phyBeginWake();
     if departed { phyDepart(); }
+    if phyRepeated {
+        mut k: u32 = 0;
+        while k < phyResting.count {
+            let i = phyTree[phyResting[k]].row;
+            if i != PHY_END { phyWake(i); }
+            k += 1;
+        }
+        phyResting.clear();
+        k = 0;
+        while k < phyAwake.count { phyResetPose(phyAwake[k]); k += 1; }
+    }
     phyResizeLeaves();
     mut row: u32 = 0;
     if globalWake {
@@ -201,6 +299,19 @@ system StepPhysics in Physics {
         };
         Bodies.shape[i] = c;
         phyInclude(i);
+    }
+    // Workers take consecutive entries. In row order they do not share the
+    // cache lines of the body columns.
+    if phyAwake.count >= 256 && phyAwake.count*4 >= bodyCount {
+        phyAwake.clear();
+        row = 0;
+        while row < bodyCount {
+            if Bodies.active[row] != PHY_END {
+                Bodies.active[row] = phyAwake.count;
+                phyAwake.push(row);
+            }
+            row += 1;
+        }
     }
     phyInputs.clear();
     phyRunning = !phyIdle || departed || globalWake || phyAwake.count > 0;
@@ -241,16 +352,17 @@ system StepPhysics in Physics {
                     if !ready { phyNew = true; }
                 }
                 let sameInput = ready && phySameRotation(Bodies.inputRotation[row], b.rotation);
-                phyInputs.push(PhyInput {row,copy(b),h,c.radius,inv,sameInput,shapeChanged,
+                phyInputs.push(PhyInput {id,row,copy(b),h,c.radius,inv,sameInput,shapeChanged,
                     Bodies.boundsRotation[row],Bodies.extent[row]});
                 b.force = Vec3 {};
                 b.impulse = Vec3 {};
             }
         }
+        if phyRunning { phyPrepareInputs(); phyPrepareBodies(); phyPart = 0; }
     }
 }
 
-system PrepareMotion in Physics after StepPhysics {
+fn phyPrepareInputs() {
     parallel for k in 0..phyInputs.count {
         let b = phyInputs[k].body;
         let inv = phyInputs[k].inv;
@@ -260,11 +372,6 @@ system PrepareMotion in Physics after StepPhysics {
             m.v += b.impulse * inv;
         } else if b.kind == BodyType.Static { m = Motion {}; }
         phyInputs[k].motion = m;
-    }
-}
-
-system PrepareGeometry in Physics after StepPhysics {
-    parallel for k in 0..phyInputs.count {
         mut q = phyInputs[k].q;
         mut refresh = phyInputs[k].shapeChanged;
         if !phyInputs[k].sameInput {
@@ -278,9 +385,12 @@ system PrepareGeometry in Physics after StepPhysics {
     }
 }
 
-system PrepareBodies in Physics after PrepareMotion after PrepareGeometry {
-    parallel for k in 0..phyInputs.count {
-        let row = phyInputs[k].row;
+fn phyPrepareBodies() {
+    // Dense rows are their own proof of exclusive writes. An indirect index
+    // would need an atomic claim for every field.
+    parallel for row in 0..bodyCount {
+        let k = Bodies.active[row];
+        if k == PHY_END { continue; }
         let b = phyInputs[k].body;
         let inv = phyInputs[k].inv;
         let m = phyInputs[k].motion;
@@ -296,7 +406,7 @@ system PrepareBodies in Physics after PrepareMotion after PrepareGeometry {
         Bodies.dynamicMass[row] = if b.kind == BodyType.Dynamic { b.mass } else { 0 };
         if !sameInput { Bodies.inputRotation[row] = b.rotation; }
         let travel = b.position - Bodies.previous[row];
-        Bodies.flags[row].translated = travel.x != 0 || travel.y != 0 || travel.z != 0;
+        Bodies.flags[row].translated = phyRepeated || travel.x != 0 || travel.y != 0 || travel.z != 0;
         Bodies.previous[row] = b.position;
         Bodies.orientation[row] = q;
         Bodies.turn[row] = Quat {};
@@ -345,94 +455,94 @@ system PrepareBodies in Physics after PrepareMotion after PrepareGeometry {
             };
         }
         Bodies.motion[row] = m;
+        Bodies.given[row] = Motion {b.velocity,b.angular};
     }
 }
 
-system UpdatePhysicsBounds in Physics after PrepareBodies {
-    if phyRunning {
-        phyActivePairs.clear();
-        phyUpdateBounds();
-        phyRefreshCandidates(phyDeparted);
-    }
-}
-system FindPhysicsPairs in Physics after UpdatePhysicsBounds {
-    if phyRunning { phyAddCandidates(); }
-}
-system RefreshPhysicsContacts in Physics after FindPhysicsPairs {
-    if phyRunning { phyPublishContacts(phyDeparted); }
-}
-system BuildPhysicsIslands in Physics after RefreshPhysicsContacts {
-    if phyRunning { phyIslands(); }
-}
-system SolvePhysics in Physics after BuildPhysicsIslands {
-    if phyRunning { phySolve(phyH); }
-}
-
-system PublishPhysics in Physics after SolvePhysics {
-    if phyRunning {
-        mut cursor: u32 = 0;
-        while cursor < phyResting.count {
-            let i = phyResting[cursor];
-            cursor += 1;
-            if !Bodies.settled[i] { continue; }
-            Bodies.motion[i] = Motion {};
-            let id = Bodies.nth(i);
-            if let b = id[RigidBody] {
-                b.velocity = Vec3 {};
-                b.angular = Vec3 {};
-            }
-        }
-        phyResting.clear();
-        if PHY_TRACK { phyFinishPairs(); }
-        cursor = 0;
-        while cursor < phyAwake.count {
-            let i = phyAwake[cursor];
-            let id = Bodies.nth(i);
-            let m = phyVelocity[cursor];
-            if let b = id[RigidBody] {
-                if b.kind != BodyType.Static {
-                    b.velocity = m.v;
-                    b.angular = m.w;
-                    b.position = Bodies.position[i];
-                    b.rotation = Bodies.rotation[i];
-                }
-            }
-            Bodies.lost[i] = false;
-            Bodies.flags[i] = PhyFlags {};
-            Bodies.load[i].eligible = false;
-            if Bodies.inverseMass[i] == 0 && dot(m.v,m.v)+dot(m.w,m.w)==0 {
-                phyVelocity[cursor] = phyVelocity[phyAwake.count-1];
-                phyExclude(i);
-            } else { cursor += 1; }
-        }
-    }
-}
+inline fn phySame(a: Vec3, b: Vec3) -> bool { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
 // Publish both endpoints together. Presentation needs no contact data
 // and never looks up an interpolated pose in a mutable solver proxy.
 struct PhySnapshot(id: entity, previous: Vec3, current: Vec3, from: Quat, to: Quat)
 mut phyVisible: Buffer<PhySnapshot> = [];
-system SyncPhysics in Physics after PublishPhysics {
+mut phyPublished = false;
+
+// A field edited since the step began keeps the edit.
+fn phyPublish() {
+    phyRunning = false;
+    phyPublished = true;
     phyVisible.clear();
+    mut cursor: u32 = 0;
+    while cursor < phyResting.count {
+        let i = phyTree[phyResting[cursor]].row;
+        cursor += 1;
+        if i == PHY_END || !Bodies.settled[i] { continue; }
+        Bodies.motion[i] = Motion {};
+        let given = Bodies.given[i];
+        Bodies.given[i] = Motion {};
+        let id = Bodies.nth(i);
+        if let b = id[RigidBody] {
+            if phySame(b.velocity,given.v) { b.velocity = Vec3 {}; }
+            if phySame(b.angular,given.w) { b.angular = Vec3 {}; }
+        }
+    }
+    phyResting.clear();
+    if PHY_TRACK { phyFinishPairs(); }
+    cursor = 0;
+    while cursor < phyAwake.count {
+        let i = phyAwake[cursor];
+        let id = Bodies.nth(i);
+        let m = phyVelocity[cursor];
+        if let b = id[RigidBody] {
+            if b.kind != BodyType.Static {
+                let given = Bodies.given[i];
+                mut previous = Bodies.previous[i];
+                mut from = Bodies.orientation[i];
+                if phySame(b.velocity,given.v) { b.velocity = m.v; }
+                if phySame(b.angular,given.w) { b.angular = m.w; }
+                if phySame(b.position,previous) { b.position = Bodies.position[i]; }
+                else { previous = b.position; }
+                if phySameRotation(b.rotation,Bodies.inputRotation[i]) { b.rotation = Bodies.rotation[i]; }
+                else { from = phyUnit(b.rotation); }
+                let q = b.rotation;
+                // Keep the shortest quaternion arc for the entire interval.
+                let end = if from.x*q.x+from.y*q.y+from.z*q.z+from.w*q.w < 0 {
+                    Quat {-q.x,-q.y,-q.z,-q.w}
+                } else { q };
+                phyVisible.push(PhySnapshot {id,previous,b.position,from,end});
+            }
+        }
+        Bodies.lost[i] = false;
+        Bodies.flags[i] = PhyFlags {};
+        Bodies.load[i].eligible = false;
+        if Bodies.inverseMass[i] == 0 && dot(m.v,m.v)+dot(m.w,m.w)==0 {
+            phyVelocity[cursor] = phyVelocity[phyAwake.count-1];
+            phyExclude(i);
+        } else { cursor += 1; }
+    }
+}
+
+system PublishPhysics in Physics after SolvePhysics {
+    if phyRunning && phyPart == PHY_DONE { phyPublish(); }
+}
+
+// Without a new result the last snapshot has already played to its end.
+mut phyHeld = false;
+system SyncPhysics in Physics after PublishPhysics {
+    phyHeld = !phyPublished;
+    if phyHeld && !phyRunning { phyVisible.clear(); }
+    phyPublished = false;
     for id: entity, b: changed RigidBody, t: Transform3d {
         let row = Bodies.index(id);
         if row == PHY_END || !Bodies.ready[row] || b.kind == BodyType.Static || Bodies.active[row] == PHY_END {
             t.position = b.position;
             t.rotation = b.rotation;
-        } else {
-            let a = Bodies.orientation[row];
-            let q = Bodies.rotation[row];
-            // Keep the shortest quaternion arc for the entire interval.
-            let end = if a.x*q.x+a.y*q.y+a.z*q.z+a.w*q.w < 0 {
-                Quat {-q.x,-q.y,-q.z,-q.w}
-            } else { q };
-            phyVisible.push(PhySnapshot {id,Bodies.previous[row],Bodies.position[row],a,end});
         }
     }
 }
 
 system PresentPhysics after Physics {
-    let alpha = min(1.0, time.since(Physics).seconds() / PHY_PERIOD.seconds()) as f32;
+    let alpha: f32 = if phyHeld { 1 } else { min(1.0, time.since(Physics).seconds() / PHY_PERIOD.seconds()) as f32 };
     mut k: u32 = 0;
     while k < phyVisible.count {
         let pose = phyVisible[k];

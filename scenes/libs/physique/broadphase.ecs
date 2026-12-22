@@ -53,6 +53,13 @@ fn phyLinkLeaf(leaf: u32) {
     phyBuckets[bucket] = leaf;
 }
 
+fn phyTracks(id: entity) -> bool {
+    if phyBuckets.count == 0 { return false; }
+    mut leaf = phyBuckets[hash(id) % phyBuckets.count];
+    while leaf != PHY_END && spatialOwner[leaf] != id { leaf = phyNextLeaf[leaf]; }
+    return leaf != PHY_END;
+}
+
 fn phyResizeLeaves() {
     if bodyCount > phyBuckets.count {
         let capacity = max(bodyCount,max(16u32,phyBuckets.count*2));
@@ -133,7 +140,7 @@ mut phyTransitions: Buffer<bool> = [];
 
 // Order positions are never reused while work is pending. A bit can be
 // marked by both endpoints, but is drained exactly once in insertion order.
-struct PhyWork(dirty: u64 = 0, active: u64 = 0, layout: u64 = 0)
+struct PhyWork(dirty: u64 = 0, dead: u64 = 0, active: u64 = 0, layout: u64 = 0)
 mut phyPairWork: Buffer<PhyWork> = [];
 // Each summary skips up to 4096 candidate pairs without changing visit order.
 mut phyBlocks: Buffer<PhyWork> = [];
@@ -253,8 +260,21 @@ fn phySearch(row: u32, start: u32) -> PhyHits {
     return hits;
 }
 
+// New fat boxes stay aside until the tree can take all of them.
+mut phyFat: Buffer<PhyBox> = [];
+
+// Reach a few steps ahead along the motion so a falling body does not leave
+// its box every step. Its own size bounds the reach.
+inline fn phyReach(v: f32, size: f32) -> f32 { return clamp(v*phyOldDt*8,-size,size); }
+
+// With many bodies awake, testing every pair in order on all workers costs
+// less than following each body's neighbour list on one.
+mut phyScan = false;
+
 fn phyUpdateBounds() {
+    phyScan = phyAwake.count >= 256 && phyAwake.count*4 >= bodyCount;
     phyUpdates.clear();
+    phyFat.clear();
     mut cursorRow: u32 = 0;
     while cursorRow < phyAwake.count {
         let i = phyAwake[cursorRow];
@@ -283,12 +303,38 @@ fn phyUpdateBounds() {
         if update {
             Bodies.flags[i].fresh = fresh;
             Bodies.oldBounds[i] = fat;
-            if !fresh { phyDetach(BODY_TREE,leaf); }
-            let margin = (tight.hi - tight.lo) * 0.05;
-            phyInsert(BODY_TREE,leaf, PhyBox {tight.lo - margin, tight.hi + margin});
+            let size = tight.hi - tight.lo;
+            let margin = size * 0.05;
+            let v = Bodies.motion[i].v;
+            let ahead = Vec3 {phyReach(v.x,size.x),phyReach(v.y,size.y),phyReach(v.z,size.z)};
+            phyFat.push(PhyBox {
+                tight.lo - margin + Vec3 {min(0,ahead.x),min(0,ahead.y),min(0,ahead.z)},
+                tight.hi + margin + Vec3 {max(0,ahead.x),max(0,ahead.y),max(0,ahead.z)}});
             phyUpdates.push(i);
         }
-        if update || Bodies.flags[i].material || Bodies.flags[i].refresh || Bodies.flags[i].translated { phyMarkNeighbors(leaf); }
+        if !phyScan && (update || phyAltered(i)) { phyMarkNeighbors(leaf); }
+    }
+    // Rebuilding visits every leaf once and runs on all workers. Separate
+    // insertions only win when few leaves move.
+    let rebuild = phyUpdates.count >= 64 && phyUpdates.count*16 >= bodyCount;
+    cursorRow = 0;
+    while cursorRow < phyUpdates.count {
+        let i = phyUpdates[cursorRow];
+        let leaf = Bodies.leaf[i];
+        let box = phyFat[cursorRow];
+        cursorRow += 1;
+        if rebuild { phyTree[leaf].box = box; continue; }
+        if !Bodies.flags[i].fresh { phyDetach(BODY_TREE,leaf); }
+        phyInsert(BODY_TREE,leaf,box);
+    }
+    if rebuild {
+        phyKeys.clear();
+        cursorRow = 0;
+        while cursorRow < phyLeaves.count {
+            if phyLeaves[cursorRow] != PHY_END { phyKeys.push(PhyKey {0,phyLeaves[cursorRow]}); }
+            cursorRow += 1;
+        }
+        phyBuild(BODY_TREE);
     }
 }
 
@@ -298,57 +344,99 @@ inline fn phyPreviousRow(id: entity, old: u32) -> u32 {
     return if row == PHY_END || Bodies.flags[row].fresh { PHY_END } else { row };
 }
 
-fn phyRefreshCandidates(departed: bool) {
-    phyChanged.clear();
+inline fn phyAltered(i: u32) -> bool {
+    return Bodies.flags[i].material || Bodies.flags[i].refresh || Bodies.flags[i].translated;
+}
+
+// Departures move dense rows. Repair the marked pairs before any test.
+fn phyRelocate() {
     mut block: u32 = 0;
     while block < phyBlocks.count {
         mut words = phyBlocks[block].dirty;
-        phyBlocks[block].dirty = 0;
         while words != 0 {
             let word = block*64 + trailing_zeros(words);
             words &= words-1;
             mut mask = phyPairWork[word].dirty;
-            phyPairWork[word].dirty = 0;
             while mask != 0 {
-                let pos = word*64 + trailing_zeros(mask);
+                let slot = phyOrder[word*64 + trailing_zeros(mask)];
                 mask &= mask-1;
-                let slot = phyOrder[pos];
-                if !departed && phyUpdates.count == 0 {
-                    phyChanged.push(slot);
-                    continue;
-                }
-                mut a = phyNeighbors[slot*2+1].row;
-                mut b = phyNeighbors[slot*2].row;
-                if departed {
-                    let old = phyManifolds[slot].support;
-                    let x = phyPreviousRow(old.a,old.aRow);
-                    let y = phyPreviousRow(old.b,old.bRow);
-                    let forward = a == old.aRow;
-                    a = if forward { x } else { y };
-                    b = if forward { y } else { x };
-                    phyNeighbors[slot*2+1].row = a;
-                    phyNeighbors[slot*2].row = b;
-                    phyManifolds[slot].prepared = false;
-                    phyManifolds[slot].support = PhySupport {old.a,old.b,x,y};
-                    phyManifolds[slot].i = a;
-                    phyManifolds[slot].j = b;
-                }
-                if a == PHY_END || b == PHY_END || ((Bodies.flags[a].reinsert || Bodies.flags[b].reinsert) &&
-                    ((Bodies.fixed[a] && Bodies.fixed[b]) ||
-                    !phyOverlaps(phyTree[Bodies.leaf[a]].box, phyTree[Bodies.leaf[b]].box))) {
-                    phyUnlink(slot,a,b);
-                    phyForget(a,slot*2);
-                    phyForget(b,slot*2+1);
-                    phyOrder[pos] = PHY_END;
-                    phyDeactivatePair(pos);
-                    if PHY_TRACK { phyEnd(slot); }
-                    phyUnused.push(slot);
-                } else if Bodies.flags[a].material || Bodies.flags[b].material || Bodies.flags[a].refresh || Bodies.flags[a].translated || Bodies.flags[b].refresh || Bodies.flags[b].translated {
-                    phyChanged.push(slot);
-                }
+                let old = phyManifolds[slot].support;
+                let x = phyPreviousRow(old.a,old.aRow);
+                let y = phyPreviousRow(old.b,old.bRow);
+                let forward = phyNeighbors[slot*2+1].row == old.aRow;
+                let a = if forward { x } else { y };
+                let b = if forward { y } else { x };
+                phyNeighbors[slot*2+1].row = a;
+                phyNeighbors[slot*2].row = b;
+                phyManifolds[slot].prepared = false;
+                phyManifolds[slot].support = PhySupport {old.a,old.b,x,y};
+                phyManifolds[slot].i = a;
+                phyManifolds[slot].j = b;
             }
         }
         block += 1;
+    }
+}
+
+fn phyRefreshCandidates(departed: bool) {
+    phyChanged.clear();
+    if departed { phyRelocate(); }
+    // Workers sort the pairs of each word into separated and altered ones.
+    parallel for word in 0..phyPairWork.count {
+        mut mask = if phyScan { ~0u64 } else { phyPairWork[word].dirty };
+        let active = phyPairWork[word].active;
+        mut dirty: u64 = 0;
+        mut dead: u64 = 0;
+        while mask != 0 {
+            let bit = trailing_zeros(mask);
+            mask &= mask-1;
+            let pos = word*64 + bit;
+            if pos >= phyOrder.count { break; }
+            let slot = phyOrder[pos];
+            if slot == PHY_END { continue; }
+            let a = phyNeighbors[slot*2+1].row;
+            let b = phyNeighbors[slot*2].row;
+            if a == PHY_END || b == PHY_END || ((Bodies.flags[a].reinsert || Bodies.flags[b].reinsert) &&
+                ((Bodies.fixed[a] && Bodies.fixed[b]) ||
+                !phyOverlaps(phyTree[Bodies.leaf[a]].box, phyTree[Bodies.leaf[b]].box))) {
+                dead |= 1u64 << (bit as u64);
+            } else if (phyAltered(a) || phyAltered(b))
+                // An inactive pair has no contact to retire. Apart, it can
+                // wait without loading its manifold.
+                && ((active >> (bit as u64)) & 1u64 != 0 || phyOverlaps(Bodies.bounds[a],Bodies.bounds[b])) {
+                dirty |= 1u64 << (bit as u64);
+            }
+        }
+        phyPairWork[word].dirty = dirty;
+        phyPairWork[word].dead = dead;
+    }
+    // Lists and event order need one thread, but only for pairs that change.
+    mut word: u32 = 0;
+    while word < phyPairWork.count {
+        if word & 63 == 0 { phyBlocks[word >> 6].dirty = 0; }
+        mut mask = phyPairWork[word].dirty;
+        while mask != 0 {
+            phyChanged.push(phyOrder[word*64 + trailing_zeros(mask)]);
+            mask &= mask-1;
+        }
+        mask = phyPairWork[word].dead;
+        phyPairWork[word].dirty = 0;
+        phyPairWork[word].dead = 0;
+        while mask != 0 {
+            let pos = word*64 + trailing_zeros(mask);
+            mask &= mask-1;
+            let slot = phyOrder[pos];
+            let a = phyNeighbors[slot*2+1].row;
+            let b = phyNeighbors[slot*2].row;
+            phyUnlink(slot,a,b);
+            phyForget(a,slot*2);
+            phyForget(b,slot*2+1);
+            phyOrder[pos] = PHY_END;
+            phyDeactivatePair(pos);
+            if PHY_TRACK { phyEnd(slot); }
+            phyUnused.push(slot);
+        }
+        word += 1;
     }
     if phyOrder.count / 2 > phyManifolds.count - phyUnused.count { phyCompact(); }
 }

@@ -63,17 +63,17 @@ inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
     return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
         && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
 }
-inline fn phySlab(parent: u32, lane: u32, box: PhyBox) {
-    phyBranches[parent].lx[lane] = box.lo.x;
-    phyBranches[parent].ly[lane] = box.lo.y;
-    phyBranches[parent].lz[lane] = box.lo.z;
-    phyBranches[parent].hx[lane] = box.hi.x;
-    phyBranches[parent].hy[lane] = box.hi.y;
-    phyBranches[parent].hz[lane] = box.hi.z;
+inline fn phySlab(branch: &mut PhyBranch, lane: u32, box: PhyBox) {
+    branch.lx[lane] = box.lo.x;
+    branch.ly[lane] = box.lo.y;
+    branch.lz[lane] = box.lo.z;
+    branch.hx[lane] = box.hi.x;
+    branch.hy[lane] = box.hi.y;
+    branch.hz[lane] = box.hi.z;
 }
 fn phyAttach(parent: u32, lane: u32, child: u32) {
     phyBranches[parent].child[lane] = child;
-    phySlab(parent,lane,phyTree[child].box);
+    phySlab(&mut phyBranches[parent],lane,phyTree[child].box);
     phyTree[child].parent = parent;
     phyTree[child].lane = lane;
 }
@@ -142,7 +142,7 @@ fn phyRefitBranch(k: u32) -> bool {
     phyTree[k].box = box;
     phyTree[k].height = height+1;
     let parent = phyTree[k].parent;
-    if parent != PHY_END { phySlab(parent,phyTree[k].lane,box); }
+    if parent != PHY_END { phySlab(&mut phyBranches[parent],phyTree[k].lane,box); }
     return true;
 }
 fn phyRefit(start: u32) {
@@ -219,6 +219,157 @@ fn phyInsert(tree: u32, i: u32, box: PhyBox) {
     phyAttach(k,phyTree[k].count,i);
     phyTree[k].count += 1;
     phyRefit(k);
+}
+
+// Rebuild a whole tree from its leaf boxes. Sort leaf centres along a Morton
+// curve and join neighbours four by four, one parallel pass per level.
+struct PhyKey(code: u64 = 0, leaf: u32 = PHY_END)
+mut phyKeys: Buffer<PhyKey> = [];
+mut phySorted: Buffer<PhyKey> = [];
+mut phyDigits: Buffer<u32> = [];
+// Every level in turn, from the sorted leaves up to the root.
+mut phyLevels: Buffer<u32> = [];
+mut phyLarge: Buffer<u32> = [];
+
+inline fn phySpread16(v: u64) -> u64 {
+    mut x = (v | (v << 16u64)) & 4278190335u64;
+    x = (x | (x << 8u64)) & 1031043870735u64;
+    x = (x | (x << 4u64)) & 13403570319555u64;
+    return (x | (x << 2u64)) & 40210710958665u64;
+}
+
+fn phySortKeys() {
+    mut shift: u64 = 0;
+    while shift < 48 {
+        phyDigits.clear();
+        while phyDigits.count < 4096 { phyDigits.push(0); }
+        mut k: u32 = 0;
+        while k < phyKeys.count {
+            phyDigits[((phyKeys[k].code >> shift) & 4095u64) as u32] += 1;
+            k += 1;
+        }
+        mut total: u32 = 0;
+        k = 0;
+        while k < 4096 {
+            let size = phyDigits[k];
+            phyDigits[k] = total;
+            total += size;
+            k += 1;
+        }
+        phySorted.clear();
+        phySorted.reserve(phyKeys.count);
+        while phySorted.count < phyKeys.count { phySorted.push(PhyKey {}); }
+        k = 0;
+        while k < phyKeys.count {
+            let key = phyKeys[k];
+            let digit = ((key.code >> shift) & 4095u64) as u32;
+            phySorted[phyDigits[digit]] = key;
+            phyDigits[digit] += 1;
+            k += 1;
+        }
+        parallel for i in 0..phyKeys.count { phyKeys[i] = phySorted[i]; }
+        shift += 12;
+    }
+}
+
+// The caller lists every leaf of the tree in phyKeys.
+fn phyBuild(tree: u32) {
+    // Recycle the previous branches. Leaves keep their node identity.
+    phyLevels.clear();
+    if spatialRoots[tree] != PHY_END { phyLevels.push(spatialRoots[tree]); }
+    mut k: u32 = 0;
+    while k < phyLevels.count {
+        let node = phyLevels[k];
+        k += 1;
+        if phyTree[node].count == 0 { continue; }
+        mut lane: u32 = 0;
+        while lane < phyTree[node].count {
+            phyLevels.push(phyBranches[node].child[lane]);
+            lane += 1;
+        }
+        phyFree.push(node);
+    }
+    spatialRoots[tree] = PHY_END;
+
+    mut lo = Vec3 {3e38,3e38,3e38};
+    mut hi = Vec3 {-3e38,-3e38,-3e38};
+    k = 0;
+    while k < phyKeys.count {
+        let leaf = phyKeys[k].leaf;
+        k += 1;
+        phyTree[leaf].parent = PHY_END;
+        let c = (phyTree[leaf].box.lo+phyTree[leaf].box.hi)*0.5;
+        lo = Vec3 {min(lo.x,c.x),min(lo.y,c.y),min(lo.z,c.z)};
+        hi = Vec3 {max(hi.x,c.x),max(hi.y,c.y),max(hi.z,c.z)};
+    }
+    let span = max(hi.x-lo.x,max(hi.y-lo.y,hi.z-lo.z));
+    // Large boxes would inflate every ancestor of a Morton group. Insert
+    // them afterwards, where the area cost keeps them near the root.
+    phyLarge.clear();
+    mut used: u32 = 0;
+    k = 0;
+    while k < phyKeys.count {
+        let leaf = phyKeys[k].leaf;
+        k += 1;
+        let size = phyTree[leaf].box.hi-phyTree[leaf].box.lo;
+        if max(size.x,max(size.y,size.z))*8 > span { phyLarge.push(leaf); }
+        else { phyKeys[used].leaf = leaf; used += 1; }
+    }
+    phyKeys.truncate(used);
+    if phyKeys.count > 0 {
+        let scale = 65535/span;
+        parallel for i in 0..phyKeys.count {
+            let box = phyTree[phyKeys[i].leaf].box;
+            let c = ((box.lo+box.hi)*0.5-lo)*scale;
+            phyKeys[i].code = phySpread16(clamp(c.x,0,65535) as u64)
+                | (phySpread16(clamp(c.y,0,65535) as u64) << 1u64)
+                | (phySpread16(clamp(c.z,0,65535) as u64) << 2u64);
+        }
+        phySortKeys();
+        phyLevels.clear();
+        k = 0;
+        while k < phyKeys.count { phyLevels.push(phyKeys[k].leaf); k += 1; }
+        mut start: u32 = 0;
+        mut count = phyLevels.count;
+        while count > 1 {
+            // An even split leaves at least two children in every branch.
+            let parents = (count+3)/4;
+            let next = phyLevels.count;
+            let owner = spatialOwner[phyLevels[start]];
+            while phyLevels.count < next+parents { phyLevels.push(phyAllocate(owner)); }
+            parallel for p in 0..parents {
+                let node = phyLevels[next+p];
+                let first = ((count as u64)*(p as u64)/(parents as u64)) as u32;
+                let size = ((count as u64)*(p as u64+1)/(parents as u64)) as u32 - first;
+                mut box = phyTree[phyLevels[start+first]].box;
+                mut height: u32 = 0;
+                mut lane: u32 = 0;
+                while lane < size {
+                    let child = phyLevels[start+first+lane];
+                    let bounds = phyTree[child].box;
+                    box = phyUnion(box,bounds);
+                    height = max(height,phyTree[child].height);
+                    phyBranches[node].child[lane] = child;
+                    phySlab(&mut phyBranches[node],lane,bounds);
+                    phyTree[child].parent = node;
+                    phyTree[child].lane = lane;
+                    lane += 1;
+                }
+                phyTree[node].box = box;
+                phyTree[node].height = height+1;
+                phyTree[node].count = size;
+            }
+            start = next;
+            count = parents;
+        }
+        spatialRoots[tree] = phyLevels[start];
+    }
+    k = 0;
+    while k < phyLarge.count {
+        let leaf = phyLarge[k];
+        phyInsert(tree,leaf,phyTree[leaf].box);
+        k += 1;
+    }
 }
 
 inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {

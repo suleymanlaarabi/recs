@@ -41,7 +41,7 @@ crate {
 ```
 
 - Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
-  bodies, use a root or identity parent. `SyncPhysics` captures both endpoints
+  bodies, use a root or identity parent. Publication captures both endpoints
   of each changed pose and selects the shortest rotation arc. `PresentPhysics`
   interpolates the snapshot on the CPU each render frame.
   Render scale is independent. The prefabs set both sizes at creation.
@@ -49,7 +49,8 @@ crate {
   and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
   Apply continuous forces in a system `in Physics before StepPhysics`.
   Read completed poses and contacts `in Physics after PublishPhysics`.
-  `StepPhysics` gathers inputs before the parallel motion and geometry systems.
+  `StepPhysics` gathers the inputs of a step. An edit made to a velocity or
+  pose while that step runs replaces its result for that field.
 - Kinematic bodies follow prescribed velocities. Static bodies stay fixed.
   Set `gravity` in m/s², per-body `gravity_scale`, or `physicsSpeed` (0.1–1).
 - Set `sensor: true` on a prefab for overlap events without response.
@@ -59,7 +60,19 @@ crate {
 
 ## Simulation cost
 
-A four-way AABB tree tests four child bounds together. Workers search
+A step above 4,096 awake bodies plus constraints no longer runs in one frame.
+`ContinuePhysics` advances its stages between two deadlines and the next
+`StepPhysics` publishes the result. Poses, velocities and contact events then
+arrive one step (16.7 ms) later. Smaller steps still finish and publish in
+their own tick. Steps return to a single tick below 2,048. Removing a body
+during a spread step computes that step again, then disables spreading for
+60 steps. When a deadline has already passed, no frame works ahead. The split
+between frames never changes the result of a step.
+
+A four-way AABB tree tests four child bounds together. Fat boxes reach ahead
+along the motion. When at least one leaf in sixteen leaves its box, workers
+rebuild the whole tree along a Morton curve. Otherwise the leaves are inserted
+one by one. Workers search
 updated leaves and refresh changed pairs. The main thread publishes results
 in a fixed order. Each leaf links to all its fat-box neighbours, including separated pairs.
 A dirty bit per candidate deduplicates work from both endpoints. Separate
@@ -81,15 +94,15 @@ pressure and friction to the bodies below while staying asleep if it
 balances both force and torque. Losing the base can wake the whole stack
 in one step. Sensors never transmit loads.
 
-A failed sleeping boundary grows the active set and replays the step from
-its original poses and velocities. The solver wakes unsupported columns
-together, restores accumulated impulses and reuses unchanged Jacobians.
-Pressure checks and rejected constraints count toward the affected island's
-replay budget. Exhausting it can wake the whole connected region. The solver publishes contact events after acceptance.
+A failed sleeping boundary wakes its bodies between two substeps. They acted
+as fixed supports during the finished substep and join the next one with their
+retained contact impulses. Unsupported columns wake together. No substep is
+computed twice, and a disturbance can cross at most a few contacts per step
+unless supports are lost.
 Sleeping bodies keep their BVH leaves and leave the dense integration list.
-For headless measurements, read `phyAwake.count`, `phyVisits`, `phyRetries`
-and `phyConstraints` after `PublishPhysics`. The counters report queue visits,
-failed attempts and accepted manifolds for the step.
+For headless measurements, read `phyAwake.count`, `phyVisits` and
+`phyConstraints` after `PublishPhysics`. `phyVisits` counts queue visits
+for the last computed step.
 
 Soft Step runs four substeps per detection pass. Each substep applies forces,
 warm starts the contacts, solves damped constraints, advances poses and
@@ -98,9 +111,9 @@ packets by point count and writable endpoints. Bins retain full pages and
 one partial tail. Deleting a contact fills its lane from the tail and repairs
 the reverse lookup. Each changed lane refreshes its Jacobians and impulses.
 The partition lists two rows per lane, with sentinels for static, kinematic,
-sleeping and unused endpoints. A block depends on the previous block for
-each writable row. The same validated graph serves all nine passes until
-membership, group ends or destination length changes.
+sleeping and unused endpoints. Workers claim blocks of one color in any order
+and start the next color once all blocks are done. The validated tables serve
+all nine passes until membership, group ends or destination length changes.
 Removing a dynamic edge marks its island for reconnection.
 
 When the entire world sleeps, RECS change queries watch for body and collider

@@ -32,6 +32,8 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
             facts.columns.insert(id, query);
             if let Type::Buffer(shape) = m.globals[id.index()].as_ref().unwrap().ty
                 && m.layouts.arrays[shape.index()].element == Type::Bool
+                // Neighbouring rows share a byte. Workers would lose bits.
+                && !m.parallel_loops.iter().any(|ploop| ploop.writes.contains(&id))
             {
                 facts.packed.insert(id);
             }

@@ -107,9 +107,23 @@ inline fn phyLoaded(slot: u32) -> bool {
     return false;
 }
 
+// Most contacts keep their graph from one step to the next. Workers find
+// the others. Waking inside the loop only settles pairs already found.
+mut phyRegraph: Buffer<bool> = [];
 fn phyIslands() {
+    while phyRegraph.count < phyActivePairs.count { phyRegraph.push(false); }
+    parallel for k in 0..phyActivePairs.count {
+        let slot = phyActivePairs[k];
+        let a = phyManifolds[slot].i;
+        let b = phyManifolds[slot].j;
+        phyRegraph[k] = phyPlacement[slot].color == PHY_END
+            || phyPlacement[slot].packedCount != phyManifolds[slot].count
+            || Bodies.settled[a] || Bodies.settled[b]
+            || Bodies.join[a] == phyGeneration || Bodies.join[b] == phyGeneration;
+    }
     mut k: u32 = 0;
     while k < phyActivePairs.count {
+        if !phyRegraph[k] { k += 1; continue; }
         let slot = phyActivePairs[k];
         let a = phyManifolds[slot].i;
         let b = phyManifolds[slot].j;
@@ -172,7 +186,7 @@ fn phyIslands() {
         k += 1;
     }
     if phyNew { phyBalance(); }
-    phyWakeLoads(false);
+    phyWakeLoads();
     k = 0;
     while k < phyAwake.count {
         let i = phyAwake[k];
@@ -181,21 +195,25 @@ fn phyIslands() {
                 phyActivateLinks(i);
                 Bodies.settled[i] = true;
                 Bodies.freeMotion[i] = Motion {};
-                phyResting.push(i);
+                phyResting.push(Bodies.leaf[i]);
                 Bodies.load[i].eligible = false;
                 Bodies.flags[i] = PhyFlags {};
                 phyExclude(i);
                 continue;
             }
-            Bodies.quiet[i] = 59;
+            // Testing the support again every step would cost more than the
+            // body. Try four times per second.
+            Bodies.quiet[i] = 45;
         }
         k += 1;
     }
-    phyWakeLoads(false);
+    phyWakeLoads();
 }
 
 // Each bin owns a chain of full packets and at most one partial tail.
 // Moving the last lane into a hole changes no body's color order.
+// A packet lives at its page index, so its neighbours can come and go
+// without moving its Jacobians or accumulated impulses.
 struct PhyPage(batch: PhyBatch = PhyBatch {}, previous: u32 = PHY_END, next: u32 = PHY_END)
 mut phyPages: Buffer<PhyPage> = [];
 mut phyFreePages: Buffer<u32> = [];
@@ -221,6 +239,9 @@ fn phyRemoveLane(slot: u32) {
     phyPlacement[moved].lane = lane;
     phyPages[tail].batch.lanes = last;
     phyPages[tail].batch.slots[last] = PHY_END;
+    // Neither lane still describes the contact in its packet.
+    if page < phyPackets.count { phyPackets[page].slots[lane] = PHY_END; }
+    if tail < phyPackets.count { phyPackets[tail].slots[last] = PHY_END; }
     if last == 0 {
         let prev = phyPages[tail].previous;
         if prev == PHY_END { phyColors[color].bins[bin].first = PHY_END; }
@@ -261,10 +282,10 @@ fn phyUpdateLane(slot: u32) {
             let last = phyFreePages.count-1;
             page = phyFreePages[last];
             phyFreePages.truncate(last);
-            phyPages[page] = PhyPage {};
+            phyPages[page] = PhyPage {PhyBatch {bin >= 12,bin < 4,1+bin%4}};
         } else {
             page = phyPages.count;
-            phyPages.push(PhyPage {});
+            phyPages.push(PhyPage {PhyBatch {bin >= 12,bin < 4,1+bin%4}});
         }
         if prev == PHY_END { phyColors[color].bins[bin].first = page; }
         else { phyPages[prev].next = page; }

@@ -155,12 +155,15 @@ pub(super) fn link_objects(
                 "-pie",
                 "-pthread",
                 "-Wl,--as-needed,--gc-sections,--lto-O3",
+                // ThinLTO generates the final code. Bitcode functions carry
+                // no CPU, so the linker needs the target explicitly.
+                "-Wl,-plugin-opt=mcpu=x86-64-v3",
             ]);
             (cmd, "game")
         }
         Output::Relocatable => {
             let mut cmd = Command::new("ld.lld");
-            cmd.args(["-r", "--lto-O3"]);
+            cmd.args(["-r", "--lto-O3", "-plugin-opt=mcpu=x86-64-v3"]);
             (cmd, "combined.o")
         }
     };

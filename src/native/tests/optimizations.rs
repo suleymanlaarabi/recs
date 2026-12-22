@@ -453,6 +453,28 @@ system Check {
 }
 
 #[test]
+fn parallel_loops_never_share_a_packed_byte() {
+    let text = r#"
+struct Data(value: u32)
+first { Data: {5} }
+query Rows(id: entity, d: Data) { local written: bool = false; local serial: bool = false; }
+system Check {
+    parallel for i in 0..Rows.count { Rows.written[i] = true; }
+    Rows.serial[0] = true;
+    println("{Rows.written[0]} {Rows.serial[0]}");
+}
+"#;
+    let input = source(text);
+    let hir = crate::lower(&input).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    assert_eq!(low.buffers.packed.len(), 1);
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"true true\n");
+    }
+}
+
+#[test]
 fn dense_bounds_cover_the_guarded_row_only() {
     let text = r#"
 struct Data(x: u32)
