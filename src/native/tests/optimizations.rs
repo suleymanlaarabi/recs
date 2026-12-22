@@ -475,6 +475,27 @@ system Check {
 }
 
 #[test]
+fn parallel_loops_ignore_buffers_of_dead_branches() {
+    let text = r#"
+const TRACK = false;
+mut unused: Buffer<u32> = [];
+mut kept: Buffer<u32> = [];
+system Check {
+    kept.push(1u32);
+    kept.push(2u32);
+    parallel for i in 0..kept.count {
+        if TRACK { unused[i] = 1; }
+        kept[i] += 1;
+    }
+    println("{kept[1]}");
+}
+"#;
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"3\n");
+    }
+}
+
+#[test]
 fn dense_bounds_cover_the_guarded_row_only() {
     let text = r#"
 struct Data(x: u32)

@@ -189,6 +189,7 @@ impl Verify<'_, '_> {
                     EffectKind::Time { elapsed } => {
                         matches!(value.operation, Operation::Time { elapsed: flag, .. } if elapsed == flag)
                     }
+                    EffectKind::WallClock => matches!(value.operation, Operation::Spent),
                     EffectKind::EngineInput => {
                         matches!(value.operation, Operation::Call(function, _) if hir.engine.as_ref()
                             .is_some_and(|engine| engine.input_kind(function) != 0))
@@ -440,6 +441,7 @@ impl Verify<'_, '_> {
             EffectKind::Transition(id, variant) => self.variant(at, id, variant)?,
             EffectKind::State(id) => self.variant(at, id, 0)?,
             EffectKind::Time { .. }
+            | EffectKind::WallClock
             | EffectKind::Stop
             | EffectKind::Print
             | EffectKind::Check(_)

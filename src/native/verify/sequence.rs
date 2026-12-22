@@ -255,7 +255,10 @@ impl Sequence {
             Operation::Builtin(_, args) | Operation::String(args) => {
                 self.pending.push(Visit::Operands(args.clone()))
             }
-            Operation::Changed(_) | Operation::Time { .. } | Operation::Variant { .. } => {
+            Operation::Changed(_)
+            | Operation::Time { .. }
+            | Operation::Spent
+            | Operation::Variant { .. } => {
                 self.pending.push(Visit::Emit(Event::HostValue(id)));
             }
             Operation::Global(decl)

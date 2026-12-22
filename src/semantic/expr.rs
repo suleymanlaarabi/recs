@@ -1290,6 +1290,12 @@ impl Checker<'_, '_> {
                     },
                 );
             }
+            if self.spelling(name) == "time" && self.spelling(field) == "spent" {
+                if self.initial != Initial::Runtime {
+                    self.world_read(span);
+                }
+                return self.value(span, Type::Duration, Place::Owned, Operation::Spent);
+            }
             if let Some(id) = self.find(name)
                 && let Decl::Query { locals, .. } = self.ast.declaration(id).kind
             {

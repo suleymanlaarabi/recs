@@ -88,8 +88,31 @@ mut phyTouched: Buffer<u32> = [];
 mut phyGeneration: u64 = 0;
 mut phyVisits: u32 = 0;
 mut phyConstraints: u32 = 0;
+// Heaviest work first: a load always moves down, so testing the highest body
+// first gives every body all of its incoming loads in one visit. A plain
+// queue would test a low body again for each height that changed above it.
 // Leaves survive the row moves between an interrupted step and its repeat.
-mut phyWork: Buffer<u32> = [];
+struct PhyDrop(depth: f32, leaf: u32)
+mut phyWork: Buffer<PhyDrop> = [];
+inline fn phyAbove(a: PhyDrop, b: PhyDrop) -> bool {
+    return a.depth < b.depth || (a.depth == b.depth && a.leaf < b.leaf);
+}
+fn phyTakeHighest() -> u32 {
+    let top = phyWork[0].leaf;
+    let last = phyWork[phyWork.count-1];
+    phyWork.truncate(phyWork.count-1);
+    let count = phyWork.count;
+    mut at: u32 = 0;
+    while at*2+1 < count {
+        mut child = at*2+1;
+        if child+1 < count && phyAbove(phyWork[child+1],phyWork[child]) { child += 1; }
+        if !phyAbove(phyWork[child],last) { break; }
+        phyWork[at] = phyWork[child];
+        at = child;
+    }
+    if count > 0 { phyWork[at] = last; }
+    return top;
+}
 
 fn phyReadState(slot: u32) -> PhyState {
     let pair = phyManifolds[slot].support;
@@ -125,7 +148,14 @@ fn phyBeginWake() {
 fn phyEnqueue(i: u32) {
     if Bodies.settled[i] && Bodies.queued[i] != phyGeneration {
         Bodies.queued[i] = phyGeneration;
-        phyWork.push(Bodies.leaf[i]);
+        let drop = PhyDrop {dot(gravity,Bodies.previous[i]),Bodies.leaf[i]};
+        mut at = phyWork.count;
+        phyWork.push(drop);
+        while at > 0 && phyAbove(drop,phyWork[(at-1)/2]) {
+            phyWork[at] = phyWork[(at-1)/2];
+            at = (at-1)/2;
+        }
+        phyWork[at] = drop;
     }
 }
 fn phyWake(i: u32) {
@@ -398,11 +428,13 @@ fn phyWithinReserve(i: u32) -> bool {
     return supported && phyReaction(i,f,t) < limit*limit;
 }
 
-fn phyWakeLoads() {
+// False when the frame has no time left. Order never depends on the cut.
+fn phyWakeLoads() -> bool {
     mut k: u32 = 0;
-    while k < phyWork.count {
-        let i = phyTree[phyWork[k]].row;
+    while phyWork.count > 0 {
         k += 1;
+        if k & 31 == 0 && phyClock() > phyLimit { return false; }
+        let i = phyTree[phyTakeHighest()].row;
         if i == PHY_END { continue; }
         Bodies.queued[i] = 0;
         if !Bodies.settled[i] { continue; }
@@ -435,7 +467,7 @@ fn phyWakeLoads() {
         } else { Bodies.quiet[i] = 60; }
         Bodies.lost[i] = false;
     }
-    phyWork.clear();
+    return true;
 }
 
 // A sleeping body with no stationary support cannot pass phyCertify.
@@ -472,7 +504,10 @@ fn phyCarried(i: u32) -> Motion {
 // Bodies woken by a substep join the next one. During the finished substep
 // they acted as fixed supports. Their retained impulses, including the
 // reactions they just gave, enter through the next warm start.
-fn phyAdmit(start: u32, last: bool) {
+mut phyJoined: u32 = 0;
+fn phyAdmit(last: bool) {
+    let start = phyJoined;
+    if phyAwake.count == start { return; }
     mut k = start;
     while k < phyAwake.count {
         mut edge = Bodies.incident[phyAwake[k]];

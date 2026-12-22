@@ -176,6 +176,7 @@ pub(super) enum Op {
     EndLocal(LocalId),
     State(Temp, DeclId, u32, ValueId),
     Time(Temp, bool, Option<DeclId>, ValueId),
+    Spent(Temp, ValueId),
     Observe(Temp, ValueId),
     Derived(Temp, DeclId, ValueId),
     NoopCommand {

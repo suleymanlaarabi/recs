@@ -41,7 +41,7 @@ impl Verify<'_, '_> {
                 self.variant(at, *state, *index)?;
                 value.ty == Type::Bool
             }
-            Operation::Time { .. } => value.ty == Type::Duration,
+            Operation::Time { .. } | Operation::Spent => value.ty == Type::Duration,
             Operation::Field(base, id) => {
                 let base = input(*base)?;
                 let field = at.get(&hir.fields, id.index())?;

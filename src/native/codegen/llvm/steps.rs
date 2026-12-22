@@ -135,6 +135,19 @@ impl Gen<'_> {
                     let v = self.get(&format!("recs_{field}"));
                     self.put(*out, v);
                 }
+                Op::Spent(out, _) => {
+                    let start = self.get("recs_frame_start");
+                    let real = self.ne(start, self.u64(0));
+                    let v = self.ternary(
+                        real,
+                        |g| {
+                            let now = g.call("recs_now", &[]);
+                            g.sub(now, start)
+                        },
+                        |g| g.u64(0),
+                    );
+                    self.put(*out, v);
+                }
                 Op::Observe(out, id) => self.observe_change(*out, *id),
                 Op::Derived(out, id, _) => self.load_derived(*out, *id),
                 Op::NoopCommand { out, .. } => self.put(*out, self.u64(0)),

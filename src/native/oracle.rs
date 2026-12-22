@@ -460,6 +460,7 @@ impl<'a> Machine<'a> {
             } else {
                 self.host.delta
             })),
+            Operation::Spent => Value::Scalar(Constant::Duration(0)),
             Operation::Changed(_) => Value::Scalar(Constant::Bool(self.pending_reaction(id))),
             Operation::Literal(Constant::Entity(decl)) => Value::Entity(self.handles.named(*decl)),
             Operation::Literal(value) => Value::Scalar(value.clone()),

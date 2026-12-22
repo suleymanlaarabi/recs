@@ -13,6 +13,36 @@ inline fn phyMajor(v: Vec3) -> u32 {
 inline fn phyClamp(v: Vec3, h: Vec3) -> Vec3 {
     return Vec3 {clamp(v.x, -h.x, h.x), clamp(v.y, -h.y, h.y), clamp(v.z, -h.z, h.z)};
 }
+// Outward face of a box that a sphere centre inside it came through. A fast
+// sphere can start deep, where the nearest face would let it slip past.
+fn phyEntry(m: &PhyManifold, v: Vec3, local: Vec3, h: Vec3, inverse: Quat) -> Vec3 {
+    // A lasting contact keeps its side, even once both bodies move together.
+    if m.cached > 0 {
+        let n = inverse * m.n;
+        let axis = phyBasis(phyMajor(n));
+        return axis * phySign(dot(n, axis));
+    }
+    // Follow the motion of the last step backwards to the first face.
+    mut time = phyOldDt;
+    mut face = Vec3 {};
+    mut k: u32 = 0;
+    while k < 3 {
+        let axis = phyBasis(k);
+        let speed = dot(v, axis);
+        let side = -phySign(speed);
+        let gap = dot(h, axis) - dot(local, axis) * side;
+        if gap <= abs(speed) * time {
+            time = gap / max(0.000001, abs(speed));
+            face = axis * side;
+        }
+        k += 1;
+    }
+    if dot(face, face) > 0 { return face; }
+    let gap = h - phyAbs(local);
+    let axis = if gap.x <= min(gap.y, gap.z) { Vec3 {1, 0, 0} }
+               else if gap.y <= gap.z { Vec3 {0, 1, 0} } else { Vec3 {0, 0, 1} };
+    return axis * phySign(dot(local, axis));
+}
 fn phySpherePair(m: &mut PhyManifold, i: u32, j: u32) {
     let a = phyProxy(i);
     let b = phyProxy(j);
@@ -36,12 +66,11 @@ fn phySpherePair(m: &mut PhyManifold, i: u32, j: u32) {
         let l = sqrt(l2);
         phyContact(&mut m, phyPair(j, i, b, a), b.q * (delta / l), b.p + b.q * closest, a.c.radius - l, true);
     } else {
-        // Centre inside the box. Push towards the nearest face.
-        let gap = h - phyAbs(local);
-        let axis = if gap.x <= min(gap.y, gap.z) { Vec3 {1, 0, 0} }
-                   else if gap.y <= gap.z { Vec3 {0, 1, 0} } else { Vec3 {0, 0, 1} };
-        let n = b.q * (axis * phySign(dot(local, axis)));
-        phyContact(&mut m, phyPair(j, i, b, a), n, a.p - n * a.c.radius, a.c.radius + dot(gap, axis), true);
+        // Centre inside the box. Push back through the face it entered.
+        let face = phyEntry(&m, conj(b.q) * (Bodies.motion[i].v - Bodies.motion[j].v), local, h, conj(b.q));
+        let n = b.q * face;
+        phyContact(&mut m, phyPair(j, i, b, a), n, a.p - n * a.c.radius,
+            a.c.radius + dot(h, phyAbs(face)) - dot(local, face), true);
     }
 }
 

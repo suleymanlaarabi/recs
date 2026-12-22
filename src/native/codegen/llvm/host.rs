@@ -22,9 +22,7 @@ impl Gen<'_> {
         self.runtime("recs_parse_options", BOOL, &[I32, argv, poptions]);
         self.runtime("recs_install_signals", VOID, &[psigset]);
         self.runtime("recs_install_print_signals", BOOL, &[]);
-        self.runtime("recs_now", U64, &[]);
         self.runtime("recs_wait", U64, &[U64, psigset]);
-        self.runtime("recs_clock_add", U64, &[U64, U64]);
         self.runtime("fputs", I32, &[PCHAR, PVOID]);
         self.extern_global("stderr", PVOID);
         let limit = if !self.module.host.has_timers() {
@@ -219,7 +217,8 @@ impl Gen<'_> {
             params.push(U64);
         }
         let budget = self.budget_periodic_phases();
-        if budget {
+        let wall = budget || plan.wall_clock;
+        if wall {
             params.extend([U64, U64]);
         }
         self.func("recs_tick", VOID, &params, 0);
@@ -240,6 +239,9 @@ impl Gen<'_> {
             }
             if plan.time_elapsed {
                 g.set("recs_elapsed", simulation);
+            }
+            if plan.wall_clock {
+                g.set("recs_frame_start", params[params.len() - 2]);
             }
             if plan.time_delta {
                 let delta = params[2];
@@ -368,7 +370,7 @@ impl Gen<'_> {
                     if g.module.host.time_delta {
                         args.push(period);
                     }
-                    if g.budget_periodic_phases() {
+                    if g.budget_periodic_phases() || g.module.host.wall_clock {
                         args.extend([g.u64(0), g.u64(0)]);
                     }
                     g.call("recs_tick", &args);
@@ -416,7 +418,7 @@ impl Gen<'_> {
                 if g.module.host.time_delta {
                     args.push(delta);
                 }
-                if g.budget_periodic_phases() {
+                if g.budget_periodic_phases() || g.module.host.wall_clock {
                     args.extend([start, period]);
                 }
                 g.call("recs_tick", &args);

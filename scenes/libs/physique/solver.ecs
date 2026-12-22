@@ -41,8 +41,8 @@ fn phyReplay(slot: u32) {
     let support = phyManifolds[slot].support;
     let i = support.aRow;
     let j = support.bRow;
-    let started = PHY_TRACK && !phyHistory[slot].touching;
-    if PHY_TRACK && (started || CollisionStayed.subscribed || CollisionEnded.subscribed) {
+    let started = !phyHistory[slot].touching;
+    if (started || CollisionStayed.subscribed || CollisionEnded.subscribed) {
         let n = phyManifolds[slot].n;
         let ra = phyManifolds[slot].points[0].p;
         let rb = ra + (Bodies.position[i] - Bodies.position[j]);
@@ -52,9 +52,6 @@ fn phyReplay(slot: u32) {
         if started || CollisionStayed.subscribed {
             phyNotifications.push(PhyNotification {contact,slot,i,j,started});
         }
-    }
-    if phyManifolds[slot].responds {
-        phyActivePairs.push(slot);
     }
 }
 fn phyContact(m: &mut PhyManifold, pair: PhyContactPair, n: Vec3, point: Vec3, depth: f32, first: bool) {
@@ -72,7 +69,6 @@ fn phyContact(m: &mut PhyManifold, pair: PhyContactPair, n: Vec3, point: Vec3, d
     }
 }
 
-mut phyActivePairs: Buffer<u32> = [];
 struct PhyCache(offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {})
 mut phyVelocity: Buffer<Motion> = [];
 mut phyAwake: Buffer<u32> = [];
@@ -477,7 +473,7 @@ inline fn phyKick(entry: &mut PhyIntegration, m: Motion) -> Motion {
     return Motion {free.v + (m.v-old.v),free.w + (m.w-old.w)};
 }
 
-fn phyAdvance(step: u32, h: f32) {
+fn phyPush(step: u32, h: f32) {
     // Without constraints each trajectory is independent for all four
     // substeps. Keep the same operations and quaternion normalization.
     if phyBatches.count == 0 {
@@ -517,6 +513,11 @@ fn phyAdvance(step: u32, h: f32) {
         }
     }
     phySweep(PhyPass.Soft,h,step == 0);
+}
+
+fn phyMove(step: u32, h: f32) {
+    phyJoined = phyAwake.count;
+    if phyBatches.count == 0 { return; }
     parallel for i in 0..bodyCount {
         let slot = Bodies.active[i];
         if slot == PHY_END { continue; }
@@ -524,11 +525,6 @@ fn phyAdvance(step: u32, h: f32) {
             Bodies.orientation[i],phyVelocity[slot],h);
     }
     phySweep(PhyPass.Relax,h,step == 0);
-    if phyBoundary.count > 0 {
-        let start = phyAwake.count;
-        phyCheckBoundary();
-        if phyAwake.count > start { phyAdmit(start,step+1 == PHY_STEPS); }
-    }
 }
 
 fn phyCheckBoundary() {
@@ -558,7 +554,6 @@ fn phyCheckBoundary() {
             phyEnqueue(row);
         }
     }
-    phyWakeLoads();
 }
 
 struct PhyLaneRef(page: u32, lane: u32)

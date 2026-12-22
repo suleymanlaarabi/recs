@@ -255,6 +255,10 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "time.elapsed: duration",
             "The current deadline on the simulation timeline. Available in systems with a cadence, periodic phases and functions they call.",
         ),
+        Builtin::Spent => (
+            "time.spent: duration",
+            "Wall time since the current frame started, sampled at each read. Zero under a virtual clock. Use it to spread long work over frames.",
+        ),
         Builtin::Step => (
             "time.step: duration",
             "The constant cadence period of a periodic system, handler or enclosing phase.",

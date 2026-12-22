@@ -63,11 +63,12 @@ crate {
 A step above 4,096 awake bodies plus constraints no longer runs in one frame.
 `ContinuePhysics` advances its stages between two deadlines and the next
 `StepPhysics` publishes the result. Poses, velocities and contact events then
-arrive one step (16.7 ms) later. Smaller steps still finish and publish in
+arrive one step (16.7 ms) later. Smaller steps normally finish and publish in
 their own tick. Steps return to a single tick below 2,048. Removing a body
 during a spread step computes that step again, then disables spreading for
-60 steps. When a deadline has already passed, no frame works ahead. The split
-between frames never changes the result of a step.
+60 steps. `time.spent` limits the stages of each frame. The simulation keeps
+real time: work that does not fit makes frames longer. The split between
+frames never changes the result of a step.
 
 A four-way AABB tree tests four child bounds together. Fat boxes reach ahead
 along the motion. When at least one leaf in sixteen leaves its box, workers

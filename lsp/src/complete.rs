@@ -462,7 +462,9 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
                     time: true,
                 };
             }
-            Target::Builtin(Builtin::Delta | Builtin::Elapsed | Builtin::Step) => Type::Duration,
+            Target::Builtin(Builtin::Delta | Builtin::Elapsed | Builtin::Spent | Builtin::Step) => {
+                Type::Duration
+            }
             _ => Type::Error,
         };
         return Role::Member {
@@ -1760,6 +1762,7 @@ impl Collector<'_> {
             for (name, builtin, score) in [
                 ("delta", Builtin::Delta, 900),
                 ("elapsed", Builtin::Elapsed, 890),
+                ("spent", Builtin::Spent, 875),
                 ("step", Builtin::Step, 880),
             ] {
                 let (signature, doc) = docs::builtin(builtin);

@@ -438,8 +438,9 @@ fn phyRefreshCandidates(departed: bool) {
         }
         word += 1;
     }
-    if phyOrder.count / 2 > phyManifolds.count - phyUnused.count { phyCompact(); }
 }
+
+inline fn phySparse() -> bool { return phyOrder.count / 2 > phyManifolds.count - phyUnused.count; }
 
 // Reserve the complete output before dispatch. Only the high-water mark
 // needs new slots. Recycled slots retain the original LIFO assignment.
@@ -544,12 +545,15 @@ fn phyAddCandidates() {
     }
 }
 
-fn phyPublishContacts(departed: bool) {
+fn phyRefreshContacts() {
     while phyTransitions.count < phyChanged.count { phyTransitions.push(false); }
     parallel for task in 0..phyChanged.count {
         phyTransitions[task] = phyRefreshPair(&mut phyManifolds[phyChanged[task]]);
     }
-    // Publish events and connectivity in stable order after all workers join.
+}
+
+// Publish events and connectivity in stable order after all workers join.
+fn phyPublishContacts(departed: bool) {
     mut replay = phyBoundary.count > 0 || phyLayoutDirty || departed;
     mut k: u32 = 0;
     while k < phyChanged.count {
@@ -571,7 +575,8 @@ fn phyPublishContacts(departed: bool) {
         k += 1;
     }
     if phyCuts.count > 0 { phySplit(); replay = true; }
-    if !PHY_TRACK && !replay { return; }
+    phyRelink = replay;
+    if !PHY_TRACK { return; }
     // Sleeping contacts retain their history. Sensors stay active until separation.
     mut block: u32 = 0;
     while block < phyBlocks.count {

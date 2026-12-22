@@ -143,6 +143,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Time**:
   - `time.delta`: monotonic duration since previous frame start (frame 1 from end of `Startup`; `0ns` pre-frame-1; `Shutdown` sees last frame delta or `0ns`). Sampled once at frame start and published before first work (invalidates dependent derives).
   - `time.elapsed`: simulation timeline (starts at `0`, advances by `time.delta`/frame even when paused); inside periodic phase/system = current deadline, else frame-start sim time.
+  - `time.spent`: wall time since the current frame started, sampled at each read. Use it to spread long work over frames. Always `0ns` under a virtual clock (`--ticks`), so budgeted work runs whole there.
   - `time.step`: constant cadence period inside periodic system/phase.
   - `time.since(Target)`: sim time since last deadline (or activation) of periodic system/phase.
 - **Cadences (`every D`, positive const `duration`)**:

@@ -230,6 +230,8 @@ pub enum Operation {
         elapsed: bool,
         since: Option<DeclId>,
     },
+    /// `time.spent`, the wall time since the frame started.
+    Spent,
     Field(ValueId, FieldId),
     /// An array element. `checked` marks an integer index not proved in range.
     Index {

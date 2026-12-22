@@ -1320,7 +1320,14 @@ impl Lower<'_, '_> {
                     writes.push(target);
                     roots.extend([target, value]);
                 }
-                Flow::Branch { condition, .. } => roots.push(condition),
+                // Code generation drops a branch that is never taken.
+                Flow::Branch { condition, yes, no } => {
+                    if let Some(flag) = self.hir.known_bool(condition) {
+                        stack.push(if flag { yes } else { no });
+                        continue;
+                    }
+                    roots.push(condition);
+                }
                 Flow::Present { value, alias, .. } => {
                     inner_locals.insert(alias);
                     roots.push(value);
@@ -1622,6 +1629,7 @@ impl Lower<'_, '_> {
             }
             Operation::Variant { state, index } => Op::State(out, *state, *index, id),
             Operation::Time { elapsed, since } => Op::Time(out, *elapsed, *since, id),
+            Operation::Spent => Op::Spent(out, id),
             Operation::Changed(args) => {
                 for arg in args.clone() {
                     let mut source = self.hir.operands[arg as usize];

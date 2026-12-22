@@ -504,6 +504,7 @@ pub(super) struct Plan {
     pub phase_groups: BTreeMap<usize, usize>,
     pub state_timers: BTreeMap<usize, Vec<usize>>,
     pub time_delta: bool,
+    pub wall_clock: bool,
     pub time_elapsed: bool,
     pub tick_period: u64,
     pub max_transition_waves: u32,
@@ -845,6 +846,7 @@ impl Plan {
                     }
                 }
                 Op::Derived(_, id, _) => plan.derives.get_mut(&id.index()).unwrap().reads = true,
+                Op::Spent(..) => plan.wall_clock = true,
                 Op::Time(_, elapsed, _, _) => {
                     if elapsed {
                         plan.time_elapsed = true;

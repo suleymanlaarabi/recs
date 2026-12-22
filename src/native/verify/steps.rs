@@ -30,6 +30,16 @@ impl Verifier<'_, '_> {
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
                 }
+                Op::Spent(out, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == Type::Duration
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Spent),
+                        "wall clock origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
                 Op::Time(out, elapsed, since, id) => {
                     let value = get(&self.ecs.hir.values, id.index())?;
                     require(

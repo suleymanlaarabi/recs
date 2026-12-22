@@ -76,7 +76,7 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
             Builtin::WindowSize | Builtin::LookAtProperty => (9, LIBRARY),
             Builtin::Type => (1, LIBRARY),
             Builtin::Time => (8, LIBRARY | READONLY),
-            Builtin::Delta | Builtin::Elapsed => (9, LIBRARY | READONLY),
+            Builtin::Delta | Builtin::Elapsed | Builtin::Spent => (9, LIBRARY | READONLY),
             Builtin::Seconds | Builtin::Add | Builtin::Remove => (13, LIBRARY),
             _ => (12, LIBRARY),
         },

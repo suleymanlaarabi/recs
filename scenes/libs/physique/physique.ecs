@@ -164,30 +164,90 @@ mut phyH: f32 = 0;
 
 // A step is a fixed list of stages. Nothing outside reads its state before
 // publication, so the result does not depend on when each stage runs.
-const PHY_DONE: u32 = 7;
-const PHY_SHARE: [f32; 7] = [0.15, 0.3, 0.4, 0.55, 0.7, 0.85, 1.0];
-mut phyPart: u32 = 7;
+enum PhyStage { Bounds, Pairs, Compact, Candidates, Contacts, Replay, Connect, Unload, Rest, Settle, Solve,
+    Push, Move, Boundary, Wake, Admit, Keep, Done }
+mut phyPart = PhyStage.Done;
+mut phySubstep: u32 = 0;
 // Awake bodies plus constraints that one frame can take in a single piece.
 const PHY_WHOLE: u32 = 4096;
 mut phySpread = false;
 mut phyRepeated = false;
 mut phyCalm: u32 = 0;
 
-fn phyRunStage() {
-    if phyPart == 0 {
-        phyActivePairs.clear();
-        phyUpdateBounds();
-        phyRefreshCandidates(phyDeparted);
-        phyAddCandidates();
-    } else if phyPart == 1 { phyPublishContacts(phyDeparted); }
-    else if phyPart == 2 { phyIslands(); }
-    else {
-        let step = phyPart-3;
-        if step == 0 { phySolve(); }
-        phyAdvance(step,phyH);
-        if step+1 == PHY_STEPS { phyKeepImpulses(); }
+// Stages fill frames up to 1/120 s. A step that needs more takes a larger
+// share of each frame. Simulation time never slows down.
+const PHY_FRAME: f32 = 0.0068;
+const PHY_LEAST: f32 = 0.0015;
+// Wall time in this frame after which no other stage starts.
+mut phyLimit: f32 = 1000;
+// Recent duration of each stage, in seconds.
+mut phyCost: [f32; 17] = [0.0; 17];
+mut phyTail: f32 = 0.002;
+mut phySpent: f32 = 0;
+
+inline fn phyClock() -> f32 { return time.spent.seconds() as f32; }
+
+// Long serial stages return false when they must continue later.
+fn phyRunStage() -> bool {
+    let part = phyPart;
+    if part == PhyStage.Bounds { phyUpdateBounds(); phyPart = PhyStage.Pairs; }
+    else if part == PhyStage.Pairs { phyRefreshCandidates(phyDeparted); phyPart = PhyStage.Compact; }
+    else if part == PhyStage.Compact { if phySparse() { phyCompact(); } phyPart = PhyStage.Candidates; }
+    else if part == PhyStage.Candidates { phyAddCandidates(); phyPart = PhyStage.Contacts; }
+    else if part == PhyStage.Contacts { phyRefreshContacts(); phyPart = PhyStage.Replay; }
+    else if part == PhyStage.Replay { phyPublishContacts(phyDeparted); phyPart = PhyStage.Connect; }
+    else if part == PhyStage.Connect { phyIslands(); phyPart = PhyStage.Unload; }
+    else if part == PhyStage.Unload { if !phyWakeLoads() { return false; } phyPart = PhyStage.Rest; }
+    else if part == PhyStage.Rest { phyRest(); phyPart = PhyStage.Settle; }
+    else if part == PhyStage.Settle { if !phyWakeLoads() { return false; } phyPart = PhyStage.Solve; }
+    else if part == PhyStage.Solve { phySolve(); phySubstep = 0; phyPart = PhyStage.Push; }
+    else if part == PhyStage.Push { phyPush(phySubstep,phyH); phyPart = PhyStage.Move; }
+    else if part == PhyStage.Move { phyMove(phySubstep,phyH); phyPart = PhyStage.Boundary; }
+    else if part == PhyStage.Boundary { phyCheckBoundary(); phyPart = PhyStage.Wake; }
+    else if part == PhyStage.Wake { if !phyWakeLoads() { return false; } phyPart = PhyStage.Admit; }
+    else if part == PhyStage.Admit {
+        phyAdmit(phySubstep+1 == PHY_STEPS);
+        phySubstep += 1;
+        phyPart = if phySubstep == PHY_STEPS { PhyStage.Keep } else { PhyStage.Push };
+    } else { phyKeepImpulses(); phyPart = PhyStage.Done; }
+    return true;
+}
+
+// Run stages until the limit. The first one always runs.
+fn phyRun(limit: f32) {
+    phyLimit = limit;
+    mut now = phyClock();
+    mut first = true;
+    while phyPart != PhyStage.Done {
+        let part = phyPart;
+        // Compaction is rare and long. No recent cost announces it.
+        if !first && limit < 1 && (now + phyCost[part as u32] > limit
+            || part == PhyStage.Compact && phySpread && phySparse()) { break; }
+        first = false;
+        let whole = phyRunStage();
+        let next = phyClock();
+        phyCost[part as u32] = max(next-now,phyCost[part as u32]*0.9);
+        now = next;
+        if !whole { break; }
     }
-    phyPart += 1;
+}
+
+// Estimated time left in the running step.
+fn phyRemaining() -> f32 {
+    let at = phyPart as u32;
+    let push = PhyStage.Push as u32;
+    let admit = PhyStage.Admit as u32;
+    mut sum: f32 = 0;
+    mut part: u32 = 0;
+    while part < 17 {
+        mut left: u32 = if part < at { 0 } else { 1 };
+        if part >= push && part <= admit && at <= admit {
+            left = PHY_STEPS - (if at < push { 0u32 } else { phySubstep + (if part < at { 1u32 } else { 0u32 }) });
+        }
+        sum += phyCost[part]*(left as f32);
+        part += 1;
+    }
+    return sum;
 }
 
 // A departure moves dense rows under an unfinished step. Return its forces
@@ -213,7 +273,7 @@ fn phyRepeat() {
 system StepPhysics in Physics {
     if phyRunning {
         if phyRemoved.count > 0 { phyRepeat(); }
-        while phyPart != PHY_DONE { phyRunStage(); }
+        phyRun(1000);
         phyPublish();
     }
     phyBroken = false;
@@ -224,27 +284,31 @@ system StepPhysics in Physics {
         && work > (if phySpread { PHY_WHOLE/2 } else { PHY_WHOLE });
 }
 
+// Even a small step can wake thousands of bodies. It then continues later.
 system SolvePhysics in Physics after StepPhysics {
-    if !phySpread { while phyPart != PHY_DONE { phyRunStage(); } }
+    if !phySpread { phyRun(if phyCalm > 0 { 1000 } else { PHY_FRAME-phyTail }); }
 }
 
 mut phyBroken = false;
 on leave Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics {
     if phyTracks(id) { phyBroken = true; }
 }
-// Keep pace with the next deadline. Whatever is left there runs at once.
 system ContinuePhysics in PhysicsWork {
-    // Behind schedule, the next frame starts by finishing this step. Working
-    // ahead now would put two whole steps in every frame.
-    if !phyBroken && time.since(Physics) < PHY_PERIOD {
-        // A slow frame must not make the next one take a larger share.
-        let frame = min(time.delta.seconds(),PHY_PERIOD.seconds()*0.25);
-        let due = ((time.since(Physics).seconds()+frame) / PHY_PERIOD.seconds()) as f32;
-        while phyPart != PHY_DONE {
-            if phyPart > 0 && PHY_SHARE[phyPart-1] >= due { break; }
-            phyRunStage();
-        }
+    // Whatever follows this system in a frame must fit after it.
+    let delta = time.delta.seconds() as f32;
+    let tail = clamp(delta-phySpent,0,0.005);
+    phyTail = max(tail,phyTail+(tail-phyTail)*0.1);
+    if !phyBroken && phyPart != PhyStage.Done {
+        let now = phyClock();
+        // Keep pace with the next deadline without filling early frames.
+        let frame = clamp(delta,0.0042,0.0083);
+        let left = max(frame,(PHY_PERIOD.seconds()-time.since(Physics).seconds()) as f32 - frame);
+        let share = phyRemaining()*frame/left;
+        // Run ahead while the frame has room, but never fall behind.
+        let ahead = min(now+share*1.6,PHY_FRAME-phyTail);
+        phyRun(now+max(PHY_LEAST,max(share,ahead-now)));
     }
+    phySpent = phyClock();
 }
 
 fn phyBegin() {
@@ -358,7 +422,7 @@ fn phyBegin() {
                 b.impulse = Vec3 {};
             }
         }
-        if phyRunning { phyPrepareInputs(); phyPrepareBodies(); phyPart = 0; }
+        if phyRunning { phyPrepareInputs(); phyPrepareBodies(); phyPart = PhyStage.Bounds; }
     }
 }
 
@@ -523,7 +587,7 @@ fn phyPublish() {
 }
 
 system PublishPhysics in Physics after SolvePhysics {
-    if phyRunning && phyPart == PHY_DONE { phyPublish(); }
+    if phyRunning && phyPart == PhyStage.Done { phyPublish(); }
 }
 
 // Without a new result the last snapshot has already played to its end.

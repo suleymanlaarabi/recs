@@ -109,22 +109,41 @@ inline fn phyLoaded(slot: u32) -> bool {
 
 // Most contacts keep their graph from one step to the next. Workers find
 // the others. Waking inside the loop only settles pairs already found.
-mut phyRegraph: Buffer<bool> = [];
+mut phyRegraph: Buffer<u64> = [];
+mut phyRelink = false;
 fn phyIslands() {
-    while phyRegraph.count < phyActivePairs.count { phyRegraph.push(false); }
-    parallel for k in 0..phyActivePairs.count {
-        let slot = phyActivePairs[k];
-        let a = phyManifolds[slot].i;
-        let b = phyManifolds[slot].j;
-        phyRegraph[k] = phyPlacement[slot].color == PHY_END
-            || phyPlacement[slot].packedCount != phyManifolds[slot].count
-            || Bodies.settled[a] || Bodies.settled[b]
-            || Bodies.join[a] == phyGeneration || Bodies.join[b] == phyGeneration;
+    if phyRelink { phyConnect(); }
+    if phyNew { phyBalance(); }
+}
+
+fn phyConnect() {
+    while phyRegraph.count < phyPairWork.count { phyRegraph.push(0u64); }
+    parallel for word in 0..phyPairWork.count {
+        mut mask = phyPairWork[word].active;
+        mut found: u64 = 0;
+        while mask != 0 {
+            let bit = trailing_zeros(mask);
+            mask &= mask-1;
+            let slot = phyOrder[word*64 + bit];
+            if phyManifolds[slot].count == 0 || !phyManifolds[slot].responds { continue; }
+            let a = phyManifolds[slot].i;
+            let b = phyManifolds[slot].j;
+            if phyPlacement[slot].color == PHY_END
+                || phyPlacement[slot].packedCount != phyManifolds[slot].count
+                || Bodies.settled[a] || Bodies.settled[b]
+                || Bodies.join[a] == phyGeneration || Bodies.join[b] == phyGeneration {
+                found |= 1u64 << (bit as u64);
+            }
+        }
+        phyRegraph[word] = found;
     }
-    mut k: u32 = 0;
-    while k < phyActivePairs.count {
-        if !phyRegraph[k] { k += 1; continue; }
-        let slot = phyActivePairs[k];
+    mut word: u32 = 0;
+    // Waking a pair can activate others. They join the next step.
+    let words = phyPairWork.count;
+    while word < words {
+        if phyRegraph[word] == 0 { word += 1; continue; }
+        let slot = phyOrder[word*64 + trailing_zeros(phyRegraph[word])];
+        phyRegraph[word] &= phyRegraph[word]-1;
         let a = phyManifolds[slot].i;
         let b = phyManifolds[slot].j;
         let da = Bodies.inverseMass[a] > 0;
@@ -183,11 +202,11 @@ fn phyIslands() {
                 phyTree[max(x,y)].root = min(x,y);
             }
         }
-        k += 1;
     }
-    if phyNew { phyBalance(); }
-    phyWakeLoads();
-    k = 0;
+}
+
+fn phyRest() {
+    mut k: u32 = 0;
     while k < phyAwake.count {
         let i = phyAwake[k];
         if Bodies.inverseMass[i] > 0 && Bodies.quiet[i] >= 60 {
@@ -207,7 +226,6 @@ fn phyIslands() {
         }
         k += 1;
     }
-    phyWakeLoads();
 }
 
 // Each bin owns a chain of full packets and at most one partial tail.

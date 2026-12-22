@@ -27,11 +27,16 @@ impl Gen<'_> {
     pub(super) fn cadence_storage(&mut self) {
         let module = self.module;
         let plan = &module.host;
+        self.runtime("recs_now", U64, &[]);
+        self.runtime("recs_clock_add", U64, &[U64, U64]);
         if plan.time_delta {
             self.global("recs_delta", U64, None);
         }
         if plan.time_elapsed {
             self.global("recs_elapsed", U64, None);
+        }
+        if plan.wall_clock {
+            self.global("recs_frame_start", U64, None);
         }
         if !plan.has_timers() {
             return;

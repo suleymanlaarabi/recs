@@ -125,7 +125,9 @@ static uint8_t *eng_refit;
 static size_t eng_refit_capacity;
 static uint32_t *eng_candidates;
 static size_t eng_candidate_capacity;
-static uint32_t *eng_survivors;
+static uint32_t *eng_survivors, *eng_block_survivors;
+static size_t eng_block_capacity;
+extern void recs_parallel_range(void (*)(uint32_t, uint32_t, void *), uint32_t, uint32_t, uint32_t, void *);
 static size_t eng_survivor_capacity;
 static uint16_t *eng_marks;
 static size_t eng_mark_capacity;
@@ -1400,6 +1402,16 @@ ENG_API bool eng_patch_meshes(void)
     }
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
+        if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
+            return false;
+    }
+    if (device && (ENG_EFFECTS & 2)) {
+    // Each moved caster records its old and new bounds.
+    eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
+        eng_caster_change_count + 2 * eng_moved_count, sizeof(*eng_caster_changes));
+    }
+    for (size_t i = 0; i < eng_moved_count; ++i) {
+        const uint32_t slot = eng_moved[i];
         const eng_instance_ref ref = eng_refs[slot];
         const eng_pose pose = eng_nodes[slot].world;
         if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
@@ -2222,6 +2234,59 @@ static uint32_t *eng_visible_rows(uint32_t used, uint32_t added)
 
 typedef enum { ENG_CAMERA, ENG_FIXED_VIEW, ENG_GROUPS, ENG_SHADOW_ALL, ENG_STATIONARY, ENG_MOBILE } eng_selection;
 
+// Each block tests its own rows and keeps their order. The caller then
+// merges short survivor lists instead of testing every instance itself.
+enum { ENG_CULL_BLOCK = 1024 };
+typedef struct {
+    const eng_frustum *frustum;
+    uint16_t *keys;
+    const uint32_t *subset;
+    uint64_t layers;
+    size_t count;
+    float focal;
+    unsigned bins;
+    bool shadow, mobile, reuse, stationary, skip;
+} eng_instance_cull;
+
+static void eng_cull_blocks(uint32_t first, uint32_t last, void *context)
+{
+    const eng_instance_cull cull = *(const eng_instance_cull *)context;
+    for (size_t block = first; block < last; ++block) {
+        const size_t start = block * ENG_CULL_BLOCK;
+        const size_t end = start + ENG_CULL_BLOCK < cull.count ? start + ENG_CULL_BLOCK : cull.count;
+        uint32_t *kept = eng_survivors + start, n = 0;
+        for (size_t j = start; j < end; ++j) {
+            if (ENG_SCENE_INDEX) {
+            if (cull.skip && !(j & 7)) {
+                j = eng_next_block(cull.frustum, eng_tree, eng_base, j, cull.count);
+                if (j >= end) break;
+            }
+            }
+            const size_t i = cull.subset ? cull.subset[j] : j;
+            if (cull.mobile) {
+            if (cull.reuse && !eng_mobile[i]) {
+                eng_marks[i] = cull.keys[i];
+                if (eng_marks[i] != ENG_HIDDEN) kept[n++] = (uint32_t)i;
+                continue;
+            }
+            if (cull.stationary && eng_mobile[i]) continue;
+            }
+            const eng_bounds bounds = eng_instance_bounds[i];
+            const uint16_t batch = eng_instance_batches[i];
+            const float depth = eng_visible_depth(cull.frustum, bounds.x, bounds.y, bounds.z, bounds.radius);
+            const float pixels = bounds.radius * cull.focal / depth;
+            if (depth < 0 || pixels < 0.5f || !(eng_batches[batch].layers & cull.layers)
+                || (cull.shadow && !eng_batches[batch].casts))
+                continue;
+            const unsigned bin = cull.bins == 1 ? 0 : (unsigned)fminf(31, 32 * (depth / (depth + 32)));
+            eng_marks[i] = (uint16_t)((batch * ENG_LODS + eng_level(pixels)) * cull.bins + bin);
+            if (cull.keys && !cull.reuse) cull.keys[i] = eng_marks[i];
+            kept[n++] = (uint32_t)i;
+        }
+        eng_block_survivors[block] = n;
+    }
+}
+
 static void eng_cull_geometry(const eng_frustum *frustum, float focal,
                               uint64_t layers, eng_visibility *out, eng_selection selection)
 {
@@ -2294,9 +2359,7 @@ static void eng_cull_geometry(const eng_frustum *frustum, float focal,
         counts = eng_reserve(counts, &count_capacity, keys, sizeof(*counts));
         memset(counts, 0, keys * sizeof(*counts));
         uint32_t total = 0;
-        const bool indexed = ENG_SCENE_INDEX;
         const bool mobile = (ENG_EFFECTS & 2) && ENG_HIERARCHY;
-        const bool stationary = selection == ENG_STATIONARY || selection == ENG_FIXED_VIEW;
         bool reuse = false, cache = false;
         if (mobile) {
         cache = selection == ENG_CAMERA && eng_mobile_count && eng_mobile_count < count / 2;
@@ -2313,54 +2376,25 @@ static void eng_cull_geometry(const eng_frustum *frustum, float focal,
             }
         }
         }
-        if (indexed) {
+        if (ENG_SCENE_INDEX) {
         if (!subset && !reuse) eng_prepare_tree();
-        if (!subset && eng_base)
-            eng_survivors = eng_reserve(eng_survivors, &eng_survivor_capacity, eng_instance_count, sizeof(*eng_survivors));
         }
-        for (size_t j = 0; j < count; ++j) {
-            if (indexed) {
-            if (!subset && !reuse && eng_base && !(j & 7)) {
-                j = eng_next_block(frustum, eng_tree, eng_base, j, count);
-                if (j == count) break;
-            }
-            }
-            const size_t i = subset ? subset[j] : j;
-            if (mobile) {
-            if (reuse && !eng_mobile[i]) {
-                const uint16_t key = eng_marks[i] = out->keys[i];
-                if (key != ENG_HIDDEN) {
-                    if (indexed) {
-                    if (eng_base) eng_survivors[total] = (uint32_t)i;
-                    }
-                    ++counts[key];
-                    ++total;
-                }
-                continue;
-            }
-            if (stationary && eng_mobile[i]) {
-                eng_marks[i] = ENG_HIDDEN;
-                continue;
-            }
-            }
-            const eng_bounds bounds = eng_instance_bounds[i];
-            const uint16_t batch = eng_instance_batches[i];
-            const float depth = eng_visible_depth(frustum, bounds.x, bounds.y, bounds.z, bounds.radius);
-            const float pixels = bounds.radius * focal / depth;
-            eng_marks[i] = ENG_HIDDEN;
-            if (depth < 0 || pixels < 0.5f || !(eng_batches[batch].layers & layers)
-                || (shadow && !eng_batches[batch].casts))
-                continue;
-            const unsigned bin = bins == 1 ? 0 : (unsigned)fminf(31, 32 * (depth / (depth + 32)));
-            eng_marks[i] = (uint16_t)((batch * ENG_LODS + eng_level(pixels)) * bins + bin);
-            if (indexed) {
-            if (!subset && eng_base) eng_survivors[total] = (uint32_t)i;
-            }
-            if (mobile) {
-            if (cache && !reuse) out->keys[i] = eng_marks[i];
-            }
-            ++counts[eng_marks[i]];
-            ++total;
+        const size_t blocks = (count - 1) / ENG_CULL_BLOCK + 1;
+        eng_survivors = eng_reserve(eng_survivors, &eng_survivor_capacity, count, sizeof(*eng_survivors));
+        eng_block_survivors = eng_reserve(eng_block_survivors, &eng_block_capacity, blocks, sizeof(*eng_block_survivors));
+        eng_instance_cull cull = {
+            .frustum = frustum, .keys = cache ? out->keys : NULL, .subset = subset,
+            .layers = layers, .count = count, .focal = focal, .bins = bins,
+            .shadow = shadow, .mobile = mobile, .reuse = reuse,
+            .stationary = selection == ENG_STATIONARY || selection == ENG_FIXED_VIEW,
+            .skip = ENG_SCENE_INDEX && !subset && !reuse && eng_base,
+        };
+        recs_parallel_range(eng_cull_blocks, 0, (uint32_t)blocks, 2, &cull);
+        for (size_t block = 0; block < blocks; ++block) {
+            const uint32_t *kept = eng_survivors + block * ENG_CULL_BLOCK;
+            const uint32_t n = eng_block_survivors[block];
+            for (uint32_t j = 0; j < n; ++j) ++counts[eng_marks[kept[j]]];
+            total += n;
         }
         if (total) {
             rows = eng_visible_rows(used, total);
@@ -2383,16 +2417,10 @@ static void eng_cull_geometry(const eng_frustum *frustum, float focal,
                 }
                 used += count;
             }
-            if ((ENG_SCENE_INDEX) && (!subset && eng_base)) {
-                for (uint32_t j = 0; j < total; ++j) {
-                    const uint32_t i = eng_survivors[j];
-                    rows[counts[eng_marks[i]]++] = i;
-                }
-            } else
-            for (size_t j = 0; j < count; ++j) {
-                const size_t i = subset ? subset[j] : j;
-                if (eng_marks[i] != ENG_HIDDEN)
-                    rows[counts[eng_marks[i]]++] = (uint32_t)i;
+            for (size_t block = 0; block < blocks; ++block) {
+                const uint32_t *kept = eng_survivors + block * ENG_CULL_BLOCK;
+                const uint32_t n = eng_block_survivors[block];
+                for (uint32_t j = 0; j < n; ++j) rows[counts[eng_marks[kept[j]]]++] = kept[j];
             }
         }
     }
@@ -2753,6 +2781,7 @@ ENG_API void eng_shutdown(void)
     free(eng_tree);
     free(eng_refit);
     free(eng_survivors);
+    free(eng_block_survivors);
     free(eng_candidates);
     }
     free(eng_marks);

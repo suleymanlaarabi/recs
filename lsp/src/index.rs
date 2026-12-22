@@ -2530,6 +2530,7 @@ impl<'a, 's> Walk<'a, 's> {
             match text {
                 "delta" => Target::Builtin(Builtin::Delta),
                 "elapsed" => Target::Builtin(Builtin::Elapsed),
+                "spent" => Target::Builtin(Builtin::Spent),
                 "step" => Target::Builtin(Builtin::Step),
                 "since" => Target::Builtin(Builtin::Since),
                 _ => Target::Unresolved,
