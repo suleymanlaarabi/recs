@@ -49,6 +49,21 @@ struct Expansion {
     /// Prefabs whose own children a partial parse has expanded once.
     sampled: std::collections::HashSet<Symbol>,
     literal_option_keys: HashMap<Symbol, (u32, Span)>,
+    /// The global of each prefab argument, by parameter and value.
+    arguments: HashMap<(Symbol, Symbol, ExprId), Name>,
+    /// The component entries of each property list, by the prefab that
+    /// exposes its properties and the bound values.
+    properties: HashMap<(Symbol, List<Entry>, Vec<ExprId>), Rc<[Entry]>>,
+    /// What the property lists of an instance and its prefabs say before
+    /// any argument is bound.
+    layers: HashMap<(Option<Symbol>, List<Entry>), Rc<Layers>>,
+}
+
+struct Layers {
+    /// Active bindings, with the depth of the prefab that declares them.
+    /// The instance itself comes last.
+    reactive: Vec<(Alias, usize, ExprId, Span)>,
+    geometry: u32,
 }
 
 struct Insertions {
@@ -149,6 +164,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return scenes;
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
+        self.share_nodes(true);
         let mut expansion = Expansion::default();
         for (_, node) in self.ast.declarations() {
             if let Decl::Struct { name, fields } = node.kind {
@@ -228,6 +244,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
+        self.share_nodes(false);
         self.install_handlers(&expansion.handlers);
         self.route_pairs();
         self.resolve_paths(&expansion, &scenes.paths, &mut scenes.resolved);
@@ -296,7 +313,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.issue(field.span, "unknown exposed component field");
             }
         }
-        let mut slots = HashMap::new();
+        let mut slots = HashMap::default();
         let mut aliases = Vec::new();
         let mut current = Some(scene);
         let mut seen = std::collections::HashSet::new();
@@ -390,7 +407,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 });
             }
         }
-        let mut resolved_paths = HashMap::new();
+        let mut resolved_paths = HashMap::default();
         for (placeholder, path) in paths {
             let resolved = path[1..].iter().try_fold(path[0], |name, part| {
                 expansion.paths.get(&(name.symbol, part.symbol)).copied()
@@ -457,7 +474,7 @@ impl<T: TokenStream> Parser<'_, T> {
         caller: bool,
         expansion: &mut Expansion,
     ) -> Bindings {
-        let mut bindings = Bindings::new();
+        let mut bindings = Bindings::default();
         let params = self.ast.fields(prefab.params).to_vec();
         for arg in &scene.args {
             let key = arg.name.unwrap();
@@ -493,7 +510,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             }
             let span = self.ast.expression(value).span;
+            // Instances with the same argument share its typed global. The
+            // globals of a set or constructor belong to its template.
+            let argument = (prefab.name.symbol, param.name.symbol, value);
+            let shared = !expansion.in_set && expansion.constructor.is_none();
+            if shared && let Some(&name) = expansion.arguments.get(&argument) {
+                let reference = self.node(span, Expr::Name(name));
+                if bindings.insert(param.name.symbol, reference).is_some() {
+                    self.issue(param.name.span, "duplicate prefab parameter");
+                }
+                continue;
+            }
             let name = self.fresh(span);
+            if shared {
+                expansion.arguments.insert(argument, name);
+            }
             if expansion.in_set {
                 let axis = self.shape_axis(expansion, value);
                 if axis != u16::MAX {
@@ -599,81 +630,43 @@ impl<T: TokenStream> Parser<'_, T> {
                 .iter()
                 .any(|(prefab, _)| self.is(prefab.name, "Option"));
         let mut bound_option_key = false;
-        if !self.scenes.reactive.is_empty() {
-            let mut active = Vec::new();
-            for (layer, env) in chain
-                .iter()
-                .rev()
-                .map(|(p, b)| (p.as_ref(), b))
-                .chain([(scene, &scope.bindings)])
-            {
-                let mut seen = std::collections::HashSet::new();
-                for entry in self.ast.entries(layer.entries).to_vec() {
-                    let Some(key) = component(&entry) else {
-                        continue;
-                    };
-                    let reactive = entry.value.filter(|v| self.scenes.reactive.contains(v));
-                    let Some(alias) = instance.aliases.iter().find(|a| a.name.symbol == key) else {
-                        active.retain(|(a, _, _): &(Alias, _, _)| a.component.symbol != key);
-                        if reactive.is_some() {
-                            self.issue(entry.span, "bind requires an exposed property");
-                        }
-                        continue;
-                    };
-                    let destination = (
-                        alias.component.symbol,
-                        alias.field.map(|field| field.symbol),
-                    );
-                    if seen
-                        .iter()
-                        .any(|&(component, field): &(Symbol, Option<Symbol>)| {
-                            component == destination.0
-                                && (field.is_none() || destination.1.is_none())
-                        })
-                        || !seen.insert(destination)
-                    {
-                        self.issue(entry.span, "duplicate property assignment");
-                    }
-                    active.retain(|(a, _, _)| {
-                        a.component.symbol != destination.0
-                            || (a.field.is_some()
-                                && destination.1.is_some()
-                                && a.field.map(|field| field.symbol) != destination.1)
-                    });
-                    if let Some(value) = reactive {
-                        active.push((*alias, self.substitute(value, env), entry.span));
-                    }
-                }
-            }
-            for (alias, value, span) in active {
-                bound_option_key |= literal_option
-                    && self.is(alias.component, "__UiWidget")
-                    && alias.field.is_none_or(|field| self.is(field, "index"));
-                self.property_system(
-                    &mut instance.entries,
-                    alias,
-                    value,
-                    span,
-                    expansion.row.as_ref(),
-                );
-            }
+        let key = (base.map(|base| base.symbol), scene.entries);
+        let layers = if let Some(layers) = expansion.layers.get(&key) {
+            Rc::clone(layers)
+        } else {
+            let layers = Rc::new(self.layers(&chain, scene, &instance.aliases));
+            expansion.layers.insert(key, Rc::clone(&layers));
+            layers
+        };
+        for &(alias, depth, value, span) in &layers.reactive {
+            let env = chain.get(depth).map_or(&scope.bindings, |(_, env)| env);
+            let value = self.substitute(value, env);
+            bound_option_key |= literal_option
+                && self.is(alias.component, "__UiWidget")
+                && alias.field.is_none_or(|field| self.is(field, "index"));
+            self.property_system(
+                &mut instance.entries,
+                alias,
+                value,
+                span,
+                expansion.row.as_ref(),
+            );
         }
-        let mut geometry = 0;
+        let mut geometry = layers.geometry;
         if self.ast.ui.is_some() && !instance.aliases.is_empty() {
-            for (layer, _) in &chain {
-                if !self.is(layer.name, "Node") {
-                    geometry |=
-                        self.ui_geometry_mask(self.ast.entries(layer.entries), &instance.aliases);
-                }
-            }
-            geometry |= self.ui_geometry_mask(self.ast.entries(scene.entries), &instance.aliases);
             geometry |= self.ui_geometry_mask(&scope.defaults, &instance.aliases);
         }
         let mut inherited = Vec::new();
         for (prefab, bindings) in chain.into_iter().rev() {
             let specialized = !bindings.is_empty() || !prefab.args.is_empty();
             if specialized || !instance.aliases.is_empty() {
-                let mut entries = self.bound_entries(prefab.entries, &bindings, &instance.aliases);
+                let mut entries = self.bound_entries(
+                    expansion,
+                    prefab.entries,
+                    &bindings,
+                    &instance.aliases,
+                    base,
+                );
                 self.inherit_fields(expansion, &inherited, &mut entries);
                 if specialized || self.ast.ui.is_some() && !instance.aliases.is_empty() {
                     Self::overlay(&mut instance.entries, entries.clone());
@@ -702,7 +695,13 @@ impl<T: TokenStream> Parser<'_, T> {
         let defaults = self.properties(scope.defaults.clone(), &instance.aliases);
         Self::overlay(&mut inherited, defaults.clone());
         Self::overlay(&mut instance.entries, defaults);
-        let mut entries = self.bound_entries(scene.entries, &scope.bindings, &instance.aliases);
+        let mut entries = self.bound_entries(
+            expansion,
+            scene.entries,
+            &scope.bindings,
+            &instance.aliases,
+            base,
+        );
         self.inherit_fields(expansion, &inherited, &mut entries);
         if literal_option
             && !bound_option_key
@@ -738,6 +737,75 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ui_explicit(&mut instance.entries, geometry, scene.name.span);
         }
         instance
+    }
+
+    fn layers(
+        &mut self,
+        chain: &[(Rc<Scene>, Bindings)],
+        scene: &Scene,
+        aliases: &[Alias],
+    ) -> Layers {
+        let mut active = Vec::new();
+        if !self.scenes.reactive.is_empty() {
+            for (depth, layer) in chain
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(depth, (prefab, _))| (depth, prefab.as_ref()))
+                .chain([(chain.len(), scene)])
+            {
+                let mut seen = std::collections::HashSet::new();
+                for entry in self.ast.entries(layer.entries).to_vec() {
+                    let Some(key) = component(&entry) else {
+                        continue;
+                    };
+                    let reactive = entry.value.filter(|v| self.scenes.reactive.contains(v));
+                    let Some(alias) = aliases.iter().find(|a| a.name.symbol == key) else {
+                        active.retain(|(a, ..): &(Alias, _, _, _)| a.component.symbol != key);
+                        if reactive.is_some() {
+                            self.issue(entry.span, "bind requires an exposed property");
+                        }
+                        continue;
+                    };
+                    let destination = (
+                        alias.component.symbol,
+                        alias.field.map(|field| field.symbol),
+                    );
+                    if seen
+                        .iter()
+                        .any(|&(component, field): &(Symbol, Option<Symbol>)| {
+                            component == destination.0
+                                && (field.is_none() || destination.1.is_none())
+                        })
+                        || !seen.insert(destination)
+                    {
+                        self.issue(entry.span, "duplicate property assignment");
+                    }
+                    active.retain(|(a, ..)| {
+                        a.component.symbol != destination.0
+                            || (a.field.is_some()
+                                && destination.1.is_some()
+                                && a.field.map(|field| field.symbol) != destination.1)
+                    });
+                    if let Some(value) = reactive {
+                        active.push((*alias, depth, value, entry.span));
+                    }
+                }
+            }
+        }
+        let mut geometry = 0;
+        if self.ast.ui.is_some() && !aliases.is_empty() {
+            for (layer, _) in chain {
+                if !self.is(layer.name, "Node") {
+                    geometry |= self.ui_geometry_mask(self.ast.entries(layer.entries), aliases);
+                }
+            }
+            geometry |= self.ui_geometry_mask(self.ast.entries(scene.entries), aliases);
+        }
+        Layers {
+            reactive: active,
+            geometry,
+        }
     }
 
     fn literal_option_key(
@@ -798,7 +866,7 @@ impl<T: TokenStream> Parser<'_, T> {
         else {
             return;
         };
-        let mut keys = HashMap::new();
+        let mut keys = HashMap::default();
         for option in children {
             if parent(option) == Some(options.name.symbol)
                 && let Some((key, span)) = expansion.literal_option_keys.remove(&option.name.symbol)
@@ -942,14 +1010,18 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn bound_entries(
         &mut self,
-        entries: List<Entry>,
+        expansion: &mut Expansion,
+        list: List<Entry>,
         bindings: &Bindings,
         aliases: &[Alias],
+        base: Option<Name>,
     ) -> Vec<Entry> {
-        let mut entries = self.ast.entries(entries).to_vec();
+        let mut entries = self.ast.entries(list).to_vec();
+        let mut values = Vec::with_capacity(entries.len());
         for entry in &mut entries {
             if let WorldKey::Pair { target, .. } = &mut entry.key {
                 *target = self.substitute(*target, bindings);
+                values.push(*target);
             }
             entry.value = entry.value.map(|v| {
                 if self.scenes.reactive.contains(&v) {
@@ -958,11 +1030,22 @@ impl<T: TokenStream> Parser<'_, T> {
                     self.substitute(v, bindings)
                 }
             });
+            values.extend(entry.value);
         }
-        self.properties(entries, aliases)
+        // The base prefab determines the exposed properties.
+        let Some(base) = base.filter(|_| !aliases.is_empty()) else {
+            return entries;
+        };
+        let key = (base.symbol, list, values);
+        if let Some(entries) = expansion.properties.get(&key) {
+            return entries.to_vec();
+        }
+        let entries = self.properties(entries, aliases);
+        expansion.properties.insert(key, entries.as_slice().into());
+        entries
     }
 
-    // A private tag scopes the projection and reaction to this property owner.
+    // A tag scopes the projection and reaction to the owners of this property.
     fn property_system(
         &mut self,
         entries: &mut Vec<Entry>,
@@ -986,9 +1069,28 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let component = alias.component;
         let field = alias.field.unwrap_or(alias.name);
+        // Instances with the same expression share one tag, projection and
+        // reaction. `self` and row values belong to a single owner.
+        let private = row.is_some()
+            || self
+                .symbols
+                .get("self")
+                .is_some_and(|&symbol| self.mentions(value, symbol));
+        let key = (component.symbol, alias.field.map(|f| f.symbol), value);
+        if !private && let Some(&tag) = self.scenes.shared_bindings.get(&key) {
+            entries.push(Entry {
+                span,
+                key: WorldKey::Component(tag),
+                value: None,
+            });
+            return;
+        }
         let theme = self.is(component, "UiTheme");
         let value = self.ui_value(component, alias.field, value);
         let tag = self.fresh(span);
+        if !private {
+            self.scenes.shared_bindings.insert(key, tag);
+        }
         let projection = self.fresh(span);
         let output = self.fresh(span);
         let input = self.fresh(span);
@@ -1264,7 +1366,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let slotted = slots.is_some();
         let groups_before = expansion.groups;
         if let Some(slots) = slots {
-            let mut inserts = HashMap::new();
+            let mut inserts = HashMap::default();
             for slot in slots.values() {
                 inserts.insert(slot.span, Vec::new());
             }
@@ -1477,18 +1579,34 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// Whether an expression names `symbol`.
     fn mentions(&self, expr: ExprId, symbol: Symbol) -> bool {
+        self.names(expr, |name| name == symbol)
+    }
+
+    pub(super) fn mentions_any(&self, expr: ExprId, bindings: &Bindings) -> bool {
+        self.names(expr, |name| bindings.contains_key(&name))
+    }
+
+    /// Whether an expression names a matching symbol. An array index that
+    /// shadows one also counts.
+    fn names(&self, expr: ExprId, matches: impl Fn(Symbol) -> bool) -> bool {
+        // Most values are a single name or number.
+        match self.ast.expression(expr).kind {
+            Expr::Name(name) => return matches(name.symbol),
+            Expr::Number(_) | Expr::Bool(_) => return false,
+            _ => {}
+        }
         let mut pending = vec![expr];
         while let Some(id) = pending.pop() {
             match self.ast.expression(id).kind {
                 Expr::Name(name) => {
-                    if name.symbol == symbol {
+                    if matches(name.symbol) {
                         return true;
                     }
                 }
                 Expr::Access {
                     key: WorldKey::Component(name),
                     ..
-                } if name.symbol == symbol => return true,
+                } if matches(name.symbol) => return true,
                 Expr::Group(v)
                 | Expr::Unary { arg: v, .. }
                 | Expr::Cast { value: v, .. }
@@ -1511,16 +1629,8 @@ impl<T: TokenStream> Parser<'_, T> {
                     pending.extend(self.ast.value_arms(arms).iter().map(|arm| arm.value));
                 }
                 Expr::ArrayFor {
-                    index,
-                    start,
-                    end,
-                    item,
-                } => {
-                    pending.extend([start, end]);
-                    if index.symbol != symbol {
-                        pending.push(item);
-                    }
-                }
+                    start, end, item, ..
+                } => pending.extend([start, end, item]),
                 Expr::Call { args: items, .. } | Expr::Array(items) => {
                     pending.extend(self.ast.args(items))
                 }

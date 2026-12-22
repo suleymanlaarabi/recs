@@ -6,7 +6,7 @@ pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
 mod tween;
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use crate::source::{Diagnostic, Diagnostics, FileId, Source, Span};
 
@@ -31,7 +31,7 @@ pub(crate) fn parse_selected<'a>(
     expanded: &[Span],
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut expanded = expanded.to_vec();
-    let mut splits = HashMap::new();
+    let mut splits = HashMap::default();
     loop {
         let mut parser = run_files(source, false);
         parser.compact = true;
@@ -154,7 +154,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 origin: Some((source.id(), source.text())),
                 ..Ast::default()
             },
-            symbols: HashMap::new(),
+            symbols: HashMap::default(),
             tokens,
             source: source.text(),
             file: source.id(),
@@ -168,7 +168,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             partial: false,
             compact: false,
             expanded_ranges: Vec::new(),
-            splits: HashMap::new(),
+            splits: HashMap::default(),
             new_splits: Vec::new(),
             synthetic: None,
             tracks: Vec::new(),

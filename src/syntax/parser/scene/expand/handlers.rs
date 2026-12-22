@@ -142,7 +142,7 @@ impl<T: TokenStream> Parser<'_, T> {
             })
             .collect();
         let mut routes = Vec::new();
-        let mut indices = HashMap::new();
+        let mut indices = HashMap::default();
         for &(handler, owner) in handlers {
             let event = handler.event;
             let span = event.span;
@@ -169,7 +169,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     payload,
                     target,
                     shared: Vec::new(),
-                    owners: HashMap::new(),
+                    owners: HashMap::default(),
                     cases: Vec::new(),
                 });
                 routes.len() - 1

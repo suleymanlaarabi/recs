@@ -165,7 +165,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .copied()
             .filter(|(binding, _)| self.mentions(value, binding.symbol))
             .collect();
-        let mut env = Bindings::new();
+        let mut env = Bindings::default();
         env.insert(row.source.symbol, self.row_member(link, "source"));
         if let Some(target) = row.target {
             env.insert(target.symbol, self.row_member(link, "target"));

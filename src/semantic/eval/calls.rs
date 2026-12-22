@@ -27,6 +27,8 @@ enum Scope {
 enum Mode {
     Initializer,
     ScalarTrial,
+    /// A call made for one instance of a scene set.
+    Instance,
     #[cfg(feature = "native")]
     Spawn,
 }
@@ -61,7 +63,7 @@ struct Frame {
     locals: HashMap<LocalId, ConstantId>,
 }
 
-pub(super) struct Calls {
+pub(in crate::semantic) struct Calls {
     state: Vec<State>,
     active: Vec<ValueId>,
     tasks: Vec<Task>,
@@ -110,6 +112,30 @@ impl Calls {
         self.remaining = TRIAL_LIMIT;
         self.mode = Mode::ScalarTrial;
         self.evaluate_root(checker, root)
+    }
+
+    /// Call a constant function with prepared arguments. Nothing is cached,
+    /// so the caller can discard the constants of one instance.
+    pub fn call(
+        &mut self,
+        checker: &mut Checker<'_, '_>,
+        call: ValueId,
+        arguments: Vec<ConstantId>,
+    ) -> Option<ConstantId> {
+        let Operation::Call(function, _) = checker.get(call).operation else {
+            return None;
+        };
+        self.remaining = INSTRUCTION_LIMIT;
+        self.mode = Mode::Instance;
+        self.results = arguments;
+        let result = (self.enter_call(checker, call, Scope::Call, 0, function)
+            && self.run(checker).is_some())
+        .then(|| self.results.pop())
+        .flatten();
+        self.tasks.clear();
+        self.results.clear();
+        self.frames.clear();
+        result
     }
 
     fn evaluate_root(
@@ -292,6 +318,23 @@ impl Calls {
             )
         {
             return None;
+        }
+        if self.mode == Mode::Instance {
+            match checker.get(value).operation {
+                // Globals are prepared before the initial world.
+                Operation::Global(id)
+                    if matches!(
+                        checker.hir.declaration_info[id.index()].kind,
+                        DeclarationKind::Global { mutable: false }
+                    ) =>
+                {
+                    self.results
+                        .push(checker.hir.declarations[id.index()].initial_value?);
+                    return Some(());
+                }
+                Operation::Default(_) => return None,
+                _ => {}
+            }
         }
         if self.mode == Mode::ScalarTrial
             && let Operation::Global(id) = checker.get(value).operation

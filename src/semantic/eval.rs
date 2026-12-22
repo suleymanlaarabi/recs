@@ -2,6 +2,8 @@
 mod calls;
 mod initializers;
 
+pub(super) use calls::Calls;
+
 #[cfg(feature = "native")]
 pub(super) use calls::bake_spawns;
 

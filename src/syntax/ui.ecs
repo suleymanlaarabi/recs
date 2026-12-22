@@ -85,7 +85,8 @@ struct UiFont(size: f32 = 0, weight: u16 = 0, line_height: f32 = 0, family: stri
 struct UiForeground(color: UiPaint = UiPaint {}, inherited: bool = false)
 struct UiText(value: string = "", max_lines: u32 = 0, ellipsis: bool = false, text_align: UiTextAlign = UiTextAlign.Start)
 struct UiImage(source: string = "", fit: UiFit = UiFit.Contain, tint: UiPaint = UiPaint {})
-enum IconName { None, Settings, Sun, Moon, CarFront, BusFront, Footprints }
+enum IconName { None, Settings, Sun, Moon, CarFront, BusFront, Footprints, Pizza, Store, ChefHat, Flame, Package, Coins, Clock, Utensils, Hand, ArrowUp, Check, Trash,
+    Mail, CalendarDays, FolderOpen, FileSpreadsheet, Search, UserRound, ChevronLeft, ChevronRight, Send, Inbox, Archive, MessagesSquare, Columns3, TicketCheck, ChartColumn, Terminal, Activity, Truck, Route, Building, Zap, Thermometer, Lightbulb, Wind, MapPin, CirclePause, CirclePlay, RotateCcw, Plus, Minus }
 struct UiIcon(name: IconName = IconName.None)
 struct UiLayout(x: f32 = 0, y: f32 = 0, width: f32 = 0, height: f32 = 0,
     content_x: f32 = 0, content_y: f32 = 0, content_width: f32 = 0, content_height: f32 = 0,

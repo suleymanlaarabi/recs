@@ -124,11 +124,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             Action::Build {
                 destination,
                 artifact: artifact.unwrap_or_default(),
-                optimization: optimization.unwrap_or(if run {
-                    Optimization::O1
-                } else {
-                    Optimization::O3
-                }),
+                optimization: optimization.unwrap_or(Optimization::O3),
                 max_catch_up,
                 max_transition_waves,
                 run: run.then_some(runtime_args),

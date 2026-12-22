@@ -5,11 +5,15 @@ use std::rc::Rc;
 
 mod expand;
 mod ui;
+mod shared;
 mod values;
 
 #[derive(Default)]
 pub struct Scenes {
     reactive: std::collections::HashSet<ExprId>,
+    /// The tag of each binding shared by several owners.
+    shared_bindings: HashMap<(Symbol, Option<Symbol>, ExprId), Name>,
+    shared: shared::Shared,
     pub roots: Vec<(usize, Rc<Scene>)>,
     pub spawns: Vec<(ExprId, Rc<Scene>)>,
     pub paths: Vec<(Name, Vec<Name>)>,

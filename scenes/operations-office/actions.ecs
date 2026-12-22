@@ -1,0 +1,118 @@
+relation AtDesk() exclusive
+enum FieldId {
+    Identity, Notice, Editor, Submit, Ticket, Details, Assign, Priority, Resolve, Range, Stats, Sample,
+    Channel, Transcript, Task, Folder, Letter, Body, Accept, Day, ShiftDay, Agenda,
+    Cell, Formula, Directory, File, Path, Output, Metric, Reading, Reuse, Page, Subject, Sender, Meeting, Cancel, Quick,
+    Shipment, Destination, Vehicle, Depart, Trip, Hold, Recall, Delivered,
+    Room, Temp, Adjust, Lighting, Air, Eco, Watts, TotalPower, AllLights
+}
+struct FieldRef(desk: entity, kind: FieldId, slotNo: u32 = 0, seen: u32 = 0)
+event DeskAction(target: entity, kind: FieldId, item: u32)
+fn runCommand(h: &mut Host, n: u32) {
+    let line = copy(h.input);
+    if line == "" { return; }
+    h.last = copy(line);
+    h.input = "";
+    if line == "clear" { h.history = ""; return; }
+    mut reply = "Unknown command. Try help.";
+    if line == "help" { reply = "help   hostname   uptime   top   ping   diagnose   clear"; }
+    if line == "hostname" { reply = "node-{n+1}.ops.local"; }
+    if line == "uptime" { reply = "{stepNo/4} s since startup"; }
+    if line == "top" { reply = "CPU {h.cpu[0]}%    RAM {h.ram[0]}%    RX {h.net[0]} Mb/s"; }
+    if line == "ping" { reply = if incident { "edge   183 ms" } else { "edge   8 ms" }; }
+    if line == "diagnose" { h.load = 5; reply = "Running five diagnostic samples. See telemetry."; }
+    h.history = "$ {line}\n{reply}\n\n{h.history}";
+}
+fn invitation(code: u32) -> u32 { return 7+code%28; }
+on DeskAction(a) as ApplyDesk after TypeDesk {
+    let i = a.item;
+    let d = a.target;
+    if let w = d[Worker] {
+        w.revision += 1;
+        if let v = d[Depot] {
+            if a.kind == FieldId.Shipment { v.order = i; }
+            if a.kind == FieldId.Vehicle { v.vehicle = i; }
+            let j = v.vehicle;
+            if a.kind == FieldId.Depart && v.vans[j].left == 0 && !inTransit(&v,v.order) {
+                dispatch(&mut v);
+                w.notice = "Van {j+1} dispatched";
+            }
+            if a.kind == FieldId.Hold && v.vans[i].left > 0 { v.vans[i].paused = !v.vans[i].paused; }
+            if a.kind == FieldId.Recall && v.vans[i].left > 0 {
+                let n = v.orders[v.vans[i].slotNo];
+                v.vans[i] = Van {};
+                w.notice = "Returned #{n} to dock";
+            }
+        }
+        if let b = d[BuildingState] {
+            if a.kind == FieldId.Room { b.zone = i; }
+            let j = b.zone;
+            if a.kind == FieldId.Adjust {
+                let t = b.zones[j].target;
+                b.zones[j].target = if i == 0 { max(18u32,t-1) } else { min(28u32,t+1) };
+            }
+            if a.kind == FieldId.Lighting { b.zones[j].lights = !b.zones[j].lights; }
+            if a.kind == FieldId.Air { b.zones[j].air = !b.zones[j].air; }
+            if a.kind == FieldId.Eco { b.eco = !b.eco; }
+            if a.kind == FieldId.AllLights {
+                mut r: u32 = 0;
+                while r < 4 { b.zones[r].lights = i == 1; r += 1; }
+            }
+        }
+        if let q = d[Queue] {
+            let k = q.selected;
+            if a.kind == FieldId.Ticket { q.selected = i; }
+            if a.kind == FieldId.Priority { q.items[k].level = (q.items[k].level+1)%3; }
+            if a.kind == FieldId.Assign { q.items[k].owner = (q.items[k].owner+1)%8; }
+            if a.kind == FieldId.Resolve { resolve(&mut q,&mut w,k); }
+            if a.kind == FieldId.Range { q.range = i; }
+        }
+        if let t = d[Team] {
+            if a.kind == FieldId.Channel { t.channel = i; t.unread[i] = 0; }
+            if a.kind == FieldId.Task { advance(&mut t,i%6); }
+            if a.kind == FieldId.Submit && t.draft != "" {
+                let msg = copy(t.draft);
+                let channel = t.channel;
+                logChat(&mut t,channel,"You",msg);
+                t.draft = "";
+            }
+        }
+        if let m = d[Inbox] {
+            if a.kind == FieldId.Folder { m.folder = i; m.mail = if i == 0 { m.latest } else { 6 }; }
+            if a.kind == FieldId.Letter { m.mail = if m.folder == 0 { m.latest-i } else { 6-i }; if m.folder == 0 { m.read[m.mail%10] = true; } }
+            if a.kind == FieldId.Cancel { m.accepted[m.day] = false; w.notice = "Review removed"; }
+            if a.kind == FieldId.Accept { m.day = invitation(m.mail); m.accepted[m.day] = true; m.subjects[m.day] = m.mail%6; w.notice = "Meeting added to calendar"; }
+            if a.kind == FieldId.Day { m.day = m.day/7*7+i; }
+            if a.kind == FieldId.ShiftDay { m.day = if i == 0 { max(7u32,m.day)-7 } else { min(41u32,m.day+7) }; }
+        }
+        if let b = d[Workbook] {
+            if a.kind == FieldId.Directory { b.folder = i; }
+            if a.kind == FieldId.File { b.book = b.folder*3+i; b.cell = 0; }
+            if a.kind == FieldId.Page { b.cell = i*32+b.cell%32; }
+            if a.kind == FieldId.Cell { b.cell = b.cell/32*32+i; }
+        }
+        if let h = d[Host] {
+            if a.kind == FieldId.Quick {
+                h.input = match i { 0 => "top", 1 => "ping", 2 => "diagnose", _ => "clear" };
+                runCommand(&mut h,w.id);
+            }
+            if a.kind == FieldId.Metric { h.metric = i; }
+            if a.kind == FieldId.Submit { runCommand(&mut h,w.id); }
+            if a.kind == FieldId.Reuse { h.input = copy(h.last); }
+        }
+    }
+}
+on Activate(a) as ClickDesk {
+    if let &f = a.target[FieldRef] { emit DeskAction(f.desk,f.kind,f.slotNo); }
+}
+on EditRequested(a) as TypeDesk {
+    if !released {
+        if let &f = a.target[FieldRef] {
+            let d = f.desk;
+            if let q = d[Queue] { q.search = copy(a.value); }
+            if let h = d[Host] { h.input = copy(a.value); }
+            if let t = d[Team] { t.draft = copy(a.value); }
+            if let w = d[Worker] { w.revision += 1; }
+        }
+    }
+}

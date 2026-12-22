@@ -20,7 +20,7 @@ typedef struct {
     float center[2];
 } ui_hit_item;
 struct ui_input {
-    uint64_t editor, *order, focus, key, modal, window;
+    uint64_t editor, *order, focus, key, modal, window, revision;
     uint64_t popup, popup_trigger, tooltip, tooltip_due;
     bool popup_focus;
     ui_bookmark *history;
@@ -169,7 +169,7 @@ static bool ui_inside(ui_node *n, float x, float y)
 }
 static bool ui_eligible(ui_input *in, ui_node *n)
 {
-    if (!n || n->committed != ui_revision || n->window != in->window || !n->interactive || n->disabled)
+    if (!n || n->committed != in->revision || n->window != in->window || !n->interactive || n->disabled)
         return false;
     if (!in->modal)
         return true;
@@ -320,7 +320,6 @@ static void ui_flags(ui_input *in, uint64_t id)
     if (n->hover != hover || n->pressed != pressed || n->focused != focused) {
         if (n->style.control.role == 3 && (n->hover != hover || n->pressed != pressed)) {
             ui_queue_paint(n);
-            ui_paint_dirty = true;
         }
         if (n->hover != hover && (hover ? UI_HOVER_ENTER : UI_HOVER_LEAVE)) {
             ui_actions = eng_reserve(ui_actions, &ui_action_capacity, ui_written + 1, sizeof(*ui_actions));
@@ -349,7 +348,9 @@ static void ui_focus(ui_input *in, uint64_t id, bool visible)
     if (in->focus != id) {
         ui_change(in, &in->key, 0);
         in->reveal = true;
-        ui_navigation_dirty = true;
+        eng_window *window = eng_find_window(in->window);
+        if (window)
+            window->ui_navigation = true;
         ui_pending = true;
     }
     in->visible = visible;
@@ -465,7 +466,7 @@ static void ui_index(ui_input *in, ui_node *n, float x, float y, bool visible)
 {
     ui_style *s = &n->style;
     n->window = in->window;
-    n->committed = ui_revision;
+    n->committed = in->revision;
     n->screen_x = x + n->box.x;
     n->screen_y = y + n->box.y;
     visible = visible && !s->appearance.visibility && s->appearance.opacity > 0;
@@ -521,7 +522,7 @@ static void ui_editor_commit(eng_window *, ui_input *);
 static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
 {
     if (!UI_CONTROL) {
-        ui_input snapshot = {.window = window->id};
+        ui_input snapshot = {.window = window->id, .revision = ++ui_revision};
         for (size_t i = 0; i < count; i++)
             ui_index(&snapshot, ui_nodes + roots[i], 0, 0, true);
         free(snapshot.order);
@@ -534,6 +535,7 @@ static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
     }
     ui_input *in = window->routing;
     in->window = window->id;
+    in->revision = ++ui_revision;
     in->hit_rebuild |= ui_snapshot_registration;
     uint64_t prior = in->modal;
     in->modal = in->count = in->overlay_count = 0;
@@ -819,6 +821,10 @@ static void ui_collect(SDL_Event *e)
         native = eng_windows[0].native;
     if (!native)
         return;
+    if (SDL_GetWindowRelativeMouseMode(native)
+        && (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_WHEEL
+            || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP))
+        return;
     eng_window *w = eng_find_native(SDL_GetWindowID(native));
     if (!w || !w->routing)
         return;
@@ -852,9 +858,14 @@ static eng_vec ui_vertex(uint32_t offset)
 // Reject the local unit box before visiting any triangles.
 static bool ui_blocks(eng_pose pose, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
 {
+    eng_vec offset = eng_sub3(eye,pose.position);
+    // Most instances are far from the ray. Reject the bounding sphere of the
+    // unit box before deriving a rotation.
+    float along = -eng_dot3(offset,ray), length = eng_dot3(ray,ray);
+    float outside = eng_dot3(offset,offset) - 0.2501f*eng_dot3(pose.scale,pose.scale);
+    if (outside > 0 && (along <= 0 || along*along < outside*length)) return false;
     float m[16];
     eng_rotation_matrix(pose.rotation,m);
-    eng_vec offset = eng_sub3(eye,pose.position);
     float size[] = {pose.scale.x,pose.scale.y,pose.scale.z};
     float origin[3], direction[3], start = near, end = limit;
     for (unsigned j = 0; j < 3; j++) {
@@ -940,12 +951,13 @@ static eng_window *ui_canvas_at(eng_window *w, float *x, float *y, uint64_t *dis
         eng_vec ray = {dx*m[0]+dy*m[4]-m[8],dx*m[1]+dy*m[5]-m[9],dx*m[2]+dy*m[6]-m[10]};
         eng_window *best = NULL;
         float depth = v->lens.far;
+        const eng_frustum frustum = eng_view_frustum(v);
         for (size_t j = 0; j < eng_panel_count; j++) {
             const eng_panel *p = eng_panels+j;
             if (!p->interactive || (w->canvas_capture && p->id+1 != w->captured_display)) continue;
             eng_window *canvas = eng_find_canvas(p->camera);
             eng_screen_rect rect;
-            if (!canvas || !canvas->routing || !canvas->canvas || !eng_panel_rect(p,v,canvas,&rect)) continue;
+            if (!canvas || !canvas->routing || !canvas->canvas || !eng_panel_rect(p,v,&frustum,canvas,&rect)) continue;
             eng_vec n = eng_cross(rect.right,rect.down);
             eng_vec rel = eng_sub3(rect.center,v->transform.position);
             float denom = eng_dot3(ray,n);

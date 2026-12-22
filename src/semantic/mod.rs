@@ -12,7 +12,7 @@ mod projection;
 mod query;
 mod world;
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use crate::ir::{self, *};
 use crate::source::{Diagnostic, Diagnostics, Source, Span};
@@ -118,7 +118,7 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
 // A dynamic caller makes the field dynamic, even when other calls are static.
 fn resolve_tween_targets(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics) {
     let engine = hir.engine.as_mut().unwrap();
-    let mut calls = HashMap::<_, Vec<ValueId>>::new();
+    let mut calls = HashMap::<_, Vec<ValueId>>::default();
     for value in &hir.values {
         if let Operation::Call(id, ref args) = value.operation
             && !args.is_empty()
@@ -187,7 +187,7 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
     let mut bindings = Vec::new();
     let tags: std::collections::HashSet<_> =
         ast.ui_bindings.iter().map(|(tag, _, _)| ids[tag]).collect();
-    let mut owners = HashMap::new();
+    let mut owners = HashMap::<_, Vec<DeclId>>::default();
     for (id, node) in ast.declarations() {
         if let Decl::Entity { .. } = node.kind {
             let range = &hir.declarations[id.index()].initial_entries;
@@ -195,7 +195,7 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
                 if let StaticKey::Component(tag) = entry.key
                     && tags.contains(&tag)
                 {
-                    owners.insert(tag, id);
+                    owners.entry(tag).or_default().push(id);
                 }
             }
         }
@@ -221,9 +221,9 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
             }
         }
     }
-    let mut destinations: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut destinations: HashMap<_, Vec<usize>> = HashMap::default();
     for (index, b) in bindings.iter().enumerate() {
-        if let Some(&owner) = owners.get(&b.tag) {
+        for &owner in owners.get(&b.tag).into_iter().flatten() {
             destinations
                 .entry((owner, b.component))
                 .or_default()
@@ -265,17 +265,18 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
                         ),
                     );
                 }
-                let owner = match source {
-                    EntityIdentity::Static(owner) => Some(owner),
+                let reads = match &source {
+                    EntityIdentity::Static(owner) => std::slice::from_ref(owner),
                     EntityIdentity::Row(_) => bindings
                         .get(index)
                         .and_then(|b| owners.get(&b.tag))
-                        .copied(),
-                    _ => None,
+                        .map_or(&[][..], Vec::as_slice),
+                    _ => &[],
                 };
-                if let Some(owner) = owner
-                    && let Some(sources) = destinations.get(&(owner, data))
-                {
+                for &owner in reads {
+                    let Some(sources) = destinations.get(&(owner, data)) else {
+                        continue;
+                    };
                     for &dependency in sources {
                         if access.fields.first().is_none_or(|f| {
                             bindings[dependency].field.is_none_or(|bound| *f == bound)
@@ -413,15 +414,15 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
     let mut checker = Checker {
         ast,
         source,
-        clip_paths: HashMap::new(),
+        clip_paths: HashMap::default(),
         clip_samples: 0,
         hir: Hir::default(),
         diagnostics: Diagnostics::default(),
         symbols: vec![None; ast.symbol_count()],
-        members: HashMap::new(),
+        members: HashMap::default(),
         pending_defaults: Vec::new(),
         projection_exprs: Vec::new(),
-        projection_names: HashMap::new(),
+        projection_names: HashMap::default(),
         projection_stack: Vec::new(),
         projection: None,
         visits: vec![Visit::New; count],
@@ -439,12 +440,13 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         has_constant_functions: false,
         runtime_defaults: Vec::new(),
         iterations: Vec::new(),
+        entry_values: HashMap::default(),
         active: Vec::new(),
         binary_stack: Vec::new(),
         cast_stack: Vec::new(),
-        operators: HashMap::new(),
-        overloads: HashMap::new(),
-        array_ids: HashMap::new(),
+        operators: HashMap::default(),
+        overloads: HashMap::default(),
+        array_ids: HashMap::default(),
         array_indices: Vec::new(),
         array_items: 0,
         parallel_depth: 0,
@@ -646,7 +648,7 @@ struct Scope {
 impl Scope {
     fn new(symbols: usize) -> Self {
         Self {
-            columns: HashMap::new(),
+            columns: HashMap::default(),
             names: vec![None; symbols],
             changes: Vec::new(),
             marks: Vec::new(),
@@ -730,6 +732,9 @@ checker! {
     runtime_defaults: Vec<FieldId>,
     /// Literals bound to a scene loop, with their slot and sign.
     iterations: Vec<(ValueId, u16, bool)>,
+    /// The value of each initial entry by component and expression. Scene
+    /// expansion shares the expressions of equal entries.
+    entry_values: HashMap<(DeclId, ExprId), ValueId>,
     active: Vec<DeclId>,
     binary_stack: Vec<BinaryFrame>,
     cast_stack: Vec<(Span, Name)>,

@@ -1,0 +1,81 @@
+DirectionalLight { rotation: {-51deg,58deg,0} intensity: 0.79 ambient: 0.63 shadows: true shadow_distance: 48 color: #fff4dc }
+Cube { position: {0,-0.065,0} scale: {ROOM_W,0.13,ROOM_D} color: #808184 }
+Cube { NoShadowCast position: {0,CEILING+0.07,0} scale: {ROOM_W,0.14,ROOM_D} color: #e0dfd6 }
+for s in [-1,1] {
+    Cube { position: {0,CEILING*0.5,s*ROOM_D*0.5} scale: {ROOM_W,CEILING,0.18} color: #dbd9cd }
+    Cube { position: {0,0.07,s*(ROOM_D*0.5-0.1)} scale: {ROOM_W,0.14,0.05} color: #6b6d6c }
+    Spatial { position: {s*ROOM_W*0.5,0,0}
+        Cube { position: {0,0.4,0} scale: {0.24,0.8,ROOM_D} color: #d3d1c7 }
+        Cube { position: {0,CEILING-0.26,0} scale: {0.24,0.52,ROOM_D} color: #d3d1c7 }
+        for i in 0..(ROWS*2+1) {
+            Cube { position: {0,1.9,ROOM_D*(i as f32/(ROWS*2) as f32-0.5)} scale: {0.18,2.4,0.079} color: #626866 }
+        }
+        Cube { position: {0,2.54,0} scale: {0.14,0.063,ROOM_D} color: #777e7e }
+        for i in 0..ROWS {
+            Cube { NoShadowCast position: {s*9, -4, bankZ(i)} scale: {5,9+rand01(i)*4,3.8} color: #a4b3b8 }
+        }
+    }
+}
+prefab Sign : Spatial {
+    for s in [-1,1] { Cube { position: {s*0.52,0.54,0} scale: {0.039,1.02,0.038} color: #343c42 } }
+    Cube { scale: {1.86,1.08,0.096} color: #202b34 }
+    for s in [-1,1] {
+        Cube { (CameraDisplay,totals): {interactive: false} position: {0,0,s*0.053}
+               rotation: {0,if s==1 { 0 } else { 180deg },0} scale: {1.78,1.001,0.01} }
+    }
+}
+totals : Camera3d {
+    CameraCanvas: {layers: 0}
+    CameraRoot { theme: UiDark background: #102331 padding: 46 gap: 25 justify: Center
+        Heading { value: "OPERATIONS     /     SERVICE DESK" size: 38 color: #90b8cc }
+        Separator {}
+        Text { value: bind "{openTotal}    Open" size: 94 weight: 750 }
+        Text { value: bind "{closedTotal}    Resolved" size: 78 color: #7de1bd }
+        Text { value: bind statusLine size: 48 }
+    }
+}
+for r in 0..ROWS {
+    Cube { NoShadowCast position: {0,CEILING-0.113,bankZ(r)} scale: {ROOM_W,0.225,0.32} color: #c9c8bf }
+    for c in 0..COLUMNS {
+        Spatial { position: {bankX(c),0,bankZ(r)}
+            for side in [-1,1] {
+                Cube { NoShadowCast position: {side*BAY*0.23,CEILING-0.034,1.5} scale: {2.35,0.066,0.57} color: #faf9ed }
+                Cube { NoShadowCast position: {side*BAY*0.23,CEILING-0.069,1.5} scale: {2.24,0.012,0.47} color: #ffffff }
+                PointLight { position: {side*BAY*0.23,CEILING-0.22,1.5} intensity: 0.64 range: 4.1 color: #fff9ee }
+            }
+            if r%2==1 {
+                Cube { position: {PILLAR,CEILING*0.5,0} scale: {0.44,CEILING,0.44} color: #d6d3c7 }
+                Plant { position: {PILLAR,0,0.65} scale: 1.65 }
+            }
+            if r%3==1 { Sign { position: {0,CEILING-0.84,0} } }
+        }
+    }
+}
+for i in 0..(COLUMNS*8) {
+    Cube { NoShadowCast position: {ROOM_W*(i as f32/(COLUMNS*8) as f32-0.5),CEILING-0.009,0}
+           scale: {0.015,0.016,ROOM_D} color: #bdbeb8 }
+}
+prefab Meeting : Spatial {
+    Cube { position: {0,0.732,0} scale: {4.15,0.075,1.29} color: #b18f6d }
+    for s in [-1,1] {
+        Cube { position: {s*1.58,0.35,0} scale: {0.17,0.7,1} color: #484b4a }
+        for j in 0..4 {
+            Chair(n: j) { position: {j as f32-1.5,0,s*0.986} rotation: {0,if s==1 { 0 } else { 180deg },0} }
+        }
+    }
+    Cube { position: {0,1.68,-MEET*0.5+0.14} scale: {3,1.42,0.086} color: #f6f5ea }
+    Cube { position: {BAY*0.5,CEILING*0.5,0} scale: {0.15,CEILING,MEET} color: #c6c7c1 }
+    Spatial { position: {0,0,MEET*0.5}
+        for j in 0..9 {
+            Cube { position: {(j as f32/8-0.5)*BAY,CEILING*0.5,0} scale: {0.068,CEILING,0.071} color: #4a5357 }
+        }
+        Cube { position: {0,CEILING-0.26,0} scale: {BAY,0.52,0.16} color: #dbd9cd }
+        for y in [0.07,1.09,1.19,2.93] {
+            Cube { position: {-BAY*0.0625,y,0} scale: {BAY*0.875,0.05,0.045} color: #a0afb1 }
+        }
+        Cube { position: {BAY*0.365,1.18,0.08} scale: {0.032,0.46,0.05} color: #424a4c }
+    }
+    Plant { position: {-3.4,0,-1.47} scale: 2.2 }
+    PointLight { position: {0,3,0} range: 4.6 intensity: 1.15 }
+}
+for c in 0..COLUMNS { Meeting { position: {bankX(c),0,(MEET-ROOM_D)*0.5} } }

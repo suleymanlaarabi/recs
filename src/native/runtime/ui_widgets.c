@@ -452,7 +452,7 @@ static void ui_widget_popup(ui_input *input, ui_node *popup, ui_node *trigger, b
 static void ui_widget_commit(ui_input *input)
 {
     ui_node *popup = ui_owner(input->popup);
-    if (!popup || !popup->widget_open || popup->committed != ui_revision ||
+    if (!popup || !popup->widget_open || popup->committed != input->revision ||
         !ui_eligible(input, ui_owner(input->popup_trigger))) {
         if (popup && popup->widget_open) {
             popup->widget_open = false;

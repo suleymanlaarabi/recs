@@ -400,43 +400,83 @@ impl Gen<'_> {
         if bindings.is_empty() || bindings.iter().any(|b| b.span == span) {
             return;
         }
-        let record = self.rty(Type::Record(data));
-        let size = self.size_of(record);
-        let message = "write conflicts with a bound UI property";
-        let tables = &module.world.tables;
+        let tags: Vec<_> = bindings.iter().map(|b| b.tag).collect();
+        let name = match field {
+            Some(field) => format!("recs_bound_store_{}_{}", data.index(), field.index()),
+            None => format!("recs_bound_store_{}", data.index()),
+        };
+        if self.services.bound_checks.insert(name.clone()) {
+            self.define_bound_store(&name, data, &tags);
+        }
         let at = self.addr(address);
         let at = self.cast(at, U64);
-        let count = if module.commands.creates_tables() {
-            self.get("recs_table_count")
-        } else {
-            self.u32(tables.len() as u64)
-        };
-        self.range(U32, self.u32(0), count, |g, bi| {
-            let all = g.var("recs_tables");
-            let table = g.load(g.elem(all, bi));
-            let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
-            let present = g.ne(key, g.u32(u32::MAX.into()));
-            g.if_(present, |g| {
-                let entries = g.load(g.arrow(table, "entries"));
-                let entry = g.index(entries, key);
-                let base = g.load(g.member(entry, "base"));
-                let base = g.cast(base, U64);
-                let offset = g.sub(at, base);
-                let rows = g.load(g.arrow(table, "count"));
-                let rows = g.cast(rows, U64);
-                let bytes = g.mul(rows, g.u64(size));
-                let inside = g.lt(offset, bytes);
-                g.if_(inside, |g| {
-                    for binding in &bindings {
-                        let key = g.call(
-                            "recs_key_index",
-                            &[table, g.u32(binding.tag.index() as u64)],
-                        );
-                        let has = g.ne(key, g.u32(u32::MAX.into()));
-                        g.fail_if(has, "R018", message, span);
-                    }
+        let bound = self.call(&name, &[at]);
+        self.fail_if(
+            bound,
+            "R018",
+            "write conflicts with a bound UI property",
+            span,
+        );
+    }
+
+    /// Whether an address lies in a `data` column of a table with a bound row.
+    /// Only the initial tables that hold a tag and the tables created at
+    /// runtime are searched.
+    fn define_bound_store(&mut self, name: &str, data: DeclId, tags: &[DeclId]) {
+        let module = self.module;
+        let record = self.rty(Type::Record(data));
+        let size = self.size_of(record);
+        let tables = &module.world.tables;
+        let bound: Vec<u32> = (0..tables.len())
+            .filter(|&i| tables[i].contains(data) && tags.iter().any(|&t| tables[i].contains(t)))
+            .map(|i| i as u32)
+            .collect();
+        self.func(name, BOOL, &[U64], attr::NOINLINE);
+        self.define(name, |g, [at]| {
+            let search = |g: &mut Self, table: V, created: bool| {
+                let key = g.call("recs_key_index", &[table, g.u32(data.index() as u64)]);
+                let present = g.ne(key, g.u32(u32::MAX.into()));
+                g.if_(present, |g| {
+                    let entries = g.load(g.arrow(table, "entries"));
+                    let entry = g.index(entries, key);
+                    let base = g.load(g.member(entry, "base"));
+                    let base = g.cast(base, U64);
+                    let offset = g.sub(at, base);
+                    let rows = g.load(g.arrow(table, "count"));
+                    let rows = g.cast(rows, U64);
+                    let bytes = g.mul(rows, g.u64(size));
+                    let inside = g.lt(offset, bytes);
+                    g.if_(inside, |g| {
+                        if !created {
+                            g.ret(Some(g.bool(true)));
+                            return;
+                        }
+                        for tag in tags {
+                            let key = g.call("recs_key_index", &[table, g.u32(tag.index() as u64)]);
+                            let has = g.ne(key, g.u32(u32::MAX.into()));
+                            g.if_(has, |g| g.ret(Some(g.bool(true))));
+                        }
+                        g.ret(Some(g.bool(false)));
+                    });
                 });
-            });
+            };
+            if !bound.is_empty() {
+                let bytes: Vec<u8> = bound.iter().flat_map(|i| i.to_le_bytes()).collect();
+                let list = g.table_global(&format!("{name}_tables"), U32, &bytes, true);
+                g.range(U32, g.u32(0), g.u32(bound.len() as u64), |g, i| {
+                    let table = g.load(g.elem(list, i));
+                    let table = g.table_at(table);
+                    search(g, table, false);
+                });
+            }
+            if module.commands.creates_tables() {
+                let count = g.get("recs_table_count");
+                g.range(U32, g.u32(tables.len() as u64), count, |g, i| {
+                    let table = g.table_at(i);
+                    search(g, table, true);
+                });
+            }
+            g.ret(Some(g.bool(false)));
         });
     }
 

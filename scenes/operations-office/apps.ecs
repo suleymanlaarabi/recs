@@ -1,0 +1,349 @@
+use "./present.ecs";
+const OfficeType = UiTypography {body_size: 18,body_line_height: 24};
+const OfficeMetrics = UiMetrics {panel_radius: 10,control_radius: 6,focus_width: 3,focus_offset: 0};
+const Daylight = ui_theme(UiPalette {
+    #f2f6fc, #ffffff, #e4ecf7, #b7c8df, #142945, #435b78, #175ac4, #ffffff, #1674d8,
+    #d1f4e7, #075e49, #ffedc5, #733c08, #be344b, #ffffff
+}, OfficeType, OfficeMetrics);
+const Midnight = ui_theme(UiPalette {
+    #101b2c, #182940, #243b55, #405a74, #f3f8ff, #bacde5, #61d9c4, #052b32, #92e4ff,
+    #164c4a, #a4ffdf, #76521b, #fff5da, #ae3855, #ffffff
+}, OfficeType, OfficeMetrics);
+
+prefab Readout(d: entity, key: FieldId, i: u32) : Text {
+    (AtDesk,d) FieldRef: {d,key,i} size: 18
+}
+prefab Pick(d: entity, key: FieldId, i: u32) : Button {
+    (AtDesk,d) FieldRef: {d,key,i}
+    variant: Quiet text_align: Start height: 40 shrink: 0 padding: {5,10} size: 18 ellipsis: true
+    checked { background: #215bc4 color: #ffffff }
+    hover { background: #b7e5ff color: #082c50 }
+    pressed { background: #123b81 color: #ffffff }
+    focus_visible { outline: #f59d29 }
+}
+prefab Entry(d: entity) : TextInput {
+    (AtDesk,d) FieldRef: {d,FieldId.Editor} grow: 1 height: 44 size: 19 border: {1,#7894b4}
+    hover { outline: #369de2 }
+    focus_visible { outline: #f59d29 }
+}
+prefab Glyph(symbol: IconName) : Icon {
+    name: symbol size: 23 width: 26 height: 26 shrink: 0
+}
+prefab Tool(d: entity, key: FieldId, i: u32, symbol: IconName, caption: string) : IconButton {
+    (AtDesk,d) FieldRef: {d,key,i}
+    icon: symbol accessible_name: caption size: 22 width: 44 height: 44
+    hover { background: #b7e5ff color: #082c50 }
+    focus_visible { outline: #f59d29 }
+}
+prefab Frame(d: entity, title: string, icon: IconName) : Column {
+    width: 100% height: 100% gap: 14 padding: 18
+    Row { height: 60 shrink: 0 align: Center gap: 13 background: #152942 radius: 12 padding: {8,16}
+        Glyph(symbol: icon) { color: #67dfcf size: 26 }
+        Heading { value: title color: #ffffff size: 23 weight: 750 }
+        Node { grow: 1 }
+        Readout(d: d,key: FieldId.Notice,i: 0) { size: 15 color: #a4d5ef max_lines: 1 ellipsis: true }
+        Glyph(symbol: UserRound) { color: #67dfcf size: 19 }
+        Readout(d: d,key: FieldId.Identity,i: 0) { color: #ffffff size: 15 }
+    }
+    slot children
+}
+prefab Caption(symbol: IconName, title: string) : Row {
+    gap: 10 align: Center height: 34
+    Glyph(symbol: symbol) {}
+    Text { value: title weight: 700 size: 19 }
+}
+prefab Composer(d: entity, symbol: IconName, caption: string) : Row {
+    gap: 10 align: Center
+    Entry(d: d) {}
+    Tool(d: d,key: FieldId.Submit,i: 0,symbol: symbol,caption: caption) { variant: Primary }
+}
+prefab Tickets(d: entity) : Frame(d: d,title: "Service desk",icon: TicketCheck) {
+    Row { gap: 12 align: Center
+        Glyph(symbol: Search) {}
+        Entry(d: d) {}
+        Text { value: "ID, subject, owner or priority" tone: Muted size: 16 }
+    }
+    Row { gap: 16 grow: 1
+        Panel { width: 526 padding: 8 gap: 2
+            for i in 0..8 { Pick(d: d,key: FieldId.Ticket,i: i) { height: 42 size: 17 } }
+        }
+        Panel { grow: 1 gap: 12 padding: 18
+            Readout(d: d,key: FieldId.Details,i: 0) { weight: 700 size: 20 line_height: 30 grow: 1 }
+            Row { align: Center gap: 10
+                Glyph(symbol: UserRound) {}
+                Pick(d: d,key: FieldId.Assign,i: 0) { variant: Secondary grow: 1 }
+            }
+            Row { align: Center gap: 10
+                Glyph(symbol: ArrowUp) {}
+                Pick(d: d,key: FieldId.Priority,i: 0) { variant: Secondary grow: 1 }
+            }
+            Pick(d: d,key: FieldId.Resolve,i: 0) { variant: Primary label: "Resolve request" text_align: Center }
+        }
+    }
+}
+prefab Chart(d: entity, key: FieldId) : Column {
+    gap: 6
+    for i in 0..8 {
+        Row { (AtDesk,d) ChartRow: {i} gap: 12 height: 30 align: Center
+            Readout(d: d,key: key,i: i) { width: 165 size: 16 }
+            Progress { (AtDesk,d) FieldRef: {d,key,i} grow: 1 height: 16 max: 100 }
+        }
+    }
+}
+prefab Dashboard(d: entity) : Frame(d: d,title: "Queue health",icon: ChartColumn) {
+    Row { gap: 8 align: Center
+        Readout(d: d,key: FieldId.Stats,i: 0) { size: 22 weight: 700 grow: 1 }
+        Pick(d: d,key: FieldId.Range,i: 0) { label: "Backlog" }
+        Pick(d: d,key: FieldId.Range,i: 1) { label: "By priority" }
+    }
+    Panel { padding: 14 Chart(d: d,key: FieldId.Sample) {} }
+    Row { gap: 12 align: Center
+        Glyph(symbol: IconName.Inbox) {}
+        Text { value: bind "{openTotal} open" weight: 700 }
+        Glyph(symbol: Check) {}
+        Text { value: bind "{closedTotal} resolved" weight: 700 }
+        Text { value: "Across all desks" tone: Muted }
+    }
+}
+prefab Chat(d: entity) : Frame(d: d,title: "Team messages",icon: MessagesSquare) {
+    Row { gap: 16 grow: 1 min_height: 0
+        Panel { width: 218 gap: 8 padding: 12
+            Caption(symbol: MessagesSquare,title: "Channels") {}
+            for i in 0..3 { Pick(d: d,key: FieldId.Channel,i: i) {} }
+        }
+        Panel { grow: 1 gap: 14 padding: 16
+            Scroll { grow: 1 min_height: 0
+                Column { gap: 18 width: 100% shrink: 0
+                    Column { background: #193e68 padding: 16 radius: 12 gap: 8
+                        Row { gap: 10 align: Center
+                            Glyph(symbol: UserRound) { color: #67dfcf }
+                            Readout(d: d,key: FieldId.Transcript,i: 0) { weight: 700 color: #a4ffdf }
+                        }
+                        Readout(d: d,key: FieldId.Transcript,i: 1) { color: #ffffff line_height: 26 }
+                    }
+                    Readout(d: d,key: FieldId.Transcript,i: 2) { line_height: 26 }
+                }
+            }
+            Composer(d: d,symbol: Send,caption: "Send") {}
+        }
+    }
+}
+prefab Board(d: entity) : Frame(d: d,title: "Sprint board",icon: Columns3) {
+    Row { gap: 15 grow: 1
+        for col in 0..3 {
+            Panel { width: 298 gap: 10 padding: 12
+                Node { height: 5 radius: 3 background: if col == 0 { #8f9cf5 } else { if col == 1 { #f8b353 } else { #32c69a } } }
+                Caption(symbol: if col == 0 { IconName.Inbox } else { if col == 1 { Clock } else { Check } },
+                        title: if col == 0 { "To do" } else { if col == 1 { "In progress" } else { "Done" } }) {}
+                for i in 0..6 { Pick(d: d,key: FieldId.Task,i: col*6+i) { height: 48 variant: Secondary } }
+            }
+        }
+    }
+    Text { value: "Click to advance or reopen a task" tone: Muted size: 16 }
+}
+prefab Mail(d: entity) : Frame(d: d,title: "Invitations",icon: IconName.Mail) {
+    Row { gap: 12 align: Center
+        Glyph(symbol: IconName.Inbox) {}
+        Pick(d: d,key: FieldId.Folder,i: 0) { label: "Inbox" }
+        Glyph(symbol: Archive) {}
+        Pick(d: d,key: FieldId.Folder,i: 1) { label: "Archive" }
+    }
+    Row { gap: 16 grow: 1
+        Panel { width: 412 padding: 10 gap: 4
+            for i in 0..7 { Pick(d: d,key: FieldId.Letter,i: i) { height: 46 } }
+        }
+        Panel { grow: 1 padding: 22 gap: 12
+            Readout(d: d,key: FieldId.Subject,i: 0) { size: 26 weight: 750 }
+            Row { align: Center gap: 10
+                Glyph(symbol: UserRound) {}
+                Readout(d: d,key: FieldId.Sender,i: 0) { tone: Muted }
+            }
+            Separator {}
+            Row { align: Center gap: 10
+                Glyph(symbol: CalendarDays) {}
+                Readout(d: d,key: FieldId.Meeting,i: 0) { weight: 700 }
+                Glyph(symbol: MapPin) {}
+                Text { value: "Room B" }
+            }
+            Readout(d: d,key: FieldId.Body,i: 0) { grow: 1 }
+            Pick(d: d,key: FieldId.Accept,i: 0) { variant: Primary height: 48 text_align: Center }
+        }
+    }
+}
+prefab Calendar(d: entity) : Frame(d: d,title: "Calendar",icon: CalendarDays) {
+    Row { gap: 10 align: Center
+        Readout(d: d,key: FieldId.Agenda,i: 0) { grow: 1 size: 23 weight: 700 }
+        Tool(d: d,key: FieldId.ShiftDay,i: 0,symbol: ChevronLeft,caption: "Previous week") {}
+        Tool(d: d,key: FieldId.ShiftDay,i: 1,symbol: ChevronRight,caption: "Next week") {}
+    }
+    Row { gap: 7
+        for i in 0..7 { Pick(d: d,key: FieldId.Day,i: i) { variant: Secondary width: 126 height: 60 text_align: Center } }
+    }
+    for i in 0..3 {
+        Panel { padding: 12 height: 84
+            Row { gap: 16 align: Center grow: 1
+                Node { width: 6 height: 48 radius: 3 background: if i == 0 { #6e9eff } else { if i == 1 { #2bc8ac } else { #eeaa51 } } }
+                Text { value: if i == 0 { "09:00" } else { if i == 1 { "14:00" } else { "16:30" } } weight: 700 width: 86 }
+                Glyph(symbol: if i == 1 { MapPin } else { UserRound }) {}
+                Readout(d: d,key: FieldId.Agenda,i: i+1) { grow: 1 }
+                if i == 1 { Tool(d: d,key: FieldId.Cancel,i: 0,symbol: Trash,caption: "Remove review") {} }
+            }
+        }
+    }
+}
+prefab Sheet(d: entity) : Frame(d: d,title: "Ledger",icon: FileSpreadsheet) {
+    Row { align: Center gap: 8
+        Readout(d: d,key: FieldId.Formula,i: 0) { grow: 1 weight: 700 }
+        for i in 0..3 { Pick(d: d,key: FieldId.Page,i: i) { width: 52 text_align: Center variant: Secondary } }
+    }
+    Column { gap: 0
+        Row { height: 40 background: #263f60
+            for label in ["Item","Units","Rate ($)","Total ($)"] {
+                Text { value: label width: 231 weight: 700 padding: {7,12} color: #ffffff }
+            }
+        }
+        for r in 0..8 {
+            Row { gap: 0
+                for c in 0..4 {
+                    Pick(d: d,key: FieldId.Cell,i: r*4+c) { width: 231 height: 41 radius: 0 padding: {5,12} border: {1,#7990ad48} }
+                }
+            }
+        }
+    }
+}
+prefab Files(d: entity) : Frame(d: d,title: "Shared drive",icon: FolderOpen) {
+    Row { gap: 16 grow: 1
+        Panel { width: 250 padding: 16 gap: 14
+            Text { value: "Folders" weight: 700 }
+            for i in 0..3 {
+                Row { gap: 10 align: Center
+                    Glyph(symbol: FolderOpen) { color: #e7a736 }
+                    Pick(d: d,key: FieldId.Directory,i: i) { grow: 1 }
+                }
+            }
+        }
+        Column { grow: 1 gap: 12
+            Readout(d: d,key: FieldId.Path,i: 0) { weight: 700 size: 22 }
+            for i in 0..3 {
+                Panel { padding: 16
+                    Row { gap: 14 align: Center
+                        Glyph(symbol: FileSpreadsheet) { color: #20b28c }
+                        Pick(d: d,key: FieldId.File,i: i) { height: 60 grow: 1 }
+                        Text { value: "24 rows" tone: Muted size: 16 }
+                    }
+                }
+            }
+            Text { value: "Open a workbook in Ledger" tone: Muted size: 16 }
+        }
+    }
+}
+prefab Shell(d: entity) : Frame(d: d,title: "Terminal",icon: Terminal) {
+    Scroll { grow: 1 min_height: 0 background: #10202b radius: 10 padding: 16
+        Readout(d: d,key: FieldId.Output,i: 0) { color: #a7efce family: "monospace" width: 100% shrink: 0 }
+    }
+    Row { gap: 10 align: Center
+        for i in 0..3 { Pick(d: d,key: FieldId.Quick,i: i) { variant: Secondary } }
+        Node { grow: 1 }
+        Tool(d: d,key: FieldId.Reuse,i: 0,symbol: RotateCcw,caption: "Recall command") {}
+        Tool(d: d,key: FieldId.Quick,i: 3,symbol: Trash,caption: "Clear history") {}
+    }
+    Composer(d: d,symbol: ChevronRight,caption: "Run") {}
+}
+prefab Monitor(d: entity) : Frame(d: d,title: "System monitor",icon: Activity) {
+    Row { gap: 15
+        for i in 0..3 { Pick(d: d,key: FieldId.Metric,i: i) { width: 298 height: 58 text_align: Center variant: Secondary } }
+    }
+    Panel { padding: 14 Chart(d: d,key: FieldId.Reading) {} }
+    Text { value: bind statusLine tone: Muted }
+}
+prefab Dispatch(d: entity) : Frame(d: d,title: "Dispatch",icon: Package) {
+    Row { gap: 16 grow: 1
+        Panel { width: 414 padding: 18 gap: 14
+            Caption(symbol: IconName.Inbox,title: "Shipments") {}
+            for i in 0..4 {
+                Row { gap: 12 align: Center
+                    Glyph(symbol: Package) { color: #e4a344 }
+                    Pick(d: d,key: FieldId.Shipment,i: i) { grow: 1 height: 68 variant: Secondary }
+                }
+            }
+        }
+        Panel { grow: 1 padding: 20 gap: 12
+            Caption(symbol: MapPin,title: "Destination") {}
+            Readout(d: d,key: FieldId.Destination,i: 0) { size: 22 weight: 700 }
+            Separator {}
+            Caption(symbol: Truck,title: "Assign a van") {}
+            for i in 0..3 { Pick(d: d,key: FieldId.Vehicle,i: i) { variant: Secondary height: 45 } }
+            Node { grow: 1 }
+            Pick(d: d,key: FieldId.Depart,i: 0) { variant: Primary text_align: Center height: 48 }
+        }
+    }
+}
+prefab Fleet(d: entity) : Frame(d: d,title: "Fleet tracker",icon: Route) {
+    Row { align: Center gap: 12
+        Glyph(symbol: Check) {}
+        Readout(d: d,key: FieldId.Delivered,i: 0) { weight: 700 grow: 1 }
+        Glyph(symbol: RotateCcw) {}
+        Text { value: "Return to dock" tone: Muted }
+    }
+    for i in 0..3 {
+        Panel { padding: 16 gap: 14 height: 114
+            Row { align: Center gap: 12
+                Glyph(symbol: Truck) { color: #429eee }
+                Readout(d: d,key: FieldId.Trip,i: i) { weight: 700 grow: 1 }
+                Tool(d: d,key: FieldId.Hold,i: i,symbol: CirclePause,caption: "Pause or resume") {}
+                Tool(d: d,key: FieldId.Recall,i: i,symbol: RotateCcw,caption: "Return to dock") {}
+            }
+            Progress { (AtDesk,d) FieldRef: {d,FieldId.Trip,i} height: 15 }
+        }
+    }
+}
+prefab Climate(d: entity) : Frame(d: d,title: "Building controls",icon: Building) {
+    Row { gap: 16 grow: 1
+        Panel { padding: 18 width: 352 gap: 14
+            Caption(symbol: MapPin,title: "Zones") {}
+            for i in 0..4 {
+                Pick(d: d,key: FieldId.Room,i: i) { height: 68 variant: Secondary }
+            }
+        }
+        Panel { padding: 22 gap: 18 grow: 1
+            Caption(symbol: Thermometer,title: "Set temperature") {}
+            Row { align: Center gap: 18
+                Tool(d: d,key: FieldId.Adjust,i: 0,symbol: Minus,caption: "Cooler") {}
+                Readout(d: d,key: FieldId.Temp,i: 0) { size: 44 line_height: 62 weight: 750 grow: 1 text_align: Center }
+                Tool(d: d,key: FieldId.Adjust,i: 1,symbol: Plus,caption: "Warmer") {}
+            }
+            Readout(d: d,key: FieldId.Temp,i: 1) { tone: Muted text_align: Center }
+            Separator {}
+            Row { align: Center gap: 12
+                Glyph(symbol: Wind) {}
+                Pick(d: d,key: FieldId.Air,i: 0) { variant: Secondary grow: 1 height: 58 }
+            }
+            Row { align: Center gap: 12
+                Glyph(symbol: Lightbulb) {}
+                Pick(d: d,key: FieldId.Lighting,i: 0) { variant: Secondary grow: 1 height: 58 }
+            }
+        }
+    }
+}
+prefab Power(d: entity) : Frame(d: d,title: "Energy",icon: Zap) {
+    Row { gap: 16 align: Center
+        Readout(d: d,key: FieldId.TotalPower,i: 0) { weight: 750 size: 31 line_height: 44 grow: 1 }
+        Text { value: "Eco limits cooling to 24 °C" tone: Muted }
+        Pick(d: d,key: FieldId.Eco,i: 0) { variant: Secondary height: 48 width: 130 text_align: Center }
+    }
+    Panel { padding: 18 gap: 14
+        for i in 0..4 {
+            Row { height: 48 align: Center gap: 14
+                Text { value: bind roomName(i) width: 170 weight: 700 }
+                Progress { (AtDesk,d) FieldRef: {d,FieldId.Watts,i} max: 1220 height: 20 grow: 1 }
+                Readout(d: d,key: FieldId.Watts,i: i) { width: 110 }
+            }
+        }
+    }
+    Row { align: Center gap: 12
+        Glyph(symbol: Lightbulb) {}
+        Text { value: "All zones" grow: 1 }
+        Pick(d: d,key: FieldId.AllLights,i: 0) { label: "Lights off" variant: Secondary }
+        Pick(d: d,key: FieldId.AllLights,i: 1) { label: "Lights on" variant: Secondary }
+    }
+}

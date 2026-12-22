@@ -38,6 +38,7 @@ static PangoRectangle ui_caret(ui_node *n)
 }
 static void ui_editor_commit(eng_window *w, ui_input *in)
 {
+    eng_window *owner = w;
     in->editor_dirty = false;
     if (!w->native) {
         for (size_t i = 0; i < eng_window_count; i++)
@@ -51,7 +52,7 @@ static void ui_editor_commit(eng_window *w, ui_input *in)
             old->editor->active = false;
             g_clear_pointer(&old->editor->preedit, g_free);
             ui_queue_paint(old);
-            ui_pending = ui_paint_dirty = true;
+            ui_pending = true;
         }
         if (in->editor && w->native) {
             SDL_ClearComposition(w->native);
@@ -60,7 +61,7 @@ static void ui_editor_commit(eng_window *w, ui_input *in)
         in->editor = token;
         if (w->native && token)
             SDL_StartTextInput(w->native);
-        ui_paint_dirty = true;
+        owner->ui_paint = true;
     }
     if (!token)
         return;
@@ -125,7 +126,7 @@ static void ui_edit_invalidate(ui_node *n)
     if (ui_dispatch_window)
         ui_dispatch_window->editor_dirty = true;
     ui_queue_paint(n);
-    ui_pending = ui_paint_dirty = true;
+    ui_pending = true;
 }
 static bool ui_editor_input(ui_node *n, ui_action a)
 {
@@ -246,10 +247,10 @@ ENG_API bool ui_default(void)
     ui_requested_widget = (ui_widget_request){0};
     if (UI_WIDGETS) {
     ui_input *input = ui_dispatch_window;
-    if (!input && a.request && n && n->committed == ui_revision) {
-        eng_window *window = eng_find_window(n->window);
-        input = window ? window->routing : NULL;
-        if (input && !ui_eligible(input, n))
+    eng_window *window = !input && a.request && n ? ui_committed_window(n) : NULL;
+    if (window && window->routing && n->committed == window->routing->revision) {
+        input = window->routing;
+        if (!ui_eligible(input, n))
             return false;
     }
     if (ui_widget_default(input, n, a))

@@ -15,7 +15,7 @@ pub(in crate::semantic) fn bake_spawns(checker: &mut Checker<'_, '_>) {
         evaluator.mode = Mode::Spawn;
         evaluator.frames.push(Frame {
             call: checker.hir.flows[root.index()].span,
-            locals: HashMap::new(),
+            locals: HashMap::default(),
         });
         let recipes = evaluator.spawn_sequence(checker, root, domains);
         if let Some(recipes) = recipes.filter(|_| checker.diagnostics.is_empty()) {

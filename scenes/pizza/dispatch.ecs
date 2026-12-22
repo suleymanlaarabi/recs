@@ -1,0 +1,115 @@
+// The same index controls the recipe, physical line, stock and pickup prompt.
+// Zero means no automated order in hand.
+const EMPTY_RACK: [i32; 4] = [0,0,0,0];
+const UNLOCK = [0,1,2,6];
+const PAINT = [#ffffff,#179967,#d32939,#8644c2];
+const LANE: [f32; 4] = [0.0,-5.73,-3.98,-2.23];
+const PASS_X: f32 = 7.85;
+inline const fn capacity(tier: i32) -> i32 { return if tier >= 3 { 5 } else { 3 }; }
+inline const fn outletPoint(kind: i32) -> Vec2 { return Vec2 {PASS_X,LANE[kind]}; }
+inline const fn recipeLine(recipe: Recipe) -> i32 { return (recipe as i32)+1; }
+inline const fn onMenu(b: Branch) -> bool { return b.tier >= UNLOCK[recipeLine(b.recipe)]; }
+
+struct Sample(kind: i32)
+struct StockLight(kind: i32, count: i32)
+tag SelectedStand()
+
+// The crest is visible from across the kitchen even when the stand is empty.
+const CRESTS = [[17,27,21,17,17],[30,17,30,16,16],[21,31,31,14,14]];
+prefab Crest(const kind: i32) : Spatial {
+    if kind == 1 {
+        Cylinder { rotation: {90deg,0,0} scale: {0.98,0.11,0.98} color: MILK }
+        Cylinder { position: {0,0,0.066} rotation: {90deg,0,0} scale: {0.89,0.055,0.89} color: JADE }
+    } else {
+        Cube { rotation: {0,0,if kind == 2 { 0deg } else { 45deg }} scale: {0.92,0.92,0.11} color: if kind == 2 { MILK } else { #ffc642 } }
+        Cube { position: {0,0,0.065} rotation: {0,0,if kind == 2 { 0deg } else { 45deg }} scale: {0.83,0.83,0.062} color: PAINT[kind] }
+    }
+    for i in 0..5 {
+        for j in 0..5 {
+            if CRESTS[kind-1][i] & (1 << j) != 0 {
+                Cube { position: {0.21-j*0.105,0.21-i*0.105,0.11} scale: {0.104,0.104,0.043} color: if kind == 3 { #ffe57e } else { MILK } }
+            }
+        }
+    }
+}
+
+prefab PickupStand(const kind: i32) : Spatial {
+    if kind == 1 {
+        Cylinder { position: {0,0.105,0} scale: {1.38,0.16,1.38} color: JADE }
+        Cylinder { position: {0,0.54,0} scale: {1.09,0.82,1.09} color: #128359 }
+        for y in [0.23,0.77] {
+            Cylinder { position: {0,y,0} scale: {1.13,0.064,1.13} color: MILK }
+        }
+        for i in 0..8 {
+            Spatial { rotation: {0,i*45deg,0}
+                for s in [-1,1] {
+                    Sphere { position: {s*0.078,0.51,0.543} rotation: {0,0,-36deg*s} scale: {0.14,0.32,0.072} color: #a4da5c }
+                }
+            }
+        }
+        Cylinder { position: {0,0.97,0} scale: {1.39,0.13,1.39} color: #6bc878 }
+    } else if kind == 2 {
+        Cube { position: {0,0.53,0} scale: {1.2,0.91,1.44} color: #a8192c }
+        Cube { position: {0,0.14,0} scale: {1.27,0.18,1.49} color: STEEL }
+        for j in 0..8 {
+            for i in 0..2 {
+                Cube { position: {0.609,0.385+i*0.17,j*0.17-0.595} scale: {0.052,0.17,0.17}
+                    color: if (i+j)%2 == 0 { MILK } else { #fc3946 } }
+            }
+        }
+        Cube { position: {0,0.97,0} scale: {1.33,0.14,1.52} color: RED }
+    } else {
+        Cylinder { position: {0,0.55,0} scale: {1.13,0.88,1.13} color: PAINT[kind] }
+        for y in [0.14,0.97] {
+            Cylinder { position: {0,y,0} scale: {1.36,0.14,1.36} color: #ffc642 }
+        }
+        for j in 0..10 {
+            Spatial { rotation: {0,j*36deg,0}
+                Cube { position: {0,0.53,0.57} rotation: {0,0,45deg} scale: {0.19,0.19,0.06} color: #ffcd52 }
+            }
+        }
+    }
+    Cylinder { position: {0,1.057,0} scale: {1.18,0.05,1.18} color: STEEL }
+    Cylinder { position: {0,1.092,0} scale: {1.09,0.035,1.09} color: MILK }
+    Cube { position: {0.629,0.841,0} scale: {0.16,0.16,1.09} color: #223644 }
+    for s in [-1,1] {
+        Cube { position: {-0.41,1.58,s*0.661} scale: {0.073,1.51,0.079} color: STEEL }
+    }
+    Cube { position: {-0.41,2.273,0} scale: {0.39,0.13,1.46} color: PAINT[kind] }
+    Cube { position: {-0.39,2.19,0} scale: {0.28,0.045,1.2} color: #ffdc8a }
+    Crest(kind: kind) { position: {-0.378,2.706,0} rotation: {0,90deg,0} }
+}
+prefab ReadyPie(const kind: i32) : Spatial {
+    Sample: {kind}
+    Cylinder { scale: {1,0.082,1} color: #d9822f }
+    Cylinder { position: {0,0.047,0} scale: {0.88,0.027,0.88} color: #dc311b }
+    Cylinder { position: {0,0.069,0} scale: {0.8,0.023,0.8} color: #ffdb66 }
+    for i in 0..6 {
+        Spatial { rotation: {0,i*60deg,0}
+            if kind != 2 {
+                Sphere { position: {0,0.087,0.236} scale: {0.178,0.036,0.188} color: #fff3c9 }
+                Sphere { position: {0.064,0.109,0.21} rotation: {0,38deg,0} scale: {0.073,0.025,0.15} color: #23803e }
+            }
+            if kind != 1 {
+                Cylinder { position: {0.135,0.098,0.241} scale: {0.184,0.031,0.184} color: #b31b23 }
+            }
+        }
+    }
+}
+system ShowRack after LocalShop {
+    for s: Sample, &mut t: Transform3d, b: Branch of ChildOf {
+        t.scale = if b.bins[s.kind] > 0 { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+    for l: StockLight, &mut t: Transform3d, &mut c: Color, b: Branch of ChildOf {
+        let unlocked = b.tier >= UNLOCK[l.kind] && l.count < capacity(b.tier);
+        t.scale = if unlocked { Vec3 {0.04,0.079,0.136} } else { Vec3 {} };
+        t.position.z = LANE[l.kind] + (l.count - capacity(b.tier)/2) as f32 * 0.19;
+        c = if b.bins[l.kind] > l.count { #94ffb6 } else { #435364 };
+    }
+    for SelectedStand, &mut t: Transform3d, b: Branch of ChildOf {
+        let kind = recipeLine(b.recipe);
+        let show = onMenu(b) && (b.step == Task.Dough || b.step == Task.Order) && !b.automatic;
+        t.scale = if show { Vec3 {1,1,1} } else { Vec3 {} };
+        t.position = Vec3 {6.93,0.84,LANE[kind]};
+    }
+}

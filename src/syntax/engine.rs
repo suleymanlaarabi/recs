@@ -131,6 +131,7 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "height",
             "clear",
             "close_on_request",
+            "relative_mouse",
         ]
     } else if is("Water") {
         &[

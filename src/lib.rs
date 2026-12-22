@@ -1,3 +1,4 @@
+mod hash;
 pub mod source;
 pub mod syntax;
 

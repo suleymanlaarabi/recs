@@ -38,15 +38,18 @@ impl Dependents {
         self.slots[id.index()] = UNCHANGED;
         if varies {
             // A short circuit can select other operands in another instance.
-            // A user function needs call frames.
+            // Only constant functions have a compile-time value.
             self.unsupported |= match checker.get(id).operation {
                 Operation::ShortCircuit { .. } => true,
-                Operation::Call(function, _) => checker
-                    .hir
-                    .engine
-                    .as_ref()
-                    .and_then(|engine| engine.math(function))
-                    .is_none(),
+                Operation::Call(function, _) => {
+                    !checker.hir.declarations[function.index()].constant_function
+                        && checker
+                            .hir
+                            .engine
+                            .as_ref()
+                            .and_then(|engine| engine.math(function))
+                            .is_none()
+                }
                 _ => false,
             };
             self.slots[id.index()] = self.order.len() as u32;
@@ -246,6 +249,7 @@ impl Checker<'_, '_> {
         *budget = remaining;
         let marks = (self.hir.constants.len(), self.hir.constant_fields.len());
         let mut results = vec![None; needed.len()];
+        let mut calls = eval::Calls::new(0);
         let mut numbers: Vec<_> = set.ranges.iter().map(|&(start, _)| start).collect();
         let mut leaves = Vec::new();
         let mut valid = true;
@@ -260,18 +264,37 @@ impl Checker<'_, '_> {
                 self.hir.constants.push(literal);
             }
             for &index in order.iter().rev() {
-                results[index] = eval::compute(
-                    self,
-                    dependents.order[index],
-                    |_, child| match dependents.slots[child.index()] {
-                        UNCHANGED | UNKNOWN => evaluator.cached(child),
-                        slot => results[slot as usize],
-                    },
-                    |_, _| valid = false,
-                );
-                if !valid || results[index].is_none() {
+                let value = dependents.order[index];
+                let result = |child: ValueId| match dependents.slots[child.index()] {
+                    UNCHANGED | UNKNOWN => evaluator.cached(child),
+                    slot => results[slot as usize],
+                };
+                let output = match self.get(value).operation {
+                    Operation::Call(function, ref args)
+                        if self.hir.declarations[function.index()].constant_function =>
+                    {
+                        let args = args.start as usize..args.end as usize;
+                        let args = self.hir.operands[args].iter().map(|&arg| result(arg));
+                        match args.collect() {
+                            Some(args) => calls.call(self, value, args),
+                            None => return false,
+                        }
+                    }
+                    _ => eval::compute(
+                        self,
+                        value,
+                        |_, child| result(child),
+                        |_, _| valid = false,
+                    ),
+                };
+                // The full expansion reports the failing instance.
+                if output.is_none() {
+                    self.diagnostics = Diagnostics::default();
+                }
+                if !valid || output.is_none() {
                     return false;
                 }
+                results[index] = output;
             }
             for &(column, slot) in &pending {
                 let output = &mut columns[column];

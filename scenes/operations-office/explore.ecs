@@ -1,0 +1,133 @@
+const WALK = "WASD    Walk      Shift    Sprint      Esc    Cursor";
+mut hint = WALK;
+mut captured = true;
+mut yaw: f32 = -25deg;
+mut pitch: f32 = -12deg;
+mut seated = false;
+mut saved = Transform3d {};
+
+mut released = true;
+fn route_ui(record: &UiDispatch) -> UiResponse {
+    if record.stage == UiStage.Target {
+        if !released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
+            if let &field = record.target[FieldRef] {
+                if field.kind == FieldId.Editor {
+                    emit DeskAction(field.desk,FieldId.Submit,0);
+                    return UiResponse {true,true};
+                }
+            }
+        }
+        if record.kind == UiInputKind.Down { released = false; }
+        if released && (record.kind == UiInputKind.Text || record.kind == UiInputKind.KeyDown || record.kind == UiInputKind.Composition) {
+            return UiResponse {true,true};
+        }
+    }
+    return UiResponse {};
+}
+fn held(code: u16) -> f32 { return if key_down(office,code) { 1 } else { 0 }; }
+
+// World-space footprints include the player radius. A continuous bank edge
+// lets the player slide past casters without snagging on individual chairs.
+const RADIUS: f32 = 0.22;
+const PILLAR = WIDTH*SIDE as f32*0.5+0.38;
+struct Block(x: f32, z: f32, halfX: f32, halfZ: f32)
+prefab Footprint(x: f32, z: f32, rx: f32, rz: f32) : Spatial {
+    Block: {x,z,rx+RADIUS,rz+RADIUS}
+}
+for c in 0..COLUMNS {
+    for r in 0..ROWS {
+        Footprint(x: bankX(c),z: bankZ(r),rx: WIDTH*SIDE as f32*0.5,rz: DEPTH+0.68) {}
+        if r%2==1 {
+            Footprint(x: bankX(c)+PILLAR,z: bankZ(r)+0.36,rx: 0.29,rz: 0.59) {}
+        }
+    }
+    Footprint(x: bankX(c),z: (MEET-ROOM_D)*0.5,rx: 2.08,rz: 1.32) {}
+    Footprint(x: bankX(c)-3.4,z: (MEET-ROOM_D)*0.5-1.47,rx: 0.38,rz: 0.38) {}
+    Footprint(x: bankX(c)+BAY*0.5,z: (MEET-ROOM_D)*0.5,rx: 0.075,rz: MEET*0.5) {}
+    Footprint(x: bankX(c)-BAY*0.0625,z: MEET-ROOM_D*0.5,rx: 0.4375*BAY,rz: 0.04) {}
+}
+Footprint(x: bankX(0)-BAY*0.5,z: MEET-ROOM_D*0.5,rx: 0.04,rz: 0.04) {}
+
+fn sweep(start: f32, end: f32, center: f32, radius: f32) -> f32 {
+    if start <= center-radius { return min(end,center-radius); }
+    if start >= center+radius { return max(end,center+radius); }
+    return end;
+}
+fn walk(p: Vec3, delta: Vec3) -> Vec3 {
+    let edgeX = ROOM_W*0.5-RADIUS-0.12;
+    let edgeZ = ROOM_D*0.5-RADIUS-0.19;
+    mut x = clamp(p.x+delta.x,-edgeX,edgeX);
+    mut z = clamp(p.z+delta.z,-edgeZ,edgeZ);
+    for b: Block {
+        if p.z > b.z-b.halfZ && p.z < b.z+b.halfZ { x = sweep(p.x,x,b.x,b.halfX); }
+    }
+    for b: Block {
+        if x > b.x-b.halfX && x < b.x+b.halfX { z = sweep(p.z,z,b.z,b.halfZ); }
+    }
+    return Vec3 {x,p.y,z};
+}
+system Explore {
+    if let t, lens = office.eye[Transform3d,Camera3d] {
+        let input = window_input(office);
+        let click = mouse_pressed(office,MouseButton.Left);
+        if key_pressed(office,Key.Escape) {
+            released = true;
+            captured = !captured;
+            if seated {
+                t.position = saved.position;
+                t.rotation = saved.rotation;
+                lens.fov_y_degrees = 68;
+                seated = false;
+            }
+            hint = if captured { WALK } else { "Click a screen    ·    Right click to walk" };
+        } else if !seated && input.focused {
+            if !captured {
+                if mouse_pressed(office,MouseButton.Right) { captured = true; released = true; hint = WALK; }
+            } else {
+                yaw -= input.dx * 0.0026;
+                pitch = clamp(pitch - input.dy * 0.0026,-1.47,1.47);
+                t.rotation = rotation_euler(pitch,yaw,0);
+                let v = Vec3 {held(Key.D)-held(Key.A),0,held(Key.S)-held(Key.W)};
+                if dot(v,v) > 0 {
+                    let speed = 2.8 + 2.4 * held(Key.LeftShift);
+                    let step = min(time.delta.seconds() as f32,0.14)*speed;
+                    t.position = walk(t.position,rotation_y(yaw)*normalize(v)*step);
+                }
+                mut best: f32 = 2.35;
+                mut target = Transform3d {};
+                mut number: u32 = 0;
+                let forward = rotation_y(yaw)*Vec3 {0,0,-1};
+                let feet = Vec3 {t.position.x,0,t.position.z};
+                for s: Transform3d, w: Worker {
+
+                    let local = feet-s.position;
+                    if dot(local,local) > 12 { continue; }
+                    let front = s.rotation*Vec3 {0,0,1};
+                    if dot(local,front) < DEPTH { continue; }
+                    let aim = dot(forward,normalize(front*0.25-local));
+                    let dist = distance(feet,s.position+front);
+                    let score = dist + (1-aim)*2;
+                    if aim > 0.56 && score < best {
+                        best = score;
+                        number = w.id+1;
+                        target.position = s.position+s.rotation*Vec3 {0,1.19,1.03};
+                        target.rotation = s.rotation*rotation_euler(-8deg,0,0);
+                    }
+                }
+                if number > 0 {
+                    hint = "E    Sit at OPS-{number}      ·      Shift    Sprint";
+                    if key_pressed(office,Key.E) || click {
+                        saved = copy(t);
+                        t.position = target.position;
+                        t.rotation = target.rotation;
+                        lens.fov_y_degrees = 49;
+                        captured = false;
+                        seated = true;
+                        hint = "OPS-{number}      ·      Esc    Stand up";
+                    }
+                } else { hint = WALK; }
+            }
+        }
+    }
+    if let window = office[Window] { window.relative_mouse = captured; }
+}

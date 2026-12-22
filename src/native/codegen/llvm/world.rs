@@ -1,7 +1,7 @@
 //! Static columns, entity locations and component routes.
 use super::super::bindings::{column, scan_column};
 use super::super::data;
-use super::Gen;
+use super::{Gen, Value};
 use super::cg::*;
 use crate::ir::{LocalId, Site, Type};
 use crate::native::low::Presence;
@@ -90,7 +90,7 @@ impl Gen<'_> {
             .initial
             .iter()
             .flatten()
-            .any(|&choice| choice == Initial::Repeat)
+            .any(|&choice| matches!(choice, Initial::Repeat | Initial::Palette))
             && module
                 .relations
                 .values()
@@ -103,6 +103,9 @@ impl Gen<'_> {
             for (table, storage) in module.world.tables.iter().enumerate() {
                 for (col, &initial) in storage.columns.iter().zip(&module.world_use.initial[table])
                 {
+                    if initial == Initial::Palette {
+                        g.fill_palette(table, col);
+                    }
                     if initial != Initial::Repeat {
                         continue;
                     }
@@ -119,6 +122,39 @@ impl Gen<'_> {
             g.initialize_pairs();
         });
         true
+    }
+
+    /// Copy each row from a table of distinct values. Initial strings are
+    /// static, so a copied record owns no reference.
+    fn fill_palette(&mut self, table: usize, col: &Column) {
+        let ty = Type::Record(col.component);
+        let mut values: Vec<Value> = Vec::new();
+        let mut rows = Vec::with_capacity(col.values.len() * 4);
+        for &id in &col.values {
+            let value = self.prepared(id, ty);
+            let value = self.const_init(ty, value);
+            // LLVM uniques constants, so equal records share one handle.
+            let index = values.iter().position(|&v| v == value).unwrap_or_else(|| {
+                values.push(value);
+                values.len() - 1
+            });
+            rows.extend((index as u32).to_le_bytes());
+        }
+        let name = column(table, col.component);
+        let element = self.rty(ty);
+        let array = self.array(element, values.len() as u64);
+        let init = self.const_array(element, &mut values);
+        let palette = self.global(&format!("{name}_values"), array, Some(init));
+        self.constant(palette);
+        let rows = self.table_global(&format!("{name}_rows"), U32, &rows, true);
+        let target = self.var(&name);
+        let size = self.size(self.size_of(element));
+        self.range(U32, self.u32(0), self.u32(col.values.len() as u64), |g, row| {
+            let from = g.load(g.elem(rows, row));
+            let from = g.addr(g.elem(palette, from));
+            let to = g.addr(g.elem(target, row));
+            g.memcpy(to, from, size);
+        });
     }
 
     pub(super) fn world_drop(&mut self) {

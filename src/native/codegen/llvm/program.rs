@@ -14,6 +14,8 @@ pub(super) struct Services {
     pub print: bool,
     pub loan: bool,
     pub theme_checked: bool,
+    /// Emitted `recs_bound_store_*` checks.
+    pub bound_checks: BTreeSet<String>,
     helpers: BTreeSet<String>,
 }
 

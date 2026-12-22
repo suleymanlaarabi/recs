@@ -13,10 +13,10 @@ impl Checker<'_, '_> {
         let terms = self.hir.terms.len() as u32;
         let bindings = self.hir.bindings.len() as u32;
         let mut names: Vec<Name> = Vec::new();
-        let mut unique = HashMap::<Symbol, Span>::new();
-        let mut filters = HashMap::new();
+        let mut unique = HashMap::<Symbol, Span>::default();
+        let mut filters = HashMap::default();
         let mut source = None;
-        let mut fixed_exclusive = HashMap::new();
+        let mut fixed_exclusive = HashMap::default();
         let mut multiple_rows = false;
         let lookups = self.hir.lookups.len() as u32;
         // Names a loop binds: visible bindings and lookups.

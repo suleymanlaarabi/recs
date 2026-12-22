@@ -89,10 +89,13 @@ static uint32_t *ui_children, *ui_order;
 static size_t ui_capacity, ui_count, ui_order_capacity, ui_child_capacity;
 static uint64_t ui_sequence, ui_revision;
 static bool ui_snapshot, ui_fixed, ui_topology_changed, ui_sparse, ui_started, ui_structural;
-static bool ui_geometry_dirty, ui_navigation_dirty, ui_environment_dirty, ui_access_dirty, ui_snapshot_registration;
+static bool ui_geometry_dirty, ui_environment_dirty, ui_access_dirty, ui_snapshot_registration;
 static uint64_t *ui_states, *ui_paints;
 static size_t ui_state_count, ui_state_capacity, ui_paint_count, ui_paint_capacity;
 static uint32_t *ui_roots;
+// One plus the next root of the same window, by position in `ui_roots`.
+static uint32_t *ui_root_links;
+static size_t ui_root_link_capacity;
 static size_t ui_root_count, ui_root_capacity;
 static uint64_t *ui_deltas, *ui_results;
 static size_t ui_delta_count, ui_delta_read, ui_delta_capacity;
@@ -189,7 +192,7 @@ static void ui_free_node(ui_node *n)
     *n = (ui_node){0};
 }
 static void ui_input_shutdown(void);
-static bool ui_pending, ui_paint_dirty;
+static bool ui_pending;
 static bool ui_widget_layout_pending, ui_measuring;
 static bool ui_widget_poll(void);
 static void ui_rows_shutdown(void);
@@ -215,6 +218,7 @@ static void ui_shutdown(void)
     free(ui_deltas);
     free(ui_results);
     free(ui_roots);
+    free(ui_root_links);
     free(ui_states);
     free(ui_paints);
 }
@@ -297,6 +301,22 @@ static void ui_queue_result(ui_node *n)
     ui_results = eng_reserve(ui_results, &ui_result_capacity, ui_result_count + 1, sizeof(*ui_results));
     ui_results[ui_result_count++] = n->id;
 }
+// The window that last indexed a node. Hierarchy edits take a snapshot, which
+// refreshes every window, so the link holds between commits.
+static eng_window *ui_committed_window(ui_node *n)
+{
+    return n->committed ? eng_find_window(n->window) : NULL;
+}
+static void ui_dirty_geometry(ui_node *n)
+{
+    if (ui_geometry_dirty)
+        return;
+    eng_window *window = ui_committed_window(n);
+    if (window)
+        window->ui_geometry = true;
+    else
+        ui_geometry_dirty = true;
+}
 static void ui_queue_paint(ui_node *n)
 {
     if (n->paint_queued)
@@ -304,6 +324,11 @@ static void ui_queue_paint(ui_node *n)
     n->paint_queued = true;
     ui_paints = eng_reserve(ui_paints, &ui_paint_capacity, ui_paint_count + 1, sizeof(*ui_paints));
     ui_paints[ui_paint_count++] = n->id;
+    eng_window *window = ui_committed_window(n);
+    if (window)
+        window->ui_paint = true;
+    else
+        ui_geometry_dirty = true;
 }
 static void ui_queue_state(ui_node *n)
 {
@@ -676,7 +701,7 @@ static void ui_clear_layout(ui_node *node)
     node->placed = false;
     node->box = (ui_layout){0};
     ui_queue_result(node);
-    ui_geometry_dirty = true;
+    ui_dirty_geometry(node);
     for (unsigned i = 0; i < node->count; i++)
         ui_clear_layout(ui_child(node, i));
 }
@@ -932,15 +957,14 @@ static bool ui_prepare(ui_node *n, ui_inherited inherited, bool retheme)
     bool paint_changed = retheme || n->changed || parent_changed || memcmp(s, old, sizeof(*s)) || color_changed ||
                          (n->outline.a && (n->focus_width != prior_focus_width || n->focus_offset != prior_focus_offset)) ||
                          memcmp(&prior_outline, &n->outline, sizeof(ui_paint));
-    ui_geometry_dirty |= prior_disabled != n->disabled || s->pos.z != old->pos.z ||
+    if (prior_disabled != n->disabled || s->pos.z != old->pos.z ||
                          s->appearance.visibility != old->appearance.visibility ||
                          (!s->appearance.opacity != !old->appearance.opacity) ||
                          s->control.hit != old->control.hit || s->control.modal != old->control.modal ||
-                         s->control.overlay != old->control.overlay || s->control.role != old->control.role;
-    if (paint_changed) {
+                         s->control.overlay != old->control.overlay || s->control.role != old->control.role)
+        ui_dirty_geometry(n);
+    if (paint_changed)
         ui_queue_paint(n);
-        ui_paint_dirty = true;
-    }
     if (n->relinked)
         n->cause = "hierarchy";
     else if (parent_changed)
@@ -1367,8 +1391,8 @@ static double ui_scroll_by(ui_node *n, int axis, double delta)
     if (axis && n->row_height > 0 && old != next)
         ui_rows_viewport(n);
     }
-    ui_paint_dirty |= old != next;
-    ui_geometry_dirty |= old != next;
+    if (old != next)
+        ui_dirty_geometry(n);
     return next - old;
 }
 static float ui_label_offset(const ui_style *style, float height, float text_height)
@@ -1393,7 +1417,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
         }
         if (previous.x != r->x || previous.y != r->y) {
             ui_queue_result(n);
-            ui_geometry_dirty = true;
+            ui_dirty_geometry(n);
         }
         return;
     }
@@ -1422,7 +1446,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     ui_scroll_by(n, 1, 0);
     if (memcmp(&previous, r, sizeof(*r))) {
         ui_queue_result(n);
-        ui_geometry_dirty = true;
+        ui_dirty_geometry(n);
     }
 }
 
@@ -1605,6 +1629,30 @@ static void ui_prepare_changed(ui_node *node)
             parent->changed = true;
     }
 }
+static eng_window *ui_window_at(size_t i)
+{
+    return i < eng_window_count ? eng_windows + i : eng_canvases + (i - eng_window_count);
+}
+// Copy the roots of a window to the scratch space after the child ranges.
+static size_t ui_window_roots(const eng_window *window)
+{
+    size_t count = 0;
+    for (uint32_t i = window->ui_first_root; i; i = ui_root_links[i - 1])
+        ui_children[ui_end + count++] = ui_roots[i - 1];
+    return count;
+}
+static void ui_refresh(eng_window *window)
+{
+    if (!window->ui_stale)
+        return;
+    window->ui_stale = false;
+    size_t roots = ui_window_roots(window);
+    uint32_t *window_roots = roots ? ui_children + ui_end : NULL;
+    if (roots > 1)
+        qsort(window_roots, roots, sizeof(uint32_t), ui_z);
+    ui_paint_order = 0;
+    ui_rebuild(window, window_roots, roots);
+}
 ENG_API void ui_finish(bool measure_only)
 {
     bool prepare_all = ui_snapshot || ui_environment_dirty;
@@ -1617,7 +1665,6 @@ ENG_API void ui_finish(bool measure_only)
     if (!measure_only)
         ui_pending = false;
     ui_geometry_dirty |= ui_snapshot || (eng_dirty & 1024u);
-    ui_paint_dirty |= ui_geometry_dirty;
     if (ui_snapshot) {
         ui_snapshot_registration = true;
         ui_dynamic_ranges();
@@ -1662,11 +1709,20 @@ ENG_API void ui_finish(bool measure_only)
         }
     }
     ui_state_count = ui_delta_count = ui_delta_read = 0;
+    for (size_t i = 0; i < eng_window_count + eng_canvas_count; i++)
+        ui_window_at(i)->ui_first_root = 0;
+    ui_root_links = eng_reserve(ui_root_links, &ui_root_link_capacity, ui_root_count, sizeof(*ui_root_links));
     for (size_t i = 0; i < ui_root_count; i++) {
         ui_node *root = ui_nodes + ui_roots[i];
         eng_window *window = eng_find_window(root->parent);
         if (!window)
             continue;
+        ui_root_links[i] = 0;
+        if (window->ui_first_root)
+            ui_root_links[window->ui_last_root - 1] = i + 1;
+        else
+            window->ui_first_root = i + 1;
+        window->ui_last_root = i + 1;
         if (prepare_all)
             ui_prepare(root, ui_window_inheritance(), false);
         float scale = eng_virtual && !window->ui_scale ? 1 : window->ui_scale;
@@ -1675,34 +1731,31 @@ ENG_API void ui_finish(bool measure_only)
     ui_snapshot = false;
     if (measure_only)
         return;
-    bool commit = ui_geometry_dirty || ui_navigation_dirty;
-    ui_navigation_dirty = false;
-    if (commit)
-        ++ui_revision;
     for (size_t i = 0; i < eng_window_count + eng_canvas_count; i++) {
-        eng_window *window = i < eng_window_count ? eng_windows+i : eng_canvases+(i-eng_window_count);
-        size_t roots = 0;
-        uint32_t *window_roots = ui_root_count ? ui_children + ui_end : NULL;
-        for (size_t j = 0; j < ui_root_count; j++)
-            if (ui_nodes[ui_roots[j]].parent == window->id)
-                window_roots[roots++] = ui_roots[j];
-        if (commit)
-            ui_commit(window, window_roots, roots);
-        else if (UI_EDIT)
+        eng_window *window = ui_window_at(i);
+        bool commit = ui_geometry_dirty || window->ui_geometry || window->ui_navigation;
+        window->ui_navigation = false;
+        if (commit) {
+            size_t roots = ui_window_roots(window);
+            ui_commit(window, ui_children + ui_end, roots);
+        } else if (UI_EDIT)
             ui_edit_update(window);
         if (UI_ATK && i < eng_window_count) {
         if (commit || ui_access_dirty)
             ui_access_update(window);
         }
-        if (!eng_virtual && (ui_paint_dirty || !window->ui) &&
-            (ui_geometry_dirty || !ui_patch_view(window))) {
-            if (roots > 1)
-                qsort(window_roots, roots, sizeof(uint32_t), ui_z);
-            ui_paint_order = 0;
-            ui_rebuild(window, window_roots, roots);
+        bool geometry = ui_geometry_dirty || window->ui_geometry;
+        if (!eng_virtual && !window->ui_stale &&
+            (geometry || window->ui_paint || (!window->ui && window->ui_first_root)) &&
+            (geometry || !ui_patch_view(window))) {
+            window->ui_stale = window->invalidated = true;
+            // A canvas can stay off screen. It repaints on its next draw.
+            if (window->native)
+                ui_refresh(window);
         }
         if (commit)
             ui_rehit(window);
+        window->ui_geometry = window->ui_paint = false;
     }
     for (size_t i = 0; i < ui_paint_count; i++) {
         ui_node *node = ui_lookup(ui_paints[i]);
@@ -1710,5 +1763,5 @@ ENG_API void ui_finish(bool measure_only)
             node->paint_queued = false;
     }
     ui_paint_count = 0;
-    ui_geometry_dirty = ui_paint_dirty = ui_access_dirty = ui_snapshot_registration = false;
+    ui_geometry_dirty = ui_access_dirty = ui_snapshot_registration = false;
 }

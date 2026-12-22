@@ -1,0 +1,85 @@
+use ui;
+use "./room.ecs";
+use "./furniture.ecs";
+use "./apps.ecs";
+use "./office.ecs";
+use "./explore.ecs";
+
+const STATIONS: u32 = 500;
+const COLUMNS: u32 = 5;
+const SIDE: u32 = 5;
+const WIDTH: f32 = 1.65;
+const DEPTH: f32 = 0.8;
+const AISLE: f32 = 2.45;
+const BACK: f32 = 3.2;
+const EDGE: f32 = 2.75;
+const CEILING: f32 = 3.6;
+const MEET: f32 = 5;
+const SEED: u32 = 1073;
+const ROWS = (STATIONS + COLUMNS * SIDE * 2 - 1) / (COLUMNS * SIDE * 2);
+const BAY = SIDE as f32 * WIDTH + AISLE;
+const PITCH = 2 * DEPTH + BACK;
+const ROOM_W = COLUMNS as f32 * BAY - AISLE + 2 * EDGE;
+const ROOM_D = ROWS as f32 * PITCH - BACK + 2 * EDGE + MEET + 1.2;
+
+inline const fn bankX(col: u32) -> f32 { return (col as f32 - (COLUMNS as f32 - 1) * 0.5) * BAY; }
+inline const fn bankZ(row: u32) -> f32 {
+    return ROOM_D * 0.5 - EDGE - DEPTH - row as f32 * PITCH - (if row >= ROWS / 2 { 1.2 } else { 0 });
+}
+inline const fn place(i: u32) -> Vec3 {
+    return Vec3 {bankX(i / (2 * SIDE) % COLUMNS) + (i % SIDE) as f32 * WIDTH - (SIDE as f32 - 1) * WIDTH * 0.5,
+                 0, bankZ(i / (2 * SIDE * COLUMNS))};
+}
+
+office : Window {
+    relative_mouse: true title: "Operations Office" size: {1280, 800} clear: #c3d6e0
+    eye : Camera3d { position: {-3, 1.65, ROOM_D*0.5-0.84} rotation: {-12deg, -25deg, 0} fov_y_degrees: 68 near: 0.025 }
+    Root { background: #00000000 hit: None padding: 18 justify: End align: Start
+        Text { value: bind hint background: #102130dc color: #eaf5ff radius: 6 padding: {7, 12} size: 13 }
+    }
+}
+
+prefab Station(serial: u32, const pair: u32, const dark: bool) : Spatial {
+    position: place(serial)
+    rotation: rotation_y(if serial / SIDE % 2 == 0 { 0 } else { 180deg })
+    Worker: {serial,pair}
+    Furniture(n: serial) {}
+    left : Camera3d {
+        CameraCanvas: {layers: 0}
+        CameraRoot {
+            theme: if dark { Midnight } else { Daylight }
+            background: if dark { Midnight.palette.canvas } else { Daylight.palette.canvas }
+            if pair == 0 { Tickets(d: self) {} }
+            if pair == 1 { Chat(d: self) {} }
+            if pair == 2 { Mail(d: self) {} }
+            if pair == 3 { Sheet(d: self) {} }
+            if pair == 5 { Dispatch(d: self) {} }
+            if pair == 6 { Climate(d: self) {} }
+            if pair == 4 { Shell(d: self) {} }
+        }
+    }
+    right : Camera3d {
+        CameraCanvas: {layers: 0}
+        CameraRoot {
+            theme: if dark || pair == 3 { Daylight } else { Midnight }
+            background: if dark || pair == 3 { Daylight.palette.canvas } else { Midnight.palette.canvas }
+            if pair == 0 { Dashboard(d: self) {} }
+            if pair == 1 { Board(d: self) {} }
+            if pair == 2 { Calendar(d: self) {} }
+            if pair == 3 { Files(d: self) {} }
+            if pair == 5 { Fleet(d: self) {} }
+            if pair == 6 { Power(d: self) {} }
+            if pair == 4 { Monitor(d: self) {} }
+        }
+    }
+    Display(source: self.left, side: -1) {}
+    Display(source: self.right, side: 1) {}
+}
+
+// Group identical application templates while varying their physical positions.
+for k in 0..14 {
+    for j in 0..((STATIONS + 13 - k) / 14) {
+        Station(serial: j*14 + (if j*14u32+14u32 <= STATIONS { (k + (j*5)%14) % 14 } else { k }),
+                pair: (k*3 + k/7)%7, dark: k%2 == 1) {}
+    }
+}

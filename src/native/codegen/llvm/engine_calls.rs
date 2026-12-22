@@ -669,7 +669,8 @@ impl Gen<'_> {
                 let height = call.scalar(self, 1, 2);
                 let clear = call.component(self, 1, 3, "eng_color", 3);
                 let id = call.value(self, 0);
-                self.call("eng_set_window", &[id, data, length, width, height, clear]);
+                let relative = call.scalar(self, 1, 5);
+                self.call("eng_set_window", &[id, data, length, width, height, clear, relative]);
             }
             "__engine_water" | "__engine_trail" | "__engine_particles" => {
                 let (flag, function, colors, fields) = if call.name == "__engine_water" {

@@ -1,0 +1,218 @@
+fn chatLine(c: &Conversation, i: u32) -> string {
+    return match i { 0 => copy(c.author), 1 => copy(c.message), _ => copy(c.older) };
+}
+fn dateLabel(day: u32) -> string {
+    return if day < 30 { "Jun {day+1}" } else { "Jul {day-29}" };
+}
+fn directory(i: u32) -> string { return match i { 0 => "Finance", 1 => "Logistics", _ => "Support" }; }
+fn filename(i: u32) -> string {
+    let n = i%3;
+    let label = match n { 0 => "Supplies", 1 => "Equipment", _ => "Services" };
+    return "{directory(i/3)} - {label}.csv";
+}
+fn cellText(b: &Workbook, i: u32) -> string {
+    let row = i/4;
+    let col = i%4;
+    let units = b.amounts[row]+b.book*3;
+    let price = 3 + (row*17+b.book*7)%89;
+    return match col { 0 => "SKU-{(b.book+1)*100+row}", 1 => "{units}", 2 => "{price}", _ => "{units*price}" };
+}
+fn reading(h: &Host, metric: u32, i: u32) -> u32 {
+    return match metric { 0 => h.cpu[i], 1 => h.ram[i], _ => h.net[i] };
+}
+fn chartValue(q: &Queue, i: u32) -> u32 {
+    if q.range == 0 { return if i == 0 { backlog(&q) } else { q.samples[i-1] }; }
+    mut count: u32 = 0;
+    mut j: u32 = 0;
+    while j < 8 {
+        if q.items[j].level == i && !q.items[j].closed { count += 1; }
+        j += 1;
+    }
+    return count;
+}
+system DisplayFields {
+    for f_id: entity, &mut f: FieldRef, &mut text: UiText, &mut style: UiAppearance, w: Worker of AtDesk {
+        if f.seen == w.revision { continue; }
+        f.seen = w.revision;
+        let i = f.slotNo;
+        let d = f.desk;
+        let k = f.kind;
+        mut selected = false;
+        mut disabled = false;
+        if k == FieldId.Identity {
+            let presence = if w.away { "Away" } else { "Online" };
+            text.value = "{colleague(w.id)}   ·   OPS-{w.id+1}     ·     {presence}";
+        } else if k == FieldId.Notice { text.value = copy(w.notice); }
+        else if let &v = d[Depot] {
+            let n = v.orders[v.order];
+            if k == FieldId.Shipment {
+                let code = v.orders[i];
+                selected = i == v.order;
+                let suffix = if inTransit(&v,i) { "   ·   Out" } else { "" };
+                text.value = "#{code}     {destination(code)}{suffix}";
+            }
+            if k == FieldId.Destination { text.value = "{destination(n)}     ·     {legs(n)} s"; }
+            if k == FieldId.Depart {
+                let out = inTransit(&v,v.order);
+                disabled = out || v.vans[v.vehicle].left > 0;
+                text.value = if disabled { if out { "Already dispatched" } else { "Van busy" } } else { "Dispatch #{n}" };
+            }
+            if k == FieldId.Delivered { text.value = "{v.delivered} delivered"; }
+            if k == FieldId.Vehicle || k == FieldId.Trip || k == FieldId.Hold || k == FieldId.Recall {
+                let van = v.vans[i];
+                let code = v.orders[van.slotNo];
+                let idle = van.left == 0;
+                let tripState = if idle { "Available" } else { if van.paused { "Paused" } else { "{van.left} s" } };
+                if k == FieldId.Vehicle {
+                    selected = v.vehicle == i;
+                    text.value = "Van {i+1}     ·     {tripState}";
+                }
+                if k == FieldId.Trip {
+                    text.value = if idle { "Van {i+1}      Available" } else {
+                        "Van {i+1}      #{code}     {destination(code)}     ·     {tripState}" };
+                }
+                if k == FieldId.Hold || k == FieldId.Recall { disabled = idle; }
+                if k == FieldId.Hold {
+                    if let icon = f_id[UiIcon] { icon.name = if van.paused { IconName.CirclePlay } else { IconName.CirclePause }; }
+                }
+            }
+        } else if let &b = d[BuildingState] {
+            let z = b.zones[b.zone];
+            if k == FieldId.Room {
+                selected = i == b.zone;
+                text.value = "{roomName(i)}      {b.zones[i].temp} °C";
+            }
+            if k == FieldId.Temp {
+                let mode = if z.air { "Active target   {setpoint(z,b.eco)} °C" } else { "Climate off" };
+                text.value = if i == 0 { "{z.target} °C" } else { "{roomName(b.zone)}     ·     {mode}" };
+            }
+            if k == FieldId.Adjust { disabled = if i == 0 { z.target == 18 } else { z.target == 28 }; }
+            if k == FieldId.Lighting { selected = z.lights; text.value = if selected { "Lights on" } else { "Lights off" }; }
+            if k == FieldId.Air { selected = z.air; text.value = if selected { "Climate on" } else { "Climate off" }; }
+            if k == FieldId.Eco { selected = b.eco; text.value = if selected { "Eco on" } else { "Eco off" }; }
+            if k == FieldId.Watts { text.value = "{demand(b.zones[i],b.eco)} W"; }
+            if k == FieldId.TotalPower {
+                mut total: u32 = 0;
+                mut j: u32 = 0;
+                while j < 4 { total += demand(b.zones[j],b.eco); j += 1; }
+                text.value = "{total} W";
+            }
+        } else if let &q = d[Queue] {
+            let ticket = q.items[q.selected];
+            selected = (k == FieldId.Ticket && i == q.selected) || (k == FieldId.Range && i == q.range);
+            disabled = ticket.closed && (k == FieldId.Resolve || k == FieldId.Priority || k == FieldId.Assign);
+            if k == FieldId.Resolve { text.value = if ticket.closed { "Resolved" } else { "Resolve request" }; }
+            if k == FieldId.Editor { text.value = copy(q.search); }
+            if k == FieldId.Ticket {
+                let x = q.items[i];
+                let key = copy(q.search);
+                let found = key == "" || key == "{x.number}" || key == "#{x.number}" || key == topic(x.topic)
+                    || key == colleague(x.owner) || key == priority(x.level)
+                    || (key == "high" && x.level==0) || (key == "normal" && x.level==1) || (key == "low" && x.level==2);
+                style.visibility = if found { UiVisibility.Visible } else { UiVisibility.Collapsed };
+                let status = if x.closed { "Done" } else { priority(x.level) };
+                text.value = "#{x.number}    {topic(x.topic)}    {colleague(x.owner)}    ·    {status}";
+            }
+            if k == FieldId.Details {
+                let label = if ticket.closed { "Resolved" } else { "Open" };
+                text.value = "#{ticket.number}   /   {label}\n{topic(ticket.topic)}\n{job(ticket.topic)}";
+            }
+            if k == FieldId.Assign { text.value = "Assign   ›   {colleague(ticket.owner)}"; }
+            if k == FieldId.Priority { text.value = "Priority   ›   {priority(ticket.level)}"; }
+            if k == FieldId.Stats { text.value = "{backlog(&q)} open     /     {q.resolved} resolved here"; }
+            if k == FieldId.Sample {
+                let label = if q.range == 1 { priority(i) } else { if i==0 { "Now" } else { "Sample -{i}" } };
+                text.value = "{label}     {chartValue(&q,i)}";
+            }
+        } else if let &t = d[Team] {
+            if k == FieldId.Editor { text.value = copy(t.draft); }
+            if k == FieldId.Channel {
+                selected = i == t.channel;
+                let label = match i { 0 => "# operations", 1 => "# platform", _ => "# leads" };
+                text.value = if t.unread[i] == 0 { label } else { "{label}    {t.unread[i]}" };
+            }
+            if k == FieldId.Transcript {
+                text.value = match t.channel {
+                    0 => chatLine(&t.ops,i), 1 => chatLine(&t.dev,i), _ => chatLine(&t.leads,i)
+                };
+            }
+            if k == FieldId.Task {
+                style.visibility = if t.stages[i%6] == i/6 { UiVisibility.Visible } else { UiVisibility.Collapsed };
+                text.value = "{job(i%6)}   ›";
+            }
+        } else if let &m = d[Inbox] {
+            selected = (k == FieldId.Folder && i == m.folder) || (k == FieldId.Day && i == m.day%7);
+            if k == FieldId.Accept {
+                disabled = m.accepted[invitation(m.mail)];
+                text.value = if disabled { "Added to calendar" } else { "Add to calendar" };
+            }
+            if k == FieldId.Letter {
+                let code = if m.folder == 0 { m.latest-i } else { 6-i };
+                let unread = if m.folder == 0 && !m.read[code%10] { "• " } else { "" };
+                selected = code == m.mail;
+                text.value = "{unread}{colleague(code)}   ·   {topic(code)}";
+            }
+            if k == FieldId.Subject { text.value = topic(m.mail); }
+            if k == FieldId.Sender { text.value = colleague(m.mail); }
+            if k == FieldId.Meeting { text.value = "{dateLabel(invitation(m.mail))}    14:00"; }
+            if k == FieldId.Body { text.value = job(m.mail); }
+            if k == FieldId.Cancel { disabled = !m.accepted[m.day]; }
+            if k == FieldId.Day {
+                let day = m.day/7*7+i;
+                let badge = if m.accepted[day] { " •" } else { "" };
+                text.value = "{dateLabel(day)}{badge}";
+            }
+            if k == FieldId.Agenda {
+                text.value = match i {
+                    0 => "{dateLabel(m.day)}, 2026",
+                    1 => "Shift briefing     ·     {colleague(m.day+w.id)}",
+                    2 => if m.accepted[m.day] { "{topic(m.subjects[m.day])}     ·     Room B" } else { "Available" },
+                    _ => "Handover"
+                };
+            }
+        } else if let &b = d[Workbook] {
+            let page = b.cell/32;
+            selected = (k == FieldId.Cell && i == b.cell%32) || (k == FieldId.Directory && i == b.folder)
+                || (k == FieldId.File && b.book == b.folder*3+i) || (k == FieldId.Page && i == page);
+            if k == FieldId.Cell { text.value = cellText(&b,page*32+i); }
+            if k == FieldId.Page { text.value = "{i+1}"; }
+            if k == FieldId.Formula { text.value = "{filename(b.book)}      ·      R{b.cell/4+1} C{b.cell%4+1}    =    {cellText(&b,b.cell)}"; }
+            if k == FieldId.Directory { text.value = directory(i); }
+            if k == FieldId.Path { text.value = directory(b.folder); }
+            if k == FieldId.File { text.value = filename(b.folder*3+i); }
+        } else if let &h = d[Host] {
+            if k == FieldId.Editor { text.value = copy(h.input); }
+            if k == FieldId.Quick && i < 3 { text.value = match i { 0 => "top", 1 => "ping", _ => "diagnose" }; }
+            if k == FieldId.Output { text.value = copy(h.history); }
+            if k == FieldId.Metric {
+                selected = i == h.metric;
+                let name = match i { 0 => "CPU  %", 1 => "Memory  %", _ => "Network  Mb/s" };
+                text.value = "{name}       {reading(&h,i,0)}";
+            }
+            if k == FieldId.Reading { text.value = "T -{i}       {reading(&h,h.metric,i)}"; }
+        }
+        if let button = f_id[UiControl] {
+            if button.role == UiRole.Button { button.checked = selected; button.disabled = disabled; }
+        }
+    }
+    for &mut f: FieldRef, &mut bar: UiControl, !UiText, w: Worker of AtDesk {
+        if f.seen == w.revision { continue; }
+        f.seen = w.revision;
+        if let &v = f.desk[Depot] {
+            let van = v.vans[f.slotNo];
+            let length = legs(v.orders[van.slotNo]);
+            bar.max = length as f32;
+            bar.value = if van.left == 0 { 0 } else { (length-van.left) as f32 };
+        }
+        if let &b = f.desk[BuildingState] { bar.value = demand(b.zones[f.slotNo],b.eco) as f32; }
+        if let &q = f.desk[Queue] { bar.max = 8; bar.value = chartValue(&q,f.slotNo) as f32; }
+        if let &h = f.desk[Host] { bar.value = reading(&h,h.metric,f.slotNo) as f32; }
+    }
+}
+struct ChartRow(line: u32)
+system FilterSamples {
+    for row: ChartRow, &mut layout: UiAppearance, q: Queue of AtDesk {
+        let visibility = if q.range == 1 && row.line >= 3 { UiVisibility.Collapsed } else { UiVisibility.Visible };
+        if layout.visibility != visibility { layout.visibility = visibility; }
+    }
+}

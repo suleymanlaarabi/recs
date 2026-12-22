@@ -21,12 +21,6 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.node(span, Expr::Record { ty, fields }))
     }
 
-    pub(in crate::syntax::parser) fn node(&mut self, span: Span, kind: Expr) -> ExprId {
-        let id = ExprId::from_index(self.ast.expressions.len());
-        self.ast.expressions.push(Node { span, kind });
-        id
-    }
-
     pub(super) fn issue(&mut self, span: Span, message: &'static str) {
         self.diagnostics
             .push(Diagnostic::new("E209", span, message));
@@ -44,8 +38,10 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
+    /// Replace bound names. An expression without one keeps its identity, so
+    /// every instance of a prefab shares it.
     pub(super) fn substitute(&mut self, id: ExprId, bindings: &Bindings) -> ExprId {
-        if bindings.is_empty() {
+        if bindings.is_empty() || !self.mentions_any(id, bindings) {
             return id;
         }
         let Node { span, kind } = *self.ast.expression(id);

@@ -1,0 +1,136 @@
+mut now: duration = 0ns;
+system Watch every 100ms { now = time.elapsed; }
+derive lot = nearby.tier < 0;
+derive task = nearby.step;
+derive picked = recipeLine(nearby.recipe);
+derive correctLine = outletPoint(picked);
+derive atRack = onMenu(nearby) && inReach(offset,correctLine,facing);
+derive canPick = !nearby.automatic && (task == Task.Order || task == Task.Dough) && onMenu(nearby);
+derive atPass = canPick && offset.x > 6.85 && offset.y < -1.6;
+derive pickup = canPick && atRack && nearby.bins[picked] > 0;
+derive mark = match nearby.recipe { Classic => "M", Pepperoni => "P", Royal => "★" };
+derive byBoard = task == Task.Dough && nearby.recipe != Recipe.Royal && inReach(offset,BOARD,facing);
+derive goal = if lot { Vec2 {0,6} } else { if atPass { correctLine } else { if byBoard { BOARD } else { targetFor(nearby) } } };
+derive deltaGoal = goal-offset;
+derive metres = floor(length(deltaGoal)) as i32;
+// Route around the island instead of aiming through the prep bench.
+derive bypass = !lot && offset.x > -1.35 && (
+    (goal.y < -2 && offset.y > -1.85 && offset.x < 7.59) ||
+    (goal.y > 0 && offset.y < 0 && offset.x >= 6.95)
+);
+derive bend = Vec2 {7.9,if goal.y < -2 { 1.06 } else { 1.35 }};
+derive aim = if goal.x == PASS_X && abs(offset.y-goal.y) > 0.855 { deltaGoal } else { if bypass { bend-offset } else { if !lot && length(deltaGoal) < 1.18 { focusPoint(goal)-offset } else { deltaGoal } } };
+derive relative = rotation_y(-facing)*from_xz(aim,0);
+derive close = if lot { length(deltaGoal) < 1.55 } else { inReach(offset,goal,facing) };
+derive direction = if abs(relative.x) > abs(relative.z)*0.43 {
+    if relative.x < 0 { "‹" } else { "›" }
+} else { if relative.z < 0 { "↑" } else { "↓" } };
+derive clockOven = (max(nearby.loaded,now)-nearby.loaded).seconds() as i32;
+derive secondsLeft = max(0,24-(max(nearby.started,now)-nearby.started).seconds() as i32);
+derive dish = match nearby.recipe { Classic => "Margherita", Pepperoni => "Pepperoni", Royal => "Royale" };
+derive baking = canPick && nearby.bins[picked] == 0 && goal.x == PASS_X;
+derive isWaiting = task == Task.Wait || task == Task.Cooking || (task == Task.Serve && !nearby.seated) || baking;
+derive action = if pickup { "Take   {mark}  ·  {dish}" } else { if nearby.automatic && task != Task.Wait { "Chef" } else { if lot { "Buy   ${landCost}" } else { match task {
+    Wait => "Counter",
+    Order => if baking { "Baking   {mark}" } else { if atPass { "Pick up   {mark}  ·  {dish}" } else { "Take order" } },
+    Dough => if goal.x == PASS_X { if baking { "Baking   {mark}" } else { "Pick up   {mark}  ·  {dish}" } } else { "Stretch dough" },
+    Sauce => "Spread tomato",
+    Cheese => "Mozzarella",
+    Pepperoni => "Pepperoni",
+    Bake => "Into the oven",
+    Cooking => "Baking   {max(0,4-clockOven)} s",
+    Ready => "Take out   {max(0,12-clockOven)} s",
+    Burnt => "Discard",
+    Serve => if nearby.table == 0 { "Hand over" } else { if nearby.seated { "Serve   T{nearby.table}" } else { "Seating" } }
+} } } };
+derive stepIcon = if nearby.automatic && task != Task.Wait { IconName.ChefHat } else { if lot { IconName.Store } else { match task {
+    Wait | Cooking => IconName.Clock, Order => IconName.Hand, Bake | Ready => IconName.Flame,
+    Burnt => IconName.Trash, Serve => if nearby.table == 0 { IconName.Package } else { IconName.Utensils },
+    _ => IconName.Pizza
+} } };
+derive padDelta = padPoint(stage)-offset;
+derive padDir = rotation_y(-facing)*from_xz(padDelta,0);
+derive inShop = !lot && abs(offset.x) < 11.7 && offset.y <= 6.6 && offset.y > -7;
+derive offer = inShop && holding < 0 && (length(padDelta) < 2.4 || cash >= nextBuy.cost as i64);
+derive lineStock = nearby.bins[1]+nearby.bins[2]+nearby.bins[3];
+derive showTicket = !lot && task != Task.Wait;
+screen : Window {
+    title: "Forno • Pizza Factory"
+    size: {1440,900}
+    clear: #81d1f6
+    cam : Camera3d { Walker position: {0,1.71,12} fov_y_degrees: 74
+        KitchenHands {}
+    }
+    hud : Root {
+        background: #00000000 padding: 20
+        Row { justify: SpaceBetween align: Center
+            Row { background: #a82630 radius: 16 padding: {10,18} gap: 12 align: Center
+                Icon { name: IconName.Pizza size: 27 color: #ffe189 }
+                Text { value: "FORNO" weight: 800 size: 23 color: #fff3cc }
+                Text { value: bind district size: 16 color: #ffffff }
+            }
+            Row { background: #123631 radius: 16 padding: {10,18} gap: 12 align: Center
+                Icon { name: IconName.Store size: 21 color: #fff2ce }
+                Text { value: bind "{owned}/3" color: #fff2ce size: 18 }
+                Text { value: bind "×{multiplier}" color: #ffce58 size: 18 weight: 700 }
+                Icon { name: IconName.Coins size: 24 color: #ffd563 }
+                Text { value: bind "${cash}" size: 25 weight: 800 color: #ffffff }
+            }
+        }
+        Column { position: Absolute top: 87 left: 20 gap: 9
+            Row { background: #fff5d9 radius: 13 padding: {10,15} gap: 12 align: Center
+                visibility: bind if showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                Icon { name: bind if nearby.table == 0 { IconName.Package } else { IconName.Utensils } size: 22 color: #a82630 }
+                Text { value: bind if nearby.table == 0 { "To go" } else { "T{nearby.table}" } weight: 800 size: 17 color: #a82630 }
+                Row { visibility: bind if onMenu(nearby) { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                    background: bind match nearby.recipe { Classic => #128359, Pepperoni => #b51c31, Royal => #7628a4 }
+                    radius: bind if picked == 1 { 18 } else { 4 } padding: {4,10}
+                    Text { value: bind mark color: #ffffff size: 18 weight: 800 }
+                }
+                Text { value: bind dish weight: 700 size: 19 color: #193932 }
+                Text { value: bind if nearby.automatic || task == Task.Order || secondsLeft == 0 { "" } else { "+ tip  {secondsLeft}s" } size: 16 color: #13745c }
+            }
+            Row { visibility: bind if inShop && stage > 0 && (offset.y < 0 || task == Task.Dough) { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                background: #123631f2 radius: 13 padding: {9,13} gap: 10 align: Center
+                Icon { name: IconName.Settings size: 20 color: #97e9cc }
+                Text { value: bind if lineStock == 0 { "Auto   …" } else { "Auto" } size: 16 color: #ffffff weight: 700 }
+                Text { value: bind "M  ·  Margherita   {nearby.bins[1]}" size: 16 color: #91ffc4 }
+                Text { visibility: bind if stage >= 2 { UiVisibility.Visible } else { UiVisibility.Collapsed } value: bind "P  ·  Pepperoni   {nearby.bins[2]}" size: 16 color: #ffa7ac }
+                Text { visibility: bind if stage >= 6 { UiVisibility.Visible } else { UiVisibility.Collapsed } value: bind "★  Royale   {nearby.bins[3]}" size: 16 color: #edbcff }
+            }
+            Row { visibility: bind if offer { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                background: #133833ec radius: 12 padding: {8,13} gap: 9 align: Center
+                Icon { name: IconName.ArrowUp size: 19 color: #76ffd0 }
+                Text { value: bind if stage == 6 { "F   Reset shops   ×{multiplier+1}   $9000" } else { "{itemName}   ${nextBuy.cost}" } color: #fff4d1 size: 17 }
+                Text { value: bind if abs(padDir.x) > abs(padDir.z) { if padDir.x < 0 { "‹" } else { "›" } } else { if padDir.z < 0 { "↑" } else { "↓" } } size: 22 color: #86ffd3 }
+            }
+            Row { visibility: bind if inShop && stage >= 4 && offset.y > -1.9 { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                background: #133833ec radius: 12 padding: {8,13} gap: 9 align: Center
+                Icon { name: IconName.ChefHat size: 21 color: #fff3cd }
+                Text { value: bind if nearby.staff { if owned < 3 { "Next lot   ${landCost}" } else { "On duty" } } else { "H   Hire   ${WAGE}" } size: 17 color: #fff3cd }
+            }
+        }
+        Row { position: Absolute top: 87 right: 20 background: #127052 radius: 12 padding: {8,13} gap: 8 align: Center
+            visibility: bind if receipt > 0 && now < paidAt+2400ms { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            Icon { name: IconName.Check size: 22 color: #fff6cf }
+            Text { value: bind "+${receipt}" color: #fff6cf size: 21 weight: 800 }
+        }
+        Column { position: Absolute bottom: 32 left: 0 width: 100% align: Center gap: 8
+            Row { visibility: bind if pickup || (atRack && nearby.taken > 0) { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                background: #fff5d9 radius: 12 padding: {8,13} gap: 12 align: Center
+                Icon { name: IconName.Pizza size: 20 color: #b63823 }
+                Text { value: bind if nearby.taken > 0 { "R   Put back" } else { if nearby.table == 0 { "Ready   ·   To go" } else { "Ready   ·   T{nearby.table}" } } size: 17 color: #163933 weight: 700 }
+            }
+            Row { background: #123631f5 radius: 16 padding: {11,18} gap: 12 align: Center
+                Icon { name: bind stepIcon size: 25 color: #ffdb77 }
+                Text { value: bind action weight: 700 size: 20 color: #fff3cc }
+                Text { value: bind if nearby.automatic && task != Task.Wait { "…" } else { if close { if lot && cash < landCost { "-${landCost-cash}" } else { if !lot && isWaiting { "…" } else { "[ E ]" } } } else { if metres == 0 { "{direction}  Turn" } else { "{direction}  {metres} m" } } } color: #99ffcf size: 20 weight: 800 }
+            }
+            Row { visibility: bind if owned == 0 { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                background: #123631e9 radius: 12 padding: {7,13} gap: 8 align: Center
+                Icon { name: IconName.Footprints size: 17 color: #fff2ce }
+                Text { value: "WASD / ZQSD     •     Drag / ↑ ↓ ← →" size: 15 color: #fff2ce }
+            }
+        }
+    }
+}

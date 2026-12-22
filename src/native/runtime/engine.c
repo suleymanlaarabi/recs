@@ -16,6 +16,10 @@ struct eng_window {
     ui_view *ui;
     ui_input *routing;
     float ui_scale, ui_input_scale;
+    // Roots of this window, linked through `ui_root_links`.
+    uint32_t ui_first_root, ui_last_root;
+    // Pending geometry, focus and paint. A stale canvas repaints when it is drawn.
+    bool ui_geometry, ui_navigation, ui_paint, ui_stale;
 #endif
     uint64_t id;
     SDL_Window *native;
@@ -24,7 +28,7 @@ struct eng_window {
     gpu_image *canvas;
     uint64_t refresh, last_render, focus_canvas, captured_display, hover_canvas, captured_view;
     bool canvas_capture;
-    bool rendering, invalidated, rendered, has_scene, scene_dirty;
+    bool rendering, invalidated, rendered, has_scene, scene_dirty, displayed;
     gpu_image *depth;
     eng_color clear;
     bool seen, close_requested;
@@ -237,12 +241,28 @@ typedef struct {
 } eng_panel;
 static eng_panel *eng_panels;
 static size_t eng_panel_count, eng_panel_capacity;
+static bool eng_interactive;
+// One plus the canvas index, by entity slot. An entry can outlive its canvas,
+// so a lookup compares the whole handle.
+static uint32_t *eng_canvas_slots;
+static size_t eng_canvas_slot_capacity;
 
 static eng_window *eng_find_canvas(uint64_t id)
 {
-    for (size_t i = 0; i < eng_canvas_count; i++)
-        if (eng_canvases[i].id == id) return &eng_canvases[i];
-    return NULL;
+    const uint32_t slot = (uint32_t)id;
+    if (slot >= eng_canvas_slot_capacity || !eng_canvas_slots[slot]) return NULL;
+    const size_t index = eng_canvas_slots[slot] - 1;
+    return index < eng_canvas_count && eng_canvases[index].id == id ? &eng_canvases[index] : NULL;
+}
+
+static void eng_index_canvas(size_t index)
+{
+    const uint32_t slot = (uint32_t)eng_canvases[index].id;
+    const size_t old = eng_canvas_slot_capacity;
+    eng_canvas_slots = eng_reserve(eng_canvas_slots,&eng_canvas_slot_capacity,(size_t)slot+1,sizeof(*eng_canvas_slots));
+    if (eng_canvas_slot_capacity > old)
+        memset(eng_canvas_slots+old,0,(eng_canvas_slot_capacity-old)*sizeof(*eng_canvas_slots));
+    eng_canvas_slots[slot] = (uint32_t)index+1;
 }
 
 ENG_API void eng_canvas(uint64_t id, uint32_t width, uint32_t height, uint64_t refresh, eng_color clear, float scale)
@@ -256,6 +276,7 @@ ENG_API void eng_canvas(uint64_t id, uint32_t width, uint32_t height, uint64_t r
         eng_canvases = eng_reserve(eng_canvases,&eng_canvas_capacity,eng_canvas_count+1,sizeof(*w));
         w = &eng_canvases[eng_canvas_count++];
         *w = (eng_window){.id=id};
+        eng_index_canvas(eng_canvas_count-1);
     }
     if (w->width != width || w->height != height ||
         w->size.pixel_width != pixel_width || w->size.pixel_height != pixel_height) {
@@ -279,6 +300,7 @@ ENG_API void eng_display(uint64_t id, eng_pose pose, uint64_t camera, uint8_t fa
 {
     eng_panels = eng_reserve(eng_panels,&eng_panel_capacity,eng_panel_count+1,sizeof(*eng_panels));
     eng_panels[eng_panel_count++] = (eng_panel){id,camera,layers,pose,face,interactive};
+    eng_interactive |= interactive;
 }
 
 ENG_API eng_window *eng_find_window(uint64_t id)
@@ -365,7 +387,7 @@ static void eng_claim_window(eng_window *window)
 }
 
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
-                           uint32_t height, eng_color clear)
+                           uint32_t height, eng_color clear, bool relative_mouse)
 {
     if (!width || !height || width > INT_MAX || height > INT_MAX)
         eng_error("Window dimensions must be positive and fit in a signed 32-bit integer");
@@ -430,6 +452,9 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
             && !SDL_SetWindowSize(window->native, native_width, native_height))
             eng_sdl_error("cannot update Window size");
     }
+    if (SDL_GetWindowRelativeMouseMode(window->native) != relative_mouse
+        && !SDL_SetWindowRelativeMouseMode(window->native, relative_mouse))
+        eng_sdl_error("cannot change Window relative mouse mode");
     window->width = width;
     window->height = height;
 }
@@ -460,6 +485,7 @@ ENG_API void eng_end_sync(void)
         gpu_retire_image(&w->depth);
         eng_destroy_window(w);
         *w = eng_canvases[--eng_canvas_count];
+        if (i < eng_canvas_count) eng_index_canvas(i);
         eng_dirty |= 1024;
     }
     // Keep windows in opening order so the oldest live window is primary.
@@ -1390,16 +1416,6 @@ ENG_API bool eng_patch_meshes(void)
     }
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
-        if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
-            return false;
-    }
-    if (device && (ENG_EFFECTS & 2)) {
-    // Each moved caster records its old and new bounds.
-    eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
-        eng_caster_change_count + 2 * eng_moved_count, sizeof(*eng_caster_changes));
-    }
-    for (size_t i = 0; i < eng_moved_count; ++i) {
-        const uint32_t slot = eng_moved[i];
         const eng_instance_ref ref = eng_refs[slot];
         const eng_pose pose = eng_nodes[slot].world;
         if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
@@ -1446,6 +1462,7 @@ ENG_API bool eng_patch_meshes(void)
 ENG_API void eng_begin_views(void)
 {
     eng_panel_count = eng_view_count = 0;
+    eng_interactive = false;
     for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].has_scene = false;
 }
 
@@ -2341,7 +2358,7 @@ static void eng_cull_geometry(const eng_frustum *frustum, float focal,
     }
 
     if (eng_retained_count) {
-        if (eng_panel_count && !shadow) {
+        if (eng_interactive && !shadow) {
             out->pick_cells = eng_reserve(out->pick_cells,&out->pick_capacity,eng_retained_count,sizeof(eng_pose));
             for (size_t i = 0; i < eng_retained_count; i++)
                 out->pick_cells[i] = eng_retained_cells[i].pose;
@@ -2526,7 +2543,8 @@ static eng_vec eng_sub3(eng_vec a, eng_vec b)
 }
 
 // Local axes seen from outside. Both the shader and pointer use this basis.
-static bool eng_panel_rect(const eng_panel *panel, const eng_view *v, const eng_window *canvas, eng_screen_rect *out)
+static bool eng_panel_rect(const eng_panel *panel, const eng_view *v, const eng_frustum *frustum,
+                           const eng_window *canvas, eng_screen_rect *out)
 {
     if (!(panel->layers & v->rect.layers)) return false;
     eng_pose p = panel->pose;
@@ -2545,19 +2563,24 @@ static bool eng_panel_rect(const eng_panel *panel, const eng_view *v, const eng_
     float right = (axis == 0 ? -sign : axis == 1 ? 1 : sign)*copysignf(canvas->width*fit,size[u]);
     float down = (axis == 1 ? sign : -1)*copysignf(canvas->height*fit,size[t]);
     *out = (eng_screen_rect){.center=center,.right=eng_mul3(axes[u],right),.down=eng_mul3(axes[t],down)};
-    eng_frustum frustum = eng_view_frustum(v);
-    return eng_visible_depth(&frustum,center.x,center.y,center.z,0.5f*hypotf(right,down)) >= 0;
+    return eng_visible_depth(frustum,center.x,center.y,center.z,0.5f*hypotf(right,down)) >= 0;
 }
 
 static void eng_draw_panels(const eng_view *view, bool glow)
 {
+    if (!eng_panel_count) return;
+    const eng_frustum frustum = eng_view_frustum(view);
+    bool bound = false;
     for (size_t i = 0; i < eng_panel_count; i++) {
         const eng_panel *p = eng_panels+i;
         eng_window *w = eng_find_canvas(p->camera);
         eng_screen_rect rect;
-        if (!w || !w->canvas || w->rendering || !eng_panel_rect(p,view,w,&rect)) continue;
-        eng_bind_pipeline(glow ? ENG_PANEL_GLOW : ENG_PANEL,false,false);
-        gpu_uniform(GPU_VIEW,&view->uniforms,sizeof(view->uniforms));
+        if (!w || !w->canvas || w->rendering || !eng_panel_rect(p,view,&frustum,w,&rect)) continue;
+        if (!bound) {
+            eng_bind_pipeline(glow ? ENG_PANEL_GLOW : ENG_PANEL,false,false);
+            gpu_uniform(GPU_VIEW,&view->uniforms,sizeof(view->uniforms));
+            bound = true;
+        }
         gpu_uniform(GPU_BATCH,&rect,sizeof(rect));
         gpu_bind_image(GPU_TEXTURE,w->canvas);
         gpu_draw(6,1);
@@ -2580,7 +2603,9 @@ static void eng_hud(eng_view *view, gpu_image *surface, uint32_t x, uint32_t y, 
 #if ENG_UI
     if (view->camera == view->window) return;
     eng_window *canvas = eng_find_canvas(view->camera);
-    if (canvas) ui_draw(canvas,surface,(eng_rect){x,y,w,h});
+    if (!canvas) return;
+    ui_refresh(canvas);
+    ui_draw(canvas,surface,(eng_rect){x,y,w,h});
 #endif
 }
 static void eng_render_target(eng_window *window, gpu_image *surface);
@@ -2673,11 +2698,12 @@ static void eng_render_target(eng_window *window, gpu_image *surface)
             continue;
         }
         eng_view_matrix(view, w, h, true);
+        const eng_frustum panel_frustum = eng_panel_count ? eng_view_frustum(view) : (eng_frustum){0};
         for (size_t j = 0; j < eng_panel_count; j++) {
             const eng_panel *panel = eng_panels+j;
             eng_window *canvas = eng_find_canvas(panel->camera);
             eng_screen_rect rect;
-            if (canvas && eng_panel_rect(panel,view,canvas,&rect)) eng_render_canvas(canvas);
+            if (canvas && eng_panel_rect(panel,view,&panel_frustum,canvas,&rect)) eng_render_canvas(canvas);
         }
         eng_visibility *visibility = &eng_visibilities[i];
         eng_effect_view *effects = ENG_EFFECTS ? eng_view_effects(visibility, view) : NULL;
@@ -2739,6 +2765,7 @@ static void eng_render_target(eng_window *window, gpu_image *surface)
         gpu_end_pass();
     }
 #if ENG_UI
+    ui_refresh(window);
     ui_draw(window, surface, (eng_rect){0,0,width,height});
 #endif
 }
@@ -2836,15 +2863,32 @@ static void eng_render_frame(void)
     }
     // Animated surfaces and dependent screens invalidate a cached scene even
     // when the camera and opaque geometry did not move.
+    const bool animated = eng_has_surfaces();
     for (size_t i = 0; i < eng_canvas_count; i++) {
         eng_window *w = eng_canvases+i;
-        w->rendered = false;
-        if (!w->has_scene) continue;
-        if (eng_has_surfaces()) w->scene_dirty = true;
-        for (size_t j = 0; j < eng_panel_count; j++) {
-            eng_window *source = eng_find_canvas(eng_panels[j].camera);
-            if (source && source != w && (source->invalidated || (source->has_scene && source->scene_dirty)))
-                w->scene_dirty = true;
+        w->rendered = w->displayed = false;
+        if (w->has_scene && animated) w->scene_dirty = true;
+    }
+    // A scene depends on every changed screen except its own. Remembering one
+    // source and whether there is another answers that without a search.
+    const eng_window *source = NULL;
+    bool several = false;
+    for (size_t i = 0; i < eng_panel_count; i++) {
+        eng_window *w = eng_find_canvas(eng_panels[i].camera);
+        if (!w || w->displayed) continue;
+        w->displayed = true;
+        if (w->invalidated || (w->has_scene && w->scene_dirty)) {
+            several |= source != NULL;
+            source = w;
+        }
+    }
+    for (size_t i = 0; i < eng_canvas_count; i++) {
+        eng_window *w = eng_canvases+i;
+        if (!w->has_scene || w->scene_dirty || !(several || (source && source != w))) continue;
+        w->scene_dirty = true;
+        if (w->displayed && !w->invalidated) {
+            several |= source != NULL;
+            source = w;
         }
     }
     for (size_t i = first; i < eng_window_count && !gpu.lost; ++i)
@@ -2913,6 +2957,7 @@ ENG_API void eng_shutdown(void)
     free(eng_anchor_items);
     for (size_t i = 0; i < eng_canvas_count; i++) eng_destroy_window(&eng_canvases[i]);
     free(eng_canvases);
+    free(eng_canvas_slots);
     free(eng_panels);
     free(eng_windows);
     if (ENG_HIERARCHY) {

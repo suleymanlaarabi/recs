@@ -154,7 +154,8 @@ void main() {
     float depth = texelFetch(depths, coord, 0).r;
     gl_FragDepth = depth;
     vec2 ndc = gl_FragCoord.xy * vec2(right.w, up.w) + vec2(-1,1);
-    world_position = origin.xyz + (right.xyz*ndc.x + up.xyz*ndc.y - back.xyz) * (origin.w/(depth+back.w));
+    float view_depth = origin.w/(depth+back.w);
+    world_position = origin.xyz + (right.xyz*ndc.x + up.xyz*ndc.y - back.xyz) * view_depth;
     vec2 xy = unpackSnorm2x16(hit.y);
     vec3 world_normal = vec3(xy, 1-abs(xy.x)-abs(xy.y));
     world_normal.xy -= clamp(-world_normal.z,0,1)*mix(vec2(-1),vec2(1),greaterThanEqual(xy,vec2(0)));
@@ -164,6 +165,9 @@ void main() {
     vec2 bi = unpackHalf2x16(glow.y);
     vec4 emission = vec4(vec3(unpackHalf2x16(glow.x),bi.x)*bi.y,bi.y);
     uvec2 mesh_layers = glow.zw & mask.xy;
+#endif
+#if LOCAL && !RELIGHT
+    float view_depth = 1 / gl_FragCoord.w;
 #endif
     vec3 color = lit_color;
 #if WATER
@@ -218,11 +222,22 @@ void main() {
         vec3 lighting = vec3(light_direction.w) + light_color.rgb * diffuse;
 #if LOCAL
         uvec2 tile = uvec2(gl_FragCoord.xy - output_options.zw) / 32u;
-        uint entry = (tile.y * uint(output_options.y) + tile.x) * 3u;
-        uint count = tiles[entry];
-        for (uint i = 0; i < count; ++i) {
-            uint packed_indices = tiles[entry + 1 + i / 4u];
-            Light light = lights[(packed_indices >> ((i % 4u) * 8u)) & 255u];
+        float bin = (view_depth - uintBitsToFloat(tiles[2])) * uintBitsToFloat(tiles[1]);
+        uint words = tiles[0];
+        uint entry = 259u + (tile.y * uint(output_options.y) + tile.x) * words;
+        uint span = bin >= 0 && bin < 256 ? tiles[3u + uint(bin)] : 1u;
+        uint first = span & 65535u, last = span >> 16;
+        for (uint i = first; i <= last; ++i) {
+            // Skip to the next light of this tile.
+            uint rest = tiles[entry + i / 32u] >> (i % 32u);
+            if (rest == 0) {
+                i |= 31u;
+                continue;
+            }
+            i += uint(findLSB(rest));
+            if (i > last)
+                break;
+            Light light = lights[i];
             if (all(equal(mesh_layers & uvec2(light.layers_lo, light.layers_hi), uvec2(0))))
                 continue;
             vec3 direction = light.position_range.xyz - world_position;

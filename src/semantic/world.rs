@@ -43,7 +43,17 @@ impl Checker<'_, '_> {
             {
                 self.error("E313", span, "this entry has no data");
             }
-            Some(self.owned(expr, Some(Type::Record(id)), true))
+            if self.initial == Initial::Static
+                && let Some(&value) = self.entry_values.get(&(id, expr))
+            {
+                Some(value)
+            } else {
+                let value = self.owned(expr, Some(Type::Record(id)), true);
+                if self.initial == Initial::Static {
+                    self.entry_values.insert((id, expr), value);
+                }
+                Some(value)
+            }
         } else if matches!(self.ast.declaration(id).kind, Decl::Struct { .. })
             || !self.hir.declarations[id.index()].fields.is_empty()
         {
@@ -56,7 +66,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn world_entries(&mut self, entries: &[ast::Entry]) -> std::ops::Range<u32> {
         let mut lowered = Vec::with_capacity(entries.len());
-        let mut seen = HashMap::new();
+        let mut seen = HashMap::default();
         for entry in entries {
             if let Some(key) = self.world_key(entry.key, false) {
                 let data = self.entry(entry.span, key, entry.value);
@@ -234,7 +244,7 @@ impl Checker<'_, '_> {
     ) {
         let count = self.hir.declarations.len();
         let mut visited = vec![false; count];
-        let mut positions = HashMap::new();
+        let mut positions = HashMap::default();
         let sets = &self.ast.instances;
         let mut set_entries = vec![Vec::new(); sets.len()];
         for index in graph::postorder(count, |node| inheritance[node].as_slice()) {
@@ -247,7 +257,7 @@ impl Checker<'_, '_> {
             let inherited = inheritance[index]
                 .map_or(0, |base| self.hir.declarations[base].initial_entries.len());
             if positions.capacity() > (input[index].len() + inherited).max(16) * 4 {
-                positions = HashMap::new();
+                positions = HashMap::default();
             } else {
                 positions.clear();
             }
@@ -387,7 +397,7 @@ impl Checker<'_, '_> {
             }
         }
 
-        let mut graph = HashMap::<_, Vec<_>>::new();
+        let mut graph = HashMap::<_, Vec<_>>::default();
         let mut roots = Vec::new();
         for (source, relation, target, span) in edges {
             if unordered[relation.index()] {
@@ -398,7 +408,7 @@ impl Checker<'_, '_> {
                 children.push(((relation, target), span));
             }
         }
-        let mut visited = HashMap::new();
+        let mut visited = HashMap::default();
         let mut stack = Vec::new();
         for root in roots {
             if visited.contains_key(&root) {

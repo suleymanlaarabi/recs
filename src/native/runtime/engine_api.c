@@ -148,7 +148,7 @@ ENG_API void eng_present(void);
 ENG_API void eng_begin_sync(void);
 ENG_API void eng_end_sync(void);
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
-                            uint32_t height, eng_color clear);
+                            uint32_t height, eng_color clear, bool relative_mouse);
 ENG_API eng_window *eng_find_window(uint64_t id);
 ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);

@@ -1,0 +1,254 @@
+const STEEL: Color = #344259;
+const MILK: Color = #fff1d2;
+const RED: Color = #df3540;
+
+prefab Chef : Spatial {
+    for s in [-1,1] {
+        Cube { position: {s*0.22,0.18,0.08} scale: {0.37,0.35,0.54} color: STEEL }
+        Sphere { position: {s*0.49,0.87,0} scale: {0.39,0.58,0.44} color: MILK }
+        Sphere { position: {s*0.51,0.59,0.09} scale: 0.33 color: #e09868 }
+        Sphere { position: {s*0.17,1.42,0.38} scale: {0.09,0.14,0.09} color: #392332 }
+        Sphere { position: {s*0.12,1.25,0.42} scale: {0.31,0.14,0.14} color: #553327 }
+        Sphere { position: {s*0.35,2.1,0} scale: 0.57 color: #fffcf0 }
+    }
+    Cylinder { position: {0,0.72,0} scale: {0.91,0.84,0.79} color: RED }
+    Cube { position: {0,0.68,0.36} scale: {0.62,0.68,0.1} color: MILK }
+    Sphere { position: {0,1.43,0} scale: {0.98,0.9,0.86} color: #ffbc83 }
+    Cylinder { position: {0,1.86,0} scale: {0.95,0.38,0.86} color: MILK }
+    Sphere { position: {0,2.17,0} scale: {0.78,0.68,0.91} color: #fffcf0 }
+}
+
+prefab Pad(const index: i32) : Cylinder {
+    SwitchPad: {index} scale: {1,1,1} color: #79849a
+    Cylinder { position: {0,0.51,0} scale: {0.78,0.2,0.78} color: MILK }
+    Cylinder { position: {0,0.66,0} scale: {0.69,0.2,0.69} color: SHOP[index].tint }
+    for s in [-1,1] {
+        Cube { position: {s*0.092,0.8,0} rotation: {0,s*38deg,0} scale: {0.27,0.2,0.075} color: MILK }
+    }
+}
+
+prefab Gantry(const kind: i32, const paint: Color) : Spatial {
+    for s in [-1,1] {
+        Cube { position: {0,1.49,s*1.17} scale: {0.63,1.98,0.24} color: STEEL }
+        Cube { position: {0,1.57,s*1.2} scale: {0.7,1.31,0.26} color: paint }
+        Cube { position: {0,1.86,s*1.34} scale: {0.38,0.16,0.05} color: #81ffbe }
+    }
+    Cube { position: {0,2.47,0} scale: {1.22,0.39,2.73} color: paint }
+    Cube { position: {0,2.23,0} scale: {1.09,0.12,2.52} color: STEEL }
+    if kind < 3 {
+        Cylinder { position: {0,2.85,0} scale: {1.15,0.68,1.15} color: MILK }
+        Cylinder { position: {0,2.94,0} scale: {1.19,0.37,1.19} color: paint }
+        Cylinder { position: {0,3.24,0} scale: {1.29,0.16,1.29} color: STEEL }
+        Cylinder { position: {0,3.35,0} scale: {0.89,0.09,0.89} color: paint }
+        Cylinder { position: {0,1.99,0} scale: {0.58,0.35,0.58} color: paint }
+        if kind == 0 {
+            for s in [-1,1] { Sphere { position: {s*0.16,3.46,0} scale: {0.48,0.16,0.26} color: #469649 } }
+        }
+        if kind == 1 || kind == 2 {
+            for i in 0..3 {
+                Cylinder { position: {0.26*cos(i*120deg),3.42,0.26*sin(i*120deg)} scale: {0.17,0.05,0.17} color: if kind == 1 { #cb771c } else { MILK } }
+            }
+        }
+    }
+    if kind == 3 {
+        Cube { position: {0,2.74,0} scale: {1.81,0.42,2.8} color: #9c3931 }
+        Cylinder { position: {0,3.2,-0.65} scale: {0.67,0.6,0.67} color: STEEL }
+        Cylinder { position: {0,3.49,-0.65} scale: {0.8,0.16,0.8} color: #657587 }
+        for s in [-1,1] {
+            Cube { position: {s*0.75,2.21,0} scale: {0.16,0.35,2.38} color: #ff9a20 Bloom: {intensity: 1.6} }
+            Cube { position: {s*0.65,1.68,1.18} scale: {0.53,1.5,0.29} color: #a23a2d }
+        }
+    }
+
+}
+
+prefab Production(const kind: i32) : Spatial {
+    Conveyor: {kind: kind}
+    Cube { position: {0,0.76,0} scale: {22,0.54,2.2} color: STEEL }
+    for s in [-1,1] {
+        Cube { position: {0,0.84,s*1.09} scale: {22.05,0.35,0.15} color: PAINT[kind] }
+        for i in 0..11 {
+            Cube { position: {i*2-10,0,s*0.89} scale: {0.34,1.3,0.34} color: STEEL }
+            Cylinder { position: {i*2-10,0.81,s*1.18} rotation: {90deg,0,0} scale: {0.18,0.09,0.18} color: MILK }
+        }
+    }
+    for i in 0..8 {
+        Pie(slot: i, kind: kind) { (OnLine, self) }
+    }
+    for i in 0..20 {
+        Cube { (OnLine, self) Slat: {i} scale: {0.93,0.04,2.02} color: #58677c }
+    }
+    Gantry(kind: -1, paint: #e7af65) { position: {-9,0,0} }
+    Gantry(kind: 0, paint: #e73621) { position: {-6,0,0} }
+    Gantry(kind: 1, paint: #efb525) { position: {-3,0,0} }
+    if kind != 1 { Gantry(kind: 2, paint: #b31b23) { position: {0,0,0} } }
+    Gantry(kind: 3, paint: #ed6026) { position: {3,0,0} }
+    for s in [-1,1] {
+        Cube { position: {9.9,1.19,s*1.07} scale: {2.17,0.46,0.16} color: PAINT[kind] }
+        for i in 0..3 {
+            Cube { position: {9.25+i*0.6,1.44,s*1.07} scale: {0.24,0.06,0.17} color: MILK }
+        }
+    }
+}
+struct Slat(index: i32)
+system RunBelts after MovePies {
+    for &mut t: Transform3d, slat: Slat, line: Conveyor of OnLine {
+        t.position = Vec3 {slat.index as f32 - 9.5 + fract(line.travel),1.04,0};
+    }
+}
+
+prefab PizzaSign : Spatial {
+    Cylinder { rotation: {90deg,0,0} scale: {2.2,0.19,2.2} color: #d58335 }
+    Cylinder { position: {0,0,0.11} rotation: {90deg,0,0} scale: {1.86,0.12,1.86} color: #ffdc53 }
+    for i in 0..6 {
+        Cylinder { position: {0.62*cos(i*60deg),0.62*sin(i*60deg),0.18} rotation: {90deg,0,0} scale: {0.37,0.08,0.37} color: RED }
+    }
+}
+prefab Canopy(const count: u32, const depth: f32, const shade: Color) : Spatial {
+    for i in 0..count {
+        Spatial { position: {i as f32-count as f32*0.5+0.5,0,0}
+            Cube { position: {0,4.7,0} scale: {1,0.24,depth} color: if i%2 == 0 { shade } else { MILK } }
+            Cube { position: {0,4.36,depth*0.5-0.1} scale: {1,0.44,0.2} color: if i%2 == 0 { shade } else { MILK } }
+        }
+    }
+
+}
+prefab Outlet(const number: i32) : Spatial {
+    Branch: {number}
+    ActionPin {}
+    Cube { position: {0,-0.196,0} scale: {23.98,0.4,14.98} color: #81b855 }
+    Spatial { Extension: {-1,0}
+        for s in [-1,1] {
+            Cube { position: {s*11.8,0,0} scale: {0.25,0.06,14.9} color: MILK }
+            Cube { position: {0,0,s*7.35} scale: {23.35,0.06,0.22} color: MILK }
+            Cube { position: {s*1.38,1.14,2.78} scale: {0.17,2.28,0.17} color: #975739 }
+        }
+        Cylinder { position: {0,0,6} scale: {3.9,0.09,3.9} color: #38de88 Bloom: {intensity: 0.38} }
+        Cube { position: {0,1.77,2.87} scale: {3.38,1.78,0.16} color: #126755 }
+        PizzaSign { position: {0,1.8,3} scale: 0.7 }
+        for s in [-1,1] {
+            Cube { position: {s*1.22,1.83,3} scale: {0.59,0.12,0.08} color: MILK }
+            Cube { position: {s*1.22,1.83,3} scale: {0.12,0.59,0.09} color: MILK }
+        }
+    }
+    Spatial { Extension: {0}
+        for i in 0..16 {
+            for j in 0..10 {
+                Cube { position: {i*1.5-11.25,0,j*1.5-6.75} scale: {1.5,0.05,1.5}
+                    color: if (i+j)%2 == 0 { #f4deb2 } else { #ffefce } }
+            }
+        }
+        Trattoria {}
+    }
+    FixtureBox(x: 0,z: 2.85,width: 3.4,depth: 0.21,first: -1,last: 0) {}
+    FixtureBox(x: 0,z: -7.24,width: 24,depth: 0.55) {}
+    for s in [-1,1] { FixtureBox(x: s*11.78,z: -0.4,width: 0.38,depth: 13.9) {} }
+    for i in 0..3 {
+        FixtureBox(x: FRONT[i].x,z: 6.29,width: FRONT[i].width,depth: 0.32) {}
+    }
+    for i in [1,2] {
+        FixtureBox(x: tableX(i),z: 3.59,width: 2.24,depth: 2.36) {}
+    }
+    FixtureBox(x: 4.7,z: 3.56,width: 5.9,depth: 1.06) {}
+    FixtureBox(x: 3.02,z: -0.72,width: 8.04,depth: 1.34) {}
+    FixtureBox(x: 9.62,z: -5.15,width: 0.8,depth: 0.8,first: 4) {}
+    for i in 0..7 {
+        Pad(index: i) { position: from_xz(padPoint(i),0.07) }
+    }
+    for k in 1..4 {
+        Production(kind: k) { position: {-1,0.38,LANE[k]} }
+        FixtureBox(x: -1,z: LANE[k],width: 13.2,depth: 1.46,first: UNLOCK[k]) {}
+        PickupStand(kind: k) { Extension: {UNLOCK[k]} position: {6.22,0,LANE[k]} }
+        FixtureBox(x: 6.22,z: LANE[k],width: 1.39,depth: 1.52,first: UNLOCK[k]) {}
+        ReadyPie(kind: k) { position: {6.22,1.151,LANE[k]} }
+        for j in 0..5 {
+            Cube { StockLight: {k,j} position: {6.94,0.841,LANE[k]} }
+        }
+    }
+    Spatial { SelectedStand
+        for s in [-1,1] {
+            Cube { position: {0,0,s*0.598} scale: {0.064,0.243,0.058} color: #ffce35 }
+        }
+    }
+    for i in 0..2 {
+        BakedPie(place: i+1) { position: {tableX(i+1),1.04,3.28} }
+    }
+    BakedPie(place: 0) { position: {6.1,1.12,-0.58} }
+    Spatial { Charred position: {6.1,1.13,-0.58}
+        Cylinder { scale: {0.92,0.08,0.92} color: #482620 }
+    }
+    Spatial { Extension: {4}
+        Cylinder { position: {9.62,0.68,-5.15} scale: {0.74,1.36,0.74} color: STEEL }
+        Sphere { position: {9.62,1.38,-5.15} scale: 0.64 color: #33dfa8 }
+        Canopy(count: 8,depth: 1.6,shade: RED) { position: {4.96,-0.75,7.17} }
+    }
+    Spatial { Guide
+        Cone { rotation: {180deg,0,0} scale: {0.64,0.51,0.64} color: #16d584 Bloom: {intensity: 0.42} }
+        Cylinder { position: {0,0.39,0} scale: {0.28,0.29,0.28} color: MILK }
+    }
+    Spatial { Manager StaffOrder
+        Chef { scale: 0.86 }
+        Parcel { StaffBox position: {0,0.94,0.58} }
+    }
+    for j in 0..16 {
+        Shopper(slot: j) {}
+    }
+}
+
+system Expand after Shop {
+    for ext: Extension, &mut t: Transform3d, b: Branch of ChildOf {
+        let visible = b.tier >= ext.minimum && b.tier < ext.maximum;
+        t.scale = if visible { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+    for line: Conveyor, &mut t: Transform3d, b: Branch of ChildOf {
+        let visible = b.tier >= UNLOCK[line.kind];
+        t.scale = if visible { Vec3 {0.6,0.6,0.525} } else { Vec3 {} };
+    }
+    for Manager, &mut work: StaffOrder, &mut t: Transform3d, b: Branch of ChildOf {
+        work.boxed = b.automatic && b.step == Task.Serve;
+        t.position = from_xz(b.worker,0.04);
+        t.rotation = rotation_y(b.workerYaw);
+        t.scale = if b.staff { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+}
+struct StaffOrder(boxed: bool = false)
+tag StaffBox()
+tag Guide()
+system GuideBuyers after Expand {
+    for StaffBox, &mut box: Transform3d, work: StaffOrder of ChildOf {
+        box.scale = if work.boxed { Vec3 {0.72,0.72,0.72} } else { Vec3 {} };
+    }
+    let bob = sin((time.elapsed.seconds()%2) as f32 * 180deg)*0.11;
+    for Guide, &mut t: Transform3d, b: Branch of ChildOf {
+        let x = padPoint(b.tier);
+        t.scale = if b.tier < 0 { Vec3 {} } else { Vec3 {1,1,1} };
+        if b.tier >= 0 { t.position = from_xz(x,0.82+bob); }
+    }
+}
+system MarkPads after Expand {
+    for p: SwitchPad, &mut t: Transform3d, &mut c: Color, b: Branch of ChildOf {
+        t.scale = if b.tier == p.index { Vec3 {1.19,0.12,1.19} } else { Vec3 {} };
+        c = if p.index < b.tier { #315663 } else { if p.index != b.tier { #79849a } else { if b.tier == 6 { #ffd53a } else { #3bf693 } } };
+    }
+}
+
+prefab Pantry : Spatial {
+    for side in [-1,1] {
+        for j in 0..4 {
+            Spatial { position: {side*(j*2.87+1.43),0,-7.04}
+                Cube { position: {0,2.5,0} scale: {2.74,2.1,0.15} color: #115361 }
+                for y in [1.49,2.48,3.52] {
+                    Cube { position: {0,y,0.21} scale: {2.82,0.13,0.68} color: #eda660 }
+                }
+                for k in 0..4 {
+                    Spatial { position: {k*0.62-0.93,0,0.25}
+                        Cylinder { position: {0,1.91,0} scale: {0.49,0.71,0.49} color: if j%2 == 0 { RED } else { #edb230 } }
+                        Cylinder { position: {0,1.89,0} scale: {0.51,0.28,0.51} color: MILK }
+                        Cylinder { position: {0,2.91,0} scale: {0.4,0.72,0.4} color: if j%2 == 0 { #a9cd47 } else { RED } }
+                        Cylinder { position: {0,3.31,0} scale: {0.43,0.1,0.43} color: MILK }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -8,16 +8,25 @@ pub(in crate::native) enum Initial {
     Image,
     Zero,
     Repeat,
+    /// Large rows that take few distinct values. The image holds each value
+    /// once and startup copies them.
+    Palette,
 }
 
 // Below this size, letting the loader map the image had lower first-touch
 // latency. The repeat kernel is useful once the column is large enough.
 const REPEAT_BYTES: u64 = 1 << 20;
+const PALETTE_VALUES: usize = 16;
 
 pub(super) fn plan(hir: &Hir, layouts: &Layouts, column: &Column, usage: ColumnUse) -> Initial {
     let layout = layouts.get(Type::Record(column.component));
     if layout.owned {
-        return Initial::Image;
+        let large = layout.size * (column.values.len() as u64) >= REPEAT_BYTES;
+        return if large && few_values(hir, &column.values) {
+            Initial::Palette
+        } else {
+            Initial::Image
+        };
     }
     let Some(&first) = column.values.first() else {
         return Initial::Image;
@@ -36,6 +45,21 @@ pub(super) fn plan(hir: &Hir, layouts: &Layouts, column: &Column, usage: ColumnU
         return Initial::Image;
     }
     if zero { Initial::Zero } else { Initial::Repeat }
+}
+
+fn few_values(hir: &Hir, rows: &[ConstantId]) -> bool {
+    let mut values: Vec<ConstantId> = Vec::new();
+    for &row in rows {
+        if values.contains(&row) || values.iter().any(|&v| hir.same_derived_value(v, row)) {
+            continue;
+        }
+        if values.len() == PALETTE_VALUES {
+            return false;
+        }
+        values.push(row);
+    }
+    // Startup copies must replace most of the image.
+    values.len() * 8 <= rows.len()
 }
 
 fn is_zero(hir: &Hir, initial: ConstantId) -> bool {

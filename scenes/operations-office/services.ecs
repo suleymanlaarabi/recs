@@ -1,0 +1,65 @@
+// A route takes one second per leg. A free van has no remaining legs.
+struct Van(slotNo: u32 = 0, left: u32 = 0, paused: bool = false)
+struct Depot(orders: [u32; 4] = [0;4], vans: [Van; 3] = [Van {};3],
+             next: u32 = 0, order: u32 = 0, vehicle: u32 = 0, delivered: u32 = 0)
+fn destination(n: u32) -> string {
+    let code = n%6;
+    return match code { 0 => "North terminal", 1 => "Harbor gate", 2 => "Union station",
+        3 => "West market", 4 => "Central depot", _ => "East tower" };
+}
+inline const fn legs(n: u32) -> u32 { return 16+n%6*5; }
+fn inTransit(v: &Depot, slotNo: u32) -> bool {
+    mut i: u32 = 0;
+    while i < 3 {
+        if v.vans[i].left > 0 && v.vans[i].slotNo == slotNo { return true; }
+        i += 1;
+    }
+    return false;
+}
+fn dispatch(v: &mut Depot) {
+    let n = v.orders[v.order];
+    v.vans[v.vehicle] = Van {v.order,legs(n),false};
+}
+
+// Temperatures in degrees Celsius, demand in watts. Eco caps cooling at 24 C.
+struct Zone(temp: u32 = 25, target: u32 = 21, lights: bool = true, air: bool = true)
+struct BuildingState(zones: [Zone;4] = [Zone {};4], zone: u32 = 0, eco: bool = false)
+fn setpoint(z: Zone, eco: bool) -> u32 { return if eco { max(24u32,z.target) } else { z.target }; }
+fn demand(z: Zone, eco: bool) -> u32 {
+    return 80 + (if z.lights { 240 } else { 0 }) +
+        (if !z.air { 0 } else { if z.temp > setpoint(z,eco) { 900 } else { 160 } });
+}
+fn roomName(i: u32) -> string {
+    return match i { 0 => "Reception", 1 => "Studio", 2 => "Meeting room", _ => "Cafeteria" };
+}
+system RunServices in OfficeClock when stepNo%4 == 0 after TickOffice {
+    for &mut v: Depot, &mut w: Worker {
+        mut i: u32 = 0;
+        while i < 3 {
+            if v.vans[i].left > 0 && !v.vans[i].paused {
+                v.vans[i].left -= 1;
+                if v.vans[i].left == 0 {
+                    v.delivered += 1;
+                    let slotNo = v.vans[i].slotNo;
+                    w.notice = "Delivered #{v.orders[slotNo]}";
+                    v.orders[slotNo] = v.next;
+                    v.next += 1;
+                }
+                w.revision += 1;
+            }
+            i += 1;
+        }
+    }
+    for &mut b: BuildingState, &mut w: Worker {
+        mut i: u32 = 0;
+        while i < 4 {
+            let z = b.zones[i];
+            let goal = if z.air { setpoint(z,b.eco) } else { 29 };
+            if z.temp != goal {
+                b.zones[i].temp = if z.temp > goal { z.temp-1 } else { z.temp+1 };
+                w.revision += 1;
+            }
+            i += 1;
+        }
+    }
+}

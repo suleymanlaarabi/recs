@@ -1,0 +1,97 @@
+// Distances in metres along the belt, prices before the franchise bonus.
+struct RecipeStop(x: f32, bonus: i32)
+const STOPS: [RecipeStop; 4] = [
+    RecipeStop {-6, 5}, RecipeStop {-3, 7}, RecipeStop {0, 8},
+    RecipeStop {3, 12}
+];
+struct Conveyor(kind: i32, travel: f32 = 0, active: bool = false, store: i32 = 0, pending: i32 = 0, release: bool = false)
+relation OnLine() exclusive
+relation LayerOf() exclusive
+struct Order(slot: i32, loaded: bool = false, x: f32 = -30, toppings: i32 = 0, price: i32 = 0)
+struct Ingredient(bit: i32, until: i32 = 32, size: Vec3 = Vec3 {}, previous: i32 = -1)
+
+prefab Pie(const slot: i32, const kind: i32) : Spatial {
+    Order: {slot: slot}
+    Sphere { (LayerOf, self) Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
+    Cylinder { (LayerOf, self) Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
+    Cylinder { (LayerOf, self) Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
+    Cylinder { (LayerOf, self) Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: #df3017 }
+    Cylinder { (LayerOf, self) Ingredient: {2, 16} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #ffdb55 }
+    for i in 0..6 {
+        Cylinder { (LayerOf, self) Ingredient: {4, 16}
+            position: {0.46 * cos(i * 60deg),0.32,0.46 * sin(i * 60deg)} scale: {0.29,0.055,0.29} color: #bd2420 }
+        Sphere { (LayerOf, self) Ingredient: {8, 16}
+            position: {0.32 * cos(i * 60deg + 30deg),0.318,0.32 * sin(i * 60deg + 30deg)}
+            scale: {0.12,0.05,0.14} color: #ee9022 }
+        if kind != 2 {
+            Cube { (LayerOf, self) Ingredient: {2, 16}
+                position: {0.55 * cos(i * 60deg + 30deg),0.34,0.55 * sin(i * 60deg + 30deg)}
+                rotation: {0,i * 30deg,0} scale: {0.12,0.08,0.2} color: #349343 }
+        }
+    }
+}
+
+// Each conveyor makes one complete recipe and reserves its own stand slots.
+system Convey after Shop {
+    for &mut line: Conveyor, b: Branch of ChildOf {
+        let k = line.kind;
+        line.store = b.number;
+        line.release = b.bins[k]+line.pending+(if b.taken == k { 1 } else { 0 }) < capacity(b.tier);
+        line.active = b.open && b.tier >= UNLOCK[k] && (line.pending > 0 || line.release);
+        if line.active {
+            line.travel += min(time.delta.seconds() as f32, 0.1) * (if b.tier >= 5 { 4.8 } else { 2.4 });
+            if line.travel >= 20 { line.travel -= 20; }
+        }
+    }
+}
+event Reserve(store: i32, kind: i32, delta: i32)
+on Reserve(e) as ReserveSpace {
+    for &mut line: Conveyor {
+        if line.store == e.store && line.kind == e.kind { line.pending += e.delta; }
+    }
+}
+system ProcessOrders after Convey {
+    for &mut o: Order, line: Conveyor of OnLine {
+        if !line.active { continue; }
+        let x = line.travel - 9 - o.slot as f32 * 2.5;
+        let here = if x < -9 && o.x >= -9 { x + 20 } else { x };
+        if here < o.x && o.loaded {
+            if o.toppings & 8 != 0 { emit Delivery(line.store,line.kind,o.price); }
+            emit Reserve(line.store,line.kind,-1);
+        }
+        if here >= -9 && (o.x < -9 || here < o.x) {
+            o.loaded = line.release;
+            if o.loaded { emit Reserve(line.store,line.kind,1); }
+            o.price = 0;
+            o.toppings = 0;
+        }
+        mut i = 0;
+        while i < 4 {
+            let station = STOPS[i];
+            if o.loaded && o.x < station.x && here >= station.x && (i != 2 || line.kind != 1) {
+                o.toppings |= 1 << i;
+                o.price += station.bonus;
+                if line.kind == 3 && i == 3 { o.price *= 3; }
+            }
+            i += 1;
+        }
+        o.x = here;
+    }
+}
+on Franchise(e) as ClearFactory {
+    for &mut line: Conveyor { line.travel = 0; line.pending = 0; }
+    for &mut o: Order { o = Order {slot: o.slot}; }
+}
+system MovePies for (o: Order, t: Transform3d) when changed o.x after ProcessOrders {
+    t.position = Vec3 {o.x,1.06,0};
+    t.scale = if o.x < -9 || !o.loaded { Vec3 {} } else { Vec3 {1,1,1} };
+}
+system Dress after MovePies {
+    for &mut t: Transform3d, &mut part: Ingredient, o: Order of LayerOf {
+        if part.previous == o.toppings { continue; }
+        part.previous = o.toppings;
+        let show = (part.bit == 0 || o.toppings & part.bit != 0) && o.toppings < part.until;
+        if part.size.y == 0 { part.size = t.scale; }
+        t.scale = if show { part.size } else { Vec3 {} };
+    }
+}

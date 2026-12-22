@@ -1,0 +1,303 @@
+const OAK: Color = #aa5536;
+const JADE: Color = #116052;
+const TILE: Color = #ffe6bd;
+struct FrontBay(x: f32, width: f32)
+const FRONT = [FrontBay {-6.55,10.6},FrontBay {4.78,7.06},FrontBay {11.35,1.1}];
+
+prefab Carton : Spatial {
+    Cube { scale: {0.96,0.12,0.96} color: #b97643 }
+    Cube { position: {0,0.068,0} scale: {1,0.052,1} color: MILK }
+}
+prefab Parcel : Carton {
+    Cylinder { position: {0,0.103,0} scale: {0.64,0.018,0.64} color: RED }
+    Cylinder { position: {0,0.114,0} scale: {0.46,0.01,0.46} color: #ffc845 }
+    for i in 0..3 {
+        Cylinder { position: {0.14*cos(i*120deg),0.125,0.14*sin(i*120deg)} scale: {0.12,0.01,0.12} color: RED }
+    }
+}
+struct Meal(place: i32, recipe: Recipe = Recipe.Classic)
+tag Salami()
+prefab BakedPie(const place: i32) : Spatial {
+    Meal: {place}
+    Cylinder { scale: {0.94,0.077,0.94} color: #d78731 }
+    Cylinder { position: {0,0.04,0} scale: {0.83,0.025,0.83} color: #de3c20 }
+    Cylinder { position: {0,0.058,0} scale: {0.76,0.018,0.76} color: #ffcd52 }
+    for i in 0..7 {
+        Cylinder { Salami position: {0.27*cos(i*51deg),0.075,0.27*sin(i*51deg)} scale: {0.14,0.021,0.14} color: #b32c20 }
+        Sphere { position: {0.19*cos(i*51deg),0.079,0.19*sin(i*51deg)} scale: {0.067,0.026,0.044} color: #5da23c }
+    }
+}
+prefab Pendant : Spatial {
+    Cylinder { position: {0,3.98,0} scale: {0.045,1.45,0.045} color: STEEL }
+    Cone { position: {0,3.19,0} scale: {1.02,0.55,1.02} color: #c7582f }
+    Cylinder { position: {0,2.93,0} scale: {0.89,0.07,0.89} color: #ffe599 }
+    Sphere { position: {0,2.9,0} scale: 0.26 color: #fff3ae }
+}
+prefab Booth : Spatial {
+    Cube { position: {0,0.26,0.86} scale: {2.12,0.52,0.71} color: OAK }
+    Cube { position: {0,0.53,0.86} scale: {2.18,0.18,0.82} color: #c63939 }
+    Cube { position: {0,0.87,1.26} scale: {2.22,1.14,0.17} color: #972839 }
+    for i in 0..7 {
+        Cube { position: {i*0.3-0.9,1,1.17} scale: {0.274,0.76,0.11} color: RED }
+    }
+    Cube { position: {0,0.91,0} scale: {2.15,0.14,1.26} color: #db8849 }
+    for s in [-1,1] {
+        Cube { position: {s*0.82,0.43,0} scale: {0.16,0.86,0.92} color: STEEL }
+        Cylinder { position: {s*0.79,1.13,0.26} scale: {0.16,0.31,0.16} color: if s == 1 { RED } else { #ffbc32 } }
+        Cone { position: {s*0.79,1.33,0.26} scale: {0.16,0.11,0.16} color: MILK }
+    }
+    Cylinder { position: {0,0.993,0} scale: {1.05,0.026,1.05} color: MILK }
+    Pendant {}
+}
+prefab Register : Spatial {
+    Cube { position: {0,0.54,0} scale: {5.76,1.08,0.93} color: JADE }
+    Cube { position: {0,1.09,0} scale: {5.9,0.13,1.06} color: #eab279 }
+    for i in 0..23 {
+        Cube { position: {i*0.247-2.72,0.56,0.48} scale: {0.06,0.87,0.04} color: #298571 }
+    }
+    Cube { position: {-1.42,1.24,0} scale: {0.94,0.17,0.74} color: STEEL }
+    Cube { position: {-1.42,1.57,0.15} rotation: {-12deg,0,0} scale: {0.84,0.55,0.13} color: STEEL }
+    Cube { position: {-1.42,1.57,0.077} rotation: {-12deg,0,0} scale: {0.75,0.43,0.02} color: #54deac }
+    for i in 0..4 {
+        for j in 0..3 {
+            Cube { position: {-1.68+0.16*i,1.345,-0.27+0.11*j} scale: {0.128,0.05,0.08} color: if i == 3 { RED } else { MILK } }
+        }
+        Parcel { position: {2.13,1.22+i*0.12,0} scale: 0.76 }
+    }
+    Cylinder { position: {1.09,1.2,0} scale: {0.39,0.08,0.39} color: STEEL }
+    Sphere { position: {1.09,1.24,0} scale: {0.34,0.25,0.34} color: #ffb82b }
+    Cylinder { position: {1.09,1.39,0} scale: {0.09,0.11,0.09} color: STEEL }
+}
+prefab PrepBench : Spatial {
+    Cube { position: {3,0.5,0} scale: {7.9,1,1.23} color: JADE }
+    Cube { position: {3,1,0} scale: {8,0.12,1.34} color: TILE }
+    for i in 0..4 {
+        Spatial { position: {-0.1+1.48*i,0,0}
+            Cube { position: {0,0.54,0.62} scale: {1.37,0.79,0.056} color: #267c71 }
+            Cube { position: {0,0.78,0.68} scale: {0.49,0.063,0.056} color: #edbe67 }
+            Cube { position: {0,1.11,0} scale: {1.29,0.12,1.06} color: STEEL }
+            if i == 0 {
+                for s in [-1,1] {
+                    for z in [-1,1] {
+                        Sphere { position: {s*0.28,1.26,z*0.24} scale: {0.47,0.32,0.44} color: #ffdda6 }
+                    }
+                }
+            } else {
+                Cube { position: {0,1.18,0} scale: {1.18,0.04,0.97} color: SHOP[i-1].tint }
+                for j in 0..4 {
+                    for k in 0..3 {
+                        if i == 2 {
+                            Cube { position: {j*0.26-0.4,1.23,k*0.31-0.3} rotation: {0,(j+k)*35deg,0} scale: {0.26,0.07,0.11} color: #fff2a1 }
+                        } else if i == 3 {
+                            Cylinder { position: {j*0.26-0.39,1.22,k*0.31-0.3} scale: {0.245,0.05,0.245} color: #a12018 }
+                        }
+                    }
+                }
+                if i == 1 {
+                    Sphere { position: {0.12,1.21,0.13} scale: {0.36,0.11,0.36} color: STEEL }
+                    Cube { position: {0.31,1.43,0.13} rotation: {0,0,-38deg} scale: {0.071,0.64,0.08} color: STEEL }
+                }
+            }
+        }
+    }
+    Spatial { position: {6.1,0,0}
+        Cube { position: {0,1.5,-0.48} scale: {1.53,0.84,0.21} color: #422438 }
+        // The rear lining ends inside the pillars. The vent sits proud of it.
+        Cube { position: {0,1.48,-0.605} scale: {1.27,0.78,0.08} color: #983b2d }
+        Cube { position: {0,1.46,-0.651} scale: {0.92,0.44,0.034} color: STEEL }
+        for j in 0..4 {
+            Cube { position: {0,1.32+0.094*j,-0.68} scale: {0.74,0.04,0.054} color: #657587 }
+        }
+        for s in [-1,1] {
+            Cube { position: {s*0.734,1.48,0} scale: {0.26,0.91,1.3} color: #bd4532 }
+            for i in 0..4 {
+                Cube { position: {s*0.735,1.16+i*0.22,0.66} scale: {0.255,0.18,0.04} color: #973b31 }
+            }
+            Cube { position: {s*0.54,1.36,-0.36} scale: {0.095,0.39,0.12} color: #ff8516 Bloom: {intensity: 1.2} }
+        }
+        Cube { position: {0,1.96,0} scale: {1.79,0.3,1.4} color: #c74a30 }
+        Cube { position: {0,2.14,0} scale: {1.86,0.12,1.43} color: STEEL }
+        Cylinder { position: {0,3.4,0} scale: {0.58,2.6,0.58} color: STEEL }
+        for y in [2.4,3.4,4.4] { Cylinder { position: {0,y,0} scale: {0.67,0.1,0.67} color: #8691a3 } }
+    }
+}
+prefab Trattoria : Spatial {
+    Cube { position: {0,4.76,-0.46} scale: {24.4,0.28,14.4} color: #feeac9 }
+    Cube { position: {0,5.02,-0.46} scale: {24.6,0.24,14.58} color: #924335 }
+    Cube { position: {0,2.4,-7.3} scale: {23.86,4.8,0.32} color: JADE }
+    for side in [-1,1] {
+        Cube { position: {side*11.78,2.4,-0.44} scale: {0.38,4.76,14} color: #f2bf8e }
+        Cube { position: {side*11.56,0.67,-0.44} scale: {0.12,1.31,13.85} color: JADE }
+        for i in 0..4 {
+            Spatial { position: {side*11.42,2.63,-5.25+i*3.1} rotation: {0,-90deg*side,0}
+                Cube { scale: {2.16,1.91,0.14} color: OAK }
+                Cube { position: {0,0,0.08} scale: {1.96,1.72,0.05} color: if i%2 == 0 { JADE } else { RED } }
+                if i%2 == 0 { PizzaSign { position: {0,0,0.11} scale: 0.63 } }
+                else { HarborPrint { position: {0,0,0.11} } }
+            }
+        }
+    }
+    for x in [-10,-6,-2,2,6,10] {
+        Cube { position: {x,4.5,-0.48} scale: {0.24,0.31,13.85} color: OAK }
+        Pendant { position: {x,0,-3.6} }
+    }
+    for bay in FRONT {
+        Cube { position: {bay.x,0.46,6.29} scale: {bay.width,0.9,0.3} color: JADE }
+        Cube { position: {bay.x,0.95,6.29} scale: {bay.width+0.08,0.14,0.49} color: OAK }
+        for s in [-1,1] {
+            Cube { position: {bay.x+s*(bay.width*0.5-0.12),2.42,6.29} scale: {0.18,2.8,0.32} color: JADE }
+        }
+    }
+    for x in [-10,-7.5,-5,-2.5,3.55,5.95] {
+        Cube { position: {x,2.13,6.29} scale: {0.09,2.33,0.09} color: JADE }
+    }
+    Cube { position: {0,3.05,6.29} scale: {23.9,0.13,0.26} color: JADE }
+    Cube { position: {0,3.98,6.29} scale: {24,1.52,0.38} color: JADE }
+    Cube { position: {0,4.68,6.56} scale: {24.2,0.14,0.21} color: #ffc462 }
+    Canopy(count: 10,depth: 1.52,shade: RED) { position: {-6.55,-0.77,7.19} }
+    PizzaSign { position: {0,4.22,6.64} }
+    Fascia { position: {5.8,4.23,6.63} scale: 2.6 }
+    for x in [-9.1,-5.7,-2.36,2.1,7.45] { HerbPot { position: {x,1.02,6.24} } }
+    for x in [-4.15,-8.15,4.7] {
+        PointLight { position: {x,2.67,3.28} color: #ffcf91 intensity: 1.28 range: 3.75 }
+    }
+    PointLight { position: {6.1,1.44,-0.1} color: #ff9a54 intensity: 1.04 range: 2.65 }
+    for s in [-1,1] {
+        for j in 0..3 {
+            Cube { position: {s*(1.72+j*0.34),4.21,6.55} rotation: {0,0,20deg} scale: {0.17,0.64,0.1} color: if j == 0 { RED } else { MILK } }
+        }
+    }
+    Pantry {}
+    for i in [1,2] { Booth { position: {tableX(i),0,3.28} } }
+    Register { position: {4.7,0,3.56} }
+    PrepBench { position: {0,0,-0.72} }
+    for x in [2.85,5.04,7.22] { Pendant { position: {x,0,3.55} } }
+}
+tag Charred()
+tag Hands()
+tag BoxInHand()
+struct LidMark(kind: i32)
+struct Layer(step: Task)
+tag Basil()
+prefab KitchenHands : Spatial {
+    Hands
+    for s in [-1,1] {
+        Cube { position: {s*0.34,-0.11,0.23} rotation: {12deg,s*14deg,0} scale: {0.15,0.14,0.46} color: MILK NoShadowCast }
+        Sphere { position: {s*0.291,-0.06,0.09} scale: {0.16,0.16,0.22} color: #f5ac74 NoShadowCast }
+    }
+    Carton { BoxInHand
+        for k in 1..4 {
+            Crest(kind: k) { LidMark: {k} position: {0,0.143,0} rotation: {-90deg,0,0} }
+        }
+    }
+    Cylinder { Layer: {Task.Sauce} scale: {0.61,0.045,0.61} color: #f4bf79 NoShadowCast }
+    Cylinder { Layer: {Task.Cheese} position: {0,0.029,0} scale: {0.53,0.02,0.53} color: RED NoShadowCast }
+    Cylinder { Layer: {Task.Bake} position: {0,0.043,0} scale: {0.48,0.016,0.48} color: #ffdd6b NoShadowCast }
+    for i in 0..6 {
+        Sphere { Basil position: {0.146*cos(i*60deg),0.061,0.146*sin(i*60deg)} rotation: {0,-i*60deg,0} color: #359040 NoShadowCast }
+        Cylinder { Layer: {Task.Pepperoni} position: {0.16*cos(i*60deg),0.058,0.16*sin(i*60deg)} scale: {0.089,0.012,0.089} color: #b42c19 NoShadowCast }
+    }
+}
+system ShowFood after LocalShop {
+    for Hands, &mut t: Transform3d {
+        t.position = Vec3 {0,-0.35,-0.72};
+        t.rotation = rotation_euler(0.19,0,0);
+        t.scale = if holding >= 0 { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+    for label: LidMark, &mut t: Transform3d {
+        t.scale = if label.kind == recipeLine(nearby.recipe) { Vec3 {0.72,0.72,0.72} } else { Vec3 {} };
+    }
+    for BoxInHand, &mut t: Transform3d {
+        t.scale = if nearby.step == Task.Serve && nearby.table == 0 { Vec3 {0.64,0.64,0.64} } else { Vec3 {} };
+    }
+    for Basil, &mut t: Transform3d {
+        t.scale = if nearby.step == Task.Serve && nearby.table > 0 && nearby.recipe != Recipe.Pepperoni {
+            Vec3 {0.088,0.023,0.044}
+        } else { Vec3 {} };
+    }
+    for layer: Layer, &mut t: Transform3d {
+        let step = nearby.step;
+        let plated = step == Task.Serve && nearby.table > 0;
+        let show = (step != Task.Serve || plated) && match layer.step {
+            Sauce => true,
+            Cheese => step != Task.Sauce,
+            Bake => step == Task.Pepperoni || step == Task.Bake || plated,
+            _ => (step == Task.Bake || plated) && nearby.recipe != Recipe.Classic
+        };
+        t.scale = if show { match layer.step {
+            Sauce => Vec3 {0.61,0.045,0.61}, Cheese => Vec3 {0.53,0.02,0.53},
+            Bake => Vec3 {0.48,0.016,0.48}, _ => Vec3 {0.089,0.012,0.089}
+        } } else { Vec3 {} };
+    }
+    for &mut m: Meal, &mut t: Transform3d, b: Branch of ChildOf {
+        m.recipe = if m.place == 0 { b.recipe } else { if m.place == 1 { b.dishOne } else { b.dishTwo } };
+        if m.place == 0 {
+            t.scale = if b.step == Task.Cooking || b.step == Task.Ready { Vec3 {1,1,1} } else { Vec3 {} };
+            continue;
+        }
+        let until = if m.place == 1 { b.eatenOne } else { b.eatenTwo };
+        t.scale = if time.elapsed < until { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+    for Salami, &mut t: Transform3d, m: Meal of ChildOf {
+        t.scale = if m.recipe == Recipe.Classic { Vec3 {} } else { Vec3 {0.14,0.021,0.14} };
+    }
+    for Charred, &mut t: Transform3d, b: Branch of ChildOf {
+        t.scale = if b.step == Task.Burnt { Vec3 {1,1,1} } else { Vec3 {} };
+    }
+}
+
+// Raised lettering above the main entrance.
+const LETTERS = [
+    [31,16,30,16,16], [14,17,17,17,14], [30,17,30,18,17],
+    [17,25,21,19,17], [14,17,17,17,14]
+];
+prefab Fascia : Spatial {
+    for k in 0..5 {
+        for i in 0..5 {
+            for j in 0..5 {
+                if (LETTERS[k][i] & (1 << j)) != 0 {
+                    Cube { position: {k*0.44-0.74-j*0.07,0.14-i*0.07,0} scale: {0.07,0.07,0.07} color: MILK }
+                }
+            }
+        }
+    }
+}
+prefab HarborPrint : Spatial {
+    Cube { scale: {1.88,1.66,0.06} color: #f39459 }
+    Cylinder { position: {0.41,0.33,0.045} rotation: {90deg,0,0} scale: {0.59,0.03,0.59} color: #ffe486 }
+    Cube { position: {0,-0.46,0.06} scale: {1.89,0.75,0.03} color: #21929e }
+    for j in 0..4 {
+        Cube { position: {-0.33+0.13*j,-0.28-j*0.13,0.09} scale: {0.65,0.048,0.016} color: #69d7ca }
+    }
+    Cube { position: {-0.48,0.16,0.09} scale: {0.29,0.76,0.06} color: MILK }
+    Cube { position: {-0.48,0.39,0.14} scale: {0.35,0.16,0.05} color: RED }
+    Cube { position: {-0.48,0.57,0.13} scale: {0.39,0.09,0.06} color: STEEL }
+}
+prefab HerbPot : Spatial {
+    Cylinder { position: {0,0.19,0} scale: {0.45,0.38,0.45} color: #bc5734 }
+    Cylinder { position: {0,0.37,0} scale: {0.51,0.09,0.51} color: #f39360 }
+    for i in 0..6 {
+        Spatial { rotation: {0,i*60deg,0}
+            Sphere { position: {0.13,0.55,0} rotation: {0,0,-42deg} scale: {0.17,0.51,0.23} color: if i%2 == 0 { #6cbb39 } else { JADE } }
+        }
+    }
+}
+tag Cue()
+prefab ActionPin : Spatial {
+    Cue
+    for side in [-1,1] {
+        Cube { rotation: {0,0,side*40deg} position: {-side*0.092,0,0} scale: {0.092,0.34,0.075} color: #ffca36 NoShadowCast }
+    }
+}
+system ShowStation after LocalShop {
+    for Cue, &mut t: Transform3d, b: Branch of ChildOf {
+        let focused = b.number == nearby.number && b.tier >= 0 && !b.automatic;
+        if !focused { t.scale = Vec3 {}; continue; }
+        let goalPoint = if atPass { correctLine } else { targetFor(b) };
+        let size = clamp((distance(offset,goalPoint)-0.85)*0.54,0,1);
+        t.scale = Vec3 {size,size,size};
+        let height: f32 = if goalPoint.y == REGISTER.y { 2.12 } else { if goalPoint.x == OVEN.x { 1.68 } else { 1.85 } };
+        t.position = from_xz(focusPoint(goalPoint),height + 0.06*sin((time.elapsed.seconds()%1) as f32*360deg));
+        t.rotation = rotation_y(facing);
+    }
+}

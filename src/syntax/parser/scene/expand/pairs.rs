@@ -14,7 +14,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.partial {
             return;
         }
-        let mut groups = HashMap::<Symbol, Vec<PairRoute>>::new();
+        let mut groups = HashMap::<Symbol, Vec<PairRoute>>::default();
         let mut events = Vec::new();
         for index in 0..self.ast.declarations.len() {
             match self.ast.declarations[index].kind {
@@ -87,7 +87,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         }
         let original = self.ast.statements.len();
-        let mut dispatchers = HashMap::new();
+        let mut dispatchers = HashMap::default();
         for (event, fields) in events {
             let Some(routes) = groups.remove(&event.symbol) else {
                 continue;

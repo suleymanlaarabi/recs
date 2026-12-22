@@ -5,7 +5,7 @@ struct Quat(x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1)
 struct Color(r: u8 = 255, g: u8 = 255, b: u8 = 255)
 struct Transform3d(position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 {1, 1, 1})
 struct Window(title: string = "RECS", width: u32 = 960, height: u32 = 540,
-              clear: Color = Color {18, 22, 32}, close_on_request: bool = true)
+              clear: Color = Color {18, 22, 32}, close_on_request: bool = true, relative_mouse: bool = false)
 struct CameraCanvas(width: u32 = 960, height: u32 = 540, layers: u64 = 1, refresh: duration = 0ns,
                     clear: Color = Color {18,22,32}, resolution_scale: f32 = 1)
 enum CubeFace { PositiveZ, NegativeZ, PositiveX, NegativeX, PositiveY, NegativeY }
@@ -74,10 +74,11 @@ prefab TriangularPrism : Mesh3d {
     TriangularPrismMesh
 }
 
-struct PhysicalKeys(A: u16 = 4, D: u16 = 7, S: u16 = 22, W: u16 = 26,
-                    Escape: u16 = 41, LeftShift: u16 = 225, RightShift: u16 = 229, Space: u16 = 44,
-                    LeftCtrl: u16 = 224, RightCtrl: u16 = 228,
-                    Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82, N: u16 = 17)
+struct PhysicalKeys(A: u16 = 4, D: u16 = 7, E: u16 = 8, F: u16 = 9, H: u16 = 11, N: u16 = 17,
+                    Q: u16 = 20, R: u16 = 21, S: u16 = 22, W: u16 = 26, Z: u16 = 29,
+                    Escape: u16 = 41, Space: u16 = 44,
+                    LeftCtrl: u16 = 224, LeftShift: u16 = 225, RightCtrl: u16 = 228, RightShift: u16 = 229,
+                    Right: u16 = 79, Left: u16 = 80, Down: u16 = 81, Up: u16 = 82)
 struct MouseButtons(Left: u16 = 1, Middle: u16 = 2, Right: u16 = 3)
 const Key = PhysicalKeys {};
 const MouseButton = MouseButtons {};

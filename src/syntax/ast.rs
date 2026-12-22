@@ -38,11 +38,25 @@ macro_rules! node_ids {
 
 node_ids!(Symbol, DeclId, BlockId, StmtId, ExprId);
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct List<T> {
     start: u32,
     end: u32,
     item: PhantomData<fn() -> T>,
+}
+
+impl<T> PartialEq for List<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end) == (other.start, other.end)
+    }
+}
+
+impl<T> Eq for List<T> {}
+
+impl<T> std::hash::Hash for List<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.start, self.end).hash(state);
+    }
 }
 
 impl<T> Default for List<T> {
@@ -84,6 +98,13 @@ impl<T> Lists<T> {
             start,
             end: self.items.len() as u32,
             item: PhantomData,
+        }
+    }
+
+    /// Drops a list whose items turned out to be a copy, if it is the last one.
+    pub(crate) fn reclaim(&mut self, list: List<T>) {
+        if list.end as usize == self.items.len() {
+            self.items.truncate(list.start as usize);
         }
     }
 

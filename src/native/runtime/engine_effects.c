@@ -1,4 +1,7 @@
-enum { ENG_TILE = 32, ENG_TILE_LIGHTS = 8, ENG_VIEW_LIGHTS = 256 };
+// A view's light table holds {words per tile, bin scale, bin origin}, one light
+// range per depth bin, then one light mask per tile. Lights are sorted by
+// depth, so a bin's range and a tile's mask select the lights near a pixel.
+enum { ENG_TILE = 32, ENG_VIEW_LIGHTS = 256, ENG_LIGHT_BINS = 256, ENG_LIGHT_HEADER = 3 + ENG_LIGHT_BINS };
 static uint32_t *eng_tile_scratch;
 static size_t eng_tile_scratch_capacity;
 
@@ -13,6 +16,7 @@ _Static_assert(sizeof(eng_gpu_light) == 64, "GPU light layout");
 typedef struct {
     eng_local_light light;
     double score;
+    float near, far, slot;
 } eng_light_candidate;
 
 typedef struct { unsigned left, top, right, bottom; } eng_light_rect;
@@ -97,6 +101,12 @@ static int eng_candidate_order(const void *first, const void *second)
     if (a->light.compact != b->light.compact)
         return a->light.compact ? 1 : -1;
     return (a->light.id > b->light.id) - (a->light.id < b->light.id);
+}
+
+static int eng_light_depth_order(const void *first, const void *second)
+{
+    const eng_light_candidate *a = first, *b = second;
+    return a->near != b->near ? (a->near > b->near) - (a->near < b->near) : eng_candidate_order(a, b);
 }
 
 static void eng_offer_light(eng_light_selection *selection, eng_light_candidate candidate)
@@ -276,47 +286,68 @@ static unsigned eng_prepare_local(const eng_view *view, eng_view_lights *local)
     qsort(selection.candidates, selection.count, sizeof(*selection.candidates), eng_candidate_order);
     const uint32_t columns = (view->width - 1) / ENG_TILE + 1;
     const uint32_t rows = (view->height - 1) / ENG_TILE + 1;
-    const uint64_t bytes = (uint64_t)columns * rows * (3 * sizeof(uint32_t));
+    const uint32_t words = (selection.count - 1) / 32 + 1;
+    const uint64_t bytes = (ENG_LIGHT_HEADER + (uint64_t)columns * rows * words) * sizeof(uint32_t);
     if (bytes > UINT32_MAX)
         eng_error("view light tiles exceed GPU buffer capacity");
     local->columns = columns;
+    // Beams and shadow maps go to the best lights, before sorting by depth.
+    const float *m = frustum.matrix;
+    float nearest = FLT_MAX, farthest = 0;
+    for (unsigned i = 0; i < selection.count; ++i) {
+        eng_light_candidate *candidate = &selection.candidates[i];
+        const eng_local_light light = candidate->light;
+        if (light.volume > 0 && local->beam_count < 4)
+            local->beams[local->beam_count++] = light;
+        candidate->slot = -1;
+        if (ENG_EFFECTS & 2) {
+        if (light.shadows && light.angle > 0 && light.range * 0.005f > 0
+            && local->spot_count < 2) {
+            candidate->slot = (float)(2 + local->spot_count);
+            local->spots[local->spot_count++] = light;
+        }
+        }
+        const float depth = -(m[8]*(light.position.x - frustum.origin.x)
+            + m[9]*(light.position.y - frustum.origin.y) + m[10]*(light.position.z - frustum.origin.z));
+        candidate->near = fminf(fmaxf(depth - light.range, 0), view->lens.far);
+        candidate->far = fminf(fmaxf(depth + light.range, 0), view->lens.far);
+        nearest = fminf(nearest, candidate->near);
+        farthest = fmaxf(farthest, candidate->far);
+    }
+    qsort(selection.candidates, selection.count, sizeof(*selection.candidates), eng_light_depth_order);
     // Tile construction reads and updates entries many times. Mapped
     // memory may be write-combined and is used only for the final copy.
     eng_tile_scratch = eng_reserve(eng_tile_scratch, &eng_tile_scratch_capacity,
                                   (size_t)bytes / sizeof(*eng_tile_scratch), sizeof(*eng_tile_scratch));
     uint32_t *tiles = eng_tile_scratch;
     memset(tiles, 0, (size_t)bytes);
+    const float scale = (ENG_LIGHT_BINS - 1) / fmaxf(farthest - nearest, 1e-6f);
+    tiles[0] = words;
+    memcpy(&tiles[1], &scale, sizeof(scale));
+    memcpy(&tiles[2], &nearest, sizeof(nearest));
+    uint32_t *bins = tiles + 3, *masks = tiles + ENG_LIGHT_HEADER;
+    for (unsigned bin = 0; bin < ENG_LIGHT_BINS; ++bin)
+        bins[bin] = 1; // First light in the low half, last in the high half: empty.
     eng_gpu_light *records = gpu_rewrite(&local->lights, selection.count * sizeof(*records));
     for (unsigned i = 0; i < selection.count; ++i) {
-        const eng_local_light light = selection.candidates[i].light;
+        const eng_light_candidate *candidate = &selection.candidates[i];
+        const eng_local_light light = candidate->light;
+        // The slack covers the rounding of the depth interpolated per pixel.
+        const unsigned first = (unsigned)fmaxf((candidate->near - nearest) * scale - 0.05f, 0);
+        const unsigned last = (unsigned)fminf((candidate->far - nearest) * scale + 0.05f, ENG_LIGHT_BINS - 1);
+        for (unsigned bin = first; bin <= last; ++bin)
+            bins[bin] = (bins[bin] == 1 ? i : bins[bin] & 0xffff) | i << 16;
         const eng_light_rect rect = eng_light_tiles(view, &frustum, light);
-        if (light.volume > 0 && local->beam_count < 4)
-            local->beams[local->beam_count++] = light;
-        float slot = -1;
-        bool used = false;
         for (unsigned y = rect.top; y <= rect.bottom; ++y) {
-            uint32_t *tile = tiles + 3 * ((size_t)y * columns + rect.left);
-            for (unsigned x = rect.left; x <= rect.right; ++x, tile += 3) {
-                unsigned next = tile[0];
-                if (next >= ENG_TILE_LIGHTS)
-                    continue;
-                tile[1 + next / 4] |= i << ((next % 4) * 8);
-                tile[0] = next + 1;
-                used = true;
-            }
-        }
-        if (ENG_EFFECTS & 2) {
-        if (used && light.shadows && light.angle > 0 && light.range * 0.005f > 0
-            && local->spot_count < 2) {
-            slot = (float)(2 + local->spot_count);
-            local->spots[local->spot_count++] = light;
-        }
+            uint32_t *mask = masks + words * ((size_t)y * columns + rect.left) + i / 32;
+            for (unsigned x = rect.left; x <= rect.right; ++x, mask += words)
+                *mask |= UINT32_C(1) << (i % 32);
         }
         const double radius = light.range;
         records[i] = (eng_gpu_light){
             {light.position.x, light.position.y, light.position.z,
              (float)fmin(1 / (radius * radius), FLT_MAX)},
-            {light.color[0], light.color[1], light.color[2], slot},
+            {light.color[0], light.color[1], light.color[2], candidate->slot},
             {light.direction.x, light.direction.y, light.direction.z, light.outer_cos},
             {(uint32_t)light.layers, (uint32_t)(light.layers >> 32)},
             light.blend_scale, 0,
