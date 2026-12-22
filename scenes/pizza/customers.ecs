@@ -1,131 +1,286 @@
-enum Trip { Home, Sidewalk, Crossing, Approach, Queueing, Centre, Aisle, Sitting, Eating, ExitRow, Leaving, Return, Door }
-struct Guest(index: i32, table: i32 = 0, untilMeal: duration = 0ns, trip: Trip = Trip.Home, ticket: i32 = 0)
+// Residents own the city: they come out of their house, run errands, eat at
+// their local shop and go back in. A register calls the nearest free one.
+enum Trip { Indoors, Porch, Street, Kerb, Pausing, Waiting, Doorway, Crossing, Approach, Queueing, Centre, Aisle, Sitting, Eating, ExitRow, Leaving, Return, Doorstep, GoingIn }
+struct Guest(index: i32, trip: Trip = Trip.Street, home: i32 = 5, side: f32 = 1, drift: Vec2 = Vec2 {},
+             from: i32 = 0, to: i32 = 0, bound: i32 = 0, errand: u32 = 0, until: duration = 0ns,
+             lane: i32 = 0, ticket: i32 = -1, table: i32 = 0, boxed: bool = false)
 tag Takeaway()
-prefab Shopper(const slot: i32) : Figure(look: PEOPLE[slot%8]) {
+inline const fn spell(seed: u32) -> duration {
+    let k = hash(seed)%6;
+    return match k { 0 => 3s, 1 => 4500ms, 2 => 5700ms, 3 => 7s, 4 => 8600ms, _ => 11s };
+}
+tag GuestBody()
+prefab Shopper(const slot: i32) : Figure(look: PEOPLE[slot%16]) {
     Guest: {slot}
     Stride
     ServicePose
-    Navigator: {speed: 2.55+PEOPLE[slot%8].pace*0.42, layers: 0}
-    Visible: {false}
-    MovingBlocker(width: 0.46, depth: 0.4) { GuestBody enabled: false }
+    Navigator: {speed: 1.8, layers: 0}
+    Visible
+    MovingBlocker(width: 0.46, depth: 0.4) { GuestBody }
     Parcel { Takeaway Visible: {false} position: trayPosition(0) scale: 0.72 }
 }
-tag GuestBody()
-// Three alternating visitors per register. The next one leaves home only
-// once the previous ticket is paid, with a gap at the shared entrance.
-system Visit after Service before Navigate {
-    for &mut g: Guest, &mut n: Navigator, &mut t: Transform3d, &mut b: Branch of ChildOf {
-        let lane = g.index%VENUES[b.number].lanes;
-        if !b.purchased || !b.registers[lane] { g.trip = Trip.Home; continue; }
-        let door = entrance(b.number);
-        let home = Vec2 {if g.index%2 == 0 { 6.25 } else { -6.25 },door+3.57};
-        let q = b.tills[lane];
-        if g.trip == Trip.Home {
-            if !b.open || g.index/VENUES[b.number].lanes != q.ticket%3 || time.elapsed < b.nextGuest { continue; }
-            b.nextGuest = time.elapsed+4200ms;
-            t.position = from_xz(home,0.03);
-            g.ticket = q.ticket;
-            g.table = 0;
-            g.trip = Trip.Sidewalk;
+system SettleResidents in Startup after MapStreets {
+    for &mut g: Guest, &mut t: Transform3d, b: Branch of ChildOf {
+        let seed = (g.index+b.number*40) as u32;
+        g.home = HOMES[b.number][g.index%3];
+        g.side = if (g.index/3)%2 == 0 { 1 } else { -1 };
+        g.drift = Vec2 {rand01(seed*3+1)*0.2-0.1,rand01(seed*3+2)*0.2-0.1};
+        // The city is already awake: everyone starts somewhere on the way.
+        g.to = nearFront(g.home,b.number);
+        g.from = g.to;
+        mut left = 1+hash(seed)%12;
+        while left > 0 && metresTo(b.number,g.to) > 0 {
+            g.from = g.to;
+            g.to = nextPoint(b.number,g.to);
+            left -= 1;
         }
+        g.bound = if g.index%2 == 0 { b.number } else { g.home };
+        t.position = from_xz(lerp(streetPoint(g.from),streetPoint(g.to),rand01(seed*7+3))
+            +onFoot(g.from,g.to,g.drift)-streetPoint(g.to)-VENUES[b.number].at,0);
+    }
+}
+// Orders ahead of time keep a short line outside while the kitchen works.
+system CallGuests after Service before Visit {
+    for &mut b: Branch {
+        b.calling = -1;
+        b.guest = -1;
+        b.reach = 1e9;
+        if !b.purchased || !b.open { continue; }
+        mut shortest = if VENUES[b.number].lanes <= 3 { 3 } else { 2 };
+        mut lane: i32 = 0;
+        while lane < VENUES[b.number].lanes {
+            let ahead = b.called[lane]-b.tills[lane].ticket;
+            if b.registers[lane] && ahead < shortest { shortest = ahead; b.calling = lane; }
+            lane += 1;
+        }
+    }
+    for g: Guest, &mut b: Branch of ChildOf {
+        if b.calling < 0 || g.ticket >= 0 || g.boxed || (g.trip as i32) > (Trip.Pausing as i32) { continue; }
+        let away = metresTo(b.number,if g.trip == Trip.Indoors { FRONTS[g.home][0] } else { g.to });
+        if away < b.reach { b.reach = away; b.guest = g.index; }
+    }
+    for &mut g: Guest, &mut b: Branch of ChildOf {
+        if b.guest != g.index { continue; }
+        g.lane = b.calling;
+        g.ticket = b.called[g.lane];
+        g.table = 0;
+        g.bound = b.number;
+        g.until = time.elapsed;
+        if g.trip == Trip.Pausing { g.trip = Trip.Street; }
+        b.called[g.lane] += 1;
+    }
+}
+on Franchise(e) as SendHome after StockBoxes {
+    for &mut g: Guest {
+        if g.ticket < 0 { continue; }
+        g.ticket = -1;
+        if g.trip == Trip.Waiting || g.trip == Trip.Doorway { g.trip = Trip.Return; }
+        else if (g.trip as i32) > (Trip.Doorway as i32) && (g.trip as i32) < (Trip.ExitRow as i32) { g.trip = Trip.ExitRow; }
+        else if (g.trip as i32) <= (Trip.Pausing as i32) { g.bound = g.home; }
+    }
+}
+// Where everyone on the pavement stands and heads, so nobody walks through the person in front.
+struct Step(at: Vec2, way: Vec2, index: i32)
+mut steps: Buffer<Step> = [];
+system WatchStreet after Service before Visit {
+    steps.clear();
+    for g: Guest, t: Transform3d, b: Branch of ChildOf {
+        if g.trip != Trip.Street && g.trip != Trip.Kerb { continue; }
+        let d = streetPoint(g.to)-streetPoint(g.from);
+        steps.push(Step {to_xz(t.position)+VENUES[b.number].at,d/max(0.01,length(d)),g.index+b.number*40});
+    }
+}
+system Visit after Service before Navigate {
+    for &mut g: Guest, &mut n: Navigator, t: Transform3d, &mut b: Branch of ChildOf {
+        let lane = g.lane;
+        let shop = VENUES[b.number].at;
+        let door = entrance(b.number);
+        let q = b.tills[lane];
         let at = to_xz(t.position);
+        let house = blockCentre(FRONTS[g.home][0])-shop+Vec2 {g.side*5.45,0};
+        if g.trip == Trip.Indoors && time.elapsed >= g.until {
+            g.trip = Trip.Porch;
+            g.boxed = false;
+            if g.ticket < 0 {
+                g.errand += 1;
+                let pick = hash(g.errand*61+(g.index+b.number*40) as u32)%5;
+                g.bound = if pick < 3 { HOMES[b.number][pick] } else { b.number };
+                if g.bound == g.home { g.bound = b.number; }
+            }
+        }
+        if g.trip == Trip.Pausing && time.elapsed >= g.until {
+            g.trip = Trip.Street;
+            g.bound = g.home;
+        }
+        if g.trip == Trip.Kerb {
+            // Wait for a gap long enough to reach the other side.
+            mut clear = true;
+            let start = streetPoint(g.from);
+            let road = (start.y+streetPoint(g.to).y)*0.5;
+            let travel = (time.elapsed.seconds()%28) as f32*8;
+            for car: Traffic {
+                if abs(car.road-road) > 1 { continue; }
+                let x = car.lane*((travel+car.start)%224-112);
+                mut gap = (start.x-x)*car.lane;
+                if gap < -3 { gap += 224; }
+                if gap < 6+8*6.4/n.speed { clear = false; }
+            }
+            if clear { g.trip = Trip.Street; }
+        }
+        // The next guest comes in while the current one is being served.
+        if g.trip == Trip.Waiting && (g.ticket == q.ticket || g.ticket == q.ticket+1 && q.step != Task.Wait) { g.trip = Trip.Doorway; }
         if g.trip == Trip.Queueing {
-            if g.ticket < q.ticket { g.trip = Trip.ExitRow; }
-            else if q.step != Task.Wait && q.step != Task.Order && q.table > 0 {
+            if g.ticket < q.ticket {
+                g.trip = Trip.ExitRow;
+                g.ticket = -1;
+                g.boxed = true;
+            } else if q.step != Task.Wait && q.step != Task.Order && q.table > 0 {
                 g.table = q.table;
                 g.trip = Trip.Centre;
             }
         }
         if g.trip == Trip.Sitting && g.ticket < q.ticket {
             g.trip = Trip.Eating;
-            g.untilMeal = b.eaten[g.table];
+            g.until = b.eaten[g.table];
         }
-        if g.trip == Trip.Eating && time.elapsed >= g.untilMeal {
+        if g.trip == Trip.Eating && time.elapsed >= g.until {
             b.occupied[g.table] = false;
             g.trip = Trip.ExitRow;
+            g.ticket = -1;
+        }
+        n.speed = if g.trip == Trip.Street { if g.ticket >= 0 { 2.9 } else { 1.65+0.11*(g.index%4) as f32 } } else { 2.4 };
+        if g.trip == Trip.Street {
+            let d = streetPoint(g.to)-streetPoint(g.from);
+            let way = d/max(0.01,length(d));
+            let id = g.index+b.number*40;
+            mut k: u32 = 0;
+            while k < steps.count {
+                let other = steps[k];
+                k += 1;
+                if other.index == id || dot(other.way,way) < 0.5 { continue; }
+                let gap = other.at-at-shop;
+                let ahead = dot(gap,way);
+                if ahead < 0 || ahead > 0.95 || abs(gap.x*way.y-gap.y*way.x) > 0.42 || (ahead < 0.01 && other.index > id) { continue; }
+                n.speed = min(n.speed,if ahead < 0.6 { 0.05 } else { 1.2 });
+            }
         }
         let target = match g.trip {
-            Sidewalk => Vec2 {0.52,door+2.56},
+            Indoors | GoingIn => house+Vec2 {0,8.2},
+            Porch | Doorstep => house+Vec2 {0,KERB},
+            Street => onFoot(g.from,g.to,g.drift)-shop,
+            Kerb => copy(n.goal),
+            // Step aside and look at the building.
+            Pausing => streetPoint(g.to)-shop+Vec2 {(if g.to%16 == 0 { -0.6 } else { 0.6 })*(g.index%4) as f32,-1.25},
+            Waiting => Vec2 {1.3+0.8*(max(0,g.ticket-q.ticket-1)*VENUES[b.number].lanes+lane) as f32,door+2.2},
+            Doorway => Vec2 {0.52,door+2.56},
             Crossing => Vec2 {0.52,5.51},
-            Approach => Vec2 {counter(lane).x,5.51},
+            Approach => Vec2 {counter(lane).x,if g.ticket > q.ticket { 5.78 } else { 5.51 }},
             Queueing => Vec2 {counter(lane).x,4.76},
             Centre => Vec2 {0,5.4},
             Aisle => if abs(at.y-5.4-rowZ(g.table)) > 0.01 { Vec2 {0,5.4+rowZ(g.table)} } else { Vec2 {tableX(g.table),5.4+rowZ(g.table)} },
             Sitting | Eating => Vec2 {tableX(g.table),4.15+rowZ(g.table)},
             ExitRow => if at.y < 5.3+rowZ(g.table) { Vec2 {at.x,5.34+rowZ(g.table)} } else { Vec2 {0,5.34+rowZ(g.table)} },
             Leaving => Vec2 {-0.48,door+0.65},
-            Return => Vec2 {-0.48,door+2.7},
-            _ => home
+            Return => Vec2 {-0.48,door+2.7}
         };
         let moved = n.goal.x != target.x || n.goal.y != target.y;
         n.goal = target;
-        if !moved && n.arrived {
-            n.yaw = 180deg;
-            match g.trip {
-                Sidewalk => { g.trip = Trip.Crossing; },
-                Crossing => { g.trip = Trip.Approach; },
-                Approach => { g.trip = Trip.Queueing; },
-                Queueing => {
-                    if q.step == Task.Wait {
-                        let number = q.ticket+lane;
-                        mut seat = 0;
-                        if b.campaign != Campaign.Express && (b.campaign == Campaign.Dining || number%3 != 0) {
-                            mut i: i32 = 0;
-                            while i < VENUES[b.number].seats {
-                                let place = 1+(number+i)%VENUES[b.number].seats;
-                                i += 1;
-                                if b.tables[place] && !b.occupied[place] {
-                                    seat = place;
-                                    b.occupied[place] = true;
-                                    break;
-                                }
+        if moved || !n.arrived { continue; }
+        n.yaw = match g.trip {
+            Kerb => heading(streetPoint(g.to)-streetPoint(g.from)),
+            Pausing => heading(blockCentre(g.to)-streetPoint(g.to)),
+            Street => n.yaw,
+            _ => 180deg
+        };
+        match g.trip {
+            Porch => {
+                g.to = nearFront(g.home,g.bound);
+                g.from = if g.to == FRONTS[g.home][0] { FRONTS[g.home][1] } else { FRONTS[g.home][0] };
+                g.trip = Trip.Street;
+            },
+            Street => {
+                if metresTo(g.bound,g.to) == 0 {
+                    if g.ticket >= 0 { g.trip = Trip.Waiting; }
+                    else if g.bound == g.home { g.trip = Trip.Doorstep; }
+                    else {
+                        g.trip = Trip.Pausing;
+                        g.until = time.elapsed+spell(g.errand+g.index as u32);
+                    }
+                } else {
+                    g.from = g.to;
+                    g.to = nextPoint(g.bound,g.from);
+                    if meetsCars(g.from,g.to) { g.trip = Trip.Kerb; }
+                }
+            },
+            Doorway => { g.trip = Trip.Crossing; },
+            Crossing => { g.trip = Trip.Approach; },
+            Approach => { if g.ticket == q.ticket { g.trip = Trip.Queueing; } },
+            Queueing => {
+                if q.step == Task.Wait {
+                    let number = q.ticket+lane;
+                    mut seat = 0;
+                    if b.campaign != Campaign.Express && (b.campaign == Campaign.Dining || number%3 != 0) {
+                        mut i: i32 = 0;
+                        while i < VENUES[b.number].seats {
+                            let place = 1+(number+i)%VENUES[b.number].seats;
+                            i += 1;
+                            if b.tables[place] && !b.occupied[place] {
+                                seat = place;
+                                b.occupied[place] = true;
+                                break;
                             }
                         }
-                        // Staff only accepts recipes available from this shop's machines.
-                        mut recipe = if b.lines[3] && number%3 == 2 { Recipe.Royal } else {
-                            if number%2 == 1 { Recipe.Pepperoni } else { Recipe.Classic }
-                        };
-                        if q.automatic {
-                            mut k = 1+number%3;
-                            if !b.lines[k] { k = 1+k%3; }
-                            if !b.lines[k] { k = 1+k%3; }
-                            recipe = if k == 1 { Recipe.Classic } else { if k == 2 { Recipe.Pepperoni } else { Recipe.Royal } };
-                        }
-                        // Local specials use a base pie, then fresh toppings at the bar.
-                        if b.number > 0 && (b.campaign == Campaign.Specials || number%5 == 0 || number%5 == 2) {
-                            let pick = if b.campaign == Campaign.Specials || number%5 == 0 { b.number } else { 1+(number/2+lane)%b.number };
-                            let signature = match pick { 1 => Recipe.Pesto, 2 => Recipe.Olive, 3 => Recipe.Diavola, _ => Recipe.Truffle };
-                            if !q.automatic || b.lines[recipeLine(signature)] { recipe = signature; }
-                        }
-                        b.tills[lane] = Till {ticket: q.ticket, automatic: q.automatic, step: Task.Order,
-                                             recipe: recipe, table: seat, seated: seat == 0};
                     }
-                },
-                Centre => { g.trip = Trip.Aisle; },
-                Aisle => { if at.x < -1 { g.trip = Trip.Sitting; } },
-                Sitting => { if !q.seated { b.tills[lane].seated = true; } },
-                Eating => {},
-                ExitRow => { if abs(at.x) < 0.1 { g.trip = Trip.Leaving; } },
-                Leaving => { g.trip = Trip.Return; },
-                Return => { g.trip = Trip.Door; },
-                _ => { g.trip = Trip.Home; }
-            }
+                    // The first shop also cooks by hand. Elsewhere the machines are the menu.
+                    mut recipe = if b.lines[3] && number%3 == 2 { MENU[0][3] } else { MENU[0][1+number%2] };
+                    if q.automatic || b.number > 0 {
+                        mut k = if b.campaign == Campaign.Specials { 3 } else { 1+number%3 };
+                        while !b.lines[k] && (b.lines[1] || b.lines[2] || b.lines[3]) { k = if k == 1 { 3 } else { k-1 }; }
+                        recipe = MENU[b.number][k];
+                    }
+                    b.tills[lane] = Till {ticket: q.ticket, automatic: q.automatic, step: Task.Order,
+                                         recipe: recipe, table: seat, seated: seat == 0};
+                }
+            },
+            Centre => { g.trip = Trip.Aisle; },
+            Aisle => { if at.x < -1 { g.trip = Trip.Sitting; } },
+            Sitting => { if !q.seated { b.tills[lane].seated = true; } },
+            ExitRow => { if abs(at.x) < 0.1 { g.trip = Trip.Leaving; } },
+            Leaving => { g.trip = Trip.Return; },
+            Return => {
+                g.bound = g.home;
+                g.to = nearFront(b.number,g.home);
+                g.from = if g.to == FRONTS[b.number][0] { FRONTS[b.number][1] } else { FRONTS[b.number][0] };
+                g.trip = Trip.Street;
+            },
+            Doorstep => { g.trip = Trip.GoingIn; },
+            GoingIn => {
+                g.trip = Trip.Indoors;
+                g.until = time.elapsed+spell(g.errand*7+g.index as u32);
+            },
+            _ => {}
         }
     }
 }
 system ShowCustomers after Navigate before PoseStrides {
-    for g: Guest, &mut pose: ServicePose, n: Navigator, &mut t: Transform3d, &mut stride: Stride, &mut v: Visible {
-        v.shown = g.trip != Trip.Home;
-        pose.task = if g.table == 0 && (g.trip == Trip.ExitRow || g.trip == Trip.Leaving || g.trip == Trip.Return || g.trip == Trip.Door) { Task.Serve } else { Task.Wait };
-        pose.bite = if g.trip == Trip.Eating { 0.51+0.49*cos((g.untilMeal-time.elapsed).seconds() as f32*160deg) } else { 0 };
+    let dt = time.delta.seconds() as f32;
+    for g: Guest, &mut pose: ServicePose, n: Navigator, &mut t: Transform3d, &mut stride: Stride, &mut v: Visible, b: Branch of ChildOf {
+        v.shown = g.trip != Trip.Indoors;
+        pose.task = if g.boxed { Task.Serve } else { Task.Wait };
+        pose.bite = if g.trip == Trip.Eating { 0.51+0.49*cos((g.until-time.elapsed).seconds() as f32*160deg) } else { 0 };
         if !v.shown { continue; }
         stride.sitting = (g.trip == Trip.Sitting || g.trip == Trip.Eating) && n.arrived;
-        if n.arrived { t.rotation = rotation_y(n.yaw); }
-        stride.beat = if n.arrived { 0 } else { n.walked*3.1 };
-        t.position.y = if stride.sitting { -0.07 } else { 0.03 };
+        stride.beat = if n.arrived && g.trip != Trip.Street { 0 } else { n.walked*3.1 };
+        // Step down to the road and up to the front door.
+        let at = to_xz(t.position)+VENUES[b.number].at-blockCentre(if g.trip == Trip.Street { g.from } else { FRONTS[g.home][0] });
+        let level: f32 = match g.trip {
+            Street => if meetsCars(g.from,g.to) && abs(at.y) > 13.4 && abs(at.y) < 18.6 { -0.05 } else { 0 },
+            Porch | Doorstep | GoingIn => if at.y > 10.5 { 0 } else { if at.y > 9.36 { 0.15 } else { 0.32 } },
+            Kerb | Pausing | Waiting | Return => 0,
+            _ => 0.03
+        };
+        t.position.y = if stride.sitting { -0.07 } else { t.position.y+clamp(level-t.position.y,-1.5*dt,1.5*dt) };
     }
-    for GuestBody, &mut c: Collider, g: Guest of ChildOf { c.enabled = g.trip != Trip.Home; }
-    for Takeaway, &mut v: Visible, pose: ServicePose of ChildOf {
-        v.shown = pose.task == Task.Serve;
-    }
+    for GuestBody, &mut c: Collider, g: Guest of ChildOf { c.enabled = g.trip != Trip.Indoors; }
+    for Takeaway, &mut v: Visible, g: Guest of ChildOf { v.shown = g.boxed; }
 }

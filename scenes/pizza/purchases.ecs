@@ -21,28 +21,29 @@ derive count = pageSize(category,nearby.number);
 mut shopping = false;
 mut blocked = "";
 
-inline const fn price(o: Offer) -> i64 {
+const LINES: [[i64; 4]; 5] = [[0,80,140,2000],[0,0,600,1400],[0,0,1600,3400],[0,0,3600,7500],[0,0,8000,16000]];
+inline const fn price(o: Offer, store: i32) -> i64 {
     return match o.item {
         Table => 150, Till => 350, Server => 500, Storage => 250, Turbo => 750,
-        Line => match o.slot { 1 => 80, 2 => 140, _ => 2000 },
+        Line => LINES[store][o.slot],
         Promo => 0, Franchise => 9000
     };
 }
-derive quote = price(preview);
+derive quote = price(preview,nearby.number);
 derive headline = match preview.item {
     Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
     Server => "Server  /  Register {preview.slot+1}",
-    Line => match preview.slot { 1 => "Margherita", 2 => "Pepperoni", _ => "Royale" },
+    Line => dishName((MENU)[nearby.number][preview.slot]),
     Storage => "Extra shelves", Turbo => "Turbo", Promo => match preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
     Franchise => "Franchise"
 };
 derive benefit = match preview.item {
     Table => "+1 dine-in seat", Till => "+1 order at a time",
-    Server => "Auto service • Staff only", Line => "Automatic pizza line",
+    Server => "Auto service • Staff only", Line => "Dough to oven • Ready to serve",
     Storage => "3 → 5 pizzas per line", Turbo => "All belts ×2 speed",
     Promo => match preview.slot {
         0 => "Mixed orders", 1 => "Long stays • +$15 per table",
-        2 => "To go only • +$28 under 16s", _ => "Local specials • +$22 each"
+        2 => "To go only • +$28 under 16s", _ => "Finest line only • +$22 each"
     },
     Franchise => "Reset all shops • Income ×{multiplier+1}"
 };
@@ -137,13 +138,13 @@ system BuyEquipment after BuyLot before Shop {
             let q = b.tills[k];
             if !b.registers[k] { blocked = "Build register"; }
             else if !b.lines[1] && !b.lines[2] && !b.lines[3] { blocked = "Build a line"; }
-            else if q.step != Task.Wait && (q.step != Task.Order || !b.lines[recipeLine(q.recipe)]) {
+            else if q.step != Task.Wait && (q.step != Task.Order || servingLine(b,q.recipe) == 0) {
                 blocked = "Finish order";
             }
         }
-        if !key_pressed(Key.F) || blocked != "" || cash < price(o) { continue; }
+        if !key_pressed(Key.F) || blocked != "" || cash < price(o,b.number) { continue; }
         if o.item == Purchase.Franchise && !confirmReset { confirmReset = true; continue; }
-        cash -= price(o);
+        cash -= price(o,b.number);
         blocked = "Installed";
         let origin = shopPose.position;
         match o.item {

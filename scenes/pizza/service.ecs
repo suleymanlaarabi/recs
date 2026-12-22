@@ -1,28 +1,24 @@
 // Each register owns one ticket. Only manual orders use the shared oven.
 enum Recipe { Classic, Pepperoni, Royal, Pesto, Olive, Diavola, Truffle }
-inline const fn special(r: Recipe) -> bool { return (r as i32) >= 3; }
-inline const fn garnish(r: Recipe) -> Vec2 { return Vec2 {-1.85-1.42*((r as i32)-3) as f32,0.5}; }
-const TOPPINGS = [#238940,#302138,#e73816,#875436];
-enum Task { Wait, Order, Dough, Sauce, Cheese, Pepperoni, Bake, Cooking, Ready, Burnt, Finish, Serve }
+enum Task { Wait, Order, Dough, Sauce, Cheese, Pepperoni, Bake, Cooking, Ready, Burnt, Serve }
 inline const fn counter(lane: i32) -> Vec2 { return Vec2 {2.35+lane as f32*2.45,2.38}; }
 const OVEN = Vec2 {6.1,0.44};
 inline const fn tableX(table: i32) -> f32 { return -3.1 - ((table-1)%5) as f32 * 3.2; }
 inline const fn rowZ(table: i32) -> f32 { return (max(0,table-1)/5) as f32 * 4.5; }
 const BOARD = Vec2 {-0.1,0.5};
-inline const fn station(q: Till, lane: i32, automated: bool) -> Vec2 {
+inline const fn station(q: Till, lane: i32, line: i32) -> Vec2 {
     return match q.step {
-        Dough => if automated { outletPoint(recipeLine(q.recipe)) } else { BOARD },
+        Dough => if line > 0 { outletPoint(line) } else { BOARD },
         Sauce => Vec2 {1.38,0.5},
         Cheese => Vec2 {2.86,0.5},
         Pepperoni => Vec2 {4.34,0.5},
-        Finish => garnish(q.recipe),
         Bake | Cooking | Ready | Burnt => OVEN,
         Serve => if q.table == 0 { counter(lane) } else { Vec2 {tableX(q.table),1.75+rowZ(q.table)} },
         _ => counter(lane)
     };
 }
 inline const fn targetFor(b: Branch) -> Vec2 {
-    return station(b.tills[b.current],b.current,onMenu(b));
+    return station(b.tills[b.current],b.current,servingLine(b,b.tills[b.current].recipe));
 }
 // Stand on the working side of a station and look at the actual prop.
 inline const fn focusPoint(goal: Vec2) -> Vec2 {
@@ -47,8 +43,8 @@ system Service after DirectStaff {
                 mut q = copy(b.tills[lane]);
                 if q.step == Task.Wait || (!q.automatic && lane != b.current) { continue; }
                 if q.automatic && !q.atPost { continue; }
-                let kind = recipeLine(q.recipe);
-                let goal = station(q,lane,b.lines[kind]);
+                let kind = recipeLine(b.number,q.recipe);
+                let goal = station(q,lane,if b.lines[kind] { kind } else { 0 });
                 let manual = !q.automatic && captured && (holding < 0 || holding == b.number);
                 let rack = manual && b.lines[kind] && inReach(p,outletPoint(kind),w.yaw);
                 let act = if q.automatic { q.atPost } else { manual && inReach(p,goal,w.yaw) && key_pressed(Key.E) };
@@ -59,27 +55,24 @@ system Service after DirectStaff {
                     if !express { b.tills[lane] = q; continue; }
                 }
                 if q.step == Task.Dough {
-                    if manual && q.recipe != Recipe.Royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E) {
+                    if manual && b.number == 0 && q.recipe != Recipe.Royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E) {
                         q.step = Task.Sauce;
                         holding = b.number;
                     } else if express || (q.automatic && q.atPost && b.bins[kind] > 0) {
                         b.bins[kind] -= 1;
                         q.premium = b.rewards[kind];
-                        q.step = if special(q.recipe) { Task.Finish } else { Task.Serve };
+                        q.step = Task.Serve;
                         if manual { b.taken = kind; holding = b.number; }
                     }
-                } else if q.step == Task.Serve || q.step == Task.Finish {
+                } else if q.step == Task.Serve {
                     if rack && b.taken == kind && key_pressed(Key.R) {
                         b.bins[kind] += 1;
                         q.step = Task.Dough;
                         b.taken = 0;
                         q.premium = 0;
                         holding = -1;
-                    } else if act && q.step == Task.Finish {
-                        q.step = Task.Serve;
-                        if manual { emit Built(t.position+from_xz(focusPoint(goal),1.2)); }
                     } else if act && q.seated {
-                        let base: i64 = match q.recipe { Classic => 30, Pepperoni => 44, Royal => 70, Pesto => 64, Olive => 82, Diavola => 104, Truffle => 145 };
+                        let base: i64 = match q.recipe { Classic => 30, Pepperoni => 44, Royal => 134, Pesto => 64, Olive => 82, Diavola => 104, Truffle => 145 };
                         mut tip = 0i64;
                         if manual {
                             b.chain = if time.elapsed-q.started < 24s { min(5,b.chain+1) } else { 0 };
@@ -105,7 +98,7 @@ system Service after DirectStaff {
                         if awards[3] && q.automatic { tip += 18; }
                         if b.campaign == Campaign.Dining && q.table > 0 { tip += 15; }
                         if b.campaign == Campaign.Express && q.table == 0 && time.elapsed-q.started < 16s { tip += 28; }
-                        if b.campaign == Campaign.Specials && special(q.recipe) { tip += 22; }
+                        if b.campaign == Campaign.Specials { tip += 22; }
                         receipt = (base+tip+q.premium as i64)*multiplier;
                         if awards[4] { receipt += receipt/4; }
                         cash += receipt;
@@ -126,7 +119,7 @@ system Service after DirectStaff {
                         Cheese => { q.step = if kind == 2 { Task.Pepperoni } else { Task.Bake }; },
                         Pepperoni => { q.step = Task.Bake; },
                         Bake => { q.step = Task.Cooking; b.loaded = time.elapsed; holding = -1; },
-                        Ready => { q.step = if special(q.recipe) { Task.Finish } else { Task.Serve }; holding = b.number; },
+                        Ready => { q.step = Task.Serve; holding = b.number; },
                         Burnt => { q.step = Task.Dough; b.chain = 0; },
                         _ => {}
                     }

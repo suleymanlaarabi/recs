@@ -12,6 +12,7 @@ use "./dispatch.ecs";
 use "./hud.ecs";
 use "./settings.ecs";
 use "./city.ecs";
+use "./streets.ecs";
 use "./customers.ecs";
 use "./factory.ecs";
 use "./products.ecs";
@@ -55,7 +56,8 @@ struct Branch(number: i32, purchased: bool = false, open: bool = false,
               staffed: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
               bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
               taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
-              nextGuest: duration = 0ns)
+              // Tickets already promised, and the resident being called this frame.
+              called: [i32; 8] = [0,0,0,0,0,0,0,0], calling: i32 = -1, guest: i32 = -1, reach: f32 = 0)
 struct Walker(pos: Vec2 = Vec2 {0, 12}, yaw: f32 = 0)
 struct Extension(purchased: bool, line: i32 = 0)
 tag Lot()
@@ -92,11 +94,11 @@ on Interact(e) as BuyLot after Walk before Shop {
             cash -= landCost;
             owned += 1;
             b.purchased = true;
-            // Each new location brings a better equipped kitchen.
+            // Every shop after the first opens with one complete pizza line.
             if b.number >= 1 { b.lines[1] = true; }
-            if b.number >= 2 { b.lines[2] = true; b.tables[2] = true; }
+            if b.number >= 2 { b.tables[2] = true; }
             if b.number >= 3 { b.registers[1] = true; b.storage = true; }
-            if b.number == 4 { b.lines[3] = true; b.tills[1].automatic = true; b.staffed = true; }
+            if b.number == 4 { b.tills[1].automatic = true; b.staffed = true; }
             emit Built(t.position + Vec3 {0,0,entrance(b.number)});
         }
     }

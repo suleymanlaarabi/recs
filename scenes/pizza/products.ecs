@@ -10,29 +10,37 @@ relation LayerOf() exclusive
 struct Order(slot: i32, loaded: bool = false, x: f32 = -30, toppings: i32 = 0, price: i32 = 0)
 struct Ingredient(bit: i32, until: i32 = 32, previous: i32 = -1)
 
-prefab Pie(const slot: i32, const kind: i32) : Spatial {
+// Dough, sauce, cheese and toppings, then the oven: whatever leaves the belt is ready to eat.
+prefab Pie(const slot: i32, const recipe: Recipe) : Spatial {
     Order: {slot: slot}
     Visible: {false}
     Sphere { (LayerOf, self) Visible Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
     Cylinder { (LayerOf, self) Visible Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
     Cylinder { (LayerOf, self) Visible Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
-    Cylinder { (LayerOf, self) Visible Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: #df3017 }
-    Cylinder { (LayerOf, self) Visible Ingredient: {2, 16} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #ffdb55 }
+    Cylinder { (LayerOf, self) Visible Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: SAUCE[recipe] }
+    Cylinder { (LayerOf, self) Visible Ingredient: {2, 8} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #fff0bd }
+    Cylinder { (LayerOf, self) Visible Ingredient: {8, 16} position: {0,0.283,0} scale: {1.34,0.056,1.34} color: #f4b942 }
     for i in 0..6 {
-        Cylinder { (LayerOf, self) Visible Ingredient: {4, 16}
-            position: {0.46 * cos(i * 60deg),0.32,0.46 * sin(i * 60deg)} scale: {0.29,0.055,0.29} color: #bd2420 }
+        if salami(recipe) {
+            Cylinder { (LayerOf, self) Visible Ingredient: {4, 16}
+                position: {0.46 * cos(i * 60deg),0.32,0.46 * sin(i * 60deg)} scale: {0.29,0.055,0.29} color: #bd2420 }
+        }
+        if special(recipe) {
+            Sphere { (LayerOf, self) Visible Ingredient: {4, 16}
+                position: {0.27 * cos(i * 60deg + 30deg),0.33,0.27 * sin(i * 60deg + 30deg)} scale: {0.21,0.13,0.18} color: TOPPING[recipe] }
+        }
         Sphere { (LayerOf, self) Visible Ingredient: {8, 16}
-            position: {0.32 * cos(i * 60deg + 30deg),0.318,0.32 * sin(i * 60deg + 30deg)}
-            scale: {0.12,0.05,0.14} color: #ee9022 }
-        if kind != 2 {
-            Cube { (LayerOf, self) Visible Ingredient: {2, 16}
+            position: {0.52 * cos(i * 60deg + 12deg),0.318,0.52 * sin(i * 60deg + 12deg)}
+            scale: {0.12,0.05,0.14} color: #dd831f }
+        if basil(recipe) {
+            Cube { (LayerOf, self) Visible Ingredient: {4, 16}
                 position: {0.55 * cos(i * 60deg + 30deg),0.34,0.55 * sin(i * 60deg + 30deg)}
                 rotation: {0,i * 30deg,0} scale: {0.12,0.08,0.2} color: #349343 }
         }
     }
 }
 
-// Each conveyor makes one complete recipe and reserves its own stand slots.
+// Each conveyor reserves its own stand slots.
 system Convey after Shop {
     for &mut line: Conveyor, b: Branch of ChildOf {
         let k = line.kind;
@@ -69,10 +77,9 @@ system ProcessOrders after Convey {
         mut i = 0;
         while i < 4 {
             let station = STOPS[i];
-            if o.loaded && o.x < station.x && here >= station.x && (i != 2 || line.kind != 1) {
+            if o.loaded && o.x < station.x && here >= station.x {
                 o.toppings |= 1 << i;
                 o.price += station.bonus;
-                if line.kind == 3 && i == 3 { o.price *= 3; }
             }
             i += 1;
         }

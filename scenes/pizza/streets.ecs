@@ -1,0 +1,100 @@
+// Pedestrian network. A ring of 16 points follows each pavement, clockwise from
+// the south crossing. Points 0/15, 3/4, 7/8 and 11/12 face the zebra crossings.
+const KERB: f32 = 12.8;
+const BEVEL: f32 = 11.2;
+const RING: [Vec2; 16] = [
+    {9,KERB}, {BEVEL,KERB}, {KERB,BEVEL}, {KERB,9}, {KERB,-9}, {KERB,-BEVEL}, {BEVEL,-KERB}, {9,-KERB},
+    {-9,-KERB}, {-BEVEL,-KERB}, {-KERB,-BEVEL}, {-KERB,-9}, {-KERB,9}, {-KERB,BEVEL}, {-BEVEL,KERB}, {-9,KERB}
+];
+const POINTS: i32 = 784;
+// Destinations: the five shop fronts, then the residential blocks.
+const FRONTS: [[i32; 2]; 14] = [
+    [384,399], [240,255], [528,559], [576,607], [176,207],
+    [480,495], [512,527], [256,271], [352,367], [112,127], [640,655], [768,783], [704,719], [32,47]
+];
+const HOMES: [[i32; 3]; 5] = [[5,6,7], [8,7,9], [10,6,11], [5,12,8], [13,7,6]];
+
+// The west half of each pair of blocks that shares one pavement.
+inline const fn joined(block: i32) -> bool { return block == 11 || block == 33 || block == 36; }
+inline const fn blockCentre(point: i32) -> Vec2 {
+    let block = point/16;
+    return Vec2 {((block%7)*32-96) as f32,((block/7)*32-96) as f32};
+}
+inline const fn streetPoint(point: i32) -> Vec2 { return blockCentre(point)+RING[point%16]; }
+// Link 0 walks clockwise, 1 counterclockwise, 2 crosses. -1 when there is none.
+inline const fn streetLink(point: i32, link: i32) -> i32 {
+    let block = point/16;
+    let k = point%16;
+    if joined(block) && k == 0 && link == 0 { return point+31; }
+    if joined(block) && k == 7 && link == 1 { return point+17; }
+    if block > 0 && joined(block-1) && k == 15 && link == 1 { return point-31; }
+    if block > 0 && joined(block-1) && k == 8 && link == 0 { return point-17; }
+    if link == 0 { return block*16+(k+1)%16; }
+    if link == 1 { return block*16+(k+15)%16; }
+    if (k == 0 || k == 15) && block < 42 { return point+112+(if k == 0 { 7 } else { -7 }); }
+    if (k == 7 || k == 8) && block >= 7 { return point-112+(if k == 7 { -7 } else { 7 }); }
+    if (k == 3 || k == 4) && block%7 < 6 { return point+16+(if k == 3 { 9 } else { 7 }); }
+    if (k == 11 || k == 12) && block%7 > 0 { return point-16-(if k == 11 { 7 } else { 9 }); }
+    return -1;
+}
+// The gardens of these blocks reach the kerb.
+inline const fn walkable(point: i32) -> bool {
+    let plot = PLAN[point/112][(point/16)%7];
+    return plot != Plot.Dome && plot != Plot.Temple;
+}
+// Cars only use the avenues that run along X.
+inline const fn meetsCars(from: i32, to: i32) -> bool { return from/112 != to/112; }
+
+// Metres left to each destination from every point.
+mut trek: Buffer<f32> = [];
+system MapStreets in Startup {
+    mut goal: i32 = 0;
+    while goal < 14 {
+        let first = goal*POINTS;
+        mut p: i32 = 0;
+        while p < POINTS {
+            trek.push(if p == FRONTS[goal][0] || p == FRONTS[goal][1] { 0 } else { 1e9 });
+            p += 1;
+        }
+        mut settled = false;
+        while !settled {
+            settled = true;
+            p = 0;
+            while p < POINTS {
+                mut link: i32 = 0;
+                while link < 3 && walkable(p) {
+                    let next = streetLink(p,link);
+                    link += 1;
+                    if next < 0 || !walkable(next) { continue; }
+                    let total = trek[(first+next) as u32]+distance(streetPoint(p),streetPoint(next));
+                    if total < trek[(first+p) as u32]-0.01 { trek[(first+p) as u32] = total; settled = false; }
+                }
+                p += 1;
+            }
+        }
+        goal += 1;
+    }
+}
+fn metresTo(goal: i32, point: i32) -> f32 { return trek[(goal*POINTS+point) as u32]; }
+fn nextPoint(goal: i32, point: i32) -> i32 {
+    mut best = point;
+    mut least: f32 = 1e30;
+    mut link: i32 = 0;
+    while link < 3 {
+        let next = streetLink(point,link);
+        link += 1;
+        if next < 0 { continue; }
+        let total = metresTo(goal,next)+distance(streetPoint(point),streetPoint(next));
+        if total < least { least = total; best = next; }
+    }
+    return best;
+}
+fn nearFront(goal: i32, toward: i32) -> i32 {
+    return if metresTo(toward,FRONTS[goal][0]) < metresTo(toward,FRONTS[goal][1]) { FRONTS[goal][0] } else { FRONTS[goal][1] };
+}
+// Keep to the right of the direction of travel.
+fn onFoot(from: i32, to: i32, drift: Vec2) -> Vec2 {
+    let d = streetPoint(to)-streetPoint(from);
+    let size = max(0.01,length(d));
+    return streetPoint(to)+Vec2 {-d.y/size*0.3,d.x/size*0.3}+drift;
+}

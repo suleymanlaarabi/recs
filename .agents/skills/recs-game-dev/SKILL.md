@@ -31,6 +31,7 @@ Check what RECS already provides before writing custom code:
 | Delete a prefab subtree | `despawn_tree(id)` (from `use ui;`) | `despawn id;` (which detaches children and leaks them) |
 | Live sorted/filtered lists, tables, pickers | `for id, c in Q order by c.name` in `Column`/`VirtualList`/`Table` | Manual UI row pools |
 | Growable DOD arrays, SIMD & parallel kernels | `Buffer<T>`, `query Q { local ... }`, `f32x4`/`f32x8`, `parallel for i in a..b` | Fixed-capacity sentinel arrays or scalar single-threaded loops |
+| Flickering or overlapping surfaces | `python3 tools/recs-surfaces.py game.ecs` | Judging geometry by eye or from the source |
 | Perf / scheduling / storage investigation | `--profile PATH`, `--explain PATH`, `--emit=hir` | Blind micro-tuning |
 
 ## 1. Mandatory rules
@@ -56,10 +57,40 @@ Check what RECS already provides before writing custom code:
 14. **Guard integer faults:** `x -= min(x, d)`, zero-length `normalize`, and division by zero halt the program.
 15. **Seed randomness explicitly:** `hash(seed * K + i)` or `rand01(seed)`.
 
+**Surfaces (z-fighting)**
+
+Two faces that share a plane, face the same way and overlap flicker as torn triangles. This is the most common defect in generated scenes. A scene change is finished only when `tools/recs-surfaces.py` reports no visible conflict that you introduced.
+
+16. **Stacked parts never share a side.** A worktop, lid, cap or sill on a base must overhang it or sit inside it by at least 1 cm on *all four* sides. Compare `position ± scale/2` on X, Y and Z, not only on the side you look at.
+17. **Stacked parts touch, they do not interpenetrate.** Start the top part where the base ends: `top.y - top.h/2 == base.y + base.h/2`. Faces that touch back to back are safe.
+18. **Overlays need clearance.** Trim, labels, stripes and toppings stand at least 5 mm proud of their support, and their ends stop at least 1 cm short of its ends. Never give an overlay the same length as its support.
+19. **Repeated parts tile without overlap.** Set `scale` equal to the step, or leave a gap. A step of 1.42 with a 1.41 cube is fine, a 1.45 cube is not.
+20. **Swap states, do not stack them.** Raw and baked, empty and full: use exclusive `Visible` ranges, or different sizes when both show.
+
+```ecs
+// Wrong: both parts are 1.41 wide and overlap on Y, so their ends flicker.
+Cube { position: {0,0.54,0} scale: {1.41,1.08,1.23} color: GREEN }
+Cube { position: {0,1.08,0} scale: {1.41,0.12,1.34} color: CREAM }
+// Right: the top starts at 1.08 and overhangs on every side.
+Cube { position: {0,0.54,0} scale: {1.35,1.08,1.23} color: GREEN }
+Cube { position: {0,1.14,0} scale: {1.41,0.12,1.34} color: CREAM }
+```
+
+**Readable colors**
+
+21. **A part never has the color of what it rests on.** Toppings, buttons, labels and trims differ from their support in lightness, not only in hue. Give repeated pieces two close shades.
+22. **Light every interior.** A roof blocks the sun, and `ambient` alone gives every face of an object the same shade. Put a `PointLight` in the visible lamps, then look at the room from the player's height.
+
+**Living scenes**
+
+23. **Nobody appears or vanishes in view.** Characters enter and leave through a door that hides them, and keep a life between two uses: home, errands, waiting, the way back. Never teleport or wrap a visible actor.
+24. **Walk where people walk.** Follow pavements and crossings, keep right, yield to cars and to the person in front. See `scenes/pizza/streets.ecs` and `customers.ecs`.
+
 **Workflow**
 Before coding, sketch: components/tags (with units), relations, and each system's phase/cadence, query, writes, and ordering.
 - Type-check: `recs check game.ecs` (add `--emit=hir` to inspect inferred effects, queries, and loans).
 - Headless test: `recs run game.ecs --ticks 300 --tick-period 16ms` (virtual clock, neutral input; log metrics from `Shutdown`).
+- Surface check, required after any geometry change: `python3 tools/recs-surfaces.py game.ecs [--ticks N] [--near X,Z]`. Search the printed `position:` and `scale:` in the source and fix the shared prefab. For parts unlocked during play, run it on a small temporary module that imports the game and unlocks everything. Reports between two moving characters are brushes between people, not modeling defects.
 - Build / run window: `recs build game.ecs -O3 -o game` / `recs run game.ecs -O3`.
 - Diagnostics:
   - `recs run game.ecs -O3 --profile profile.json` — timings, command/migration/query/probe counts, allocations.

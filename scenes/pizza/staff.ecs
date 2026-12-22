@@ -17,14 +17,14 @@ system DirectStaff after Shop {
         let q = b.tills[s.lane];
         v.shown = q.automatic;
         if !v.shown { continue; }
-        let stationPoint = station(q,s.lane,b.lines[recipeLine(q.recipe)]);
+        let stationPoint = station(q,s.lane,servingLine(b,q.recipe));
         let goal = if q.step == Task.Dough { stationPoint-Vec2 {0.26,0} } else {
             if q.step == Task.Serve && q.table > 0 { stationPoint+Vec2 {0,0.42} } else { stationPoint+Vec2 {0,0.24} }
         };
         let arrived = n.arrived && n.goal.x == goal.x && n.goal.y == goal.y;
         n.goal = goal;
         if !arrived || s.task != q.step || (q.step == Task.Serve && !q.seated)
-            || (q.step == Task.Dough && b.bins[recipeLine(q.recipe)] == 0) {
+            || (q.step == Task.Dough && b.bins[recipeLine(b.number,q.recipe)] == 0) {
             s.since = time.elapsed;
         }
         if arrived { n.yaw = heading(focusPoint(stationPoint)-goal); }
@@ -57,8 +57,8 @@ system ShowStaff after Navigate before PoseStrides {
         if v.shown { t.position = trayPosition(s.reach); }
     }
     for &mut m: Meal, &mut t: Transform3d, &mut v: Visible, s: Server of ChildOf {
-        v.shown = (s.task == Task.Serve && !s.boxed) || s.task == Task.Finish;
-        if v.shown { m.recipe = if s.task == Task.Finish { if recipeLine(s.recipe) == 2 { Recipe.Pepperoni } else { Recipe.Classic } } else { s.recipe }; t.position = trayPosition(s.reach); }
+        v.shown = s.task == Task.Serve && !s.boxed;
+        if v.shown { m.recipe = s.recipe; t.position = trayPosition(s.reach); }
     }
 }
 // Follow the two arm segments of Figure. The forearms stay nearly horizontal
@@ -70,7 +70,7 @@ inline const fn trayPosition(reach: f32) -> Vec3 {
 struct ServicePose(task: Task = Task.Wait, reach: f32 = 0, bite: f32 = 0)
 system ServeGestures after PoseStrides {
     for bone: Bone, &mut t: Transform3d, s: ServicePose of BoneOf {
-        let carrying = s.task == Task.Serve || s.task == Task.Finish;
+        let carrying = s.task == Task.Serve;
         let taking = s.task == Task.Order;
         let picking = s.task == Task.Dough;
         let tap = sin(s.reach*180deg);

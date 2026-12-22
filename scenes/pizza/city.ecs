@@ -57,8 +57,8 @@ roadBase : Cube { position: {0,-0.19,0} scale: {224,0.28,224} color: #435367 }
 sea : Cube { position: {0,-1.47,0} scale: {950,0.5,950} color: #2698b1 }
 for i in 0..4 {
     Spatial { rotation: {0,i*90deg,0}
-        Cube { position: {0,0.32,111} scale: {222,0.82,0.62} color: #c78864 }
-        Trim { position: {0,0.78,111} scale: {222,0.13,0.76} }
+        Cube { position: {0,0.31,111} scale: {222,0.8,0.62} color: #c78864 }
+        Trim { position: {0,0.775,111} scale: {222,0.13,0.76} }
         for j in 0..8 {
             Spatial { position: {j*26-92,0,133+(i+j)%3*19}
                 Sphere { position: {0,-2.5,0} scale: {28,9+(j*3+i)%7,23} color: #b2a28f }
@@ -82,6 +82,9 @@ prefab Apartment(const floors: u32, paint: Color, canvas: Color) : Flats(floors:
 }
 prefab House(tile: Color) : Villa(roof: tile) {
     Blocker(x: 0,z: 0,width: 7.3,depth: 6.32) {}
+    // Residents walk in and out, so the front door stays open.
+    Cube { position: {0,1.11,3.135} scale: {1.14,1.58,0.27} color: #2a2230 NoShadowCast }
+    Cube { position: {-0.67,1.12,3.8} scale: {0.08,1.56,1.04} color: #73402a }
     for s in [-1,1] {
         Blocker(x: s*4.12,z: 3.76,width: 0.4,depth: 0.4) {}
         Blocker(x: s*3,z: -4.4,width: 3.8,depth: 0.9) {}
@@ -229,23 +232,6 @@ system Commute for (car: Traffic, t: Transform3d) {
     let travel = (time.elapsed.seconds()%28) as f32*8;
     t.position = Vec3 {car.lane*((travel+car.start)%224-112),-0.045,car.road+car.lane*1.14};
 }
-struct Stroll(start: f32, direction: f32, z: f32)
-for i in 0..4 {
-    for s in [-1,1] {
-        Figure(look: PEOPLE[if s == 1 { i } else { i+4 }]) {
-            MovingBlocker(width: 0.39,depth: 0.32) {}
-            Stride: {swing: 0.48}
-            Stroll: {i*49+s*9+13,s,i*32-48+s*3.1}
-        }
-    }
-}
-system Promenade for (walk: Stroll, t: Transform3d, s: Stride) {
-    let travel = (time.elapsed.seconds()%135) as f32*1.6;
-    t.position = Vec3 {walk.direction*((travel+walk.start)%216-108),0,walk.z};
-    t.rotation = rotation_y(walk.direction*90deg);
-    s.beat = t.position.x*3.3;
-}
-
 // Facing the storefront is north. Each window marks its own location in gold.
 prefab CityMap(const here: i32) : Spatial {
     Cube { scale: {3.85,1.98,0.12} color: #0e3c3b }

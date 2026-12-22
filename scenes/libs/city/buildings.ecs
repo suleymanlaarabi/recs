@@ -30,7 +30,7 @@ prefab Entrance : Spatial {
     for side in [-1, 1] {
         Pane { position: {side * 0.39, 0.87, 0.17} scale: {0.7, 1.27, 0.05} color: #478aaa }
         Trim { position: {side * 0.11, 0.72, 0.23} scale: {0.047, 0.42, 0.08} }
-        Trim { position: {side * 0.88, 0.84, 0.11} scale: {0.1, 1.54, 0.3} }
+        Trim { position: {side * 0.88, 0.86, 0.11} scale: {0.1, 1.5, 0.3} }
     }
     Trim { position: {0, 1.66, 0.2} scale: {1.96, 0.1, 0.5} }
     Cube { position: {0, 0.035, 0.43} scale: {1.96, 0.07, 0.86} color: #897b70 }
@@ -220,8 +220,8 @@ prefab Pavement(const extra: f32 = 0, const opening: f32 = 0) : Spatial {
             position: {0, 0, [1, -1, -1, 1][i] as f32 * extra * 0.5}
             rotation: {0, i * 90deg, 0}
             Lamp { position: {11.7, 0, 11.7} }
-            Cylinder { position: {10.64, -0.365, 10.64} scale: {5.92, 0.67, 5.92} color: #fff0cb }
-            Cylinder { position: {10.64, -0.357, 10.64} scale: {5.56, 0.686, 5.56} color: PAVING }
+            Cylinder { position: {10.64, -0.3575, 10.64} scale: {5.92, 0.655, 5.92} color: #fff0cb }
+            Cylinder { position: {10.64, -0.354, 10.64} scale: {5.56, 0.68, 5.56} color: PAVING }
         }
     }
 }
