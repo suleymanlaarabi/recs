@@ -397,6 +397,9 @@ impl Verify<'_, '_> {
                 self.entity(at, *id)?;
                 true
             }
+            (Constant::Int(value), Type::AudioClip) => {
+                usize::try_from(*value).is_ok_and(|index| index < self.hir.audio_clips.len())
+            }
             (Constant::Int(value), Type::Enum(_)) => self
                 .hir
                 .integer_range(ty)

@@ -5,7 +5,7 @@ use crate::native::diagnostics::declaration;
 use crate::syntax::ast::DeclId;
 use std::collections::HashMap;
 
-pub(in crate::native::codegen) const ABI: &[u8] = b"profile-v3";
+pub(in crate::native::codegen) const ABI: &[u8] = b"profile-v4";
 
 pub(super) struct Plan<'a> {
     hir: &'a Hir,
@@ -28,6 +28,7 @@ pub(super) enum Series {
     Startup,
     Shutdown,
     Frame,
+    AudioSync,
     Phase(Option<DeclId>),
     Step(DeclId),
     Cadence(DeclId),
@@ -60,6 +61,7 @@ impl Gen<'_> {
             let name = match series {
                 Series::Startup => r#""kind":"phase","name":"Startup""#.into(),
                 Series::Shutdown => r#""kind":"phase","name":"Shutdown""#.into(),
+                Series::AudioSync => r#""kind":"audio_sync""#.into(),
                 Series::Frame => r#""kind":"frame""#.into(),
                 Series::Phase(None) => r#""kind":"phase","name":"Update""#.into(),
                 Series::Phase(Some(id)) => format!(r#""kind":"phase","source":{}"#, at(id)),
@@ -160,7 +162,9 @@ pub(super) const CHANGES: u32 = 4;
 pub(super) const GROWTH: u32 = 8;
 pub(super) const GROWTH_BYTES: u32 = 9;
 pub(super) const GROWTH_STATIC_COPY: u32 = 10;
-const METRICS: u64 = 11;
+pub(super) const AUDIO_UPDATES: u32 = 11;
+pub(super) const AUDIO_REJECTIONS: u32 = 12;
+const METRICS: u64 = 13;
 
 pub(super) const CANDIDATES: &str = "profile_candidates";
 pub(super) const YIELDED: &str = "profile_yielded";

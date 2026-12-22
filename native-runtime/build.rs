@@ -74,6 +74,17 @@ fn main() {
         ],
     );
 
+    let audio = out.join("libaudio.a");
+    if let Some(flags) = pkg_config(&["--cflags", "sdl3 >= 3.2"]) {
+        let object = out.join("audio.o");
+        compile(&runtime.join("audio.c"), &object, &flags);
+        let spatial = out.join("audio_spatial.o");
+        compile(&runtime.join("audio_spatial.c"), &spatial, &flags);
+        archive(&audio, &[object, spatial]);
+    } else {
+        fs::write(&audio, b"").unwrap();
+    }
+
     // Eight engine archives: bloom item layout, compact motion layout and
     // UI. Every other feature is runtime configuration in `eng_scene`.
     // A variant whose system libraries are missing stays empty.

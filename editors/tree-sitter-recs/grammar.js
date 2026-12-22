@@ -307,12 +307,24 @@ module.exports = grammar({
     handler_declaration: ($) =>
       seq(
         'on',
-        choice(field('event', $._type_name), seq(field('trigger', choice('enter', 'leave')), field('query', $._type_name))),
-        '(',
-        choice(field('binding', $.identifier),
-          seq(optional(seq(field('binding', $.identifier), ',')),
-            $.event_filter, ',', $.event_filter)),
-        ')',
+        choice(
+          seq(
+            field('event', $._type_name),
+            optional(seq(
+              '(',
+              choice(
+                field('binding', $.identifier),
+                seq(optional(seq(field('binding', $.identifier), ',')), $.event_filter, ',', $.event_filter),
+              ),
+              ')',
+            )),
+          ),
+          seq(
+            field('trigger', choice('enter', 'leave')),
+            field('query', $._type_name),
+            '(', field('binding', $.identifier), ')',
+          ),
+        ),
         optional($.handler_name),
         optional($.phase_clause),
         optional($.condition),

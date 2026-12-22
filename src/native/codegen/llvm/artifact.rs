@@ -60,7 +60,7 @@ pub(super) fn link_engine(
     output: Output,
     engine: Option<&super::engine::EngineLink>,
 ) -> Result<PathBuf, LinkError> {
-    link_objects(stage, &[bytes], false, output, engine, false)
+    link_objects(stage, &[bytes], false, output, engine, false, false)
 }
 
 fn archive(
@@ -138,6 +138,7 @@ pub(super) fn link_objects(
     data: bool,
     output: Output,
     engine: Option<&super::engine::EngineLink>,
+    audio: bool,
     remarks: bool,
 ) -> Result<PathBuf, LinkError> {
     use super::super::cache;
@@ -202,8 +203,25 @@ pub(super) fn link_objects(
     if data {
         command.arg("game.data.o");
     }
+    let mut packages = Vec::new();
+    if audio || engine.is_some() {
+        packages.push("sdl3 >= 3.2");
+    }
+    if audio {
+        if recs_runtime::AUDIO.is_empty() {
+            return Err(LinkError::Engine(packages.join(" ")));
+        }
+        archive(
+            stage,
+            "libaudio.a",
+            recs_runtime::AUDIO,
+            cache.as_ref(),
+            &identity,
+        )
+        .map_err(LinkError::Stage)?;
+        command.arg("libaudio.a");
+    }
     if let Some(engine) = engine {
-        let mut packages = vec!["sdl3 >= 3.2"];
         if engine.ui {
             packages.extend([
                 "pangocairo",
@@ -220,9 +238,9 @@ pub(super) fn link_objects(
         let file = format!("libengine{}.a", engine.variant);
         archive(stage, &file, bytes, cache.as_ref(), &identity).map_err(LinkError::Stage)?;
         command.arg(file);
-        if matches!(output, Output::Executable) {
-            command.args(libraries(&packages, cache.as_ref(), &identity)?);
-        }
+    }
+    if !packages.is_empty() && matches!(output, Output::Executable) {
+        command.args(libraries(&packages, cache.as_ref(), &identity)?);
     }
     archive(
         stage,

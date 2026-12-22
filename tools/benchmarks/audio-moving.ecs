@@ -1,0 +1,12 @@
+// SDL_AUDIO_DRIVER=dummy recs run tools/benchmarks/audio-moving.ecs -O3 --ticks 10064 --profile /tmp/recs-audio-moving.json
+use "./audio-scene.ecs";
+use engine;
+
+mut orbit: f32 = 0;
+
+system MoveListener {
+    orbit += 0.1;
+    if let pose = camera[Transform3d] {
+        pose.position.z = sin(orbit);
+    }
+}

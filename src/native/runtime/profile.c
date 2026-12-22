@@ -10,7 +10,7 @@
 enum { STARTUP, WARMUP, STEADY, SHUTDOWN, STAGES };
 enum { BUCKETS = 256, STACK_LIMIT = 64, WARMUP_FRAMES = 64 };
 enum { COMMANDS, EVENT_DELIVERIES, PUBLISHED_EVENTS, MIGRATIONS, CHANGES,
-       CANDIDATES, YIELDED, POINT_PROBES, GROWTH, GROWTH_BYTES, GROWTH_STATIC_COPY, METRICS };
+       CANDIDATES, YIELDED, POINT_PROBES, GROWTH, GROWTH_BYTES, GROWTH_STATIC_COPY, AUDIO_UPDATES, AUDIO_REJECTIONS, METRICS };
 
 typedef struct {
     uint64_t count, total, maximum, discarded, saturated_total;
@@ -196,7 +196,7 @@ static void write_counts(FILE *file, const uint64_t counts[METRICS])
         "commands_applied", "event_deliveries", "published_events", "migrations",
         "published_row_changes", "candidate_rows", "yielded_rows", "point_probes",
         "generated_storage_growths", "generated_storage_bytes_requested",
-        "generated_storage_static_bytes_copied"
+        "generated_storage_static_bytes_copied", "audio_spatial_updates", "audio_rejected_shots"
     };
     fputc('{', file);
     for (unsigned i = 0; i < METRICS; ++i)
@@ -265,5 +265,5 @@ API int recs_profile_write(void)
     return 0;
 }
 
-_Static_assert(METRICS == 11, "profile metric ABI");
+_Static_assert(METRICS == 13, "profile metric ABI");
 _Static_assert(sizeof(histogram) == 261 * sizeof(uint64_t), "profile histogram ABI");

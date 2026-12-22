@@ -204,7 +204,11 @@ fn observed(hir: &Hir, entity: usize, folded_counts: &std::collections::HashSet<
                 .resources
                 .get(&id)
                 .is_some_and(|mask| mask & Engine::SYNC_MASK != 0)
-                || [engine.camera, engine.light].contains(&Some(id))
+                || [engine.camera, engine.light, engine.spatial_sound].contains(&Some(id))
+                || (engine.audio_listener == Some(id)
+                    && engine
+                        .spatial_sound
+                        .is_some_and(|sound| Engine::can_have_component(hir, sound)))
                 || engine.snapshot(id)
         }),
         StaticKey::Pair(id, _) => engine.is_some_and(|engine| engine.view == Some(id)),

@@ -2,6 +2,39 @@ use super::numeric::{literal, number_type};
 use super::*;
 
 impl Checker<'_, '_> {
+    fn audio_clip(&mut self, span: Span, parts: List<StringPart>) -> Result<u32, String> {
+        let mut path = String::new();
+        for part in self.ast.parts(parts) {
+            let text = part
+                .text(self.source)
+                .ok_or("AudioClip requires a path literal without interpolation")?;
+            path.push_str(&text);
+        }
+        if path.is_empty() {
+            return Err("AudioClip requires a nonempty path".into());
+        }
+        let base = self.source.path_at(span.start as usize);
+        let resolved = base
+            .parent()
+            .unwrap_or(std::path::Path::new(""))
+            .join(&path)
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve audio clip `{path}`: {error}"))?;
+        if let Some(&id) = self.clip_paths.get(&resolved) {
+            return Ok(id);
+        }
+        let clip = audio::Clip::load(&resolved)
+            .map_err(|error| format!("audio clip `{path}`: {error}"))?;
+        self.clip_samples = self
+            .clip_samples
+            .checked_add(clip.frames * clip.channels)
+            .ok_or("compiled audio clips exceed the sample budget")?;
+        let id = self.hir.audio_clips.len() as u32;
+        self.hir.audio_clips.push(clip);
+        self.clip_paths.insert(resolved, id);
+        Ok(id)
+    }
+
     pub(super) fn typed(&mut self, id: ExprId, expected: Option<Type>) -> ValueId {
         let length = matches!(expected, Some(Type::Record(owner)) if self.hir.engine.as_ref().is_some_and(|e|e.ui_length==Some(owner)));
         let scalar = Type::Float { bits: 32 };
@@ -304,6 +337,21 @@ impl Checker<'_, '_> {
                 Operation::Literal(Constant::Bool(value)),
             ),
             Expr::Number(number) => return self.number(span, number, expected, false),
+            Expr::String(parts) if expected == Some(Type::AudioClip) => {
+                let clip = self.audio_clip(span, parts);
+                return match clip {
+                    Ok(id) => self.value(
+                        span,
+                        Type::AudioClip,
+                        Place::Owned,
+                        Operation::Literal(Constant::Int(id.into())),
+                    ),
+                    Err(message) => {
+                        self.error("E340", span, message);
+                        self.value(span, Type::Error, Place::Owned, Operation::Error)
+                    }
+                };
+            }
             Expr::String(parts) => {
                 let mut args = Vec::new();
                 for part in ast.parts(parts) {
@@ -1253,7 +1301,12 @@ impl Checker<'_, '_> {
                     Type::Bool,
                     Place::Owned,
                     Operation::Literal(Constant::Bool(
-                        self.ast.subscriptions.contains(&name.symbol),
+                        self.ast.subscriptions.contains(&name.symbol)
+                            || self
+                                .hir
+                                .engine
+                                .as_ref()
+                                .is_some_and(|engine| engine.play_sound == Some(id)),
                     )),
                 );
             }

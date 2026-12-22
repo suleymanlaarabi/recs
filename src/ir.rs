@@ -48,6 +48,7 @@ pub enum Type {
     Unit,
     Bool,
     String,
+    AudioClip,
     Duration,
     Entity,
     Int {
@@ -608,6 +609,7 @@ impl SceneFloat {
 
 #[derive(Default)]
 pub struct Hir {
+    pub(crate) audio_clips: Vec<crate::semantic::audio::Clip>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]
     pub(crate) spawn_batches: std::collections::BTreeMap<usize, Vec<SpawnRecipe>>,
@@ -682,6 +684,9 @@ pub(crate) struct UiBinding {
 
 #[derive(Default)]
 pub(crate) struct Engine {
+    pub play_sound: Option<DeclId>,
+    pub spatial_sound: Option<DeclId>,
+    pub audio_listener: Option<DeclId>,
     pub tween_targets: std::collections::HashMap<DeclId, Vec<DeclId>>,
     pub curves: Vec<[f64; 3]>,
     pub tweens: Vec<crate::syntax::ast::Tween>,

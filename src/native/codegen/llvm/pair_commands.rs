@@ -37,6 +37,15 @@ impl Gen<'_> {
         let site = self.field(cmd, "site");
         let target = self.load(self.arrow(payload, "t0"));
         let graph = self.graph(relation);
+        if module.uses_spatial_audio()
+            && module
+                .engine
+                .and_then(|engine| engine.parent)
+                .map(DeclId::index)
+                == Some(relation)
+        {
+            self.audio_touch(entity, false, false);
+        }
         if add {
             if self.ui_parent(relation) {
                 let found = self.call("recs_pair_find", &[graph, entity, target, self.bool(true)]);

@@ -245,6 +245,12 @@ impl Gen<'_> {
             self.module.ty(out),
             false,
         );
+        if mode == AccessMode::Write
+            && let Some(resource) = self.audio_write_resource(place.0)
+        {
+            let address = self.address(place);
+            self.audio_write(resource, address);
+        }
         // A borrowed field reaches the callee without its ECS
         // component type, so the callee cannot mark the store.
         if mode == AccessMode::Write

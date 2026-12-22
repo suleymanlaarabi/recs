@@ -1,0 +1,19 @@
+use engine;
+
+camera : Camera3d {
+    AudioListener
+}
+
+chimney : Spatial {
+    position: {8, 2, 0}
+    SpatialSound: {clip: "audio/fire.wav", loop: true}
+}
+
+mut angle: f32 = 0;
+
+system MoveSource {
+    angle += time.delta.seconds() as f32;
+    if let transform = chimney[Transform3d] {
+        transform.position.x = 8 * sin(angle * 2);
+    }
+}

@@ -1,0 +1,16 @@
+// SDL_AUDIO_DRIVER=dummy recs run tools/benchmarks/audio-scene.ecs -O3 --ticks 10064 --profile /tmp/recs-audio-fixed.json
+use engine;
+
+camera : Camera3d { AudioListener }
+
+prefab Emitter(const x: f32 = 0) : Spatial {
+    position: {x, 0, 0}
+    SpatialSound: {
+        clip: "../../examples/audio/audio/fire.wav",
+        loop: true,
+        gain_db: -24
+    }
+}
+
+for i in 0..20 { _ : Emitter(x: i as f32) {} }
+for i in 0..980 { _ : Emitter(x: 100 + i as f32) {} }

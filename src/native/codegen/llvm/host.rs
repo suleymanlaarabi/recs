@@ -121,9 +121,11 @@ impl Gen<'_> {
             g.initialize_cadences();
             g.initialize_ready();
             g.publish_observers(&initial);
+            g.seed_spatial_audio();
             for slots in g.module.schedule.stage_slots(Stage::Startup) {
                 g.run_slots(slots, None);
             }
+            g.sync_spatial_audio();
             if g.module.engine_graphics {
                 let finite = g.load(g.member(options, "finite"));
                 g.call("eng_start", &[finite]);
@@ -155,6 +157,13 @@ impl Gen<'_> {
             }
             let (s, r) = (g.load(simulation), g.load(real));
             g.test_boundary(2, s, r);
+            if g.module.uses_audio() {
+                let rejected = g.call("recs_audio_shutdown", &[]);
+                g.profile_add(super::profile::AUDIO_REJECTIONS, rejected);
+                if g.module.uses_spatial_audio() {
+                    g.call("recs_spatial_shutdown", &[]);
+                }
+            }
             if g.module.engine_graphics {
                 g.call("eng_shutdown", &[]);
             }
@@ -306,6 +315,9 @@ impl Gen<'_> {
                     g.engine_sync();
                     g.engine_snapshots();
                 });
+            }
+            g.sync_spatial_audio();
+            if g.module.engine_graphics {
                 g.engine_draw(simulation);
             }
             g.test_boundary(1, simulation, real);

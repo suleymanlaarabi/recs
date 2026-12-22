@@ -1,5 +1,6 @@
 //! Name resolution, type checking and initial-world preparation.
 mod analysis;
+pub(crate) mod audio;
 mod body;
 pub(crate) mod engine;
 pub(crate) mod eval;
@@ -412,6 +413,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
     let mut checker = Checker {
         ast,
         source,
+        clip_paths: HashMap::new(),
+        clip_samples: 0,
         hir: Hir::default(),
         diagnostics: Diagnostics::default(),
         symbols: vec![None; ast.symbol_count()],
@@ -700,6 +703,8 @@ macro_rules! checker {
 }
 
 checker! {
+    clip_paths: HashMap<std::path::PathBuf, u32>,
+    clip_samples: u32,
     hir: Hir,
     diagnostics: Diagnostics,
     symbols: Vec<Option<DeclId>>,
@@ -839,6 +844,9 @@ impl Checker<'_, '_> {
     }
 
     fn type_name(&mut self, name: Name) -> Type {
+        if self.ast.engine.is_some() && self.spelling(name) == "AudioClip" {
+            return Type::AudioClip;
+        }
         if let Some(ty) = primitive(self.spelling(name)) {
             return ty;
         }
@@ -1126,6 +1134,9 @@ impl Checker<'_, '_> {
                         engine.resources.insert(id, 2);
                     }
                     match builtin {
+                        "PlaySound" => engine.play_sound = Some(id),
+                        "SpatialSound" => engine.spatial_sound = Some(id),
+                        "AudioListener" => engine.audio_listener = Some(id),
                         "Transform3d" => engine.transform = Some(id),
                         "Camera3d" => engine.camera = Some(id),
                         "View" => engine.view = Some(id),
@@ -1181,7 +1192,8 @@ impl Checker<'_, '_> {
                         engine.resources.insert(id, flags);
                     }
                 }
-                if primitive(builtin).is_some()
+                if (self.ast.engine.is_some() && builtin == "AudioClip")
+                    || primitive(builtin).is_some()
                     || matches!(
                         builtin,
                         "min"
@@ -1525,6 +1537,7 @@ impl Checker<'_, '_> {
             Type::Unit => "unit".into(),
             Type::Bool => "bool".into(),
             Type::String => "string".into(),
+            Type::AudioClip => "AudioClip".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => {

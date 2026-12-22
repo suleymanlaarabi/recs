@@ -1,6 +1,8 @@
 //! Embed the installation archives so a relocated compiler needs no source tree.
 pub const CORE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/librecs.a"));
 
+pub const AUDIO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libaudio.a"));
+
 /// Engine archives indexed by variant: bit 0 selects the bloom item layout,
 /// bit 1 the compact motion layout and bit 2 the UI. An empty archive marks
 /// a variant whose system libraries were missing when the compiler was built.

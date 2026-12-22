@@ -116,6 +116,14 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
     {
         use_relation(&mut used, hir, parent).indexes |= TARGET;
     }
+    if let Some(parent) = module
+        .engine
+        .filter(|_| module.uses_spatial_audio())
+        .and_then(|engine| engine.parent)
+    {
+        // Audio follows ChildOf from an entity handle, independently of a scan row.
+        use_relation(&mut used, hir, parent).indexes |= IDENTITY;
+    }
     if used.is_empty() {
         return used;
     }

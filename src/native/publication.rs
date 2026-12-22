@@ -672,6 +672,11 @@ impl Plan {
                 .values()
                 .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
         );
+        if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.play_sound)
+            && emitted_events.contains(&event.index())
+        {
+            plan.events.entry(event.index()).or_default();
+        }
         for &(event, handler) in &hir.analysis.event_routes {
             if emitted_events.contains(&event.index()) {
                 plan.events.entry(event.index()).or_default().push(handler);
@@ -1041,6 +1046,14 @@ impl Plan {
     fn bind_row_addresses(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
         self.row_address_resources
             .extend(&self.row_observed_resources);
+        if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
+            self.row_address_resources.extend(
+                [engine.transform, engine.spatial_sound]
+                    .into_iter()
+                    .flatten()
+                    .map(DeclId::index),
+            );
+        }
         if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
             for (&component, &mask) in &engine.resources {
                 if mask & crate::ir::Engine::UI_COLLECTION != 0

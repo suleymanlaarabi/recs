@@ -24,6 +24,7 @@ impl Program {
             name: &self.files[0].name,
             text: &self.text,
             files: &self.files,
+            paths: &self.paths,
         }
     }
 

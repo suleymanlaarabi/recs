@@ -183,6 +183,11 @@ impl WorldUse {
             }
         }
         let mut dynamic = vec![None; module.records.len()];
+        if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
+            dynamic[engine.transform.unwrap().index()] = Some(true);
+            dynamic[engine.spatial_sound.unwrap().index()] = Some(true);
+            dynamic[engine.audio_listener.unwrap().index()] = Some(false);
+        }
         let is_projection = |component: DeclId| module.projections.contains_key(&component.index());
         if !module.projections.is_empty() {
             result.locations = true;

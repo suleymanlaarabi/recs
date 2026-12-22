@@ -302,7 +302,8 @@ impl Gen<'_> {
             .map_or(&[][..], Vec::as_slice);
         self.check_bound_store(place, address, span);
         let ty = module.ty(input);
-        let tracked = !writes.is_empty() || dirty != 0;
+        let audio = self.audio_write_resource(place);
+        let tracked = !writes.is_empty() || dirty != 0 || audio.is_some();
         let same = tracked.then(|| {
             let input = self.tp(input);
             self.derived_equal(ty, address, input)
@@ -312,6 +313,9 @@ impl Gen<'_> {
         self.store(address, value);
         let signals = |g: &mut Self| {
             g.store_signals(place, address, span);
+            if let Some(resource) = audio {
+                g.audio_write(resource, address);
+            }
             let mut dirty = dirty;
             use crate::ir::Engine;
             if dirty & (Engine::UI_COLLECTION | Engine::UI_DIRTY) != 0 {

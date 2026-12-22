@@ -4,6 +4,7 @@
 mod archetype_queries;
 mod archetypes;
 mod artifact;
+mod audio;
 mod cadences;
 mod cg;
 mod changes;
@@ -320,6 +321,7 @@ impl Object {
                         Type::Unit | Type::Bool | Type::Enum(_) => self.int(8),
                         Type::String => string,
                         Type::Duration | Type::Entity => self.int(64),
+                        Type::AudioClip => self.int(32),
                         Type::Int { bits, .. } => self.int(bits.into()),
                         Type::Float { bits: 32 } => LLVMFloatTypeInContext(self.context),
                         Type::Float { bits: 64 } => LLVMDoubleTypeInContext(self.context),
@@ -478,6 +480,7 @@ pub struct Unit {
     artifact: Artifact,
     objects: Vec<Vec<u8>>,
     data: Option<super::data::DataObject>,
+    audio: bool,
     engine: Option<engine::EngineLink>,
 }
 
@@ -501,6 +504,12 @@ pub(in crate::native) fn emit(
     )?;
     let engine = object.engine.take();
     let tables = object.tables.take();
+    let audio = module.module().uses_audio();
+    let clips = if audio {
+        module.module().audio_clips
+    } else {
+        &[]
+    };
     let (objects, data) = if matches!(artifact, Artifact::LlvmIr) {
         object.prepare(opt)?;
         object.optimize(opt, false)?;
@@ -508,7 +517,7 @@ pub(in crate::native) fn emit(
     } else {
         std::thread::scope(|scope| -> Result<_> {
             let job = (!tables.is_empty())
-                .then(|| scope.spawn(move || super::data::DataObject::prepare(tables)));
+                .then(|| scope.spawn(move || super::data::DataObject::prepare(tables, clips)));
             let objects = object.compile(opt)?;
             Ok((objects, job.map(|j| j.join().unwrap())))
         })?
@@ -531,6 +540,7 @@ pub(in crate::native) fn emit(
         artifact,
         objects,
         data,
+        audio,
         engine,
     })
 }
@@ -576,6 +586,7 @@ impl Unit {
             self.data.is_some(),
             output,
             self.engine.as_ref(),
+            self.audio,
             self.link_remarks,
         )
         .map_err(BuildError::Link)

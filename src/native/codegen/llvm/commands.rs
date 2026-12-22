@@ -190,7 +190,11 @@ impl Gen<'_> {
                 let payload = self.prepare_spawn_pairs(id, pairs, cmd);
                 self.archetype_spawn(id, *table, command, cmd);
                 self.apply_spawn_pairs(pairs, cmd, payload);
-                self.touch_dense_spawn(*table, self.field(cmd, "entity"));
+                let entity = self.field(cmd, "entity");
+                self.touch_dense_spawn(*table, entity);
+                if self.audio_table(*table) {
+                    self.audio_touch(entity, true, false);
+                }
             }
             Action::Pair { .. } => self.apply_pair_command(id, command, cmd),
             Action::Mutate { component, add } => {
@@ -235,7 +239,18 @@ impl Gen<'_> {
                 }
                 let value = self.load(cmd);
                 self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);
-                self.touch_dense_mutation(*component, self.field(cmd, "entity"));
+                let entity = self.field(cmd, "entity");
+                self.touch_dense_mutation(*component, entity);
+                if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
+                    if Some(*component) == engine.transform
+                        || Some(*component) == engine.spatial_sound
+                    {
+                        self.audio_touch(entity, Some(*component) == engine.spatial_sound, !add);
+                    }
+                    if Some(*component) == engine.audio_listener {
+                        self.audio_touch(entity, *add, false);
+                    }
+                }
                 if module
                     .host
                     .projection_membership_components
@@ -295,6 +310,9 @@ impl Gen<'_> {
         self.call("recs_erase_row", &[storage, row]);
         let index = self.cast(entity, U32);
         self.touch_dense_despawn(entity);
+        if module.uses_spatial_audio() {
+            self.audio_touch(entity, false, true);
+        }
         self.call("recs_release_slot", &[slot, index]);
     }
 

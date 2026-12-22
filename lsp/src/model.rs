@@ -611,6 +611,7 @@ impl Index {
             Type::Unit => "unit".into(),
             Type::Bool => "bool".into(),
             Type::String => "string".into(),
+            Type::AudioClip => "AudioClip".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => format!("{}{bits}", if signed { 'i' } else { 'u' }),

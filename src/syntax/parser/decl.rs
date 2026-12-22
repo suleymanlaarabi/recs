@@ -485,10 +485,9 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let event = self.name()?;
-                self.require(Kind::LParen, "expected ( before the event binding")?;
-                let first = self.name()?;
-                let (binding, filters) =
-                    if self.at(Kind::Colon) || self.at(Kind::Comma) {
+                let (binding, filters) = if self.eat(Kind::LParen) {
+                    let first = self.name()?;
+                    let (binding, filters) = if self.at(Kind::Colon) || self.at(Kind::Comma) {
                         let (binding, left) = if self.eat(Kind::Comma) {
                             (first, self.name()?)
                         } else {
@@ -511,7 +510,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     } else {
                         (first, List::default())
                     };
-                self.require(Kind::RParen, "expected ) after the event binding")?;
+                    self.require(Kind::RParen, "expected ) after the event binding")?;
+                    (binding, filters)
+                } else {
+                    (self.fresh(event.span), List::default())
+                };
                 Trigger::Event {
                     event,
                     binding,

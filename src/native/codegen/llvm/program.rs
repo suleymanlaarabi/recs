@@ -151,6 +151,7 @@ impl Gen<'_> {
     pub(super) fn program(&mut self) {
         self.profile_declarations();
         self.engine_runtime();
+        self.audio_runtime();
         if self.module.host.uses_subscriptions() {
             self.derived_reads();
         }
@@ -161,6 +162,7 @@ impl Gen<'_> {
         self.projection_storage();
         self.relation_storage();
         self.row_reaction_storage();
+        self.spatial_audio_storage();
         self.changes_storage();
         let construct = self.world_constructor();
         for (index, global) in self.module.globals.iter().enumerate() {
@@ -1262,6 +1264,7 @@ impl Gen<'_> {
         match ty {
             Type::Unit | Type::Enum(_) => U8,
             Type::Bool => BOOL,
+            Type::AudioClip => U32,
             Type::String => self.named("recs_string"),
             Type::Duration | Type::Entity => U64,
             Type::Int { signed, bits } => self.int_ty(bits, signed),

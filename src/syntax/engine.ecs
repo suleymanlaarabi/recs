@@ -437,3 +437,7 @@ inline const fn lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 { return a + (b - a) * t;
 inline const fn heading(direction: Vec2) -> f32 { return atan2(direction.x, direction.y); }
 inline const fn from_xz(point: Vec2, height: f32) -> Vec3 { return Vec3 {point.x, height, point.y}; }
 inline const fn to_xz(v: Vec3) -> Vec2 { return Vec2 {v.x, v.z}; }
+
+event PlaySound(clip: AudioClip)
+struct SpatialSound(clip: AudioClip, loop: bool = false, gain_db: f32 = 0)
+tag AudioListener()

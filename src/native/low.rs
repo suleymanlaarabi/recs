@@ -392,6 +392,7 @@ pub(super) struct Module<'a> {
     pub scans: Vec<Scan>,
     pub parallel_loops: Vec<ParallelLoop>,
     pub constants: &'a [Constant],
+    pub audio_clips: &'a [crate::semantic::audio::Clip],
     pub constant_fields: &'a [ConstantId],
     pub variant_names: &'a [Box<str>],
     pub enum_variants: Vec<Range<u32>>,
@@ -451,4 +452,23 @@ impl Module<'_> {
 pub(super) enum ChangeMode {
     Initial,
     Rows,
+}
+
+impl Module<'_> {
+    pub fn uses_audio(&self) -> bool {
+        self.engine
+            .and_then(|engine| engine.play_sound)
+            .is_some_and(|id| self.host.events.contains_key(&id.index()))
+            || self.uses_spatial_audio()
+    }
+
+    pub fn uses_spatial_audio(&self) -> bool {
+        use crate::native::commands::Action;
+        self.engine.and_then(|engine| engine.spatial_sound).is_some_and(|sound| {
+            self.world.tables.iter().any(|table| table.contains(sound))
+                || self.commands.commands.iter().any(|command| {
+                    matches!(command.action, Action::Mutate { component, add: true } if component == sound)
+                })
+        })
+    }
 }

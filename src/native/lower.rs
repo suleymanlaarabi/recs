@@ -561,6 +561,7 @@ fn lower_bodies<'a, 'p>(
                 .map(|local| matches!(local.origin, Origin::Parameter(_)))
                 .collect(),
             constants: &hir.constants,
+            audio_clips: &hir.audio_clips,
             constant_fields: &hir.constant_fields,
             variant_names: &hir.variant_names,
             enum_variants: hir

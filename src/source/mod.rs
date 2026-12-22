@@ -41,6 +41,7 @@ pub struct Source<'a> {
     name: &'a str,
     text: &'a str,
     pub(crate) files: &'a [SourceFile],
+    paths: &'a [std::path::PathBuf],
 }
 
 impl<'a> Source<'a> {
@@ -62,7 +63,16 @@ impl<'a> Source<'a> {
             name,
             text,
             files: &[],
+            paths: &[],
         })
+    }
+
+    pub(crate) fn path_at(&self, offset: usize) -> &std::path::Path {
+        let index = self.files.partition_point(|file| file.start <= offset);
+        index.checked_sub(1).map_or_else(
+            || std::path::Path::new(self.name),
+            |i| self.paths[i].as_path(),
+        )
     }
 
     pub(crate) fn location(&self, offset: usize, line: usize) -> (&str, usize) {

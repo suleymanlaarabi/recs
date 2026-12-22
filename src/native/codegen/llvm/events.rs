@@ -214,6 +214,19 @@ impl Gen<'_> {
                     g.profile_add(super::profile::PUBLISHED_EVENTS, count);
                 }
 
+                if module
+                    .engine
+                    .and_then(|engine| engine.play_sound)
+                    .is_some_and(|id| id.index() == event)
+                {
+                    let field = module.records[event].start;
+                    let count = g.load(g.arrow(batch, "count"));
+                    g.range(SIZE, g.size(0), count, |g, index| {
+                        let row = g.elem(g.arrow(batch, "rows"), index);
+                        let clip = g.load(g.member(row, &format!("m{field}")));
+                        g.call("recs_audio_play", &[clip]);
+                    });
+                }
                 let readers = g.spill(g.size(0));
                 for handler in handlers {
                     let index = handler.index();

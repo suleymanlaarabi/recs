@@ -189,7 +189,7 @@ pub(super) struct DataObject {
 }
 
 impl DataObject {
-    pub fn prepare(tables: Vec<Table>) -> Self {
+    pub fn prepare(tables: Vec<Table>, clips: &[crate::semantic::audio::Clip]) -> Self {
         use super::{Stage, cache};
         let mut layout = String::from("x86_64-data-1");
         for t in &tables {
@@ -198,6 +198,7 @@ impl DataObject {
         }
         let mut parts = vec![layout.as_bytes()];
         parts.extend(tables.iter().map(|t| t.bytes.as_slice()));
+        parts.extend(clips.iter().map(|clip| clip.bytes.as_slice()));
         let key = cache::key(&parts) + ".data.o";
         let data = Self { key, tables };
         if let Some(cache) = cache::Cache::open()
