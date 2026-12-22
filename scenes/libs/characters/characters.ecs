@@ -1,0 +1,125 @@
+use engine;
+
+// Low-poly people. `Figure` has jointed limbs without any animation: each
+// `Bone` points at its figure through `BoneOf`. Add a `Stride` for a simple
+// walk, or drive the bones from a component of the game.
+enum Outfit { Cap, Pack, Sailor, Sunhat, Bun, Courier, Scarf, Shades }
+struct Look(skin: Color, hair: Color, top: Color, trousers: Color, accent: Color, outfit: Outfit,
+            height: f32, build: f32, pace: f32)
+const PEOPLE = [
+    Look {#a86548,#302434,#ff7044,#264664,#fff0bf,Outfit.Cap,1.04,1,1.49},
+    Look {#ffd3ac,#7d452f,#267996,#3c304a,#ffc440,Outfit.Pack,0.93,0.94,1.36},
+    Look {#e7ab79,#363241,#f4f3dc,#314a81,#ed5355,Outfit.Sailor,1,1.12,1.27},
+    Look {#724431,#291d24,#15ac98,#fff0cf,#ffaf48,Outfit.Sunhat,0.96,1,1.15},
+    Look {#ffc894,#d57532,#b04f80,#31385c,#ffda55,Outfit.Bun,1.06,0.91,1.42},
+    Look {#c88559,#44232a,#ffbc25,#354454,#2b748c,Outfit.Courier,1.03,1.08,1.67},
+    Look {#f4c39d,#ded8cc,#614a94,#37365a,#ff7150,Outfit.Scarf,0.94,1.13,1.09},
+    Look {#904f37,#211c29,#3d9bd0,#f6dfaa,#fc7049,Outfit.Shades,1.08,1.03,1.35},
+    Look {#f0b593,#6b3930,#50b1a2,#253352,#fb4074,Outfit.Bun,0.9,0.93,1.51},
+    Look {#b56b47,#271f22,#db5047,#4d3e61,#70d8ea,Outfit.Pack,1.06,1.06,1.54},
+    Look {#ffd3ad,#f2b04c,#287aaf,#57426c,#ffac25,Outfit.Cap,0.79,0.84,1.39},
+    Look {#824e37,#d1cbc3,#f1dfae,#397376,#35628b,Outfit.Sailor,1.02,1.15,1.12},
+    Look {#e89d6d,#472c2e,#ff8055,#fff4d8,#308aa3,Outfit.Sunhat,1.03,0.98,1.24},
+    Look {#653e32,#221925,#8156aa,#273444,#ffca42,Outfit.Scarf,1.01,0.95,1.32},
+    Look {#ffcc98,#a14b29,#30846a,#26304b,#f08739,Outfit.Courier,0.98,0.96,1.59},
+    Look {#cf805a,#f3d09e,#f04168,#263956,#ffdf94,Outfit.Shades,0.97,1.07,1.46},
+    Look {#f5ba88,#484047,#fff1ce,#ad5134,#2984a4,Outfit.Pack,0.82,0.86,1.48},
+    Look {#a15e3b,#322231,#175f88,#cc8345,#e7434e,Outfit.Cap,1.1,1.12,1.58},
+    Look {#fcd2a4,#a49986,#6487bd,#38416b,#fff1b1,Outfit.Bun,0.97,1.1,1.14},
+    Look {#754431,#231924,#ffa739,#224d63,#ed5550,Outfit.Shades,1.04,0.94,1.44}
+];
+
+enum Joint { Head, Shoulder, Elbow, Hip, Knee }
+struct Bone(kind: Joint, side: f32 = 0)
+relation BoneOf() exclusive
+
+prefab Face(const look: Look) : Spatial {
+    Cube { position: {0,0.159,0.01} scale: {0.302,0.33,0.29} color: look.skin }
+    Cube { position: {0,0.315,-0.018} scale: {0.34,0.128,0.342} color: look.hair }
+    Cube { position: {0,0.19,-0.125} scale: {0.32,0.21,0.106} color: look.hair }
+    for side in [-1,1] {
+        Cube { position: {side*0.072,0.173,0.16} scale: {0.034,0.045,0.018} color: #242135 NoShadowCast }
+    }
+    if look.outfit == Outfit.Cap {
+        Cube { position: {0,0.365,0} scale: {0.36,0.132,0.36} color: look.accent }
+        Cube { position: {0,0.309,0.192} scale: {0.32,0.028,0.166} color: look.top }
+    } else if look.outfit == Outfit.Bun {
+        Cube { position: {0,0.34,-0.183} scale: 0.196 rotation: {0,22deg,0} color: look.hair }
+        Cube { position: {0,0.297,-0.16} scale: {0.21,0.042,0.21} color: look.accent }
+    } else if look.outfit == Outfit.Sunhat {
+        Cylinder { position: {0,0.312,0} scale: {0.61,0.044,0.61} color: #ffdd96 }
+        Cylinder { position: {0,0.38,0} scale: {0.401,0.13,0.401} color: look.accent }
+    } else if look.outfit == Outfit.Shades {
+        Cube { position: {0,0.183,0.175} scale: {0.348,0.085,0.045} color: #1d3143 }
+        Cube { position: {0,0.225,0.195} scale: {0.35,0.018,0.024} color: look.accent }
+    }
+}
+
+prefab Figure(const look: Look) : Spatial {
+    scale: {look.build,look.height,look.height}
+    Cube { position: {0,1.02,0} scale: {0.405,0.48,0.272} color: look.top }
+    Cube { position: {0,0.74,0} scale: {0.392,0.08,0.248} color: look.trousers }
+    Cube { position: {0,1.237,0} scale: {0.248,0.084,0.249} color: look.accent }
+    Face(look: look) { position: {0,1.26,0} Bone: {Joint.Head} (BoneOf, self) }
+    for side in [-1,1] {
+        Spatial {
+            position: {side*0.253,1.186,0}
+            Bone: {Joint.Shoulder,side}
+            (BoneOf, self)
+            Cube { position: {0,-0.095,0} scale: {0.138,0.301,0.158} color: look.top }
+            Spatial {
+                position: {0,-0.227,0}
+                Bone: {Joint.Elbow,side}
+                (BoneOf, self)
+                Cube { position: {0,-0.124,0} scale: {0.111,0.282,0.116} color: look.skin }
+                Cube { position: {0,-0.207,0} scale: {0.12,0.032,0.124} color: look.accent }
+            }
+        }
+        Spatial {
+            position: {side*0.106,0.745,0}
+            Bone: {Joint.Hip,side}
+            (BoneOf, self)
+            Cube { position: {0,-0.154,0} scale: {0.178,0.373,0.208} color: look.trousers }
+            Spatial {
+                position: {0,-0.328,0}
+                Bone: {Joint.Knee,side}
+                (BoneOf, self)
+                Cube { position: {0,-0.16,0} scale: {0.148,0.36,0.168} color: look.trousers }
+                Cube { position: {0,-0.343,0.045} scale: {0.17,0.072,0.267} color: #292838 }
+                Cube { position: {0,-0.398,0.048} scale: {0.176,0.038,0.276} color: #f7e6cc }
+            }
+        }
+    }
+    if look.outfit == Outfit.Pack {
+        Cube { position: {0,1,-0.198} scale: {0.356,0.422,0.18} color: look.accent }
+        Cube { position: {0,0.957,-0.289} scale: {0.27,0.133,0.066} color: look.trousers }
+        for side in [-1,1] {
+            Cube { position: {side*0.143,1.117,0.14} scale: {0.042,0.287,0.032} color: look.accent }
+        }
+    } else if look.outfit == Outfit.Sailor {
+        for y in [0.915,1.035,1.155] {
+            Cube { position: {0,y,0} scale: {0.427,0.053,0.296} color: look.accent }
+        }
+    } else if look.outfit == Outfit.Courier {
+        Cube { position: {0,1.025,0.147} rotation: {0,0,39deg} scale: {0.065,0.539,0.024} color: #674434 }
+        Cube { position: {0.105,0.858,-0.206} scale: {0.328,0.276,0.172} color: look.accent }
+    } else if look.outfit == Outfit.Scarf {
+        Cube { position: {0,1.236,0} scale: {0.441,0.115,0.344} color: look.accent }
+        Cube { position: {-0.071,1.083,0.153} rotation: {0,0,-12deg} scale: {0.126,0.302,0.045} color: look.accent }
+    }
+}
+
+// `beat` advances with the distance walked. A figure stands at zero `swing`.
+struct Stride(beat: f32 = 0, swing: f32 = 0.56, sitting: bool = false)
+query StrideBones(bone: Bone, t: Transform3d, s: Stride of BoneOf)
+system PoseStrides {
+    for bone, &mut t, s in StrideBones {
+        let swing = sin(s.beat)*s.swing*bone.side;
+        match bone.kind {
+            Knee => t.rotation = rotation_euler(if s.sitting { 85deg } else { 0deg }, 0, 0),
+            Hip => t.rotation = rotation_euler(if s.sitting { -85deg } else { swing }, 0, 0),
+            Shoulder => t.rotation = rotation_euler(if s.sitting { 0deg } else { -swing }, 0, 0),
+            _ => {}
+        }
+    }
+}

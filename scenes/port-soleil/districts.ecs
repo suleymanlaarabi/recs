@@ -336,17 +336,6 @@ prefab Promenade : Spatial {
     }
 }
 
-prefab Bench : Spatial {
-    scale: 0.63
-    for x in [-1, 1] {
-        Pane { position: {x, 0.215, 0} scale: {0.2, 0.43, 0.8} }
-    }
-    for y in [0.71, 0.98] {
-        Cube { position: {0, y, -0.32} scale: {3, 0.24, 0.16} color: #b05927 }
-    }
-    Cube { position: {0, 0.5, 0} scale: {3, 0.14, 0.78} color: #e48635 }
-}
-
 prefab CanalRail : Spatial {
     // Cover the shared slab and sidewalk edge below the coping.
     Cube { position: {0, -0.36, 0} scale: {24.42, 0.62, 0.54} color: #637584 }

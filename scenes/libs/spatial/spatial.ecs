@@ -10,13 +10,35 @@ struct RigidBody(
     mass: f32 = 1, gravity_scale: f32 = 1,
     force: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {}
 )
+// Two colliders meet when each `mask` contains the other's `layer`. A disabled
+// collider meets nothing. Radius zero is a box. Otherwise the shape is round
+// around Y and `half.y` is half its height: a sphere, a taller capsule, or a
+// cylinder with `flat` ends.
 struct Collider(half: Vec3, radius: f32 = 0, friction: f32 = 0.6,
-                restitution: f32 = 0, sensor: bool = false)
+                restitution: f32 = 0, sensor: bool = false,
+                enabled: bool = true, layer: u32 = 1, mask: u32 = 4294967295, flat: bool = false)
 const fn cuboid(size: Vec3) -> Collider { return Collider {half: size * 0.5}; }
 const fn sphere(radius: f32) -> Collider { return Collider {Vec3 {radius, radius, radius}, radius}; }
+// `height` is the full height, round ends included.
+const fn capsule(radius: f32, height: f32) -> Collider {
+    return Collider {Vec3 {radius, height*0.5, radius}, radius};
+}
+const fn cylinder(radius: f32, height: f32) -> Collider {
+    return Collider {half: Vec3 {radius, height*0.5, radius}, radius: radius, flat: true};
+}
 
+const SHAPE_BOX: u32 = 0;
+const SHAPE_SPHERE: u32 = 1;
+const SHAPE_CAPSULE: u32 = 2;
+const SHAPE_CYLINDER: u32 = 3;
+inline fn spatialShape(c: Collider) -> u32 {
+    if c.radius <= 0 { return SHAPE_BOX; }
+    if c.flat { return SHAPE_CYLINDER; }
+    return if c.half.y > c.radius { SHAPE_CAPSULE } else { SHAPE_SPHERE };
+}
 inline fn spatialHalf(c: Collider) -> Vec3 {
-    return if c.radius > 0 { Vec3 {c.radius,c.radius,c.radius} } else { c.half };
+    if c.radius <= 0 { return c.half; }
+    return Vec3 {c.radius, if c.flat { c.half.y } else { max(c.radius,c.half.y) }, c.radius};
 }
 fn phyUnit(q: Quat) -> Quat {
     let l = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
@@ -24,8 +46,16 @@ fn phyUnit(q: Quat) -> Quat {
     return Quat {q.x/l, q.y/l, q.z/l, q.w/l};
 }
 inline fn phyAbs(v: Vec3) -> Vec3 { return Vec3 {abs(v.x), abs(v.y), abs(v.z)}; }
-inline fn spatialExtent(q: Quat, h: Vec3, radius: f32) -> Vec3 {
-    if radius > 0 { return h; }
+inline fn spatialExtent(q: Quat, c: Collider) -> Vec3 {
+    let h = spatialHalf(c);
+    let shape = spatialShape(c);
+    if shape == SHAPE_SPHERE { return h; }
+    if shape != SHAPE_BOX {
+        let y = phyAbs(q * Vec3 {0, 1, 0});
+        let r = c.radius;
+        if shape == SHAPE_CAPSULE { return y*(h.y-r) + Vec3 {r,r,r}; }
+        return y*h.y + Vec3 {sqrt(max(0,1-y.x*y.x)),sqrt(max(0,1-y.y*y.y)),sqrt(max(0,1-y.z*y.z))}*r;
+    }
     return phyAbs(q * Vec3 {h.x, 0, 0}) + phyAbs(q * Vec3 {0, h.y, 0}) + phyAbs(q * Vec3 {0, 0, h.z});
 }
 
@@ -378,4 +408,71 @@ inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {
     let y = max(b.ly-f32x4(box.hi.y),f32x4(box.lo.y)-b.hy);
     let z = max(b.lz-f32x4(box.hi.z),f32x4(box.lo.z)-b.hz);
     return max(max(x,y),z);
+}
+
+// Both crossings of a line with a shape in its own frame. `near > far` misses.
+struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
+inline fn spatialSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
+    if d == 0 {
+        if abs(o) > h { span.near = 1; span.far = -1; }
+        return;
+    }
+    let a = (-h-o)/d;
+    let b = (h-o)/d;
+    let n = if d > 0 { axis } else { -axis };
+    if min(a,b) > span.near { span.near = min(a,b); span.entry = -n; }
+    if max(a,b) < span.far { span.far = max(a,b); span.outward = n; }
+}
+// An ellipsoid of half axes `h`. The closest approach avoids subtracting two
+// squared world distances. An axis of 1e30 extends it to a cylinder.
+fn spatialEllipsoid(o: Vec3, d: Vec3, h: Vec3) -> RayInterval {
+    let p = Vec3 {o.x/h.x,o.y/h.y,o.z/h.z};
+    let v = Vec3 {d.x/h.x,d.y/h.y,d.z/h.z};
+    let miss = RayInterval {1,-1};
+    let vv = dot(v,v);
+    if vv < 1e-30 { return if dot(p,p) > 1 { miss } else { RayInterval {} }; }
+    let center = -dot(p,v)/vv;
+    let offset = p+v*center;
+    let remaining = 1-dot(offset,offset);
+    if remaining < 0 { return miss; }
+    let delta = sqrt(remaining/vv);
+    let a = offset-v*delta;
+    let b = offset+v*delta;
+    return RayInterval {center-delta,center+delta,
+        normalize(Vec3 {a.x/h.x,a.y/h.y,a.z/h.z}),normalize(Vec3 {b.x/h.x,b.y/h.y,b.z/h.z})};
+}
+fn spatialRay(c: Collider, o: Vec3, d: Vec3) -> RayInterval {
+    let h = spatialHalf(c);
+    let shape = spatialShape(c);
+    if shape == SHAPE_SPHERE { return spatialEllipsoid(o,d,h); }
+    mut span = RayInterval {};
+    if shape == SHAPE_BOX {
+        spatialSlab(o.x,d.x,h.x,Vec3 {1,0,0},&mut span);
+        spatialSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
+        spatialSlab(o.z,d.z,h.z,Vec3 {0,0,1},&mut span);
+        return span;
+    }
+    span = spatialEllipsoid(o,d,Vec3 {c.radius,1e30,c.radius});
+    if span.near > span.far { return span; }
+    if shape == SHAPE_CYLINDER {
+        spatialSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
+        return span;
+    }
+    // Past the straight side of a capsule, its round end decides.
+    let end = h.y-c.radius;
+    let y = clamp(o.y+d.y*span.near,-end,end);
+    let z = clamp(o.y+d.y*span.far,-end,end);
+    if y != o.y+d.y*span.near {
+        let cap = spatialEllipsoid(o-Vec3 {0,y,0},d,Vec3 {c.radius,c.radius,c.radius});
+        if cap.near > cap.far { return cap; }
+        span.near = cap.near;
+        span.entry = cap.entry;
+    }
+    if z != o.y+d.y*span.far {
+        let cap = spatialEllipsoid(o-Vec3 {0,z,0},d,Vec3 {c.radius,c.radius,c.radius});
+        if cap.near > cap.far { return cap; }
+        span.far = cap.far;
+        span.outward = cap.outward;
+    }
+    return span;
 }

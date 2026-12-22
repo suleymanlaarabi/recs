@@ -1,6 +1,7 @@
 use ui;
 use physique;
 use picking;
+use first_person;
 
 const LAYERS: u32 = 120;
 const BLOCK_COUNT: u32 = LAYERS * (LAYERS + 1u32) / 2u32;
@@ -27,9 +28,6 @@ const PALETTE: [Color; 8] = [
 tag RoundPiece()
 struct Block(origin: Vec3, counted: bool = false)
 
-mut yaw: f32 = 24deg;
-mut pitch: f32 = -10deg;
-mut camera_drag = false;
 mut shoot_cooldown: f32 = 0;
 
 sun : DirectionalLight {
@@ -52,7 +50,7 @@ for i in 0..11 {
 
 camera : Camera3d {
     position: {16, 12, 34}
-    rotation: {-10deg, 24deg, 0}
+    FirstPerson: {yaw: 24deg, pitch: -10deg}
     fov_y_degrees: 50
 }
 
@@ -119,45 +117,21 @@ system BuildScene in Startup {
     rebuild();
 }
 
-inline fn key_held(key: u16) -> f32 {
-    return if key_down(key) { 1 } else { 0 };
-}
-
 inline fn shift_down() -> bool {
     return key_down(Key.LeftShift) || key_down(Key.RightShift);
 }
 
-system FlyAndShoot {
+system FlyAndShoot after LookAround {
     let dt = time.delta.seconds() as f32;
     shoot_cooldown = max(0, shoot_cooldown - dt);
 
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.N) { rebuild(); }
 
-    if let pose = camera[Transform3d] {
-        if let input = screen[WindowInput] {
-            if !input.focused || !mouse_down(screen, MouseButton.Left) {
-                camera_drag = false;
-            } else if mouse_pressed(screen, MouseButton.Left) {
-                camera_drag = true;
-            } else if camera_drag {
-                yaw -= input.dx * 0.005;
-                pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);
-                pose.rotation = rotation_euler(pitch, yaw, 0);
-            }
-        }
-        // Local motion: +X strafes right, +Y rises and -Z moves forward.
-        let motion = Vec3 {
-            key_held(Key.D) - key_held(Key.A),
-            key_held(Key.Space) - max(key_held(Key.LeftCtrl), key_held(Key.RightCtrl)),
-            key_held(Key.S) - key_held(Key.W),
-        };
-        let length_squared = dot(motion, motion);
-        if length_squared > 0 {
-            let speed = 8 * dt * (if shift_down() { 3 } else { 1 }) / max(1, sqrt(length_squared));
-            // Use the heading from this frame, even when looking straight down.
-            pose.position += rotation_y(yaw) * motion * speed;
-        }
+    if let pose, &look = camera[Transform3d, FirstPerson] {
+        let speed = 8 * dt * (if shift_down() { 3 } else { 1 });
+        // Use the heading from this frame, even when looking straight down.
+        pose.position += rotation_y(look.yaw) * fly_input() * speed;
 
         if shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_down(KEY_F)) {
             let forward = pose.rotation * Vec3 {0, 0, -1};

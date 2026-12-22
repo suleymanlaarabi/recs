@@ -25,6 +25,10 @@ struct ParticleEmitter(color: Color = Color {}, lifetime: f32 = 4, rise: f32 = 0
 struct Trail(color: Color = Color {}, lifetime: f32 = 2, spacing: f32 = 0.12,
              width: f32 = 0.1, end_width: f32 = 0.7, foam: bool = false)
 struct Bloom(color: Color = Color {}, intensity: f32 = 1)
+enum Text3dAlign { Left, Center, Right }
+// Extruded text in the XY plane, read from +Z. `size` is the line height.
+struct Text3d(value: string = "", size: f32 = 1, depth: f32 = 0.1, color: Color = Color {},
+              align: Text3dAlign = Text3dAlign.Center, spacing: f32 = 0)
 struct RenderLayers(mask: u64 = 1)
 tag BoxMesh()
 tag CylinderMesh()
@@ -32,6 +36,11 @@ tag SphereMesh()
 tag TorusMesh()
 tag ConeMesh()
 tag TriangularPrismMesh()
+// Hides an entity and its descendants. Transforms and simulation go on.
+struct Visible(shown: bool = true)
+// Turns +Z toward the camera of the first enabled View. `upright` keeps the
+// entity vertical. The engine writes `facing`, a rotation local to the parent.
+struct Billboard(upright: bool = true, facing: Quat = Quat {})
 tag KeepAlive()
 tag NoShadowCast()
 
@@ -110,6 +119,7 @@ fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleE
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8, bloom: &Bloom, casts: bool) {}
 
+fn __engine_text(id: entity, transform: &Transform3d, text: &Text3d, layers: u64, bloom: &Bloom, casts: bool) {}
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
 fn __engine_point(id: entity, transform: &Transform3d, light: &PointLight, layers: u64) {}
 fn __engine_spot(id: entity, transform: &Transform3d, light: &SpotLight, layers: u64) {}
@@ -135,6 +145,8 @@ query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color
 query __engine_conemesh_uncast_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
 query __engine_triangularprismmesh_uncast_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_text_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_text_uncast_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
 query __engine_point_rows(id: entity, transform: Transform3d, light: PointLight, layers: ?RenderLayers)
 query __engine_spot_rows(id: entity, transform: Transform3d, light: SpotLight, layers: ?RenderLayers)
@@ -281,6 +293,20 @@ system __engine_meshes in __engine_frame {
         mut glow = Bloom {intensity: 0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 5, &glow, false);
+    }
+    for id, transform, text, layers, bloom in __engine_text_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_text(id, &transform, &text, mask, &glow, true);
+    }
+    for id, transform, text, layers, bloom in __engine_text_uncast_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_text(id, &transform, &text, mask, &glow, false);
     }
 }
 

@@ -80,7 +80,8 @@ impl Gen<'_> {
         let Some(&name) = engine.functions.get(&DeclId::from_index(index)) else {
             return false;
         };
-        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at" | "pose_parent") {
+        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at" | "pose_parent")
+        {
             return false;
         }
         let args = function
@@ -653,15 +654,31 @@ impl Gen<'_> {
                 let (a, b) = (call.value(self, 0), call.value(self, 1));
                 self.call("eng_parent", &[a, b]);
             }
+            "__engine_show" => {
+                let args = [call.value(self, 0), call.value(self, 1)];
+                self.call("eng_show", &args);
+            }
             "__engine_canvas" => {
-                let args = [call.value(self,0),call.scalar(self,1,0),call.scalar(self,1,1),
-                            call.scalar(self,1,3),call.component(self,1,4,"eng_color",3),call.scalar(self,1,5)];
-                self.call("eng_canvas",&args);
+                let args = [
+                    call.value(self, 0),
+                    call.scalar(self, 1, 0),
+                    call.scalar(self, 1, 1),
+                    call.scalar(self, 1, 3),
+                    call.component(self, 1, 4, "eng_color", 3),
+                    call.scalar(self, 1, 5),
+                ];
+                self.call("eng_canvas", &args);
             }
             "__engine_display" => {
-                let args = [call.value(self,0),call.world_pose(self,0,1,8),call.value(self,2),
-                            call.scalar(self,3,0),call.scalar(self,3,1),call.value(self,4)];
-                self.call("eng_display",&args);
+                let args = [
+                    call.value(self, 0),
+                    call.world_pose(self, 0, 1, 8),
+                    call.value(self, 2),
+                    call.scalar(self, 3, 0),
+                    call.scalar(self, 3, 1),
+                    call.value(self, 4),
+                ];
+                self.call("eng_display", &args);
             }
             "__engine_window" => {
                 let (data, length) = self.string_parts(call.member(self, 1, 0).0);
@@ -670,7 +687,10 @@ impl Gen<'_> {
                 let clear = call.component(self, 1, 3, "eng_color", 3);
                 let id = call.value(self, 0);
                 let relative = call.scalar(self, 1, 5);
-                self.call("eng_set_window", &[id, data, length, width, height, clear, relative]);
+                self.call(
+                    "eng_set_window",
+                    &[id, data, length, width, height, clear, relative],
+                );
             }
             "__engine_water" | "__engine_trail" | "__engine_particles" => {
                 let (flag, function, colors, fields) = if call.name == "__engine_water" {
@@ -698,11 +718,16 @@ impl Gen<'_> {
                 }
                 self.call(function, &arguments);
             }
-            "__engine_mesh" => {
+            "__engine_mesh" | "__engine_text" => {
+                let text = call.name == "__engine_text";
+                if text && module.text_glyphs.is_empty() {
+                    return;
+                }
+                let glow = if text { 4 } else { 5 };
                 let ty = self.named("eng_bloom");
                 let bloom = if module.engine_effects & Engine::BLOOM != 0 {
-                    let color = call.component(self, 5, 0, "eng_color", 3);
-                    let intensity = call.scalar(self, 5, 1);
+                    let color = call.component(self, glow, 0, "eng_color", 3);
+                    let intensity = call.scalar(self, glow, 1);
                     self.literal(ty, &[Init::V(color), Init::V(intensity)])
                 } else {
                     self.literal(ty, &[])
@@ -716,6 +741,25 @@ impl Gen<'_> {
                     v: pose.v,
                     t: PVOID,
                 };
+                if text {
+                    let (data, length) = self.string_parts(call.member(self, 2, 0).0);
+                    let arguments = [
+                        id,
+                        pose,
+                        data,
+                        length,
+                        call.scalar(self, 2, 1),
+                        call.scalar(self, 2, 2),
+                        call.component(self, 2, 3, "eng_color", 3),
+                        call.scalar(self, 2, 4),
+                        call.scalar(self, 2, 5),
+                        call.value(self, 3),
+                        bloom,
+                        call.value(self, 5),
+                    ];
+                    self.call("eng_add_text", &arguments);
+                    return;
+                }
                 let color = call.record(self, 2, "eng_color", 3);
                 let arguments = [
                     id,
@@ -801,11 +845,17 @@ impl Gen<'_> {
             }
             "pose_parent" => {
                 let id = call.value(self, 0);
-                let result = if let Some(parent) = call.engine.parent.filter(|p| self.module.relations.contains_key(&p.index())) {
+                let result = if let Some(parent) = call
+                    .engine
+                    .parent
+                    .filter(|p| self.module.relations.contains_key(&p.index()))
+                {
                     let graph = self.graph(parent.index());
                     let row = self.call("recs_pair_first", &[graph, self.u32(0), id]);
                     self.ternary(self.truth(row), |g| g.pair_endpoint(graph, row, 1), |_| id)
-                } else { id };
+                } else {
+                    id
+                };
                 self.ret(Some(result));
             }
             "window_input" => {

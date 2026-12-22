@@ -31,7 +31,8 @@ Move 75 blocks at least one metre in five shots. Red charges explode on impact.
 ## Compose a body
 
 Any entity with both components participates, including invisible triggers.
-Use full dimensions with `cuboid` and a radius with `sphere`.
+Use full dimensions with `cuboid`, a radius with `sphere`, and a radius and a
+total height with `capsule` and `cylinder`. Both stand along local Y.
 
 ```ecs
 crate {
@@ -40,6 +41,9 @@ crate {
 }
 ```
 
+- `enabled: false` takes a collider out of the simulation without removing it.
+- Two colliders meet when each `layer` is in the other's `mask`. Both are bit
+  sets. By default everything is on layer 1 and meets every layer.
 - Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
   bodies, use a root or identity parent. Publication captures both endpoints
   of each changed pose and selects the shortest rotation arc. `PresentPhysics`
@@ -57,6 +61,47 @@ crate {
   Two non-dynamic solids skip collision.
 - Collision detection is discrete. Keep travel per step small compared
   with the thinnest obstacle.
+
+## Attach colliders to a scene
+
+`Solid` is an invisible box that takes the world pose of its entity through
+every parent. Place it in a prefab next to the meshes it stands for.
+
+```ecs
+prefab Counter : Spatial {
+    Cube { scale: {3, 1, 0.8} color: #d9bd92 }
+    Solid(size: {3, 1, 0.8}) { layer: 2 }
+}
+prefab Lift : Spatial {
+    Solid(size: {2, 0.2, 2}, kind: BodyType.Kinematic)
+}
+```
+
+A static `Solid` is placed once. A kinematic one follows its parents each step
+and pushes what it meets. It jumps without pushing past two metres in a step.
+Add the `Attached` tag to any `RigidBody` and `Collider` for other shapes.
+`MoveTo: {position, rotation}` sends a kinematic root body to a target in one
+step with the matching velocity.
+
+## Characters
+
+```ecs
+player : Character(at: {0, 0.9, 0}, radius: 0.3, height: 1.8) {
+    eye : Camera3d { position: {0, 0.8, 0} }
+}
+system Walk {
+    if let c = player[CharacterController] {
+        c.walk = {2, 0, 0};
+        if key_pressed(Key.Space) && c.grounded { c.jump = 5; }
+    }
+}
+```
+
+The position is the centre of the capsule. Set `walk` in m/s. `jump` is a
+takeoff speed that clears once used. The controller slides along walls, climbs
+steps up to `step` (0.35 m), stands on slopes up to `slope` (50 degrees), rides
+moving ground and pushes bodies lighter than `push` (60 kg). Read `grounded`
+and `ground`. Characters need a collider to stand on.
 
 ## Simulation cost
 

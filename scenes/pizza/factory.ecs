@@ -19,7 +19,7 @@ prefab Chef : Spatial {
 }
 
 prefab Pad(const index: i32) : Cylinder {
-    SwitchPad: {index} scale: {1,1,1} color: #79849a
+    SwitchPad: {index} Visible scale: {1.19,0.12,1.19} color: #3bf693
     Cylinder { position: {0,0.51,0} scale: {0.78,0.2,0.78} color: MILK }
     Cylinder { position: {0,0.66,0} scale: {0.69,0.2,0.69} color: SHOP[index].tint }
     for s in [-1,1] {
@@ -64,6 +64,8 @@ prefab Gantry(const kind: i32, const paint: Color) : Spatial {
 
 prefab Production(const kind: i32) : Spatial {
     Conveyor: {kind: kind}
+    Visible
+    scale: {0.6,0.6,0.525}
     Cube { position: {0,0.76,0} scale: {22,0.54,2.2} color: STEEL }
     for s in [-1,1] {
         Cube { position: {0,0.84,s*1.09} scale: {22.05,0.35,0.15} color: PAINT[kind] }
@@ -117,13 +119,14 @@ prefab Outlet(const number: i32) : Spatial {
     Branch: {number}
     ActionPin {}
     Cube { position: {0,-0.196,0} scale: {23.98,0.4,14.98} color: #81b855 }
-    Spatial { Extension: {-1,0}
+    Spatial { Extension: {-1,0} Visible
         for s in [-1,1] {
             Cube { position: {s*11.8,0,0} scale: {0.25,0.06,14.9} color: MILK }
             Cube { position: {0,0,s*7.35} scale: {23.35,0.06,0.22} color: MILK }
             Cube { position: {s*1.38,1.14,2.78} scale: {0.17,2.28,0.17} color: #975739 }
         }
         Cylinder { position: {0,0,6} scale: {3.9,0.09,3.9} color: #38de88 Bloom: {intensity: 0.38} }
+        Spatial { Lot Interactable: {1.55,180deg} position: {0,0,6} }
         Cube { position: {0,1.77,2.87} scale: {3.38,1.78,0.16} color: #126755 }
         PizzaSign { position: {0,1.8,3} scale: 0.7 }
         for s in [-1,1] {
@@ -131,7 +134,7 @@ prefab Outlet(const number: i32) : Spatial {
             Cube { position: {s*1.22,1.83,3} scale: {0.12,0.59,0.09} color: MILK }
         }
     }
-    Spatial { Extension: {0}
+    Spatial { Extension: {0} Visible
         for i in 0..16 {
             for j in 0..10 {
                 Cube { position: {i*1.5-11.25,0,j*1.5-6.75} scale: {1.5,0.05,1.5}
@@ -158,14 +161,14 @@ prefab Outlet(const number: i32) : Spatial {
     for k in 1..4 {
         Production(kind: k) { position: {-1,0.38,LANE[k]} }
         FixtureBox(x: -1,z: LANE[k],width: 13.2,depth: 1.46,first: UNLOCK[k]) {}
-        PickupStand(kind: k) { Extension: {UNLOCK[k]} position: {6.22,0,LANE[k]} }
+        PickupStand(kind: k) { Extension: {UNLOCK[k]} Visible position: {6.22,0,LANE[k]} }
         FixtureBox(x: 6.22,z: LANE[k],width: 1.39,depth: 1.52,first: UNLOCK[k]) {}
         ReadyPie(kind: k) { position: {6.22,1.151,LANE[k]} }
         for j in 0..5 {
-            Cube { StockLight: {k,j} position: {6.94,0.841,LANE[k]} }
+            Cube { StockLight: {k,j} Visible position: {6.94,0.841,LANE[k]} scale: {0.04,0.079,0.136} }
         }
     }
-    Spatial { SelectedStand
+    Spatial { SelectedStand Visible
         for s in [-1,1] {
             Cube { position: {0,0,s*0.598} scale: {0.064,0.243,0.058} color: #ffce35 }
         }
@@ -174,21 +177,22 @@ prefab Outlet(const number: i32) : Spatial {
         BakedPie(place: i+1) { position: {tableX(i+1),1.04,3.28} }
     }
     BakedPie(place: 0) { position: {6.1,1.12,-0.58} }
-    Spatial { Charred position: {6.1,1.13,-0.58}
+    Spatial { Charred Visible position: {6.1,1.13,-0.58}
         Cylinder { scale: {0.92,0.08,0.92} color: #482620 }
     }
-    Spatial { Extension: {4}
+    Spatial { Extension: {4} Visible
         Cylinder { position: {9.62,0.68,-5.15} scale: {0.74,1.36,0.74} color: STEEL }
         Sphere { position: {9.62,1.38,-5.15} scale: 0.64 color: #33dfa8 }
         Canopy(count: 8,depth: 1.6,shade: RED) { position: {4.96,-0.75,7.17} }
     }
-    Spatial { Guide
+    Spatial { Guide Visible
         Cone { rotation: {180deg,0,0} scale: {0.64,0.51,0.64} color: #16d584 Bloom: {intensity: 0.42} }
         Cylinder { position: {0,0.39,0} scale: {0.28,0.29,0.28} color: MILK }
     }
-    Spatial { Manager StaffOrder
+    for i in 0..2 { Spatial { position: STAFF_CENTRES[i] NavArea: STAFF_AREAS[i] } }
+    Spatial { Manager StaffOrder Visible Navigator: {speed: 4.6} position: {6.81,0.04,2.52}
         Chef { scale: 0.86 }
-        Parcel { StaffBox position: {0,0.94,0.58} }
+        Parcel { StaffBox Visible position: {0,0.94,0.58} scale: 0.72 }
     }
     for j in 0..16 {
         Shopper(slot: j) {}
@@ -196,39 +200,30 @@ prefab Outlet(const number: i32) : Spatial {
 }
 
 system Expand after Shop {
-    for ext: Extension, &mut t: Transform3d, b: Branch of ChildOf {
-        let visible = b.tier >= ext.minimum && b.tier < ext.maximum;
-        t.scale = if visible { Vec3 {1,1,1} } else { Vec3 {} };
+    for ext: Extension, &mut v: Visible, b: Branch of ChildOf {
+        v.shown = b.tier >= ext.minimum && b.tier < ext.maximum;
     }
-    for line: Conveyor, &mut t: Transform3d, b: Branch of ChildOf {
-        let visible = b.tier >= UNLOCK[line.kind];
-        t.scale = if visible { Vec3 {0.6,0.6,0.525} } else { Vec3 {} };
-    }
-    for Manager, &mut work: StaffOrder, &mut t: Transform3d, b: Branch of ChildOf {
+    for line: Conveyor, &mut v: Visible, b: Branch of ChildOf { v.shown = b.tier >= UNLOCK[line.kind]; }
+    for Manager, &mut work: StaffOrder, &mut v: Visible, b: Branch of ChildOf {
         work.boxed = b.automatic && b.step == Task.Serve;
-        t.position = from_xz(b.worker,0.04);
-        t.rotation = rotation_y(b.workerYaw);
-        t.scale = if b.staff { Vec3 {1,1,1} } else { Vec3 {} };
+        v.shown = b.staff;
     }
 }
 struct StaffOrder(boxed: bool = false)
 tag StaffBox()
 tag Guide()
 system GuideBuyers after Expand {
-    for StaffBox, &mut box: Transform3d, work: StaffOrder of ChildOf {
-        box.scale = if work.boxed { Vec3 {0.72,0.72,0.72} } else { Vec3 {} };
-    }
+    for StaffBox, &mut v: Visible, work: StaffOrder of ChildOf { v.shown = work.boxed; }
     let bob = sin((time.elapsed.seconds()%2) as f32 * 180deg)*0.11;
-    for Guide, &mut t: Transform3d, b: Branch of ChildOf {
-        let x = padPoint(b.tier);
-        t.scale = if b.tier < 0 { Vec3 {} } else { Vec3 {1,1,1} };
-        if b.tier >= 0 { t.position = from_xz(x,0.82+bob); }
+    for Guide, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
+        v.shown = b.tier >= 0;
+        if v.shown { t.position = from_xz(padPoint(b.tier),0.82+bob); }
     }
 }
 system MarkPads after Expand {
-    for p: SwitchPad, &mut t: Transform3d, &mut c: Color, b: Branch of ChildOf {
-        t.scale = if b.tier == p.index { Vec3 {1.19,0.12,1.19} } else { Vec3 {} };
-        c = if p.index < b.tier { #315663 } else { if p.index != b.tier { #79849a } else { if b.tier == 6 { #ffd53a } else { #3bf693 } } };
+    for p: SwitchPad, &mut v: Visible, &mut c: Color, b: Branch of ChildOf {
+        v.shown = b.tier == p.index;
+        c = if p.index == 6 { #ffd53a } else { #3bf693 };
     }
 }
 

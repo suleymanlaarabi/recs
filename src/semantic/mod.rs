@@ -1106,6 +1106,7 @@ impl Checker<'_, '_> {
                         "__engine_sync" => Some(Engine::SYNC),
                         "__engine_topology" => Some(Engine::TOPOLOGY),
                         "__engine_transforms" => Some(Engine::TRANSFORMS),
+                        "__engine_visibility" => Some(Engine::VISIBILITY),
                         "__engine_restyle" => Some(Engine::RESTYLE),
                         "__engine_surfaces" => Some(Engine::SURFACES),
                         "__engine_meshes" => Some(Engine::MESHES),
@@ -1144,6 +1145,8 @@ impl Checker<'_, '_> {
                         "SpatialSound" => engine.spatial_sound = Some(id),
                         "AudioListener" => engine.audio_listener = Some(id),
                         "Transform3d" => engine.transform = Some(id),
+                        "Text3d" => engine.text3d = Some(id),
+                        "Visible" => engine.visible = Some(id),
                         "CameraCanvas" => engine.canvas = Some(id),
                         "Camera3d" => engine.camera = Some(id),
                         "View" => engine.view = Some(id),
@@ -1187,7 +1190,8 @@ impl Checker<'_, '_> {
                             Engine::UI_DIRTY
                         }
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
-                        "Color" | "Bloom" | "NoShadowCast" => 2,
+                        "Visible" => Engine::VISIBLE_DIRTY,
+                        "Color" | "Bloom" | "NoShadowCast" | "Text3d" => 2,
                         "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
                         "View" | "CameraDisplay" => 8,

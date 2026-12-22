@@ -12,6 +12,15 @@ Check what RECS already provides before writing custom code:
 | Need | Use RECS built-in / library | Never hand-roll |
 | --- | --- | --- |
 | Solid bodies, impulses, sleeping, sensors | `use physique;` (`scenes/libs/physique`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Collider`, `sensor`) | Manual AABB solvers or global bucket grids for solid objects |
+| Hide or show a branch | `Visible: {false}`, then `v.shown = ...` | Scaling to zero, parking far away |
+| 3D lettering, signs | `Text3d { value: "OPEN" size: 0.5 }` | Letters built from cubes |
+| Markers that face the camera | `Billboard` | Copying the camera yaw |
+| Player body, stairs, moving floors | `Character(at:)` from `physique`, write `c.walk` | Circle-vs-box push-out |
+| Colliders of a building or vehicle | `Solid(size:)` child from `physique` | World-space bodies synced by a system |
+| Mouse look, WASD | `use first_person;` (`FirstPerson`, `walk_input()`) | Per-scene yaw/pitch code |
+| "Press E" focus | `use interaction;` (`Interactable`, `focus`, `on Interact`) | Distance scans per object type |
+| Indoor walkers | `use navigation;` (`NavArea`, `Navigator`) | Hard-coded waypoints |
+| Low-poly people | `use characters;` (`Figure`, `Stride`) | Copied rigs |
 | Collision / pair dispatch between two types | `on Event(hit, a: CompA, b: CompB)` + compile-time `Event.subscribed` | Full O(n²) scan or manual type-tag `if let` matrix |
 | Finite animation, recoil, pop, flash, UI pulse | `animation` + `play(e, Clip)` or `tween(e[C].f, to: ..., over: ...)` | Per-entity timer + `lerp` + writer system |
 | Smoke, flame, wake, projectile ribbon | `ParticleEmitter`, `Trail` (`foam: true` couples with `Water`) | Pools of moving spheres/quads |
@@ -199,6 +208,9 @@ system TrackImpacts {
 | `DirectionalLight` | `color, intensity 1, priority 0, shadows false, ambient .25, shadow_distance 64`. 2 cascades fading over last 10%. Shines along −Z. |
 | `PointLight` / `SpotLight` | `color, intensity 1, range 6, priority 0`. Spot adds `outer_angle_degrees 60, shadows, volumetric 0..1` (4 beams/view, midpoint scattering). |
 | `Bloom` | `color, intensity 1` (0..16) on a mesh entity. |
+| `Visible` | `shown true`. Hides the entity and its descendants. |
+| `Text3d` | `value, size 1, depth .1, color, align Center, spacing 0`. Faces +Z. |
+| `Billboard` | `upright true, facing`. Turns +Z toward the first view. |
 | `Water` | XZ sheet (`scale.x/z`): `shallow_color deep_color foam_color wave_height .04 wave_length 2 wave_speed 1 foam_width .08`. Depth-based shallows & contact foam; wave displacement fades 4–8 wavelengths from eye. |
 | `ParticleEmitter` | `color lifetime 4 rise .6 drift_x drift_z spread .25 size .16 end_size 1 opacity .45 duty 1` (0 = hidden). World axes; Y scale multiplies travel/size. |
 | `Trail` | `color lifetime 2 spacing .12 width .1 end_width .7 foam false`. 32 distance-spaced points; jump ≥ 32 spacings resets. `foam: true` spreads horizontally and samples nearby `Water` waves. |
@@ -221,8 +233,8 @@ system TrackImpacts {
 - Curves: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `Bounce`, `Elastic`, `Step`, `cubic(a, b)`. Custom interpolation: `using: mix` with `const fn mix(a: T, b: T, t: f32) -> T`. Keep `opacity`/`duty` in `0..1`. Sampling runs after `Update` before rendering.
 
 **Rigid-body physics (`use physique;` from `scenes/libs/physique`)**
-- Includes `engine`, fixed 8 ms `Physics` phase, `SyncPhysics`, warm-started sequential impulses (12 passes), sleeping, and box/sphere collision.
-- Prefabs: `PhysicsBox(at, size, kind, mass)` and `PhysicsBall(at, radius, velocity, mass)` (plus `friction`, `restitution`, `sensor: true`). Or compose `RigidBody` + `Collider: cuboid(size)` / `sphere(r)`.
+- Includes `engine`, fixed 8 ms `Physics` phase, `SyncPhysics`, warm-started sequential impulses (12 passes), sleeping, and box/sphere/capsule/cylinder collision.
+- Prefabs: `PhysicsBox(at, size, kind, mass)` and `PhysicsBall(at, radius, velocity, mass)` (plus `friction`, `restitution`, `sensor: true`). Or compose `RigidBody` + `Collider: cuboid(size)` / `sphere(r)` / `capsule(r, h)` / `cylinder(r, h)`. `Collider` also has `enabled`, `layer` and `mask`.
 - Write world-space `RigidBody.position`/`rotation` on root entities; `force` (N) and `impulse` (N·s) clear each step. Scale time with `physicsSpeed` (0.1–1) or set `gravity` / `gravity_scale`.
 - Contact events (zero cost when unsubscribed): `CollisionStarted(hit)`, `CollisionStayed(hit)`, `CollisionEnded(hit)` — `hit.a`, `hit.b`, normal from `a` to `b`, pre-solve `hit.speed` (m/s).
 

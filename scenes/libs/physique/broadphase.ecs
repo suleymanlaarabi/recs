@@ -239,12 +239,14 @@ fn phySearch(row: u32, start: u32) -> PhyHits {
                 lane = 0;
                 continue;
             }
-        } else if j != row && (row < j || !Bodies.flags[j].reinsert) && !(Bodies.fixed[row] && Bodies.fixed[j]) {
+        } else if j != row && (row < j || !Bodies.flags[j].reinsert) && !(Bodies.fixed[row] && Bodies.fixed[j])
+            && phyMeet(Bodies.filter[row],Bodies.filter[j]) {
             // Every previously eligible overlapping fat-box pair already owns
             // a slot. Test its previous bounds instead of walking the adjacency list.
             let oldBox = if Bodies.flags[j].reinsert { Bodies.oldBounds[j] } else { phyTree[node].box };
             let oldFixed = if Bodies.flags[j].reinsert { Bodies.flags[j].wasFixed } else { Bodies.fixed[j] };
-            if Bodies.flags[row].fresh || Bodies.flags[j].fresh || (Bodies.flags[row].wasFixed && oldFixed)
+            let oldFilter = if Bodies.flags[j].reinsert { Bodies.oldFilter[j] } else { Bodies.filter[j] };
+            if Bodies.flags[row].fresh || Bodies.flags[j].fresh || !phyMeet(Bodies.oldFilter[row],oldFilter) || (Bodies.flags[row].wasFixed && oldFixed)
                 || !phyOverlaps(Bodies.oldBounds[row],oldBox) {
                 if hits.count == 8 {
                     hits.resume = node;
@@ -397,7 +399,7 @@ fn phyRefreshCandidates(departed: bool) {
             let a = phyNeighbors[slot*2+1].row;
             let b = phyNeighbors[slot*2].row;
             if a == PHY_END || b == PHY_END || ((Bodies.flags[a].reinsert || Bodies.flags[b].reinsert) &&
-                ((Bodies.fixed[a] && Bodies.fixed[b]) ||
+                ((Bodies.fixed[a] && Bodies.fixed[b]) || !phyMeet(Bodies.filter[a],Bodies.filter[b]) ||
                 !phyOverlaps(phyTree[Bodies.leaf[a]].box, phyTree[Bodies.leaf[b]].box))) {
                 dead |= 1u64 << (bit as u64);
             } else if (phyAltered(a) || phyAltered(b))
@@ -627,8 +629,11 @@ inline fn phyNarrow(m: &mut PhyManifold) {
     if !m.valid || Bodies.flags[a].edited || Bodies.flags[b].edited || !phyRefreshFace(&mut m) {
         m.valid = true;
         m.count = 0;
-        if Bodies.shape[a].radius > 0 { phySpherePair(&mut m, a, b); }
-        else if Bodies.shape[b].radius > 0 { phySpherePair(&mut m, b, a); }
+        let x = spatialShape(Bodies.shape[a]);
+        let y = spatialShape(Bodies.shape[b]);
+        if max(x,y) >= SHAPE_CAPSULE { phyConvexPair(&mut m, a, b); }
+        else if x == SHAPE_SPHERE { phySpherePair(&mut m, a, b); }
+        else if y == SHAPE_SPHERE { phySpherePair(&mut m, b, a); }
         else { phyBoxes(&mut m, a, b); }
         if m.count >= 2 && m.responds {
             let pair = m.support;

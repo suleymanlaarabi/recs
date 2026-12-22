@@ -1,0 +1,39 @@
+use engine;
+use "../first_person/first_person.ecs";
+
+// Something the first-person camera can use. It is in focus within `range`
+// metres and `cone` radians of the view, both measured on the ground plane.
+// The best aligned one wins. E emits `Interact` for it.
+struct Interactable(range: f32 = 1.5, cone: f32 = 60deg, enabled: bool = true)
+event Interact(target: entity)
+nobody {}
+mut focus: entity = nobody;
+
+// Whether a viewer at `eye` facing `yaw` reaches a point of the plane.
+inline const fn in_reach(eye: Vec2, yaw: f32, at: Vec2, range: f32, cone: f32) -> bool {
+    let d = at - eye;
+    let l2 = dot(d, d);
+    if l2 > range*range { return false; }
+    let ahead = sin_cos(yaw);
+    return l2 == 0 || -(d.x*ahead.s + d.y*ahead.c) >= sqrt(l2)*cos(cone);
+}
+
+system FocusInteraction after LookAround {
+    mut best: f32 = -2;
+    mut target = nobody;
+    for viewer: entity, look: FirstPerson, Camera3d {
+        if !look.enabled { continue; }
+        let eye = to_xz(world_pose(viewer).position);
+        for id: entity, item: Interactable, Transform3d {
+            if !item.enabled { continue; }
+            let at = to_xz(world_pose(id).position);
+            if !in_reach(eye, look.yaw, at, item.range, item.cone) { continue; }
+            let d = at - eye;
+            let ahead = sin_cos(look.yaw);
+            let score = -(d.x*ahead.s + d.y*ahead.c)/max(0.001, length(d));
+            if score > best { best = score; target = id; }
+        }
+    }
+    if focus != target { focus = target; }
+    if target != nobody && key_pressed(Key.E) { emit Interact(target); }
+}

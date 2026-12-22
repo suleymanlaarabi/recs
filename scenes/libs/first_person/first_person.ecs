@@ -1,0 +1,56 @@
+use engine;
+
+// Turns a camera of a Window with the mouse. The pointer looks around while
+// the left button is held, or always once `Window.relative_mouse` captures it.
+// `turn` adds the arrow keys, in radians per second. Write `yaw` and `pitch` to
+// aim from the game.
+struct FirstPerson(yaw: f32 = 0, pitch: f32 = 0, sensitivity: f32 = 0.005, turn: f32 = 0,
+                   limit: f32 = 1.5, enabled: bool = true)
+query LookViews(window: entity, input: WindowInput, w: Window, (View, as viewer))
+
+system LookAround {
+    for window, input, w, viewer in LookViews {
+        if let &mut look, &mut t = viewer[FirstPerson, Transform3d] {
+            // The game owns the rotation while disabled.
+            if !look.enabled { continue; }
+            mut yaw = look.yaw;
+            mut pitch = look.pitch;
+            if input.focused {
+                // The press itself can carry motion from before the drag.
+                if w.relative_mouse || (mouse_down(window, MouseButton.Left) && !mouse_pressed(window, MouseButton.Left)) {
+                    yaw -= input.dx * look.sensitivity;
+                    pitch -= input.dy * look.sensitivity;
+                }
+                if look.turn > 0 {
+                    let step = look.turn * min(0.12, time.delta.seconds() as f32);
+                    yaw += (key_axis(Key.Right, Key.Left)) * step;
+                    pitch += (key_axis(Key.Down, Key.Up)) * step * 0.75;
+                }
+            }
+            pitch = clamp(pitch, -look.limit, look.limit);
+            yaw = wrap_angle(yaw);
+            if yaw != look.yaw { look.yaw = yaw; }
+            if pitch != look.pitch { look.pitch = pitch; }
+            t.rotation = rotation_euler(pitch, yaw, 0);
+        }
+    }
+}
+
+// -1, 0 or 1 from two opposite keys.
+inline fn key_axis(minus: u16, plus: u16) -> f32 {
+    return (if key_down(plus) { 1.0 } else { 0.0 }) - (if key_down(minus) { 1.0 } else { 0.0 });
+}
+// Camera-local direction of WASD or ZQSD, at most one unit long.
+fn walk_input() -> Vec3 {
+    let x = clamp(key_axis(Key.A, Key.D) - (if key_down(Key.Q) { 1.0 } else { 0.0 }), -1, 1);
+    let z = clamp(key_axis(Key.W, Key.S) - (if key_down(Key.Z) { 1.0 } else { 0.0 }), -1, 1);
+    return Vec3 {x, 0, z} * (if x != 0 && z != 0 { 0.70710677 } else { 1 });
+}
+// WASD with Space to rise and Ctrl to sink.
+fn fly_input() -> Vec3 {
+    let sink = key_down(Key.LeftCtrl) || key_down(Key.RightCtrl);
+    let v = Vec3 {key_axis(Key.A, Key.D),
+        (if key_down(Key.Space) { 1.0 } else { 0.0 }) - (if sink { 1.0 } else { 0.0 }), key_axis(Key.W, Key.S)};
+    let l2 = dot(v, v);
+    return if l2 > 1 { v / sqrt(l2) } else { v };
+}

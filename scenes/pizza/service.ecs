@@ -24,9 +24,8 @@ inline const fn focusPoint(goal: Vec2) -> Vec2 {
     return goal-Vec2 {0,1.1};
 }
 inline const fn inReach(p: Vec2, goal: Vec2, yaw: f32) -> bool {
-    let v = rotation_y(-yaw)*from_xz(focusPoint(goal)-p,0);
     if goal.x == PASS_X && abs(goal.y-p.y) > 0.855 { return false; }
-    return distance(p,goal) < 1.18 && v.z < -abs(v.x)*0.27;
+    return distance(p,goal) < 1.18 && in_reach(p,yaw,focusPoint(goal),2.6,75deg);
 }
 event AtRegister(store: i32)
 event AtTable(store: i32)
@@ -73,26 +72,11 @@ system Service after Shop {
             let act = available && inReach(p,targetFor(b),w.yaw) && key_pressed(Key.E);
             let remote = abs(p.x) > 11.7 || p.y > 6.6 || p.y < -7;
             let delegate = b.staff && holding != b.number && (b.automatic || remote || elapsed >= 12s);
-            // Both lines discharge east of the bench. Route around its end
-            // before crossing the service aisle with a hot box.
             let destination = if delegate && b.step != Task.Wait { targetFor(b) } else { Vec2 {6.81,2.52} };
-            if b.staff {
-                let toLine = destination.y < 0;
-                let atLine = if toLine { b.worker.y < -1.92 } else { b.worker.y < 0 || (b.worker.x > 7.65 && b.worker.y < 1.31 && destination.y > 1.31) };
-                let waypoint = if toLine && !atLine {
-                    if b.worker.x < 7.7 { Vec2 {7.8,1.51} } else { Vec2 {7.8,-1.96} }
-                } else { if atLine && !toLine {
-                    if b.worker.x < 7.65 { Vec2 {7.8,-2.14} } else { Vec2 {7.8,1.51} }
-                } else { destination } };
-                let delta = waypoint-b.worker;
-                let dist = length(delta);
-                if dist > 0.025 {
-                    b.worker += delta*(min(dist,4.6*min(0.1,time.delta.seconds() as f32))/dist);
-                    b.workerYaw = atan2(delta.x,delta.y);
-                } else { b.workerYaw = 0; }
-            }
+            let atPost = b.atPost && b.post.x == destination.x && b.post.y == destination.y;
+            b.post = destination;
             if b.step == Task.Wait { continue; }
-            let assisting = delegate && distance(b.worker,destination) < 0.2;
+            let assisting = delegate && atPost;
             let express = byRack && !b.automatic && b.bins[kind] > 0 && key_pressed(Key.E);
             if b.step == Task.Order && (act || assisting || express) {
                 b.step = Task.Dough;
@@ -160,5 +144,16 @@ system Service after Shop {
                 }
             }
         }
+    }
+}
+// Both lines discharge east of the bench. The service aisle and the pass meet
+// behind it, so a hot box never crosses the counter.
+const STAFF_AREAS = [NavArea {{19.4,2.9}},NavArea {{1.05,9.4}}];
+const STAFF_CENTRES = [Vec3 {-1.3,0,1.45},Vec3 {8.075,0,-1.8}];
+system DirectStaff after Service before Navigate {
+    for Manager, &mut n: Navigator, t: Transform3d, &mut b: Branch of ChildOf {
+        n.goal = b.post;
+        b.atPost = distance(to_xz(t.position),b.post) < 0.2;
+        if n.arrived { n.yaw = 0; }
     }
 }

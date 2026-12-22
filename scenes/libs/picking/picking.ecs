@@ -46,7 +46,7 @@ fn pickSync(id: entity) {
     if i == PHY_END { return; }
     if let t = id[Transform3d] {
         let c = pickShape(id,copy(t));
-        let ext = spatialExtent(phyUnit(t.rotation),spatialHalf(c),c.radius);
+        let ext = spatialExtent(phyUnit(t.rotation),c);
         let box = PhyBox {t.position-ext,t.position+ext};
         mut node = PickTargets.leaf[i];
         let body = SpatialBodies.index(id);

@@ -315,6 +315,15 @@ pub fn engine(name: &str) -> Option<&'static str> {
         "Bloom" => {
             "Adds a colored halo to a visible mesh. Its `intensity` is between zero and sixteen. Local lights illuminate nearby surfaces."
         }
+        "Visible" => {
+            "Hides its entity and every descendant while `shown` is false. Poses keep updating and hidden branches cast no shadow."
+        }
+        "Text3d" => {
+            "Extruded lettering that faces local +Z. `size` is the height of a line in local units and `depth` its thickness. `value` can change at runtime."
+        }
+        "Billboard" => {
+            "Turns local +Z toward the camera of the first view. With `upright`, the default, it only turns around the vertical axis."
+        }
         "NoShadowCast" => "Keeps a mesh out of shadow maps. The mesh still receives shadows.",
         "Color" => {
             "An RGB color with three 8-bit channels. A literal such as `#afdbea` initializes all three channels."

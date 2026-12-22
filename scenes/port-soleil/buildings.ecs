@@ -235,3 +235,14 @@ prefab Block : Pavement {
     Tree { position: {-2, 0.06, -12.48} scale: 0.83 }
     Hydrant { position: {-8.8, 0, 12.86} scale: 0.59 }
 }
+
+prefab Bench : Spatial {
+    scale: 0.63
+    for x in [-1, 1] {
+        Pane { position: {x, 0.215, 0} scale: {0.2, 0.43, 0.8} }
+    }
+    for y in [0.71, 0.98] {
+        Cube { position: {0, y, -0.32} scale: {3, 0.24, 0.16} color: #b05927 }
+    }
+    Cube { position: {0, 0.5, 0} scale: {3, 0.14, 0.78} color: #e48635 }
+}

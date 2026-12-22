@@ -8,23 +8,24 @@ struct Conveyor(kind: i32, travel: f32 = 0, active: bool = false, store: i32 = 0
 relation OnLine() exclusive
 relation LayerOf() exclusive
 struct Order(slot: i32, loaded: bool = false, x: f32 = -30, toppings: i32 = 0, price: i32 = 0)
-struct Ingredient(bit: i32, until: i32 = 32, size: Vec3 = Vec3 {}, previous: i32 = -1)
+struct Ingredient(bit: i32, until: i32 = 32, previous: i32 = -1)
 
 prefab Pie(const slot: i32, const kind: i32) : Spatial {
     Order: {slot: slot}
-    Sphere { (LayerOf, self) Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
-    Cylinder { (LayerOf, self) Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
-    Cylinder { (LayerOf, self) Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
-    Cylinder { (LayerOf, self) Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: #df3017 }
-    Cylinder { (LayerOf, self) Ingredient: {2, 16} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #ffdb55 }
+    Visible: {false}
+    Sphere { (LayerOf, self) Visible Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
+    Cylinder { (LayerOf, self) Visible Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
+    Cylinder { (LayerOf, self) Visible Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
+    Cylinder { (LayerOf, self) Visible Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: #df3017 }
+    Cylinder { (LayerOf, self) Visible Ingredient: {2, 16} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #ffdb55 }
     for i in 0..6 {
-        Cylinder { (LayerOf, self) Ingredient: {4, 16}
+        Cylinder { (LayerOf, self) Visible Ingredient: {4, 16}
             position: {0.46 * cos(i * 60deg),0.32,0.46 * sin(i * 60deg)} scale: {0.29,0.055,0.29} color: #bd2420 }
-        Sphere { (LayerOf, self) Ingredient: {8, 16}
+        Sphere { (LayerOf, self) Visible Ingredient: {8, 16}
             position: {0.32 * cos(i * 60deg + 30deg),0.318,0.32 * sin(i * 60deg + 30deg)}
             scale: {0.12,0.05,0.14} color: #ee9022 }
         if kind != 2 {
-            Cube { (LayerOf, self) Ingredient: {2, 16}
+            Cube { (LayerOf, self) Visible Ingredient: {2, 16}
                 position: {0.55 * cos(i * 60deg + 30deg),0.34,0.55 * sin(i * 60deg + 30deg)}
                 rotation: {0,i * 30deg,0} scale: {0.12,0.08,0.2} color: #349343 }
         }
@@ -82,16 +83,14 @@ on Franchise(e) as ClearFactory {
     for &mut line: Conveyor { line.travel = 0; line.pending = 0; }
     for &mut o: Order { o = Order {slot: o.slot}; }
 }
-system MovePies for (o: Order, t: Transform3d) when changed o.x after ProcessOrders {
+system MovePies for (o: Order, t: Transform3d, v: Visible) when changed o.x after ProcessOrders {
     t.position = Vec3 {o.x,1.06,0};
-    t.scale = if o.x < -9 || !o.loaded { Vec3 {} } else { Vec3 {1,1,1} };
+    v.shown = o.x >= -9 && o.loaded;
 }
 system Dress after MovePies {
-    for &mut t: Transform3d, &mut part: Ingredient, o: Order of LayerOf {
+    for &mut v: Visible, &mut part: Ingredient, o: Order of LayerOf {
         if part.previous == o.toppings { continue; }
         part.previous = o.toppings;
-        let show = (part.bit == 0 || o.toppings & part.bit != 0) && o.toppings < part.until;
-        if part.size.y == 0 { part.size = t.scale; }
-        t.scale = if show { part.size } else { Vec3 {} };
+        v.shown = (part.bit == 0 || o.toppings & part.bit != 0) && o.toppings < part.until;
     }
 }

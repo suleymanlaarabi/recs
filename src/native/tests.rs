@@ -1090,6 +1090,117 @@ fn local_transforms_propagate_once_per_changed_branch() {
 }
 
 #[test]
+fn hidden_branches_draw_nothing_and_keep_their_poses() {
+    if !sdl_available() {
+        return;
+    }
+    let scene = r#"
+        use engine;
+        screen : Window { camera : Camera3d { position: {0, 0, 8} } }
+        root : Spatial {
+            position: {2, 0, 0}
+            Visible: {false}
+            branch { leaf : Cube { position: {1, 0, 0} } PointLight {} }
+        }
+        other : Sphere { position: {-3, 0, 0} }
+        mut tick = 0;
+        system Toggle {
+            tick += 1;
+            if tick == 2 { if let v = root[Visible] { v.shown = true; } }
+            if tick == 3 { if let t = root[Transform3d] { t.position.x = 4; } }
+            if tick == 4 { if let v = root[Visible] { v.shown = false; } }
+        }
+    "#;
+    // Adding or removing the component relinks the tree at runtime.
+    let removed = "system Edit after Toggle { if tick == 4 { root.remove(Visible); } }";
+    for (extra, expected) in [
+        (
+            "",
+            "0.0 1.0 0\n1.7 1.0 1\n1.7 1.0 1\n0.0 1.0 0\n0.0 1.0 0\n",
+        ),
+        (
+            removed,
+            "0.0 1.0 0\n1.7 1.0 1\n1.7 1.0 1\n1.7 1.0 1\n1.7 1.0 1\n",
+        ),
+    ] {
+        let input = format!("{scene}{extra}");
+        let output = engine_probe(&input, false, Optimization::O3, 5, |code| {
+            code.replace(
+                "/* probe */",
+                r#"
+                printf("%.1f %.1f %zu\n", 2 * eng_instance_bounds[0].radius,
+                       2 * eng_instance_bounds[1].radius, eng_local_count);
+"#,
+            )
+        });
+        assert_eq!(success(output), expected.as_bytes());
+    }
+}
+
+#[test]
+fn text_places_one_instance_per_visible_glyph() {
+    if !sdl_available() {
+        return;
+    }
+    let input = r#"
+        use engine;
+        screen : Window { camera : Camera3d { position: {0, 0, 8} } }
+        root : Spatial {
+            sign : Text3d { value: "I é\nII" size: 2 color: #ff0000 }
+        }
+        mut tick = 0;
+        system Edit {
+            tick += 1;
+            if tick == 2 { if let t = root[Transform3d] { t.position.x = 10; } }
+            if tick == 3 { if let t = root.sign[Text3d] { t.value = "{tick}"; } }
+            if tick == 4 { if let t = root.sign[Text3d] { t.value = ""; } }
+        }
+    "#;
+    let output = engine_probe(input, false, Optimization::O3, 4, |code| {
+        code.replace(
+            "/* probe */",
+            r#"
+            float x = 0;
+            for (size_t i = 0; i < eng_instance_count; ++i) x += eng_instance_bounds[i].x;
+            printf("%zu %.0f %d\n", eng_instance_count, fabsf(roundf(x)),
+                   eng_instance_count > 2 && eng_instance_bounds[0].y > eng_instance_bounds[2].y);
+"#,
+        )
+    });
+    assert_eq!(success(output), b"4 0 1\n4 40 1\n1 10 0\n0 0 0\n");
+}
+
+#[test]
+fn billboards_face_the_first_view_through_their_parents() {
+    if !sdl_available() {
+        return;
+    }
+    let input = r#"
+        use engine;
+        screen : Window { camera : Camera3d { position: {5, 3, 0} look_at: {0, 0, 0} } }
+        root : Spatial {
+            rotation: {0, 90deg, 0}
+            sign : Text3d { value: "I" Billboard }
+            Text3d { value: "I" Billboard: {upright: false} }
+        }
+        for i in 0..100 { Cube { position: {i, 0, -20} } }
+        mut tick = 0;
+        system Check in PostUpdate {
+            tick += 1;
+            let sign = world_pose(root.sign).rotation * Vec3 {0, 0, 1};
+            if tick > 1 { print("{sign.x > 0.999} {abs(sign.y) < 0.001}"); }
+        }
+        phase PostUpdate after Update
+        system Turn { if tick == 2 { if let t = root[Transform3d] { t.rotation = rotation_y(1); } } }
+    "#;
+    let output = engine_probe(input, false, Optimization::O3, 4, |code| {
+        code.replace("/* probe */", r#"printf("%zu\n", eng_instance_count);"#)
+    });
+    // Static cubes stay frozen. A turned parent is corrected before drawing.
+    assert_eq!(success(output), b"2\ntrue true2\nfalse true2\ntrue true2\n");
+}
+
+#[test]
 fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     use super::instances;
     let scene = r#"
@@ -1649,7 +1760,7 @@ fn camera_canvas_projects_parented_targets_and_expires_bursts() {
             println("{projected.position.x} {projected.position.y}");
         }
     "#;
-    let output = engine_probe(source,false,Optimization::O1,3, |code| {
+    let output = engine_probe(source, false, Optimization::O1, 3, |code| {
         code.replace("/* probe */",r#"
             printf("%zu %zu %u %zu\n", eng_canvas_count, eng_panel_count, eng_live_particles, eng_burst_count);
         "#)

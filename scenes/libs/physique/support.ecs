@@ -278,7 +278,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     let target = cross(down,moment);
     // A sphere on a plane has a unique reaction through its center.
     // The wrench check below rejects any unbalanced rolling torque.
-    let spherePoint = !initial && count == 1 && body.c.radius > 0;
+    let spherePoint = !initial && count == 1 && spatialShape(body.c) == SHAPE_SPHERE;
     mut plane = if spherePoint { PhyPressure {weight,0,0,weight > 0} } else {
         phyPressure(xx,xy,yy,cx,cy,count,weight,dot(target,u),dot(target,v))
     };

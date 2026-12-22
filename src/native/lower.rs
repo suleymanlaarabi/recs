@@ -533,6 +533,11 @@ fn lower_bodies<'a, 'p>(
             engine_pose_sources: pose_sources(ecs),
             engine_snapshots,
             engine_input,
+            text_glyphs: if engine_graphics {
+                text_glyphs(hir)
+            } else {
+                Vec::new()
+            },
             ui_icons: if engine_graphics { ui_icons(hir) } else { None },
             schedule: ecs.schedule.clone(),
             commands,
@@ -1973,6 +1978,60 @@ pub(super) fn storage(local: &crate::ir::Local) -> Storage {
         }
         _ => Storage::Value,
     }
+}
+
+// Constant text needs only its own glyphs. Changing text can combine every
+// literal of the program with formatted numbers and names.
+fn text_glyphs(hir: &Hir) -> Vec<char> {
+    use crate::ir::{AccessMode, EffectKind, StaticKey};
+    let Some(component) = hir.engine.as_ref().and_then(|e| e.text3d) else {
+        return Vec::new();
+    };
+    if !crate::ir::Engine::can_have_component(hir, component) {
+        return Vec::new();
+    }
+    let changes = hir
+        .analysis
+        .bodies
+        .iter()
+        .filter(|body| body.boundary.is_some())
+        .flat_map(|body| hir.effects(body.effects.clone()))
+        .any(|effect| match effect.kind {
+            EffectKind::Structure(_) => true,
+            EffectKind::Access(path, AccessMode::Write) => {
+                hir.analysis.accesses[path.index()].root.resource() == Some(component)
+            }
+            _ => false,
+        });
+    let mut used = std::collections::BTreeSet::new();
+    if changes {
+        used.extend(' '..='~');
+        let constants = hir.constants.iter();
+        let literals = hir
+            .values
+            .iter()
+            .filter_map(|value| match &value.operation {
+                Operation::Literal(constant) => Some(constant),
+                _ => None,
+            });
+        for constant in constants.chain(literals) {
+            if let Constant::String(text) = constant {
+                used.extend(text.chars());
+            }
+        }
+    } else {
+        for entry in &hir.initial_entries {
+            if entry.key == StaticKey::Component(component)
+                && let Some(value) = entry.value
+                && let Constant::Record { fields, .. } = &hir.constants[value.index()]
+                && let Constant::String(text) =
+                    &hir.constants[hir.constant_fields[fields.start as usize].index()]
+            {
+                used.extend(text.chars());
+            }
+        }
+    }
+    used.into_iter().collect()
 }
 
 fn ui_icons(hir: &Hir) -> Option<(DeclId, [bool; 256])> {

@@ -197,6 +197,9 @@ impl Index {
             let mut parent = None;
             let mut local = Pose::default();
             let mut variable = None;
+            let toggled = entries(hir, id).any(
+                |(_, e)| matches!(e.key, StaticKey::Component(key) if Some(key) == engine.visible),
+            );
             for (entry, data) in entries(hir, id) {
                 match data.key {
                     StaticKey::Pair(key, target) if Some(key) == engine.parent => {
@@ -236,7 +239,8 @@ impl Index {
             nodes[i].fixed = !blocked && variable.is_none();
             // Keep stationary geometry in the ordinary cached mesh pass.
             nodes[i].moving = blocked
-                && (self.written.contains(&id)
+                && (toggled
+                    || self.written.contains(&id)
                     || self.writers.iter().any(|&q| super::matches(hir, q, id)));
             if let Some(p) = parent {
                 nodes[i].sibling = nodes[p].child;

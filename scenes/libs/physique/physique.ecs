@@ -6,6 +6,8 @@ use "./events.ecs";
 use "./collision.ecs";
 use "./islands.ecs";
 use "./support.ecs";
+use "./convex.ecs";
+use "./motion.ecs";
 
 prefab PhysicsBox(at: Vec3, size: Vec3, kind: BodyType = BodyType.Dynamic, mass: f32 = 1) : Cube {
     position: at
@@ -17,6 +19,9 @@ prefab PhysicsBox(at: Vec3, size: Vec3, kind: BodyType = BodyType.Dynamic, mass:
     expose Collider.friction
     expose Collider.restitution
     expose Collider.sensor
+    expose Collider.enabled
+    expose Collider.layer
+    expose Collider.mask
     expose RigidBody.velocity as linear_velocity
     expose RigidBody.angular
     expose RigidBody.gravity_scale
@@ -32,6 +37,9 @@ prefab PhysicsBall(at: Vec3, radius: f32, velocity: Vec3 = Vec3 {}, mass: f32 = 
     expose Collider.friction
     expose Collider.restitution
     expose Collider.sensor
+    expose Collider.enabled
+    expose Collider.layer
+    expose Collider.mask
     expose RigidBody.velocity as linear_velocity
     expose RigidBody.angular
     expose RigidBody.gravity_scale
@@ -56,6 +64,9 @@ struct PhySupport(a: entity, b: entity, aRow: u32, bRow: u32)
 struct PhyFlags(fresh: bool = false, wasFixed: bool = false, resized: bool = false, sensor: bool = false, material: bool = false,
     moved: bool = false, edited: bool = false, refresh: bool = false,
     translated: bool = false, reinsert: bool = false)
+// Two bodies can meet when both products are nonzero.
+struct PhyFilter(layer: u32 = 0, mask: u32 = 0)
+inline fn phyMeet(a: PhyFilter, b: PhyFilter) -> bool { return (a.layer & b.mask) != 0 && (b.layer & a.mask) != 0; }
 query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local inputRotation: Quat = Quat {};
     local dynamicMass: f32 = 0;
@@ -80,6 +91,8 @@ query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local oldBounds: PhyBox = PhyBox {};
     local bounds: PhyBox = PhyBox {};
     local fixed: bool = false;
+    local filter: PhyFilter = PhyFilter {};
+    local oldFilter: PhyFilter = PhyFilter {};
     local gravityScale: f32 = 0;
     local boundsRotation: Quat = Quat {};
     // A settled body carries its own contact reactions across local wakes.
@@ -118,13 +131,28 @@ inline fn phySameRotation(a: Quat, b: Quat) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
 }
 
-fn phyInertia(h: Vec3, radius: f32, inv: f32) -> Vec3 {
-    if radius > 0 {
-        let s = 2.5 * inv / (radius*radius);
+fn phyInertia(c: Collider, inv: f32) -> Vec3 {
+    let h = spatialHalf(c);
+    let shape = spatialShape(c);
+    if shape == SHAPE_BOX {
+        let d = phyMul(h, h);
+        return Vec3 {3*inv/(d.y+d.z), 3*inv/(d.x+d.z), 3*inv/(d.x+d.y)};
+    }
+    let r2 = c.radius*c.radius;
+    if shape == SHAPE_SPHERE {
+        let s = 2.5 * inv / r2;
         return Vec3 {s, s, s};
     }
-    let d = phyMul(h, h);
-    return Vec3 {3*inv/(d.y+d.z), 3*inv/(d.x+d.z), 3*inv/(d.x+d.y)};
+    if shape == SHAPE_CYLINDER {
+        let side = 12*inv/(3*r2+4*h.y*h.y);
+        return Vec3 {side, 2*inv/r2, side};
+    }
+    // A capsule is a cylinder of length `l` between two half spheres.
+    let l = 2*(h.y-c.radius);
+    let tube = l/(l+4/3*c.radius);
+    let ball = 1-tube;
+    let side = tube*(l*l/12+r2/4) + ball*(0.4*r2+l*l/4+0.375*l*c.radius);
+    return Vec3 {inv/side, inv/(r2*(0.5*tube+0.4*ball)), inv/side};
 }
 // RECS keeps a sparse change cursor per query. Even idle worlds observe
 // external impulses, teleports, collider edits and structural departures.
@@ -153,7 +181,7 @@ fn phyExclude(i: u32) {
 
 // Dense, tick-local inputs. Each worker writes only its output fields.
 // Keep entity lookup and the change-tracked component writes in one pass.
-struct PhyInput(id: entity, row: u32, body: RigidBody, half: Vec3, radius: f32, inv: f32,
+struct PhyInput(id: entity, row: u32, body: RigidBody, shape: Collider, inv: f32,
     sameInput: bool, shapeChanged: bool, q: Quat, extent: Vec3,
     motion: Motion = Motion {}, acceleration: Vec3 = Vec3 {})
 mut phyInputs: Buffer<PhyInput> = [];
@@ -277,6 +305,7 @@ system StepPhysics in Physics {
         phyPublish();
     }
     phyBroken = false;
+    phyDrive();
     phyBegin();
     if phyCalm > 0 { phyCalm -= 1; }
     let work = phyAwake.count + phyConstraints;
@@ -357,7 +386,7 @@ fn phyBegin() {
         let old = Bodies.shape[i];
         let d = old.half - c.half;
         Bodies.flags[i] = PhyFlags {
-            resized: d.x != 0 || d.y != 0 || d.z != 0 || old.radius != c.radius,
+            resized: d.x != 0 || d.y != 0 || d.z != 0 || old.radius != c.radius || old.flat != c.flat,
             sensor: old.sensor != c.sensor,
             material: old.friction != c.friction || old.restitution != c.restitution
         };
@@ -416,7 +445,7 @@ fn phyBegin() {
                     if !ready { phyNew = true; }
                 }
                 let sameInput = ready && phySameRotation(Bodies.inputRotation[row], b.rotation);
-                phyInputs.push(PhyInput {id,row,copy(b),h,c.radius,inv,sameInput,shapeChanged,
+                phyInputs.push(PhyInput {id,row,copy(b),c,inv,sameInput,shapeChanged,
                     Bodies.boundsRotation[row],Bodies.extent[row]});
                 b.force = Vec3 {};
                 b.impulse = Vec3 {};
@@ -444,7 +473,7 @@ fn phyPrepareInputs() {
             refresh = true;
         }
         if refresh {
-            phyInputs[k].extent = spatialExtent(q,phyInputs[k].half,phyInputs[k].radius);
+            phyInputs[k].extent = spatialExtent(q,phyInputs[k].shape);
         }
     }
 }
@@ -465,7 +494,6 @@ fn phyPrepareBodies() {
         let oldInv = Bodies.inverseMass[row];
         let ready = Bodies.ready[row];
         let c = Bodies.shape[row];
-        let h = phyInputs[k].half;
         if inv > 0 { Bodies.acceleration[row] = phyInputs[k].acceleration; }
         Bodies.dynamicMass[row] = if b.kind == BodyType.Dynamic { b.mass } else { 0 };
         if !sameInput { Bodies.inputRotation[row] = b.rotation; }
@@ -498,7 +526,12 @@ fn phyPrepareBodies() {
         Bodies.flags[row].edited = shapeChanged || Bodies.flags[row].sensor || (oldInv > 0) != (inv > 0);
         Bodies.flags[row].refresh = Bodies.flags[row].edited || !sameInput;
         let fixed = inv == 0 && !c.sensor;
-        Bodies.flags[row].reinsert = Bodies.fixed[row] != fixed || shapeChanged;
+        let filter = if c.enabled { PhyFilter {c.layer,c.mask} } else { PhyFilter {} };
+        let old = Bodies.filter[row];
+        let filtered = old.layer != filter.layer || old.mask != filter.mask;
+        Bodies.oldFilter[row] = old;
+        Bodies.filter[row] = filter;
+        Bodies.flags[row].reinsert = Bodies.fixed[row] != fixed || shapeChanged || filtered;
         Bodies.flags[row].wasFixed = Bodies.fixed[row];
         Bodies.fixed[row] = fixed;
         Bodies.bounds[row] = PhyBox {b.position - extent, b.position + extent};
@@ -510,7 +543,7 @@ fn phyPrepareBodies() {
         Bodies.rotation[row] = q;
         if shapeChanged || oldInv != inv {
             Bodies.inverseMass[row] = inv;
-            Bodies.inertia[row] = if inv > 0 { phyInertia(h,c.radius,inv) } else { Vec3 {} };
+            Bodies.inertia[row] = if inv > 0 { phyInertia(c,inv) } else { Vec3 {} };
         }
         if !sameInput || shapeChanged || oldInv != inv {
             let p = phyProxy(row);
@@ -569,11 +602,13 @@ fn phyPublish() {
                 if phySameRotation(b.rotation,Bodies.inputRotation[i]) { b.rotation = Bodies.rotation[i]; }
                 else { from = phyUnit(b.rotation); }
                 let q = b.rotation;
+                mut hidden = false;
                 // Keep the shortest quaternion arc for the entire interval.
                 let end = if from.x*q.x+from.y*q.y+from.z*q.z+from.w*q.w < 0 {
                     Quat {-q.x,-q.y,-q.z,-q.w}
                 } else { q };
-                phyVisible.push(PhySnapshot {id,previous,b.position,from,end});
+                if b.kind == BodyType.Kinematic { if let attached = id[Attached] { hidden = true; } }
+                if !hidden { phyVisible.push(PhySnapshot {id,previous,b.position,from,end}); }
             }
         }
         Bodies.lost[i] = false;
@@ -596,7 +631,7 @@ system SyncPhysics in Physics after PublishPhysics {
     phyHeld = !phyPublished;
     if phyHeld && !phyRunning { phyVisible.clear(); }
     phyPublished = false;
-    for id: entity, b: changed RigidBody, t: Transform3d {
+    for id: entity, b: changed RigidBody, t: Transform3d, !Attached {
         let row = Bodies.index(id);
         if row == PHY_END || !Bodies.ready[row] || b.kind == BodyType.Static || Bodies.active[row] == PHY_END {
             t.position = b.position;

@@ -1,56 +1,23 @@
 noPick {}
 struct RayHit(target: entity, distance: f32, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
-struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
-
-inline fn pickSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
-    if d == 0 {
-        if abs(o) > h { span.near = 1; span.far = -1; }
-        return;
-    }
-    let a = (-h-o)/d;
-    let b = (h-o)/d;
-    let n = if d > 0 { axis } else { -axis };
-    if min(a,b) > span.near { span.near = min(a,b); span.entry = -n; }
-    if max(a,b) < span.far { span.far = max(a,b); span.outward = n; }
-}
-
 fn pickIntersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
     let c = pickShape(id,t);
     let h = spatialHalf(c);
-    if min(h.x,min(h.y,h.z)) <= 0 { return; }
+    if !c.enabled || min(h.x,min(h.y,h.z)) <= 0 { return; }
     let q = phyUnit(t.rotation);
     let o = conj(q)*(origin-t.position);
     let d = conj(q)*direction;
-    mut distance: f32 = 0;
-    mut normal = Vec3 {};
-    mut round = c.radius > 0;
+    mut round = false;
     if let mesh = id[SphereMesh] {
         round = true;
-        if let collider = id[Collider] { round = collider.radius > 0; }
+        if let collider = id[Collider] { round = false; }
     }
-    if round {
-        // Closest approach avoids subtracting two squared world distances.
-        let p = Vec3 {o.x/h.x,o.y/h.y,o.z/h.z};
-        let v = Vec3 {d.x/h.x,d.y/h.y,d.z/h.z};
-        let vv = dot(v,v);
-        if vv == 0 { return; }
-        let center = -dot(p,v)/vv;
-        let offset = p+v*center;
-        let remaining = 1-dot(offset,offset);
-        if remaining < 0 { return; }
-        let delta = sqrt(remaining/vv);
-        distance = if center-delta >= start { center-delta } else { center+delta };
-        let local = offset + v*(if center-delta >= start { -delta } else { delta });
-        normal = normalize(Vec3 {local.x/h.x,local.y/h.y,local.z/h.z});
-    } else {
-        mut span = RayInterval {};
-        pickSlab(o.x,d.x,h.x,Vec3 {1,0,0},&mut span);
-        pickSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
-        pickSlab(o.z,d.z,h.z,Vec3 {0,0,1},&mut span);
-        if span.near > span.far { return; }
-        if span.near >= start { distance = span.near; normal = span.entry; }
-        else { distance = span.far; normal = span.outward; }
-    }
+    // A sphere mesh without a collider can have three different axes.
+    let span = if round { spatialEllipsoid(o,d,h) } else { spatialRay(c,o,d) };
+    if span.near > span.far { return; }
+    let outside = span.near >= start;
+    let distance = if outside { span.near } else { span.far };
+    let normal = if outside { span.entry } else { span.outward };
     if distance >= start && distance <= hit.distance {
         hit.target = id;
         hit.distance = distance;

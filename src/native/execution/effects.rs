@@ -188,7 +188,9 @@ impl Effects {
                             return None;
                         }
                         if engine.resources.contains_key(&component) {
-                            if Some(component) != engine.transform {
+                            if Some(component) != engine.transform
+                                && Some(component) != engine.visible
+                            {
                                 return None;
                             }
                             self.render_changes |= m.engine_graphics;
@@ -323,7 +325,7 @@ pub(super) fn row_effects(
     // A transform write to a reference parameter cannot be deferred by
     // this function's caller. Keep the existing path for those helpers.
     let flags = m.engine_changes.get(id).copied().unwrap_or(0);
-    let allowed = Engine::LOCAL | Engine::SURFACES_DIRTY | 2 | 4 | 8;
+    let allowed = Engine::LOCAL | Engine::VISIBLE_DIRTY | Engine::SURFACES_DIRTY | 2 | 4 | 8;
     if flags != 0 && (flags & !allowed != 0 || !effects.render_changes) {
         return Err("unsupported render mutation");
     }

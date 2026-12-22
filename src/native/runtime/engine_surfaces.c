@@ -31,7 +31,7 @@ ENG_API void eng_add_water(uint64_t id, eng_pose pose, uint64_t layers, eng_colo
         !isfinite(length) || !isfinite(speed) || !isfinite(width))
         eng_error("invalid Water transform or wave parameters");
     float x = fabsf(pose.scale.x), z = fabsf(pose.scale.z);
-    if (!layers || !x || !z) return;
+    if (!layers || !x || !z || eng_hidden(id)) return;
     float m[16];
     eng_rotation_matrix(pose.rotation, m);
     eng_waters = eng_reserve(eng_waters, &eng_water_capacity, eng_water_count+1, sizeof(*eng_waters));
@@ -75,6 +75,7 @@ ENG_API void eng_add_trail(uint64_t id, eng_pose pose, uint64_t layers, eng_colo
     if (!eng_finite_vec(pose.position) || !(lifetime > 0 && spacing > 0 && width >= 0 && end_width >= 0)
         || !isfinite(lifetime) || !isfinite(spacing) || !isfinite(width) || !isfinite(end_width))
         eng_error("invalid Trail position or sampling parameters");
+    if (eng_hidden(id)) return;
     // Match in query order. Only structural changes require finding a moved row.
     size_t i = eng_trail_count++, j = i;
     while (j < eng_old_trails && eng_trails[j].id != id) ++j;
@@ -152,7 +153,7 @@ ENG_API void eng_add_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_
                  + scale*(2*spread+fmaxf(size,end_size));
     if (!isfinite(radius) || !isfinite(lifetime))
         eng_error("invalid ParticleEmitter extent");
-    if (!layers || !scale || !duty || !opacity || (!size && !end_size)) return;
+    if (eng_hidden(id) || !layers || !scale || !duty || !opacity || (!size && !end_size)) return;
     eng_emitters = eng_reserve(eng_emitters,&eng_emitter_capacity,eng_emitter_count+1,sizeof(*eng_emitters));
     float seed = (uint32_t)(id*2654435761u)*0x1p-32f;
     eng_emitters[eng_emitter_count++] = (eng_emitter){

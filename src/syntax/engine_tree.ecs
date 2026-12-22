@@ -16,6 +16,16 @@ system __engine_transforms in __engine_frame {
     }
 }
 
+// Propagation carries the flag to descendants together with their poses.
+fn __engine_show(id: entity, shown: bool) {}
+query __engine_visibles(id: entity, visible: Visible)
+
+system __engine_visibility in __engine_frame {
+    for id, visible in __engine_visibles {
+        __engine_show(id, visible.shown);
+    }
+}
+
 // Restyle changed instances in place when no full mesh pass is due.
 fn __engine_tint(id: entity, color: &Color) {}
 fn __engine_glow(id: entity, bloom: &Bloom) {}
@@ -28,5 +38,41 @@ system __engine_restyle in __engine_frame {
     }
     for id, bloom in __engine_glows {
         __engine_glow(id, &bloom);
+    }
+}
+
+phase __engine_facing after Update before __engine_frame
+query __engine_viewers(view: (View, as __engine_viewer))
+query __engine_facing_rows(id: entity, billboard: Billboard, Transform3d)
+query __engine_turned(billboard: Billboard, transform: Transform3d)
+
+system __engine_billboards in __engine_facing {
+    mut order: i32 = 0;
+    mut found = false;
+    mut eye = Transform3d {};
+    for view, __engine_viewer in __engine_viewers {
+        if view.enabled && (!found || view.order < order) {
+            found = true;
+            order = view.order;
+            eye = world_pose(__engine_viewer);
+        }
+    }
+    for id, &mut billboard in __engine_facing_rows {
+        if !found { break; }
+        let parent = pose_parent(id);
+        mut facing = eye.rotation;
+        if billboard.upright {
+            let away = eye.position - world_pose(id).position;
+            facing = rotation_y(atan2(away.x, away.z));
+        }
+        if parent != id { facing = conj(world_pose(parent).rotation) * facing; }
+        let old = billboard.facing;
+        let turned = abs(facing.x*old.x + facing.y*old.y + facing.z*old.z + facing.w*old.w);
+        if turned < 0.9999999 { billboard.facing = facing; }
+    }
+    for billboard, &mut transform in __engine_turned {
+        let q = billboard.facing;
+        let old = transform.rotation;
+        if q.x != old.x || q.y != old.y || q.z != old.z || q.w != old.w { transform.rotation = copy(billboard.facing); }
     }
 }

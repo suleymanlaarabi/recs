@@ -1,0 +1,221 @@
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./collision.ecs";
+use "./convex.ecs";
+
+// A kinematic body travels to its target in one step, pushing what it meets,
+// and then rests. Writing RigidBody.position teleports instead.
+struct MoveTo(position: Vec3, rotation: Quat = Quat {})
+
+// The body follows the world pose of its entity through every parent, scale
+// included. A static body takes the pose once. A kinematic one follows it,
+// and jumps without pushing when it moves over two metres in one step.
+tag Attached()
+query PhyAttached(id: entity, Attached, body: RigidBody, collider: Collider)
+prefab Solid(size: Vec3 = Vec3 {1,1,1}, kind: BodyType = BodyType.Static) : Spatial {
+    Attached
+    RigidBody: {kind: kind}
+    Collider: {half: size*0.5}
+    expose Collider as collider
+    expose Collider.friction
+    expose Collider.restitution
+    expose Collider.sensor
+    expose Collider.enabled
+    expose Collider.layer
+    expose Collider.mask
+}
+on enter PhyAttached(id) as PlaceAttached in Physics before StepPhysics {
+    let pose = world_pose(id);
+    if let &mut b, &mut c = id[RigidBody, Collider] {
+        b.position = pose.position;
+        b.rotation = pose.rotation;
+        let s = phyAbs(pose.scale);
+        if s.x != 1 || s.y != 1 || s.z != 1 {
+            c.half = phyMul(c.half,s);
+            c.radius *= max(s.x,s.z);
+        }
+    }
+}
+
+// Writes only what changed. A body at its target costs one comparison.
+fn phyAim(b: &mut RigidBody, position: Vec3, rotation: Quat, dt: f32) {
+    let v = (position-b.position)/dt;
+    mut w = Vec3 {};
+    if !phySameRotation(rotation,b.rotation) {
+        let q = rotation*conj(b.rotation);
+        let s = sqrt(q.x*q.x+q.y*q.y+q.z*q.z);
+        if s > 0.00001 {
+            let angle = 2*atan2(s,abs(q.w));
+            w = Vec3 {q.x,q.y,q.z}*((if q.w < 0 { -angle } else { angle })/(s*dt));
+        }
+    }
+    if !phySame(b.velocity,v) { b.velocity = v; }
+    if !phySame(b.angular,w) { b.angular = w; }
+}
+
+// A walking kinematic capsule. Set `walk` in metres per second and `jump` to
+// a takeoff speed. The engine clears `jump` and reports `grounded`. It climbs
+// steps up to `step`, stands on slopes up to `slope`, rides moving ground and
+// pushes dynamic bodies lighter than `push` kilograms.
+struct CharacterController(walk: Vec3 = Vec3 {}, jump: f32 = 0, step: f32 = 0.35, slope: f32 = 50deg,
+    push: f32 = 60, gravity_scale: f32 = 1, grounded: bool = false, fall: f32 = 0, ground: entity = noGround)
+noGround {}
+prefab Character(at: Vec3, radius: f32 = 0.3, height: f32 = 1.8) : Spatial {
+    position: at
+    RigidBody: {kind: BodyType.Kinematic, position: at}
+    Collider: {half: {radius,height*0.5,radius}, radius: radius}
+    CharacterController
+    expose CharacterController.step
+    expose CharacterController.slope
+    expose CharacterController.push
+    expose CharacterController.gravity_scale
+    expose Collider.layer
+    expose Collider.mask
+}
+
+// Solid bodies near a character, gathered once per step.
+mut phyNear: Buffer<entity> = [];
+fn phyGather(id: entity, box: PhyBox, own: Collider, push: f32) {
+    phyNear.clear();
+    mut node = spatialRoots[BODY_TREE];
+    mut lane: u32 = 0;
+    while node != PHY_END {
+        if phyTree[node].count > 0 {
+            let gaps = phyGaps(node,box);
+            while lane < phyTree[node].count && gaps[lane] > 0 { lane += 1; }
+            if lane < phyTree[node].count {
+                node = phyBranches[node].child[lane];
+                lane = 0;
+                continue;
+            }
+        } else {
+            let other = spatialOwner[node];
+            if other != id {
+                if let &c, &b = other[Collider, RigidBody] {
+                    if !c.sensor && c.enabled && (c.layer & own.mask) != 0 && (own.layer & c.mask) != 0
+                        && (b.kind != BodyType.Dynamic || b.mass >= push) { phyNear.push(other); }
+                }
+            }
+        }
+        lane = phyTree[node].lane+1;
+        node = phyTree[node].parent;
+    }
+}
+struct PhyGround(height: f32 = -1e30, id: entity = noGround)
+// The highest surface under a point that is flat enough to stand on.
+fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut PhyGround) {
+    mut k: u32 = 0;
+    while k < phyNear.count {
+        let id = phyNear[k];
+        k += 1;
+        if let &c, &b = id[Collider, RigidBody] {
+            let q = phyUnit(b.rotation);
+            let span = spatialRay(c,conj(q)*(at-b.position),conj(q)*Vec3 {0,-1,0});
+            if span.near > span.far || span.near < 0 || span.near > reach { continue; }
+            let y = at.y-span.near;
+            if y > best.height && (q*span.entry).y >= flat { best.height = y; best.id = id; }
+        }
+    }
+}
+fn phyWalk(id: entity, dt: f32) {
+    if let &mut c, &mut b, &own = id[CharacterController, RigidBody, Collider] {
+        let half = spatialHalf(own);
+        let radius = half.x;
+        let flat = cos(c.slope);
+        mut p = b.position;
+        // Ride the ground of the previous step.
+        mut move = c.walk;
+        if c.grounded {
+            if let &g = c.ground[RigidBody] {
+                if g.kind == BodyType.Kinematic { move += g.velocity+cross(g.angular,p-g.position); }
+            }
+        }
+        move = Vec3 {move.x*dt,0,move.z*dt};
+        if c.jump > 0 && c.grounded { c.fall = c.jump; c.grounded = false; }
+        if c.jump != 0 { c.jump = 0; }
+        if !c.grounded { c.fall += gravity.y*c.gravity_scale*dt; }
+        let drop = c.fall*dt;
+        let margin = Vec3 {abs(move.x)+radius,abs(drop)+c.step+0.05,abs(move.z)+radius};
+        phyGather(id,PhyBox {p-half-margin,p+half+margin},copy(own),c.push);
+        // Walls meet the capsule above step height. Short moves cannot skip
+        // a thin one.
+        let lift = min(c.step,half.y-radius);
+        let trunk = capsule(radius,2*half.y-lift);
+        let travel = sqrt(move.x*move.x+move.z*move.z);
+        let parts = clamp(floor(travel/(radius*0.5))+1,1,16);
+        mut part: f32 = 0;
+        while part < parts {
+            part += 1;
+            p += move/parts;
+            mut turn: u32 = 0;
+            while turn < 4 {
+                turn += 1;
+                mut pushed = false;
+                mut k: u32 = 0;
+                while k < phyNear.count {
+                    let other = phyNear[k];
+                    k += 1;
+                    if let &oc, &ob = other[Collider, RigidBody] {
+                        let body = Proxy {p: p+Vec3 {0,lift*0.5,0}, c: copy(trunk)};
+                        let wall = Proxy {p: ob.position, q: phyUnit(ob.rotation), c: copy(oc)};
+                        let s = phySeparate(body,wall);
+                        if s.gap >= -0.0005 { continue; }
+                        let n = -s.n;
+                        let side = sqrt(n.x*n.x+n.z*n.z);
+                        if side > 0.2 {
+                            p += Vec3 {n.x,0,n.z}*(-s.gap/(side*side));
+                            pushed = true;
+                        } else if n.y < 0 && c.fall > 0 {
+                            p.y += s.gap;
+                            c.fall = 0;
+                        }
+                    }
+                }
+                if !pushed { break; }
+            }
+        }
+        // Probe the feet at five points, down to a step below on the ground.
+        let feet = p.y-half.y;
+        let snap = if c.grounded { c.step } else { max(0,-drop) };
+        mut ground = PhyGround {};
+        if c.fall <= 0 {
+            let r = radius*0.6;
+            let top = p.y-half.y+c.step;
+            let offsets = [Vec3 {},Vec3 {r,0,0},Vec3 {-r,0,0},Vec3 {0,0,r},Vec3 {0,0,-r}];
+            mut k: u32 = 0;
+            while k < 5 {
+                phyGround(Vec3 {p.x,top,p.z}+offsets[k],c.step+snap+0.01,flat,&mut ground);
+                k += 1;
+            }
+        }
+        if ground.height > -1e29 {
+            // Climb at a steady pace instead of jumping up each step.
+            let rise = ground.height-feet;
+            p.y += min(rise,max(4*dt,travel*1.5));
+            c.fall = 0;
+            c.grounded = true;
+            c.ground = ground.id;
+        } else {
+            if c.grounded { c.grounded = false; }
+            p.y += drop;
+        }
+        let q = b.rotation;
+        phyAim(&mut b,p,q,dt);
+    }
+}
+
+query PhyWalkers(id: entity, CharacterController, RigidBody, Collider)
+// Runs between two steps, when every body holds its published pose.
+fn phyDrive() {
+    let dt = PHY_PERIOD.seconds() as f32*clamp(physicsSpeed,0.1,1);
+    for &mut b: RigidBody, to: MoveTo { phyAim(&mut b,to.position,phyUnit(to.rotation),dt); }
+    for id, &mut b, _ in PhyAttached {
+        if b.kind != BodyType.Kinematic { continue; }
+        let pose = world_pose(id);
+        let d = pose.position-b.position;
+        if dot(d,d) > 4 { b.position = pose.position; b.rotation = pose.rotation; }
+        phyAim(&mut b,pose.position,pose.rotation,dt);
+    }
+    for id in PhyWalkers { phyWalk(id,dt); }
+}

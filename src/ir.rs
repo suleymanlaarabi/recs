@@ -696,6 +696,8 @@ pub(crate) struct Engine {
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
     pub transform: Option<DeclId>,
+    pub visible: Option<DeclId>,
+    pub text3d: Option<DeclId>,
     pub parent: Option<DeclId>,
     pub camera: Option<DeclId>,
     pub view: Option<DeclId>,
@@ -710,7 +712,7 @@ pub(crate) struct Engine {
     pub color: Option<DeclId>,
     pub layers: Option<DeclId>,
     pub anchor: Option<Span>,
-    pub host_work: [Option<DeclId>; 15],
+    pub host_work: [Option<DeclId>; 16],
     pub ui_flex: Option<DeclId>,
     pub ui_position: Option<DeclId>,
     pub ui_node: Option<DeclId>,
@@ -746,6 +748,7 @@ impl Engine {
     pub const WATER: u8 = 8;
     pub const PARTICLES: u8 = 32;
     pub const CANVAS: u8 = 64;
+    pub const VISIBLE: u8 = 128;
     pub const TRAIL: u8 = 16;
     pub const BLOOM: u8 = 4;
     pub const PRIMITIVES: [(&str, &str); 6] = [
@@ -778,6 +781,9 @@ impl Engine {
     pub const UI: usize = 12;
     pub const UI_DISPATCH: usize = 14;
     pub const UI_RESULTS: usize = 13;
+    pub const VISIBILITY: usize = 15;
+    /// A store into Visible: refresh flags, then propagate them.
+    pub const VISIBLE_DIRTY: u16 = 4096;
     pub const UI_COLLECTION: u16 = 2048;
     pub const UI_DIRTY: u16 = 512;
     /// A store into Color or Bloom: patch the instance's style in place.
@@ -896,10 +902,22 @@ impl Engine {
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::TRAIL)
             | (u8::from(
-                self.burst.is_some_and(|id| hir.flows.iter().any(|node| matches!(node.kind, Flow::Emit(event, _, _) if event == id))) || self.particles
+                self.burst.is_some_and(|id| {
+                    hir.flows
+                        .iter()
+                        .any(|node| matches!(node.kind, Flow::Emit(event, _, _) if event == id))
+                }) || self
+                    .particles
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::PARTICLES)
-            | (u8::from(self.canvas.is_some_and(|id| Self::can_have_component(hir,id))) * Self::CANVAS)
+            | (u8::from(
+                self.visible
+                    .is_some_and(|id| Self::can_have_component(hir, id)),
+            ) * Self::VISIBLE)
+            | (u8::from(
+                self.canvas
+                    .is_some_and(|id| Self::can_have_component(hir, id)),
+            ) * Self::CANVAS)
             | (u8::from(bloom) * Self::BLOOM)
     }
 

@@ -4,8 +4,8 @@ use super::*;
 use std::rc::Rc;
 
 mod expand;
-mod ui;
 mod shared;
+mod ui;
 mod values;
 
 #[derive(Default)]
@@ -76,6 +76,8 @@ pub enum Iteration {
 impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn needs_hierarchy(&self) -> bool {
         self.symbols.contains_key("ChildOf")
+            || self.symbols.contains_key("Visible")
+            || self.symbols.contains_key("Billboard")
             || !self.scenes.groups.is_empty()
             || self
                 .scenes

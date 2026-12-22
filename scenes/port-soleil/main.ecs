@@ -9,6 +9,7 @@ use "./ventilation.ecs";
 use "./windmill.ecs";
 use "./crane.ecs";
 use engine;
+use first_person;
 use "./traffic_light.ecs";
 use "./ferris_wheel.ecs";
 use "./buildings.ecs";
@@ -30,7 +31,7 @@ system UpdateEntityCount {
 
 camera : Camera3d {
     position: {18, 29, 33}
-    rotation: {-36deg, 30deg, 0}
+    FirstPerson: {yaw: 30deg, pitch: -36deg}
 }
 
 
@@ -375,15 +376,7 @@ for x in 0..CITY_GRID_SIDE {
     }
 }
 
-mut yaw: f32 = 30deg;
-mut pitch: f32 = -36deg;
-mut camera_drag = false;
-
 mut night = false;
-
-inline fn key_held(key: u16) -> f32 {
-    return if key_down(key) { 1 } else { 0 };
-}
 
 inline fn shift_down() -> bool {
     return key_down(Key.LeftShift) || key_down(Key.RightShift);
@@ -427,31 +420,20 @@ fn route_ui(record: &UiDispatch) -> UiResponse {
     return UiResponse {};
 }
 
-system Fly {
+// A drag that starts on the interface leaves the camera alone.
+system GuardLook before LookAround {
+    if mouse_pressed(screen, MouseButton.Left) {
+        let input = window_input(screen);
+        if let look = camera[FirstPerson] {
+            look.enabled = !ui_drag && !beach_view && !over_settings(input.x, input.y);
+        }
+    }
+}
+system Fly after LookAround {
     let dt = time.delta.seconds() as f32;
-    if let pose = camera[Transform3d] {
-        if let input = screen[WindowInput] {
-            if !input.focused || !mouse_down(screen, MouseButton.Left) {
-                camera_drag = false;
-            } else if mouse_pressed(screen, MouseButton.Left) {
-                camera_drag = !ui_drag && !beach_view && !over_settings(input.x, input.y);
-            } else if camera_drag {
-                yaw -= input.dx * 0.005;
-                pitch = clamp(pitch - input.dy * 0.005, -1.5, 1.5);
-                pose.rotation = rotation_euler(pitch, yaw, 0);
-            }
-        }
-        // Local motion: +X strafes right, +Y rises and -Z moves forward.
-        let motion = Vec3 {
-            key_held(Key.D) - key_held(Key.A),
-            key_held(Key.Space) - max(key_held(Key.LeftCtrl), key_held(Key.RightCtrl)),
-            key_held(Key.S) - key_held(Key.W),
-        };
-        let length_squared = dot(motion, motion);
-        if length_squared > 0 {
-            let speed = 8 * dt * (if shift_down() { 3 } else { 1 }) / max(1, sqrt(length_squared));
-            // Use the heading from this frame, even when looking straight down.
-            pose.position += rotation_y(yaw) * motion * speed;
-        }
+    if let pose, &look = camera[Transform3d, FirstPerson] {
+        let speed = 8 * dt * (if shift_down() { 3 } else { 1 });
+        // Use the heading from this frame, even when looking straight down.
+        pose.position += rotation_y(look.yaw) * fly_input() * speed;
     }
 }

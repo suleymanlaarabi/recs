@@ -1,16 +1,5 @@
 use "../port-soleil/buildings.ecs";
 use "../port-soleil/ventilation.ecs";
-// Bench from Port Soleil districts.
-prefab Bench : Spatial {
-    scale: 0.63
-    for x in [-1, 1] {
-        Pane { position: {x, 0.215, 0} scale: {0.2, 0.43, 0.8} }
-    }
-    for y in [0.71, 0.98] {
-        Cube { position: {0, y, -0.32} scale: {3, 0.24, 0.16} color: #b05927 }
-    }
-    Cube { position: {0, 0.5, 0} scale: {3, 0.14, 0.78} color: #e48635 }
-}
 const DRIVE_PERIOD = 40ms;
 
 const FACADES: [Color; 5] = [#ffae79,#58b6b0,#ffdc88,#e28878,#88b9dd];
@@ -94,7 +83,7 @@ struct Traffic(lane: f32, start: f32)
 for i in 0..5 {
     for s in [-1,1] {
         Compact(paint: FACADES[i]) {
-            Traffic: {s,i*32+s*6} MovingSolid(width: 3.04, depth: 1.3) {} rotation: {0,if s == 1 { 0deg } else { 180deg },0}
+            Traffic: {s,i*32+s*6} MovingBlocker(width: 3.04, depth: 1.3) {} rotation: {0,if s == 1 { 0deg } else { 180deg },0}
         }
         Compact(paint: FACADES[4-i]) { position: {i*32-64+s*4,0,17.4} }
     }
@@ -107,15 +96,15 @@ system Commute for (car: Traffic, t: Transform3d) {
 struct Stroll(start: f32, direction: f32, z: f32)
 for i in 0..8 {
     for s in [-1,1] {
-        Person(look: PEOPLE[if s == 1 { i } else { (i+3)%8 }]) { MovingSolid(width: 0.39, depth: 0.32) {} Stroll: {i*15+s*3.2,s,8.9+s*0.6} }
-        Person(look: PEOPLE[7-i]) { MovingSolid(width: 0.39, depth: 0.32) {} Stroll: {i*15+4+s*2,s,-18.95+s*0.45} }
+        Figure(look: PEOPLE[if s == 1 { i } else { (i+3)%8 }]) { MovingBlocker(width: 0.39, depth: 0.32) {} Stride: {swing: 0.48} Stroll: {i*15+s*3.2,s,8.9+s*0.6} }
+        Figure(look: PEOPLE[7-i]) { MovingBlocker(width: 0.39, depth: 0.32) {} Stride: {swing: 0.48} Stroll: {i*15+4+s*2,s,-18.95+s*0.45} }
     }
 }
-system Promenade for (walk: Stroll, t: Transform3d, g: Gesture) before Stride {
+system Promenade for (walk: Stroll, t: Transform3d, s: Stride) {
     let travel = (time.elapsed.seconds()%75) as f32*1.6;
     t.position = Vec3 {walk.direction*((travel+walk.start)%120-60),0,walk.z};
     t.rotation = rotation_y(walk.direction*90deg);
-    g.swing = sin(t.position.x*3.3)*0.48;
+    s.beat = t.position.x*3.3;
 }
 
 prefab Planter : Spatial {

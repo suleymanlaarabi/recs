@@ -373,6 +373,8 @@ pub(super) struct Module<'a> {
     pub engine_pose_sources: Option<Vec<DeclId>>,
     pub engine_snapshots: [bool; 2],
     pub engine_input: u8,
+    /// Characters that Text3d can draw, in ascending order.
+    pub text_glyphs: Vec<char>,
     pub ui_icons: Option<(DeclId, [bool; 256])>,
     pub schedule: super::ecs::Schedule<'a>,
     pub commands: super::commands::Plan,

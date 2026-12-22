@@ -164,10 +164,12 @@ impl Gen<'_> {
                 ("anchors", BOOL),
                 ("scene_index", BOOL),
                 ("ui", U32),
+                ("glyphs", PVOID),
+                ("glyph_count", U32),
             ],
         );
         // engine_api.c asserts the same layouts.
-        assert_eq!(self.size_of(program), 160, "eng_program layout");
+        assert_eq!(self.size_of(program), 176, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 32, "eng_mesh_run layout");
         self.ui_types();
@@ -575,9 +577,26 @@ impl Gen<'_> {
             ("eng_button", BOOL, vec![PVOID, U16, U8, BOOL]),
             ("eng_get_input", input, vec![U64]),
             ("eng_get_size", size, vec![U64]),
-            ("eng_burst", VOID, vec![U64, self.named("eng_vec"), U32, self.named("eng_vec"), F32, self.named("eng_vec"), F32, color, F32, F32, F32, U64]),
-            ("eng_canvas", VOID, vec![U64,U32,U32,U64,color,F32]),
-            ("eng_display", VOID, vec![U64,pose,U64,U8,BOOL,U64]),
+            (
+                "eng_burst",
+                VOID,
+                vec![
+                    U64,
+                    self.named("eng_vec"),
+                    U32,
+                    self.named("eng_vec"),
+                    F32,
+                    self.named("eng_vec"),
+                    F32,
+                    color,
+                    F32,
+                    F32,
+                    F32,
+                    U64,
+                ],
+            ),
+            ("eng_canvas", VOID, vec![U64, U32, U32, U64, color, F32]),
+            ("eng_display", VOID, vec![U64, pose, U64, U8, BOOL, U64]),
             ("eng_reset_surfaces", VOID, vec![]),
             ("eng_sample_surfaces", VOID, vec![U64]),
             (
@@ -604,6 +623,13 @@ impl Gen<'_> {
                 VOID,
                 vec![U64, PVOID, color, U64, U8, bloom, BOOL],
             ),
+            (
+                "eng_add_text",
+                VOID,
+                vec![
+                    U64, PVOID, PCHAR, SIZE, F32, F32, color, U8, F32, U64, bloom, BOOL,
+                ],
+            ),
             ("eng_patch_meshes", BOOL, vec![]),
             ("eng_tween_color", BOOL, vec![U64, color, color, F64]),
             ("eng_restyle_color", VOID, vec![U64, color]),
@@ -629,6 +655,7 @@ impl Gen<'_> {
             ("eng_reset_tree", VOID, vec![]),
             ("eng_parent", VOID, vec![U64, U64]),
             ("eng_local", VOID, vec![U64, pose]),
+            ("eng_show", VOID, vec![U64, BOOL]),
             ("eng_propagate", VOID, vec![]),
             ("eng_world_pose", PVOID, vec![U64, U8]),
             ("strlen", SIZE, vec![PCHAR]),
@@ -717,7 +744,7 @@ impl Gen<'_> {
             variant: usize::from(bloom) | usize::from(compact) << 1 | usize::from(ui) << 2,
             ui,
         });
-        let (vertex_bytes, index_bytes) = self.engine_meshes();
+        let (vertex_bytes, index_bytes, glyphs) = self.engine_meshes();
         self.engine_cells(plan.indexed, plan.tree.as_ref());
         if let Some(tree) = &plan.tree {
             self.engine_tree(tree);
@@ -770,6 +797,8 @@ impl Gen<'_> {
             ("anchors", self.bool(plan.anchors)),
             ("scene_index", self.bool(plan.indexed)),
             ("ui", self.u32(ui.into())),
+            ("glyphs", address(self, "eng_glyphs")),
+            ("glyph_count", self.u32(glyphs as u64)),
         ];
         if !cells.sets.is_empty() {
             fields.push(("leaf_count", self.u32(leaves as u64)));
@@ -980,7 +1009,12 @@ impl Gen<'_> {
         let Some(engine) = self.module.engine.filter(|_| self.module.engine_graphics) else {
             return 0;
         };
-        let mask = |id: &DeclId| engine.resources.get(id).copied().unwrap_or(0);
+        let mask = |id: &DeclId| {
+            if Some(*id) == engine.visible {
+                return Engine::TREE;
+            }
+            engine.resources.get(id).copied().unwrap_or(0)
+        };
         let flags = match &command.action {
             Action::Spawn { table, pairs, .. } => {
                 let components = self.module.world.tables[*table].signature.iter().map(mask);
@@ -1191,8 +1225,9 @@ impl Gen<'_> {
 
     pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
-        let surfaces =
-            self.module.engine_effects & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES | Engine::CANVAS) != 0;
+        let surfaces = self.module.engine_effects
+            & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES | Engine::CANVAS)
+            != 0;
         let windows = self.get("eng_window_count");
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {
@@ -1205,9 +1240,20 @@ impl Gen<'_> {
                     g.call("eng_reset_tree", &[]);
                     g.engine_invoke(Engine::TOPOLOGY);
                 });
+                let visible = g.module.engine_effects & Engine::VISIBLE != 0;
+                if visible {
+                    // Relinking resets the flags. Read them before poses move.
+                    let toggled = g.dirty_any(32 | u32::from(Engine::VISIBLE_DIRTY));
+                    g.if_(toggled, |g| g.engine_invoke(Engine::VISIBILITY));
+                }
                 let moved = g.dirty_any(16);
-                g.if_(moved, |g| {
-                    g.refresh_local_poses();
+                g.if_(moved, |g| g.refresh_local_poses());
+                let changed = if visible {
+                    g.dirty_any(16 | u32::from(Engine::VISIBLE_DIRTY))
+                } else {
+                    moved
+                };
+                g.if_(changed, |g| {
                     g.call("eng_propagate", &[]);
                 });
             }
@@ -1262,7 +1308,7 @@ impl Gen<'_> {
             g.if_(lighting, |g| {
                 g.call("eng_update_lighting", &[]);
             });
-            g.clear_dirty(446);
+            g.clear_dirty(446 | u32::from(Engine::VISIBLE_DIRTY));
             if surfaces {
                 g.call("eng_sample_surfaces", &[simulation]);
             }

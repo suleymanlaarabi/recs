@@ -1,0 +1,237 @@
+// Contacts of capsules and cylinders with every shape. Each shape is a core
+// (box, point, segment or solid cylinder) grown by a round margin.
+inline fn phyMargin(c: Collider) -> f32 { return if c.flat { 0 } else { c.radius }; }
+
+// Half the length of the shape along the unit vector `n`.
+fn phyReachAlong(p: Proxy, n: Vec3) -> f32 {
+    let shape = spatialShape(p.c);
+    if shape == SHAPE_SPHERE { return p.c.radius; }
+    let v = phyAbs(conj(p.q)*n);
+    if shape == SHAPE_BOX { return dot(v,p.c.half); }
+    if shape == SHAPE_CAPSULE { return v.y*(p.c.half.y-p.c.radius) + p.c.radius; }
+    return v.y*p.c.half.y + p.c.radius*sqrt(max(0,1-v.y*v.y));
+}
+
+// Closest point of the core. Both points are relative to its centre.
+fn phyCoreClosest(p: Proxy, to: Vec3) -> Vec3 {
+    let shape = spatialShape(p.c);
+    if shape == SHAPE_SPHERE { return Vec3 {}; }
+    let h = p.c.half;
+    let v = conj(p.q)*to;
+    if shape == SHAPE_BOX { return p.q*phyClamp(v,h); }
+    if shape == SHAPE_CAPSULE { return p.q*Vec3 {0,clamp(v.y,p.c.radius-h.y,h.y-p.c.radius),0}; }
+    let away = sqrt(v.x*v.x+v.z*v.z);
+    let k = if away > p.c.radius { p.c.radius/away } else { 1 };
+    return p.q*Vec3 {v.x*k,clamp(v.y,-h.y,h.y),v.z*k};
+}
+
+// `n` points from the first shape to the second. The points on both cores are
+// relative to the first centre.
+struct PhySeparation(gap: f32 = -1e20, n: Vec3 = Vec3 {0,1,0}, p: Vec3 = Vec3 {}, q: Vec3 = Vec3 {})
+fn phyTry(s: &mut PhySeparation, a: Proxy, b: Proxy, d: Vec3, axis: Vec3, bias: f32) {
+    let l2 = dot(axis,axis);
+    if l2 < 0.0001 { return; }
+    let along = dot(d,axis);
+    let n = axis*(phySign(along)/sqrt(l2));
+    let gap = dot(d,n)-phyReachAlong(a,n)-phyReachAlong(b,n);
+    if gap > 0 || gap > s.gap+bias { s.gap = gap; s.n = n; }
+}
+fn phySeparate(a: Proxy, b: Proxy) -> PhySeparation {
+    mut s = PhySeparation {};
+    let d = b.p-a.p;
+    let x = spatialShape(a.c);
+    let y = spatialShape(b.c);
+    // Faces first. Later axes must be clearly better, so resting contacts
+    // keep one normal.
+    mut k: u32 = 0;
+    while k < 3 {
+        if x == SHAPE_BOX || (x == SHAPE_CYLINDER && k == 1) { phyTry(&mut s,a,b,d,a.q*phyBasis(k),0.0001); }
+        if y == SHAPE_BOX || (y == SHAPE_CYLINDER && k == 1) { phyTry(&mut s,a,b,d,b.q*phyBasis(k),0.0001); }
+        if s.gap > 0 { return s; }
+        k += 1;
+    }
+    // Alternate projections meet at the closest points of two convex cores.
+    s.q = d;
+    mut turn: u32 = 0;
+    while turn < 16 {
+        let p = phyCoreClosest(a,s.q);
+        let q = d+phyCoreClosest(b,p-d);
+        let moved = q-s.q;
+        s.p = p;
+        s.q = q;
+        turn += 1;
+        if dot(moved,moved) < 1e-10 { break; }
+    }
+    let between = s.q-s.p;
+    if dot(between,between) > 1e-8 {
+        phyTry(&mut s,a,b,d,between*100,0.0005);
+        return s;
+    }
+    // Overlapping cores: edge pairs, then the way out of a round side.
+    let ay = a.q*Vec3 {0,1,0};
+    let by = b.q*Vec3 {0,1,0};
+    if x >= SHAPE_CAPSULE && y >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,cross(ay,by),0.0005); }
+    k = 0;
+    while k < 3 {
+        if y == SHAPE_BOX { phyTry(&mut s,a,b,d,cross(ay,b.q*phyBasis(k)),0.0005); }
+        if x == SHAPE_BOX { phyTry(&mut s,a,b,d,cross(by,a.q*phyBasis(k)),0.0005); }
+        k += 1;
+    }
+    if x >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,d-ay*dot(d,ay),0.0005); }
+    if y >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,d-by*dot(d,by),0.0005); }
+    if s.gap < -1e19 { phyTry(&mut s,a,b,d,Vec3 {0,1,0},0); }
+    return s;
+}
+
+// The part of a core that faces `n`: a point, a segment or a face.
+struct PhyOutline(points: [Vec3; 16] = [Vec3 {}; 16], count: u32 = 0, face: Vec3 = Vec3 {})
+fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
+    mut o = PhyOutline {face: n};
+    let shape = spatialShape(p.c);
+    let local = conj(p.q)*n;
+    let h = p.c.half;
+    if shape == SHAPE_SPHERE { o.points[0] = at; o.count = 1; return o; }
+    if shape == SHAPE_BOX {
+        let axis = phyMajor(local);
+        let z = phyBasis(axis)*phySign(dot(local,phyBasis(axis)));
+        let u = p.q*phyMul(h,phyBasis((axis+1)%3));
+        let v = p.q*phyMul(h,phyBasis((axis+2)%3));
+        let c = at+p.q*phyMul(h,z);
+        o.face = p.q*z;
+        o.points[0] = c-u-v;
+        o.points[1] = c+u-v;
+        o.points[2] = c+u+v;
+        o.points[3] = c-u+v;
+        o.count = 4;
+        return o;
+    }
+    let away = sqrt(local.x*local.x+local.z*local.z);
+    if shape == SHAPE_CYLINDER && abs(local.y) > 0.7071 {
+        // Eight rim points. The first is the deepest once the disc tilts.
+        let u = if away > 0.1 { Vec3 {local.x/away,0,local.z/away} } else { Vec3 {1,0,0} };
+        let v = Vec3 {-u.z,0,u.x};
+        let y = Vec3 {0,h.y*phySign(local.y),0};
+        o.face = p.q*Vec3 {0,phySign(local.y),0};
+        while o.count < 8 {
+            let t = sin_cos(o.count as f32*45deg);
+            o.points[o.count] = at+p.q*(y+(u*t.c+v*t.s)*p.c.radius);
+            o.count += 1;
+        }
+        return o;
+    }
+    let side = if shape == SHAPE_CYLINDER { Vec3 {local.x/away,0,local.z/away}*p.c.radius } else { Vec3 {} };
+    let end = Vec3 {0,if shape == SHAPE_CYLINDER { h.y } else { h.y-p.c.radius },0};
+    // Across the segment, so tilted points keep their own depth.
+    let across = Vec3 {local.x,0,local.z};
+    if away > 0.0001 { o.face = p.q*(across/away); }
+    o.points[0] = at+p.q*(side-end);
+    o.points[1] = at+p.q*(side+end);
+    o.count = 2;
+    return o;
+}
+fn phyTrim(o: &mut PhyOutline, axis: Vec3, bound: f32) {
+    if o.count == 0 { return; }
+    let from = copy(o);
+    // The edge that closes a segment is the segment itself.
+    let closed = from.count > 2;
+    o.count = 0;
+    mut prev = from.points[from.count-1];
+    mut dist = dot(prev,axis)-bound;
+    mut k: u32 = 0;
+    while k < from.count {
+        let p = from.points[k];
+        let next = dot(p,axis)-bound;
+        if (closed || k > 0) && (dist > 0) != (next > 0) && o.count < 16 {
+            o.points[o.count] = prev+(p-prev)*(dist/(dist-next));
+            o.count += 1;
+        }
+        if next <= 0 && o.count < 16 { o.points[o.count] = p; o.count += 1; }
+        prev = p;
+        dist = next;
+        k += 1;
+    }
+}
+
+fn phyConvexPair(m: &mut PhyManifold, i: u32, j: u32) {
+    let a = phyProxy(i);
+    let b = phyProxy(j);
+    let s = phySeparate(a,b);
+    if s.gap > 0 { return; }
+    let pair = phyPair(i,j,a,b);
+    let ra = phyMargin(a.c);
+    let rb = phyMargin(b.c);
+    let first = phyOutline(a,s.n,Vec3 {});
+    let second = phyOutline(b,-s.n,b.p-a.p);
+    // The flattest face that looks along the normal clips the other outline.
+    let flat = first.count >= 3 && abs(dot(first.face,s.n)) > 0.99;
+    let other = second.count >= 3 && abs(dot(second.face,s.n)) > 0.99;
+    let parallel = first.count == 2 && second.count == 2
+        && abs(dot(normalize(first.points[1]-first.points[0]),normalize(second.points[1]-second.points[0]))) > 0.999;
+    if min(first.count,second.count) >= 2 && (flat || other || parallel) {
+        let swap = other && !flat;
+        let base = if swap { copy(second) } else { copy(first) };
+        mut o = if swap { copy(first) } else { copy(second) };
+        let n = if swap { -s.n } else { s.n };
+        let inner = if swap { ra } else { rb };
+        mut centre = Vec3 {};
+        mut k: u32 = 0;
+        while k < base.count { centre += base.points[k]/(base.count as f32); k += 1; }
+        k = 0;
+        while k < base.count {
+            let edge = base.points[(k+1)%base.count]-base.points[k];
+            // A segment ends at its two points.
+            mut side = if base.count == 2 { edge*-1 } else { cross(edge,base.face) };
+            if dot(side,centre-base.points[k]) > 0 { side = side*-1; }
+            side = normalize(side);
+            phyTrim(&mut o,side,dot(side,base.points[k]));
+            k += 1;
+        }
+        let slope = dot(n,base.face);
+        mut depths: [f32; 16] = [0.0; 16];
+        mut count: u32 = 0;
+        mut deepest: u32 = 0;
+        k = 0;
+        while k < o.count {
+            let p = o.points[k];
+            let depth = dot(base.points[0]-p,base.face)/slope + ra + rb;
+            if depth >= -PHY_SLOP {
+                o.points[count] = p;
+                depths[count] = depth;
+                if depth > depths[deepest] { deepest = count; }
+                count += 1;
+            }
+            k += 1;
+        }
+        // Keep the deepest point, then the ones farthest from those kept.
+        k = 0;
+        while k < min(count,4u32) {
+            mut pick = if k == 0 { deepest } else { k };
+            if k > 0 && count > 4 {
+                mut best: f32 = -1;
+                mut candidate = k;
+                while candidate < count {
+                    mut away: f32 = 1e30;
+                    mut kept: u32 = 0;
+                    while kept < k {
+                        let v = o.points[candidate]-o.points[kept];
+                        away = min(away,dot(v,v));
+                        kept += 1;
+                    }
+                    if away > best { best = away; pick = candidate; }
+                    candidate += 1;
+                }
+            }
+            let p = o.points[pick];
+            let depth = depths[pick];
+            o.points[pick] = o.points[k];
+            depths[pick] = depths[k];
+            o.points[k] = p;
+            phyContact(&mut m,pair,s.n,a.p+p+n*(0.5*depth-inner),depth,k == 0);
+            k += 1;
+        }
+        if count > 0 { return; }
+    }
+    // One point halfway between the two surfaces.
+    let point = (s.p+s.n*ra+s.q-s.n*rb)*0.5;
+    phyContact(&mut m,pair,s.n,a.p+point,-s.gap,true);
+}

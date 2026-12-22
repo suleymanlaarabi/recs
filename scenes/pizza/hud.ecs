@@ -58,9 +58,7 @@ screen : Window {
     title: "Forno • Pizza Factory"
     size: {1440,900}
     clear: #81d1f6
-    cam : Camera3d { Walker position: {0,1.71,12} fov_y_degrees: 74
-        KitchenHands {}
-    }
+    (View, player.eye)
     hud : Root {
         background: #00000000 padding: 20
         Row { justify: SpaceBetween align: Center

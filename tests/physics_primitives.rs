@@ -649,3 +649,258 @@ system Draw after Fixed { println("{steps} {time.since(Fixed)}"); }
     let out = stdout(fixture.run(&["run", "game.ecs", "--ticks", "2", "--tick-period", "5500us"]));
     assert_eq!(out, "5 500000ns\n11 0ns\n");
 }
+
+/// Run a scene against the shared libraries. Rows are `name value...`.
+fn physique(name: &str, source: &str, ticks: &str) -> impl Fn(&str) -> Vec<f32> {
+    let fixture = Fixture::new(name);
+    let libs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenes/libs");
+    std::os::unix::fs::symlink(libs, fixture.0.join("libs")).unwrap();
+    fixture.write(
+        "recs.toml",
+        "[dependencies]\nphysique = \"libs/physique/physique.ecs\"\npicking = \"libs/picking/picking.ecs\"\nnavigation = \"libs/navigation/navigation.ecs\"\ninteraction = \"libs/interaction/interaction.ecs\"\n",
+    );
+    fixture.write("game.ecs", source);
+    let text = stdout(fixture.run(&[
+        "run",
+        "game.ecs",
+        "--ticks",
+        ticks,
+        "--tick-period",
+        "16666667ns",
+    ]));
+    move |key| {
+        let row = text
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .unwrap_or_else(|| panic!("no {key} in\n{text}"));
+        row.split(' ').map(|v| v.parse().unwrap()).collect()
+    }
+}
+
+fn near(actual: &[f32], expected: &[f32], tolerance: f32) {
+    assert!(
+        actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() <= tolerance),
+        "{actual:?} is not {expected:?}"
+    );
+}
+
+#[test]
+fn capsules_and_cylinders_stack_and_come_to_rest() {
+    let rows = physique(
+        "shapes",
+        r#"
+use physique;
+struct Tag(n: u32)
+prefab Thing(at: Vec3, rot: Quat = Quat {}, c: Collider, n: u32) : Spatial {
+    Tag: {n}
+    position: at
+    RigidBody: {position: at, rotation: rot}
+    Collider: c
+}
+const LYING = Quat {0,0,0.70710677,0.70710677};
+PhysicsBox(at: {0,-0.5,0}, size: {60,1,60}, kind: BodyType.Static) {}
+Thing(at: {0,1.5,0}, c: capsule(0.3,1.8), n: 0) {}
+Thing(at: {3,1.5,0}, rot: LYING, c: capsule(0.3,1.8), n: 1) {}
+Thing(at: {6,1.5,0}, c: cylinder(0.5,1), n: 2) {}
+Thing(at: {9,1.5,0}, rot: LYING, c: cylinder(0.5,1), n: 3) {}
+Thing(at: {15,0.52,0}, c: cylinder(0.5,1), n: 4) {}
+Thing(at: {15.1,1.55,0}, c: cylinder(0.5,1), n: 5) {}
+Thing(at: {21,0.52,0}, c: cuboid({1,1,1}), n: 6) {}
+Thing(at: {21.1,1.55,0}, c: cylinder(0.4,1), n: 7) {}
+mut tick: u32 = 0;
+system Report after Physics {
+    tick += 1;
+    if tick == 400 {
+        for item: Tag, b: RigidBody { println("{item.n} {b.position.y} {length(b.velocity)+length(b.angular)}"); }
+    }
+}
+"#,
+        "401",
+    );
+    for (n, height) in [0.9, 0.3, 0.5, 0.5, 0.5, 1.5, 0.5, 1.5]
+        .into_iter()
+        .enumerate()
+    {
+        near(&rows(&n.to_string()), &[height, 0.], 0.004);
+    }
+}
+
+#[test]
+fn colliders_filter_attach_and_reach_targets() {
+    let rows = physique(
+        "drive",
+        r#"
+use physique;
+use picking;
+PhysicsBox(at: {0,-0.5,0}, size: {200,1,60}, kind: BodyType.Static) {}
+shelf : PhysicsBox(at: {0,2,0}, size: {2,0.2,2}, kind: BodyType.Static) {}
+box : PhysicsBox(at: {0,2.4,0}, size: {0.5,0.5,0.5}) {}
+ghost : PhysicsBox(at: {0.7,3.6,0.7}, size: {0.4,0.4,0.4}) { mask: 2 }
+rig : Spatial {
+    position: {10,0,0} rotation: {0,90deg,0} scale: 2
+    arm : Solid(size: {1,1,0.2}) { position: {1,0.5,0} }
+}
+cart : Spatial {
+    position: {20,0,0}
+    hull : Solid(size: {1,1,1}, kind: BodyType.Kinematic) { position: {0,0.5,0} }
+}
+pushed : PhysicsBox(at: {22,0.25,0}, size: {0.5,0.5,0.5}) {}
+lift : PhysicsBox(at: {30,5,0}, size: {2,0.2,2}, kind: BodyType.Kinematic) { MoveTo: {position: {30,7,0}} }
+Spatial { Pickable position: {40,1,0} RigidBody: {kind: BodyType.Static, position: {40,1,0}} Collider: capsule(0.5,2) }
+Spatial { Pickable position: {40,1,5} RigidBody: {kind: BodyType.Static, position: {40,1,5}} Collider: cylinder(0.5,2) }
+fn show(name: string, id: entity) {
+    if let &b = id[RigidBody] { println("{name} {b.position.x} {b.position.y} {b.position.z}"); }
+}
+fn ray(name: string, o: Vec3, d: Vec3) {
+    let h = raycast(o,d,100);
+    println("{name} {h.distance} {h.normal.x} {h.normal.y} {h.normal.z}");
+}
+mut tick: u32 = 0;
+system Drive in Physics before StepPhysics {
+    tick += 1;
+    if tick > 60 && tick <= 200 { if let c = cart[Transform3d] { c.position.x += 0.02; } }
+}
+phase Late after Physics
+system Report in Late {
+    if tick == 100 {
+        show("held",box);
+        show("ghost",ghost);
+        show("arm",rig.arm);
+        show("lift",lift);
+        ray("capsule-side",{35,1.2,0.3},{1,0,0});
+        ray("capsule-top",{40,9,0.3},{0,-1,0});
+        ray("cylinder-top",{40.2,9,5.3},{0,-1,0});
+        ray("capsule-miss",{35,2.1,0},{1,0,0});
+        if let c = shelf[Collider] { c.enabled = false; }
+    }
+    if tick == 230 {
+        show("fallen",box);
+        show("cart",cart.hull);
+        show("pushed",pushed);
+        if let w = cart.hull[Transform3d] { println("local {w.position.x} {w.position.y}"); }
+    }
+}
+"#,
+        "231",
+    );
+    near(&rows("held"), &[0., 2.35, 0.], 0.01);
+    assert!(rows("ghost")[1] < -5.);
+    near(&rows("arm"), &[10., 1., -2.], 0.001);
+    near(&rows("lift"), &[30., 7., 0.], 0.001);
+    near(&rows("capsule-side"), &[4.6, -0.8, 0., 0.6], 0.001);
+    near(&rows("capsule-top"), &[7.1, 0., 0.8, 0.6], 0.001);
+    near(&rows("cylinder-top"), &[7., 0., 1., 0.], 0.001);
+    assert_eq!(rows("capsule-miss")[0], 100.);
+    near(&rows("fallen"), &[0., 0.25, 0.], 0.03);
+    near(&rows("cart"), &[22.8, 0.5, 0.], 0.001);
+    assert!(rows("pushed")[0] > 23.5);
+    near(&rows("local"), &[0., 0.5], 0.);
+}
+
+#[test]
+fn characters_climb_ride_jump_and_stop_at_walls() {
+    let rows = physique(
+        "walk",
+        r#"
+use physique;
+PhysicsBox(at: {0,-0.5,0}, size: {200,1,90}, kind: BodyType.Static) {}
+stairs : Character(at: {0,0.9,0}) {}
+for i in 0..5 { PhysicsBox(at: {3+i*0.4,i*0.1+0.1,0}, size: {0.4,0.2*(i+1),2}, kind: BodyType.Static) {} }
+PhysicsBox(at: {7,0.5,0}, size: {4.4,1,2}, kind: BodyType.Static) {}
+wall : Character(at: {0,0.9,30}) {}
+PhysicsBox(at: {3,2,30}, size: {0.05,4,8}, kind: BodyType.Static) {}
+steep : Character(at: {0,0.9,20}) {}
+PhysicsBox(at: {5,0,20}, size: {6,1,2}, kind: BodyType.Static) { orientation: {0,0,0.5,0.8660254} }
+jumper : Character(at: {0,0.9,-10}) {}
+rider : Character(at: {0,1.1,-20}) {}
+PhysicsBox(at: {0,0.1,-20}, size: {3,0.2,3}, kind: BodyType.Kinematic) { linear_velocity: {1,0,0} }
+fn walk(id: entity, v: Vec3) { if let c = id[CharacterController] { c.walk = v; } }
+fn show(name: string, id: entity) {
+    if let &b, &c = id[RigidBody, CharacterController] {
+        println("{name} {b.position.x} {b.position.y-0.9} {if c.grounded { 1 } else { 0 }}");
+    }
+}
+mut tick: u32 = 0;
+system Drive in Physics before StepPhysics {
+    tick += 1;
+    walk(stairs,{4,0,0});
+    walk(wall,{30,0,0});
+    walk(steep,{2,0,0});
+    if tick == 30 { if let c = jumper[CharacterController] { c.jump = 6; } }
+}
+phase Late after Physics
+system Report in Late {
+    if tick == 50 { show("air",jumper); }
+    if tick == 100 { show("stairs",stairs); }
+    if tick == 120 { show("landed",jumper); }
+    if tick == 200 { show("wall",wall); show("steep",steep); show("rider",rider); }
+}
+"#,
+        "201",
+    );
+    let air = rows("air");
+    assert!(air[1] > 1. && air[2] == 0.);
+    near(&rows("landed"), &[0., 0., 1.], 0.001);
+    near(&rows("stairs"), &[6.667, 1., 1.], 0.01);
+    near(&rows("wall"), &[2.675, 0., 1.], 0.01);
+    assert!(rows("steep")[0] < 5. && rows("steep")[1] < 0.1);
+    near(&rows("rider"), &[3.3, 0.2, 1.], 0.05);
+}
+
+#[test]
+fn navigators_follow_areas_and_views_focus_the_aligned_item() {
+    let rows = physique(
+        "navigation",
+        r#"
+use engine;
+use navigation;
+use interaction;
+// An L shape: the straight line to the goal leaves both areas.
+Spatial {
+    position: {100,0,0}
+    Spatial { NavArea: {{10,2}} position: {5,0,0} }
+    Spatial { NavArea: {{2,10}} position: {9,0,5} }
+    guided : Spatial { Navigator: {goal: {9,9}, speed: 5} }
+    direct : Spatial { Navigator: {goal: {9,9}, speed: 5, layers: 0} }
+}
+eye : Camera3d { FirstPerson }
+ahead : Spatial { Interactable: {range: 3} position: {0.2,0,-2} }
+Spatial { Interactable: {range: 3} position: {1,0,-1.5} }
+Spatial { Interactable: {range: 3} position: {0,0,2} }
+behind : Spatial { Interactable: {range: 6, enabled: false} position: {0,0,-1} }
+mut tick: u32 = 0;
+mut outside: u32 = 0;
+system Report after Navigate after FocusInteraction {
+    tick += 1;
+    if let t = guided[Transform3d] {
+        if t.position.z > 1.001 && t.position.x < 7.999 { outside += 1; }
+    }
+    if tick == 3 { println("ahead {if focus == ahead { 1 } else { 0 }}"); }
+    if tick == 4 { if let look = eye[FirstPerson] { look.yaw = 1.5707964; } }
+    if tick == 8 { println("none {if focus == nobody { 1 } else { 0 }}"); }
+    if tick == 300 {
+        if let &n, &t = guided[Navigator, Transform3d] {
+            println("guided {t.position.x} {t.position.z} {n.walked} {outside}");
+        }
+        if let &n, &t = direct[Navigator, Transform3d] {
+            println("direct {t.position.x} {t.position.z} {n.walked}");
+        }
+    }
+}
+"#,
+        "301",
+    );
+    near(&rows("ahead"), &[1.], 0.);
+    near(&rows("none"), &[1.], 0.);
+    let guided = rows("guided");
+    near(&guided[..2], &[9., 9.], 0.001);
+    assert!(
+        guided[2] > 13. && guided[2] < 18.1 && guided[3] == 0.,
+        "{guided:?}"
+    );
+    near(&rows("direct"), &[9., 9., 12.728], 0.01);
+}

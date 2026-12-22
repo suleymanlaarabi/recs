@@ -301,6 +301,10 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<T
         let location = world.location(id);
         nodes[index].moving = tables.is_none_or(|(_, mask)| mask[location.table]);
         nodes[index].writable = nodes[index].moving;
+        // Hiding a branch reaches descendants through the same records.
+        nodes[index].moving |= engine
+            .visible
+            .is_some_and(|id| world.tables[location.table].contains(id));
         if let Some(column) = world.tables[location.table].column(transform) {
             nodes[index].local = Pose::read(
                 module.constants,

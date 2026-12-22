@@ -1,98 +1,54 @@
-// Planar controller. All blockers span the same height, so the sphere slides
-// along walls without stairs, tipping or contact with decorative floor tiles.
-tag PlayerBody()
-Spatial {
-    PlayerBody
-    position: {0,1,12}
-    RigidBody: {position: {0,1,12}, gravity_scale: 0}
-    Collider: {half: {0.33,0.33,0.33}, radius: 0.33, friction: 0}
-}
-prefab Solid(x: f32, z: f32, width: f32, depth: f32) : Spatial {
-    RigidBody: {kind: BodyType.Static, position: {x,1,z}}
-    Collider: {half: {width*0.5,2,depth*0.5}}
-}
-tag MovingObstacle()
-prefab MovingSolid(width: f32, depth: f32) : Spatial {
-    MovingObstacle
-    RigidBody: {kind: BodyType.Kinematic, gravity_scale: 0}
-    Collider: {half: {width*0.5,1,depth*0.5}, friction: 0}
-}
-// Kinematic bodies follow their pose. Their velocity is the motion that reaches
-// it, so dynamic bodies are pushed rather than overlapped. A body returning from
-// the parking height starts with no velocity instead of a one-frame jump.
-inline fn followBody(r: &mut RigidBody, to: Vec3, dt: f32) {
-    let parked = r.position.y < 0 || to.y < 0;
-    r.velocity = if parked { Vec3 {} } else { (to - r.position) / dt };
-    r.position = to;
-}
-// Only nearby props need a physics proxy. The radius includes over half a second
-// of closing speed even when sprinting. Far proxies park below the floor.
-inline const fn proxy(p: Vec2, eye: Vec2) -> Vec3 {
-    let v = p-eye;
-    return if dot(v,v) < 144 { from_xz(p,1) } else { Vec3 {0,-30,0} };
-}
-system TrafficBodies after Commute after Promenade after Walk {
-    let dt = max(time.delta.seconds() as f32, 0.0001);
-    for w: Walker {
-        for MovingObstacle, &mut r: RigidBody, parent: Transform3d of ChildOf {
-            followBody(&mut r,proxy(to_xz(parent.position),w.pos),dt);
-        }
+// The player walks on one floor. Blockers span more than a step, so nothing
+// low or decorative takes part.
+player : Character(at: {0,0.9,12}, radius: 0.33) {
+    eye : Camera3d { Walker FirstPerson: {pitch: -0.16, turn: 2, limit: 1.45}
+        position: {0,0.81,0} fov_y_degrees: 74
+        KitchenHands {}
     }
 }
-tag GuestBody()
-system GuestBodies after Visit {
-    let dt = max(time.delta.seconds() as f32, 0.0001);
-    for w: Walker {
-        for GuestBody, &mut r: RigidBody, g: Guest of ChildOf {
-            let next = if g.trip == Trip.Home { Vec3 {0,-30,0} } else { proxy(g.pos+Vec2 {g.origin,0},w.pos) };
-            followBody(&mut r,next,dt);
-        }
-    }
+floor : Solid(size: {180,1,120}) { position: {0,-0.5,0} }
+prefab Blocker(x: f32, z: f32, width: f32, depth: f32) : Solid(size: Vec3 {width,4,depth}) { position: {x,1,z} }
+prefab MovingBlocker(width: f32, depth: f32) : Solid(size: Vec3 {width,2,depth}, kind: BodyType.Kinematic) {
+    position: {0,1,0}
 }
-struct Fixture(point: Vec2, minimum: i32, maximum: i32)
-prefab FixtureBox(x: f32, z: f32, width: f32, depth: f32, first: i32 = 0, last: i32 = 7) : Spatial {
-    Fixture: {{x,z},first,last}
-    RigidBody: {kind: BodyType.Static, position: {0,-20,0}}
-    Collider: {half: {width*0.5,2,depth*0.5}}
+struct Fixture(minimum: i32, maximum: i32)
+prefab FixtureBox(x: f32, z: f32, width: f32, depth: f32, first: i32 = 0, last: i32 = 7)
+    : Blocker(x: x, z: z, width: width, depth: depth) {
+    Fixture: {first,last}
+    enabled: false
 }
-// Fixtures change state only when a tier changes, so moving them between a
-// parked height and the floor costs nothing per frame.
 system FitShop after Shop {
-    for f: Fixture, &mut body: RigidBody, b: Branch of ChildOf {
-        let active = b.tier >= f.minimum && b.tier < f.maximum;
-        let y: f32 = if active { 1 } else { -20 };
-        if body.position.y != y {
-            body.position = Vec3 {f.point.x+(b.number-1) as f32*32,y,f.point.y};
-        }
+    for f: Fixture, &mut c: Collider, b: Branch of ChildOf {
+        c.enabled = b.tier >= f.minimum && b.tier < f.maximum;
     }
 }
 
 for s in [-1,1] {
-    Solid(x: s*56, z: 0, width: 0.5, depth: 92) {}
-    Solid(x: 0, z: s*45.5, width: 113, depth: 0.5) {}
-    Solid(x: s*64, z: 0, width: 8.6, depth: 8.6) {}
-    Solid(x: s*64, z: 9.8, width: 9.4, depth: 9.4) {}
+    Blocker(x: s*56, z: 0, width: 0.5, depth: 92) {}
+    Blocker(x: 0, z: s*45.5, width: 113, depth: 0.5) {}
+    Blocker(x: s*64, z: 0, width: 8.6, depth: 8.6) {}
+    Blocker(x: s*64, z: 9.8, width: 9.4, depth: 9.4) {}
     for x in [-64,-32,0,32,64] {
-        Solid(x: x-5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
-        Solid(x: x+5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
-        Solid(x: x+5.25,z: s*32+5.25,width: 9.35,depth: 9.35) {}
-        Solid(x: x-5,z: s*32+6,width: 0.56,depth: 0.56) {}
-        Solid(x: x-5,z: s*32+8,width: 1.91,depth: 0.56) {}
-        Solid(x: x+3,z: s*32+12.48,width: 2,depth: 1) {}
-        Solid(x: x-2,z: s*32-12.48,width: 2,depth: 1) {}
-        Solid(x: x-12.48,z: s*32-4,width: 1,depth: 2) {}
-        Solid(x: x-8.8,z: s*32+12.86,width: 0.38,depth: 0.38) {}
-        Solid(x: x+s*4,z: 17.4,width: 3.07,depth: 1.36) {}
+        Blocker(x: x-5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
+        Blocker(x: x+5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
+        Blocker(x: x+5.25,z: s*32+5.25,width: 9.35,depth: 9.35) {}
+        Blocker(x: x-5,z: s*32+6,width: 0.56,depth: 0.56) {}
+        Blocker(x: x-5,z: s*32+8,width: 1.91,depth: 0.56) {}
+        Blocker(x: x+3,z: s*32+12.48,width: 2,depth: 1) {}
+        Blocker(x: x-2,z: s*32-12.48,width: 2,depth: 1) {}
+        Blocker(x: x-12.48,z: s*32-4,width: 1,depth: 2) {}
+        Blocker(x: x-8.8,z: s*32+12.86,width: 0.38,depth: 0.38) {}
+        Blocker(x: x+s*4,z: 17.4,width: 3.07,depth: 1.36) {}
     }
     for x in [-32,0,32] {
-        Solid(x: x+s*4.85,z: 7.44,width: 3.16,depth: 1.14) {}
-        Solid(x: x+s*7.9,z: 7.57,width: 1.91,depth: 0.54) {}
-        Solid(x: x+s*13.4,z: 0,width: 0.6,depth: 0.6) {}
-        Solid(x: x+s*13.4,z: -4,width: 2,depth: 1) {}
-        Solid(x: x+s*13.4,z: -2.5,width: 1.91,depth: 0.54) {}
-        Solid(x: x+s*13.4,z: 6,width: 0.28,depth: 0.28) {}
-        Solid(x: x+s*13.4,z: 9.8,width: 0.44,depth: 0.44) {}
+        Blocker(x: x+s*4.85,z: 7.44,width: 3.16,depth: 1.14) {}
+        Blocker(x: x+s*7.9,z: 7.57,width: 1.91,depth: 0.54) {}
+        Blocker(x: x+s*13.4,z: 0,width: 0.6,depth: 0.6) {}
+        Blocker(x: x+s*13.4,z: -4,width: 2,depth: 1) {}
+        Blocker(x: x+s*13.4,z: -2.5,width: 1.91,depth: 0.54) {}
+        Blocker(x: x+s*13.4,z: 6,width: 0.28,depth: 0.28) {}
+        Blocker(x: x+s*13.4,z: 9.8,width: 0.44,depth: 0.44) {}
     }
 }
-Spatial { RigidBody: {kind: BodyType.Static, position: {-16,1,2}} Collider: {half: {2.42,2.42,2.42}, radius: 2.42} }
-for z in [-5,0,5] { Solid(x: 16.8,z: z,width: 1.4,depth: 3.96) {} }
+basin : Spatial { position: {-16,1,2} Attached RigidBody: {kind: BodyType.Static} Collider: cylinder(2.42,4) }
+for z in [-5,0,5] { Blocker(x: 16.8,z: z,width: 1.4,depth: 3.96) {} }

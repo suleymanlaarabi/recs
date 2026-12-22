@@ -1,5 +1,9 @@
 use ui;
 use physique;
+use first_person;
+use characters;
+use navigation;
+use interaction;
 use "./interior.ecs";
 use "./collision.ecs";
 use "./service.ecs";
@@ -26,11 +30,13 @@ struct Branch(number: i32, tier: i32 = -1, staff: bool = false, open: bool = fal
               loaded: duration = 0ns, chain: i32 = 0, automatic: bool = false,
               taken: i32 = 0, premium: i32 = 0,
               eatenOne: duration = 0ns, eatenTwo: duration = 0ns,
-              worker: Vec2 = Vec2 {6.81,2.52}, workerYaw: f32 = 0,
+              post: Vec2 = Vec2 {6.81,2.52}, atPost: bool = false,
               dishOne: Recipe = Recipe.Classic, dishTwo: Recipe = Recipe.Classic)
-struct Walker(pos: Vec2 = Vec2 {0, 12}, yaw: f32 = 0, pitch: f32 = -0.16)
+struct Walker(pos: Vec2 = Vec2 {0, 12}, yaw: f32 = 0)
 struct SwitchPad(index: i32)
+// Children stand while the shop tier is in the range.
 struct Extension(minimum: i32, maximum: i32 = 7)
+tag Lot()
 tag Manager()
 event Delivery(store: i32, quality: i32, bonus: i32)
 event Franchise()
@@ -55,51 +61,33 @@ sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: tr
 inline const fn padPoint(index: i32) -> Vec2 {
     return Vec2 {-9.6 + index as f32 * 1.32,-1.15};
 }
-system Walk for (w: Walker) {
-    let dt = min(0.12, time.delta.seconds() as f32);
-    let input = window_input(screen);
-    if input.focused && mouse_down(screen,MouseButton.Left) && !mouse_pressed(screen,MouseButton.Left) {
-        w.yaw -= input.dx * 0.005;
-        w.pitch -= input.dy * 0.005;
-    }
-    if key_down(Key.Left) { w.yaw += dt*2; }
-    if key_down(Key.Right) { w.yaw -= dt*2; }
-    if key_down(Key.Up) { w.pitch += dt*1.5; }
-    if key_down(Key.Down) { w.pitch -= dt*1.5; }
-    w.pitch = clamp(w.pitch,-1.45,1.45);
-    w.yaw = wrap_angle(w.yaw);
-    facing = w.yaw;
-    mut dir = Vec3 {};
-    if key_down(Key.W) || key_down(Key.Z) { dir.z -= 1; }
-    if key_down(Key.S) { dir.z += 1; }
-    if key_down(Key.A) || key_down(Key.Q) { dir.x -= 1; }
-    if key_down(Key.D) { dir.x += 1; }
-    for PlayerBody, &mut body: RigidBody {
-        w.pos = to_xz(body.position);
+system Walk for (w: Walker, look: FirstPerson) after LookAround {
+    if let &at, &mut c = player[Transform3d, CharacterController] {
+        w.pos = to_xz(at.position);
+        w.yaw = look.yaw;
+        facing = look.yaw;
         let speed: f32 = if key_down(Key.LeftShift) && holding < 0 { 7.8 } else { 4.6 };
-        body.velocity = if dot(dir,dir) > 0 { rotation_y(w.yaw)*normalize(dir)*speed } else { Vec3 {} };
+        c.walk = rotation_y(look.yaw)*walk_input()*speed;
     }
 }
-// Keep simulation on the solid body. Render from the physics library's
-// interpolated pose so the view is continuous between fixed steps.
-system Viewpoint for (w: Walker, t: Transform3d) after Physics after PresentPhysics {
-    for PlayerBody, pose: Transform3d { t.position = from_xz(to_xz(pose.position),1.71); }
-    t.rotation = rotation_euler(w.pitch,w.yaw,0);
+on Interact(e) as BuyLot after Walk before Shop {
+    if let lot = e.target[Lot] {
+        for &mut b: Branch, t: Transform3d {
+            if b.number != nearby.number || b.tier >= 0 || cash < landCost || holding >= 0 { continue; }
+            cash -= landCost;
+            owned += 1;
+            b.tier = 0;
+            b.founded = time.elapsed;
+            emit Built(t.position + Vec3 {0,0,6});
+        }
+    }
 }
 system Shop after Walk {
     for w: Walker {
         for &mut b: Branch, t: Transform3d {
             let local = w.pos - to_xz(t.position);
             let here = abs(local.x) < 11.7 && local.y <= 6.6 && local.y >= -7;
-            if b.tier < 0 {
-                if distance(local,Vec2 {0,6}) < 1.55 && key_pressed(Key.E) && cash >= landCost && holding < 0 {
-                    cash -= landCost;
-                    owned += 1;
-                    b.tier = 0;
-                    b.founded = time.elapsed;
-                    emit Built(t.position + Vec3 {0,0,6});
-                }
-            } else if here {
+            if b.tier >= 0 && here {
                 if !b.staff && b.tier >= 4 && key_pressed(Key.H) && cash >= WAGE {
                     b.staff = true;
                     cash -= WAGE;

@@ -1,0 +1,101 @@
+use engine;
+
+// A flat rectangle that can be crossed in a straight line, on the XZ plane of
+// its parent. Areas that overlap connect. `layer` separates kinds of walkers.
+struct NavArea(size: Vec2, layer: u32 = 1)
+
+// Walks its entity toward `goal` through the areas of the same parent. Outside
+// every area, or without a shared layer, it walks straight. `yaw` turns +Z
+// along the way and can be written at rest. `walked` counts metres.
+struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1, yaw: f32 = 0,
+                 walked: f32 = 0, arrived: bool = false, next: Vec2 = Vec2 {}, planned: Vec2 = Vec2 {1e30, 0})
+
+struct NavRect(lo: Vec2, hi: Vec2, cost: f32 = 1e30, at: Vec2 = Vec2 {}, first: Vec2 = Vec2 {}, done: bool = false)
+mut navRects: Buffer<NavRect> = [];
+
+inline const fn navInside(r: NavRect, p: Vec2) -> bool {
+    return p.x >= r.lo.x && p.x <= r.hi.x && p.y >= r.lo.y && p.y <= r.hi.y;
+}
+// The next corner of the shortest route from area to area.
+fn navPlan(id: entity, layers: u32, from: Vec2, goal: Vec2) -> Vec2 {
+    let parent = pose_parent(id);
+    navRects.clear();
+    mut reached = false;
+    for area_id: entity, area: NavArea, t: Transform3d {
+        if (area.layer & layers) == 0 || pose_parent(area_id) != parent { continue; }
+        let c = to_xz(t.position);
+        mut r = NavRect {c - area.size*0.5, c + area.size*0.5};
+        if navInside(r, from) {
+            if navInside(r, goal) { return goal; }
+            r.cost = 0;
+            r.at = from;
+        }
+        if navInside(r, goal) { reached = true; }
+        navRects.push(r);
+    }
+    if !reached { return goal; }
+    while true {
+        mut k: u32 = 0;
+        mut near: u32 = 4294967295;
+        mut cost: f32 = 1e30;
+        while k < navRects.count {
+            if !navRects[k].done && navRects[k].cost < cost { near = k; cost = navRects[k].cost; }
+            k += 1;
+        }
+        if near == 4294967295 { return goal; }
+        navRects[near].done = true;
+        let r = navRects[near];
+        if navInside(r, goal) { return r.first; }
+        k = 0;
+        while k < navRects.count {
+            let o = navRects[k];
+            // Cross the overlap at its closest point.
+            let lo = Vec2 {max(r.lo.x, o.lo.x), max(r.lo.y, o.lo.y)};
+            let hi = Vec2 {min(r.hi.x, o.hi.x), min(r.hi.y, o.hi.y)};
+            if !o.done && lo.x <= hi.x && lo.y <= hi.y {
+                let p = Vec2 {clamp(r.at.x, lo.x, hi.x), clamp(r.at.y, lo.y, hi.y)};
+                let total = cost + distance(r.at, p) + 0.001;
+                if total < o.cost {
+                    navRects[k].cost = total;
+                    navRects[k].at = p;
+                    navRects[k].first = if cost == 0 { p } else { r.first };
+                }
+            }
+            k += 1;
+        }
+    }
+    return goal;
+}
+
+// Routes are computed when the goal changes and at each corner.
+query Navigators(id: entity, n: Navigator, t: Transform3d)
+system Navigate {
+    let dt = min(0.1, time.delta.seconds() as f32);
+    for id, &mut n, t in Navigators {
+        let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y;
+        if n.arrived && !moved { continue; }
+        let at = to_xz(t.position);
+        if moved || distance(at, n.next) < 0.001 {
+            let next = navPlan(id, n.layers, at, n.goal);
+            n.next = next;
+            n.planned = copy(n.goal);
+        }
+        n.arrived = distance(at, n.goal) < 0.001;
+    }
+    for _, &mut n, &mut t in Navigators {
+        if !n.arrived {
+            let at = to_xz(t.position);
+            let d = n.next - at;
+            let left = length(d);
+            let step = min(left, n.speed*dt);
+            if step > 0 {
+                let to = if step == left { copy(n.next) } else { at + d*(step/left) };
+                t.position = from_xz(to, t.position.y);
+                n.walked += step;
+                n.yaw = heading(d);
+            }
+        }
+        let q = rotation_y(n.yaw);
+        if t.rotation.y != q.y || t.rotation.w != q.w { t.rotation = q; }
+    }
+}

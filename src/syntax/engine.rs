@@ -93,8 +93,10 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_particles",
         "__engine_trail",
         "__engine_mesh",
+        "__engine_text",
         "__engine_parent",
         "__engine_local",
+        "__engine_show",
         "__engine_tint",
         "__engine_glow",
         "__engine_light",
@@ -148,6 +150,8 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "color", "lifetime", "rise", "drift_x", "drift_z", "spread", "size", "end_size",
             "opacity", "duty",
         ]
+    } else if is("Text3d") {
+        &["value", "size", "depth", "color", "align", "spacing"]
     } else if is("Trail") {
         &["color", "lifetime", "spacing", "width", "end_width", "foam"]
     } else if is("Camera3d") {

@@ -1,3 +1,7 @@
 [dependencies]
 physique = "scenes/libs/physique/physique.ecs"
 picking = "scenes/libs/picking/picking.ecs"
+characters = "scenes/libs/characters/characters.ecs"
+first_person = "scenes/libs/first_person/first_person.ecs"
+interaction = "scenes/libs/interaction/interaction.ecs"
+navigation = "scenes/libs/navigation/navigation.ecs"

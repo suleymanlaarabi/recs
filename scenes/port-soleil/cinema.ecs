@@ -1,4 +1,5 @@
 use ui;
+use first_person;
 use "./coast.ecs";
 
 // The projector sees a miniature set on layer 2. One film serves every screen.
@@ -6,8 +7,7 @@ mut film_playing = true;
 mut film_time: f32 = 0;
 mut beach_view = false;
 mut return_pose = Transform3d {};
-mut return_yaw: f32 = 0;
-mut return_pitch: f32 = 0;
+mut return_look = FirstPerson {};
 
 const BEACH_ORIGIN = Vec3 {-195, 0, 160};
 const BEACH_YAW: f32 = -90deg;
@@ -18,22 +18,19 @@ system CinemaShortcut before Fly {
     if key_pressed(screen, 6u16) { emit VisitCinema(); }
 }
 on VisitCinema as SeatViewer before Fly {
-    if let pose = camera[Transform3d] {
-        camera_drag = false;
+    if let pose, look = camera[Transform3d, FirstPerson] {
         settings_open = false;
         if beach_view {
             pose.position = return_pose.position;
             pose.rotation = return_pose.rotation;
-            yaw = return_yaw;
-            pitch = return_pitch;
+            look = copy(return_look);
+            look.enabled = false;
         } else {
             return_pose = copy(pose);
-            return_yaw = yaw;
-            return_pitch = pitch;
-            yaw = BEACH_YAW + 180deg;
-            pitch = -5deg;
+            return_look = copy(look);
+            look = FirstPerson {yaw: BEACH_YAW + 180deg, pitch: -5deg, enabled: false};
             pose.position = (BEACH_ORIGIN + rotation_y(BEACH_YAW) * Vec3 {0, 5.8, -9}) * CITY_SCALE;
-            pose.rotation = rotation_euler(pitch,yaw,0);
+            pose.rotation = rotation_euler(look.pitch,look.yaw,0);
         }
         beach_view = !beach_view;
     }

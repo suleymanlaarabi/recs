@@ -12,7 +12,7 @@ enum { ENG_LODS = 4 };
 
 typedef struct { uint8_t r, g, b; } eng_color;
 typedef struct { eng_color color; float intensity; } eng_bloom;
-enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4 };
+enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128 };
 typedef struct { float fov, near, far; } eng_lens;
 typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
 typedef struct { bool focused; float x, y, dx, dy; } eng_input;
@@ -38,6 +38,8 @@ typedef struct {
 #if ENG_COMPACT
     uint8_t layout;
 #endif
+    // Bit 0: the entity hides its branch. Bit 1: it or an ancestor does.
+    uint8_t hidden;
 } eng_motion;
 #if ENG_COMPACT
 _Static_assert(sizeof(eng_pose) == 40 && offsetof(eng_pose, scale) == 28 &&
@@ -103,6 +105,10 @@ typedef struct {
 } eng_set;
 typedef struct { uint32_t first, count; } eng_range;
 
+// Metrics are in line heights from the baseline. Mesh zero draws nothing.
+typedef struct { uint32_t code, mesh; float advance, x, y, width, height; } eng_glyph;
+_Static_assert(sizeof(eng_glyph) == 28, "glyph layout");
+
 // Compile-time data of one program. Counts are zero for unused parts.
 typedef struct {
     const char *vertices, *indices;
@@ -127,10 +133,13 @@ typedef struct {
     uint8_t effects, input;
     bool hierarchy, anchors, scene_index;
     uint32_t ui;
+    // The characters Text3d can draw, by ascending code.
+    const eng_glyph *glyphs;
+    uint32_t glyph_count;
 } eng_program;
 
 // The program object builds these tables with the same layouts.
-_Static_assert(sizeof(eng_program) == 160 && offsetof(eng_program, stop) == 136
+_Static_assert(sizeof(eng_program) == 176 && offsetof(eng_program, stop) == 136
                && offsetof(eng_program, ui) == 152, "program layout");
 _Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
                && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
@@ -169,6 +178,9 @@ typedef struct {
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
 ENG_API void eng_begin_meshes(void);
 ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
+ENG_API void eng_add_text(uint64_t id, const eng_pose *transform, const char *text, size_t length, float size,
+                          float depth, eng_color color, uint8_t align, float spacing, uint64_t layers,
+                          eng_bloom bloom, bool casts);
 // Patch the instances whose world pose changed since the last mesh pass.
 // False when only a full pass can apply the changes.
 ENG_API bool eng_patch_meshes(void);
@@ -197,5 +209,6 @@ ENG_API void eng_update_lighting(void);
 ENG_API void eng_reset_tree(void);
 ENG_API void eng_parent(uint64_t id, uint64_t parent);
 ENG_API void eng_local(uint64_t id, eng_pose pose);
+ENG_API void eng_show(uint64_t id, bool shown);
 ENG_API void eng_propagate(void);
 ENG_API const eng_pose *eng_world_pose(uint64_t id, uint8_t consumer);

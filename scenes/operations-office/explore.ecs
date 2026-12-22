@@ -1,8 +1,6 @@
 const WALK = "WASD    Walk      Shift    Sprint      Esc    Cursor";
 mut hint = WALK;
 mut captured = true;
-mut yaw: f32 = -25deg;
-mut pitch: f32 = -12deg;
 mut seated = false;
 mut saved = Transform3d {};
 
@@ -66,8 +64,8 @@ fn walk(p: Vec3, delta: Vec3) -> Vec3 {
     }
     return Vec3 {x,p.y,z};
 }
-system Explore {
-    if let t, lens = office.eye[Transform3d,Camera3d] {
+system Explore after LookAround {
+    if let t, lens, look = office.eye[Transform3d,Camera3d,FirstPerson] {
         let input = window_input(office);
         let click = mouse_pressed(office,MouseButton.Left);
         if key_pressed(office,Key.Escape) {
@@ -84,19 +82,16 @@ system Explore {
             if !captured {
                 if mouse_pressed(office,MouseButton.Right) { captured = true; released = true; hint = WALK; }
             } else {
-                yaw -= input.dx * 0.0026;
-                pitch = clamp(pitch - input.dy * 0.0026,-1.47,1.47);
-                t.rotation = rotation_euler(pitch,yaw,0);
-                let v = Vec3 {held(Key.D)-held(Key.A),0,held(Key.S)-held(Key.W)};
+                let v = walk_input();
                 if dot(v,v) > 0 {
                     let speed = 2.8 + 2.4 * held(Key.LeftShift);
                     let step = min(time.delta.seconds() as f32,0.14)*speed;
-                    t.position = walk(t.position,rotation_y(yaw)*normalize(v)*step);
+                    t.position = walk(t.position,rotation_y(look.yaw)*v*step);
                 }
                 mut best: f32 = 2.35;
                 mut target = Transform3d {};
                 mut number: u32 = 0;
-                let forward = rotation_y(yaw)*Vec3 {0,0,-1};
+                let forward = rotation_y(look.yaw)*Vec3 {0,0,-1};
                 let feet = Vec3 {t.position.x,0,t.position.z};
                 for s: Transform3d, w: Worker {
 
@@ -129,5 +124,6 @@ system Explore {
             }
         }
     }
+    if let look = office.eye[FirstPerson] { look.enabled = captured; }
     if let window = office[Window] { window.relative_mouse = captured; }
 }

@@ -175,7 +175,11 @@ static uint64_t eng_local_version;
 static bool eng_local_changed;
 // Where the last full mesh pass placed each entity's instance and shadow
 // caster. A reference from an older pass is stale.
-typedef struct { uint32_t instance, caster, pass; } eng_instance_ref;
+// Text owns consecutive rows, one per glyph, placed by `eng_glyph_rows`.
+typedef struct { uint32_t instance, caster, pass, glyphs, count; } eng_instance_ref;
+typedef struct { eng_vec position, scale; } eng_glyph_row;
+static eng_glyph_row *eng_glyph_rows;
+static size_t eng_glyph_row_count, eng_glyph_row_capacity;
 static eng_instance_ref *eng_refs;
 static size_t eng_ref_capacity;
 static uint32_t eng_mesh_pass;
@@ -296,8 +300,11 @@ ENG_API void eng_canvas(uint64_t id, uint32_t width, uint32_t height, uint64_t r
 #endif
 }
 
+static inline bool eng_hidden(uint64_t id);
+
 ENG_API void eng_display(uint64_t id, eng_pose pose, uint64_t camera, uint8_t face, bool interactive, uint64_t layers)
 {
+    if (eng_hidden(id)) return;
     eng_panels = eng_reserve(eng_panels,&eng_panel_capacity,eng_panel_count+1,sizeof(*eng_panels));
     eng_panels[eng_panel_count++] = (eng_panel){id,camera,layers,pose,face,interactive};
     eng_interactive |= interactive;
@@ -328,6 +335,7 @@ ENG_API void eng_start(bool finite)
     eng_dirty |= 512u;
 #endif
     eng_dirty |= (ENG_HIERARCHY && !eng_scene.node_count ? 63u : 15u) | 256u;
+    if (ENG_EFFECTS & ENG_VISIBLE) eng_dirty |= 4096u;
     if (ENG_HIERARCHY) {
     if (eng_scene.node_count) {
         eng_nodes = eng_scene.nodes;
@@ -774,6 +782,14 @@ static eng_pose eng_read_local(const eng_motion *node)
 }
 #endif
 
+static void eng_queue_branch(eng_motion *node, uint32_t slot)
+{
+    if (node->queued) return;
+    node->queued = true;
+    eng_updates = eng_reserve(eng_updates, &eng_update_capacity, eng_update_count + 1, sizeof(*eng_updates));
+    eng_updates[eng_update_count++] = slot;
+}
+
 ENG_API void eng_local(uint64_t id, eng_pose pose)
 {
     const uint32_t slot = (uint32_t)id;
@@ -788,10 +804,31 @@ ENG_API void eng_local(uint64_t id, eng_pose pose)
         return;
     node->local = pose;
 #endif
-    if (node->queued) return;
-    node->queued = true;
-    eng_updates = eng_reserve(eng_updates, &eng_update_capacity, eng_update_count + 1, sizeof(*eng_updates));
-    eng_updates[eng_update_count++] = slot;
+    eng_queue_branch(node, slot);
+}
+
+ENG_API void eng_show(uint64_t id, bool shown)
+{
+    const uint32_t slot = (uint32_t)id;
+    eng_motion *node = eng_node_at(slot);
+    if (!node || (node->hidden & 1) == !shown) return;
+    node->hidden ^= 1;
+    eng_queue_branch(node, slot);
+}
+
+static inline bool eng_hidden(uint64_t id)
+{
+    if (!(ENG_EFFECTS & ENG_VISIBLE)) return false;
+    const eng_motion *node = eng_motion_at((uint32_t)id);
+    return node && node->hidden & 2;
+}
+
+// Hidden geometry keeps its packed row and draws nothing.
+static inline eng_pose eng_drawn_pose(uint32_t slot)
+{
+    eng_pose pose = eng_nodes[slot].world;
+    if (eng_hidden(slot)) pose.scale = (eng_vec){0, 0, 0};
+    return pose;
 }
 
 static void eng_stale_views(void);
@@ -859,7 +896,7 @@ ENG_API void eng_bind_anchors(void)
         eng_anchor_items = calloc(eng_scene.route_count, sizeof(*eng_anchor_items));
         if (!eng_anchor_items) eng_error("cannot allocate engine storage");
         for (uint32_t i = 0; i < eng_scene.route_count; ++i)
-            eng_place_anchor(i, eng_nodes[eng_scene.anchor_slots[i]].world);
+            eng_place_anchor(i, eng_drawn_pose(eng_scene.anchor_slots[i]));
     }
     for (size_t i = 0; i < eng_scene.set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
@@ -867,7 +904,8 @@ ENG_API void eng_bind_anchors(void)
         if (set->dirty) memset(set->dirty, 1, 2 * (size_t)set->base);
         for (uint32_t j = 0; j < set->count; ++j) {
             uint32_t slot = set->anchors[j];
-            eng_validate_anchor(set, *eng_world_pose(slot, ENG_ANCHOR));
+            (void)eng_world_pose(slot, ENG_ANCHOR);
+            eng_validate_anchor(set, eng_drawn_pose(slot));
         }
     }
     bound = true;
@@ -900,7 +938,7 @@ ENG_API void eng_propagate(void)
             eng_node *pose = &eng_nodes[slot];
             const bool anchor = ENG_ANCHORS && (node->consumers & ENG_ANCHOR);
             eng_pose previous;
-            if (anchor) previous = pose->world;
+            if (anchor) previous = eng_drawn_pose(slot);
 #if ENG_COMPACT
             const eng_pose local = eng_read_local(node);
             pose->world = pose->parent ? eng_compose_cached(eng_nodes[pose->parent - 1].world, local, &basis, pose->parent) : local;
@@ -908,16 +946,22 @@ ENG_API void eng_propagate(void)
             pose->world = pose->parent ? eng_compose_cached(eng_nodes[pose->parent - 1].world, node->local, &basis, pose->parent) : node->local;
 #endif
             node->queued = false;
-            if (anchor && memcmp(&previous, &pose->world, sizeof(previous))) {
+            if (ENG_EFFECTS & ENG_VISIBLE) {
+                const uint8_t self = node->hidden & 1;
+                node->hidden = self | (self || (pose->parent && eng_hidden(pose->parent - 1)) ? 2 : 0);
+            }
+            eng_pose drawn;
+            if (anchor) drawn = eng_drawn_pose(slot);
+            if (anchor && memcmp(&previous, &drawn, sizeof(previous))) {
                 eng_mirrored_anchors -= eng_anchor_reversed(previous.scale);
                 placements = true;
                 const eng_route route = eng_scene.routes[pose->motion - 1];
                 const eng_set *set = &eng_scene.sets[route.set];
-                eng_validate_anchor(set, pose->world);
-                if (!eng_virtual) eng_place_anchor(set->first_anchor + route.row, pose->world);
+                eng_validate_anchor(set, drawn);
+                if (!eng_virtual) eng_place_anchor(set->first_anchor + route.row, drawn);
                 if (ENG_EFFECTS & 2) {
                     eng_record_anchor(set, previous);
-                    eng_record_anchor(set, pose->world);
+                    eng_record_anchor(set, drawn);
                 }
                 if (set->dirty) eng_mark_branch(set->dirty, set->base + route.row / 8);
             }
@@ -1032,6 +1076,7 @@ static void eng_update_caster(eng_pose pose, uint64_t layers, uint8_t mesh)
 ENG_API void eng_begin_meshes(void)
 {
     eng_instance_count = 0;
+    eng_glyph_row_count = 0;
     eng_batch_count = 0;
     eng_mirrored = false;
     if (ENG_EFFECTS & 2) {
@@ -1092,26 +1137,8 @@ ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
     return true;
 }
 
-ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh,
-                          eng_bloom bloom, bool casts)
+static void eng_add_row(eng_pose pose, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts)
 {
-    if (!layers)
-        return;
-    eng_pose pose = *transform;
-    if (!mesh && eng_scene.box_count) {
-        uint32_t lo = 0, hi = eng_scene.box_count;
-        while (lo < hi) {
-            const uint32_t mid = lo + (hi-lo)/2;
-            if (eng_scene.boxes[mid].slot < (uint32_t)id) lo = mid + 1;
-            else hi = mid;
-        }
-        if (lo < eng_scene.box_count && eng_scene.boxes[lo].slot == (uint32_t)id) {
-            const eng_box_edit edit = eng_scene.boxes[lo];
-            if (!edit.scale.x) return;
-            pose.position = edit.position;
-            pose.scale = edit.scale;
-        }
-    }
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
         eng_error("Mesh position and scale must be finite");
     const eng_vec s = pose.scale;
@@ -1130,22 +1157,9 @@ ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color colo
     item.padding[1] = (uint32_t)(layers >> 32);
     }
 #endif
-    const uint32_t slot = (uint32_t)id;
-    if (ENG_HIERARCHY) {
-        if (slot >= eng_ref_capacity) {
-            const size_t old = eng_ref_capacity;
-            eng_refs = eng_reserve(eng_refs, &eng_ref_capacity, (size_t)slot + 1, sizeof(*eng_refs));
-            memset(eng_refs + old, 0, (eng_ref_capacity - old) * sizeof(*eng_refs));
-        }
-        eng_refs[slot] = (eng_instance_ref){(uint32_t)eng_instance_count + 1, 0, eng_mesh_pass};
-    }
     if (ENG_EFFECTS & 2) {
-    if (casts) {
-        if (ENG_HIERARCHY) {
-        eng_refs[slot].caster = (uint32_t)eng_next_caster_count + 1;
-        }
+    if (casts)
         eng_update_caster(pose, layers, mesh);
-    }
     }
     if (eng_instance_count == eng_bounds_capacity || eng_instance_count == eng_batches_capacity) {
         eng_instance_bounds = eng_reserve(eng_instance_bounds, &eng_bounds_capacity,
@@ -1169,6 +1183,131 @@ ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color colo
     ++eng_instance_count;
 }
 
+// Rows of the entity start at the current instance and shadow caster.
+static eng_instance_ref *eng_bind_rows(uint64_t id, bool casts)
+{
+    const uint32_t slot = (uint32_t)id;
+    if (slot >= eng_ref_capacity) {
+        const size_t old = eng_ref_capacity;
+        eng_refs = eng_reserve(eng_refs, &eng_ref_capacity, (size_t)slot + 1, sizeof(*eng_refs));
+        memset(eng_refs + old, 0, (eng_ref_capacity - old) * sizeof(*eng_refs));
+    }
+    const bool shadow = (ENG_EFFECTS & 2) && casts;
+    eng_refs[slot] = (eng_instance_ref){.instance = (uint32_t)eng_instance_count + 1,
+        .caster = shadow ? (uint32_t)eng_next_caster_count + 1 : 0, .pass = eng_mesh_pass, .count = 1};
+    return &eng_refs[slot];
+}
+
+ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh,
+                          eng_bloom bloom, bool casts)
+{
+    if (!layers)
+        return;
+    eng_pose pose = *transform;
+    if (eng_hidden(id)) pose.scale = (eng_vec){0, 0, 0};
+    if (!mesh && eng_scene.box_count) {
+        uint32_t lo = 0, hi = eng_scene.box_count;
+        while (lo < hi) {
+            const uint32_t mid = lo + (hi-lo)/2;
+            if (eng_scene.boxes[mid].slot < (uint32_t)id) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < eng_scene.box_count && eng_scene.boxes[lo].slot == (uint32_t)id) {
+            const eng_box_edit edit = eng_scene.boxes[lo];
+            if (!edit.scale.x) return;
+            pose.position = edit.position;
+            pose.scale = edit.scale;
+        }
+    }
+    if (ENG_HIERARCHY)
+        eng_bind_rows(id, casts);
+    eng_add_row(pose, color, layers, mesh, bloom, casts);
+}
+
+static eng_pose eng_glyph_pose(eng_pose text, eng_glyph_row glyph)
+{
+    const eng_pose local = {glyph.position, {0, 0, 0, 1}, glyph.scale};
+    return eng_compose(text, local);
+}
+
+// Invalid bytes and characters outside the program's set are skipped.
+static const eng_glyph *eng_next_glyph(const unsigned char **cursor, const unsigned char *end, bool *newline)
+{
+    const unsigned char *p = *cursor;
+    uint32_t code = *p++;
+    unsigned more = code < 0xc0 ? 0 : code < 0xe0 ? 1 : code < 0xf0 ? 2 : 3;
+    if (more) code &= 0x3fu >> more;
+    while (more && p < end) { code = code << 6 | (*p++ & 0x3f); --more; }
+    *cursor = p;
+    *newline = code == '\n';
+    uint32_t lo = 0, hi = eng_scene.glyph_count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (eng_scene.glyphs[mid].code < code) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < eng_scene.glyph_count && eng_scene.glyphs[lo].code == code ? &eng_scene.glyphs[lo] : NULL;
+}
+
+ENG_API void eng_add_text(uint64_t id, const eng_pose *transform, const char *text, size_t length, float size,
+                          float depth, eng_color color, uint8_t align, float spacing, uint64_t layers,
+                          eng_bloom bloom, bool casts)
+{
+    if (!(size > 0 && depth > 0) || !isfinite(size) || !isfinite(depth) || !isfinite(spacing))
+        eng_error("Text3d needs a finite positive size and depth");
+    if (!layers)
+        return;
+    eng_pose pose = *transform;
+    if (eng_hidden(id)) pose.scale = (eng_vec){0, 0, 0};
+    const unsigned char *begin = (const unsigned char *)text, *end = begin + length;
+    bool newline;
+    unsigned lines = 1;
+    for (const unsigned char *p = begin; p < end;) lines += *p++ == '\n';
+    const size_t first = eng_glyph_row_count;
+    // Capitals of one line are centred on the origin.
+    const float cap = 0.729f, leading = 1.2f;
+    float y = 0.5f * leading * (float)(lines - 1) - 0.5f * cap;
+    for (const unsigned char *line = begin; line < end; y -= leading) {
+        const unsigned char *p = line;
+        float width = 0;
+        unsigned count = 0;
+        for (newline = false; p < end && !newline;) {
+            const eng_glyph *glyph = eng_next_glyph(&p, end, &newline);
+            if (glyph) { width += glyph->advance; ++count; }
+        }
+        if (count) width += spacing * (float)(count - 1);
+        float x = align == 0 ? 0 : align == 1 ? -0.5f * width : -width;
+        for (p = line, newline = false; p < end && !newline;) {
+            const eng_glyph *glyph = eng_next_glyph(&p, end, &newline);
+            if (!glyph) continue;
+            if (glyph->mesh) {
+                eng_glyph_rows = eng_reserve(eng_glyph_rows, &eng_glyph_row_capacity,
+                                             eng_glyph_row_count + 1, sizeof(*eng_glyph_rows));
+                eng_glyph_rows[eng_glyph_row_count++] = (eng_glyph_row){
+                    {(x + glyph->x) * size, (y + glyph->y) * size, (float)glyph->mesh},
+                    {glyph->width * size, glyph->height * size, depth}};
+            }
+            x += glyph->advance + spacing;
+        }
+        line = p;
+    }
+    const size_t count = eng_glyph_row_count - first;
+    if (ENG_HIERARCHY) {
+        const uint32_t slot = (uint32_t)id;
+        if (slot < eng_ref_capacity && eng_refs[slot].pass == eng_mesh_pass)
+            eng_error("an entity cannot combine Text3d with a mesh");
+        eng_instance_ref *ref = eng_bind_rows(id, casts);
+        ref->glyphs = (uint32_t)first + 1;
+        ref->count = (uint32_t)count;
+    }
+    for (size_t i = first; i < first + count; ++i) {
+        eng_glyph_row *row = &eng_glyph_rows[i];
+        const uint8_t mesh = (uint8_t)row->position.z;
+        row->position.z = 0;
+        eng_add_row(eng_glyph_pose(pose, *row), color, layers, mesh, bloom, casts);
+    }
+}
+
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                           int32_t priority, uint64_t layers, bool shadows, float ambient,
                           float shadow_distance)
@@ -1179,6 +1318,7 @@ ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float in
         eng_error("DirectionalLight ambient must be between zero and one");
     if (!isfinite(shadow_distance) || shadow_distance <= 0)
         eng_error("DirectionalLight shadow_distance must be finite and positive");
+    if (eng_hidden(id)) return;
     float rotation[16];
     eng_rotation_matrix(pose.rotation, rotation);
     eng_lights = eng_reserve(eng_lights, &eng_light_capacity, eng_light_count + 1, sizeof(*eng_lights));
@@ -1243,7 +1383,7 @@ ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, fl
     if (spot && !(angle > 0 && angle < 180))
         eng_error("SpotLight outer_angle_degrees must be between zero and 180");
     if (!(volume >= 0 && volume <= 1)) eng_error("SpotLight volumetric must be between zero and one");
-    if (!layers || !intensity)
+    if (!layers || !intensity || eng_hidden(id))
         return;
     eng_local_light light = eng_make_local_light(id, pose, color, intensity, range, priority,
                                                  layers, angle, shadows);
@@ -1328,8 +1468,8 @@ ENG_API void eng_finish_meshes(void)
             const eng_instance_ref ref = eng_refs[slot];
             if (ref.pass != eng_mesh_pass || !eng_nodes[slot].motion)
                 continue;
-            const uint32_t row = ref.instance - 1;
-            eng_mark_mobile(row);
+            for (uint32_t i = 0; i < ref.count; ++i)
+                eng_mark_mobile(ref.instance - 1 + i);
         }
 #endif
     }
@@ -1352,10 +1492,11 @@ static eng_item *eng_styled_item(uint64_t id)
         eng_stale_style = true;
         return NULL;
     }
-    if (!gpu.device)
+    if (!gpu.device || !eng_refs[slot].count)
         return NULL;
     const uint32_t row = eng_refs[slot].instance - 1;
-    gpu_touch(&eng_item_mirror, row);
+    for (uint32_t i = 0; i < eng_refs[slot].count; ++i)
+        gpu_touch(&eng_item_mirror, row + i);
     eng_restyled = true;
     return &eng_items[row];
 }
@@ -1386,8 +1527,8 @@ ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom)
     if (!(bloom.intensity >= 0 && bloom.intensity <= 16))
         eng_error("Bloom intensity must be between zero and sixteen");
     eng_item *item = eng_styled_item(id);
-    if (item)
-        eng_item_bloom(item, bloom);
+    for (uint32_t i = 0; item && i < eng_refs[(uint32_t)id].count; ++i)
+        eng_item_bloom(&item[i], bloom);
 #else
     (void)id; (void)bloom;
 #endif
@@ -1404,23 +1545,27 @@ ENG_API bool eng_patch_meshes(void)
     if (!eng_patchable())
         return false;
     const bool device = gpu.device != VK_NULL_HANDLE;
+    size_t moved_rows = 0;
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
         if (slot >= eng_ref_capacity || eng_refs[slot].pass != eng_mesh_pass)
             return false;
+        moved_rows += eng_refs[slot].count;
     }
     if (device && (ENG_EFFECTS & 2)) {
     // Each moved caster records its old and new bounds.
     eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
-        eng_caster_change_count + 2 * eng_moved_count, sizeof(*eng_caster_changes));
+        eng_caster_change_count + 2 * moved_rows, sizeof(*eng_caster_changes));
     }
     for (size_t i = 0; i < eng_moved_count; ++i) {
         const uint32_t slot = eng_moved[i];
         const eng_instance_ref ref = eng_refs[slot];
-        const eng_pose pose = eng_nodes[slot].world;
+        const eng_pose base = eng_drawn_pose(slot);
+        for (uint32_t k = 0; k < ref.count; ++k) {
+        const eng_pose pose = ref.glyphs ? eng_glyph_pose(base, eng_glyph_rows[ref.glyphs - 1 + k]) : base;
         if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
             eng_error("Mesh position and scale must be finite");
-        const uint32_t row = ref.instance - 1;
+        const uint32_t row = ref.instance - 1 + k;
         const eng_vec s = pose.scale;
         eng_instance_bounds[row] = eng_pose_bounds(pose, eng_batches[eng_instance_batches[row]].mesh);
         if (ENG_SCENE_INDEX) {
@@ -1434,7 +1579,7 @@ ENG_API bool eng_patch_meshes(void)
             ++eng_stationary_version;
         }
         if (ref.caster) {
-            eng_caster *caster = &eng_casters[ref.caster - 1];
+            eng_caster *caster = &eng_casters[ref.caster - 1 + k];
             if (memcmp(&caster->pose, &pose, sizeof(pose))) {
                 eng_caster_changes[eng_caster_change_count++] = (eng_caster_change){
                     eng_pose_bounds(caster->pose, caster->mesh), caster->layers};
@@ -1451,6 +1596,7 @@ ENG_API bool eng_patch_meshes(void)
             memcpy(item->rotation, moved.rotation, sizeof(moved.rotation));
             memcpy(item->scale, moved.scale, sizeof(moved.scale));
             gpu_touch(&eng_item_mirror, row);
+        }
         }
     }
     eng_moved_count = 0;
@@ -2063,7 +2209,7 @@ static void eng_refit_node(eng_volume *tree, uint8_t *dirty, size_t base, size_t
         for (size_t row = first; row < first + 8 && row < count; ++row) {
             eng_bounds b;
             if ((ENG_HIERARCHY) && (set)) {
-                const eng_pose pose = eng_nodes[set->anchors[row]].world;
+                const eng_pose pose = eng_drawn_pose(set->anchors[row]);
                 const eng_vec p = pose.position, s = pose.scale;
                 const float scale = fmaxf(fabsf(s.x), fmaxf(fabsf(s.y), fabsf(s.z)));
                 b = (eng_bounds){p.x, p.y, p.z, scale * set->radius};
@@ -2159,7 +2305,7 @@ static void eng_cull_cells(eng_cell_cull *cull)
                 row = (uint32_t)eng_next_block(cull->frustum, set->dynamic, set->base, row, set->count);
                 if (row == set->count) break;
             }
-            eng_pose pose = eng_nodes[set->anchors[row]].world;
+            eng_pose pose = eng_drawn_pose(set->anchors[row]);
             if (pose.scale.x && pose.scale.y && pose.scale.z)
                 eng_retain_cell(cull, pose, row);
         }
@@ -2967,6 +3113,7 @@ ENG_API void eng_shutdown(void)
     }
     free(eng_updates);
     free(eng_refs);
+    free(eng_glyph_rows);
     free(eng_moved);
     }
     free(eng_row_scratch);

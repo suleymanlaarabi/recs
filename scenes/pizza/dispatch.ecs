@@ -15,7 +15,6 @@ struct StockLight(kind: i32, count: i32)
 tag SelectedStand()
 
 // The crest is visible from across the kitchen even when the stand is empty.
-const CRESTS = [[17,27,21,17,17],[30,17,30,16,16],[21,31,31,14,14]];
 prefab Crest(const kind: i32) : Spatial {
     if kind == 1 {
         Cylinder { rotation: {90deg,0,0} scale: {0.98,0.11,0.98} color: MILK }
@@ -24,13 +23,7 @@ prefab Crest(const kind: i32) : Spatial {
         Cube { rotation: {0,0,if kind == 2 { 0deg } else { 45deg }} scale: {0.92,0.92,0.11} color: if kind == 2 { MILK } else { #ffc642 } }
         Cube { position: {0,0,0.065} rotation: {0,0,if kind == 2 { 0deg } else { 45deg }} scale: {0.83,0.83,0.062} color: PAINT[kind] }
     }
-    for i in 0..5 {
-        for j in 0..5 {
-            if CRESTS[kind-1][i] & (1 << j) != 0 {
-                Cube { position: {0.21-j*0.105,0.21-i*0.105,0.11} scale: {0.104,0.104,0.043} color: if kind == 3 { #ffe57e } else { MILK } }
-            }
-        }
-    }
+    Text3d { value: if kind == 1 { "M" } else { if kind == 2 { "P" } else { "★" } } position: {0,0,0.11} size: 0.76 depth: 0.045 color: if kind == 3 { #ffe57e } else { MILK } }
 }
 
 prefab PickupStand(const kind: i32) : Spatial {
@@ -81,6 +74,7 @@ prefab PickupStand(const kind: i32) : Spatial {
 }
 prefab ReadyPie(const kind: i32) : Spatial {
     Sample: {kind}
+    Visible
     Cylinder { scale: {1,0.082,1} color: #d9822f }
     Cylinder { position: {0,0.047,0} scale: {0.88,0.027,0.88} color: #dc311b }
     Cylinder { position: {0,0.069,0} scale: {0.8,0.023,0.8} color: #ffdb66 }
@@ -97,19 +91,15 @@ prefab ReadyPie(const kind: i32) : Spatial {
     }
 }
 system ShowRack after LocalShop {
-    for s: Sample, &mut t: Transform3d, b: Branch of ChildOf {
-        t.scale = if b.bins[s.kind] > 0 { Vec3 {1,1,1} } else { Vec3 {} };
-    }
-    for l: StockLight, &mut t: Transform3d, &mut c: Color, b: Branch of ChildOf {
-        let unlocked = b.tier >= UNLOCK[l.kind] && l.count < capacity(b.tier);
-        t.scale = if unlocked { Vec3 {0.04,0.079,0.136} } else { Vec3 {} };
+    for s: Sample, &mut v: Visible, b: Branch of ChildOf { v.shown = b.bins[s.kind] > 0; }
+    for l: StockLight, &mut t: Transform3d, &mut v: Visible, &mut c: Color, b: Branch of ChildOf {
+        v.shown = b.tier >= UNLOCK[l.kind] && l.count < capacity(b.tier);
         t.position.z = LANE[l.kind] + (l.count - capacity(b.tier)/2) as f32 * 0.19;
         c = if b.bins[l.kind] > l.count { #94ffb6 } else { #435364 };
     }
-    for SelectedStand, &mut t: Transform3d, b: Branch of ChildOf {
+    for SelectedStand, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
         let kind = recipeLine(b.recipe);
-        let show = onMenu(b) && (b.step == Task.Dough || b.step == Task.Order) && !b.automatic;
-        t.scale = if show { Vec3 {1,1,1} } else { Vec3 {} };
+        v.shown = onMenu(b) && (b.step == Task.Dough || b.step == Task.Order) && !b.automatic;
         t.position = Vec3 {6.93,0.84,LANE[kind]};
     }
 }

@@ -1,4 +1,5 @@
 use ui;
+use first_person;
 use "./room.ecs";
 use "./furniture.ecs";
 use "./apps.ecs";
@@ -33,7 +34,7 @@ inline const fn place(i: u32) -> Vec3 {
 
 office : Window {
     relative_mouse: true title: "Operations Office" size: {1280, 800} clear: #c3d6e0
-    eye : Camera3d { position: {-3, 1.65, ROOM_D*0.5-0.84} rotation: {-12deg, -25deg, 0} fov_y_degrees: 68 near: 0.025 }
+    eye : Camera3d { position: {-3, 1.65, ROOM_D*0.5-0.84} FirstPerson: {yaw: -25deg, pitch: -12deg, sensitivity: 0.0026, limit: 1.47} fov_y_degrees: 68 near: 0.025 }
     Root { background: #00000000 hit: None padding: 18 justify: End align: Start
         Text { value: bind hint background: #102130dc color: #eaf5ff radius: 6 padding: {7, 12} size: 13 }
     }
