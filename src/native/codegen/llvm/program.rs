@@ -56,6 +56,8 @@ pub(super) fn emit(
         services: Services::default(),
         profile,
         profile_function: false,
+        deferred_render_changes: false,
+        row_fields: Vec::new(),
         parallel_function: 0,
         parallel_done: None,
         parallel_blocks: Default::default(),
@@ -216,6 +218,15 @@ impl Gen<'_> {
         self.event_storage();
         self.dense_query_events();
         self.projection_helpers();
+        let deferred_render: BTreeSet<_> = if self.profile.is_none() {
+            self.module.execution.systems.values()
+                .flat_map(|graph| &graph.tasks)
+                .filter(|task| task.render_changes)
+                .map(|task| task.work.index())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         for (index, function) in self.module.functions.iter().enumerate() {
             let Some(function) = function else {
                 continue;
@@ -238,7 +249,7 @@ impl Gen<'_> {
                 self.expression(index, function, expr);
             }
             if !function.blocks.is_empty() {
-                self.function(index, function);
+                self.function(index, function, deferred_render.contains(&index));
             }
         }
         if let Some(profile) = &mut self.profile {
@@ -533,17 +544,27 @@ impl Gen<'_> {
         self.module.target_presences.contains(&alias)
     }
 
-    fn function(&mut self, index: usize, function: &Function) {
+    fn function(&mut self, index: usize, function: &Function, defer_render: bool) {
         let (name, params) = self.signature(index, function);
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
-        self.define(&name, &params, |g| {
-            if let Some(kernel) = g.module.execution.parallel.get(&index) {
-                for &table in g.module.scans[kernel.scan].tables.iter() {
-                    g.row_kernel(table, &[kernel]);
-                }
-            } else {
+        if defer_render {
+            assert!(params.is_empty() && function.result == Type::Unit);
+            let worker = format!("recs_render_work_{index}");
+            self.func(&worker, U32, &[], 0);
+            self.deferred_render_changes = true;
+            self.define(&worker, &[], |g| {
+                g.let_("recs_render_changes", g.u32(0));
                 g.function_body(index, function);
-            }
+            });
+            self.deferred_render_changes = false;
+            self.define(&name, &[], |g| {
+                let changes = g.call(&worker, &[]);
+                g.merge_render_changes(changes);
+            });
+            return;
+        }
+        self.define(&name, &params, |g| {
+            g.function_body(index, function);
         });
     }
 
@@ -554,6 +575,19 @@ impl Gen<'_> {
         if self.hooks().count == Some(index) {
             self.runtime("recs_test_count", VOID, &[]);
             self.call("recs_test_count", &[]);
+        }
+        if let Some(kernel) = self.module.execution.parallel.get(&index) {
+            if self.module.commands.migrates() {
+                self.archetype_row_kernel(&[kernel]);
+            } else {
+                for &table in self.module.scans[kernel.scan].tables.iter() {
+                    self.row_kernel(table, &[kernel]);
+                }
+            }
+            // The kernels publish their own renderer flags.
+            let changes = self.deferred_render_changes.then(|| self.u32(0));
+            self.ret(changes);
+            return;
         }
         if let Some(batch) = self.spawn_batches.remove(&index) {
             self.spawn_batch(index, batch);
@@ -1149,13 +1183,74 @@ impl Gen<'_> {
                 let v = self.tv(value);
                 self.ret(Some(v));
             }
+            Exit::Return(_) if self.deferred_render_changes => {
+                self.ret(Some(self.get("recs_render_changes")));
+            }
             Exit::Return(_) => self.ret(None),
+        }
+    }
+
+    /// Float results of `local = local op value`. These sums and products can
+    /// be regrouped, which lets LLVM keep one partial result per vector lane.
+    fn accumulations(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
+        let m = self.module;
+        let steps = &m.steps[range];
+        let local = |place: PlaceId| match m.places[place.0].address {
+            Address::Local(local) if m.storage[local.index()] == Storage::Value => Some(local),
+            _ => None,
+        };
+        let mut result = BTreeSet::new();
+        for (i, step) in steps.iter().enumerate() {
+            let Op::Store(place, value) = step.op else {
+                continue;
+            };
+            let Some(target) = local(place) else { continue };
+            if !matches!(m.ty(value), Type::Float { .. }) {
+                continue;
+            }
+            for before in steps[..i].iter().rev() {
+                if let Op::Compute {
+                    out,
+                    scalar: Scalar::Binary(op, a, b),
+                    ..
+                } = before.op
+                    && out == value
+                {
+                    use crate::syntax::ast::Binary;
+                    let previous = |t: Temp| {
+                        steps[..i].iter().any(|s| {
+                            matches!(s.op, Op::Read { out, place, .. }
+                                if out == t && local(place) == Some(target))
+                        })
+                    };
+                    let commutes = matches!(op, Binary::Add | Binary::Multiply);
+                    if (commutes || op == Binary::Subtract) && previous(a)
+                        || commutes && previous(b)
+                    {
+                        result.insert(value.0);
+                    }
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    fn allow_reassociation(&self, value: V) {
+        use llvm_sys::{LLVMFastMathAllowReassoc, LLVMOpcode::*};
+        unsafe {
+            if !LLVMIsAInstruction(value.v).is_null()
+                && matches!(LLVMGetInstructionOpcode(value.v), LLVMFAdd | LLVMFSub | LLVMFMul)
+            {
+                LLVMSetFastMathFlags(value.v, LLVMFastMathAllowReassoc);
+            }
         }
     }
 
     pub(super) fn steps(&mut self, range: std::ops::Range<usize>) {
         let mut refreshed = Vec::new();
         let mut table_loans = Vec::new();
+        let sums = self.accumulations(range.clone());
         for index in range {
             let step = &self.module.steps[index];
             // These operations can change a source, enter a different capture
@@ -1270,7 +1365,12 @@ impl Gen<'_> {
                 }
                 Op::Compute {
                     out, scalar, guard, ..
-                } => self.scalar(*out, *scalar, *guard, step.span),
+                } => {
+                    self.scalar(*out, *scalar, *guard, step.span);
+                    if sums.contains(&out.0) {
+                        self.allow_reassociation(self.tv(*out));
+                    }
+                }
                 Op::ShortCircuit {
                     out,
                     left,
@@ -1764,6 +1864,12 @@ impl Gen<'_> {
     }
 
     pub(super) fn address(&mut self, mut id: PlaceId) -> L {
+        if !self.row_fields.is_empty()
+            && let Some(path) = crate::native::execution::fusion::field_path(self.module, id)
+            && let Some(&(_, place)) = self.row_fields.iter().find(|(field, _)| *field == path)
+        {
+            return place;
+        }
         let mut path = Vec::new();
         let mut result = loop {
             match self.module.places[id.0].address {

@@ -811,3 +811,40 @@ system Check in Picking {
         b"4294967296 4294967296\n255\n255\n17\n34\n"
     );
 }
+
+#[test]
+fn row_kernels_defer_render_changes_inside_system_graphs() {
+    let path = std::env::temp_dir().join(format!("recs-row-kernels-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::write(
+        fixture.0.join("main.ecs"),
+        r#"
+use engine;
+struct Spin(rate: f32)
+struct Drift(rate: f32)
+struct Expiring(ticks: u32)
+prefab Mover(x: f32) { Transform3d: {position: {x, 0, 0}} Spin: {1} }
+prefab Slider { Transform3d: {} Drift: {2} }
+window : Window { title: "kernels" }
+for i in 0..600 { Mover(x: 0) { Cube {} } Slider {} }
+expiring { Expiring: {1} }
+system Turn { for t: Transform3d, s: Spin, !Drift { if s.rate > 0 { t.position.x += s.rate; } } }
+system Slide { for t: Transform3d, d: Drift, !Spin { t.position.y += d.rate; } }
+system Expire { for id: entity, Expiring { despawn id; } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    for t: Transform3d { sum += t.position.x + t.position.y; }
+    println(sum);
+}
+"#,
+    )
+    .unwrap();
+    let ir = fixture.run(&["build", "main.ecs", "-O0", "--emit=llvm-ir", "-o", "main.ll"]);
+    assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
+    let ir = fixture.read("main.ll");
+    assert!(ir.contains("@recs_render_work_") && ir.contains("@recs_rows_"));
+    for level in ["-O0", "-O3"] {
+        assert_eq!(stdout(fixture.run(&["run", "main.ecs", level, "--ticks", "3"])), b"5400\n");
+    }
+}

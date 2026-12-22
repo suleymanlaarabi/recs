@@ -11,7 +11,7 @@ recs build "$scene" -O3 --explain target/plan.json -o target/inspected-scene
 python3 tools/recs-perf.py inspect target/plan.json "$symbol"
 ```
 
-The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, fusion, automatic parallel kernels, explicit parallel claims and lowered buffer checks where available. The full explain report also contains LLVM vectorization remarks when emitted.
+The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, fusion, automatic parallel kernels, explicit parallel claims and lowered buffer checks where available. Each serial system carries the first reason that prevented a row kernel. The full explain report also contains LLVM vectorization remarks when emitted.
 
 Use one profile to choose the next change with enough potential savings. Run a focused check while editing and repeat the representative workload after a coherent change. Repeat expensive checks when troubleshooting a regression or when noise could change the decision.
 

@@ -151,6 +151,14 @@ Keep [events.ecs](scenes/libs/physique/events.ecs) independent of solver partici
 
 **Acceptance.** Compare candidate sets, touching pairs and event traces against the baseline on slow sliding, edge pivots, rotating boxes, sphere impacts, sensors, despawn and immediate respawn. Count visited edges, exact tests, reused contacts, rebuilt lanes and stale references. Target half the combined detection and preparation time on coherent motion. Verify that chaotic motion stays competitive and repeated resets reach a stable memory footprint.
 
+## Compiler optimization handoff (2026-12-22)
+
+- **Done.** Parallel row kernels accept guards, branches, effect-free setup, calls and point reads. Legality comes from the system effect analysis and loan checks apply per system (`src/native/execution/fusion.rs`, `systems.rs`). Grain follows estimated row cost. Conditional row fields stay in registers so branches become vector selects. Local float accumulations carry `reassoc`. Explain reports the actual reason for each serial system.
+- **Verified.** All workspace tests. Same 200-tick output as `1a80bf7` on the five scenes. A 200,000-row synthetic scene went from 228 to 65 us per tick. Port Soleil has 7 row kernels instead of 0 at unchanged tick time, since its tables are small. The pyramid run time is unchanged.
+- **Rejected by measurement on the scripted pyramid.** Removing every remaining buffer check, removing claims, `contract` on all float arithmetic, and compiling one unsplit module each stayed within run-to-run variation (about 1%, 4 to 5 runs). The guarantees stay.
+- **Open.** `1a80bf7` itself occasionally displaces 1,382 bricks instead of 1,366, so replay is not fully deterministic. Find that race before relying on displaced counts.
+- **Next.** `pickSync` is the largest exclusive cost of the current pyramid (7.8M calls, 1.34 s of profiled time). Update the picking tree on demand, when a ray is cast.
+
 ## Delivery order and decision criteria
 
 1. Capture the baseline. Land incident links, equilibrium propagation and active-body processing. Check physical behavior before measuring the gain.

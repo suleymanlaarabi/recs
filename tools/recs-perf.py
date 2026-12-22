@@ -95,6 +95,11 @@ def benchmark(args):
     with tempfile.TemporaryDirectory(prefix="recs-pyramid-") as directory:
         stage = Path(directory)
         (stage / "libs").symlink_to(source.parent.parent / "libs", target_is_directory=True)
+        # Dependencies resolve through the manifest next to the libraries.
+        manifest = next((d / "recs.toml" for d in source.parents if (d / "recs.toml").exists()), None)
+        if manifest:
+            libraries = str(source.parent.parent.relative_to(manifest.parent) / "libs")
+            (stage / "recs.toml").write_text(manifest.read_text().replace(libraries, "libs"))
         scene = stage / "pyramid/main.ecs"
         scene.parent.mkdir()
         scene.write_bytes(workload)

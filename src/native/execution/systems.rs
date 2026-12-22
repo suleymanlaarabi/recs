@@ -1,9 +1,9 @@
 //! Schedule publication-free stretches of the existing serial order. Each
 //! region fits in one ready word, regardless of the entity count.
 use super::fusion::Fusions;
-use crate::ir::{AccessMode, BufferOp, Builtin, Site, SlotKind, Type};
+use crate::ir::{AccessMode, BufferOp, Engine, Site, SlotKind, Type};
 use crate::native::ecs::Stage;
-use crate::native::low::{Address, Exit, Guard, Module, Op, PlaceId, Scalar, Storage};
+use crate::native::low::{Address, Exit, Module, Op, PlaceId, Presence, Storage};
 use crate::native::world::Binding;
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +15,7 @@ pub(in crate::native) struct Graph {
     pub roots: u64,
     pub participants: u32,
     pub work_buffer: Option<usize>,
+    pub render_changes: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub(in crate::native) struct Task {
     pub fused: Option<DeclId>,
     pub predecessors: u64,
     pub successors: u64,
+    pub render_changes: bool,
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -76,17 +78,37 @@ impl Access {
 }
 
 #[derive(Clone, Default)]
-struct Effects {
+pub(super) struct Effects {
     accesses: BTreeSet<Access>,
     rows: usize,
-    ranges: bool,
+    pub(super) ranges: bool,
+    render_changes: bool,
 }
 
 impl Effects {
+    /// Different rows of `scan` can run at the same time.
+    pub(super) fn row_local(&self, m: &Module<'_>, scan: usize) -> Result<(), &'static str> {
+        let own = Domain::Scan(scan);
+        for write in self.accesses.iter().filter(|a| a.write) {
+            if write.domain != own {
+                return Err("rows write shared state");
+            }
+            if self.accesses.iter().any(|other| {
+                other.resource == write.resource
+                    && other.domain != own
+                    && write.conflicts(*other, m)
+            }) {
+                return Err("rows can read fields written by other rows");
+            }
+        }
+        Ok(())
+    }
+
     fn merge(&mut self, other: &Self) {
         self.accesses.extend(&other.accesses);
         self.rows = self.rows.saturating_add(other.rows);
         self.ranges |= other.ranges;
+        self.render_changes |= other.render_changes;
     }
 
     fn access(&mut self, m: &Module<'_>, owner: usize, mut p: PlaceId, write: bool) -> Option<()> {
@@ -131,9 +153,21 @@ impl Effects {
                 Address::Local(local) => {
                     // Reference parameters are covered by the caller's borrow of
                     // the entire argument, including any reborrows.
-                    if m.storage[local.index()] == Storage::Value
-                        || f.parameters.contains(&(local.index() as u32))
-                    {
+                    if m.storage[local.index()] == Storage::Value {
+                        return Some(());
+                    }
+                    if f.parameters.contains(&(local.index() as u32)) {
+                        // A component-typed reference can mark renderer state
+                        // in the callee even though its alias is summarized at
+                        // the call site for data hazards.
+                        if write
+                            && m.engine_graphics
+                            && matches!(m.local_types[local.index()], Type::Record(c) if
+                                m.engine.is_some_and(|e| e.resources.contains_key(&c)
+                                    || Some(c) == e.color || Some(c) == e.bloom))
+                        {
+                            return None;
+                        }
                         return Some(());
                     }
                     let Type::Record(component) = m.local_types[local.index()] else {
@@ -164,16 +198,26 @@ impl Effects {
                                 }),
                                 _ => None,
                             })
-                        })?;
-                    if write
-                        && m.engine.is_some_and(|e| {
-                            e.resources.contains_key(&component)
-                                || e.bindings.iter().any(|b| b.component == component)
-                                || Some(component) == e.color
-                                || Some(component) == e.bloom
                         })
-                    {
-                        return None;
+                        .or_else(|| {
+                            // A relation target may alias any row containing
+                            // the component, regardless of the source query.
+                            (!write && m.target_presences.contains(&local))
+                                .then_some(Domain::Global)
+                        })?;
+                    if write && let Some(engine) = m.engine {
+                        if engine.bindings.iter().any(|b| b.component == component)
+                            || Some(component) == engine.color
+                            || Some(component) == engine.bloom
+                        {
+                            return None;
+                        }
+                        if engine.resources.contains_key(&component) {
+                            if Some(component) != engine.transform {
+                                return None;
+                            }
+                            self.render_changes |= m.engine_graphics;
+                        }
                     }
                     break (component, domain);
                 }
@@ -197,42 +241,61 @@ impl Effects {
     }
 }
 
-fn checked(m: &Module<'_>, site: Site, local: Option<crate::ir::LocalId>) -> bool {
+pub(super) fn checked(m: &Module<'_>, site: Site, local: Option<crate::ir::LocalId>) -> bool {
     !m.loans.checks.is_empty()
         && [AccessMode::Read, AccessMode::Write]
             .iter()
             .any(|&mode| m.loans.checks.contains_key(&(site, mode, local)))
 }
 
-type Summaries = BTreeMap<usize, Option<Effects>>;
+pub(super) type Summaries = BTreeMap<usize, Result<Effects, &'static str>>;
 
-fn summary<'a>(m: &Module<'_>, cache: &'a mut Summaries, id: usize) -> Option<&'a Effects> {
+fn summary<'a>(
+    m: &Module<'_>,
+    cache: &'a mut Summaries,
+    id: usize,
+) -> Result<&'a Effects, &'static str> {
     if !cache.contains_key(&id) {
         // A recursive call encounters the in-progress entry and fences the caller.
-        cache.insert(id, None);
+        cache.insert(id, Err("recursive call"));
         let result = analyze(m, cache, id);
         cache.insert(id, result);
     }
-    cache[&id].as_ref()
+    cache[&id].as_ref().map_err(|reason| *reason)
 }
 
-fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Option<Effects> {
-    let f = m.functions[id].as_ref()?;
+fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Result<Effects, &'static str> {
+    let f = m.functions[id].as_ref().ok_or("no native body")?;
     let h = &m.host;
-    let work = DeclId::from_index(id);
+    if h.timers.contains_key(&id) {
+        return Err("system has an independent cadence");
+    }
     if f.expression.is_some()
-        || f.blocks.is_empty()
-        || m.engine_changes.get(id).is_some_and(|&x| x != 0)
-        || h.change_queries.contains_key(&id)
         || h.handlers.contains_key(&id)
         || h.work_activation.contains_key(&id)
         || h.reactions.contains_key(&id)
         || h.ready_slots.contains_key(&id)
-        || h.timers.contains_key(&id)
+    {
+        return Err("guard, observer or engine entry point");
+    }
+    row_effects(m, cache, id)
+}
+
+/// The effects of a body whose caller evaluates its guard and activation.
+pub(super) fn row_effects(
+    m: &Module<'_>,
+    cache: &mut Summaries,
+    id: usize,
+) -> Result<Effects, &'static str> {
+    let f = m.functions[id].as_ref().ok_or("no native body")?;
+    let h = &m.host;
+    let work = DeclId::from_index(id);
+    if f.blocks.is_empty()
+        || h.change_queries.contains_key(&id)
         || m.engine.is_some_and(|e| {
             e.host_work.contains(&Some(work))
                 || e.bindings.iter().any(|b| b.writer == work)
-                || e.functions.contains_key(&work)
+                || (e.functions.contains_key(&work) && e.math(work).is_none())
                 || e.tweens
                     .iter()
                     .any(|t| (t.start.index()..t.start.index() + 5).contains(&id))
@@ -243,18 +306,22 @@ fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Option<Effects> 
             m.storage[l.index()] == Storage::Value && m.layouts.get(m.local_types[l.index()]).owned
         })
     {
-        return None;
+        return Err("guard, observer or engine entry point");
+    }
+    if m.engine.is_some_and(|e| e.math(work).is_some()) {
+        return Ok(Effects::default());
     }
     let mut effects = Effects::default();
     for s in f.scans.clone() {
         let q = &m.scans[s];
         if q.pair_driver
-            || !q.pairs.is_empty()
+            || q.pairs.iter().any(|p| p.filter == Filter::Changed)
             || (!m.loans.checks.is_empty()
                 && q.bindings
                     .iter()
                     .any(|&(l, _)| checked(m, Site::Flow(q.next), Some(l))))
             || !q.projections.is_empty()
+            || h.changed_pair_scans.contains(&s)
             || h.changed_scans.contains_key(&s)
             || h.scan_version_columns.contains_key(&s)
             || h.row_reaction_scans.contains_key(&s)
@@ -262,7 +329,7 @@ fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Option<Effects> 
             || m.world_use.scans[s].virtual_sources
             || m.world_use.scans[s].cardinality.is_some()
         {
-            return None;
+            return Err("scan requires change tracking, loans or special traversal");
         }
         for &t in q.tables.iter() {
             effects.rows = effects
@@ -272,91 +339,136 @@ fn analyze(m: &Module<'_>, cache: &mut Summaries, id: usize) -> Option<Effects> 
     }
     for block in f.blocks.clone() {
         if h.subscription_blocks.contains(&block) {
-            return None;
+            return Err("subscription updates");
         }
         let b = &m.blocks[block];
         match b.exit {
             Exit::ParallelFor { loop_id, .. } => {
                 let p = &m.parallel_loops[loop_id];
                 if p.partition.is_some() || !p.claims.is_empty() {
-                    return None;
+                    return Err("partition or dynamic claims require their own dispatch");
                 }
                 effects.ranges = true;
             }
-            Exit::Present { .. } => return None,
+            Exit::Present {
+                input: Presence::Dynamic(_),
+                alias,
+                ..
+            } if m.target_presences.contains(&alias)
+                && !checked(m, Site::Flow(b.origin), Some(alias))
+                && !h.point_version_locals.contains(&alias.0)
+                && !m.world_use.shared_slots.contains_key(&alias)
+                && matches!(m.local_types[alias.index()], Type::Record(c) if
+                        !m.projections.contains_key(&c.index())
+                        && !h.point_version_components.contains(&c.index())) => {}
+            Exit::Present { .. } => return Err("unsupported entity lookup"),
             Exit::StaticPresence { alias, .. }
                 if m.world.dynamic || checked(m, Site::Flow(b.origin), Some(alias)) =>
             {
-                return None;
+                return Err("tracked point access");
             }
             _ => {}
         }
-        for i in b.code.clone() {
-            if h.dynamic_read_steps.contains(&i) || h.subscription_reads.contains(&i) {
-                return None;
+        analyze_steps(m, cache, id, b.code.clone(), &mut effects)?;
+    }
+    // A transform write to a reference parameter cannot be deferred by
+    // this function's caller. Keep the existing path for those helpers.
+    let flags = m.engine_changes.get(id).copied().unwrap_or(0);
+    let allowed = Engine::LOCAL | Engine::SURFACES_DIRTY | 2 | 4 | 8;
+    if flags != 0 && (flags & !allowed != 0 || !effects.render_changes) {
+        return Err("unsupported render mutation");
+    }
+    if effects.render_changes && (effects.ranges || !f.parameters.is_empty()) {
+        return Err("render store in a nested range or helper");
+    }
+    Ok(effects)
+}
+
+fn analyze_steps(
+    m: &Module<'_>,
+    cache: &mut Summaries,
+    id: usize,
+    steps: std::ops::Range<usize>,
+    effects: &mut Effects,
+) -> Result<(), &'static str> {
+    let h = &m.host;
+    for i in steps {
+        if h.dynamic_read_steps.contains(&i) || h.subscription_reads.contains(&i) {
+            return Err("subscription read");
+        }
+        match m.steps[i].op {
+            Op::Read { place, .. } | Op::Store(place, _) => {
+                if checked(m, Site::Value(m.places[place.0].origin), None) {
+                    return Err("runtime loan check");
+                }
+                effects
+                    .access(m, id, place, matches!(m.steps[i].op, Op::Store(..)))
+                    .ok_or("unproved store or alias")?;
             }
-            match m.steps[i].op {
-                Op::Read { place, .. } | Op::Store(place, _) => {
-                    if checked(m, Site::Value(m.places[place.0].origin), None) {
-                        return None;
-                    }
-                    effects.access(m, id, place, matches!(m.steps[i].op, Op::Store(..)))?;
+            Op::Borrow(out, place, site) => {
+                if checked(m, Site::Value(site), None) {
+                    return Err("runtime loan check");
                 }
-                Op::Borrow(out, place, site) => {
-                    if checked(m, Site::Value(site), None) {
-                        return None;
-                    }
-                    effects.access(m, id, place, m.references[out.0] == Storage::Exclusive)?;
-                }
-                Op::Call(_, callee, ref args, _) => {
-                    let target = m.functions[callee.index()].as_ref()?;
-                    for (param, arg) in target.parameters.clone().zip(&m.args[args.clone()]) {
-                        if m.storage[param as usize] != m.references[arg.0] {
-                            return None;
-                        }
-                    }
-                    effects.merge(summary(m, cache, callee.index())?);
-                }
-                Op::Buffer {
-                    base,
-                    op: BufferOp::Count | BufferOp::Capacity,
-                    ..
-                } if matches!(m.places[base.0].address, Address::Global(_)) => {
-                    // Only the header is read. Structural mutations fence the region.
-                }
-                Op::BufferSubscript(base, index)
-                    if matches!(m.places[base.0].address,
-                    Address::Global(g) if m.buffers.proves_index(g, index)) => {}
-                // Signed abs emits an overflow check inside the intrinsic.
-                Op::Compute {
-                    scalar: Scalar::Builtin(Builtin::Abs, ..),
-                    out,
-                    ..
-                } if matches!(m.ty(out), Type::Int { signed: true, .. }) => return None,
-                Op::Compute {
-                    guard: Guard::None | Guard::Proven(_) | Guard::InfallibleCast,
-                    ..
-                }
-                | Op::Literal(..)
-                | Op::Prepared(..)
-                | Op::TakeField(..)
-                | Op::TakeIndex(..)
-                | Op::Subscript(_, None)
-                | Op::Array(..)
-                | Op::Simd(..)
-                | Op::Repeat(..)
-                | Op::Record(..)
-                | Op::Drop(..)
-                | Op::EndLocal(..)
-                | Op::Time(..)
-                | Op::State(..)
-                | Op::Bind(..) => {}
-                // Includes fallible operations, aliases, side effects and nested step lists.
-                _ => return None,
+                effects
+                    .access(m, id, place, m.references[out.0] == Storage::Exclusive)
+                    .ok_or("unproved borrow")?;
             }
+            Op::Call(_, callee, ref args, _) => {
+                let target = m.functions[callee.index()]
+                    .as_ref()
+                    .ok_or("callee has no native body")?;
+                for (param, arg) in target.parameters.clone().zip(&m.args[args.clone()]) {
+                    if m.storage[param as usize] != m.references[arg.0] {
+                        return Err("unsupported reference argument");
+                    }
+                }
+                let nested = summary(m, cache, callee.index())?;
+                if nested.render_changes {
+                    return Err("callee writes render state");
+                }
+                effects.merge(nested);
+            }
+            Op::Buffer {
+                base,
+                op: BufferOp::Count | BufferOp::Capacity | BufferOp::CheckedEnd,
+                ..
+            } if matches!(m.places[base.0].address, Address::Global(_)) => {
+                // Only the header is read. Structural mutations fence the region.
+            }
+            // A failed check ends the program. Concurrent work may report a
+            // different failure than the serial order would have reached first.
+            Op::BufferSubscript(base, _)
+                if matches!(m.places[base.0].address, Address::Global(_)) => {}
+            Op::Compute { .. }
+            | Op::Literal(..)
+            | Op::Prepared(..)
+            | Op::TakeField(..)
+            | Op::TakeIndex(..)
+            | Op::Subscript(..)
+            | Op::Array(..)
+            | Op::Simd(..)
+            | Op::Repeat(..)
+            | Op::Record(..)
+            | Op::Drop(..)
+            | Op::EndLocal(..)
+            | Op::Time(..)
+            | Op::State(..)
+            | Op::Bind(..) => {}
+            // Includes aliases, side effects and nested step lists.
+            Op::ShortCircuit {
+                ref right,
+                ref otherwise,
+                ..
+            } => {
+                analyze_steps(m, cache, id, right.clone(), effects)?;
+                if let Some((branch, _)) = otherwise {
+                    analyze_steps(m, cache, id, branch.clone(), effects)?;
+                }
+            }
+            _ => return Err("unsupported operation"),
         }
     }
-    Some(effects)
+    Ok(())
 }
 
 #[derive(Default)]
@@ -415,6 +527,7 @@ impl Region {
             fused,
             predecessors: deps,
             successors: 0,
+            render_changes: effects.render_changes,
         });
         self.rows = self.rows.saturating_add(effects.rows);
         self.ranges |= effects.ranges;
@@ -458,6 +571,7 @@ impl Region {
             start,
             Graph {
                 end,
+                render_changes: r.tasks.iter().any(|task| task.render_changes),
                 tasks: r.tasks,
                 roots,
                 participants,
@@ -467,9 +581,14 @@ impl Region {
     }
 }
 
-pub(super) fn plan(m: &Module<'_>, fusions: &Fusions) -> BTreeMap<u32, Graph> {
+pub(super) fn plan(
+    m: &Module<'_>,
+    fusions: &Fusions,
+    parallel: &BTreeMap<usize, super::fusion::Loop>,
+    cache: &mut Summaries,
+) -> (BTreeMap<u32, Graph>, BTreeMap<usize, &'static str>) {
     let mut graphs = BTreeMap::new();
-    let mut cache = Summaries::new();
+    let mut rejected = BTreeMap::new();
     let mut orders = BTreeMap::<_, Vec<_>>::new();
     for e in &m.schedule.facts.orders {
         orders.entry(e.after.index()).or_default().push(e.before);
@@ -488,10 +607,23 @@ pub(super) fn plan(m: &Module<'_>, fusions: &Fusions) -> BTreeMap<u32, Graph> {
                     };
                     let mut effects = Effects::default();
                     for id in [Some(work), fused].into_iter().flatten() {
-                        if m.host.for_work(&m.schedule, id) != &Default::default() {
-                            return None;
+                        let result = if m.host.for_work(&m.schedule, id) != &Default::default() {
+                            Err("publishes ECS changes")
+                        } else {
+                            summary(m, cache, id.index())
+                        };
+                        match result {
+                            Ok(accesses) => {
+                                effects.merge(accesses);
+                                // The same pool can help a system's row kernel.
+                                effects.ranges |= m.world.dynamic
+                                    && (fused.is_some() || parallel.contains_key(&id.index()));
+                            }
+                            Err(reason) => {
+                                rejected.insert(id.index(), reason);
+                                return None;
+                            }
                         }
-                        effects.merge(summary(m, &mut cache, id.index())?);
                     }
                     Some((work, effects))
                 })();
@@ -510,5 +642,28 @@ pub(super) fn plan(m: &Module<'_>, fusions: &Fusions) -> BTreeMap<u32, Graph> {
             r.finish(first, slots.end, &mut graphs);
         }
     }
-    graphs
+    let dispatched: BTreeSet<_> = graphs
+        .values()
+        .flat_map(|graph| {
+            graph
+                .tasks
+                .iter()
+                .flat_map(|task| [Some(task.work), task.fused].into_iter().flatten())
+        })
+        .map(|work| work.index())
+        .collect();
+    for work in m.schedule.work() {
+        let index = work.index();
+        if dispatched.contains(&index) {
+            continue;
+        }
+        rejected.entry(index).or_insert_with(|| {
+            if m.host.timers.contains_key(&index) {
+                "system has an independent cadence"
+            } else {
+                "no profitable group of independent systems in this phase"
+            }
+        });
+    }
+    (graphs, rejected)
 }

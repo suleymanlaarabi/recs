@@ -1,13 +1,25 @@
 // Appended to a temporary copy of main.ecs by tools/recs-perf.py.
 mut bench_step: u32 = 0;
+mut bench_shots: u32 = 0;
+mut bench_displaced: u32 = 0;
 mut bench_frames: Buffer<f64> = [];
 
-system BenchShots in Physics after Tally {
+system BenchTally in Physics after SyncPhysics {
+    for tile: Block, b: RigidBody {
+        let d = b.position - tile.origin;
+        if !tile.counted && dot(d, d) > 1 {
+            tile.counted = true;
+            bench_displaced += 1u32;
+        }
+    }
+}
+
+system BenchShots in Physics after BenchTally {
     bench_step += 1u32;
     if bench_step == 20u32 || bench_step == 35u32 || bench_step == 50u32 {
         let x: f32 = if bench_step == 20u32 { 0.0 } else if bench_step == 35u32 { -4.0 } else { 4.0 };
         spawn Ball(at: {x, 0.5, 6}, speed: {0, 0, -BALL_SPEED}) {};
-        shots += 1u32;
+        bench_shots += 1u32;
     }
 }
 
@@ -19,7 +31,7 @@ system BenchFrames {
 }
 
 system BenchReport in Shutdown {
-    println("bench-result {bench_step} {shots} {score} {BLOCK_COUNT}");
+    println("bench-result {bench_step} {bench_shots} {bench_displaced} {BLOCK_COUNT}");
     mut i: u32 = 0;
     while i < bench_frames.count {
         println("bench-frame {bench_frames[i]}");

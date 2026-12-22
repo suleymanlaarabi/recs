@@ -931,9 +931,22 @@ impl Gen<'_> {
 
     /// `eng_dirty |= flags`
     pub(super) fn mark_dirty(&mut self, flags: u32) {
-        let dirty = self.g("eng_dirty");
         let flags = self.u32(flags.into());
-        self.compound(Arith::Or, dirty, flags);
+        if self.deferred_render_changes {
+            let dirty = self.var("recs_render_changes");
+            self.compound(Arith::Or, dirty, flags);
+        } else {
+            let dirty = self.g("eng_dirty");
+            self.compound(Arith::Or, dirty, flags);
+        }
+    }
+
+    pub(super) fn merge_render_changes(&mut self, flags: V) {
+        let changed = self.ne(flags, self.u32(0));
+        self.if_(changed, |g| {
+            let dirty = g.g("eng_dirty");
+            g.compound(Arith::Or, dirty, flags);
+        });
     }
 
     fn clear_dirty(&mut self, flags: u32) {

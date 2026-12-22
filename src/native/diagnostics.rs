@@ -127,12 +127,23 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         };
         let source = declaration(source, hir, work);
         let mut kernels = Vec::new();
-        if module.execution.parallel.contains_key(&id) || module.execution.fusions.contains(id) {
+        if module.commands.migrates()
+            && (module.execution.parallel.contains_key(&id) || module.execution.fusions.contains(id))
+        {
+            let owner = module.execution.fusions.groups.values()
+                .find(|f| f.second.work == work)
+                .map_or(id, |f| f.first.work.index());
+            kernels.push(format!("recs_rows_{owner}_dynamic"));
+        } else if module.execution.parallel.contains_key(&id) || module.execution.fusions.contains(id) {
             for scan in &module.scans[function.scans.clone()] {
                 for &table in scan
                     .tables
                     .iter()
-                    .filter(|&&t| super::execution::parallel_table(module, t))
+                    .filter(|&&t| {
+                        let grain = module.execution.parallel.get(&id)
+                            .map_or(super::execution::ROW_GRAIN, |k| k.grain);
+                        super::execution::parallel_table(module, t, grain)
+                    })
                 {
                     let owner = module
                         .execution
@@ -150,20 +161,10 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         }
         let reason = if !kernels.is_empty() {
             "independent row ranges"
-        } else if module.world.dynamic {
-            "dynamic world"
-        } else if module.engine.is_some() {
-            "engine program"
-        } else if !module.changes.is_empty() {
-            "change tracking"
-        } else if !module.loans.checks.is_empty() {
-            "runtime loan checks"
         } else if module.execution.fusions.contains(id) {
             "below dispatch threshold"
         } else {
-            super::execution::fusion::Loop::plan(module, work)
-                .err()
-                .unwrap_or("below dispatch threshold")
+            super::execution::serial_reason(module, work)
         };
         write!(
             json,
@@ -187,6 +188,14 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
             write!(json, r#"{{"systems":[{work}],"after":{after:?}}}"#).unwrap();
         }
         json.push_str("]}");
+        separator = ",";
+    }
+    json.push_str("],\"system_rejections\":[");
+    let mut separator = "";
+    for (&work, &reason) in &module.execution.system_rejections {
+        let work = declaration(source, hir, crate::syntax::ast::DeclId::from_index(work));
+        let reason = quote(reason);
+        write!(json, r#"{separator}{{"source":{work},"reason":{reason}}}"#).unwrap();
         separator = ",";
     }
     json.push_str("],\"functions\":[");

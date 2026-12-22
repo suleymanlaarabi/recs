@@ -194,12 +194,13 @@ typedef struct {
 } system_range;
 
 typedef struct {
-    void (*invoke)(uint32_t);
+    uint32_t (*invoke)(uint32_t);
     const uint64_t *edges;
     uint64_t all;
     unsigned parts;
     _Atomic uint64_t ready, done;
     _Atomic unsigned ranges;
+    _Atomic uint32_t render_changes;
     system_range slots[LIMIT];
 } system_graph;
 
@@ -250,6 +251,7 @@ static void consume_systems(uint32_t me, uint32_t end, void *ctx)
     (void)end;
     system_graph *g = ctx;
     current_slot = me;
+    uint32_t render_changes = 0;
     while (atomic_load_explicit(&g->done, memory_order_acquire) != g->all) {
         uint64_t ready = atomic_load_explicit(&g->ready, memory_order_acquire);
         if (!ready) {
@@ -263,7 +265,7 @@ static void consume_systems(uint32_t me, uint32_t end, void *ctx)
         if (!atomic_compare_exchange_weak_explicit(&g->ready, &ready, ready & (ready-1),
                 memory_order_acquire, memory_order_relaxed)) continue;
         current_graph = g;
-        g->invoke(i);
+        render_changes |= g->invoke(i);
         current_graph = NULL;
         // Only the last predecessor sees all inputs in the completion prefix.
         uint64_t bit = UINT64_C(1) << i;
@@ -275,6 +277,8 @@ static void consume_systems(uint32_t me, uint32_t end, void *ctx)
         }
         if (release) atomic_fetch_or_explicit(&g->ready, release, memory_order_release);
     }
+    if (render_changes)
+        atomic_fetch_or_explicit(&g->render_changes, render_changes, memory_order_relaxed);
 }
 
 void recs_parallel_range(
@@ -353,21 +357,23 @@ void recs_parallel_range(
     }
 }
 
-void recs_parallel_systems(void (*invoke)(uint32_t), const uint64_t *edges,
+uint32_t recs_parallel_systems(uint32_t (*invoke)(uint32_t), const uint64_t *edges,
                            uint64_t roots, uint32_t count, uint32_t width)
 {
     if (!threads) ensure_workers(1);
     unsigned parts = width < available ? width : available;
     if (fast_threads > 1 && parts > fast_threads) parts = fast_threads;
     if (parts < 2) {
-        for (unsigned i = 0; i < count; ++i) invoke(i);
-        return;
+        uint32_t render_changes = 0;
+        for (unsigned i = 0; i < count; ++i) render_changes |= invoke(i);
+        return render_changes;
     }
     system_graph graph = {
         .invoke = invoke, .edges = edges, .all = UINT64_MAX >> (64 - count),
         .parts = parts, .ready = roots,
     };
     recs_parallel_range(consume_systems, 0, parts, 1, &graph);
+    return atomic_load_explicit(&graph.render_changes, memory_order_relaxed);
 }
 
 static void rows_adapter(uint32_t first, uint32_t end, void *ctx)

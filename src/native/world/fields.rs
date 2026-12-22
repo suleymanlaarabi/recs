@@ -1,6 +1,6 @@
 use super::{Availability, Binding, WorldUse};
-use crate::ir::{FieldId, Hir, Origin, Type};
-use crate::native::low::{Address, Module, Op};
+use crate::ir::{FieldId, Hir, LocalId, Origin, Site, Type};
+use crate::native::low::{Address, Module, Op, PlaceId};
 use crate::syntax::ast::DeclId;
 use std::collections::HashMap;
 
@@ -11,7 +11,6 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
         || !module.projections.is_empty()
         || !module.host.derives.is_empty()
         || !module.host.row_reactions.is_empty()
-        || !module.loans.checks.is_empty()
     {
         return;
     }
@@ -33,6 +32,27 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>, used: &mut WorldUse) {
                     })
             {
                 fields.entry(id).or_default();
+            }
+        }
+    }
+    // A runtime loan check compares addresses inside complete records.
+    let mut checked = |local: LocalId| {
+        if let Type::Record(id) = module.local_types[local.index()] {
+            fields.remove(&id);
+        }
+    };
+    for (&(site, _, alias), checks) in &module.loans.checks {
+        alias.into_iter().for_each(&mut checked);
+        for check in checks {
+            if let crate::native::loans::Pointer::Local(local) = check.first {
+                checked(local);
+            }
+        }
+        for place in (0..module.places.len()).map(PlaceId) {
+            if Site::Value(module.places[place.0].origin) == site
+                && let Some(local) = crate::native::execution::fusion::root(module, place)
+            {
+                checked(local);
             }
         }
     }

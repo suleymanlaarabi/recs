@@ -132,6 +132,12 @@ impl Gen<'_> {
         self.set(&format!("q{id}_count"), count);
         self.goto_if(self.eq(count, self.u32(0)), &advance);
         self.set(&format!("q{id}_row"), self.u32(0));
+        self.bind_archetype_scan(id, item, table, count);
+        self.goto(&format!("q{id}_body"));
+    }
+
+    pub(super) fn bind_archetype_scan(&mut self, id: usize, item: L, table: V, count: V) {
+        let plan = &self.module.world_use.scans[id];
         if plan.virtual_sources {
             self.set(
                 &format!("q{id}_virtual_sources"),
@@ -195,6 +201,5 @@ impl Gen<'_> {
                 bind(self);
             }
         }
-        self.goto(&format!("q{id}_body"));
     }
 }

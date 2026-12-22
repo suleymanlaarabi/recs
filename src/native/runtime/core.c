@@ -2,6 +2,8 @@
 // code calls these services directly; program-specific storage stays in the
 // program object.
 #define _POSIX_C_SOURCE 200809L
+#include <stdatomic.h>
+#include <unistd.h>
 #include <errno.h>
 #include <float.h>
 #include <limits.h>

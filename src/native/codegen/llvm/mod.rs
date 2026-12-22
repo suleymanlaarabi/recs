@@ -423,6 +423,9 @@ struct Gen<'a> {
     pub services: program::Services,
     pub profile: Option<profile::Plan<'a>>,
     pub profile_function: bool,
+    pub deferred_render_changes: bool,
+    /// Row fields held in registers while a kernel body runs.
+    pub row_fields: Vec<((crate::ir::LocalId, Vec<crate::ir::FieldId>), L)>,
     pub parallel_function: usize,
     pub parallel_done: Option<String>,
     pub parallel_blocks: std::collections::BTreeMap<usize, Vec<BlockId>>,

@@ -225,7 +225,7 @@ impl Gen<'_> {
         }
         self.runtime(
             "recs_parallel_systems",
-            VOID,
+            U32,
             &[PVOID, PVOID, U64, U32, U32],
         );
         for (&rank, graph) in &self.module.execution.systems {
@@ -237,20 +237,26 @@ impl Gen<'_> {
                 .collect::<Vec<_>>();
             self.table_global(&format!("recs_edges_{rank}"), U64, &edges, true);
             let name = format!("recs_systems_{rank}");
-            self.func(&name, VOID, &[U32], 0);
+            self.func(&name, U32, &[U32], 0);
             self.define(&name, &["task"], |g| {
                 let switch = g.switch(g.get("task"));
                 for (i, task) in graph.tasks.iter().enumerate() {
                     g.case(&switch, i as i128);
+                    if task.render_changes {
+                        let mask = g.call(&format!("recs_render_work_{}", task.work.index()), &[]);
+                        g.ret(Some(mask));
+                        continue;
+                    }
                     let prefix = if task.fused.is_some() {
                         "recs_fused_"
                     } else {
                         "f"
                     };
                     g.call(&format!("{prefix}{}", task.work.index()), &[]);
-                    g.brk();
+                    g.ret(Some(g.u32(0)));
                 }
                 g.end_switch(switch);
+                g.ret(Some(g.u32(0)));
             });
         }
     }
@@ -280,7 +286,7 @@ impl Gen<'_> {
                 } else {
                     self.u32(graph.participants.into())
                 };
-                self.call(
+                let changes = self.call(
                     "recs_parallel_systems",
                     &[
                         self.fn_addr(&format!("recs_systems_{rank}")),
@@ -290,6 +296,9 @@ impl Gen<'_> {
                         participants,
                     ],
                 );
+                if graph.render_changes {
+                    self.merge_render_changes(changes);
+                }
                 skip = graph.end;
                 continue;
             }

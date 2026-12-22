@@ -245,7 +245,6 @@ impl Gen<'_> {
         let module = self.module;
         let world = &module.world;
         let scan = &module.scans[id];
-        let storage = &world.tables[table];
         if let Some((scan, tables)) = &module.pose_tables
             && *scan == id
             && module.scans[id].tables.len() > 1
@@ -268,11 +267,18 @@ impl Gen<'_> {
                 let none = self.eq(count, self.zero(count.t));
                 self.goto_if(none, &format!("q{id}_advance"));
             } else {
-                let count = self.u32(storage.entities.len() as u64);
+                let count = self.u32(world.tables[table].entities.len() as u64);
                 self.set(&format!("q{id}_count"), count);
             }
         }
         self.bind_change_table(id, table);
+        self.bind_scan_columns(id, table);
+    }
+
+    pub(super) fn bind_scan_columns(&mut self, id: usize, table: usize) {
+        let module = self.module;
+        let world = &module.world;
+        let storage = &world.tables[table];
         let plan = &module.world_use.scans[id];
         if plan.virtual_sources {
             let entities = self.var(&format!("w{table}_entities"));

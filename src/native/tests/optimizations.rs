@@ -841,7 +841,7 @@ system Show in Shutdown {
     assert_eq!(graph.roots, 7, "{graph:?}");
     assert_eq!(graph.tasks[3].predecessors, 7);
     assert_eq!(graph.tasks[4].predecessors, 8);
-    assert!(unoptimized(&source(text)).contains("call void @recs_parallel_systems"));
+    assert!(unoptimized(&source(text)).contains("call i32 @recs_parallel_systems"));
     for output in run_llvm(text, &["--ticks", "2"]) {
         assert_eq!(success(output), b"3584\n");
     }
@@ -865,7 +865,7 @@ system Show in Shutdown {
     println(sum);
 }
 "#;
-    assert!(unoptimized(&source(text)).contains("call void @recs_parallel_systems"));
+    assert!(unoptimized(&source(text)).contains("call i32 @recs_parallel_systems"));
     for output in run_llvm(text, &["--ticks", "16"]) {
         assert_eq!(success(output), b"196608\n");
     }
@@ -909,11 +909,133 @@ system Show in Shutdown { println(xs[0].x + xs[4095].x + xs[4095].y); }
 "#;
     let overlap = text.replace("2048u32..", "2047u32..");
     let fields = overlap.replace("xs[i].x += 2", "xs[i].y += 2");
-    let dispatched = |s: &str| unoptimized(&source(s)).contains("call void @recs_parallel_systems");
+    let dispatched = |s: &str| unoptimized(&source(s)).contains("call i32 @recs_parallel_systems");
     assert!(dispatched(text));
     assert!(!dispatched(&overlap));
     assert!(dispatched(&fields));
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(success(output), b"3\n");
+    }
+}
+
+#[test]
+fn parallel_row_kernel_uses_published_archetypes() {
+    let text = r#"
+struct Position(x: f32, y: f32)
+tag NewTable()
+query Positions(p: Position)
+prefab Row { Position: {1, 0} }
+for i in 0..8193 { Row {} }
+system Init in Startup { for p: entity, Position { p.add(NewTable); } }
+system Advance { for p in Positions { p.y = p.x + 2; } }
+system Finish after Advance { for p in Positions { p.y += 1; } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    for p: Position, NewTable { sum += p.y; }
+    println(sum);
+}
+"#;
+    let ir = unoptimized(&source(text));
+    assert!(ir.contains("recs_fused_"));
+    assert!(ir.contains("recs_rows_") && ir.contains("_dynamic("));
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"32772\n");
+    }
+}
+
+#[test]
+fn system_graph_orders_writes_to_shared_relation_targets() {
+    let text = r#"
+struct Signal(value: f32)
+struct Position(x: f32, y: f32)
+relation DrivenBy() exclusive
+driver { Signal: {1} }
+prefab Row { Position: {0, 0} (DrivenBy, driver) }
+for i in 0..512 { Row {} }
+system ReadX { for p: Position, s: Signal of DrivenBy { p.x = s.value; } }
+system ReadY { for p: Position, s: Signal of DrivenBy { p.y = s.value; } }
+system Change { for s: Signal { s.value += 1; } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    for p: Position { sum += p.x + p.y; }
+    println(sum);
+}
+"#;
+    let (_, hir) = lowered(text);
+    let ecs = ecs::Module::from_hir(&hir);
+    let module = lower::lower(&ecs).unwrap();
+    let graph = module.execution.systems.values().next().unwrap();
+    assert_eq!(graph.roots, 3);
+    assert_eq!(graph.tasks[2].predecessors, 3);
+    for output in run_llvm(text, &["--ticks", "2"]) {
+        assert_eq!(success(output), b"2048\n");
+    }
+}
+
+#[test]
+fn conditional_row_kernel_vectorizes_and_repeats_setup() {
+    let text = r#"
+struct Velocity(x: f32, y: f32)
+prefab Row(x: f32) { Velocity: {x, 1} }
+for i in 0..20000 { Row(x: (i % 4) as f32) {} }
+mut limit: f32 = 1.5;
+system Damp {
+    let top = limit * 1;
+    for v: Velocity {
+        if v.x > top { v.x *= 0.5; } else { v.y += 1; }
+    }
+}
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    for v: Velocity { sum += v.x + v.y; }
+    println(sum);
+}
+"#;
+    let ir = crate::native::codegen::inspect_source(text, Optimization::O3);
+    let kernel = ir.split("define internal void @recs_rows_").nth(1).unwrap();
+    let kernel = kernel.split("\n}").next().unwrap();
+    assert!(kernel.contains("vector.body") && kernel.contains("select <"), "{kernel}");
+    assert!(ir.contains("call void @recs_parallel_rows"));
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"47500\n");
+    }
+}
+
+#[test]
+fn row_kernels_reject_shared_and_accumulated_state() {
+    let text = r#"
+struct Cell(value: f32)
+prefab Row { Cell: {1} }
+for i in 0..20000 { Row {} }
+mut last: f32 = 0;
+mut first: f32 = 0;
+system Global { for c: Cell { last = c.value; } }
+system Sum { mut s: f32 = 0; for c: Cell { s += c.value; c.value = s; } }
+system Early { for c: Cell { if c.value > 3 { break; } c.value += 1; } }
+system Guarded when first < 1 { for c: Cell { c.value += first; } }
+"#;
+    let (_, hir) = lowered(text);
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    assert_eq!(low.execution.parallel.len(), 1, "{:?}", low.execution.parallel);
+}
+
+#[test]
+fn local_float_sums_reassociate() {
+    let text = r#"
+mut xs: Buffer<f32> = [];
+system Fill in Startup { while xs.count < 4096 { xs.push(0.5); } }
+system Show in Shutdown {
+    mut sum: f32 = 0;
+    let n = xs.checked_end(xs.count);
+    mut i = 0u32;
+    while i < n { sum += xs[i]; i += 1; }
+    println(sum);
+}
+"#;
+    let ir = crate::native::codegen::inspect_source(text, Optimization::O3);
+    assert!(ir.contains("fadd reassoc <"), "{ir}");
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"2048\n");
     }
 }
