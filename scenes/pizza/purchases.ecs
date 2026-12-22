@@ -1,21 +1,23 @@
-enum Purchase { Table, Till, Line, Storage, Turbo, Server, Franchise }
+enum Purchase { Table, Till, Line, Storage, Turbo, Server, Promo, Franchise }
 struct Offer(item: Purchase, slot: i32)
-const CATALOG = [
-    Offer {Purchase.Table,2}, Offer {Purchase.Table,3},
-    Offer {Purchase.Till,1}, Offer {Purchase.Till,2}, Offer {Purchase.Till,3},
-    Offer {Purchase.Line,1}, Offer {Purchase.Line,2}, Offer {Purchase.Line,3},
-    Offer {Purchase.Storage,0}, Offer {Purchase.Turbo,0},
-    Offer {Purchase.Server,0}, Offer {Purchase.Server,1},
-    Offer {Purchase.Server,2}, Offer {Purchase.Server,3},
-    Offer {Purchase.Franchise,0}
-];
-const START = [0,5,10,14,15];
+inline const fn pageSize(page: i32, n: i32) -> i32 {
+    return match page { 0 => VENUES[n].seats-1, 1 => VENUES[n].lanes-1, 2 => 5, 3 => VENUES[n].lanes, 4 => if n == 0 { 3 } else { 4 }, _ => 1 };
+}
+inline const fn listing(page: i32, index: i32) -> Offer {
+    return match page {
+        0 => Offer {Purchase.Table,index+2}, 1 => Offer {Purchase.Till,index+1},
+        2 => if index < 3 { Offer {Purchase.Line,index+1} } else {
+            if index == 3 { Offer {Purchase.Storage,0} } else { Offer {Purchase.Turbo,0} }
+        },
+        3 => Offer {Purchase.Server,index}, 4 => Offer {Purchase.Promo,index}, _ => Offer {Purchase.Franchise,0}
+    };
+}
 mut category: i32 = 0;
 mut cursor: i32 = 0;
 mut confirmReset = false;
-derive preview = (CATALOG)[cursor];
-derive section = match category { 0 => "Dining room", 1 => "Production", 2 => "Staff", _ => "Franchise" };
-derive count = (START)[category+1]-(START)[category];
+derive preview = listing(category,cursor);
+derive section = match category { 0 => "Tables", 1 => "Registers", 2 => "Production", 3 => "Staff", 4 => "Campaign", _ => "Franchise" };
+derive count = pageSize(category,nearby.number);
 mut shopping = false;
 mut blocked = "";
 
@@ -23,7 +25,7 @@ inline const fn price(o: Offer) -> i64 {
     return match o.item {
         Table => 150, Till => 350, Server => 500, Storage => 250, Turbo => 750,
         Line => match o.slot { 1 => 80, 2 => 140, _ => 2000 },
-        Franchise => 9000
+        Promo => 0, Franchise => 9000
     };
 }
 derive quote = price(preview);
@@ -31,16 +33,27 @@ derive headline = match preview.item {
     Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
     Server => "Server  /  Register {preview.slot+1}",
     Line => match preview.slot { 1 => "Margherita", 2 => "Pepperoni", _ => "Royale" },
-    Storage => "Extra shelves", Turbo => "Turbo", Franchise => "Franchise"
+    Storage => "Extra shelves", Turbo => "Turbo", Promo => match preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
+    Franchise => "Franchise"
 };
 derive benefit = match preview.item {
     Table => "+1 dine-in seat", Till => "+1 order at a time",
     Server => "Auto service • Staff only", Line => "Automatic pizza line",
     Storage => "3 → 5 pizzas per line", Turbo => "All belts ×2 speed",
+    Promo => match preview.slot {
+        0 => "Mixed orders", 1 => "Long stays • +$15 per table",
+        2 => "To go only • +$28 under 16s", _ => "Local specials • +$22 each"
+    },
     Franchise => "Reset all shops • Income ×{multiplier+1}"
 };
 
 // The catalog stays on the wall. Walking away returns the screen to its sign.
+derive objective = match nearby.number {
+    0 => "Manual orders", 1 => "Pesto pizzas", 2 => "Table service", 3 => "Staff orders", _ => "Tartufo pizzas"
+};
+derive reward = match nearby.number {
+    0 => "+$12 manual", 1 => "+$25 specials", 2 => "+$20 dine-in", 3 => "+$18 staff", _ => "+25% all sales"
+};
 tag Management()
 prefab Terminal : Spatial {
     Management Visible: {false} Interactable: {3.4,32deg,false}
@@ -54,8 +67,11 @@ catalog : Camera3d {
     CameraRoot { background: #103c36 justify: Center padding: 28
         Column { align: Center gap: 26
             visibility: bind if shopping { UiVisibility.Collapsed } else { UiVisibility.Visible }
-            Icon { name: IconName.Store size: 96 color: #ffcd67 }
-            Text { value: "UPGRADES" size: 76 weight: 800 color: #fff3d4 }
+            Icon { name: IconName.Store size: 76 color: #ffcd67 }
+            Text { value: "UPGRADES" size: 66 weight: 800 color: #fff3d4 }
+            Text { value: bind if awards[nearby.number] { "All shops   •   {reward}" } else {
+                "{objective}   {nearby.progress}/{(TARGET)[nearby.number]}   •   {reward}"
+            } size: 31 weight: 700 color: #a4ead2 }
             Row { radius: 16 background: #ffcd67 padding: {10,32}
                 Text { value: bind if holding < 0 { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
             }
@@ -69,15 +85,15 @@ catalog : Camera3d {
             Column { background: #fff4d9 radius: 22 padding: 26 gap: 12
                 Row { align: Center justify: SpaceBetween
                     Text { value: bind headline weight: 800 size: 48 color: #133931 }
-                    Text { value: bind "${quote}" size: 44 weight: 800 color: #117451 }
+                    Text { value: bind if quote == 0 { "Free" } else { "${quote}" } size: 44 weight: 800 color: #117451 }
                 }
                 Text { value: bind benefit size: 34 color: #40594e }
             }
             Row { align: Center justify: SpaceBetween
-                Text { value: bind if count > 1 { "↑ ↓   {cursor-(START)[category]+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
+                Text { value: bind if count > 1 { "↑ ↓   {cursor+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
                 Row { background: #ffcd67 padding: {10,22} radius: 15
                     Text { value: bind if blocked != "" { blocked } else { if cash < quote { "-${quote-cash}" } else {
-                        if confirmReset { "F   Confirm reset" } else { "F   Buy" }
+                        if preview.item == Purchase.Promo { "F   Start" } else { if confirmReset { "F   Confirm reset" } else { "F   Buy" } }
                     } } size: 36 weight: 800 color: #103c36 }
                 }
             }
@@ -88,7 +104,7 @@ catalog : Camera3d {
 system EnableTerminal after Walk before FocusInteraction {
     for Management, &mut v: Visible, &mut i: Interactable, b: Branch of ChildOf {
         v.shown = b.purchased;
-        i.enabled = b.purchased && captured && holding < 0 && b.number == nearby.number && offset.x > -11.36;
+        i.enabled = b.purchased && captured && holding < 0 && b.number == nearby.number && offset.x > -VENUES[b.number].west+0.64;
     }
 }
 system BuyEquipment after BuyLot before Shop {
@@ -99,23 +115,24 @@ system BuyEquipment after BuyLot before Shop {
         if key_pressed(Key.E) { shopping = !shopping; }
         if !shopping { continue; }
         if key_pressed(Key.Left) || key_pressed(Key.Right) {
-            category = (category + (if key_pressed(Key.Right) { 1 } else { 3 }))%4;
-            cursor = START[category];
+            category = (category + (if key_pressed(Key.Right) { 1 } else { 5 }))%6;
+            cursor = 0;
             confirmReset = false;
         }
-        let first = START[category];
-        let last = START[category+1]-1;
+        let first = 0;
+        let last = pageSize(category,b.number)-1;
+        cursor = min(cursor,last);
         if key_pressed(Key.Down) { cursor = if cursor == last { first } else { cursor+1 }; }
         if key_pressed(Key.Up) { cursor = if cursor == first { last } else { cursor-1 }; }
-        let o = CATALOG[cursor];
+        let o = listing(category,cursor);
         let k = o.slot;
         let installed = match o.item {
             Table => b.tables[k], Till => b.registers[k], Line => b.lines[k],
             Storage => b.storage, Turbo => b.turbo, Server => b.tills[k].automatic,
-            Franchise => false
+            Promo => (b.campaign as i32) == k, Franchise => false
         };
         blocked = "";
-        if installed { blocked = "Installed"; continue; }
+        if installed { blocked = if o.item == Purchase.Promo { "Active" } else { "Installed" }; continue; }
         if o.item == Purchase.Server {
             let q = b.tills[k];
             if !b.registers[k] { blocked = "Build register"; }
@@ -130,12 +147,13 @@ system BuyEquipment after BuyLot before Shop {
         blocked = "Installed";
         let origin = shopPose.position;
         match o.item {
-            Table => { b.tables[k] = true; emit Built(origin+Vec3 {tableX(k),1,3.28}); },
+            Table => { b.tables[k] = true; emit Built(origin+Vec3 {tableX(k),1,3.28+rowZ(k)}); },
             Till => { b.registers[k] = true; emit Built(origin+Vec3 {counter(k).x,1,3.56}); },
             Line => { b.lines[k] = true; emit Built(origin+Vec3 {-7,1,LANE[k]}); },
             Storage => { b.storage = true; },
             Turbo => { b.turbo = true; },
-            Server => { b.tills[k].automatic = true; emit Built(origin+from_xz(counter(k),1)); },
+            Server => { b.staffed = true; b.tills[k].automatic = true; emit Built(origin+from_xz(counter(k),1)); },
+            Promo => { b.campaign = k as Campaign; blocked = "Active"; },
             Franchise => { shopping = false; emit Franchise(); }
         }
     }

@@ -196,7 +196,6 @@ fn exit_clear(road: entity, size: f32) -> bool {
 }
 
 mut traffic_clock: f64 = 0;
-const DRIVE_PERIOD = 40ms;
 mut cars_enabled = true;
 mut buses_enabled = true;
 mut fleet_pending = false;

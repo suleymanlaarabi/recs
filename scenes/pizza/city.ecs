@@ -1,65 +1,6 @@
-use "../port-soleil/buildings.ecs";
-use "../port-soleil/ventilation.ecs";
-const DRIVE_PERIOD = 40ms;
+use "../libs/city/city.ecs";
 
 const FACADES: [Color; 5] = [#ffae79,#58b6b0,#ffdc88,#e28878,#88b9dd];
-roadBase : Cube { position: {0,-0.2,0} scale: {176,0.28,112} color: #48566c }
-plazaBase : Cube { position: {0,-0.38,1.5} scale: {112,0.75,19} color: PAVING }
-for i in 0..5 {
-    for s in [-1,1] {
-        Block {
-            position: {i*32-64,0,s*32}
-            Flats(floors: 2+i%2,paint: FACADES[i]) { position: {-5.25,0,-5.25} rotation: {0,180deg,0} }
-            if s == 1 {
-                Flats(floors: 3,paint: FACADES[4-i],awning: #278272) { position: {5.25,0,-5.25} rotation: {0,180deg,0} }
-            } else {
-                Tower(levels: 5+i,glass: #3386a2) { position: {5.25,0,-5.25} }
-            }
-            if s == 1 || i%2 == 0 {
-                Tower(levels: 4+i,glass: #367995) { position: {5.25,0,5.25} }
-            } else {
-                Flats(floors: 2,paint: FACADES[4-i],awning: #1d9289) { position: {5.25,0,5.25} }
-            }
-            Tree { position: {-5,0,6} }
-            Bench { position: {-5,0,8} }
-        }
-        for j in 0..6 {
-            Trim { position: {i*32+j*5-76,0,s*14.75} scale: {2.7,0.025,0.14} }
-        }
-    }
-}
-for s in [-1,1] {
-    Block { position: {s*64,0,0}
-        Tower(levels: 9) { position: {0,0,0} }
-        Flats(floors: 3,paint: #ff8861) { position: {0,0,9.8} }
-    }
-}
-for i in 0..3 {
-    Outlet(number: i) { position: {i*32-32,0,0} }
-    for side in [-1,1] {
-        Spatial { position: {i*32-32+side*13.4,0,0}
-            Tree { position: {0,0,0} }
-            Lamp { position: {0,0,6} }
-            StreetBed { position: {0,0,-4} }
-            Tree { position: {0,0,-4} scale: 0.8 }
-            Bench { position: {0,0,-2.5} }
-            Hydrant { position: {0,0,9.8} }
-        }
-    }
-}
-for i in 0..3 {
-    for j in 0..10 {
-        Trim { position: {i*32-22.6,0,11.44+j*0.72} scale: {3.8,0.024,0.33} }
-    }
-}
-for x in [-48,-16,16,48] {
-    for s in [-1,1] {
-        for j in 0..6 {
-            Trim { position: {x,0,s*(19+j*4.8)} scale: {0.14,0.02,2.4} }
-        }
-    }
-}
-
 // Cars adapted from Port Soleil parking and vehicle models.
 prefab Cabin(len: f32, h: f32, w: f32, roof: Color) : Spatial {
     Pane { position: {0,h*0.5,0} scale: {len,h,w} color: #23415d }
@@ -79,34 +20,6 @@ prefab Compact(paint: Color) : Spatial {
         Cylinder { position: {side*0.97,0.24,0} rotation: {90deg,0,0} scale: {0.48,1.32,0.48} color: #25283a }
     }
 }
-struct Traffic(lane: f32, start: f32)
-for i in 0..5 {
-    for s in [-1,1] {
-        Compact(paint: FACADES[i]) {
-            Traffic: {s,i*32+s*6} MovingBlocker(width: 3.04, depth: 1.3) {} rotation: {0,if s == 1 { 0deg } else { 180deg },0}
-        }
-        Compact(paint: FACADES[4-i]) { position: {i*32-64+s*4,0,17.4} }
-    }
-}
-system Commute for (car: Traffic, t: Transform3d) {
-    let travel = (time.elapsed.seconds()%20) as f32*8;
-    t.position = Vec3 {car.lane*((travel+car.start)%160-80),-0.05,-13+car.lane*1.95};
-}
-
-struct Stroll(start: f32, direction: f32, z: f32)
-for i in 0..8 {
-    for s in [-1,1] {
-        Figure(look: PEOPLE[if s == 1 { i } else { (i+3)%8 }]) { MovingBlocker(width: 0.39, depth: 0.32) {} Stride: {swing: 0.48} Stroll: {i*15+s*3.2,s,8.9+s*0.6} }
-        Figure(look: PEOPLE[7-i]) { MovingBlocker(width: 0.39, depth: 0.32) {} Stride: {swing: 0.48} Stroll: {i*15+4+s*2,s,-18.95+s*0.45} }
-    }
-}
-system Promenade for (walk: Stroll, t: Transform3d, s: Stride) {
-    let travel = (time.elapsed.seconds()%75) as f32*1.6;
-    t.position = Vec3 {walk.direction*((travel+walk.start)%120-60),0,walk.z};
-    t.rotation = rotation_y(walk.direction*90deg);
-    s.beat = t.position.x*3.3;
-}
-
 prefab Planter : Spatial {
     Cube { position: {0,0.29,0} scale: {3,0.58,1} color: #b76141 }
     Cube { position: {0,0.59,0} scale: {3.14,0.13,1.13} color: #ed9965 }
@@ -117,13 +30,6 @@ prefab Planter : Spatial {
         }
     }
 }
-for i in 0..3 {
-    for s in [-1,1] {
-        Planter { position: {i*32-32+s*4.85,0,7.44} }
-        Bench { position: {i*32-32+s*7.9,0,7.57} }
-    }
-}
-
 prefab Fountain : Spatial {
     Cylinder { position: {0,0.23,0} scale: {4.6,0.46,4.6} color: #ba9676 }
     Cylinder { position: {0,0.49,0} scale: {4.84,0.17,4.84} color: MILK }
@@ -136,20 +42,219 @@ prefab Fountain : Spatial {
     }
     Spatial { position: {0,1.8,0} ParticleEmitter: {lifetime: 0.63,rise: 1.8,spread: 0.5,size: 0.12,end_size: 0.03,color: #b4f7ff} }
 }
-plazaWater : Fountain { position: {-16,0,2} }
-for z in [-5,0,5] {
-    Spatial { position: {16.8,0,z} rotation: {0,-90deg,0}
-        Cube { position: {0,0.5,0} scale: {3.9,1,1.3} color: #ac6541 }
-        for s in [-1,1] {
-            Cube { position: {s*1.84,1.8,-0.5} scale: {0.16,2.1,0.16} color: #875239 }
-        }
-        for i in 0..8 {
-            Cube { position: {i*0.5-1.75,2.8,0} rotation: {12deg,0,0} scale: {0.5,0.24,2.2}
-                color: if i%2 == 0 { MILK } else { #ed5a3d } }
-            for j in 0..3 {
-                Sphere { position: {i*0.44-1.54,1.1,j*0.4-0.4} scale: 0.39
-                    color: if i < 3 { #f33925 } else { if i < 5 { #79ac36 } else { #ffba22 } } }
+// Port Soleil blocks sit on a 32 m grid. Wide dining rooms occupy a pair.
+enum Plot { Shop, OldTown, Market, Gardens, Arcade, Square, Offices, Hall, Wheel, Dome, Villas, Temple, Park }
+const PLAN: [[Plot;7];7] = [
+    [Plot.Villas, Plot.Park, Plot.OldTown, Plot.Dome, Plot.Offices, Plot.Hall, Plot.Gardens],
+    [Plot.OldTown, Plot.Gardens, Plot.Market, Plot.Offices, Plot.Shop, Plot.Shop, Plot.Offices],
+    [Plot.Park, Plot.Shop, Plot.Villas, Plot.Hall, Plot.Square, Plot.Market, Plot.Temple],
+    [Plot.Temple, Plot.OldTown, Plot.Square, Plot.Shop, Plot.Market, Plot.Arcade, Plot.Park],
+    [Plot.Arcade, Plot.Wheel, Plot.OldTown, Plot.Gardens, Plot.Villas, Plot.Shop, Plot.Shop],
+    [Plot.Market, Plot.Shop, Plot.Shop, Plot.Square, Plot.Arcade, Plot.OldTown, Plot.Wheel],
+    [Plot.Gardens, Plot.Hall, Plot.Villas, Plot.Park, Plot.Offices, Plot.Gardens, Plot.OldTown]
+];
+roadBase : Cube { position: {0,-0.19,0} scale: {224,0.28,224} color: #435367 }
+sea : Cube { position: {0,-1.47,0} scale: {950,0.5,950} color: #2698b1 }
+for i in 0..4 {
+    Spatial { rotation: {0,i*90deg,0}
+        Cube { position: {0,0.32,111} scale: {222,0.82,0.62} color: #c78864 }
+        Trim { position: {0,0.78,111} scale: {222,0.13,0.76} }
+        for j in 0..8 {
+            Spatial { position: {j*26-92,0,133+(i+j)%3*19}
+                Sphere { position: {0,-2.5,0} scale: {28,9+(j*3+i)%7,23} color: #b2a28f }
+                Sphere { position: {0,-1,0} scale: {24,8+(j*3+i)%7,19} color: #6aa254 }
+                Pine { position: {0,3+(j*3+i)%7*0.5,0} scale: 1.7 }
             }
+        }
+    }
+}
+prefab StreetTree(leaf: Color = #80b937) : Tree(leaf: leaf) {
+    Blocker(x: 0,z: 0,width: 0.56,depth: 0.56) {}
+}
+prefab Seat : Bench {
+    Blocker(x: 0,z: 0,width: 3,depth: 0.9) {}
+}
+prefab Stall(canvas: Color) : Kiosk(canvas: canvas) {
+    Blocker(x: 0,z: 0,width: 3.8,depth: 2.15) {}
+}
+prefab Apartment(const floors: u32, paint: Color, canvas: Color) : Flats(floors: floors,paint: paint,awning: canvas) {
+    Blocker(x: 0,z: 0,width: 9.35,depth: 9.35) {}
+}
+prefab House(tile: Color) : Villa(roof: tile) {
+    Blocker(x: 0,z: 0,width: 7.3,depth: 6.32) {}
+    for s in [-1,1] {
+        Blocker(x: s*4.12,z: 3.76,width: 0.4,depth: 0.4) {}
+        Blocker(x: s*3,z: -4.4,width: 3.8,depth: 0.9) {}
+    }
+}
+prefab DistrictBlock(const kind: Plot, const seed: u32) : Spatial {
+    if kind == Plot.Dome {
+        Observatory {}
+        Spatial { position: {0,1,-2} Attached RigidBody: {kind: BodyType.Static} Collider: cylinder(8.15,4) }
+    } else if kind == Plot.Temple {
+        PavilionGarden {}
+        Blocker(x: 0,z: -5,width: 8.8,depth: 8.8) {}
+        for s in [-1,1] { Blocker(x: s*4.77,z: 4.6,width: 6.8,depth: 8.5) {} }
+    } else {
+        Pavement {}
+        if kind == Plot.OldTown || kind == Plot.Villas {
+            for s in [-1,1] {
+                House(tile: FACADES[(seed+1)%5]) { position: {s*5.45,0,5.48} }
+                if kind == Plot.Villas {
+                    House(tile: #cd5435) { position: {s*5.45,0,-5.48} rotation: {0,180deg,0} }
+                } else {
+                    Apartment(floors: 2+seed%3,paint: FACADES[seed%5],canvas: #287c7a) { position: {s*5.45,0,-5.48} rotation: {0,180deg,0} }
+                }
+            }
+        } else if kind == Plot.Offices {
+            Tower(levels: 6+seed%6,glass: if seed%2 == 0 { #357997 } else { #347e79 }) { position: {-5,0,-5} }
+            Blocker(x: -5,z: -5,width: 8.8,depth: 8.8) {}
+            Apartment(floors: 4,paint: FACADES[seed%5],canvas: #ce4861) { position: {5,0,5} }
+            for j in 0..3 { StreetTree { position: {-9+j*4,0,6} } }
+        } else if kind == Plot.Market {
+            for s in [-1,1] {
+                for j in 0..3 {
+                    Stall(canvas: if (j+seed)%2 == 0 { #d84141 } else { #26877d }) {
+                        position: {s*5,0,j*6-6} rotation: {0,-90deg*s,0}
+                    }
+                }
+                StreetTree { position: {s*9,0,0} }
+            }
+        } else if kind == Plot.Square || kind == Plot.Hall || kind == Plot.Wheel || kind == Plot.Arcade {
+            if kind == Plot.Hall {
+                ClockHall { position: {0,0,-5} }
+                Blocker(x: 0,z: -4.65,width: 18.2,depth: 8.88) {}
+            } else if kind == Plot.Arcade {
+                Arcade { position: {0,0,-5} }
+                Blocker(x: 0,z: -4.65,width: 20,depth: 9) {}
+            } else if kind == Plot.Wheel {
+                FerrisWheel { position: {0,0,-4} }
+                Blocker(x: 0,z: -4,width: 19,depth: 6.4) {}
+            } else {
+                Fountain { position: {0,0,-1} }
+                Spatial { position: {0,1,-1} Attached RigidBody: {kind: BodyType.Static} Collider: cylinder(2.42,4) }
+            }
+            for s in [-1,1] {
+                Stall(canvas: FACADES[seed%5]) { position: {s*7,0,6} }
+                Seat { position: {s*3,0,6} }
+                StreetTree { position: {s*9,0,10} }
+            }
+        } else {
+            for s in [-1,1] {
+                for r in [-1,1] {
+                    Spatial { position: {s*6,0,r*6}
+                        Cube { position: {0,0.018,0} scale: {9,0.05,9} color: #83b84b }
+                        StreetTree(leaf: if kind == Plot.Gardens { #ffa3a2 } else { #71a236 }) { position: {0,0,0} }
+                        Pine { position: {s*3,0,r*2} }
+                        Blocker(x: s*3,z: r*2,width: 0.45,depth: 0.45) {}
+                        Seat { position: {0,0,-r*3} rotation: {0,if r > 0 { 180deg } else { 0deg },0} }
+                    }
+                }
+            }
+        }
+        for s in [-1,1] {
+            StreetTree { position: {s*8,0,-11.52} }
+            Hydrant { position: {s*10,0,12} }
+        }
+    }
+    if kind == Plot.Dome || kind == Plot.Temple {
+        Blocker(x: 3,z: 12.48,width: 2,depth: 1) {}
+        Blocker(x: -2,z: -12.48,width: 2,depth: 1) {}
+        Blocker(x: -12.48,z: -4,width: 1,depth: 2) {}
+    }
+    for s in [-1,1] { for r in [-1,1] {
+        Blocker(x: s*11.7,z: r*11.7,width: 0.25,depth: 0.25) {}
+    } }
+}
+for r in 0..7 {
+    for c in 0..7 {
+        if PLAN[r][c] != Plot.Shop {
+            DistrictBlock(kind: PLAN[r][c], seed: r*7+c) { position: {c*32-96,0,r*32-96} }
+        }
+    }
+}
+for i in 0..5 {
+    Outlet(number: i) { position: from_xz(VENUES[i].at,0) }
+    if i < 2 { Pavement { position: from_xz(VENUES[i].at,0) } }
+    else { Pavement(extra: 32) { position: {VENUES[i].at.x,0,if i == 2 { 32 } else { if i == 3 { 64 } else { -64 } }} rotation: {0,90deg,0} } }
+    Spatial { position: from_xz(VENUES[i].at,0)
+        for side in [-1,1] {
+            for sign in [-1,1] {
+                Blocker(x: side*(if i < 2 { 11.7 } else { 27.7 }),z: sign*11.7-(if i < 2 { 0 } else { if i == 4 { -5.8 } else { -3.5 } }),width: 0.25,depth: 0.25) {}
+            }
+            Planter { position: {side*4.85,0,entrance(i)+1.15} }
+            Blocker(x: side*4.85,z: entrance(i)+1.15,width: 3.16,depth: 1.14) {}
+            Seat { position: {side*7.9,0,entrance(i)+1.28} }
+            if i >= 2 {
+                for x in [24,27] { StreetTree { position: {side*x,0,2} } }
+                Stall(canvas: VENUES[i].stripe) { position: {side*24,0,7} }
+            }
+        }
+    }
+}
+
+// Crossings stop at the pavement. Three avenues end at the wider venues.
+prefab CrossingPaint : Spatial {
+    for s in [-1,1] {
+        for j in 0..6 {
+            Trim { position: {s*9,-0.042,j*0.75-1.875} scale: {2.65,0.008,0.36} NoShadowCast }
+        }
+        Trim { position: {0,-0.042,s*2.26} scale: {23,0.008,0.09} NoShadowCast }
+    }
+    for j in 0..4 {
+        Trim { position: {-6+j*4,-0.042,0} scale: {2.2,0.008,0.1} NoShadowCast }
+    }
+}
+for i in 0..6 {
+    for j in 0..7 {
+        CrossingPaint { position: {j*32-96,0,i*32-80} }
+        if !(i == 4 && j == 1) && !(i == 5 && j == 4) && !(i == 1 && j == 5) {
+            CrossingPaint { position: {i*32-80,0,j*32-96} rotation: {0,90deg,0} }
+        }
+    }
+}
+struct Traffic(lane: f32, start: f32, road: f32)
+for i in 0..6 {
+    for s in [-1,1] {
+        for j in 0..2 {
+            Compact(paint: FACADES[(i+j*2)%5]) {
+                Traffic: {s,i*23+j*112+12+s*9,i*32-80}
+                MovingBlocker(width: 3.04, depth: 1.3) {}
+                rotation: {0,if s == 1 { 0deg } else { 180deg },0}
+            }
+        }
+    }
+}
+system Commute for (car: Traffic, t: Transform3d) {
+    let travel = (time.elapsed.seconds()%28) as f32*8;
+    t.position = Vec3 {car.lane*((travel+car.start)%224-112),-0.045,car.road+car.lane*1.14};
+}
+struct Stroll(start: f32, direction: f32, z: f32)
+for i in 0..4 {
+    for s in [-1,1] {
+        Figure(look: PEOPLE[if s == 1 { i } else { i+4 }]) {
+            MovingBlocker(width: 0.39,depth: 0.32) {}
+            Stride: {swing: 0.48}
+            Stroll: {i*49+s*9+13,s,i*32-48+s*3.1}
+        }
+    }
+}
+system Promenade for (walk: Stroll, t: Transform3d, s: Stride) {
+    let travel = (time.elapsed.seconds()%135) as f32*1.6;
+    t.position = Vec3 {walk.direction*((travel+walk.start)%216-108),0,walk.z};
+    t.rotation = rotation_y(walk.direction*90deg);
+    s.beat = t.position.x*3.3;
+}
+
+// Facing the storefront is north. Each window marks its own location in gold.
+prefab CityMap(const here: i32) : Spatial {
+    Cube { scale: {3.85,1.98,0.12} color: #0e3c3b }
+    Text3d { value: "FORNO   /   CITY GUIDE" position: {0,0.76,0.08} size: 0.21 depth: 0.012 color: MILK }
+    for j in 0..5 {
+        Spatial { position: {-0.21+VENUES[j].at.x*0.016,-0.1+VENUES[j].at.y*(-0.008),0.08}
+            Cylinder { rotation: {90deg,0,0} scale: {0.11,0.02,0.11} color: if j == here { #ffcc56 } else { MILK } }
+            Text3d { value: if j == 0 { "FORNO" } else { if j == 1 { "LIMONE" } else { if j == 2 { "PORTO" } else { if j == 3 { "ROSSO" } else { "PALAZZO" } } } }
+                position: {0,-0.18,0.012} size: 0.155 depth: 0.01 color: if j == here { #ffcc56 } else { MILK } }
         }
     }
 }

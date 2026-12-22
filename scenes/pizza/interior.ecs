@@ -1,9 +1,6 @@
 const OAK: Color = #aa5536;
 const JADE: Color = #116052;
 const TILE: Color = #ffe6bd;
-struct FrontBay(x: f32, width: f32)
-const FRONT = [FrontBay {-6.55,10.6},FrontBay {4.78,7.06},FrontBay {11.35,1.1}];
-
 prefab Carton : Spatial {
     Cube { scale: {0.96,0.12,0.96} color: #b97643 }
     Cube { position: {0,0.068,0} scale: {1,0.052,1} color: MILK }
@@ -17,6 +14,8 @@ prefab Parcel : Carton {
 }
 struct Meal(place: i32, recipe: Recipe = Recipe.Classic)
 tag Salami()
+tag Fresh()
+tag HandFresh()
 prefab BakedPie(const place: i32) : Spatial {
     Meal: {place}
     Visible
@@ -24,6 +23,7 @@ prefab BakedPie(const place: i32) : Spatial {
     Cylinder { position: {0,0.04,0} scale: {0.83,0.025,0.83} color: #de3c20 }
     Cylinder { position: {0,0.058,0} scale: {0.76,0.018,0.76} color: #ffcd52 }
     for i in 0..7 {
+        Sphere { Fresh Visible position: {0.19*cos(i*51deg),0.105,0.19*sin(i*51deg)} scale: {0.101,0.045,0.083} }
         Cylinder { Salami Visible position: {0.27*cos(i*51deg),0.075,0.27*sin(i*51deg)} scale: {0.14,0.021,0.14} color: #b32c20 }
         Sphere { position: {0.19*cos(i*51deg),0.079,0.19*sin(i*51deg)} scale: {0.067,0.026,0.044} color: #5da23c }
     }
@@ -122,52 +122,108 @@ prefab PrepBench : Spatial {
         for y in [2.4,3.4,4.4] { Cylinder { position: {0,y,0} scale: {0.67,0.1,0.67} color: #8691a3 } }
     }
 }
-prefab Trattoria : Spatial {
-    Cube { position: {0,4.76,-0.46} scale: {24.4,0.28,14.4} color: #feeac9 }
-    Cube { position: {0,5.02,-0.46} scale: {24.6,0.24,14.58} color: #924335 }
-    Cube { position: {0,2.4,-7.3} scale: {23.86,4.8,0.32} color: JADE }
+prefab Trattoria(const n: i32) : Spatial {
+    Cube { position: {centre(n),4.8,(entrance(n)-7)*0.5} scale: {span(n)+0.4,0.28,entrance(n)+7.9} color: #feeac9 }
+    Cube { position: {centre(n),5.04,(entrance(n)-7)*0.5} scale: {span(n)+0.65,0.22,entrance(n)+8.1} color: VENUES[n].stripe }
+    Cube { position: {centre(n),2.4,-7.3} scale: {span(n),4.8,0.32} color: VENUES[n].paint }
     for side in [-1,1] {
-        Cube { position: {side*11.78,2.4,-0.44} scale: {0.38,4.76,14} color: #f2bf8e }
-        Cube { position: {side*11.56,0.67,-0.44} scale: {0.12,1.31,13.85} color: JADE }
-        for i in 0..4 {
+        Spatial { position: {if side < 0 { -VENUES[n].west+0.22 } else { VENUES[n].east-0.22 },0,(entrance(n)-7)*0.5}
+            Cube { position: {0,2.4,0} scale: {0.38,4.76,entrance(n)+7.4} color: VENUES[n].tile }
+            Cube { position: {-side*0.22,0.67,0} scale: {0.12,1.31,entrance(n)+7.4} color: VENUES[n].paint }
+        }
+        for i in 0..(3+VENUES[n].rows) as u32 {
             if side != -1 || i != 2 {
-                Spatial { position: {side*11.42,2.63,-5.25+i*3.1} rotation: {0,-90deg*side,0}
+                Spatial { position: {if side < 0 { -VENUES[n].west+0.58 } else { VENUES[n].east-0.58 },2.63,-5.25+i*3.1} rotation: {0,-90deg*side,0}
                     Cube { scale: {2.16,1.91,0.14} color: OAK }
-                    Cube { position: {0,0,0.08} scale: {1.96,1.72,0.05} color: if i%2 == 0 { JADE } else { RED } }
-                    if i%2 == 0 { PizzaSign { position: {0,0,0.11} scale: 0.63 } }
+                    Cube { position: {0,0,0.08} scale: {1.96,1.72,0.05} color: VENUES[n].paint }
+                    if (i+n)%2 == 0 { PizzaSign { position: {0,0,0.11} scale: 0.63 } }
                     else { HarborPrint { position: {0,0,0.11} } }
                 }
             }
         }
     }
-    for x in [-10,-6,-2,2,6,10] {
-        Cube { position: {x,4.5,-0.48} scale: {0.24,0.31,13.85} color: OAK }
-        Pendant { position: {x,0,-3.6} }
-    }
-    for bay in FRONT {
-        Cube { position: {bay.x,0.46,6.29} scale: {bay.width,0.9,0.3} color: JADE }
-        Cube { position: {bay.x,0.95,6.29} scale: {bay.width+0.08,0.14,0.49} color: OAK }
+    // Distinct rooflines make each location identifiable from another block.
+    if n == 0 {
+        GabledRoof(span: 24.7,depth: 14.8,rise: 2.45,fascia: 0.19,tile: #bd4d33) { position: {0,5.23,-0.4} }
+        Chimney { position: {6.1,7.55,-0.58} }
+    } else if n == 1 {
+        Cube { position: {0,6.53,-0.9} scale: {21,2.86,12.4} color: #ffcd70 }
+        for j in 0..7 {
+            Casement { position: {j*3-9,6.58,5.33} }
+            FlowerBox { position: {j*3-9,5.96,5.61} }
+        }
+        GabledRoof(span: 22,depth: 13.4,rise: 2.2,fascia: 0.26,tile: #317e62) { position: {0,8.11,-0.9} }
+    } else if n == 2 {
+        for j in 0..4 {
+            Spatial { position: {-14+j*8,5.1,1.8}
+                Pane { position: {0,0.65,0} scale: {7.7,1.3,17} }
+                GabledRoof(span: 8,depth: 17.5,rise: 2.72,fascia: 0.2,tile: #197896) { position: {0,1.48,0} }
+                Trim { position: {0,0.63,8.56} scale: {0.14,1.3,0.08} }
+            }
+        }
+    } else if n == 3 {
         for s in [-1,1] {
-            Cube { position: {bay.x+s*(bay.width*0.5-0.12),2.42,6.29} scale: {0.18,2.8,0.32} color: JADE }
+            Flats(floors: 2,paint: #e48c72,awning: #92293b) { position: {s*11,5.14,4.1} }
+        }
+        for j in 0..5 { Trim { position: {0,5.3+j*0.42,9.3} scale: {12-2*j,0.43,2} } }
+    } else {
+        for level in 0..3 {
+            Spatial { position: {1.7,5.12+level*3,-0.4}
+                Cube { position: {0,1.5,0} scale: {37-level*6,3,18-level*2} color: #eddabb }
+                Cube { position: {0,3,0} scale: {37.6-level*6,0.24,18.6-level*2} color: #694158 }
+                for side in [-1,1] {
+                    for j in 0..(12-level*2) {
+                        Pane { position: {-16.5+3*j+3*level,1.46,side*(9.03-level)} scale: {1.7,2.23,0.12} }
+                        Trim { position: {-16.5+3*j+3*level,0.36,side*(9.12-level)} scale: {2.1,0.2,0.38} }
+                    }
+                }
+            }
+        }
+        Sphere { position: {1.7,14,0} scale: {11,10,11} color: #d69932 }
+        Cylinder { position: {1.7,19.5,0} scale: {0.19,3,0.19} color: #f9cb60 }
+        Sphere { position: {1.7,21,0} scale: 0.74 color: #ffcf52 }
+    }
+    Spatial { position: {0,0,entrance(n)}
+        CityMap(here: n) { position: {-3.4,2.1,0.24} }
+        for w in [-VENUES[n].west,VENUES[n].east] {
+            Cube { position: {(w+if w < 0 { -1.25 } else { 1.25 })*0.5,0.46,0} scale: {abs(w)-1.25,0.9,0.3} color: VENUES[n].paint }
+            Cube { position: {(w+if w < 0 { -1.25 } else { 1.25 })*0.5,0.95,0} scale: {abs(w)-1.25,0.14,0.48} color: OAK }
+        }
+        for side in [-1,1] {
+            for j in 0..4 {
+                Cube { position: {side*(1.32+3*j),2.1,0} scale: {0.14,2.4,0.23} color: VENUES[n].paint }
+            }
+            HerbPot { position: {side*1.95,1.02,0} }
+            PointLight { position: {side*5,2.67,-3} color: #ffcf91 intensity: 1.28 range: 3.75 }
+        }
+        Cube { position: {centre(n),3.98,0} scale: {span(n),1.52,0.38} color: VENUES[n].paint }
+        Cube { position: {centre(n),4.68,0.2} scale: {span(n),0.14,0.21} color: VENUES[n].stripe }
+        Text3d { value: if n == 0 { "FORNO" } else { if n == 1 { "LIMONE" } else { if n == 2 { "PORTO" } else { if n == 3 { "ROSSO" } else { "PALAZZO" } } } } position: {0,3.96,0.34} size: 1.03 depth: 0.2 color: MILK }
+        if n == 0 || n == 2 { Canopy(count: 7,depth: 1.52,shade: VENUES[n].stripe) { position: {-7,-0.77,0.9} } }
+        if n == 1 { for x in [-9,-6,6,9] { HerbPot { position: {x,1.03,0} scale: 1.45 } } }
+        if n == 3 { for x in [-14,-8,8,14] { PizzaSign { position: {x,3.94,0.3} } } }
+        if n == 4 {
+            for x in [-16,-12,-8,-5.7,5.7,8,12,16,20] {
+                Cylinder { position: {x,1.96,0.22} scale: {0.48,3.92,0.48} color: MILK }
+                for y in [0.28,3.49] { Cylinder { position: {x,y,0.22} scale: {0.74,0.28,0.74} color: #f1b650 } }
+            }
+            for j in 0..3 {
+                Cube { position: {0,5.25+j*0.44,0} scale: {19-j*5,0.45,1.4} color: if j == 1 { MILK } else { #f1b650 } }
+            }
         }
     }
-    for x in [-10,-7.5,-5,-2.5,3.55,5.95] {
-        Cube { position: {x,2.13,6.29} scale: {0.09,2.33,0.09} color: JADE }
-    }
-    Cube { position: {0,3.05,6.29} scale: {23.9,0.13,0.26} color: JADE }
-    Cube { position: {0,3.98,6.29} scale: {24,1.52,0.38} color: JADE }
-    Cube { position: {0,4.68,6.56} scale: {24.2,0.14,0.21} color: #ffc462 }
-    Canopy(count: 10,depth: 1.52,shade: RED) { position: {-6.55,-0.77,7.19} }
-    PizzaSign { position: {0,4.22,6.64} }
-    Text3d { value: "FORNO" position: {5.8,4.23,6.63} size: 1.25 depth: 0.2 spacing: 0.06 color: MILK }
-    for x in [-9.1,-5.7,-2.36,2.1,7.45] { HerbPot { position: {x,1.02,6.24} } }
-    for x in [-4.15,-8.15,4.7] {
-        PointLight { position: {x,2.67,3.28} color: #ffcf91 intensity: 1.28 range: 3.75 }
-    }
+    for x in [-10,-6,-2,2,6,10] { Pendant { position: {x,0,-3.6} } }
     PointLight { position: {6.1,1.44,-0.1} color: #ff9a54 intensity: 1.04 range: 2.65 }
-    for s in [-1,1] {
-        for j in 0..3 {
-            Cube { position: {s*(1.72+j*0.34),4.21,6.55} rotation: {0,0,20deg} scale: {0.17,0.64,0.1} color: if j == 0 { RED } else { MILK } }
+    for j in 0..n as u32 {
+        Spatial { position: {-1.85-1.42*j,0,-0.72}
+            Cube { position: {0,0.54,0} scale: {1.41,1.08,1.23} color: VENUES[n].paint }
+            Cube { position: {0,1.08,0} scale: {1.41,0.12,1.34} color: TILE }
+            Cube { position: {0,1.16,0} scale: {1.23,0.12,1.06} color: STEEL }
+            for a in 0..5 { for b in 0..4 {
+                Sphere { position: {a*0.21-0.42,1.25,b*0.23-0.35} scale: {0.21,0.15,0.22} color: TOPPINGS[j] }
+            } }
+            Text3d { value: if j == 0 { "PESTO" } else { if j == 1 { "OLIVE" } else { if j == 2 { "CHILI" } else { "TRUFFLE" } } }
+                position: {0,0.72,0.63} size: 0.19 depth: 0.018 color: MILK }
         }
     }
     Pantry {}
@@ -197,6 +253,7 @@ prefab KitchenHands : Spatial {
     Cylinder { Visible Layer: {Task.Cheese} position: {0,0.029,0} scale: {0.53,0.02,0.53} color: RED NoShadowCast }
     Cylinder { Visible Layer: {Task.Bake} position: {0,0.043,0} scale: {0.48,0.016,0.48} color: #ffdd6b NoShadowCast }
     for i in 0..6 {
+        Sphere { HandFresh Visible scale: {0.07,0.03,0.055} position: {0.11*cos(i*60deg),0.076,0.11*sin(i*60deg)} NoShadowCast }
         Sphere { Basil Visible scale: {0.088,0.023,0.044} position: {0.146*cos(i*60deg),0.061,0.146*sin(i*60deg)} rotation: {0,-i*60deg,0} color: #359040 NoShadowCast }
         Cylinder { Visible Layer: {Task.Pepperoni} position: {0.16*cos(i*60deg),0.058,0.16*sin(i*60deg)} scale: {0.089,0.012,0.089} color: #b42c19 NoShadowCast }
     }
@@ -205,17 +262,21 @@ system ShowFood after LocalShop {
     for Hands, &mut v: Visible { v.shown = holding >= 0; }
     for label: LidMark, &mut v: Visible { v.shown = label.kind == recipeLine(selected.recipe); }
     for BoxInHand, &mut v: Visible { v.shown = selected.step == Task.Serve && selected.table == 0; }
+    for HandFresh, &mut v: Visible, &mut c: Color {
+        v.shown = selected.step == Task.Serve && selected.table > 0 && special(selected.recipe);
+        if v.shown { c = TOPPINGS[(selected.recipe as i32)-3]; }
+    }
     for Basil, &mut v: Visible {
         v.shown = selected.step == Task.Serve && selected.table > 0 && selected.recipe != Recipe.Pepperoni;
     }
     for layer: Layer, &mut v: Visible {
         let step = selected.step;
-        let plated = step == Task.Serve && selected.table > 0;
+        let plated = (step == Task.Serve && selected.table > 0) || step == Task.Finish;
         v.shown = (step != Task.Serve || plated) && match layer.step {
             Sauce => true,
             Cheese => step != Task.Sauce,
             Bake => step == Task.Pepperoni || step == Task.Bake || plated,
-            _ => (step == Task.Bake || plated) && selected.recipe != Recipe.Classic
+            _ => (step == Task.Bake || plated) && recipeLine(selected.recipe) != 1
         };
     }
     for &mut m: Meal, &mut v: Visible, b: Branch of ChildOf {
@@ -223,7 +284,11 @@ system ShowFood after LocalShop {
         v.shown = if m.place == 0 { b.tills[b.current].step == Task.Cooking || b.tills[b.current].step == Task.Ready }
                   else { time.elapsed < b.eaten[m.place] };
     }
-    for Salami, &mut v: Visible, m: Meal of ChildOf { v.shown = m.recipe != Recipe.Classic; }
+    for Salami, &mut v: Visible, m: Meal of ChildOf { v.shown = recipeLine(m.recipe) != 1; }
+    for Fresh, &mut v: Visible, &mut c: Color, m: Meal of ChildOf {
+        v.shown = special(m.recipe) && m.place != 0;
+        if v.shown { c = TOPPINGS[(m.recipe as i32)-3]; }
+    }
     for Charred, &mut v: Visible, b: Branch of ChildOf { v.shown = b.tills[b.current].step == Task.Burnt; }
 }
 
@@ -258,7 +323,7 @@ prefab ActionPin : Spatial {
 }
 system ShowStation after LocalShop {
     for Cue, &mut t: Transform3d, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.number == nearby.number && b.purchased && !selected.automatic && task != Task.Wait && !shopping;
+        v.shown = b.number == nearby.number && showTicket;
         if !v.shown { continue; }
         let goalPoint = if atPass { correctLine } else { targetFor(b) };
         let size = clamp((distance(offset,goalPoint)-0.85)*0.54,0,1);

@@ -6,7 +6,7 @@ player : Character(at: {0,0.9,12}, radius: 0.33) {
         KitchenHands {}
     }
 }
-floor : Solid(size: {180,1,120}) { position: {0,-0.5,0} }
+floor : Solid(size: {224,1,224}) { position: {0,-0.5,0} }
 prefab Blocker(x: f32, z: f32, width: f32, depth: f32) : Solid(size: Vec3 {width,4,depth}) { position: {x,1,z} }
 prefab MovingBlocker(width: f32, depth: f32) : Solid(size: Vec3 {width,2,depth}, kind: BodyType.Kinematic) {
     position: {0,1,0}
@@ -23,31 +23,6 @@ system FitShop after Shop {
 }
 
 for s in [-1,1] {
-    Blocker(x: s*56, z: 0, width: 0.5, depth: 92) {}
-    Blocker(x: 0, z: s*45.5, width: 113, depth: 0.5) {}
-    Blocker(x: s*64, z: 0, width: 8.6, depth: 8.6) {}
-    Blocker(x: s*64, z: 9.8, width: 9.4, depth: 9.4) {}
-    for x in [-64,-32,0,32,64] {
-        Blocker(x: x-5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
-        Blocker(x: x+5.25,z: s*32-5.25,width: 9.35,depth: 9.35) {}
-        Blocker(x: x+5.25,z: s*32+5.25,width: 9.35,depth: 9.35) {}
-        Blocker(x: x-5,z: s*32+6,width: 0.56,depth: 0.56) {}
-        Blocker(x: x-5,z: s*32+8,width: 1.91,depth: 0.56) {}
-        Blocker(x: x+3,z: s*32+12.48,width: 2,depth: 1) {}
-        Blocker(x: x-2,z: s*32-12.48,width: 2,depth: 1) {}
-        Blocker(x: x-12.48,z: s*32-4,width: 1,depth: 2) {}
-        Blocker(x: x-8.8,z: s*32+12.86,width: 0.38,depth: 0.38) {}
-        Blocker(x: x+s*4,z: 17.4,width: 3.07,depth: 1.36) {}
-    }
-    for x in [-32,0,32] {
-        Blocker(x: x+s*4.85,z: 7.44,width: 3.16,depth: 1.14) {}
-        Blocker(x: x+s*7.9,z: 7.57,width: 1.91,depth: 0.54) {}
-        Blocker(x: x+s*13.4,z: 0,width: 0.6,depth: 0.6) {}
-        Blocker(x: x+s*13.4,z: -4,width: 2,depth: 1) {}
-        Blocker(x: x+s*13.4,z: -2.5,width: 1.91,depth: 0.54) {}
-        Blocker(x: x+s*13.4,z: 6,width: 0.28,depth: 0.28) {}
-        Blocker(x: x+s*13.4,z: 9.8,width: 0.44,depth: 0.44) {}
-    }
+    Blocker(x: s*111,z: 0,width: 0.6,depth: 224) {}
+    Blocker(x: 0,z: s*111,width: 224,depth: 0.6) {}
 }
-basin : Spatial { position: {-16,1,2} Attached RigidBody: {kind: BodyType.Static} Collider: cylinder(2.42,4) }
-for z in [-5,0,5] { Blocker(x: 16.8,z: z,width: 1.4,depth: 3.96) {} }

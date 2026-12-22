@@ -18,17 +18,41 @@ use "./products.ecs";
 
 use "./purchases.ecs";
 
+// Coordinates are local to the kitchen. The dining room grows towards +Z.
+struct Venue(at: Vec2, cost: i64, seats: i32, lanes: i32, rows: i32,
+             west: f32, east: f32, paint: Color, stripe: Color, tile: Color)
+const VENUES = [
+    Venue {{0,0},100,2,2,1,12,12,#116052,#df3540,#f4deb2},
+    Venue {{-64,-32},1800,3,3,1,12,12,#2e7248,#ffbf32,#dceab4},
+    Venue {{80,28.5},5400,6,5,2,18.4,14.45,#136482,#58d0ce,#acdfe5},
+    Venue {{-48,60.5},13500,10,6,2,18.4,16.9,#792943,#f75c48,#ebbaa9},
+    Venue {{48,-69.8},32000,15,8,3,18.4,21.8,#33294e,#f1b650,#d3c9df}
+];
+inline const fn entrance(n: i32) -> f32 { return 6.29+(VENUES[n].rows-1) as f32*4.5; }
+inline const fn centre(n: i32) -> f32 { return (VENUES[n].east-VENUES[n].west)*0.5; }
+inline const fn span(n: i32) -> f32 { return VENUES[n].east+VENUES[n].west; }
 struct Till(ticket: i32 = 0, step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
             table: i32 = 0, seated: bool = false, started: duration = 0ns,
             automatic: bool = false, atPost: bool = false, premium: i32 = 0)
+const INITIAL_REGISTERS: [bool; 8] = [for i in 0..8 { i == 0 }];
+const INITIAL_TABLES: [bool; 16] = [for i in 0..16 { i == 1 }];
+const INITIAL_TILLS: [Till; 8] = [for i in 0..8 { Till {} }];
+const INITIAL_OCCUPIED: [bool; 16] = [for i in 0..16 { false }];
+const INITIAL_MEALS: [Recipe; 16] = [for i in 0..16 { Recipe.Classic }];
+const INITIAL_EATEN: [duration; 16] = [for i in 0..16 { 0ns }];
+// Local challenges unlock benefits at every branch until the next franchise.
+const TARGET = [5,4,8,6,5];
+mut awards: [bool; 5] = [false,false,false,false,false];
+enum Campaign { Regular, Dining, Express, Specials }
 struct Branch(number: i32, purchased: bool = false, open: bool = false,
-              registers: [bool; 4] = [true,false,false,false], current: i32 = 0,
-              tables: [bool; 4] = [false,true,false,false],
+              registers: [bool; 8] = INITIAL_REGISTERS, current: i32 = 0,
+              tables: [bool; 16] = INITIAL_TABLES,
               lines: [bool; 4] = [false,false,false,false], storage: bool = false, turbo: bool = false,
-              tills: [Till; 4] = [Till {},Till {},Till {},Till {}],
-              occupied: [bool; 4] = [false,false,false,false],
-              meals: [Recipe; 4] = [Recipe.Classic,Recipe.Classic,Recipe.Classic,Recipe.Classic],
-              eaten: [duration; 4] = [0ns,0ns,0ns,0ns],
+              tills: [Till; 8] = INITIAL_TILLS,
+              occupied: [bool; 16] = INITIAL_OCCUPIED,
+              meals: [Recipe; 16] = INITIAL_MEALS,
+              eaten: [duration; 16] = INITIAL_EATEN,
+              staffed: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
               bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
               taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
               nextGuest: duration = 0ns)
@@ -43,13 +67,14 @@ mut multiplier: i64 = 1;
 mut receipt: i64 = 0;
 mut paidAt: duration = 0ns;
 mut owned: i32 = 0;
-mut nearby = Branch {1};
+mut nearby = Branch {0};
 mut offset = Vec2 {0,12};
 mut facing: f32 = 0;
 mut holding: i32 = -1;
 derive selected = nearby.tills[nearby.current];
-derive landCost = if owned == 0 { 100i64 } else { if owned == 1 { 1800i64 } else { 4200i64 } };
-sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 65 }
+derive venue = (VENUES)[nearby.number];
+derive landCost = venue.cost;
+sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 105 }
 
 system Walk for (w: Walker, look: FirstPerson) after LookAround {
     if let &at, &mut c = player[Transform3d, CharacterController] {
@@ -67,7 +92,12 @@ on Interact(e) as BuyLot after Walk before Shop {
             cash -= landCost;
             owned += 1;
             b.purchased = true;
-            emit Built(t.position + Vec3 {0,0,6});
+            // Each new location brings a better equipped kitchen.
+            if b.number >= 1 { b.lines[1] = true; }
+            if b.number >= 2 { b.lines[2] = true; b.tables[2] = true; }
+            if b.number >= 3 { b.registers[1] = true; b.storage = true; }
+            if b.number == 4 { b.lines[3] = true; b.tills[1].automatic = true; b.staffed = true; }
+            emit Built(t.position + Vec3 {0,0,entrance(b.number)});
         }
     }
 }
@@ -75,30 +105,34 @@ system Shop after Walk {
     for w: Walker {
         for &mut b: Branch, t: Transform3d {
             let local = w.pos - to_xz(t.position);
-            let here = abs(local.x) < 11.7 && local.y <= 6.6 && local.y >= -7;
+            let here = local.x > -VENUES[b.number].west && local.x < VENUES[b.number].east && local.y <= entrance(b.number)+0.4 && local.y >= -7;
             if !b.purchased { continue; }
             let step = b.tills[b.current].step;
             if here && captured {
                 // Keep the manual ticket selected through prep, baking and delivery.
                 if step == Task.Wait || step == Task.Order || b.tills[b.current].automatic {
                     mut i: i32 = 0;
-                    while i < 4 {
+                    while i < VENUES[b.number].lanes {
                         if b.registers[i] && distance(local,counter(i)) < 1.18 { b.current = i; }
                         i += 1;
                     }
                 }
             }
-            b.open = here || b.tills[0].automatic || b.tills[1].automatic || b.tills[2].automatic || b.tills[3].automatic;
+            b.open = here || b.staffed;
         }
     }
 }
 system LocalShop after Service {
     for w: Walker {
+        mut best: f32 = 1e9;
         for b: Branch, t: Transform3d {
-            let closest = if w.pos.x < -16 { 0 } else { if w.pos.x > 16 { 2 } else { 1 } };
-            if b.number == (if holding >= 0 { holding } else { closest }) {
+            let p = w.pos-to_xz(t.position);
+            let d = length(Vec2 {max(0.0,max(-VENUES[b.number].west-p.x,p.x-VENUES[b.number].east)),
+                                 max(0.0,max(-7.5-p.y,p.y-entrance(b.number)))});
+            if (holding >= 0 && b.number == holding) || (holding < 0 && d < best) {
+                best = d;
                 nearby = b;
-                offset = w.pos - to_xz(t.position);
+                offset = p;
             }
         }
     }
@@ -115,6 +149,7 @@ on Delivery(e) as StockBoxes {
     }
 }
 on Franchise(e) after StockBoxes {
+    awards = [false,false,false,false,false];
     cash = 110;
     multiplier += 1;
     owned = 0;

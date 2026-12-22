@@ -1,5 +1,6 @@
 mut now: duration = 0ns;
 system Watch every 100ms { now = time.elapsed; }
+derive brand = if nearby.number == 0 { "FORNO" } else { if nearby.number == 1 { "LIMONE" } else { if nearby.number == 2 { "PORTO" } else { if nearby.number == 3 { "ROSSO" } else { "PALAZZO" } } } };
 derive lot = !nearby.purchased;
 derive task = selected.step;
 derive picked = recipeLine(selected.recipe);
@@ -8,9 +9,9 @@ derive atRack = onMenu(nearby) && inReach(offset,correctLine,facing);
 derive canPick = !selected.automatic && (task == Task.Order || task == Task.Dough) && onMenu(nearby);
 derive atPass = canPick && offset.x > 6.85 && offset.y < -1.6;
 derive pickup = canPick && atRack && nearby.bins[picked] > 0;
-derive mark = match selected.recipe { Classic => "M", Pepperoni => "P", Royal => "★" };
+derive mark = match picked { 1 => "M", 2 => "P", _ => "★" };
 derive byBoard = task == Task.Dough && selected.recipe != Recipe.Royal && inReach(offset,BOARD,facing);
-derive goal = if lot { Vec2 {0,6} } else { if atPass { correctLine } else { if byBoard { BOARD } else { targetFor(nearby) } } };
+derive goal = if lot { Vec2 {0,entrance(nearby.number)+0.8} } else { if atPass { correctLine } else { if byBoard { BOARD } else { targetFor(nearby) } } };
 derive deltaGoal = goal-offset;
 derive metres = floor(length(deltaGoal)) as i32;
 // Route around the island instead of aiming through the prep bench.
@@ -21,22 +22,23 @@ derive bypass = !lot && offset.x > -1.35 && (
 derive bend = Vec2 {7.9,if goal.y < -2 { 1.06 } else { 1.35 }};
 derive aim = if goal.x == PASS_X && abs(offset.y-goal.y) > 0.855 { deltaGoal } else { if bypass { bend-offset } else { if !lot && length(deltaGoal) < 1.18 { focusPoint(goal)-offset } else { deltaGoal } } };
 derive relative = rotation_y(-facing)*from_xz(aim,0);
-derive close = if lot { length(deltaGoal) < 1.55 } else { inReach(offset,goal,facing) };
+derive close = if lot { length(deltaGoal) < 1.8 } else { inReach(offset,goal,facing) };
 derive direction = if abs(relative.x) > abs(relative.z)*0.43 {
     if relative.x < 0 { "‹" } else { "›" }
 } else { if relative.z < 0 { "↑" } else { "↓" } };
 derive clockOven = (max(nearby.loaded,now)-nearby.loaded).seconds() as i32;
 derive secondsLeft = max(0,24-(max(selected.started,now)-selected.started).seconds() as i32);
-derive dish = match selected.recipe { Classic => "Margherita", Pepperoni => "Pepperoni", Royal => "Royale" };
+derive dish = match selected.recipe { Classic => "Margherita", Pepperoni => "Pepperoni", Royal => "Royale", Pesto => "Pesto", Olive => "Oliva", Diavola => "Diavola", Truffle => "Tartufo" };
 derive baking = canPick && nearby.bins[picked] == 0 && goal.x == PASS_X;
 derive isWaiting = task == Task.Wait || task == Task.Cooking || (task == Task.Serve && !selected.seated) || baking;
-derive action = if pickup { "Pick up" } else { if lot { "Buy   ${landCost}" } else { match task {
+derive action = if pickup { "Pick up" } else { if lot { "{brand}   ${landCost}" } else { match task {
     Wait => "Counter",
     Order => if baking { "Baking   {mark}" } else { "Take order" },
     Dough => if goal.x == PASS_X { if baking { "Baking   {mark}" } else { "Pick up   {mark}" } } else { "Stretch dough" },
     Sauce => "Spread tomato",
     Cheese => "Mozzarella",
     Pepperoni => "Pepperoni",
+    Finish => match selected.recipe { Pesto => "Add pesto", Olive => "Add olives", Diavola => "Add chili", _ => "Add truffle" },
     Bake => "Into the oven",
     Cooking => "Baking   {max(0,4-clockOven)} s",
     Ready => "Take out   {max(0,12-clockOven)} s",
@@ -48,7 +50,8 @@ derive stepIcon = if lot { IconName.Store } else { match task {
     Burnt => IconName.Trash, Serve => if selected.table == 0 { IconName.Package } else { IconName.Utensils },
     _ => IconName.Pizza
 } };
-derive showTicket = !lot && !selected.automatic && !shopping && task != Task.Wait;
+derive insideShop = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
+derive showTicket = (insideShop || holding >= 0) && !lot && !selected.automatic && !shopping && task != Task.Wait;
 screen : Window {
     relative_mouse: true
     title: "Forno • Pizza Factory"
@@ -68,7 +71,7 @@ screen : Window {
             Icon { name: bind if selected.table == 0 { IconName.Package } else { IconName.Utensils } size: 22 color: #a82630 }
             Text { value: bind if selected.table == 0 { "To go" } else { "T{selected.table}" } weight: 800 size: 17 color: #a82630 }
             Row { visibility: bind if onMenu(nearby) { UiVisibility.Visible } else { UiVisibility.Collapsed }
-                background: bind match selected.recipe { Classic => #128359, Pepperoni => #b51c31, Royal => #7628a4 }
+                background: bind match picked { 1 => #128359, 2 => #b51c31, _ => #7628a4 }
                 radius: bind if picked == 1 { 18 } else { 4 } padding: {4,10}
                 Text { value: bind mark color: #ffffff size: 18 weight: 800 }
             }
@@ -81,7 +84,7 @@ screen : Window {
             Text { value: bind "+${receipt}" color: #fff6cf size: 21 weight: 800 }
         }
         Column { position: Absolute bottom: 20 left: 0 width: 100% align: Center gap: 8
-            visibility: bind if lot || showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            visibility: bind if (lot && metres < 6 && offset.y > entrance(nearby.number)-1.5) || showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
             Row { visibility: bind if atRack && nearby.taken > 0 { UiVisibility.Visible } else { UiVisibility.Collapsed }
                 background: #fff5d9 radius: 12 padding: {8,13} gap: 12 align: Center
                 Icon { name: IconName.Pizza size: 20 color: #b63823 }

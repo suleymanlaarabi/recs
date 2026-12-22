@@ -6,7 +6,7 @@ const LANE: [f32; 4] = [0.0,-5.73,-3.98,-2.23];
 const PASS_X: f32 = 7.85;
 inline const fn capacity(storage: bool) -> i32 { return if storage { 5 } else { 3 }; }
 inline const fn outletPoint(kind: i32) -> Vec2 { return Vec2 {PASS_X,LANE[kind]}; }
-inline const fn recipeLine(recipe: Recipe) -> i32 { return (recipe as i32)+1; }
+inline const fn recipeLine(recipe: Recipe) -> i32 { return match recipe { Pepperoni | Diavola => 2, Royal => 3, _ => 1 }; }
 inline const fn onMenu(b: Branch) -> bool { return b.lines[recipeLine(b.tills[b.current].recipe)]; }
 
 struct Sample(kind: i32)

@@ -1,4 +1,5 @@
 use engine;
+const DRIVE_PERIOD = 40ms;
 
 // Generic motion kit. A driver entity publishes a `Signal`; parts read it
 // through `DrivenBy` and map it through their `Range`. Each component kind

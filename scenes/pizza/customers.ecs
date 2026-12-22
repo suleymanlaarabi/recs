@@ -1,4 +1,4 @@
-enum Trip { Home, Sidewalk, Crossing, Approach, Queueing, Aisle, Sitting, Eating, ExitRow, Leaving, Return, Door }
+enum Trip { Home, Sidewalk, Crossing, Approach, Queueing, Centre, Aisle, Sitting, Eating, ExitRow, Leaving, Return, Door }
 struct Guest(index: i32, table: i32 = 0, untilMeal: duration = 0ns, trip: Trip = Trip.Home, ticket: i32 = 0)
 tag Takeaway()
 prefab Shopper(const slot: i32) : Figure(look: PEOPLE[slot%8]) {
@@ -15,13 +15,14 @@ tag GuestBody()
 // once the previous ticket is paid, with a gap at the shared entrance.
 system Visit after Service before Navigate {
     for &mut g: Guest, &mut n: Navigator, &mut t: Transform3d, &mut b: Branch of ChildOf {
-        let lane = g.index%4;
+        let lane = g.index%VENUES[b.number].lanes;
         if !b.purchased || !b.registers[lane] { g.trip = Trip.Home; continue; }
-        let home = Vec2 {if g.index%2 == 0 { 5.25 } else { -5.25 },21.93};
+        let door = entrance(b.number);
+        let home = Vec2 {if g.index%2 == 0 { 6.25 } else { -6.25 },door+3.57};
         let q = b.tills[lane];
         if g.trip == Trip.Home {
-            if !b.open || g.index/4 != q.ticket%3 || time.elapsed < b.nextGuest { continue; }
-            b.nextGuest = time.elapsed+2500ms;
+            if !b.open || g.index/VENUES[b.number].lanes != q.ticket%3 || time.elapsed < b.nextGuest { continue; }
+            b.nextGuest = time.elapsed+4200ms;
             t.position = from_xz(home,0.03);
             g.ticket = q.ticket;
             g.table = 0;
@@ -32,7 +33,7 @@ system Visit after Service before Navigate {
             if g.ticket < q.ticket { g.trip = Trip.ExitRow; }
             else if q.step != Task.Wait && q.step != Task.Order && q.table > 0 {
                 g.table = q.table;
-                g.trip = Trip.Aisle;
+                g.trip = Trip.Centre;
             }
         }
         if g.trip == Trip.Sitting && g.ticket < q.ticket {
@@ -44,15 +45,16 @@ system Visit after Service before Navigate {
             g.trip = Trip.ExitRow;
         }
         let target = match g.trip {
-            Sidewalk => Vec2 {9.56,20.42},
-            Crossing => Vec2 {9.56,5.51},
+            Sidewalk => Vec2 {0.52,door+2.56},
+            Crossing => Vec2 {0.52,5.51},
             Approach => Vec2 {counter(lane).x,5.51},
             Queueing => Vec2 {counter(lane).x,4.76},
-            Aisle => Vec2 {tableX(g.table),5.24},
-            Sitting | Eating => Vec2 {tableX(g.table),4.15},
-            ExitRow => if at.y < 5.3 { Vec2 {at.x,5.34} } else { Vec2 {0,5.34} },
-            Leaving => Vec2 {0,10.5},
-            Return => Vec2 {0,20.56},
+            Centre => Vec2 {0,5.4},
+            Aisle => if abs(at.y-5.4-rowZ(g.table)) > 0.01 { Vec2 {0,5.4+rowZ(g.table)} } else { Vec2 {tableX(g.table),5.4+rowZ(g.table)} },
+            Sitting | Eating => Vec2 {tableX(g.table),4.15+rowZ(g.table)},
+            ExitRow => if at.y < 5.3+rowZ(g.table) { Vec2 {at.x,5.34+rowZ(g.table)} } else { Vec2 {0,5.34+rowZ(g.table)} },
+            Leaving => Vec2 {-0.48,door+0.65},
+            Return => Vec2 {-0.48,door+2.7},
             _ => home
         };
         let moved = n.goal.x != target.x || n.goal.y != target.y;
@@ -67,10 +69,10 @@ system Visit after Service before Navigate {
                     if q.step == Task.Wait {
                         let number = q.ticket+lane;
                         mut seat = 0;
-                        if number%3 != 0 {
+                        if b.campaign != Campaign.Express && (b.campaign == Campaign.Dining || number%3 != 0) {
                             mut i: i32 = 0;
-                            while i < 3 {
-                                let place = 1+(number+i)%3;
+                            while i < VENUES[b.number].seats {
+                                let place = 1+(number+i)%VENUES[b.number].seats;
                                 i += 1;
                                 if b.tables[place] && !b.occupied[place] {
                                     seat = place;
@@ -89,11 +91,18 @@ system Visit after Service before Navigate {
                             if !b.lines[k] { k = 1+k%3; }
                             recipe = if k == 1 { Recipe.Classic } else { if k == 2 { Recipe.Pepperoni } else { Recipe.Royal } };
                         }
+                        // Local specials use a base pie, then fresh toppings at the bar.
+                        if b.number > 0 && (b.campaign == Campaign.Specials || number%5 == 0 || number%5 == 2) {
+                            let pick = if b.campaign == Campaign.Specials || number%5 == 0 { b.number } else { 1+(number/2+lane)%b.number };
+                            let signature = match pick { 1 => Recipe.Pesto, 2 => Recipe.Olive, 3 => Recipe.Diavola, _ => Recipe.Truffle };
+                            if !q.automatic || b.lines[recipeLine(signature)] { recipe = signature; }
+                        }
                         b.tills[lane] = Till {ticket: q.ticket, automatic: q.automatic, step: Task.Order,
                                              recipe: recipe, table: seat, seated: seat == 0};
                     }
                 },
-                Aisle => { g.trip = Trip.Sitting; },
+                Centre => { g.trip = Trip.Aisle; },
+                Aisle => { if at.x < -1 { g.trip = Trip.Sitting; } },
                 Sitting => { if !q.seated { b.tills[lane].seated = true; } },
                 Eating => {},
                 ExitRow => { if abs(at.x) < 0.1 { g.trip = Trip.Leaving; } },
