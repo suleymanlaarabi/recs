@@ -31,7 +31,7 @@ layout(location = 7) out vec3 to_eye;
 vec4 modelRow(uint i) { return uintBitsToFloat(words[model + i]); }
 
 void main() {
-    uint skeleton = visible[first_visible + uint(gl_InstanceIndex)] * 166;
+    uint skeleton = visible[first_visible + uint(gl_InstanceIndex)] * 190;
     vec4 x = vec4(0), y = vec4(0), z = vec4(0);
     for (int i = 0; i < 4; ++i) {
         // Weights are sorted: most vertices follow one or two bones.
@@ -46,7 +46,7 @@ void main() {
     uint start = words[model + 1].w + (span >> 4);
     for (uint j = 0; j < (span & 15u); ++j) {
         uvec4 delta = words[start + j];
-        float weight = bones[skeleton + 156 + (delta.x >> 2)][delta.x & 3u];
+        float weight = bones[skeleton + 168 + (delta.x >> 2)][delta.x & 3u];
         vec2 pair = unpackSnorm2x16(delta.z);
         local.xyz += (weight * 0.032) * vec3(unpackSnorm2x16(delta.y), pair.x);
 #if !DEPTH
@@ -64,7 +64,7 @@ void main() {
     to_eye = eye.xyz - world;
     uv = texel;
     mesh_layers = layers;
-    uint region = model + 56 + 2 * uint(position.w * 65535 + 0.5);
+    uint region = model + 60 + 2 * uint(position.w * 65535 + 0.5);
     shade = uintBitsToFloat(words[region]);
     rim = uintBitsToFloat(words[region + 1]);
 #endif

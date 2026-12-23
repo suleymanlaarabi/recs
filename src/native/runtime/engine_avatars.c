@@ -7,13 +7,19 @@
 // The CPU culls whole characters and picks their level of detail. The GPU
 // evaluates each skeleton at most once per frame, before the first pass that
 // draws it, and every pass skins from the same bones.
-enum { ENG_AVATAR_BONES = 52, ENG_AVATAR_HEADER = 88, ENG_AVATAR_VERTEX = 28, ENG_POSE_ROWS = 166 };
+enum {
+    ENG_AVATAR_BONES = 52,
+    ENG_AVATAR_MODEL_BONES = 56,
+    ENG_AVATAR_HEADER = 92,
+    ENG_AVATAR_VERTEX = 28,
+    ENG_POSE_ROWS = 190,
+};
 enum { ENG_AVATAR_FRAME = (ENG_AVATAR_BONES + 1) * 8 };
 
 typedef struct {
     char magic[4];
     uint32_t version, side, levels, vertices, indices, texture, corrections;
-    float low[4], size[4], joints[ENG_AVATAR_BONES][4], regions[4][8], options[4];
+    float low[4], size[4], joints[ENG_AVATAR_MODEL_BONES][4], regions[4][8], options[4];
     float contacts[19][4];
     struct { uint32_t vertex, index, opaque, cut; } lods[ENG_LODS];
 } eng_model_header;

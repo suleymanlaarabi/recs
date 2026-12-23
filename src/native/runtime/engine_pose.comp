@@ -18,7 +18,7 @@ layout(binding = 2, std430) readonly buffer Clips { uvec2 clips[]; };
 layout(binding = 3, std430) buffer Bones { vec4 bones[]; };
 layout(push_constant) uniform Constants { uint count; };
 
-const uint BONES = 52, FRAME = BONES + 1;
+const uint BONES = 52, MODEL_BONES = 56, FRAME = BONES + 1, POSE_ROWS = 190;
 const uint parents[BONES] = uint[](
     0, 0, 1, 2, 3, 4, 0, 6, 7, 8, 3, 10, 11, 12, 13, 14, 15, 13, 17, 18, 13, 20, 21, 13, 23, 24, 13, 26, 27,
     0, 29, 30, 31, 3, 33, 34, 35, 36, 37, 38, 36, 40, 41, 36, 43, 44, 36, 46, 47, 36, 49, 50);
@@ -50,13 +50,20 @@ vec3 localAxis(vec4 parent, vec4 child) {
 
 vec4 quantize(vec4 v) { return round(v * 256.0) / 256.0; }
 
-// RCHR v3. Mirror mz2::avatar::contact in unscaled skeleton space.
-vec4 turns[BONES];
-vec3 places[BONES];
+// RCHR v4. Mirror mz2::avatar::contact and mz2::avatar::bust in unscaled skeleton space.
+vec4 turns[MODEL_BONES];
+vec3 places[MODEL_BONES];
 const uint anchor[9] = uint[](3, 3, 3, 1, 0, 0, 0, 6, 29);
 
 vec4 product(vec4 a, vec4 b) {
     return vec4(a.xyz*b.w + b.xyz*a.w + cross(a.xyz,b.xyz), a.w*b.w-dot(a.xyz,b.xyz));
+}
+vec4 axisAngle(vec3 axis, float angle) {
+    float h = angle * 0.5;
+    return vec4(axis * sin(h), cos(h));
+}
+float softClamp(float v, float negMax, float posMax) {
+    return v >= 0.0 ? posMax * tanh(v / max(posMax, 1e-6)) : -negMax * tanh(-v / max(negMax, 1e-6));
 }
 vec4 arc(vec3 a, vec3 b) {
     return normalize(vec4(cross(a,b), max(length(a)*length(b)+dot(a,b), 1e-8)));
@@ -84,7 +91,7 @@ void contacts(Request r, vec4 radii, vec3 a, vec3 e, vec3 w, vec3 tip,
     vec3 low = min(min(a,e),min(w,tip)), high = max(max(a,e),max(w,tip));
     float detail = smoothstep(320,480,r.pixels);
     for (uint i = 0; i < (r.pixels <= 320 ? 5 : 9); ++i) {
-        uint b = anchor[i], row = r.model + 65 + 2*i;
+        uint b = anchor[i], row = r.model + 69 + 2*i;
         vec4 q = turns[b];
         vec3 center = places[b] + rotate(q, models[row].xyz - models[r.model+4+b].xyz);
         vec3 size = models[row+1].xyz;
@@ -124,7 +131,7 @@ void arm(Request r, uint b, uint history, float side) {
         bones[history] = bones[history+1] = bones[history+2] = vec4(0,0,0,1);
         return;
     }
-    vec4 radii = models[r.model+83];
+    vec4 radii = models[r.model+87];
     vec3 s = places[b], a = places[b+1], e = places[b+2], w = places[b+3];
     vec3 hand = rotate(turns[b+3],vec3(side*radii.w,0,0));
     vec3 root = a, elbow = e, wrist = w, de = vec3(0), dw = vec3(0);
@@ -183,10 +190,91 @@ void arm(Request r, uint b, uint history, float side) {
     for (uint i = b+3; i < b+19; ++i) places[i] += wrist-w;
 }
 
+// Mirror mz2::avatar::bust (Anime preset): 2-bone damped pendulum per side with differential
+// gravity, phase lag on the tip segment, and asymmetric tanh soft limits.
+void bustSegment(
+    Request r, uint bone, uint parent, uint history,
+    vec3 restRight, vec3 restUp, vec3 restFwd, float tipLen, float side, vec3 breath,
+    float omega, float damping, float inertiaGain, float gravityPull, float breathAmp,
+    vec4 limits // (maxDown, maxUp, maxOut, maxIn)
+) {
+    vec3 joint = models[r.model + 4 + bone].xyz;
+    vec3 parentJoint = models[r.model + 4 + parent].xyz;
+    vec4 parentRot = turns[parent];
+    vec3 root = places[parent] + rotate(parentRot, joint - parentJoint);
+    vec3 restWorldFwd = rotate(parentRot, restFwd);
+    vec3 targetTip = root + restWorldFwd * tipLen;
+
+    vec3 disp = vec3(0);
+    vec3 vel = vec3(0);
+    if (r.dt >= 0.0 && r.pixels > 110.0) {
+        vec3 lastTarget = bones[history].xyz;
+        vec3 delta = targetTip - lastTarget;
+        if (r.dt <= 0.1 && length(delta) <= 0.12) {
+            vec3 prevDisp = bones[history + 1].xyz;
+            vec3 prevVel = bones[history + 2].xyz;
+            vec3 restDown = rotate(parentRot, vec3(0, -1, 0));
+            vec3 eq = (vec3(0, -1, 0) - restDown) * (gravityPull * tipLen) + breath * breathAmp;
+            vec3 x = prevDisp - (r.dt > 0.0 ? delta * inertiaGain : vec3(0));
+            vec3 err = x - eq;
+            float denom = 1.0 + 2.0 * damping * omega * r.dt + omega * omega * r.dt * r.dt;
+            vel = (prevVel - r.dt * omega * omega * err) / denom;
+            disp = limitLength(x + r.dt * vel, tipLen * 0.85);
+        }
+    }
+    bones[history] = vec4(targetTip, 0);
+    bones[history + 1] = vec4(disp, 0);
+    bones[history + 2] = vec4(vel, 0);
+
+    vec3 simWorld = restWorldFwd * tipLen + disp;
+    vec4 invParent = vec4(-parentRot.xyz, parentRot.w);
+    vec3 simRest = normalize(rotate(invParent, simWorld));
+    vec3 localDir = vec3(dot(simRest, restRight), dot(simRest, restUp), dot(simRest, restFwd));
+    float zFwd = max(localDir.z, 0.05);
+
+    float rawYaw = atan(localDir.x, zFwd);
+    float yaw = softClamp(rawYaw * side, limits.w, limits.z) * side;
+    float rawPitch = atan(-localDir.y, length(vec2(zFwd, localDir.x)));
+    float pitch = softClamp(rawPitch, limits.y, limits.x);
+    float roll = -yaw * 0.15;
+
+    vec4 deltaRot = product(
+        axisAngle(restUp, yaw),
+        product(axisAngle(restRight, pitch), axisAngle(restFwd, roll))
+    );
+    turns[bone] = normalize(product(parentRot, deltaRot));
+    places[bone] = root;
+}
+
+void bust(Request r, uint b1, uint b2, uint history, float side, vec3 breath) {
+    vec3 j1 = models[r.model + 4 + b1].xyz;
+    vec3 j2 = models[r.model + 4 + b2].xyz;
+    vec3 diff = j2 - j1;
+    float tipLen = max(length(diff), 0.05);
+    vec3 restFwd = diff / max(length(diff), 1e-6);
+    vec3 restRight = normalize(cross(vec3(0, 1, 0), restFwd));
+    vec3 restUp = cross(restFwd, restRight);
+
+    float f = clamp(models[r.model + 68].y, 0.55, 1.65);
+    float invSqrtF = inversesqrt(f);
+    // Anime preset parameters matching mz2::avatar::bust.
+    const float freqScale = 0.96, limitScale = 0.82;
+    bustSegment(
+        r, b1, 3, history, restRight, restUp, restFwd, tipLen, side, breath,
+        16.5 * freqScale * invSqrtF, 0.26, 1.20, 0.22 * f, 0.0011 * f,
+        vec4(0.28, 0.23, 0.21, 0.12) * limitScale
+    );
+    bustSegment(
+        r, b2, b1, history + 3, restRight, restUp, restFwd, tipLen, side, breath,
+        13.0 * freqScale * invSqrtF, 0.28, 1.02, 0.253 * f, 0.000715 * f,
+        vec4(0.21, 0.17, 0.16, 0.09) * limitScale
+    );
+}
+
 void main() {
     if (gl_GlobalInvocationID.x >= count) return;
     Request r = requests[gl_GlobalInvocationID.x];
-    uint base = r.slot * 166;
+    uint base = r.slot * POSE_ROWS;
     for (uint i = 0; i < BONES; ++i) {
         vec4 q = blend(key(r.frames.x, i), key(r.frames.y, i), r.phases.x);
         if (r.blend > 0)
@@ -206,9 +294,15 @@ void main() {
         turns[i] = q;
         places[i] = place;
     }
-    arm(r,10,base+160,1);
-    arm(r,33,base+163,-1);
-    for (uint i = 0; i < BONES; ++i) {
+    arm(r,10,base+172,1);
+    arm(r,33,base+175,-1);
+
+    float phase = r.dt >= 0.0 ? mod(bones[base + 171].w + r.dt * 2.2, 6.2831853) : 0.0;
+    vec3 breath = vec3(0.0, sin(phase), 0.35 * cos(phase));
+    bust(r, 52, 53, base + 178, 1.0, breath);
+    bust(r, 54, 55, base + 184, -1.0, breath);
+
+    for (uint i = 0; i < MODEL_BONES; ++i) {
         vec3 joint = models[r.model + 4 + i].xyz;
         vec3 place = places[i];
         vec4 q = turns[i];
@@ -232,17 +326,17 @@ void main() {
     float h = places[0].y - models[r.model + 4].y;
     float offset = 0, velocity = 0;
     if (r.dt >= 0) {
-        vec3 previous = bones[base + 159].xyz;
+        vec3 previous = bones[base + 171].xyz;
         float change = h - previous.x;
         if (abs(change) <= 0.15) {
-            float w = models[r.model + 64].x;
+            float w = models[r.model + 68].x;
             float x = previous.y - (r.dt > 0 ? change : 0);
             velocity = (previous.z - r.dt*w*w*x) / (1 + r.dt*w*(1.45 + r.dt*w));
             offset = clamp(x + r.dt*velocity, -0.04, 0.04);
         }
     }
-    bones[base + 156] = quantize(vec4(legs, clamp(arms, 0, 1)));
-    bones[base + 157] = quantize(vec4(bend, twist*twist, clamp(-arms, 0, 1)));
-    bones[base + 158] = quantize(vec4(legs.x*legs.y, clamp(-spine.x, 0, 1), bend*twist, offset*25));
-    bones[base + 159] = vec4(h, offset, velocity, 0);
+    bones[base + 168] = quantize(vec4(legs, clamp(arms, 0, 1)));
+    bones[base + 169] = quantize(vec4(bend, twist*twist, clamp(-arms, 0, 1)));
+    bones[base + 170] = quantize(vec4(legs.x*legs.y, clamp(-spine.x, 0, 1), bend*twist, offset*25));
+    bones[base + 171] = vec4(h, offset, velocity, phase);
 }

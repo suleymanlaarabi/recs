@@ -2,8 +2,9 @@
 use std::path::Path;
 
 pub(crate) const BONES: usize = 52;
+const MODEL_BONES: usize = 56;
 /// Words of a model before its vertices.
-const HEADER: usize = 352;
+const HEADER: usize = 368;
 const VERTEX: usize = 28;
 const FRAME: usize = (BONES + 1) * 8;
 
@@ -33,7 +34,7 @@ fn read(
 
 /// The renderer indexes with these counts, so every range is checked here.
 pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
-    let (bytes, words) = read(path, b"RCHR", HEADER, 3)?;
+    let (bytes, words) = read(path, b"RCHR", HEADER, 4)?;
     let [side, mips, vertices, indices, texture] = [2, 3, 4, 5, 6].map(|i| u64::from(words[i]));
     let invalid = || "damaged character file".to_string();
     if !side.is_power_of_two() || !(4..=16384).contains(&side) {
@@ -48,8 +49,9 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
         + index_bytes
         + u64::from(words[7]) * 16
         + texture;
-    // RCHR v3 stores nine center/radii pairs followed by four limb dimensions.
-    for (i, row) in words[260..336].chunks_exact(4).enumerate() {
+    // RCHR v4 stores 56 joints (52 humanoid + 4 bust), 4 regions, options, then nine
+    // center/radii pairs followed by four limb dimensions.
+    for (i, row) in words[276..352].chunks_exact(4).enumerate() {
         for (j, &bits) in row.iter().enumerate() {
             let v = f32::from_bits(bits);
             if !(-3.0..=3.0).contains(&v)
@@ -59,8 +61,12 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let frequency = f32::from_bits(words[256]);
-    if !(1.0..=100.0).contains(&frequency) || vertices > 4 * 65535 {
+    let frequency = f32::from_bits(words[272]);
+    let fullness = f32::from_bits(words[273]);
+    if !(1.0..=100.0).contains(&frequency)
+        || !(0.5..=2.0).contains(&fullness)
+        || vertices > 4 * 65535
+    {
         return Err(invalid());
     }
     if mips == 0 || side >> (mips - 1) < 4 || texture != expected || size != bytes.len() as u64 {
@@ -90,7 +96,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             &bytes[HEADER * 4 + vertex as usize * VERTEX..HEADER * 4 + end as usize * VERTEX];
         for v in geometry.chunks_exact(VERTEX) {
             if u16::from_le_bytes([v[6], v[7]]) >= 4
-                || v[16..20].iter().any(|&bone| usize::from(bone) >= BONES)
+                || v[16..20].iter().any(|&bone| usize::from(bone) >= MODEL_BONES)
             {
                 return Err(invalid());
             }
@@ -164,14 +170,14 @@ mod tests {
         assert!(load("short", &hero[..hero.len() - 16]).0.is_err());
         // A joint and an index outside of their tables.
         let mut joint = hero.clone();
-        joint[HEADER * 4 + 16] = BONES as u8;
+        joint[HEADER * 4 + 16] = MODEL_BONES as u8;
         assert!(load("joint", &joint).0.is_err());
         let vertices = u32::from_le_bytes(hero[16..20].try_into().unwrap()) as usize;
         let mut version = hero.clone();
-        version[4] = 2;
+        version[4] = 3;
         assert!(load("version", &version).0.is_err());
         let mut radius = hero.clone();
-        radius[264 * 4..265 * 4].fill(0);
+        radius[280 * 4..281 * 4].fill(0);
         assert!(load("radius", &radius).0.is_err());
         let mut span = hero.clone();
         span[HEADER * 4 + 24..][..4].fill(0xff);
