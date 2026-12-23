@@ -136,10 +136,13 @@ typedef struct {
     // The characters Text3d can draw, by ascending code.
     const eng_glyph *glyphs;
     uint32_t glyph_count;
+    // Files exported by mz2, end to end.
+    const char *models, *animations;
+    uint32_t model_count, animation_count;
 } eng_program;
 
 // The program object builds these tables with the same layouts.
-_Static_assert(sizeof(eng_program) == 176 && offsetof(eng_program, stop) == 136
+_Static_assert(sizeof(eng_program) == 200 && offsetof(eng_program, stop) == 136
                && offsetof(eng_program, ui) == 152, "program layout");
 _Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
                && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
@@ -169,6 +172,8 @@ ENG_API void eng_sample_surfaces(uint64_t simulation);
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
 ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
+ENG_API void eng_add_avatar(uint64_t, eng_pose, uint64_t layers, uint32_t model, bool casts);
+ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, float fade, bool loop);
 typedef struct {
     uint32_t first, count;
     uint8_t mesh;

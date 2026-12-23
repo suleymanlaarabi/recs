@@ -422,6 +422,12 @@ impl Verify<'_, '_> {
             (Constant::Int(value), Type::AudioClip) => {
                 usize::try_from(*value).is_ok_and(|index| index < self.hir.audio_clips.len())
             }
+            (Constant::Int(value), Type::AvatarModel) => {
+                usize::try_from(*value).is_ok_and(|index| index < self.hir.avatar_models.len())
+            }
+            (Constant::Int(value), Type::AnimationClip) => {
+                usize::try_from(*value).is_ok_and(|index| index < self.hir.animation_clips.len())
+            }
             (Constant::Int(value), Type::Enum(_)) => self
                 .hir
                 .integer_range(ty)

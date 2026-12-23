@@ -62,6 +62,13 @@ typedef struct {
     float half_width;
 } eng_frustum;
 
+typedef struct { uint32_t first, count; uint32_t model, level; } eng_avatar_draw;
+typedef struct {
+    gpu_slice visible;
+    eng_avatar_draw *draws;
+    size_t draw_count, draw_capacity;
+} eng_avatar_list;
+
 // Visible rows and draws of one view. Reuse them until the view or scene changes.
 typedef struct {
     gpu_slice visible, cells;
@@ -82,6 +89,7 @@ typedef struct {
     bool has_bloom;
 #endif
     struct eng_effect_view *effects;
+    eng_avatar_list avatars;
 } eng_visibility;
 
 typedef struct {
@@ -1703,14 +1711,14 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
-enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_PIPELINES };
+enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_PIPELINES };
 #define ENG_SCENE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
 
 // Indexed by pipeline and by target. Surface passes and UI also draw to
 // intermediate images. Everything the program can use exists before the
 // first frame, so nothing compiles during play.
 static VkPipeline eng_pipelines[ENG_PIPELINES][2];
-static VkPipeline eng_reduce_pipeline, eng_cull_pipeline;
+static VkPipeline eng_reduce_pipeline, eng_cull_pipeline, eng_pose_pipeline;
 
 static VkShaderModule eng_shader(eng_shader_code code)
 {
@@ -1729,6 +1737,9 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 #endif
     if (pipeline == ENG_PANEL || pipeline == ENG_PANEL_GLOW)
         return !offscreen && (effects & 64) && (pipeline == ENG_PANEL || (effects & 4));
+    if (pipeline >= ENG_AVATARS)
+        return eng_scene.model_count && !offscreen
+            && (pipeline == ENG_AVATAR_DEPTH ? effects & 2 : !(pipeline & 7 & ~effects));
     if (pipeline < ENG_DEPTH_PASS) return !(pipeline & ~effects) && !offscreen;
     if (offscreen && !(effects & 4)) return false;
     switch (pipeline) {
@@ -1772,6 +1783,23 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         RELIGHT_CASE(1);
         RELIGHT_CASE(3);
 #undef RELIGHT_CASE
+#define AVATAR_CASE(mask) case ENG_AVATARS + mask: case ENG_AVATAR_CUT + mask: \
+    vertex_code = ENG_CODE(eng_avatar_vert); fragment_code = ENG_CODE(eng_avatar_frag_##mask); break
+        AVATAR_CASE(0);
+        AVATAR_CASE(1);
+        AVATAR_CASE(2);
+        AVATAR_CASE(3);
+#if ENG_BLOOM_LAYOUT
+        AVATAR_CASE(4);
+        AVATAR_CASE(5);
+        AVATAR_CASE(6);
+        AVATAR_CASE(7);
+#endif
+#undef AVATAR_CASE
+        case ENG_AVATAR_DEPTH:
+            vertex_code = ENG_CODE(eng_avatar_depth);
+            fragment_code = ENG_CODE(eng_shadow_frag);
+            break;
         case ENG_PARTICLES:
             vertex_code = ENG_CODE(eng_particle_vert);
             fragment_code = ENG_CODE(eng_particle_frag);
@@ -1823,22 +1851,31 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
 #else
     const bool quads = false;
 #endif
-    const bool depth_only = features == ENG_DEPTH_PASS || features == ENG_OCCLUDERS;
+    const bool avatar = features >= ENG_AVATARS, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
+    const VkBool32 cut = avatar && !shadow && features >= ENG_AVATAR_CUT;
+    const bool depth_only = shadow || features == ENG_OCCLUDERS;
     const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
-    const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only;
+    const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only && !avatar;
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool glow = features == ENG_PANEL_GLOW || relight || (features < ENG_DEPTH_PASS && (features & ENG_BLOOM));
+    const bool glow = features == ENG_PANEL_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
     const bool depth = !post || relight || features >= ENG_PANEL;
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"}
+         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
+         .pSpecializationInfo = avatar && !shadow ? &(VkSpecializationInfo){
+            1, &(VkSpecializationMapEntry){0, 0, sizeof(cut)}, sizeof(cut), &cut} : NULL}
     };
-    const VkVertexInputBindingDescription buffer = {0, 16, VK_VERTEX_INPUT_RATE_VERTEX};
-    const VkVertexInputAttributeDescription attributes[] = {
+    const VkVertexInputBindingDescription buffer = {0, avatar ? 28 : 16, VK_VERTEX_INPUT_RATE_VERTEX};
+    // A depth pass reads only what precedes the normal.
+    const VkVertexInputAttributeDescription skinned[] = {
+        {0, 0, VK_FORMAT_R16G16B16A16_UNORM, 0}, {3, 0, VK_FORMAT_R8G8B8A8_UINT, 16},
+        {4, 0, VK_FORMAT_R8G8B8A8_UNORM, 20}, {5, 0, VK_FORMAT_R32_UINT, 24},
+        {1, 0, VK_FORMAT_R16G16_SNORM, 8}, {2, 0, VK_FORMAT_R16G16_UNORM, 12}
+    }, attributes[] = {
         {0, 0, VK_FORMAT_R16G16B16A16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16B16A16_SNORM, 8}
     };
     VkFormat formats[2] = {gpu.surface_format, gpu.glow_format};
@@ -1865,7 +1902,7 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = targets, .pColorAttachmentFormats = formats,
         .depthAttachmentFormat = !depth ? VK_FORMAT_UNDEFINED
-            : features == ENG_DEPTH_PASS ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT
+            : shadow ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT
     };
     const VkGraphicsPipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,
@@ -1873,8 +1910,8 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         .pVertexInputState = &(VkPipelineVertexInputStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
             .vertexBindingDescriptionCount = !post, .pVertexBindingDescriptions = &buffer,
-            .vertexAttributeDescriptionCount = post ? 0 : depth_only ? 1 : 2,
-            .pVertexAttributeDescriptions = attributes},
+            .vertexAttributeDescriptionCount = post ? 0 : (depth_only ? 1 : 2) + (avatar ? depth_only ? 3 : 4 : 0),
+            .pVertexAttributeDescriptions = avatar ? skinned : attributes},
         .pInputAssemblyState = &(VkPipelineInputAssemblyStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
             .topology = water ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
@@ -1884,7 +1921,7 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         .pRasterizationState = &(VkPipelineRasterizationStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .depthClampEnable = true,
             .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1,
-            .depthBiasEnable = features == ENG_DEPTH_PASS, .depthBiasConstantFactor = 2.25f,
+            .depthBiasEnable = shadow, .depthBiasConstantFactor = 2.25f,
             .depthBiasSlopeFactor = 2.5f},
         .pMultisampleState = &(VkPipelineMultisampleStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -1892,7 +1929,7 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         .pDepthStencilState = &(VkPipelineDepthStencilStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
             .depthTestEnable = depth, .depthWriteEnable = depth,
-            .depthCompareOp = features == ENG_DEPTH_PASS ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_GREATER_OR_EQUAL},
+            .depthCompareOp = shadow ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_GREATER_OR_EQUAL},
         .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
             .attachmentCount = targets,
@@ -1927,10 +1964,13 @@ static VkPipeline eng_create_compute(eng_shader_code code)
 static int eng_compile_pipelines(void *next)
 {
     enum { graphics = 2 * ENG_PIPELINES };
-    for (int i; (i = SDL_AddAtomicInt(next, 1)) < graphics + 2;) {
+    for (int i; (i = SDL_AddAtomicInt(next, 1)) < graphics + 3;) {
         if (i < graphics) {
             if (eng_reachable(i / 2, i % 2))
                 eng_pipelines[i / 2][i % 2] = eng_create_pipeline(i / 2, i % 2);
+        } else if (i == graphics + 2) {
+            if (eng_scene.model_count)
+                eng_pose_pipeline = eng_create_compute(ENG_CODE(eng_pose_comp));
         } else if (ENG_PERSISTENT) {
             if (i == graphics)
                 eng_reduce_pipeline = eng_create_compute(ENG_CODE(eng_hiz_comp));
@@ -1960,8 +2000,9 @@ static void eng_destroy_pipelines(void)
             vkDestroyPipeline(gpu.device, eng_pipelines[i][j], NULL);
     vkDestroyPipeline(gpu.device, eng_reduce_pipeline, NULL);
     vkDestroyPipeline(gpu.device, eng_cull_pipeline, NULL);
+    vkDestroyPipeline(gpu.device, eng_pose_pipeline, NULL);
     memset(eng_pipelines, 0, sizeof(eng_pipelines));
-    eng_reduce_pipeline = eng_cull_pipeline = VK_NULL_HANDLE;
+    eng_reduce_pipeline = eng_cull_pipeline = eng_pose_pipeline = VK_NULL_HANDLE;
 }
 
 static void eng_bind_pipeline(unsigned features, bool offscreen, bool cull)
@@ -2669,6 +2710,8 @@ static void eng_release_visibility(eng_visibility *visibility)
 {
     gpu_retire(&visibility->visible);
     gpu_retire(&visibility->cells);
+    gpu_retire(&visibility->avatars.visible);
+    free(visibility->avatars.draws);
     if ((ENG_EFFECTS & 2) && ENG_HIERARCHY) {
     free(visibility->keys);
     }
@@ -2862,6 +2905,10 @@ static void eng_render_target(eng_window *window, gpu_image *surface)
         if (!(ENG_PERSISTENT && eng_cached_view(view, visibility, effects, mirrored))
             && view->stale)
             eng_cull_view(view, visibility);
+        if (eng_scene.model_count) {
+            const eng_frustum frustum = eng_view_frustum(view);
+            eng_cull_avatars(&visibility->avatars, &frustum, view->focal_y * view->height * 0.5f, view->rect.layers, false);
+        }
         unsigned features = 0;
         if (ENG_EFFECTS) {
         features = eng_prepare_effects(view, visibility, effects, mirrored);
@@ -2889,7 +2936,7 @@ static void eng_render_target(eng_window *window, gpu_image *surface)
         eng_bind_geometry();
         gpu_viewport(x, y, w, h);
         gpu_scissor(x, y, w, h);
-        if (ENG_EFFECTS) {
+        if (ENG_EFFECTS || eng_scene.model_count) {
         eng_bind_effects(view, effects, features, x, y, encode);
         } else {
         gpu_uniform(GPU_OUTPUT, (float[4]){encode, 0, 0, 0}, 16);
@@ -2901,6 +2948,7 @@ static void eng_render_target(eng_window *window, gpu_image *surface)
         }
         gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
         eng_draw_view(visibility, !mirrored);
+        eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
         eng_draw_panels(view,false);
         gpu_end_pass();
         if (ENG_EFFECTS & 56) {
@@ -2948,6 +2996,7 @@ static void eng_release_device(void)
     gpu_retire(&eng_vertices_gpu);
     gpu_retire(&eng_indices_gpu);
     gpu_retire(&eng_leaves_gpu);
+    eng_release_avatars();
     gpu_release_mirror(&eng_item_mirror);
     gpu_release_mirror(&eng_anchor_mirror);
     for (size_t i = 0; i < eng_visibility_count; ++i) {
@@ -2997,6 +3046,7 @@ static void eng_render_frame(void)
     }
     if (!eng_vertices_gpu.buffer)
         eng_upload_static();
+    if (eng_scene.model_count) eng_begin_avatars();
     if (ENG_ANCHORS) {
     if (eng_anchor_items)
         eng_anchor_gpu = gpu_sync(&eng_anchor_mirror, eng_anchor_items, eng_scene.route_count, sizeof(eng_item));
@@ -3015,7 +3065,7 @@ static void eng_render_frame(void)
     }
     // Animated surfaces and dependent screens invalidate a cached scene even
     // when the camera and opaque geometry did not move.
-    const bool animated = eng_has_surfaces();
+    const bool animated = eng_has_surfaces() || eng_avatar_count;
     for (size_t i = 0; i < eng_canvas_count; i++) {
         eng_window *w = eng_canvases+i;
         w->rendered = w->displayed = false;
@@ -3101,6 +3151,7 @@ ENG_API void eng_shutdown(void)
     eng_free_surfaces();
     }
     eng_release_device();
+    eng_free_avatars();
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);
     if (eng_video)

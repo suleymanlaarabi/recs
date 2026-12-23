@@ -226,6 +226,7 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
         .split_once("/* Engine lighting and bloom implementation. */")
         .unwrap();
     push(&mut out, "engine.c", &engine, before);
+    whole(&mut out, "engine_avatars.c");
     let effects = read("engine_effects.c");
     let (lighting, bloom_pass) = effects.split_once("/* Surface rendering. */").unwrap();
     let (before, after_cache) = lighting.split_once("/* Persistent geometry. */").unwrap();

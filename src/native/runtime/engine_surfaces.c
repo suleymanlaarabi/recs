@@ -292,6 +292,7 @@ static void eng_draw_particles(const eng_view *view, const eng_frustum *frustum,
 ENG_API void eng_reset_surfaces(void)
 {
     for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
+    eng_avatar_count = 0;
     if (ENG_EFFECTS & 32) {
     eng_emitter_count = 0;
     }
@@ -326,7 +327,7 @@ ENG_API void eng_sample_surfaces(uint64_t simulation)
         if (!eng_burst_count)
             for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
     }
-    eng_surface_time = simulation * 1e-9;
+    eng_surface_time = eng_avatar_clock = simulation * 1e-9;
     if (ENG_EFFECTS & 16) {
     eng_surface_ms = (uint32_t)(simulation / 1000000);
     for (size_t i = 0; i < eng_trail_count; ++i)

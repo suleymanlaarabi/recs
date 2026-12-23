@@ -4,6 +4,9 @@ use super::cache::{self, Cache};
 use super::{Artifact, BuildError, Optimization, Unit};
 use crate::native::{CompileError, Diagnostics, compile_with_diagnostics};
 use crate::source::Source;
+use crate::syntax::ast::StringPart;
+use crate::syntax::{TokenKind, token_iter};
+use std::collections::HashSet;
 use std::ffi::{OsString, c_int, c_ulong};
 use std::io;
 use std::num::NonZeroU32;
@@ -96,6 +99,28 @@ pub enum RunError {
     Build(BuildError),
 }
 
+/// Append the path and content hash of every file named by a string literal.
+/// This runs before parsing, so it covers any literal that may name an asset.
+fn embedded_files(source: &Source<'_>, out: &mut Vec<u8>) {
+    let mut seen = HashSet::new();
+    for token in token_iter(source).filter(|token| token.kind == TokenKind::Text) {
+        let Some(text) = StringPart::Text(token.span(source.id())).text(source) else {
+            continue;
+        };
+        let base = source.path_at(token.start as usize).parent();
+        let path = base.unwrap_or(Path::new("")).join(&*text);
+        if !path.is_file() || !seen.insert(path.clone()) {
+            continue;
+        }
+        let name = path.as_os_str().as_encoded_bytes();
+        out.extend(name.len().to_le_bytes());
+        out.extend(name);
+        // An unreadable asset is reported by the compiler.
+        let content = std::fs::read(&path).unwrap_or_default();
+        out.extend(cache::key(&[&content]).as_bytes());
+    }
+}
+
 impl Runner {
     pub fn start() -> Result<Self, BuildError> {
         Signals::block().map(Self).map_err(BuildError::Run)
@@ -140,6 +165,7 @@ impl Runner {
                     files.extend(file.name.len().to_le_bytes());
                     files.extend(file.name.as_bytes());
                 }
+                embedded_files(source, &mut files);
                 let name = cache::key(&[
                     tools,
                     optimization.flag().as_bytes(),

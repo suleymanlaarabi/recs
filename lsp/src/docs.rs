@@ -315,6 +315,12 @@ pub fn engine(name: &str) -> Option<&'static str> {
         "Bloom" => {
             "Adds a colored halo to a visible mesh. Its `intensity` is between zero and sixteen. Local lights illuminate nearby surfaces."
         }
+        "Avatar" => {
+            "Draws a character exported by mz2, standing on its origin and facing local +Z. `model` is the path of a `.rchar` file relative to this source."
+        }
+        "Animator" => {
+            "Plays an `.ranim` motion on an `Avatar`. Changing `clip` blends from the previous motion over `fade` seconds. `offset` starts the motion later, which keeps a crowd from moving in step."
+        }
         "Visible" => {
             "Hides its entity and every descendant while `shown` is false. Poses keep updating and hidden branches cast no shadow."
         }

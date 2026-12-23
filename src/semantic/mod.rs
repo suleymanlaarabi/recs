@@ -1,6 +1,7 @@
 //! Name resolution, type checking and initial-world preparation.
 mod analysis;
 pub(crate) mod audio;
+mod avatar;
 mod body;
 pub(crate) mod engine;
 pub(crate) mod eval;
@@ -413,12 +414,22 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     (checker.hir, checker.diagnostics)
 }
 
+/// Native types whose literals are paths to embedded files.
+fn asset(name: &str) -> Option<Type> {
+    Some(match name {
+        "AudioClip" => Type::AudioClip,
+        "AvatarModel" => Type::AvatarModel,
+        "AnimationClip" => Type::AnimationClip,
+        _ => return None,
+    })
+}
+
 fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a, 'src> {
     let count = ast.declarations().len();
     let mut checker = Checker {
         ast,
         source,
-        clip_paths: HashMap::default(),
+        asset_paths: HashMap::default(),
         clip_samples: 0,
         hir: Hir::default(),
         diagnostics: Diagnostics::default(),
@@ -709,7 +720,7 @@ macro_rules! checker {
 }
 
 checker! {
-    clip_paths: HashMap<std::path::PathBuf, u32>,
+    asset_paths: HashMap<(Type, std::path::PathBuf), u32>,
     clip_samples: u32,
     hir: Hir,
     diagnostics: Diagnostics,
@@ -853,8 +864,10 @@ impl Checker<'_, '_> {
     }
 
     fn type_name(&mut self, name: Name) -> Type {
-        if self.ast.engine.is_some() && self.spelling(name) == "AudioClip" {
-            return Type::AudioClip;
+        if self.ast.engine.is_some()
+            && let Some(ty) = asset(self.spelling(name))
+        {
+            return ty;
         }
         if let Some(ty) = primitive(self.spelling(name)) {
             return ty;
@@ -1159,6 +1172,7 @@ impl Checker<'_, '_> {
                         "Water" => engine.water = Some(id),
                         "ParticleEmitter" => engine.particles = Some(id),
                         "Trail" => engine.trail = Some(id),
+                        "Avatar" => engine.avatar = Some(id),
                         "SpotLight" => engine.spot_light = Some(id),
                         "Bloom" => engine.bloom = Some(id),
                         "NoShadowCast" => engine.no_shadow_cast = Some(id),
@@ -1196,7 +1210,9 @@ impl Checker<'_, '_> {
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" => Engine::SURFACES_DIRTY,
+                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" => {
+                            Engine::SURFACES_DIRTY
+                        },
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
                         "View" | "CameraDisplay" => 8,
                         "CameraCanvas" | "Camera3d" => 9,
@@ -1208,7 +1224,7 @@ impl Checker<'_, '_> {
                         engine.resources.insert(id, flags);
                     }
                 }
-                if (self.ast.engine.is_some() && builtin == "AudioClip")
+                if (self.ast.engine.is_some() && asset(builtin).is_some())
                     || primitive(builtin).is_some()
                     || matches!(
                         builtin,
@@ -1554,6 +1570,8 @@ impl Checker<'_, '_> {
             Type::Bool => "bool".into(),
             Type::String => "string".into(),
             Type::AudioClip => "AudioClip".into(),
+            Type::AvatarModel => "AvatarModel".into(),
+            Type::AnimationClip => "AnimationClip".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => {

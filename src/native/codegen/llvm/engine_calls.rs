@@ -719,6 +719,30 @@ impl Gen<'_> {
                 }
                 self.call(function, &arguments);
             }
+            "__engine_avatar" => {
+                if module.avatar_models.is_empty() {
+                    return;
+                }
+                // Consumer 1 marks the surfaces pass.
+                let args = [
+                    call.value(self, 0),
+                    call.world_pose(self, 0, 1, 1),
+                    call.value(self, 3),
+                    call.scalar(self, 2, 0),
+                    call.value(self, 4),
+                ];
+                self.call("eng_add_avatar", &args);
+            }
+            "__engine_animate" => {
+                if module.avatar_models.is_empty() {
+                    return;
+                }
+                let mut args = vec![call.value(self, 0)];
+                for field in 0..5 {
+                    args.push(call.scalar(self, 1, field));
+                }
+                self.call("eng_animate", &args);
+            }
             "__engine_mesh" | "__engine_text" => {
                 let text = call.name == "__engine_text";
                 if text && module.text_glyphs.is_empty() {

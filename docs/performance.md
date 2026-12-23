@@ -43,6 +43,18 @@ For the physics optimization plan, see [PLAN.md](../PLAN.md).
 
 The previous light-impact experiment reported 29.35 ms to 6.30 ms headless with 11,325 bricks. A separate 529-body fully active case reported 2.85 ms to 2.63 ms. These historical workloads used different impacts and should stay separate from the scripted collapse baseline. The 240 FPS goal remains open.
 
+## Avatars
+
+`scenes/plaza/crowd.ecs` animates 324 instances of Rose (.rchar v2) with sun shadows. Run it fullscreen with an engine built with `-DENG_STATS=1`, which prints frame intervals each second. The compositor quantizes them to fractions of the display period, so compare the average and p99 together.
+
+Previous six-model benchmark (before RCHR v2) on 2026-12-23, Core Ultra 9 185H with its Arc iGPU, 120 Hz display, last three one-second samples:
+
+| Setup | fps | p99 |
+| --- | --- | --- |
+| Fullscreen, shadows | 184 to 197 | 8.7 ms |
+| Fullscreen, no shadows | 194 to 231 | 8.4 ms |
+| 1440x900 window, shadows | 221 to 230 | 5.4 ms |
+
 ## Persistence
 
 Run `make bench-persist` to generate isolated workloads and write per-case profiles plus `summary.json` in `target/bench-persist/`. Each program runs at `-O3` for 600 virtual ticks of 16 ms. Cases include a program without persistence, 1,000 idle settings, a moving slider, sparse and dense edits to 100,000 inventory elements, and a 100 MiB checkpoint. Compare runs on the same host and filesystem. The total wall time includes compilation and shutdown.

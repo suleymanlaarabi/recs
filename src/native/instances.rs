@@ -302,8 +302,7 @@ fn plan(
                     continue;
                 }
             };
-            if Some(id) == engine.water || Some(id) == engine.trail || Some(id) == engine.particles
-            {
+            if [engine.water, engine.trail, engine.particles, engine.avatar].contains(&Some(id)) {
                 return None;
             }
             let role = engine.resources.contains_key(&id);

@@ -49,6 +49,8 @@ pub enum Type {
     Bool,
     String,
     AudioClip,
+    AvatarModel,
+    AnimationClip,
     Duration,
     Entity,
     Int {
@@ -611,6 +613,9 @@ impl SceneFloat {
 pub struct Hir {
     pub(crate) persist: crate::semantic::persist::Plan,
     pub(crate) audio_clips: Vec<crate::semantic::audio::Clip>,
+    /// Validated file contents, by constant value.
+    pub(crate) avatar_models: Vec<Vec<u8>>,
+    pub(crate) animation_clips: Vec<Vec<u8>>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]
     pub(crate) spawn_batches: std::collections::BTreeMap<usize, Vec<SpawnRecipe>>,
@@ -707,6 +712,7 @@ pub(crate) struct Engine {
     pub water: Option<DeclId>,
     pub particles: Option<DeclId>,
     pub trail: Option<DeclId>,
+    pub avatar: Option<DeclId>,
     pub spot_light: Option<DeclId>,
     pub bloom: Option<DeclId>,
     pub no_shadow_cast: Option<DeclId>,

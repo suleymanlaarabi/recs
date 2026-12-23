@@ -64,6 +64,7 @@ typedef struct {
     VkDeviceMemory memory;
     VkFormat format;
     uint32_t width, height;
+    uint32_t levels; // more than one selects mipmapped sampling
     gpu_use use;
 } gpu_image;
 
@@ -100,7 +101,7 @@ static struct {
     bool lost;
     VkPhysicalDeviceMemoryProperties memory;
     VkFormat surface_format, glow_format;
-    VkSampler nearest, linear, compare;
+    VkSampler nearest, linear, mipmapped, compare;
     VkDescriptorSetLayout graphics_set, compute_set;
     VkPipelineLayout graphics_layout, compute_layout;
 
@@ -357,20 +358,20 @@ static VkImageView gpu_view(VkImage image, VkFormat format)
     gpu_check(vkCreateImageView(gpu.device, &(VkImageViewCreateInfo){
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
-        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}}, NULL, &view),
+        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1}}, NULL, &view),
         "cannot create an image view");
     return view;
 }
 
-static gpu_image *gpu_new_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height)
+static gpu_image *gpu_new_mipmaps(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels)
 {
     gpu_image *image = malloc(sizeof(*image));
     if (!image)
         eng_error("cannot allocate engine storage");
-    *image = (gpu_image){.format = format, .width = width, .height = height};
+    *image = (gpu_image){.format = format, .width = width, .height = height, .levels = levels};
     gpu_check(vkCreateImage(gpu.device, &(VkImageCreateInfo){
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
-        .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .extent = {width, height, 1}, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT}, NULL, &image->handle),
         "cannot create an engine image");
     VkMemoryRequirements need;
@@ -379,6 +380,11 @@ static gpu_image *gpu_new_image(VkFormat format, VkImageUsageFlags usage, uint32
     gpu_check(vkBindImageMemory(gpu.device, image->handle, image->memory, 0), "cannot bind image memory");
     image->view = gpu_view(image->handle, format);
     return image;
+}
+
+static gpu_image *gpu_new_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height)
+{
+    return gpu_new_mipmaps(format, usage, width, height, 1);
 }
 
 typedef struct { VkImageLayout layout; VkPipelineStageFlags2 stages; VkAccessFlags2 writes, reads; } gpu_access;
@@ -441,7 +447,7 @@ static void gpu_transition(gpu_image *image, gpu_use use, bool discard)
         .oldLayout = discard ? VK_IMAGE_LAYOUT_UNDEFINED : before.layout, .newLayout = after.layout,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = image->handle,
-        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
+        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1}
     };
     image->use = use;
 }
@@ -532,7 +538,7 @@ static void gpu_bind_image(unsigned binding, const gpu_image *image)
     // Integer and depth images are fetched by texel, except shadow maps.
     const bool fetched = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_R32G32_UINT;
     gpu.bindings[binding].image = (VkDescriptorImageInfo){
-        binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : gpu.linear,
+        binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : image->levels > 1 ? gpu.mipmapped : gpu.linear,
         image->view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL
     };
     gpu.dirty_bindings |= 1u << binding;
@@ -638,14 +644,14 @@ static VkSemaphore gpu_semaphore(bool timeline)
     return semaphore;
 }
 
-static VkSampler gpu_sampler(VkFilter filter, bool compare)
+static VkSampler gpu_sampler(VkFilter filter, bool compare, float levels)
 {
     VkSampler sampler;
     gpu_check(vkCreateSampler(gpu.device, &(VkSamplerCreateInfo){
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .minFilter = filter, .magFilter = filter,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .compareEnable = compare, .compareOp = VK_COMPARE_OP_LESS_OR_EQUAL}, NULL, &sampler),
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .maxLod = levels, .compareEnable = compare, .compareOp = VK_COMPARE_OP_LESS_OR_EQUAL}, NULL, &sampler),
         "cannot create a GPU sampler");
     return sampler;
 }
@@ -756,7 +762,8 @@ static void gpu_open(void)
             .queueFamilyIndex = gpu.family, .queueCount = 1, .pQueuePriorities = (float[]){1}},
         .enabledExtensionCount = 2, .ppEnabledExtensionNames = (const char *[]){
             VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME},
-        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true}}, NULL, &gpu.device),
+        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true,
+            .textureCompressionBC = eng_scene.model_count != 0}}, NULL, &gpu.device),
         "cannot initialize the Vulkan device");
 #define GPU_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(gpu.device, #name);
     GPU_DEVICE_FUNCTIONS(GPU_LOAD_DEVICE)
@@ -774,9 +781,10 @@ static void gpu_open(void)
             .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1}, &gpu.frames[i].commands),
             "cannot allocate a GPU command buffer");
     }
-    gpu.nearest = gpu_sampler(VK_FILTER_NEAREST, false);
-    gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false);
-    gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true);
+    gpu.nearest = gpu_sampler(VK_FILTER_NEAREST, false, 0);
+    gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false, 0);
+    gpu.mipmapped = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE);
+    gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true, 0);
     VkFormatProperties glow;
     vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &glow);
     const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
@@ -815,6 +823,7 @@ static void gpu_close(void)
     vkDestroySemaphore(gpu.device, gpu.timeline, NULL);
     vkDestroySampler(gpu.device, gpu.nearest, NULL);
     vkDestroySampler(gpu.device, gpu.linear, NULL);
+    vkDestroySampler(gpu.device, gpu.mipmapped, NULL);
     vkDestroySampler(gpu.device, gpu.compare, NULL);
     vkDestroyPipelineLayout(gpu.device, gpu.graphics_layout, NULL);
     vkDestroyPipelineLayout(gpu.device, gpu.compute_layout, NULL);

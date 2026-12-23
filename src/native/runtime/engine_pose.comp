@@ -1,0 +1,109 @@
+#version 450
+// Evaluate skeletons. Clips store the rotation each bone accumulates from the
+// rest pose, so one clip fits every character and only joints differ.
+layout(local_size_x = 8) in;
+
+struct Request {
+    vec3 position; uint slot;
+    vec4 rotation;
+    vec3 scale; float blend;
+    uvec4 frames;
+    vec2 phases;
+    uint model; float dt;
+};
+layout(binding = 0, std430) readonly buffer Requests { Request requests[]; };
+layout(binding = 1, std430) readonly buffer Models { vec4 models[]; };
+layout(binding = 2, std430) readonly buffer Clips { uvec2 clips[]; };
+layout(binding = 3, std430) buffer Bones { vec4 bones[]; };
+layout(push_constant) uniform Constants { uint count; };
+
+const uint BONES = 52, FRAME = BONES + 1;
+const uint parents[BONES] = uint[](
+    0, 0, 1, 2, 3, 4, 0, 6, 7, 8, 3, 10, 11, 12, 13, 14, 15, 13, 17, 18, 13, 20, 21, 13, 23, 24, 13, 26, 27,
+    0, 29, 30, 31, 3, 33, 34, 35, 36, 37, 38, 36, 40, 41, 36, 43, 44, 36, 46, 47, 36, 49, 50);
+
+vec4 key(uint frame, uint bone) {
+    uvec2 bits = clips[frame * FRAME + bone];
+    return vec4(unpackSnorm2x16(bits.x), unpackSnorm2x16(bits.y));
+}
+vec4 blend(vec4 a, vec4 b, float t) {
+    return mix(a, dot(a, b) < 0 ? -b : b, t);
+}
+float height(uint frame) {
+    return uintBitsToFloat(clips[frame * FRAME + BONES].x);
+}
+vec3 rotate(vec4 q, vec3 v) {
+    vec3 t = 2 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// Clips store accumulated rotations. Undo the parent before measuring
+// anatomical angles, using the shortest arc even across a quaternion sign flip.
+vec3 localAxis(vec4 parent, vec4 child) {
+    vec3 v = parent.w * child.xyz - child.w * parent.xyz - cross(parent.xyz, child.xyz);
+    float w = dot(parent, child);
+    float len = length(v);
+    if (len < 1e-6) return vec3(0);
+    return v * ((w < 0 ? -2.0 : 2.0) * atan(len, abs(w)) / len);
+}
+
+vec4 quantize(vec4 v) { return round(v * 256.0) / 256.0; }
+
+void main() {
+    if (gl_GlobalInvocationID.x >= count) return;
+    Request r = requests[gl_GlobalInvocationID.x];
+    uint base = r.slot * 160;
+    vec4 turns[BONES];
+    vec3 places[BONES];
+    for (uint i = 0; i < BONES; ++i) {
+        vec4 q = blend(key(r.frames.x, i), key(r.frames.y, i), r.phases.x);
+        if (r.blend > 0)
+            q = blend(normalize(q), normalize(blend(key(r.frames.z, i), key(r.frames.w, i), r.phases.y)), r.blend);
+        q = normalize(q);
+        vec3 joint = models[r.model + 4 + i].xyz;
+        vec3 place;
+        if (i == 0) {
+            float lift = mix(height(r.frames.x), height(r.frames.y), r.phases.x);
+            if (r.blend > 0)
+                lift = mix(lift, mix(height(r.frames.z), height(r.frames.w), r.phases.y), r.blend);
+            place = joint + vec3(0, lift, 0);
+        } else {
+            uint p = parents[i];
+            place = places[p] + rotate(turns[p], joint - models[r.model + 4 + p].xyz);
+        }
+        turns[i] = q;
+        places[i] = place;
+        vec3 x = rotate(r.rotation, r.scale * rotate(q, vec3(1, 0, 0)));
+        vec3 y = rotate(r.rotation, r.scale * rotate(q, vec3(0, 1, 0)));
+        vec3 z = rotate(r.rotation, r.scale * rotate(q, vec3(0, 0, 1)));
+        vec3 t = r.position + rotate(r.rotation, r.scale * place) - (x * joint.x + y * joint.y + z * joint.z);
+        uint at = base + i * 3;
+        bones[at] = vec4(x.x, y.x, z.x, t.x);
+        bones[at + 1] = vec4(x.y, y.y, z.y, t.y);
+        bones[at + 2] = vec4(x.z, y.z, z.z, t.z);
+    }
+
+    vec2 legs = clamp(-vec2(localAxis(turns[0], turns[6]).x, localAxis(turns[0], turns[29]).x) / 1.5, 0, 1);
+    vec2 arms = vec2(localAxis(turns[10], turns[11]).z, -localAxis(turns[33], turns[34]).z) / 1.4;
+    vec3 spine = localAxis(turns[0], turns[1]) + localAxis(turns[1], turns[2]);
+    float bend = clamp(spine.x, 0, 1), twist = clamp(spine.y, -1, 1);
+
+    // Implicit spring driven by the animated hip height. A fresh row, skipped
+    // frame or discontinuous clip starts with no accumulated inertia.
+    float h = places[0].y - models[r.model + 4].y;
+    float offset = 0, velocity = 0;
+    if (r.dt >= 0) {
+        vec3 previous = bones[base + 159].xyz;
+        float change = h - previous.x;
+        if (abs(change) <= 0.15) {
+            float w = models[r.model + 64].x;
+            float x = previous.y - (r.dt > 0 ? change : 0);
+            velocity = (previous.z - r.dt*w*w*x) / (1 + r.dt*w*(1.45 + r.dt*w));
+            offset = clamp(x + r.dt*velocity, -0.04, 0.04);
+        }
+    }
+    bones[base + 156] = quantize(vec4(legs, clamp(arms, 0, 1)));
+    bones[base + 157] = quantize(vec4(bend, twist*twist, clamp(-arms, 0, 1)));
+    bones[base + 158] = quantize(vec4(legs.x*legs.y, clamp(-spine.x, 0, 1), bend*twist, offset*25));
+    bones[base + 159] = vec4(h, offset, velocity, 0);
+}

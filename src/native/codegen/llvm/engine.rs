@@ -166,10 +166,14 @@ impl Gen<'_> {
                 ("ui", U32),
                 ("glyphs", PVOID),
                 ("glyph_count", U32),
+                ("models", PVOID),
+                ("animations", PVOID),
+                ("model_count", U32),
+                ("animation_count", U32),
             ],
         );
         // engine_api.c asserts the same layouts.
-        assert_eq!(self.size_of(program), 176, "eng_program layout");
+        assert_eq!(self.size_of(program), 200, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 32, "eng_mesh_run layout");
         self.ui_types();
@@ -616,6 +620,8 @@ impl Gen<'_> {
                 VOID,
                 vec![U64, pose, U64, color, F32, F32, F32, F32, BOOL],
             ),
+            ("eng_add_avatar", VOID, vec![U64, pose, U64, U32, BOOL]),
+            ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
             ("eng_begin_meshes", VOID, vec![]),
             (
@@ -757,6 +763,17 @@ impl Gen<'_> {
         } else {
             0
         };
+        let models = self.module.avatar_models;
+        let animations = if models.is_empty() {
+            &[]
+        } else {
+            self.module.animation_clips
+        };
+        for (name, files) in [("eng_models", models), ("eng_animations", animations)] {
+            if !files.is_empty() {
+                self.table_global(name, U32, &files.concat(), true);
+            }
+        }
         let address = |g: &Self, name: &str| {
             if g.has_global(name) {
                 V {
@@ -799,6 +816,10 @@ impl Gen<'_> {
             ("ui", self.u32(ui.into())),
             ("glyphs", address(self, "eng_glyphs")),
             ("glyph_count", self.u32(glyphs as u64)),
+            ("models", address(self, "eng_models")),
+            ("animations", address(self, "eng_animations")),
+            ("model_count", self.u32(models.len() as u64)),
+            ("animation_count", self.u32(animations.len() as u64)),
         ];
         if !cells.sets.is_empty() {
             fields.push(("leaf_count", self.u32(leaves as u64)));
@@ -1227,7 +1248,8 @@ impl Gen<'_> {
         let engine = self.module.engine.unwrap();
         let surfaces = self.module.engine_effects
             & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES | Engine::CANVAS)
-            != 0;
+            != 0
+            || !self.module.avatar_models.is_empty();
         let windows = self.get("eng_window_count");
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {

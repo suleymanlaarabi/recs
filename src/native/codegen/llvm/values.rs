@@ -85,7 +85,7 @@ impl Object {
         Ok(match ty {
             Type::Int { bits, .. } => self.int(bits.into()),
             Type::Bool => self.int(1),
-            Type::AudioClip => self.int(32),
+            Type::AudioClip | Type::AvatarModel | Type::AnimationClip => self.int(32),
             Type::String => unsafe {
                 let ptr = LLVMPointerTypeInContext(self.context, 0);
                 LLVMStructTypeInContext(self.context, [ptr, self.int(64), ptr].as_mut_ptr(), 3, 0)

@@ -16,7 +16,18 @@ layout(location = 0) out vec4 pixel;
 #if GLOW
 layout(location = 1) out vec3 glow_pixel;
 #endif
-#if RELIGHT
+#if AVATAR
+layout(constant_id = 0) const bool CUT = false;
+layout(binding = 12) uniform sampler2D atlas;
+layout(location = 0) in vec2 uv;
+layout(location = 1) in vec3 world_position;
+layout(location = 2) in vec3 world_normal;
+layout(location = 5) flat in vec4 shade; // Shadow tint and terminator shift.
+layout(location = 6) flat in vec4 rim;   // Rim color and shading sharpness.
+layout(location = 7) in vec3 to_eye;
+vec3 lit_color;
+const vec4 emission = vec4(0);
+#elif RELIGHT
 layout(binding=12) uniform usampler2D surfaces;
 layout(binding=13) uniform sampler2D depths;
 layout(binding=16,std430) readonly buffer Materials { uvec4 data[]; };
@@ -32,14 +43,14 @@ layout(location = 0) in vec3 lit_color;
 layout(location = 1) in vec3 world_position;
 layout(location = 2) in vec3 world_normal;
 #endif
-#if LOCAL
-layout(location = 3) flat in uvec2 mesh_layers;
-#endif
 #if GLOW
 layout(location = 4) flat in vec4 emission;
 
 #endif
 
+#endif
+#if LOCAL && !RELIGHT
+layout(location = 3) flat in uvec2 mesh_layers;
 #endif
 #if SHADOW
 layout(binding = 8) uniform sampler2DShadow near_shadow;
@@ -69,7 +80,7 @@ layout(binding = 15, std430) readonly buffer Lights { Light lights[]; };
 
 layout(binding = 5, std140) uniform Output {
     vec4 output_options; // Encode, tile columns, pixel origin x/y.
-#if LOCAL || SHADOW || RELIGHT
+#if LOCAL || SHADOW || RELIGHT || AVATAR
     vec4 light_direction;
     vec4 light_color;
 #endif
@@ -147,6 +158,11 @@ layout(location=7) flat in vec4 wave_phase;
 #endif
 
 void main() {
+#if AVATAR
+    vec4 texel = texture(atlas, uv);
+    if (CUT && texel.a < 0.5) discard;
+    lit_color = texel.rgb;
+#endif
 #if RELIGHT
     ivec2 coord = ivec2(gl_FragCoord.xy);
     uvec2 hit = texelFetch(surfaces, coord, 0).rg;
@@ -210,16 +226,31 @@ void main() {
     color *= vec3(sun.w)+sunlight*max(0,sun.y);
 #endif
 #endif
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || AVATAR
     // The full-screen clear triangle carries a zero normal.
     if (dot(world_normal, world_normal) > 0) {
         vec3 normal = normalize(world_normal);
+#if AVATAR
+        // Two-tone shading. A shadow map darkens like the unlit side.
+        if (!gl_FrontFacing) normal = -normal;
+        float facing = dot(normal, light_direction.xyz);
+        float feather = max(0.005, (1 - rim.w) * 0.5);
+        float tone = smoothstep(-feather, feather, facing + shade.w);
+#if SHADOW
+        if (tone > 0 && shadow_enabled.x + shadow_enabled.y > 0)
+            tone *= sun_visibility(normal, max(facing, 0.05));
+#endif
+        float edge = 1 - clamp(dot(normal, normalize(to_eye)), 0, 1);
+        vec3 lighting = vec3(light_direction.w)
+            + light_color.rgb * (mix(shade.rgb * 0.5, vec3(1), tone) + rim.rgb * (edge * edge * edge * edge));
+#else
         float diffuse = max(dot(normal, light_direction.xyz), 0);
 #if SHADOW
         if (shadow_enabled.x + shadow_enabled.y > 0)
             diffuse *= sun_visibility(normal, diffuse);
 #endif
         vec3 lighting = vec3(light_direction.w) + light_color.rgb * diffuse;
+#endif
 #if LOCAL
         uvec2 tile = uvec2(gl_FragCoord.xy - output_options.zw) / 32u;
         float bin = (view_depth - uintBitsToFloat(tiles[2])) * uintBitsToFloat(tiles[1]);

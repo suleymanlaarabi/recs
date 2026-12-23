@@ -2,16 +2,23 @@ use super::numeric::{literal, number_type};
 use super::*;
 
 impl Checker<'_, '_> {
-    fn audio_clip(&mut self, span: Span, parts: List<StringPart>) -> Result<u32, String> {
+    /// Embed the file named by a path literal once.
+    fn asset(&mut self, span: Span, parts: List<StringPart>, ty: Type) -> Result<u32, String> {
+        let name = self.type_label(ty).into_owned();
+        let kind = match ty {
+            Type::AudioClip => "audio clip",
+            Type::AvatarModel => "avatar model",
+            _ => "animation clip",
+        };
         let mut path = String::new();
         for part in self.ast.parts(parts) {
-            let text = part
-                .text(self.source)
-                .ok_or("AudioClip requires a path literal without interpolation")?;
+            let text = part.text(self.source).ok_or_else(|| {
+                format!("{name} requires a path literal without interpolation")
+            })?;
             path.push_str(&text);
         }
         if path.is_empty() {
-            return Err("AudioClip requires a nonempty path".into());
+            return Err(format!("{name} requires a nonempty path"));
         }
         let base = self.source.path_at(span.start as usize);
         let resolved = base
@@ -19,19 +26,34 @@ impl Checker<'_, '_> {
             .unwrap_or(std::path::Path::new(""))
             .join(&path)
             .canonicalize()
-            .map_err(|error| format!("cannot resolve audio clip `{path}`: {error}"))?;
-        if let Some(&id) = self.clip_paths.get(&resolved) {
+            .map_err(|error| format!("cannot resolve {kind} `{path}`: {error}"))?;
+        if let Some(&id) = self.asset_paths.get(&(ty, resolved.clone())) {
             return Ok(id);
         }
-        let clip = audio::Clip::load(&resolved)
-            .map_err(|error| format!("audio clip `{path}`: {error}"))?;
-        self.clip_samples = self
-            .clip_samples
-            .checked_add(clip.frames * clip.channels)
-            .ok_or("compiled audio clips exceed the sample budget")?;
-        let id = self.hir.audio_clips.len() as u32;
-        self.hir.audio_clips.push(clip);
-        self.clip_paths.insert(resolved, id);
+        let context = |error| format!("{kind} `{path}`: {error}");
+        let id = match ty {
+            Type::AudioClip => {
+                let clip = audio::Clip::load(&resolved).map_err(context)?;
+                self.clip_samples = self
+                    .clip_samples
+                    .checked_add(clip.frames * clip.channels)
+                    .ok_or("compiled audio clips exceed the sample budget")?;
+                self.hir.audio_clips.push(clip);
+                self.hir.audio_clips.len()
+            }
+            Type::AvatarModel => {
+                let model = avatar::model(&resolved).map_err(context)?;
+                self.hir.avatar_models.push(model);
+                self.hir.avatar_models.len()
+            }
+            _ => {
+                let clip = avatar::animation(&resolved).map_err(context)?;
+                self.hir.animation_clips.push(clip);
+                self.hir.animation_clips.len()
+            }
+        } as u32
+            - 1;
+        self.asset_paths.insert((ty, resolved), id);
         Ok(id)
     }
 
@@ -337,12 +359,14 @@ impl Checker<'_, '_> {
                 Operation::Literal(Constant::Bool(value)),
             ),
             Expr::Number(number) => return self.number(span, number, expected, false),
-            Expr::String(parts) if expected == Some(Type::AudioClip) => {
-                let clip = self.audio_clip(span, parts);
-                return match clip {
+            Expr::String(parts)
+                if let Some(ty @ (Type::AudioClip | Type::AvatarModel | Type::AnimationClip)) =
+                    expected =>
+            {
+                return match self.asset(span, parts, ty) {
                     Ok(id) => self.value(
                         span,
-                        Type::AudioClip,
+                        ty,
                         Place::Owned,
                         Operation::Literal(Constant::Int(id.into())),
                     ),

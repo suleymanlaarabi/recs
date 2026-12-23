@@ -569,6 +569,8 @@ fn lower_bodies<'a, 'p>(
                 .collect(),
             constants: &hir.constants,
             audio_clips: &hir.audio_clips,
+            avatar_models: if engine_graphics { &hir.avatar_models } else { &[] },
+            animation_clips: &hir.animation_clips,
             constant_fields: &hir.constant_fields,
             variant_names: &hir.variant_names,
             enum_variants: hir

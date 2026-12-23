@@ -40,6 +40,14 @@ with tempfile.TemporaryDirectory() as temporary:
     emit(lines, folder, "eng_panel_vert", "engine_panel.vert")
     emit(lines, folder, "eng_panel_frag", "engine_panel.frag", GLOW=0)
     emit(lines, folder, "eng_panel_glow", "engine_panel.frag", GLOW=1)
+    lines.append("/* shader 0 2 avatar */")
+    emit(lines, folder, "eng_pose_comp", "engine_pose.comp")
+    emit(lines, folder, "eng_avatar_vert", "engine_avatar.vert")
+    emit(lines, folder, "eng_avatar_depth", "engine_avatar.vert", DEPTH=1)
+    for mask in range(8):
+        lines.append(f"/* shader {mask} 2 avatar */")
+        emit(lines, folder, f"eng_avatar_frag_{mask}", "engine.frag", AVATAR=1,
+             LOCAL=mask & 1, SHADOW=(mask >> 1) & 1, GLOW=mask >> 2)
     lines.append("/* shader 32 2 */")
     emit(lines, folder, "eng_particle_vert", "engine_particle.vert")
     emit(lines, folder, "eng_particle_frag", "engine_particle.frag")

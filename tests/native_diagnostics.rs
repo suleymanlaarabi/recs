@@ -872,3 +872,36 @@ system Show in Shutdown {
         );
     }
 }
+
+#[test]
+fn run_rebuilds_when_an_embedded_asset_changes() {
+    let path = std::env::temp_dir().join(format!("recs-run-assets-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenes/plaza/characters");
+    let clip = fixture.0.join("motion.ranim");
+    fs::write(
+        fixture.0.join("game.ecs"),
+        "use engine;\nactor : Spatial { Animator: {clip: \"motion.ranim\"} }\n",
+    )
+    .unwrap();
+    let executables = || {
+        let entries = fs::read_dir(fixture.0.join("cache/recs")).unwrap();
+        let mut files: Vec<_> = entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "run"))
+            .collect();
+        files.sort();
+        files
+    };
+    let run = || stdout(fixture.run(&["run", "game.ecs", "-O0", "--ticks", "1"]));
+    fs::copy(assets.join("idle.ranim"), &clip).unwrap();
+    run();
+    let first = executables();
+    assert_eq!(first.len(), 1);
+    run();
+    assert_eq!(executables(), first);
+    fs::copy(assets.join("walk.ranim"), &clip).unwrap();
+    run();
+    assert_eq!(executables().len(), 2);
+}

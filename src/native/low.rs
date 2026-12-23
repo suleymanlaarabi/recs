@@ -397,6 +397,9 @@ pub(super) struct Module<'a> {
     pub parallel_loops: Vec<ParallelLoop>,
     pub constants: &'a [Constant],
     pub audio_clips: &'a [crate::semantic::audio::Clip],
+    /// Empty in a program that draws no avatar.
+    pub avatar_models: &'a [Vec<u8>],
+    pub animation_clips: &'a [Vec<u8>],
     pub constant_fields: &'a [ConstantId],
     pub variant_names: &'a [Box<str>],
     pub enum_variants: Vec<Range<u32>>,

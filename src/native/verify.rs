@@ -937,7 +937,7 @@ fn constant_matches(value: &Constant, ty: Type) -> bool {
         | (Constant::Simd8(_), Type::Simd { lanes: 8 })
         | (Constant::Duration(_), Type::Duration)
         | (Constant::Entity(_), Type::Entity) => true,
-        (Constant::Int(value), Type::AudioClip) => u32::try_from(*value).is_ok(),
+        (Constant::Int(value), Type::AudioClip | Type::AvatarModel | Type::AnimationClip) => u32::try_from(*value).is_ok(),
         (Constant::Int(value), Type::Int { signed, bits }) => {
             let (min, max) = crate::ir::integer_bounds(signed, bits);
             (min..=max).contains(value)

@@ -40,6 +40,7 @@ typedef struct {
     bool mirrored;
     float matrix[16];
     uint64_t geometry, layers;
+    bool crowd; // avatars are in the image
 } eng_shadow_map;
 
 typedef struct {
@@ -429,7 +430,7 @@ static bool eng_shadow_casters_changed(uint64_t version, uint64_t layers, const 
 }
 
 static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility,
-    const float *matrix, bool mirrored, bool load)
+    const float *matrix, bool mirrored, bool load, bool avatars)
 {
     gpu_begin_pass(NULL, 0, &(gpu_target){.image = image, .load = load ? GPU_LOAD : GPU_CLEAR, .clear = {1}});
     eng_bind_pipeline(ENG_DEPTH_PASS, false, !mirrored);
@@ -439,6 +440,7 @@ static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility,
     memcpy(uniforms.matrix, matrix, sizeof(uniforms.matrix));
     gpu_uniform(GPU_VIEW, &uniforms, sizeof(uniforms));
     eng_draw_view(visibility, false);
+    if (avatars) eng_draw_avatars(&visibility->avatars, ENG_AVATAR_DEPTH, UINT64_MAX);
     gpu_end_pass();
 }
 
@@ -505,7 +507,11 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
 {
     const bool aligned = map->texture && map->layers == layers && map->mirrored == mirrored
         && !memcmp(map->matrix, matrix, sizeof(map->matrix));
-    if (aligned && !eng_shadow_casters_changed(map->geometry, layers, frustum)) {
+    // Animated avatars change the image every frame.
+    const bool crowd = eng_scene.model_count && eng_cull_avatars(&map->visibility.avatars, frustum, focal, layers, true);
+    const bool stale = crowd || map->crowd;
+    map->crowd = crowd;
+    if (aligned && !stale && !eng_shadow_casters_changed(map->geometry, layers, frustum)) {
         map->geometry = eng_caster_version;
         return;
     }
@@ -513,7 +519,7 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
         map->texture = eng_new_shadow(size);
     memcpy(map->matrix, matrix, sizeof(map->matrix));
     map->layers = layers;
-    const bool incremental = ENG_HIERARCHY && aligned && map->stationary
+    const bool incremental = ENG_HIERARCHY && !stale && aligned && map->stationary
         && map->stationary_version == eng_stationary_version
         && map->geometry + 1 == eng_caster_version && eng_caster_change_count;
     map->geometry = eng_caster_version;
@@ -522,12 +528,13 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
     if (ENG_HIERARCHY) {
     // Build a second depth image only after a sun projection has settled.
     // Copy before drawing movers so hardware depth testing and PCF stay exact.
-    if ((aligned || map->stationary) && size >= 1024 && eng_mobile_count && eng_mobile_count < eng_instance_count / 2) {
+    if ((aligned || map->stationary) && size >= 1024 && eng_mobile_count < eng_instance_count / 2
+        && (eng_mobile_count || (crowd && eng_instance_count >= 4096))) {
         if (!aligned || !map->stationary || map->stationary_version != eng_stationary_version) {
             if (!map->stationary)
                 map->stationary = eng_new_shadow(size);
             eng_cull_geometry(frustum, focal, layers, &map->visibility, ENG_STATIONARY);
-            eng_shadow_pass(map->stationary, &map->visibility, matrix, mirrored, false);
+            eng_shadow_pass(map->stationary, &map->visibility, matrix, mirrored, false, false);
             map->stationary_version = eng_stationary_version;
         }
         eng_restore_shadow(map, size, focal, incremental);
@@ -537,7 +544,7 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
     }
     }
     eng_cull_geometry(frustum, focal, layers, &map->visibility, selection);
-    eng_shadow_pass(map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE);
+    eng_shadow_pass(map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE, true);
 }
 
 static bool eng_prepare_shadows(const eng_view *view,
@@ -746,7 +753,7 @@ static void eng_bind_effects(const eng_view *view,
         gpu_uniform(GPU_SHADOWS, &effects->shadow, sizeof(effects->shadow));
     }
     }
-    if (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS)) {
+    if (eng_scene.model_count || (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS))) {
         memcpy(output + 4, view->uniforms.light_direction, sizeof(view->uniforms.light_direction));
         memcpy(output + 8, view->uniforms.light_color, sizeof(view->uniforms.light_color));
         gpu_uniform(GPU_OUTPUT, output, sizeof(output));
@@ -818,6 +825,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
         eng_draw_indirect(&effects->fixed);
     if (!ENG_PERSISTENT || !effects->fixed.indirect_view || eng_scene.set_count)
         eng_draw_view(visibility, !mirrored);
+    eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
     eng_draw_panels(view,true);
     gpu_end_pass();
     if (ENG_EFFECTS & 56) {
