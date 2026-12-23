@@ -139,23 +139,30 @@ void arm(Request r, uint b, uint history, float side) {
         if (max(dot(de,de),dot(dw,dw)) < 1e-10) break;
         shoulder = arc(a-s,a-s+limitLength(de+dw,0.13)*0.09);
         root = s + rotate(shoulder,a-s);
-        float straight = clamp((dot(normalize(e-a),normalize(w-e))-0.8)*5,0,1);
-        vec3 follow = de * (clamp(length(de)-0.5*length(dw),0,0.055)/max(length(de),1e-8));
+        // Retain the animated elbow bend near full extension, where
+        // small wrist displacements otherwise cause large elbow swings.
+        float straight = smoothstep(0.65,0.88,dot(normalize(e-a),normalize(w-e)));
+        vec3 follow = 1.2 * de * (clamp(length(de)-0.5*length(dw),0,0.055)/max(length(de),1e-8));
         vec3 target = w+dw+follow*straight-root;
         vec3 axis = length(target)>1e-8 ? normalize(target) : vec3(0,-1,0);
-        float l = length(e-a), m = length(w-e);
-        float dist = clamp(length(target),abs(l-m)+0.001,l+m);
-        float along = (dist*dist+l*l-m*m)/(2*dist);
-        float radius = sqrt(max(l*l-along*along,0));
-        vec3 original = rotate(arc(w-a,axis),e-a);
-        vec3 lateral = original-axis*dot(axis,original);
-        vec3 pole = lateral+limitLength(de-dw*0.5,0.75*length(lateral));
-        vec3 bend = pole-axis*dot(axis,pole);
-        if (dot(bend,bend)<1e-12)
-            bend = cross(axis,abs(axis.x)<0.9 ? vec3(1,0,0) : vec3(0,1,0));
-        vec3 u = axis*along+normalize(bend)*radius;
-        upper = arc(e-a,u);
-        lower = arc(w-e,axis*dist-u);
+        vec4 swing = arc(w-a,axis);
+        if (straight == 1) {
+            upper = lower = swing;
+        } else {
+            float l = length(e-a), m = length(w-e);
+            float dist = clamp(length(target),abs(l-m)+0.001,l+m);
+            float along = (dist*dist+l*l-m*m)/(2*dist);
+            float radius = sqrt(max(l*l-along*along,0));
+            vec3 original = rotate(swing,e-a);
+            vec3 lateral = original-axis*dot(axis,original);
+            vec3 pole = lateral+limitLength(de-dw*0.5,0.75*length(lateral));
+            vec3 bend = pole-axis*dot(axis,pole);
+            if (dot(bend,bend)<1e-12)
+                bend = cross(axis,abs(axis.x)<0.9 ? vec3(1,0,0) : vec3(0,1,0));
+            vec3 u = axis*along+normalize(bend)*radius;
+            upper = normalize(blend(arc(e-a,u),swing,straight));
+            lower = normalize(blend(arc(w-e,axis*dist-u),swing,straight));
+        }
         elbow = root+rotate(upper,e-a);
         wrist = elbow+rotate(lower,w-e);
     }
