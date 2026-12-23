@@ -7,13 +7,14 @@
 // The CPU culls whole characters and picks their level of detail. The GPU
 // evaluates each skeleton at most once per frame, before the first pass that
 // draws it, and every pass skins from the same bones.
-enum { ENG_AVATAR_BONES = 52, ENG_AVATAR_HEADER = 69, ENG_AVATAR_VERTEX = 28, ENG_POSE_ROWS = 160 };
+enum { ENG_AVATAR_BONES = 52, ENG_AVATAR_HEADER = 88, ENG_AVATAR_VERTEX = 28, ENG_POSE_ROWS = 166 };
 enum { ENG_AVATAR_FRAME = (ENG_AVATAR_BONES + 1) * 8 };
 
 typedef struct {
     char magic[4];
     uint32_t version, side, levels, vertices, indices, texture, corrections;
     float low[4], size[4], joints[ENG_AVATAR_BONES][4], regions[4][8], options[4];
+    float contacts[19][4];
     struct { uint32_t vertex, index, opaque, cut; } lods[ENG_LODS];
 } eng_model_header;
 _Static_assert(sizeof(eng_model_header) == 16 * ENG_AVATAR_HEADER, "avatar model layout");
@@ -25,7 +26,7 @@ typedef struct {
 } eng_model;
 static eng_model *eng_models;
 
-typedef struct { uint32_t first, frames; float duration; } eng_clip;
+typedef struct { uint32_t first, frames; float duration, tail; } eng_clip;
 static eng_clip *eng_clips;
 static gpu_slice eng_model_headers, eng_clip_frames, eng_bones;
 static uint32_t eng_model_uploads;
@@ -47,7 +48,7 @@ typedef struct {
     uint64_t id, layers;
     eng_pose pose;
     eng_vec center;
-    float radius, height;
+    float radius, height, pose_pixels;
     uint32_t model;
     bool casts, animated;
     uint64_t posed; // last frame whose bones are ready
@@ -67,14 +68,42 @@ typedef struct {
     uint32_t frames[4];
     float phases[2];
     uint32_t model; float dt;
+    float pixels, padding[3];
 } eng_pose_request;
-_Static_assert(sizeof(eng_pose_request) == 80, "pose request layout");
+_Static_assert(sizeof(eng_pose_request) == 96, "pose request layout");
 
 static uint64_t eng_bones_created;
 
 static size_t eng_geometry_bytes(const eng_model_header *file)
 {
     return (size_t)file->vertices * ENG_AVATAR_VERTEX + ((file->indices * (size_t)2 + 3) & ~(size_t)3);
+}
+
+// Same loop closure as LoadedMotionClip in MZ2. Measure the endpoint
+// gap once on the packed rotations, independent of quaternion hemisphere.
+static float eng_clip_return(const char *first, const eng_clip *clip)
+{
+    const char *last = first + (size_t)(clip->frames - 1) * ENG_AVATAR_FRAME;
+    float dot = 1;
+    for (unsigned i = 0; i < ENG_AVATAR_BONES; ++i) {
+        int16_t a[4], b[4];
+        memcpy(a, first + i*8, 8);
+        memcpy(b, last + i*8, 8);
+        float ab = 0, aa = 0, bb = 0;
+        for (unsigned k = 0; k < 4; ++k) {
+            ab += (float)a[k]*b[k];
+            aa += (float)a[k]*a[k];
+            bb += (float)b[k]*b[k];
+        }
+        dot = fminf(dot, fabsf(ab) / sqrtf(fmaxf(aa*bb, 1)));
+    }
+    float start, end;
+    memcpy(&start, first + ENG_AVATAR_BONES*8, 4);
+    memcpy(&end, last + ENG_AVATAR_BONES*8, 4);
+    float lift = fabsf(end-start);
+    if (dot > 0.99999f && lift < 0.001f) return 0;
+    float seconds = fmaxf(0.25f*acosf(dot), lift/1.5f);
+    return fminf(0.25f, fminf(0.35f, fmaxf(0.032f, seconds)) / clip->duration);
 }
 
 static void eng_open_avatars(void)
@@ -96,6 +125,7 @@ static void eng_open_avatars(void)
         clip->first = first;
         memcpy(&clip->frames, at + 8, 4);
         memcpy(&clip->duration, at + 12, 4);
+        clip->tail = eng_clip_return(at + 16, clip);
         first += clip->frames;
         at += 16 + (size_t)clip->frames * ENG_AVATAR_FRAME;
     }
@@ -155,6 +185,7 @@ ENG_API void eng_animate(uint64_t id, uint32_t clip, float speed, float offset, 
         return;
     }
     state->fading = state->playing && fade > 0;
+    if (!state->fading) state->posed = 0;
     state->before = *now;
     *now = (eng_motion_track){clip, speed, loop, offset, eng_avatar_clock};
     state->switched = eng_avatar_clock;
@@ -168,6 +199,17 @@ static float eng_track_frames(const eng_motion_track *track, uint32_t *frames)
     const eng_clip *clip = &eng_clips[track->clip];
     double cycle = eng_track_phase(track) / clip->duration;
     cycle = track->loop ? cycle - floor(cycle) : cycle < 0 ? 0 : cycle > 1 ? 1 : cycle;
+    if (track->loop && clip->tail > 0) {
+        const double end = 1.0 - clip->tail;
+        if (cycle >= end) {
+            frames[0] = clip->first + clip->frames - 1;
+            frames[1] = clip->first;
+            const float u = (float)((cycle - end) / clip->tail);
+            const float ease = fminf(1, fmaxf(0, clip->duration * clip->tail * 12 - 0.5f));
+            return u + ease*u*(1-u)*(2*u-1);
+        }
+        cycle /= end;
+    }
     const double at = cycle * (clip->frames - 1);
     uint32_t frame = (uint32_t)at;
     if (frame > clip->frames - 2) frame = clip->frames - 2;
@@ -271,11 +313,12 @@ static eng_pose_request eng_request_pose(uint32_t slot)
         .position = avatar->pose.position, .slot = slot, .rotation = avatar->pose.rotation,
         .scale = avatar->pose.scale, .model = avatar->model * ENG_AVATAR_HEADER,
     };
+    request.dt = -1;
     if (!avatar->animated) return request;
+    request.pixels = avatar->pose_pixels;
     eng_avatar_state *state = &eng_avatar_states[(uint32_t)avatar->id];
     // History belongs to this entity only while it owns the same GPU row.
     double dt = eng_avatar_clock - state->sampled;
-    request.dt = -1;
     if (state->posed + 1 == gpu.frame && state->slot == slot && state->model == avatar->model
             && gpu.frame != eng_bones_created && dt >= 0 && dt <= 0.1)
         request.dt = (float)dt;
@@ -323,6 +366,7 @@ static bool eng_cull_avatars(eng_avatar_list *list, const eng_frustum *frustum, 
         // A shadow map only keeps the silhouette.
         uint32_t level = shadow ? 2 : 0;
         while (level + 1 < ENG_LODS && pixels < (shadow ? 320 : eng_avatar_limits[level])) ++level;
+        eng_avatars[i].pose_pixels = shadow ? fminf(pixels, 319.f) : pixels;
         keys[i] = a->model * ENG_LODS + level;
         ++counts[keys[i]];
         ++total;

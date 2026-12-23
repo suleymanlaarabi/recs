@@ -3,7 +3,7 @@ use std::path::Path;
 
 pub(crate) const BONES: usize = 52;
 /// Words of a model before its vertices.
-const HEADER: usize = 276;
+const HEADER: usize = 352;
 const VERTEX: usize = 28;
 const FRAME: usize = (BONES + 1) * 8;
 
@@ -33,7 +33,7 @@ fn read(
 
 /// The renderer indexes with these counts, so every range is checked here.
 pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
-    let (bytes, words) = read(path, b"RCHR", HEADER, 2)?;
+    let (bytes, words) = read(path, b"RCHR", HEADER, 3)?;
     let [side, mips, vertices, indices, texture] = [2, 3, 4, 5, 6].map(|i| u64::from(words[i]));
     let invalid = || "damaged character file".to_string();
     if !side.is_power_of_two() || !(4..=16384).contains(&side) {
@@ -48,6 +48,17 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
         + index_bytes
         + u64::from(words[7]) * 16
         + texture;
+    // RCHR v3 stores nine center/radii pairs followed by four limb dimensions.
+    for (i, row) in words[260..336].chunks_exact(4).enumerate() {
+        for (j, &bits) in row.iter().enumerate() {
+            let v = f32::from_bits(bits);
+            if !(-3.0..=3.0).contains(&v)
+                || ((i == 18 || (i % 2 == 1 && j < 3)) && v <= 0.0)
+            {
+                return Err(invalid());
+            }
+        }
+    }
     let frequency = f32::from_bits(words[256]);
     if !(1.0..=100.0).contains(&frequency) || vertices > 4 * 65535 {
         return Err(invalid());
@@ -157,8 +168,11 @@ mod tests {
         assert!(load("joint", &joint).0.is_err());
         let vertices = u32::from_le_bytes(hero[16..20].try_into().unwrap()) as usize;
         let mut version = hero.clone();
-        version[4] = 1;
+        version[4] = 2;
         assert!(load("version", &version).0.is_err());
+        let mut radius = hero.clone();
+        radius[264 * 4..265 * 4].fill(0);
+        assert!(load("radius", &radius).0.is_err());
         let mut span = hero.clone();
         span[HEADER * 4 + 24..][..4].fill(0xff);
         assert!(load("span", &span).0.is_err());

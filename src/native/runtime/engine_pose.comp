@@ -10,6 +10,7 @@ struct Request {
     uvec4 frames;
     vec2 phases;
     uint model; float dt;
+    float pixels;
 };
 layout(binding = 0, std430) readonly buffer Requests { Request requests[]; };
 layout(binding = 1, std430) readonly buffer Models { vec4 models[]; };
@@ -49,12 +50,136 @@ vec3 localAxis(vec4 parent, vec4 child) {
 
 vec4 quantize(vec4 v) { return round(v * 256.0) / 256.0; }
 
+// RCHR v3. Mirror mz2::avatar::contact in unscaled skeleton space.
+vec4 turns[BONES];
+vec3 places[BONES];
+const uint anchor[9] = uint[](3, 3, 3, 1, 0, 0, 0, 6, 29);
+
+vec4 product(vec4 a, vec4 b) {
+    return vec4(a.xyz*b.w + b.xyz*a.w + cross(a.xyz,b.xyz), a.w*b.w-dot(a.xyz,b.xyz));
+}
+vec4 arc(vec3 a, vec3 b) {
+    return normalize(vec4(cross(a,b), max(length(a)*length(b)+dot(a,b), 1e-8)));
+}
+vec3 limitLength(vec3 v, float cap) {
+    return v * min(1.0, cap * inversesqrt(max(dot(v,v), 1e-10)));
+}
+vec4 weightedContact(vec3 p) { return vec4(p,1)*dot(p,p); }
+vec3 pushOut(vec3 a, vec3 b, vec3 size) {
+    vec3 x = a / size, d = (b-a) / size;
+    vec3 v = x + d * clamp(-dot(x,d)/max(dot(d,d),1e-8),0,1);
+    float l2 = dot(v,v);
+    if (l2 >= 1) return vec3(0);
+    vec3 n = l2 < 1e-8 ? vec3(0,0,1) : v * inversesqrt(l2);
+    return (n-v)*size;
+}
+vec3 front(vec3 p) {
+    p.z += max(length(p)*0.8-p.z,0);
+    return p;
+}
+
+void contacts(Request r, vec4 radii, vec3 a, vec3 e, vec3 w, vec3 tip,
+              out vec3 elbow, out vec3 wrist) {
+    vec4 de = vec4(0), dw = vec4(0);
+    vec3 low = min(min(a,e),min(w,tip)), high = max(max(a,e),max(w,tip));
+    float detail = smoothstep(320,480,r.pixels);
+    for (uint i = 0; i < (r.pixels <= 320 ? 5 : 9); ++i) {
+        uint b = anchor[i], row = r.model + 65 + 2*i;
+        vec4 q = turns[b];
+        vec3 center = places[b] + rotate(q, models[row].xyz - models[r.model+4+b].xyz);
+        vec3 size = models[row+1].xyz;
+        float reach = max(max(size.x,size.y),size.z) + max(radii.x,radii.y);
+        if (any(lessThan(min(center-low,high-center),vec3(-reach)))) continue;
+        vec4 inv = vec4(-q.xyz,q.w);
+        vec3 le = rotate(inv,e-center), lw = rotate(inv,w-center);
+        vec3 upper = vec3(0);
+        if (detail > 0) upper = pushOut(rotate(inv,mix(a,e,0.58)-center),le,size+radii.x*(i==2 ? 0.68 : 1.0))*detail;
+        vec3 fore = pushOut(le,lw,size+radii.y);
+        vec3 hand = pushOut(lw,rotate(inv,tip-center),size+radii.z);
+        if (i < 2) { upper = front(upper); fore = front(fore); hand = front(hand); }
+        float weight = i >= 5 ? detail : 1;
+        vec4 sharedForearm = weightedContact(rotate(q,fore)*weight);
+        de += weightedContact(rotate(q,upper)*weight) + sharedForearm;
+        dw += sharedForearm + weightedContact(rotate(q,hand)*weight);
+    }
+    elbow = de.xyz / max(de.w,1e-8);
+    wrist = dw.xyz / max(dw.w,1e-8);
+}
+
+// Smooth the final rotation relative to the clip, including the second IK pass.
+vec4 smoothCorrection(uint row, vec4 goal, float dt, float response) {
+    if (dt >= 0) {
+        vec4 prev = bones[row];
+        if (dot(prev,goal)<0) goal = -goal;
+        float chord = length(goal-prev);
+        if (chord >= 1e-5)
+            goal = normalize(mix(prev,goal,min(response,2.2*dt/chord)));
+    }
+    bones[row] = goal;
+    return goal;
+}
+
+void arm(Request r, uint b, uint history, float side) {
+    if (r.pixels <= 110) {
+        bones[history] = bones[history+1] = bones[history+2] = vec4(0,0,0,1);
+        return;
+    }
+    vec4 radii = models[r.model+83];
+    vec3 s = places[b], a = places[b+1], e = places[b+2], w = places[b+3];
+    vec3 hand = rotate(turns[b+3],vec3(side*radii.w,0,0));
+    vec3 root = a, elbow = e, wrist = w, de = vec3(0), dw = vec3(0);
+    vec4 shoulder = vec4(0,0,0,1), upper = shoulder, lower = shoulder;
+    float fade = smoothstep(110,220,r.pixels);
+    for (int pass = 0; pass < (r.pixels > 720 ? 2 : 1); ++pass) {
+        vec3 he, hw;
+        contacts(r,radii,root,elbow,wrist,wrist+hand,he,hw);
+        float weight = pass == 0 ? fade : smoothstep(720,840,r.pixels);
+        de = limitLength(de + he*weight,0.115);
+        dw = limitLength(dw + hw*weight,0.145);
+        if (max(dot(de,de),dot(dw,dw)) < 1e-10) break;
+        shoulder = arc(a-s,a-s+limitLength(de+dw,0.13)*0.09);
+        root = s + rotate(shoulder,a-s);
+        float straight = clamp((dot(normalize(e-a),normalize(w-e))-0.8)*5,0,1);
+        vec3 follow = de * (clamp(length(de)-0.5*length(dw),0,0.055)/max(length(de),1e-8));
+        vec3 target = w+dw+follow*straight-root;
+        vec3 axis = length(target)>1e-8 ? normalize(target) : vec3(0,-1,0);
+        float l = length(e-a), m = length(w-e);
+        float dist = clamp(length(target),abs(l-m)+0.001,l+m);
+        float along = (dist*dist+l*l-m*m)/(2*dist);
+        float radius = sqrt(max(l*l-along*along,0));
+        vec3 original = rotate(arc(w-a,axis),e-a);
+        vec3 lateral = original-axis*dot(axis,original);
+        vec3 pole = lateral+limitLength(de-dw*0.5,0.75*length(lateral));
+        vec3 bend = pole-axis*dot(axis,pole);
+        if (dot(bend,bend)<1e-12)
+            bend = cross(axis,abs(axis.x)<0.9 ? vec3(1,0,0) : vec3(0,1,0));
+        vec3 u = axis*along+normalize(bend)*radius;
+        upper = arc(e-a,u);
+        lower = arc(w-e,axis*dist-u);
+        elbow = root+rotate(upper,e-a);
+        wrist = elbow+rotate(lower,w-e);
+    }
+    float response = 1-exp(-56*max(r.dt,0));
+    shoulder = smoothCorrection(history,shoulder,r.dt,response);
+    upper = smoothCorrection(history+1,upper,r.dt,response);
+    lower = smoothCorrection(history+2,lower,r.dt,response);
+    if (abs(shoulder.w)==1 && abs(upper.w)==1 && abs(lower.w)==1) return;
+    root = s + rotate(shoulder,a-s);
+    elbow = root+rotate(upper,e-a);
+    wrist = elbow+rotate(lower,w-e);
+    turns[b] = product(shoulder,turns[b]);
+    turns[b+1] = product(upper,turns[b+1]);
+    turns[b+2] = product(lower,turns[b+2]);
+    places[b+1] = root;
+    places[b+2] = elbow;
+    // Accumulated hand and finger orientations stay unchanged.
+    for (uint i = b+3; i < b+19; ++i) places[i] += wrist-w;
+}
+
 void main() {
     if (gl_GlobalInvocationID.x >= count) return;
     Request r = requests[gl_GlobalInvocationID.x];
-    uint base = r.slot * 160;
-    vec4 turns[BONES];
-    vec3 places[BONES];
+    uint base = r.slot * 166;
     for (uint i = 0; i < BONES; ++i) {
         vec4 q = blend(key(r.frames.x, i), key(r.frames.y, i), r.phases.x);
         if (r.blend > 0)
@@ -73,6 +198,13 @@ void main() {
         }
         turns[i] = q;
         places[i] = place;
+    }
+    arm(r,10,base+160,1);
+    arm(r,33,base+163,-1);
+    for (uint i = 0; i < BONES; ++i) {
+        vec3 joint = models[r.model + 4 + i].xyz;
+        vec3 place = places[i];
+        vec4 q = turns[i];
         vec3 x = rotate(r.rotation, r.scale * rotate(q, vec3(1, 0, 0)));
         vec3 y = rotate(r.rotation, r.scale * rotate(q, vec3(0, 1, 0)));
         vec3 z = rotate(r.rotation, r.scale * rotate(q, vec3(0, 0, 1)));

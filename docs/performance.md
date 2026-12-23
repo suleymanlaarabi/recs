@@ -45,7 +45,7 @@ The previous light-impact experiment reported 29.35 ms to 6.30 ms headless with 
 
 ## Avatars
 
-`scenes/plaza/crowd.ecs` animates 324 instances of Rose (.rchar v2) with sun shadows. Run it fullscreen with an engine built with `-DENG_STATS=1`, which prints frame intervals each second. The compositor quantizes them to fractions of the display period, so compare the average and p99 together.
+`scenes/plaza/crowd.ecs` animates 324 instances of Rose (.rchar v3) with sun shadows. Run it fullscreen with an engine built with `-DENG_STATS=1`, which prints frame intervals each second. The compositor quantizes them to fractions of the display period, so compare the average and p99 together.
 
 Previous six-model benchmark (before RCHR v2) on 2026-12-23, Core Ultra 9 185H with its Arc iGPU, 120 Hz display, last three one-second samples:
 

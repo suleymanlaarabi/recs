@@ -31,7 +31,7 @@ layout(location = 7) out vec3 to_eye;
 vec4 modelRow(uint i) { return uintBitsToFloat(words[model + i]); }
 
 void main() {
-    uint skeleton = visible[first_visible + uint(gl_InstanceIndex)] * 160;
+    uint skeleton = visible[first_visible + uint(gl_InstanceIndex)] * 166;
     vec4 x = vec4(0), y = vec4(0), z = vec4(0);
     for (int i = 0; i < 4; ++i) {
         // Weights are sorted: most vertices follow one or two bones.
