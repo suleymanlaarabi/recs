@@ -1,7 +1,7 @@
 /* Avatars. */
 
 // Characters and motions keep the file layout of mz2. A model is a header of
-// ENG_AVATAR_HEADER vec4, vertices, 16-bit indices, pose deltas and BC7 blocks. A clip is
+// ENG_AVATAR_HEADER vec4, vertices, 32-bit indices, pose deltas and BC7 blocks. A clip is
 // a header and frames of one packed rotation per bone and the hips height.
 //
 // The CPU culls whole characters and picks their level of detail. The GPU
@@ -82,7 +82,7 @@ static uint64_t eng_bones_created;
 
 static size_t eng_geometry_bytes(const eng_model_header *file)
 {
-    return (size_t)file->vertices * ENG_AVATAR_VERTEX + ((file->indices * (size_t)2 + 3) & ~(size_t)3);
+    return (size_t)file->vertices * ENG_AVATAR_VERTEX + file->indices * (size_t)4;
 }
 
 // Same loop closure as LoadedMotionClip in MZ2. Measure the endpoint
@@ -432,7 +432,7 @@ static void eng_draw_avatars(const eng_avatar_list *list, unsigned pipeline, uin
             const VkDeviceSize vertices = model->geometry.offset + (VkDeviceSize)file->lods[draw.level].vertex * ENG_AVATAR_VERTEX;
             vkCmdBindVertexBuffers(gpu.commands, 0, 1, &model->geometry.buffer, &vertices);
             vkCmdBindIndexBuffer(gpu.commands, model->geometry.buffer,
-                model->geometry.offset + (VkDeviceSize)file->vertices * ENG_AVATAR_VERTEX, VK_INDEX_TYPE_UINT16);
+                model->geometry.offset + (VkDeviceSize)file->vertices * ENG_AVATAR_VERTEX, VK_INDEX_TYPE_UINT32);
             if (!shadow) gpu_bind_image(GPU_TEXTURE, model->atlas);
             const struct { uint32_t model, first; uint64_t layers; } constants = {draw.model * ENG_AVATAR_HEADER, draw.first, layers};
             gpu_constants(&constants, sizeof(constants));

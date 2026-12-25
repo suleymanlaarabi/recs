@@ -6,6 +6,8 @@ const MODEL_BONES: usize = 56;
 /// Words of a model before its vertices.
 const HEADER: usize = 368;
 const VERTEX: usize = 28;
+/// Same bound as the exporter.
+const LEVEL_VERTICES: u64 = 1 << 18;
 const FRAME: usize = (BONES + 1) * 8;
 
 fn read(
@@ -34,7 +36,7 @@ fn read(
 
 /// The renderer indexes with these counts, so every range is checked here.
 pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
-    let (bytes, words) = read(path, b"RCHR", HEADER, 4)?;
+    let (bytes, words) = read(path, b"RCHR", HEADER, 5)?;
     let [side, mips, vertices, indices, texture] = [2, 3, 4, 5, 6].map(|i| u64::from(words[i]));
     let invalid = || "damaged character file".to_string();
     if !side.is_power_of_two() || !(4..=16384).contains(&side) {
@@ -43,13 +45,13 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
     let expected: u64 = (0..mips.min(16))
         .map(|mip| ((side >> mip).max(1).div_ceil(4)).pow(2) * 16)
         .sum();
-    let index_bytes = (indices * 2).next_multiple_of(4);
+    let index_bytes = indices * 4;
     let size = HEADER as u64 * 4
         + vertices * VERTEX as u64
         + index_bytes
         + u64::from(words[7]) * 16
         + texture;
-    // RCHR v4 stores 56 joints (52 humanoid + 4 bust), 4 regions, options, then nine
+    // RCHR v5 stores 56 joints (52 humanoid + 4 bust), 4 regions, options, then nine
     // center/radii pairs followed by four limb dimensions.
     for (i, row) in words[276..352].chunks_exact(4).enumerate() {
         for (j, &bits) in row.iter().enumerate() {
@@ -65,7 +67,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
     let fullness = f32::from_bits(words[273]);
     if !(1.0..=100.0).contains(&frequency)
         || !(0.5..=2.0).contains(&fullness)
-        || vertices > 4 * 65535
+        || vertices > 4 * LEVEL_VERTICES
     {
         return Err(invalid());
     }
@@ -85,7 +87,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
         if (vertex, index) != next
             || end <= vertex
             || end > vertices
-            || end - vertex > 65535
+            || end - vertex > LEVEL_VERTICES
             || index + opaque + cut > indices
             || opaque % 3 != 0
             || cut % 3 != 0
@@ -122,10 +124,10 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             cursor += 16 * count;
         }
         let range =
-            first_index + 2 * index as usize..first_index + 2 * (index + opaque + cut) as usize;
+            first_index + 4 * index as usize..first_index + 4 * (index + opaque + cut) as usize;
         if bytes[range]
-            .chunks_exact(2)
-            .any(|i| u64::from(u16::from_le_bytes([i[0], i[1]])) >= end - vertex)
+            .chunks_exact(4)
+            .any(|i| u64::from(u32::from_le_bytes(i.try_into().unwrap())) >= end - vertex)
         {
             return Err(invalid());
         }
@@ -174,7 +176,7 @@ mod tests {
         assert!(load("joint", &joint).0.is_err());
         let vertices = u32::from_le_bytes(hero[16..20].try_into().unwrap()) as usize;
         let mut version = hero.clone();
-        version[4] = 3;
+        version[4] = 4;
         assert!(load("version", &version).0.is_err());
         let mut radius = hero.clone();
         radius[280 * 4..281 * 4].fill(0);
@@ -184,10 +186,10 @@ mod tests {
         assert!(load("span", &span).0.is_err());
         let mut bad_channel = hero.clone();
         let indices = u32::from_le_bytes(hero[20..24].try_into().unwrap()) as usize;
-        bad_channel[HEADER * 4 + vertices * VERTEX + (2 * indices).next_multiple_of(4)] = 12;
+        bad_channel[HEADER * 4 + vertices * VERTEX + 4 * indices] = 12;
         assert!(load("channel", &bad_channel).0.is_err());
         let mut index = hero;
-        index[HEADER * 4 + vertices * VERTEX..][..2].fill(0xff);
+        index[HEADER * 4 + vertices * VERTEX..][..4].fill(0xff);
         assert!(load("index", &index).0.is_err());
 
         let walk = std::fs::read(assets.join("walk.ranim")).unwrap();
