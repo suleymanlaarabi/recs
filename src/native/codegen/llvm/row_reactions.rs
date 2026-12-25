@@ -102,6 +102,17 @@ impl Gen<'_> {
         self.set("recs_rows_dirty", self.bool(true));
     }
 
+    /// Whether a row reaction watches the writes of a component.
+    pub(super) fn observes_row_writes(&self, key: usize) -> bool {
+        let host = &self.module.host;
+        host.row_reactions()
+            .flat_map(|(_, r)| &r.groups)
+            .flat_map(|group| &group.sources)
+            .any(|s| {
+                matches!(s.root, RowSourceRoot::Local(l) if self.row_source_resource(l) == Some(key))
+            })
+    }
+
     pub(super) fn record_structural_row_write(
         &mut self,
         key: usize,

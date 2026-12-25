@@ -2,6 +2,7 @@
 """Summarize RECS diagnostics and run reproducible benchmarks."""
 
 import argparse
+import ctypes
 import hashlib
 import json
 import math
@@ -10,6 +11,7 @@ from pathlib import Path
 import platform
 import signal
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -228,12 +230,87 @@ on SaveFailed(e) {{ println(e.message); }}
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
+# Work items of one tick of each program in tools/benchmarks/ecs, then the
+# two tick counts whose difference excludes startup.
+ECS_CASES = {
+    "scan_float": (8000, 200, 3200),
+    "scan_integer": (8000, 200, 3200),
+    "changed_dense": (100000, 20, 220),
+    "changed_sparse": (1000, 20, 420),
+    "spawn_despawn": (2000, 100, 2100),
+    "spawn_despawn_changed": (2000, 100, 1100),
+    "migrate": (10000, 50, 550),
+    "lookup": (100000, 20, 220),
+    "lookup_large": (2097152, 2, 12),
+    "events": (10000, 50, 1050),
+}
+
+
+def open_counter(event):
+    """Count a user-mode hardware event in the children of this process."""
+    hybrid = Path("/sys/bus/event_source/devices/cpu_core/type")
+    config = (int(hybrid.read_text()) << 32 if hybrid.exists() else 0) | event
+    # disabled, inherit, exclude_kernel, exclude_hv, enable_on_exec
+    flags = 1 | 1 << 1 | 1 << 5 | 1 << 6 | 1 << 12
+    attributes = struct.pack("IIQQQQQ", 0, 112, config, 0, 0, 0, flags).ljust(112, b"\0")
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.syscall(298, attributes, 0, -1, -1, 0)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "cannot open a hardware counter")
+    return fd
+
+
+def measure(command):
+    """User-mode cycles and instructions of one memory- and time-capped run."""
+    capped = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
+              "-p", "MemorySwapMax=0", "timeout", "60", "taskset", "-c", "0"]
+    counters = [open_counter(event) for event in (0, 1)]
+    try:
+        subprocess.run([*capped, *map(str, command)], check=True, stdout=subprocess.DEVNULL)
+        return [struct.unpack("Q", os.read(fd, 8))[0] for fd in counters]
+    finally:
+        for fd in counters:
+            os.close(fd)
+
+
+def ecs_benchmark(args):
+    """Cost of frequent ECS operations. Cycles vary less than time under load."""
+    compilers = [args.baseline, args.compiler] if args.baseline else [args.compiler]
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="recs-ecs-") as stage:
+        for name in args.case or ECS_CASES:
+            items, low, high = ECS_CASES[name]
+            costs = []
+            for index, compiler in enumerate(compilers):
+                program = Path(stage) / f"{name}{index}"
+                subprocess.run([compiler, "build", ROOT / f"tools/benchmarks/ecs/{name}.ecs",
+                                "-o", program], check=True, stdout=subprocess.DEVNULL)
+                best = []
+                for ticks in (low, high):
+                    runs = [measure([program, "--ticks", ticks, "--tick-period", "16ms"])
+                            for _ in range(args.runs)]
+                    best.append([min(column) for column in zip(*runs)])
+                costs.append([(b - a) / (high - low) / items for a, b in zip(*best)])
+            results[name] = [dict(cycles=c, instructions=i) for c, i in costs]
+            line = "   ".join(f"{c:8.2f} cycles {i:8.2f} instructions" for c, i in costs)
+            ratio = f"   x{costs[0][0] / costs[1][0]:.2f}" if args.baseline else ""
+            print(f"{name:22}{line}{ratio}", flush=True)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     persist = commands.add_parser("persist")
     persist.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
     persist.add_argument("--output", type=Path, default=ROOT / "target/bench-persist")
+    ecs = commands.add_parser("ecs")
+    ecs.add_argument("case", nargs="*", choices=[[], *ECS_CASES])
+    ecs.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
+    ecs.add_argument("--baseline", type=Path, help="a second compiler to compare with")
+    ecs.add_argument("--runs", type=int, default=3)
+    ecs.add_argument("--output", type=Path, default=ROOT / "target/bench-ecs")
     bench = commands.add_parser("pyramid")
     bench.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
     bench.add_argument("--scene", type=Path, default=ROOT / "scenes/pyramid/main.ecs")
@@ -249,6 +326,8 @@ def main():
     args = parser.parse_args()
     if args.command == "persist":
         persist_benchmark(args)
+    elif args.command == "ecs":
+        ecs_benchmark(args)
     elif args.command == "pyramid":
         if args.output is None:
             args.output = ROOT / "target/bench-pyramid" / args.mode

@@ -1,6 +1,8 @@
 use crate::ir::{Builtin, FieldId, Type};
-use crate::native::low::{Address, BlockId, Exit, Module, Op, PlaceId, Presence, Scalar, Storage};
-use crate::syntax::ast::DeclId;
+use crate::native::low::{
+    Address, BlockId, Exit, Guard, Module, Op, PlaceId, Presence, Scalar, Storage,
+};
+use crate::syntax::ast::{Binary, DeclId};
 use std::collections::BTreeSet;
 
 // Rows per participant for the cheapest bodies. Costlier rows use a smaller
@@ -172,6 +174,29 @@ impl Loop {
         Ok(result)
     }
 
+    /// The number of overflow checks in a body where they are the only
+    /// possible failure and no wrapped value can reach an address, a division
+    /// or a persistent field. The loop can then test them once, at its end.
+    pub(in crate::native) fn deferred_overflows(&self, module: &Module<'_>) -> usize {
+        let mut count = 0;
+        for block in &self.body {
+            let control = &module.blocks[block.0];
+            if !matches!(control.exit, Exit::Jump(_) | Exit::Branch(..))
+                || control
+                    .exit
+                    .targets()
+                    .into_iter()
+                    .flatten()
+                    .any(|to| to != self.latch && to.0 <= block.0)
+                || !deferrable(module, control.code.clone(), &mut count)
+            {
+                return 0;
+            }
+        }
+        // Each check keeps a running minimum in a register.
+        if count > 8 { 0 } else { count }
+    }
+
     /// Fields of the visited row that only some paths store. Exclusive access
     /// lets a cheap body keep them in registers and store them back on every
     /// path, so that LLVM can turn its branches into vector selects.
@@ -241,6 +266,59 @@ impl Loop {
         }
         result.into_iter().map(|(.., place)| place).collect()
     }
+}
+
+fn deferrable(module: &Module<'_>, code: std::ops::Range<usize>, count: &mut usize) -> bool {
+    module.steps[code].iter().all(|step| match step.op {
+        Op::Compute {
+            out, scalar, guard, ..
+        } => {
+            let integer = |ty| matches!(ty, Type::Int { .. } | Type::Duration);
+            match (scalar, guard) {
+                (Scalar::Builtin(_, arg, ..), Guard::None) => !integer(module.ty(arg)),
+                (Scalar::Binary(Binary::Divide | Binary::Remainder, ..), _)
+                    if integer(module.ty(out)) =>
+                {
+                    false
+                }
+                // Wide products have no cheap vector check.
+                (Scalar::Binary(Binary::Multiply, ..), Guard::Overflow)
+                    if !matches!(module.ty(out), Type::Int { bits: ..=32, .. }) =>
+                {
+                    false
+                }
+                (_, Guard::Overflow) => {
+                    *count += 1;
+                    true
+                }
+                (_, guard) => matches!(guard, Guard::None | Guard::InfallibleCast),
+            }
+        }
+        Op::Read { place, .. } => field_path(module, place).is_some(),
+        Op::Store(place, _) => {
+            field_path(module, place).is_some()
+                && !module.host.persist_writes.contains_key(&place.0)
+        }
+        Op::ShortCircuit {
+            ref right,
+            ref otherwise,
+            ..
+        } => {
+            deferrable(module, right.clone(), count)
+                && otherwise
+                    .as_ref()
+                    .is_none_or(|(code, _)| deferrable(module, code.clone(), count))
+        }
+        Op::Literal(..)
+        | Op::Prepared(..)
+        | Op::TakeField(..)
+        | Op::Record(..)
+        | Op::Simd(..)
+        | Op::Bind(..)
+        | Op::Drop(_)
+        | Op::EndLocal(_) => true,
+        _ => false,
+    })
 }
 
 fn writes_outer(

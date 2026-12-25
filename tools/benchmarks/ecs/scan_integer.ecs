@@ -1,0 +1,3 @@
+struct H(v: u32)
+system Seed in Startup { mut i: u32 = 0; while i < 8000u32 { spawn { H: {v: 1u32} }; i += 1u32; } }
+system A { for h: H { h.v += 1u32; } }

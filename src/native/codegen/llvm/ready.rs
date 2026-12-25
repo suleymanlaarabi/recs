@@ -161,6 +161,27 @@ impl Gen<'_> {
         }
     }
 
+    /// Ask for a cache line that a later row reads. Any address is valid.
+    pub(super) fn prefetch(&mut self, address: V) {
+        unsafe {
+            use llvm_sys::core::*;
+            let name = c"llvm.prefetch";
+            let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
+            let mut raw = self.raw(address.t);
+            let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut raw, 1);
+            // A read of data to keep in every cache level.
+            let mut args = [address.v, self.i32(0).v, self.i32(3).v, self.i32(1).v];
+            LLVMBuildCall2(
+                self.builder(),
+                LLVMGlobalGetValueType(f),
+                f,
+                args.as_mut_ptr(),
+                4,
+                super::EMPTY,
+            );
+        }
+    }
+
     pub(super) fn ready_helpers(&mut self) {
         let module = self.module;
         let plan = &module.host;

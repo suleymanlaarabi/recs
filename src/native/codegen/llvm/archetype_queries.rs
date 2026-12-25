@@ -129,14 +129,22 @@ impl Gen<'_> {
             self.select_mesh_run(id, tid);
         }
         let count = self.load(self.arrow(table, "count"));
-        self.set(&format!("q{id}_count"), count);
         self.goto_if(self.eq(count, self.u32(0)), &advance);
         self.set(&format!("q{id}_row"), self.u32(0));
-        self.bind_archetype_scan(id, item, table, count);
+        self.bind_archetype_scan(id, item, table, count, true);
         self.goto(&format!("q{id}_body"));
     }
 
-    pub(super) fn bind_archetype_scan(&mut self, id: usize, item: L, table: V, count: V) {
+    pub(super) fn bind_archetype_scan(
+        &mut self,
+        id: usize,
+        item: L,
+        table: V,
+        count: V,
+        open: bool,
+    ) {
+        self.set(&format!("q{id}_count"), count);
+        self.bind_prefetch(id, count);
         let plan = &self.module.world_use.scans[id];
         if plan.virtual_sources {
             self.set(
@@ -151,21 +159,33 @@ impl Gen<'_> {
             );
         }
         let changes = &self.module.host.scans[id];
-        let read = changes.changed.iter().map(|key| ("version", key));
-        let written = changes
-            .version_columns
-            .iter()
-            .map(|key| ("write_version", key));
-        for (prefix, key) in read.chain(written) {
-            let col = self.load(self.member(item, &format!("c{key}")));
-            let entry = self.entry_at(table, col);
-            self.set(
-                &format!("q{id}_{prefix}_{key}"),
-                self.load(self.arrow(entry, "versions")),
-            );
+        let versions = |g: &mut Self, key: usize| {
+            let col = g.load(g.member(item, &format!("c{key}")));
+            let entry = g.entry_at(table, col);
+            g.load(g.arrow(entry, "versions"))
+        };
+        if changes.tracked() {
+            let columns: Vec<_> = changes
+                .changed
+                .iter()
+                .map(|&key| versions(self, key))
+                .collect();
+            self.bind_changed_rows(id, count, &columns);
         }
-        if self.module.host.scans[id].tracked() {
-            self.bind_change_driver(id, count);
+        if open {
+            self.open_scan_changes(id, item, table, count);
+        }
+        for &key in &changes.version_columns {
+            // An optional column can be absent from the table.
+            let col = self.load(self.member(item, &format!("c{key}")));
+            let present = self.ne(col, self.u32(u32::MAX as u64));
+            let pending = self.var(&format!("q{id}_write_version_{key}"));
+            self.store(pending, self.null(pending.t));
+            self.if_(present, |g| {
+                let column = versions(g, key);
+                let rows = g.load(g.arrow(column, "pending"));
+                g.store(pending, rows);
+            });
         }
         self.bind_pair_sources(id);
         self.bind_pair_columns(id, None);
@@ -189,6 +209,20 @@ impl Gen<'_> {
             } else {
                 bind(self);
             }
+        }
+    }
+
+    /// Prepare the tracked columns that a scan of `count` rows writes.
+    pub(super) fn open_scan_changes(&mut self, id: usize, item: L, table: V, count: V) {
+        for &key in &self.module.host.scans[id].version_columns {
+            let col = self.load(self.member(item, &format!("c{key}")));
+            let present = self.ne(col, self.u32(u32::MAX as u64));
+            self.if_(present, |g| {
+                let entry = g.entry_at(table, col);
+                let column = g.load(g.arrow(entry, "versions"));
+                let site = g.cstr("change tracking");
+                g.call("recs_open_changes", &[column, count, site]);
+            });
         }
     }
 }

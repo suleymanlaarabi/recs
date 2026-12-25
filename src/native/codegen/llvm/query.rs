@@ -26,8 +26,7 @@ impl Gen<'_> {
 
         self.change_scan_locals(id);
         if module.host.scans[id].writes_versions() {
-            let column = self.named("recs_changed_column");
-            let pointer = self.ptr(column);
+            let pointer = self.ptr(U8);
             for ty in &module.host.scans[id].version_columns {
                 self.local(&format!("q{id}_write_version_{ty}"), pointer);
             }
@@ -40,6 +39,9 @@ impl Gen<'_> {
 
         self.local(&format!("q{id}_table"), SIZE);
         self.local(&format!("q{id}_count"), U32);
+        if !module.scan_lookups(id).is_empty() {
+            self.local(&format!("q{id}_ahead"), U32);
+        }
         match plan.source {
             Handles::Unused => {}
             Handles::Indirect(_) => {
@@ -201,13 +203,11 @@ impl Gen<'_> {
     }
 
     fn changed_scan_next(&mut self, id: usize, row: BlockId, end: BlockId, repeat: BlockId) {
-        self.label(&format!("q{id}_changed_next"));
         let count = self.get(&format!("q{id}_count"));
         let end_label = format!("b{}", end.0);
         self.advance_change_row(id, count);
         self.label(&format!("q{id}_body"));
         self.profile_query_row(super::profile::CANDIDATES);
-        self.filter_change_row(id);
         self.pair_scan_body(id);
         self.bind_scan_row(id);
         self.row_guard(id, &format!("b{}", repeat.0));
@@ -247,6 +247,7 @@ impl Gen<'_> {
         let module = self.module;
         let scan = &module.scans[id];
         let plan = &module.world_use.scans[id];
+        self.prefetch_lookups(id);
         match plan.source {
             Handles::Unused => {}
             Handles::Indirect(local) => {

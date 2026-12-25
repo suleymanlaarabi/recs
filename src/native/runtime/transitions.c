@@ -135,6 +135,8 @@ static recs_table *recs_transition_target(
         for (uint32_t i = 0, version = 0; i < width; ++i) {
             if (entries[i].key->tracked) {
                 version_columns[version] = i;
+                versions[version].readers = entries[i].key->readers;
+                versions[version].first = entries[i].key->first_reader;
                 entries[i].versions = &versions[version++];
             }
         }

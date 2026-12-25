@@ -86,8 +86,17 @@ impl Effects {
         self.ranges |= other.ranges;
     }
 
-    fn access(&mut self, m: &Module<'_>, owner: usize, mut p: PlaceId, write: bool) -> Option<()> {
-        if write && m.host.writes.contains_key(&p.0) {
+    fn access(
+        &mut self,
+        m: &Module<'_>,
+        owner: usize,
+        mut p: PlaceId,
+        write: bool,
+        stored: bool,
+    ) -> Option<()> {
+        // A store that only marks its own row keeps the rows independent.
+        let marks = stored && write && m.host.scan_marks(p.0).is_some();
+        if write && !marks && m.host.writes.contains_key(&p.0) {
             return None;
         }
         let f = m.functions[owner].as_ref()?;
@@ -201,7 +210,7 @@ impl Effects {
             }
         };
         if write
-            && (m.host.versioned.contains(&resource.index())
+            && (!marks && m.host.versioned.contains(&resource.index())
                 || m.host.row_address_resources.contains(&resource.index())
                 || m.host.row_observed_resources.contains(&resource.index()))
         {
@@ -235,7 +244,15 @@ fn summary<'a>(
     if !cache.contains_key(&id) {
         // A recursive call encounters the in-progress entry and fences the caller.
         cache.insert(id, Err("recursive call"));
-        let result = row_effects(m, cache, id);
+        // Opening a tracked column belongs to the thread that starts the scan.
+        let tracked = m.functions[id]
+            .as_ref()
+            .is_some_and(|f| f.scans.clone().any(|s| m.host.scans[s].writes_versions()));
+        let result = if tracked {
+            Err("callee scan requires change tracking")
+        } else {
+            row_effects(m, cache, id)
+        };
         cache.insert(id, result);
     }
     cache[&id].as_ref().map_err(|reason| *reason)
@@ -283,7 +300,6 @@ pub(super) fn row_effects(
             || !q.projections.is_empty()
             || h.scans[s].changed_pairs
             || h.scans[s].tracked()
-            || h.scans[s].writes_versions()
             || h.scans[s].reaction.is_some()
             || h.scans[s].guard.is_some()
             || m.world_use.scans[s].virtual_sources
@@ -352,8 +368,9 @@ fn analyze_steps(
                 if checked(m, Site::Value(m.places[place.0].origin), None) {
                     return Err("runtime loan check");
                 }
+                let stored = matches!(m.steps[i].op, Op::Store(..));
                 effects
-                    .access(m, id, place, matches!(m.steps[i].op, Op::Store(..)))
+                    .access(m, id, place, stored, stored)
                     .ok_or("unproved store or alias")?;
             }
             Op::Borrow(out, place, site) => {
@@ -361,7 +378,13 @@ fn analyze_steps(
                     return Err("runtime loan check");
                 }
                 effects
-                    .access(m, id, place, m.references[out.0] == Storage::Exclusive)
+                    .access(
+                        m,
+                        id,
+                        place,
+                        m.references[out.0] == Storage::Exclusive,
+                        false,
+                    )
                     .ok_or("unproved borrow")?;
             }
             Op::Call(_, callee, ref args, _) => {

@@ -153,11 +153,13 @@ system Read in Startup after Fault {
     let text = global("Text");
     let field = hir.declarations[text].fields.start;
     let original = oracle::world::Handle(1u64 << 32);
-    let maximal = oracle::world::Handle(u64::from(u32::MAX) << 32);
-    let injected = oracle::world::Handle(u64::from(u32::MAX - 1) << 32);
+    let maximal = oracle::world::Handle(u64::from(crate::native::world::LAST_GENERATION) << 32);
+    let injected =
+        oracle::world::Handle(u64::from(crate::native::world::LAST_GENERATION - 1) << 32);
     let entries = machine.entities.remove(&original).unwrap();
     machine.entities.insert(injected, entries);
-    machine.handles.states[0] = oracle::world::State::Live(u32::MAX - 1);
+    machine.handles.states[0] =
+        oracle::world::State::Live(crate::native::world::LAST_GENERATION - 1);
     machine.globals[high] = Some(oracle::Value::Entity(injected));
     let fault = machine.startup(&ecs).unwrap_err();
     assert_eq!(fault.code, "N106");
@@ -179,7 +181,7 @@ system Read in Startup after Fault {
     );
     let fixture = format!(
         r#"
-    typedef struct {{uint32_t generation, table, row;}} recs_slot;
+    typedef struct {{uint64_t at;}} recs_slot;
     typedef struct {{uint32_t id,count;}} recs_table;
     typedef struct {{recs_string m{field};}} text;
     extern recs_slot *recs_slots;
@@ -188,20 +190,22 @@ system Read in Startup after Fault {
     extern text *recs_find_{text}(uint64_t);
     extern uint64_t g{live},g{last_generation},g{high};
     extern int32_t g{trace};
-    #define RECS_RETIRED (UINT32_MAX-2)
+    #define RECS_RETIRED (UINT16_MAX-2)
+    #define SLOT_TABLE(slot) ((uint16_t)((slot).at >> 28))
     static void snapshot(void) {{
                 const recs_slot *slot = recs_live_slot(g{live});
                 const recs_string text = recs_find_{text}(g{live})->m{field};
                 printf("%d %" PRIu64 " %" PRIu64 " %" PRIu32 " %d %.*s\n", g{trace}, g{live},
-                    g{last_generation}, recs_tables[slot->table]->count,
-                    recs_slots[0].table == RECS_RETIRED, (int)text.length, text.data);
+                    g{last_generation}, recs_tables[SLOT_TABLE(*slot)]->count,
+                    SLOT_TABLE(recs_slots[0]) == RECS_RETIRED, (int)text.length, text.data);
             }}
             int main(void) {{
                 atexit(snapshot);
-                recs_slots[0].generation = UINT32_MAX - 1;
+                recs_slots[0].at = (UINT64_C({}) << 44) | (recs_slots[0].at & ((UINT64_C(1) << 44) - 1));
                 g{high} = UINT64_C({});
                 return recs_delivery_main(3, (char *[]){{"program", "--ticks", "0"}});
             }}"#,
+        crate::native::world::LAST_GENERATION - 1,
         injected.0
     );
     for output in run_probe(&source, &fixture) {
@@ -440,7 +444,7 @@ system Read in Startup after Recycle {
     let value_field = hir.declarations[global("Label")].fields.start;
     let fixture = format!(
         r#"
-    typedef struct {{uint32_t generation,table,row;}} recs_slot;
+    typedef struct {{uint64_t at;}} recs_slot;
     typedef struct {{uint32_t id,count,capacity,width,stored,owned;uint64_t hash,*entities;}} recs_table;
     typedef struct {{struct {{recs_string m{value_field};}} m{label_field};}} recs_r{text};
     typedef struct {{int32_t m{data_field};}} recs_r{data};
@@ -451,14 +455,15 @@ system Read in Startup after Recycle {
     extern recs_table **recs_tables;
     extern uint64_t g{recycled};
     extern int32_t g{total};
-    #define RECS_RETIRED (UINT32_MAX-2)
+    #define RECS_RETIRED (UINT16_MAX-2)
+    #define SLOT_TABLE(slot) ((uint16_t)((slot).at >> 28))
     void fixture_boundary(int kind) {{ if(kind==2) {{
         printf("%d %" PRIu64 "\n", g{total}, g{recycled}); \
         for (uint32_t i = 0; i < recs_slot_count; ++i) {{ \
             const recs_slot *slot = &recs_slots[i]; \
-            if (slot->table >= RECS_RETIRED) continue; \
-            const uint64_t entity = ((uint64_t)slot->generation << 32) | i; \
-            if (recs_tables[slot->table]->entities[slot->row] != entity) abort(); \
+            if (SLOT_TABLE(*slot) >= RECS_RETIRED) continue; \
+            const uint64_t entity = ((slot->at >> 44) << 32) | i; \
+            if (recs_tables[SLOT_TABLE(*slot)]->entities[slot->at & 0xfffffff] != entity) abort(); \
             printf("%" PRIu64 " %d ", entity, recs_find_{data}(entity)->m{data_field}); \
             const recs_r{text} *part = recs_find_{text}(entity); \
             if (part) {{ \

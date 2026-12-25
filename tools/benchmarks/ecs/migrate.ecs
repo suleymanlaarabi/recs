@@ -1,0 +1,12 @@
+struct P(x: f32, y: f32, z: f32)
+struct V(x: f32, y: f32, z: f32)
+tag Hot()
+system Seed in Startup { mut i: u32 = 0; while i < 10000u32 { spawn { P: {1.0, 2.0, 3.0} V: {1.0, 1.0, 1.0} }; i += 1u32; } }
+mut t: u32 = 0;
+mut sum: f32 = 0.0;
+system Toggle {
+    t += 1u32;
+    if t % 2u32 == 1u32 { for id: entity, p: P, !Hot { id.add(Hot); } }
+    else { for id: entity, p: P, Hot { id.remove(Hot); } }
+}
+system Out in Shutdown { for p: P, v: V { sum += p.x + v.y; } println("{sum}"); }

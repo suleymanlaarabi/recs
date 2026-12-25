@@ -44,6 +44,7 @@ impl Gen<'_> {
             }
         }
         self.migration_helpers();
+        self.batch_helpers();
         if plan.owns_payloads() {
             self.discard_commands();
         }
@@ -72,13 +73,17 @@ impl Gen<'_> {
                     let cmd = g.temp(command);
                     g.store(cmd, value);
                     if let [command] = plan.commands.as_slice() {
+                        g.try_batch(0, command, cursor);
                         g.apply_command(0, command, cmd, ui_model);
                     } else {
                         let kind = g.load(g.member(cmd, "kind"));
                         let s = g.switch(kind);
                         for (id, command) in plan.commands.iter().enumerate() {
                             g.case(&s, id as i128);
-                            g.scope(|g| g.apply_command(id, command, cmd, ui_model));
+                            g.scope(|g| {
+                                g.try_batch(id, command, cursor);
+                                g.apply_command(id, command, cmd, ui_model)
+                            });
                             g.brk();
                         }
                         g.default(&s);
@@ -133,7 +138,7 @@ impl Gen<'_> {
                     let slot = self.call("recs_live_slot", &[entity]);
                     let live = self.ne(slot, self.null(slot.t));
                     let changed = self.and(live, |g| {
-                        let table = g.load(g.arrow(slot, "table"));
+                        let table = g.slot_table(slot);
                         let mut outside = g.bool(true);
                         for (i, storage) in module.world.tables.iter().enumerate() {
                             if storage.contains(link) {
@@ -215,7 +220,7 @@ impl Gen<'_> {
                         .collect();
                     let name = format!("recs_has_pose_{id}");
                     let has_pose = self.table_global(&name, U8, &mask, true);
-                    let table = self.follow(slot, "table");
+                    let table = self.slot_table(slot);
                     let known = self.lt(table, self.u32(mask.len() as u64));
                     let posed = self.ternary(
                         known,
@@ -288,7 +293,7 @@ impl Gen<'_> {
                 .map(|(i, _)| i)
                 .collect();
             if !sources.is_empty() {
-                let table = self.follow(slot, "table");
+                let table = self.slot_table(slot);
                 let mut any = self.bool(false);
                 for i in sources {
                     let same = self.eq(table, self.u32(i as u64));
@@ -304,8 +309,8 @@ impl Gen<'_> {
         if !module.relations.is_empty() {
             self.call("recs_unlink_entity", &[entity]);
         }
-        let row = self.follow(slot, "row");
-        let table = self.follow(slot, "table");
+        let row = self.slot_row(slot);
+        let table = self.slot_table(slot);
         let storage = self.table_at(table);
         self.call("recs_erase_row", &[storage, row]);
         let index = self.cast(entity, U32);
@@ -323,7 +328,7 @@ impl Gen<'_> {
         };
         for binding in engine.bindings.iter().filter(|b| b.component == component) {
             let tag = binding.tag;
-            let table = self.follow(slot, "table");
+            let table = self.slot_table(slot);
             let test = if module.commands.creates_tables() {
                 let tables = self.decay(self.g("recs_tables"));
                 let storage = self.load(self.index(tables, table));
@@ -476,6 +481,11 @@ impl Gen<'_> {
         let commands = self.get("recs_commands");
         let commands = self.cast(commands, PVOID);
         self.call("free", &[commands]);
+        if self.batches_moves() {
+            let rows = self.get("recs_batch_rows");
+            let rows = self.cast(rows, PVOID);
+            self.call("free", &[rows]);
+        }
         if self.module.commands.has_payloads() {
             let payloads = self.get("recs_payloads");
             let payloads = self.cast(payloads, PVOID);

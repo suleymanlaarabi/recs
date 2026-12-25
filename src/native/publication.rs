@@ -418,6 +418,28 @@ impl ScanPlan {
     }
 }
 
+impl Plan {
+    /// The versioned columns that a store through a scanned row marks, when
+    /// nothing else observes the store.
+    pub fn scan_marks(&self, place: usize) -> Option<Vec<(usize, usize)>> {
+        self.writes
+            .get(&place)?
+            .iter()
+            .map(|write| {
+                let Signal::Version(resource) = write.signal else {
+                    return None;
+                };
+                match self.bound_version_writes.get(&(place, resource)) {
+                    Some(&VersionWrite::Scan(scan)) if write.compare.is_empty() => {
+                        Some((scan, resource))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+}
+
 /// How a projection field is invalidated and what it records.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct FieldPlan {

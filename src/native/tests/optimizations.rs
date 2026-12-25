@@ -989,3 +989,166 @@ system Show in Shutdown {
         assert_eq!(success(output), b"2048\n");
     }
 }
+
+#[test]
+fn change_windows_follow_rows_through_migration_and_despawn() {
+    // Two readers with different cadences, a joint window, sparse and dense
+    // writes, and more rows than one block of the change bitmaps.
+    let text = r#"
+struct Id(n: u32)
+struct Heat(v: u32)
+struct Load(v: u32)
+tag Hot()
+mut tick: u32 = 0;
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 200u32 {
+        spawn { Id: {n: i} Heat: {v: 0u32} Load: {v: 0u32} };
+        i += 1u32;
+    }
+}
+system Edit {
+    tick += 1u32;
+    for id: Id, heat: Heat { if tick % 3u32 == 0u32 || id.n % 67u32 == tick { heat.v += 1u32; } }
+    for id: Id, load: Load { if id.n % 5u32 == tick % 5u32 { load.v += 1u32; } }
+}
+system Move after Edit {
+    for e: entity, id: Id, !Hot { if (id.n + tick) % 7u32 == 0u32 { e.add(Hot); } }
+    for e: entity, id: Id, Hot { if (id.n + tick) % 4u32 == 0u32 { e.remove(Hot); } }
+    for e: entity, id: Id { if id.n % 41u32 == tick { despawn e; } }
+    if tick % 2u32 == 0u32 { spawn { Id: {n: 200u32 + tick} Heat: {v: 0u32} Load: {v: 0u32} }; }
+}
+system Always after Move {
+    mut n: u32 = 0; mut sum: u32 = 0;
+    for id: Id, changed Heat { n += 1u32; sum += id.n; }
+    println("heat {n} {sum}");
+}
+system Late when tick % 4u32 == 0u32 after Move {
+    mut n: u32 = 0; mut sum: u32 = 0;
+    for id: Id, changed Heat, Hot { n += 1u32; sum += id.n; }
+    println("hot {n} {sum}");
+}
+system Joint after Move {
+    mut n: u32 = 0; mut sum: u32 = 0;
+    for id: Id, changed Heat, changed Load { n += 1u32; sum += id.n; }
+    println("joint {n} {sum}");
+}
+"#;
+    let source = source(text);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(24), 1, 8, |_, _| {})
+        .unwrap();
+    for output in run_llvm(text, &["--ticks", "24"]) {
+        assert_eq!(String::from_utf8(success(output)).unwrap(), machine.stdout);
+    }
+}
+
+#[test]
+fn row_kernels_report_the_first_overflow_in_serial_order() {
+    let program = |first: u32, second: u32| {
+        format!(
+            r#"
+struct Id(n: u32)
+struct A(v: u32)
+struct B(v: i32)
+system Seed in Startup {{
+    mut i: u32 = 0;
+    while i < 100u32 {{
+        spawn {{
+            Id: {{n: i}}
+            A: {{v: if i == {first}u32 {{ 4294967295u32 }} else {{ 1u32 }}}}
+            B: {{v: if i == {second}u32 {{ -2147483648i32 }} else {{ 1i32 }}}}
+        }};
+        i += 1u32;
+    }}
+}}
+system Step {{
+    for a: A, b: B {{
+        a.v += 1u32;
+        b.v = b.v * 3i32 - 1i32;
+    }}
+}}
+system Out in Shutdown {{
+    mut total: u32 = 0; mut other: i32 = 0;
+    for a: A, b: B {{ total += a.v; other += b.v; }}
+    println("{{total}} {{other}}");
+}}
+"#
+        )
+    };
+    // Row 200 does not exist.
+    for (first, second, line) in [
+        (200, 200, None),
+        (70, 200, Some(18)),
+        (70, 9, Some(19)),
+        (9, 70, Some(18)),
+        (33, 33, Some(18)),
+    ] {
+        let text = program(first, second);
+        for output in run_llvm(&text, &["--ticks", "1"]) {
+            match line {
+                None => assert_eq!(success(output), b"200 200\n"),
+                Some(line) => {
+                    let error = String::from_utf8(output.stderr).unwrap();
+                    assert!(error.contains("error[N101]"), "{error}");
+                    assert!(error.contains(&format!(".ecs:{line}:")), "{error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn runs_of_mutations_move_rows_like_single_commands() {
+    // Whole tables, scattered rows, repeated entities, payloads and tracked
+    // columns, with runs longer than the batching threshold.
+    let text = r#"
+struct Id(n: u32)
+struct A(x: u32, y: u32, z: u32)
+struct B(v: f64)
+struct Tint(r: u32)
+tag Hot()
+tag Cold()
+mut tick: u32 = 0;
+fn draw(e: entity, n: u32) -> bool {
+    if let id = e[Id] { return (id.n * 7919u32 + tick * 104729u32) / 16u32 % n == 0u32; }
+    return false;
+}
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 500u32 { spawn { Id: {n: i} A: {i, 2u32, 3u32} B: {v: 0.5} }; i += 1u32; }
+}
+system Edit { for id: Id, a: A { if id.n % 3u32 == tick % 3u32 { a.x += 1u32; } } }
+system Move after Edit {
+    tick += 1u32;
+    let k = tick % 5u32;
+    if k == 0u32 { for e: entity, !Hot { e.add(Hot); } }
+    if k == 1u32 { for e: entity, Hot { if draw(e, 2u32) { e.remove(Hot); } } }
+    if k == 2u32 { for e: entity, id: Id { if !draw(e, 3u32) { e.add(Tint, {id.n}); } } }
+    if k == 3u32 { for e: entity { if draw(e, 2u32) { e.add(Hot); } } for e: entity { e.add(Hot); } }
+    if k == 4u32 { for e: entity, Tint { if !draw(e, 5u32) { e.remove(Tint); } } for e: entity, Hot { e.add(Cold); } for e: entity, Cold { if draw(e, 4u32) { e.remove(Cold); } } }
+}
+system Out after Move {
+    mut h: u32 = 0; mut n: u32 = 0;
+    for id: Id, a: A, b: B { h = (h + id.n * a.x) % 65521u32; n += 1u32; }
+    for id: Id, Hot { h = (h + id.n * 3u32) % 65521u32; n += 1u32; }
+    for id: Id, t: Tint { h = (h + id.n * 7u32 + t.r) % 65521u32; n += 1u32; }
+    for id: Id, changed A { h = (h + id.n * id.n) % 65521u32; n += 1u32; }
+    for id: Id, changed Tint, !Cold { h = (h + id.n * id.n) % 65521u32; n += 1u32; }
+    println("{tick} {n} {h}");
+}
+"#;
+    let source = source(text);
+    let hir = crate::lower(&source).unwrap();
+    let module = ecs::Module::from_hir(&hir);
+    let mut machine = oracle::Machine::new(&module);
+    machine
+        .run(&module, Time::Finite(20), 1, 8, |_, _| {})
+        .unwrap();
+    for output in run_llvm(text, &["--ticks", "20"]) {
+        assert_eq!(String::from_utf8(success(output)).unwrap(), machine.stdout);
+    }
+}

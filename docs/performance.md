@@ -19,6 +19,17 @@ Use one profile to choose the next change with enough potential savings. Run a f
 
 Record the workload, build or commit, before/after result, and pending item in the existing plan. Link raw results when available. Reserve claims about real-time FPS for the window workload.
 
+## ECS operations
+
+`make bench-ecs` measures scans, change detection, spawns, migrations, lookups and events with the programs in `tools/benchmarks/ecs/`. It reports user-mode cycles and instructions per item on one core, without startup, under a memory and time limit. Keep a reference compiler to compare with, and name cases to run only those.
+
+```sh
+cp target/release/recs /tmp/recs-before
+make bench-ecs BENCH_ARGS="migrate lookup --baseline /tmp/recs-before"
+```
+
+Instruction counts are stable. Cycles still move with cache and memory contention, so repeat a surprising ratio on an idle machine.
+
 ## Pyramid
 
 Run the scripted collapse from the repository root. The harness appends [the benchmark fragment](../tools/benchmarks/pyramid.ecs.inc) to a temporary copy of the playable scene, imports the current shared libraries, and fires the existing Ball prefab three times near the base. Scene geometry, projectile properties, physics cadence and rendering settings come from the game. Keep the window focused and leave the controls alone during window runs.
@@ -42,18 +53,6 @@ Add `MODE=window` to both commands for a window comparison. Use `python3 tools/r
 For the physics optimization plan, see [PLAN.md](../PLAN.md).
 
 The previous light-impact experiment reported 29.35 ms to 6.30 ms headless with 11,325 bricks. A separate 529-body fully active case reported 2.85 ms to 2.63 ms. These historical workloads used different impacts and should stay separate from the scripted collapse baseline. The 240 FPS goal remains open.
-
-## Avatars
-
-`scenes/plaza/crowd.ecs` animates 324 instances of Rose (.rchar v3) with sun shadows. Run it fullscreen with an engine built with `-DENG_STATS=1`, which prints frame intervals each second. The compositor quantizes them to fractions of the display period, so compare the average and p99 together.
-
-Previous six-model benchmark (before RCHR v2) on 2026-12-23, Core Ultra 9 185H with its Arc iGPU, 120 Hz display, last three one-second samples:
-
-| Setup | fps | p99 |
-| --- | --- | --- |
-| Fullscreen, shadows | 184 to 197 | 8.7 ms |
-| Fullscreen, no shadows | 194 to 231 | 8.4 ms |
-| 1440x900 window, shadows | 221 to 230 | 5.4 ms |
 
 ## Persistence
 

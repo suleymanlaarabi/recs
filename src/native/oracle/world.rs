@@ -1,5 +1,6 @@
 use super::{Address, Binding, Fault, Machine, Result, Root, Value, prepared};
 use crate::ir::{BindingKind, DeclarationKind, Hir, Key, Match, Origin, QueryId, Site, StaticKey};
+use crate::native::world::LAST_GENERATION;
 use crate::source::Span;
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{HashMap, HashSet};
@@ -80,7 +81,8 @@ impl Handles {
     fn retire(&mut self, handle: Handle) {
         let index = handle.index();
         assert_eq!(self.states[index], State::Live(handle.generation()));
-        if let Some(next) = handle.generation().checked_add(1) {
+        if handle.generation() < LAST_GENERATION {
+            let next = handle.generation() + 1;
             self.states[index] = State::Free(next);
             self.reusable.push(index);
         } else {

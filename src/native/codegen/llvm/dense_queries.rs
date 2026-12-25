@@ -233,7 +233,7 @@ impl Gen<'_> {
         self.define(&name, |g, [entity]| {
             let slot = g.call("recs_live_slot", &[entity]);
             g.if_(g.eq(slot, g.null(slot.t)), |g| g.ret(Some(g.bool(false))));
-            let table = g.load(g.arrow(slot, "table"));
+            let table = g.slot_table(slot);
             let known = g.switch(table);
             for (index, table) in g.module.world.tables.iter().enumerate() {
                 g.case(&known, index as i128);

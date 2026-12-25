@@ -1,0 +1,18 @@
+struct P(x: f32, y: f32, z: f32)
+struct V(x: f32, y: f32, z: f32)
+struct Life(n: u32)
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 10000u32 {
+        spawn { P: {1.0, 2.0, 3.0} V: {1.0, 1.0, 1.0} Life: {n: i % 10u32} };
+        i += 1u32;
+    }
+}
+system Age { for id: entity, l: Life {
+    if l.n == 0u32 {
+        despawn id;
+        spawn { P: {1.0, 2.0, 3.0} V: {1.0, 1.0, 1.0} Life: {n: 9u32} };
+    } else { l.n -= 1u32; }
+} }
+mut seen: f32 = 0.0;
+system Watch after Age { for p: P, changed P { seen += p.x; } }

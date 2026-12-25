@@ -1,14 +1,25 @@
 //! Generation-aware locations, the command queue and typed storage for
 //! mutable archetypes.
+use super::super::bindings::scan_column;
 use super::super::data;
 use super::Gen;
 use super::cg::*;
-use crate::native::world::ColumnUse;
+use crate::ir::Type;
+use crate::native::world::{ColumnUse, LAST_GENERATION};
 use crate::syntax::ast::DeclId;
 
-pub(super) const RESERVED: u64 = u32::MAX as u64;
-pub(super) const REUSABLE: u64 = u32::MAX as u64 - 1;
-pub(super) const RETIRED: u64 = u32::MAX as u64 - 2;
+/// A slot packs a row, a table and a generation into one word, so that a
+/// lookup reads and compares it once.
+const ROW_BITS: u64 = 28;
+const TABLE_BITS: u64 = 16;
+/// How many rows earlier a scan asks for the slot of a lookup.
+const AHEAD: u64 = 32;
+/// Ends the list of reusable slots, which are linked through their rows. It
+/// also bounds the slots and the rows of a table.
+pub(super) const NO_ROW: u64 = (1 << ROW_BITS) - 1;
+const RESERVED: u64 = (1 << TABLE_BITS) - 1;
+const REUSABLE: u64 = RESERVED - 1;
+pub(super) const RETIRED: u64 = RESERVED - 2;
 const PTRDIFF_MAX: u64 = i64::MAX as u64;
 
 impl Gen<'_> {
@@ -19,7 +30,7 @@ impl Gen<'_> {
         if !plan.commands.is_empty() {
             self.command_queue();
         }
-        let mut fields = vec![("generation", U32), ("table", U32), ("row", U32)];
+        let mut fields = vec![("at", U64)];
         let pairs = plan.has_despawn() && !module.relations.is_empty();
         let pair_refs = self.array(U64, 2);
         if pairs {
@@ -31,6 +42,7 @@ impl Gen<'_> {
         let slot = self.struct_ty("recs_slot", &fields);
         let pslot = self.ptr(slot);
         let slots = world.entities.len();
+        assert!(slots as u64 <= NO_ROW && world.tables.len() as u64 <= RETIRED);
         let image = if slots == 0 {
             self.null(pslot).v
         } else {
@@ -38,9 +50,10 @@ impl Gen<'_> {
             let mut bytes = vec![0; slots * stride];
             data::fill_rows(&mut bytes, stride, |row, bytes| {
                 let at = world.location(world.entities[row]);
-                bytes[..4].copy_from_slice(&1u32.to_le_bytes());
-                bytes[4..8].copy_from_slice(&(at.table as u32).to_le_bytes());
-                bytes[8..12].copy_from_slice(&at.row.to_le_bytes());
+                let word = 1 << (ROW_BITS + TABLE_BITS)
+                    | (at.table as u64) << ROW_BITS
+                    | u64::from(at.row);
+                bytes[..8].copy_from_slice(&word.to_le_bytes());
             });
             self.table_global("recs_initial_slots", slot, &bytes, false)
                 .p
@@ -50,7 +63,7 @@ impl Gen<'_> {
         self.global("recs_slot_count", U32, Some(count));
         if plan.has_spawn() {
             self.global("recs_slot_capacity", U32, Some(count));
-            let free = self.u32(u32::MAX.into()).v;
+            let free = self.u32(NO_ROW).v;
             self.global("recs_free_slot", U32, Some(free));
         }
         if plan.needs_lookup() || module.world_use.locations {
@@ -190,13 +203,14 @@ impl Gen<'_> {
             });
             let slots = g.get("recs_slots");
             let place = g.index(slots, index);
-            let generation = g.load(g.member(place, "generation"));
-            let high = g.shr(entity, g.u64(32));
-            let high = g.cast(high, U32);
-            let current = g.eq(generation, high);
-            let table = g.load(g.member(place, "table"));
-            let live = g.lt(table, g.u32(RETIRED));
-            let found = g.band(current, live);
+            // The difference is the table when the generations match, and
+            // out of range otherwise.
+            let word = g.load(g.member(place, "at"));
+            let tagged = g.shr(word, g.u64(ROW_BITS));
+            let expected = g.shr(entity, g.u64(32));
+            let expected = g.shl(expected, g.u64(TABLE_BITS));
+            let table = g.sub(tagged, expected);
+            let found = g.lt(table, g.u64(RETIRED));
             let pointer = g.addr(place);
             let null = g.null(pslot);
             let v = g.select(found, pointer, null);
@@ -210,15 +224,15 @@ impl Gen<'_> {
         self.define("recs_reserve", |g, [site]| {
             let free = g.get("recs_free_slot");
             let index = g.spill(free);
-            let reuse = g.ne(free, g.u32(u32::MAX.into()));
+            let reuse = g.ne(free, g.u32(NO_ROW));
             g.if_(reuse, |g| {
                 let slots = g.get("recs_slots");
                 let place = g.index(slots, free);
-                let next = g.load(g.member(place, "row"));
+                let slot = g.addr(place);
+                let next = g.slot_row(slot);
                 g.set("recs_free_slot", next);
-                g.store(g.member(place, "table"), g.u32(RESERVED));
-                let generation = g.load(g.member(place, "generation"));
-                let generation = g.cast(generation, U64);
+                let generation = g.slot_generation(slot);
+                g.set_slot(slot, generation, g.u32(RESERVED), g.u32(NO_ROW));
                 let high = g.shl(generation, g.u64(32));
                 let low = g.cast(free, U64);
                 let handle = g.bor(high, low);
@@ -228,7 +242,7 @@ impl Gen<'_> {
             g.store(index, count);
             let full = g.eq(count, g.get("recs_slot_capacity"));
             g.if_(full, |g| {
-                let exhausted = g.eq(count, g.u32(u32::MAX.into()));
+                let exhausted = g.eq(count, g.u32(NO_ROW));
                 g.if_(exhausted, |g| {
                     g.call("recs_storage_error", &[site]);
                     g.unreachable();
@@ -237,7 +251,7 @@ impl Gen<'_> {
                 let capacity = g.cast(capacity, SIZE);
                 let needed = g.cast(count, SIZE);
                 let needed = g.add(needed, g.size(1));
-                let limit = g.size(u32::MAX.into());
+                let limit = g.size(NO_ROW);
                 let capacity = g.call("recs_capacity", &[capacity, needed, limit]);
                 let capacity = g.cast(capacity, U32);
                 let image = g.slot_image();
@@ -245,12 +259,11 @@ impl Gen<'_> {
                 g.grow(slots, image, count, capacity, site);
                 g.set("recs_slot_capacity", capacity);
             });
-            let value = g.record(
-                slot,
-                &[("generation", g.u32(1)), ("table", g.u32(RESERVED))],
-            );
             let slots = g.get("recs_slots");
-            g.store(g.index(slots, count), value);
+            let place = g.index(slots, count);
+            g.store(place, g.zero(slot));
+            let place = g.addr(place);
+            g.set_slot(place, g.u64(1), g.u32(RESERVED), g.u32(NO_ROW));
             let next = g.add(count, g.u32(1));
             g.set("recs_slot_count", next);
             let low = g.cast(count, U64);
@@ -265,18 +278,20 @@ impl Gen<'_> {
         self.func("recs_release_slot", VOID, &[pslot, U32], attr::INLINE);
         let spawn = self.module.commands.has_spawn();
         self.define("recs_release_slot", |g, [slot, index]| {
-            let generation = g.arrow(slot, "generation");
-            let table = g.arrow(slot, "table");
-            let last = g.eq(g.load(generation), g.u32(u32::MAX.into()));
+            let generation = g.slot_generation(slot);
+            let last = g.eq(generation, g.u64(LAST_GENERATION.into()));
             g.if_(last, |g| {
-                g.store(table, g.u32(RETIRED));
+                g.set_slot(slot, generation, g.u32(RETIRED), g.u32(NO_ROW));
                 g.ret(None);
             });
-            g.inc(generation);
-            g.store(table, g.u32(REUSABLE));
+            let generation = g.add(generation, g.u64(1));
+            let next = if spawn {
+                g.get("recs_free_slot")
+            } else {
+                g.u32(NO_ROW)
+            };
+            g.set_slot(slot, generation, g.u32(REUSABLE), next);
             if spawn {
-                let free = g.get("recs_free_slot");
-                g.store(g.arrow(slot, "row"), free);
                 g.set("recs_free_slot", index);
             }
         });
@@ -303,8 +318,127 @@ impl Gen<'_> {
     pub(super) fn publish_row(&mut self, table: usize, row: V, entity: V) {
         let index = self.cast(entity, U32);
         let slots = self.get("recs_slots");
-        let slot = self.index(slots, index);
-        self.store(self.member(slot, "row"), row);
-        self.store(self.member(slot, "table"), self.u32(table as u64));
+        let slot = self.addr(self.index(slots, index));
+        self.move_slot(slot, entity, self.u32(table as u64), row);
+    }
+
+    /// The row of a live `entity` if it is in `table`, and a larger number
+    /// otherwise: one comparison covers the generation and the table. The
+    /// index of the entity must be in range.
+    pub(super) fn row_in_table(&mut self, entity: V, table: usize) -> V {
+        let slots = self.get("recs_slots");
+        let index = self.cast(entity, U32);
+        let word = self.load(self.member(self.index(slots, index), "at"));
+        let generation = self.shr(entity, self.u64(32));
+        let high = self.shl(generation, self.u64(ROW_BITS + TABLE_BITS));
+        let place = self.bor(high, self.u64((table as u64) << ROW_BITS));
+        self.arith(Arith::Xor, word, place)
+    }
+
+    pub(super) fn slot_table(&mut self, slot: V) -> V {
+        let word = self.follow(slot, "at");
+        let tagged = self.shr(word, self.u64(ROW_BITS));
+        let table = self.band(tagged, self.u64(RESERVED));
+        self.cast(table, U32)
+    }
+
+    pub(super) fn slot_row(&mut self, slot: V) -> V {
+        let word = self.follow(slot, "at");
+        let row = self.band(word, self.u64(NO_ROW));
+        self.cast(row, U32)
+    }
+
+    pub(super) fn slot_generation(&mut self, slot: V) -> V {
+        let word = self.follow(slot, "at");
+        self.shr(word, self.u64(ROW_BITS + TABLE_BITS))
+    }
+
+    fn set_slot(&mut self, slot: V, generation: V, table: V, row: V) {
+        let table = self.cast(table, U64);
+        let row = self.cast(row, U64);
+        let high = self.shl(generation, self.u64(ROW_BITS + TABLE_BITS));
+        let table = self.shl(table, self.u64(ROW_BITS));
+        let place = self.bor(high, table);
+        let word = self.bor(place, row);
+        self.store(self.arrow(slot, "at"), word);
+    }
+
+    /// Point the slot of the live `entity` at a row.
+    pub(super) fn move_slot(&mut self, slot: V, entity: V, table: V, row: V) {
+        let generation = self.shr(entity, self.u64(32));
+        self.set_slot(slot, generation, table, row);
+    }
+
+    /// The address of an element that may not exist.
+    fn distant(&mut self, base: V, index: V, stride: u64) -> V {
+        let base = self.cast(base, U64);
+        let offset = self.mul(index, self.u64(stride));
+        let address = self.add(base, offset);
+        self.cast(address, PVOID)
+    }
+
+    /// The rows of a table from which a lookup is worth prefetching.
+    pub(super) fn bind_prefetch(&mut self, scan: usize, rows: V) {
+        if self.module.scan_lookups(scan).is_empty() {
+            return;
+        }
+        let slots = self.get("recs_slot_count");
+        let large = self.gt(slots, self.u32(1 << 15));
+        let long = self.gt(rows, self.u32(AHEAD));
+        let useful = self.band(large, long);
+        let ahead = self.sub(rows, self.u32(AHEAD));
+        let ahead = self.select(useful, ahead, self.u32(0));
+        self.set(&format!("q{scan}_ahead"), ahead);
+    }
+
+    /// Fetch what the lookups of a scan body read a few rows ahead: first the
+    /// slot of the entity, later its row. Small worlds stay in the cache.
+    pub(super) fn prefetch_lookups(&mut self, scan: usize) {
+        let lookups = self.module.scan_lookups(scan);
+        if lookups.is_empty() {
+            return;
+        }
+        let row = self.get(&format!("q{scan}_row"));
+        let slots = self.get("recs_slot_count");
+        let far = self.add(row, self.u32(AHEAD));
+        let useful = self.lt(row, self.get(&format!("q{scan}_ahead")));
+        let stride = self.size_of(self.named("recs_slot"));
+        self.if_(useful, |g| {
+            for lookup in &lookups {
+                let base = g.get(&scan_column(scan, lookup.column));
+                let handle = |g: &mut Self, at: V| {
+                    let mut place = g.index(base, at);
+                    for field in &lookup.fields {
+                        place = g.member(place, &format!("m{}", field.index()));
+                    }
+                    let entity = g.load(place);
+                    g.cast(entity, U32)
+                };
+                let index = handle(g, far);
+                let index = g.cast(index, U64);
+                let all = g.get("recs_slots");
+                let slot = g.distant(all, index, stride);
+                g.prefetch(slot);
+                let near = g.add(row, g.u32(AHEAD / 2));
+                let index = handle(g, near);
+                let known = g.lt(index, slots);
+                let index = g.select(known, index, g.u32(0));
+                let slot = g.addr(g.index(all, index));
+                let table = g.slot_table(slot);
+                let at = g.slot_row(slot);
+                let at = g.cast(at, U64);
+                for &(id, column) in &lookup.targets {
+                    let entries = g.g(&format!("recs_entries_{id}"));
+                    let entry = g.elem(entries, g.u32(column as u64));
+                    let base = g.load(g.member(entry, "base"));
+                    let same = g.eq(table, g.u32(id as u64));
+                    let base = g.select(same, base, g.null(base.t));
+                    let ty = g.rty(Type::Record(lookup.component));
+                    let size = g.size_of(ty);
+                    let target = g.distant(base, at, size);
+                    g.prefetch(target);
+                }
+            }
+        });
     }
 }

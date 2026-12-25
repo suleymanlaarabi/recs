@@ -313,6 +313,15 @@ impl Gen<'_> {
         let value = self.tv(input);
         self.store(address, value);
         self.persist_write(place, address, input);
+        if let Some(same) = same
+            && dirty == 0
+            && audio.is_none()
+        {
+            let changed = self.not(same);
+            if self.mark_scan_store(place, changed) {
+                return;
+            }
+        }
         let signals = |g: &mut Self| {
             g.store_signals(place, address, span);
             if let Some(resource) = audio {

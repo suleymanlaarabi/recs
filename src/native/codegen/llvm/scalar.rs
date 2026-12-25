@@ -78,6 +78,9 @@ impl Gen<'_> {
             (_, false) => c"llvm.umul.with.overflow",
         };
         let b = self.convert(b, a.t);
+        if self.deferred_overflows.is_some() {
+            return self.deferred_overflow(op, a, b, signed, span);
+        }
         unsafe {
             let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
             let mut raw = self.raw(a.t);
@@ -101,6 +104,92 @@ impl Gen<'_> {
                 t: a.t,
             }
         }
+    }
+
+    /// Wrap, and remember the first row that overflowed. LLVM vectorizes this
+    /// form. The kernel reports the failure when its loop ends.
+    fn deferred_overflow(&mut self, op: Binary, a: V, b: V, signed: bool, span: Span) -> V {
+        let builder = self.builder();
+        let raw = self.raw(a.t);
+        let (result, failed) = unsafe {
+            let zero = LLVMConstNull(raw);
+            match op {
+                Binary::Add => {
+                    let sum = LLVMBuildAdd(builder, a.v, b.v, EMPTY);
+                    let failed = if signed {
+                        let x = LLVMBuildXor(builder, a.v, sum, EMPTY);
+                        let y = LLVMBuildXor(builder, b.v, sum, EMPTY);
+                        let both = LLVMBuildAnd(builder, x, y, EMPTY);
+                        LLVMBuildICmp(builder, LLVMIntSLT, both, zero, EMPTY)
+                    } else {
+                        LLVMBuildICmp(builder, LLVMIntULT, sum, a.v, EMPTY)
+                    };
+                    (sum, failed)
+                }
+                Binary::Subtract => {
+                    let rest = LLVMBuildSub(builder, a.v, b.v, EMPTY);
+                    let failed = if signed {
+                        let x = LLVMBuildXor(builder, a.v, b.v, EMPTY);
+                        let y = LLVMBuildXor(builder, a.v, rest, EMPTY);
+                        let both = LLVMBuildAnd(builder, x, y, EMPTY);
+                        LLVMBuildICmp(builder, LLVMIntSLT, both, zero, EMPTY)
+                    } else {
+                        LLVMBuildICmp(builder, LLVMIntULT, a.v, b.v, EMPTY)
+                    };
+                    (rest, failed)
+                }
+                // The planner admits products of at most 32 bits.
+                _ => {
+                    let wide = LLVMIntTypeInContext(LLVMGetTypeContext(raw), 64);
+                    let extend = |v| {
+                        if signed {
+                            LLVMBuildSExt(builder, v, wide, EMPTY)
+                        } else {
+                            LLVMBuildZExt(builder, v, wide, EMPTY)
+                        }
+                    };
+                    let product = LLVMBuildMul(builder, extend(a.v), extend(b.v), EMPTY);
+                    let result = LLVMBuildTrunc(builder, product, raw, EMPTY);
+                    let failed = LLVMBuildICmp(builder, LLVMIntNE, extend(result), product, EMPTY);
+                    (result, failed)
+                }
+            }
+        };
+        let (scan, cells, spans) = self.deferred_overflows.as_mut().unwrap();
+        let cell = cells[spans.len()];
+        spans.push(span);
+        let row = format!("q{scan}_row");
+        let row = self.get(&row);
+        let failed = V { v: failed, t: BOOL };
+        let here = self.select(failed, row, self.u32(u32::MAX.into()));
+        let first = self.load(cell);
+        let earlier = self.lt(first, here);
+        let first = self.select(earlier, first, here);
+        self.store(cell, first);
+        V { v: result, t: a.t }
+    }
+
+    /// Report the overflow that serial execution reaches first: the lowest
+    /// row, then the first check of the body.
+    pub(super) fn report_overflows(&mut self) {
+        let Some((_, cells, spans)) = self.deferred_overflows.take() else {
+            return;
+        };
+        let none = self.u32(u32::MAX.into());
+        let mut first = none;
+        for &cell in &cells {
+            let row = self.load(cell);
+            let earlier = self.lt(row, first);
+            first = self.select(earlier, row, first);
+        }
+        let failed = self.ne(first, none);
+        self.if_(failed, |g| {
+            for (&cell, &span) in cells.iter().zip(&spans) {
+                let here = g.eq(g.load(cell), first);
+                g.fail_if(here, "N101", "integer overflow", span);
+            }
+            g.unreachable();
+        });
     }
 
     fn binary(&mut self, op: Binary, ty: Type, a: V, b: V, guard: Guard, span: Span) -> V {

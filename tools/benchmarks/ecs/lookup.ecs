@@ -1,0 +1,17 @@
+struct P(x: f32, y: f32, z: f32)
+struct Link(to: entity)
+mut ids: Buffer<entity> = [];
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 100000u32 {
+        let e = spawn { P: {1.0, 2.0, 3.0} };
+        ids.push(e);
+        i += 1u32;
+    }
+    mut j: u32 = 0;
+    while j < 100000u32 {
+        spawn { Link: {to: ids[(j * 7919u32) % 100000u32]} };
+        j += 1u32;
+    }
+}
+system Follow { for l: Link { if let p = l.to[P] { p.x += 1.0; } } }

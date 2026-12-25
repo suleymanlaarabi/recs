@@ -1,0 +1,11 @@
+struct H(v: u32)
+event Hit(target: entity, dmg: u32)
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 10000u32 {
+        spawn { H: {v: 0u32} };
+        i += 1u32;
+    }
+}
+system Emit { for id: entity, h: H { emit Hit(id, 1u32); } }
+on Hit(e) { if let h = e.target[H] { h.v += e.dmg; } }

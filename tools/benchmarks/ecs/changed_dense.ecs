@@ -1,0 +1,11 @@
+struct P(x: f32)
+struct Seen(n: u32)
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 100000u32 {
+        spawn { P: {1.0} Seen: {n: 0u32} };
+        i += 1u32;
+    }
+}
+system Write { for p: P { p.x += 1.0; } }
+system React { for p: P, s: Seen, changed P { s.n += 1u32; } }

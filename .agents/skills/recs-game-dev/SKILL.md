@@ -20,7 +20,7 @@ Check what RECS already provides before writing custom code:
 | Mouse look, WASD | `use first_person;` (`FirstPerson`, `walk_input()`) | Per-scene yaw/pitch code |
 | "Press E" focus | `use interaction;` (`Interactable`, `focus`, `on Interact`) | Distance scans per object type |
 | Indoor walkers | `use navigation;` (`NavArea`, `Navigator`) | Hard-coded waypoints |
-| Detailed characters from mz2, crowds | `Spatial { Avatar: {"hero.rchar"} Animator: {clip: "walk.ranim"} }`; assign `animator.clip` to blend (`scenes/plaza`) | Skeletons, blend timers or per-bone entities |
+| Detailed characters from mz2, crowds | `Spatial { Avatar: {"hero.rchar"} Animator: {clip: "walk.ranim"} }`; assign `animator.clip` to blend | Skeletons, blend timers or per-bone entities |
 | Low-poly people | `use characters;` (`Figure`, `Stride`) | Copied rigs |
 | Collision / pair dispatch between two types | `on Event(hit, a: CompA, b: CompB)` + compile-time `Event.subscribed` | Full O(n²) scan or manual type-tag `if let` matrix |
 | Finite animation, recoil, pop, flash, UI pulse | `animation` + `play(e, Clip)` or `tween(e[C].f, to: ..., over: ...)` | Per-entity timer + `lerp` + writer system |

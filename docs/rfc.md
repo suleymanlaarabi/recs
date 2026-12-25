@@ -22,7 +22,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `f32x4`, `f32x8` | 16B / 32B aligned SIMD `f32`. Construct via splat `f32x8(0)` or 4/8 lanes. Supports unary `-`, lane-wise `+ - * /` (and compound), `== !=`, checked `v[i]`, and lane-wise `min/max/clamp/abs/sqrt/floor/fract/fma/select`. |
 | `string` | Owned UTF-8; compared by content. |
 | `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. |
-| `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; exhausted generations retire slots permanently. |
+| `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; a slot retires permanently after 1,048,575 generations. A world holds at most 268,435,455 entity slots, as many rows per archetype, and 65,533 archetypes; beyond that it traps with `N107`. |
 | `enum E { A, B }` | 1–256 variants, 1 byte. `E.A`, `== !=`, `as` int (0-based, runtime range check). Valid zero-check index for `[T; E]`. |
 | `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). `a[i]` bounds-checked unless statically proven; `a[name]` is array index unless base is `entity`. |
 | `Buffer<T>` | Mutable global only (`mut b: Buffer<T> = [];`). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity). Non-copyable; not a reactive source; element borrow blocks structural buffer writes. |
@@ -126,7 +126,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - One cursor per `(system|handler|hook, query decl)` (functions share caller's cursor); forbidden in `derive`.
   - Change window freezes for the entire invocation/batch; multiple traversals see identical rows. Successful completion advances cursors of traversed queries (incl. empty/`break`); skipped queries keep their cursor; own writes become visible next pass.
   - First traversal matches all rows. Added = changed; removed leaves query; migration keeping `Comp` keeps version.
-  - Equality: field-by-field, floats bitwise. Equal-value write produces NO change notification (sparse windows scan entries `> cursor`; first/dense scans contiguously).
+  - Equality: field-by-field, floats bitwise. Equal-value write produces NO change notification. Rows are visited in storage order.
 - **Derivations & Reactions**:
   - `derive name = expr;` (global) / `derive Proj for (local_query) { f = expr; ... }` (per-entity read-only computed component; no multi-row relations, pure fn may read targets; `&mut`/`add`/`remove` rejected).
   - Pure, inferred owned comparable type (strings by content, structs by fields, floats bitwise; no borrows/cycles). Stabilizes at pub only if observed; unchanged result suppresses wakeup. Projection aliases (`&` or `e[Proj]`) always read current value (`copy(p)` snapshots).

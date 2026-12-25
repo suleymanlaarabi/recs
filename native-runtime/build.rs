@@ -36,6 +36,8 @@ fn main() {
         &out.join("tracked_edges.o"),
         &["-DRECS_MIGRATING_CHANGES".into()],
     );
+    compile(&runtime.join("change_unit.c"), &out.join("changes.o"), &[]);
+    compile(&runtime.join("batch_unit.c"), &out.join("batches.o"), &[]);
     compile(&runtime.join("profile.c"), &out.join("profile.o"), &[]);
     compile(&runtime.join("workers.c"), &out.join("workers.o"), &[]);
     for unit in ["toml", "storage"] {
@@ -52,6 +54,8 @@ fn main() {
             out.join("tween.o"),
             out.join("edges.o"),
             out.join("tracked_edges.o"),
+            out.join("changes.o"),
+            out.join("batches.o"),
             out.join("profile.o"),
             out.join("workers.o"),
             out.join("persist_toml.o"),

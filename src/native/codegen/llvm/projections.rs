@@ -274,7 +274,7 @@ impl Gen<'_> {
                 let table = {
                     let slot = g.call("recs_live_slot", &[entity]);
                     g.if_(g.not(slot), absent);
-                    Some(g.load(g.arrow(slot, "table")))
+                    Some(g.slot_table(slot))
                 };
                 if let Some(table) = table {
                     let known = g.lt(table, g.u32(mask.len() as u64));
@@ -752,8 +752,9 @@ impl Gen<'_> {
                     let index = i;
                     let e = {
                         let slot = g.elem(g.g("recs_slots"), index);
-                        let generation = g.load(g.member(slot, "generation"));
-                        let high = g.shl(g.cast(generation, U64), g.u64(32));
+                        let slot = g.addr(slot);
+                        let generation = g.slot_generation(slot);
+                        let high = g.shl(generation, g.u64(32));
                         g.bor(high, g.cast(index, U64))
                     };
                     let row = g.elem(g.g(&format!("recs_projection_rows_{id}")), index);

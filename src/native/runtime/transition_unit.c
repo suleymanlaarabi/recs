@@ -6,20 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 #define RECS_API __attribute__((visibility("hidden")))
-#define RECS_TYPES_ONLY
 #define RECS_RUNTIME_ARCHETYPES
-#define RECS_RETIRED (UINT32_MAX - 2)
+// The packed entity slots reserve the last three table IDs.
+#define RECS_RETIRED (UINT16_MAX - 2)
 #ifdef RECS_MIGRATING_CHANGES
 #define recs_resolve_edge recs_resolve_tracked_edge
 #define recs_drop_archetypes recs_drop_tracked_archetypes
-typedef struct {
-    void *rows, *image;
-    uint32_t capacity;
-    uint32_t *heap;
-    uint64_t recent_version;
-    uint32_t count, heap_capacity, recent;
-} recs_changed_column;
-_Static_assert(sizeof(recs_changed_column) == 56, "changed column ABI");
+#include "changes.h"
 #endif
 #include "archetypes.c"
 extern recs_table **recs_tables, **recs_signatures;

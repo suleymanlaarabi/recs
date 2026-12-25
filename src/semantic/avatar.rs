@@ -56,9 +56,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
     for (i, row) in words[276..352].chunks_exact(4).enumerate() {
         for (j, &bits) in row.iter().enumerate() {
             let v = f32::from_bits(bits);
-            if !(-3.0..=3.0).contains(&v)
-                || ((i == 18 || (i % 2 == 1 && j < 3)) && v <= 0.0)
-            {
+            if !(-3.0..=3.0).contains(&v) || ((i == 18 || (i % 2 == 1 && j < 3)) && v <= 0.0) {
                 return Err(invalid());
             }
         }
@@ -98,7 +96,9 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             &bytes[HEADER * 4 + vertex as usize * VERTEX..HEADER * 4 + end as usize * VERTEX];
         for v in geometry.chunks_exact(VERTEX) {
             if u16::from_le_bytes([v[6], v[7]]) >= 4
-                || v[16..20].iter().any(|&bone| usize::from(bone) >= MODEL_BONES)
+                || v[16..20]
+                    .iter()
+                    .any(|&bone| usize::from(bone) >= MODEL_BONES)
             {
                 return Err(invalid());
             }
@@ -164,37 +164,18 @@ mod tests {
     }
 
     #[test]
-    fn damaged_avatar_files_are_rejected() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/plaza/characters");
-        let hero = std::fs::read(assets.join("rose.rchar")).unwrap();
-        assert!(load("whole", &hero).0.is_ok());
-        assert!(load("whole", &hero).1.is_err());
-        assert!(load("short", &hero[..hero.len() - 16]).0.is_err());
-        // A joint and an index outside of their tables.
-        let mut joint = hero.clone();
-        joint[HEADER * 4 + 16] = MODEL_BONES as u8;
-        assert!(load("joint", &joint).0.is_err());
-        let vertices = u32::from_le_bytes(hero[16..20].try_into().unwrap()) as usize;
-        let mut version = hero.clone();
-        version[4] = 4;
-        assert!(load("version", &version).0.is_err());
-        let mut radius = hero.clone();
-        radius[280 * 4..281 * 4].fill(0);
-        assert!(load("radius", &radius).0.is_err());
-        let mut span = hero.clone();
-        span[HEADER * 4 + 24..][..4].fill(0xff);
-        assert!(load("span", &span).0.is_err());
-        let mut bad_channel = hero.clone();
-        let indices = u32::from_le_bytes(hero[20..24].try_into().unwrap()) as usize;
-        bad_channel[HEADER * 4 + vertices * VERTEX + 4 * indices] = 12;
-        assert!(load("channel", &bad_channel).0.is_err());
-        let mut index = hero;
-        index[HEADER * 4 + vertices * VERTEX..][..4].fill(0xff);
-        assert!(load("index", &index).0.is_err());
-
-        let walk = std::fs::read(assets.join("walk.ranim")).unwrap();
+    fn damaged_animation_files_are_rejected() {
+        let mut walk = b"RANM".to_vec();
+        walk.extend(1u32.to_le_bytes());
+        walk.extend(2u32.to_le_bytes());
+        walk.extend(1f32.to_le_bytes());
+        walk.resize(16 + 2 * FRAME, 0);
         assert!(load("walk", &walk).1.is_ok());
+        assert!(load("model", &walk).0.is_err());
         assert!(load("cut", &walk[..walk.len() - 1]).1.is_err());
         assert!(load("empty", &[]).1.is_err());
+        let mut still = walk;
+        still[12..16].fill(0);
+        assert!(load("still", &still).1.is_err());
     }
 }

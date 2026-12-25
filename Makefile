@@ -20,7 +20,7 @@ ZED_SOURCE := editors/zed
 ZED_WASM_BUILD := $(CURDIR)/target/zed-extension-rust
 RECS_GRAMMAR := editors/tree-sitter-recs/src
 
-.PHONY: help check test scene bench-pyramid bench-persist install-zed lsp
+.PHONY: help check test scene bench-ecs bench-pyramid bench-persist install-zed lsp
 
 help:
 	@printf '%s\n' \
@@ -28,6 +28,7 @@ help:
 		'make test           Full test suite (release)' \
 		'make scene          Run the Port Soleil demo scene' \
 		'make bench-persist  Measure persistent data and inventory snapshots' \
+		'make bench-ecs      Measure the cost of frequent ECS operations' \
 		'make bench-pyramid  Profile the scripted Pyramid collapse (MODE=window for frame intervals)' \
 		'make lsp            Build the language server (target/release/recs-lsp)' \
 		'make install-zed    Build and install the RECS extension and language server for Zed'
@@ -44,6 +45,10 @@ scene:
 bench-persist:
 	cargo build --release --bin recs
 	python3 tools/recs-perf.py persist $(BENCH_ARGS)
+
+bench-ecs:
+	cargo build --release --bin recs
+	python3 tools/recs-perf.py ecs $(BENCH_ARGS)
 
 MODE ?= headless
 bench-pyramid:

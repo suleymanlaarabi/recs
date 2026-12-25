@@ -5,6 +5,7 @@ use super::super::bindings::{column, entity_array};
 use super::Gen;
 use super::Value;
 use super::cg::*;
+use super::dynamic_world::NO_ROW;
 use crate::ir::Type;
 use crate::native::commands::{Action, Command};
 use crate::syntax::ast::DeclId;
@@ -81,6 +82,8 @@ impl Gen<'_> {
         fields.push(("ops", pops));
         if migrating {
             fields.push(("tracked", BOOL));
+            fields.push(("readers", U32));
+            fields.push(("first_reader", U32));
         }
         if addresses {
             fields.push(("tracked_stride", SIZE));
@@ -207,19 +210,18 @@ impl Gen<'_> {
         });
 
         let cold = attr::COLD | attr::NOINLINE;
-        self.func("recs_grow_archetype", VOID, &[ptable, PCHAR], cold);
-        self.define("recs_grow_archetype", |g, [table, site]| {
+        self.func("recs_grow_archetype", VOID, &[ptable, U32, PCHAR], cold);
+        self.define("recs_grow_archetype", |g, [table, needed, site]| {
             let count = g.load(g.arrow(table, "count"));
-            let full = g.eq(count, g.u32(u32::MAX.into()));
+            let full = g.eq(count, g.u32(NO_ROW));
             g.if_(full, |g| {
                 g.call("recs_storage_error", &[site]);
                 g.unreachable();
             });
             let capacity = g.load(g.arrow(table, "capacity"));
             let capacity = g.cast(capacity, SIZE);
-            let needed = g.cast(count, SIZE);
-            let needed = g.add(needed, g.size(1));
-            let limit = g.size(u32::MAX.into());
+            let needed = g.cast(needed, SIZE);
+            let limit = g.size(NO_ROW);
             let capacity = g.call("recs_capacity", &[capacity, needed, limit]);
             let capacity = g.cast(capacity, U32);
             let image = g.load(g.arrow(table, "image"));
@@ -273,7 +275,8 @@ impl Gen<'_> {
             let capacity = g.load(g.arrow(table, "capacity"));
             let full = g.eq(count, capacity);
             g.if_(full, |g| {
-                g.call("recs_grow_archetype", &[table, site]);
+                let needed = g.add(count, g.u32(1));
+                g.call("recs_grow_archetype", &[table, needed, site]);
             });
             let row = g.post_inc(g.arrow(table, "count"));
             let entities = g.load(g.arrow(table, "entities"));
@@ -288,7 +291,12 @@ impl Gen<'_> {
             g.store(g.index(entities, row), entity);
             let slots = g.get("recs_slots");
             let index = g.cast(entity, U32);
-            g.store(g.member(g.index(slots, index), "row"), row);
+            let word = g.member(g.index(slots, index), "at");
+            let place = g.load(word);
+            let place = g.band(place, g.u64(!NO_ROW));
+            let row = g.cast(row, U64);
+            let place = g.bor(place, row);
+            g.store(word, place);
         });
 
         if self.module.commands.has_despawn() {
@@ -312,7 +320,7 @@ impl Gen<'_> {
                         let index = g.load(g.index(columns, i));
                         let entry = g.entry_at(table, index);
                         let versions = g.load(g.arrow(entry, "versions"));
-                        g.call("recs_erase_heap_row", &[versions, row, last]);
+                        g.call("recs_erase_change_row", &[versions, row, last]);
                     });
                 }
                 let same = g.eq(row, last);
@@ -342,7 +350,7 @@ impl Gen<'_> {
             |g, [edge, source, slot, entity, add, drop, fill_removed, site]| {
                 let target = g.load(g.arrow(edge, "target"));
                 let to = g.call("recs_append_row", &[target, entity, site]);
-                let from = g.load(g.arrow(slot, "row"));
+                let from = g.slot_row(slot);
                 let removed = g.load(g.arrow(edge, "column"));
                 let has_drop = g.ne(drop, g.null(PVOID));
                 g.if_(has_drop, |g| {
@@ -363,7 +371,7 @@ impl Gen<'_> {
                         g.if_else(
                             erase,
                             |g| {
-                                g.call("recs_erase_heap_row", &[versions, from, last]);
+                                g.call("recs_erase_change_row", &[versions, from, last]);
                             },
                             |g| {
                                 let after = g.ge(index, removed);
@@ -376,7 +384,7 @@ impl Gen<'_> {
                                 let out = g.entry_at(target, output);
                                 let out = g.load(g.arrow(out, "versions"));
                                 g.call(
-                                    "recs_transfer_heap_row",
+                                    "recs_transfer_change_row",
                                     &[out, to, versions, from, last, site],
                                 );
                             },
@@ -423,9 +431,8 @@ impl Gen<'_> {
                         g.call("recs_repair_row", &[source, from, last]);
                     },
                 );
-                g.store(g.arrow(slot, "row"), to);
                 let id = g.load(g.arrow(target, "id"));
-                g.store(g.arrow(slot, "table"), id);
+                g.move_slot(slot, entity, id, to);
                 g.ret(Some(to));
             },
         );
@@ -440,7 +447,7 @@ impl Gen<'_> {
                     let index = g.load(g.index(columns, i));
                     let entry = g.entry_at(table, index);
                     let versions = g.load(g.arrow(entry, "versions"));
-                    g.call("recs_drop_change_heap", &[versions]);
+                    g.call("recs_drop_change_column", &[versions]);
                 });
                 if creates {
                     let allocated = g.load(g.arrow(table, "allocated_versions"));
@@ -524,6 +531,8 @@ impl Gen<'_> {
             if migrating {
                 let tracked = self.bool(module.host.versioned.contains(&index));
                 fields.push(self.const_mem(tracked));
+                fields.push(self.u32(self.change_readers(index).len() as u64).v);
+                fields.push(self.u32(self.first_reader(index) as u64).v);
             }
             if addresses {
                 let stride = if self.change_address_for(index) {
@@ -836,6 +845,9 @@ impl Gen<'_> {
         self.func(&find, result, &find_params, flags);
         // `versions` and `row` receive the column history when requested.
         self.define_with(&find, |g, mut params| {
+            if address && !bind && g.single_table_find(component, params[0], missing) {
+                return;
+            }
             let slot = g.call("recs_live_slot", &[params[0]]);
             let live = g.ne(slot, g.null(slot.t));
             g.if_(live, |g| {
@@ -851,7 +863,7 @@ impl Gen<'_> {
             if g.fixed_archetype_route(component, address, slot, history) {
                 return;
             }
-            let table = g.load(g.arrow(slot, "table"));
+            let table = g.slot_table(slot);
             let table = g.table_at(table);
             let key = g.u32(id as u64);
             let index = g.call("recs_key_index", &[table, key]);
@@ -863,7 +875,7 @@ impl Gen<'_> {
             }
             g.if_(absent, |g| g.ret(Some(missing)));
             let entry = g.entry_at(table, index);
-            let row = g.load(g.arrow(slot, "row"));
+            let row = g.slot_row(slot);
             if let Some(history) = history {
                 g.bind_versions(entry, row, history);
             }
@@ -872,6 +884,29 @@ impl Gen<'_> {
             let v = g.addr(g.index(base, row));
             g.ret(Some(v));
         });
+    }
+
+    /// Look up a component that a single table can hold.
+    fn single_table_find(&mut self, component: DeclId, entity: V, missing: V) -> bool {
+        let commands = &self.module.commands;
+        if commands.creates_tables() && !commands.fixed_membership(component) {
+            return false;
+        }
+        let tables = &self.module.world.tables;
+        let mut homes = (0..tables.len()).filter(|&id| tables[id].contains(component));
+        let (Some(table), None) = (homes.next(), homes.next()) else {
+            return false;
+        };
+        let index = self.cast(entity, U32);
+        let outside = self.ge(index, self.get("recs_slot_count"));
+        self.if_(outside, |g| g.ret(Some(missing)));
+        let row = self.row_in_table(entity, table);
+        let absent = self.gt(row, self.u64(NO_ROW));
+        self.if_(absent, |g| g.ret(Some(missing)));
+        let place = self.seed_column(table, component, row);
+        let pointer = self.addr(place);
+        self.ret(Some(pointer));
+        true
     }
 
     /// `if (versions) { *versions = entry->versions; *row = slot->row; }`
@@ -908,7 +943,7 @@ impl Gen<'_> {
             .enumerate()
             .filter_map(|(id, table)| table.signature_index(component).ok().map(|c| (id, c)))
             .collect();
-        let table = self.load(self.arrow(slot, "table"));
+        let table = self.slot_table(slot);
         let known = self.lt(table, self.u32(count as u64));
         if !address && count <= 64 {
             let mask = matches.iter().fold(0u64, |mask, &(id, _)| mask | (1 << id));
@@ -967,7 +1002,7 @@ impl Gen<'_> {
                 let storage = g.table_at(table);
                 let index = g.sub(offset, g.u32(1));
                 let entry = g.entry_at(storage, index);
-                let row = g.load(g.arrow(slot, "row"));
+                let row = g.slot_row(slot);
                 if let Some(history) = history {
                     g.bind_versions(entry, row, history);
                 }
@@ -984,7 +1019,7 @@ impl Gen<'_> {
         let s = self.switch(table);
         for (table, column) in matches {
             self.case(&s, table as i128);
-            let row = self.load(self.arrow(slot, "row"));
+            let row = self.slot_row(slot);
             if let Some(history) = history
                 && self.has_change_rows(table, component.index())
             {

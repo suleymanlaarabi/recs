@@ -2,6 +2,7 @@
 //! handles escape into the frontend or the object. The emitter follows the
 //! structure of the program plan: one module per planned service.
 mod archetype_queries;
+mod batches;
 mod archetypes;
 mod artifact;
 mod audio;
@@ -428,6 +429,9 @@ struct Gen<'a> {
     pub deferred_render_changes: bool,
     /// Row fields held in registers while a kernel body runs.
     pub row_fields: Vec<((crate::ir::LocalId, Vec<crate::ir::FieldId>), L)>,
+    /// The overflow checks of the current kernel loop: the scan, then the
+    /// first failing row and the source location of each check emitted so far.
+    pub deferred_overflows: Option<(usize, Vec<L>, Vec<crate::source::Span>)>,
     pub parallel_function: usize,
     pub parallel_done: Option<String>,
     pub parallel_blocks: std::collections::BTreeMap<usize, Vec<BlockId>>,

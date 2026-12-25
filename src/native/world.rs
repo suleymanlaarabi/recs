@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 pub(super) const STATIC_HANDLE_BASE: u64 = 1u64 << 32;
 pub(super) const SLOT_CAPACITY: u32 = u32::MAX;
 
+/// The last generation of an entity slot. Releasing it retires the slot.
+pub(super) const LAST_GENERATION: u32 = (1 << 20) - 1;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Location {
     pub table: usize,

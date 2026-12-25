@@ -51,6 +51,7 @@ pub(super) fn emit(
         profile,
         profile_function: false,
         deferred_render_changes: false,
+        deferred_overflows: None,
         row_fields: Vec::new(),
         parallel_function: 0,
         parallel_done: None,

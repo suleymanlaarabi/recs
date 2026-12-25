@@ -125,25 +125,32 @@ impl Gen<'_> {
             .target
             .map(|target| module.world.location(target).handle());
         let place = self.var(pair);
+        let reader = self.change_reader(module.scans[id].query.index(), relation);
         let sparse = self.var(&format!("q{id}_sparse"));
-        let last = self.var(&format!("q{id}_last"));
         let seen = self.var(&format!("q{id}_seen"));
         let done = format!("q{id}_done");
         let s = self.load(sparse);
         self.if_else(
             s,
             |g| {
-                let heap = g.var(&format!("q{id}_heap"));
-                let h = g.load(heap);
-                let l = g.load(last);
-                let next = g.call("recs_next_heap_change", &[column_pointer, h, l]);
-                g.store(heap, next);
-                let finished = g.eq(next, g.u32(u32::MAX.into()));
-                g.goto_if(finished, &done);
-                let rows = g.load(g.member(column, "heap"));
-                let row = g.load(g.index(rows, next));
-                let row = g.add(row, g.u32(1));
-                g.assign(place, row);
+                // Places are rows plus one.
+                let next = g.load(place);
+                let run = g.get(&format!("q{id}_run"));
+                let inside = g.ne(next, run);
+                g.if_else(
+                    inside,
+                    |g| {
+                        g.inc(place);
+                    },
+                    |g| {
+                        let count = g.load(g.arrow(graph, "count"));
+                        let first = g.next_change_run(id, 1, next, count);
+                        let finished = g.eq(first, count);
+                        g.goto_if(finished, &done);
+                        let first = g.add(first, g.u32(1));
+                        g.store(place, first);
+                    },
+                );
             },
             |g| {
                 if let Some(target) = target {
@@ -162,26 +169,32 @@ impl Gen<'_> {
         self.label(&format!("q{id}_setup"));
         let was = self.load(seen);
         let quiet = self.and(was, |g| {
-            let l = g.load(last);
-            let changed = g.call("recs_changed_since", &[column_pointer, l]);
+            let changed = g.call("recs_has_changes", &[column_pointer, reader]);
             g.not(changed)
         });
         self.goto_if(quiet, &done);
         let was = self.load(seen);
         let window = self.and(was, |g| {
+            if target.is_none() {
+                return g.bool(true);
+            }
+            // Follow the links of the target when most pairs changed.
             let count = g.load(g.arrow(graph, "count"));
-            g.call("recs_sparse_window", &[column_pointer, count])
+            let changed = g.call("recs_count_changes", &[column_pointer, reader]);
+            let half = g.div(count, g.u32(2));
+            g.le(changed, half)
         });
         self.store(sparse, window);
         self.if_else(
             window,
             |g| {
-                let heap = g.var(&format!("q{id}_heap"));
-                g.store(heap, g.u32(0));
-                let rows = g.load(g.member(column, "heap"));
-                let row = g.load(g.index(rows, g.u32(0)));
-                let row = g.add(row, g.u32(1));
-                g.assign(place, row);
+                g.bind_change_term(id, 0, relation, column_pointer);
+                let count = g.load(g.arrow(graph, "count"));
+                let first = g.next_change_run(id, 1, g.u32(0), count);
+                let finished = g.eq(first, count);
+                g.goto_if(finished, &done);
+                let first = g.add(first, g.u32(1));
+                g.store(place, first);
             },
             |g| {
                 if let Some(target) = target {
@@ -216,9 +229,8 @@ impl Gen<'_> {
         let old = self.and(dense, |g| {
             let p = g.load(place);
             let at = g.sub(p, g.u32(1));
-            let version = g.call("recs_row_version", &[column_pointer, at]);
-            let l = g.load(last);
-            g.le(version, l)
+            let changed = g.call("recs_row_changed", &[column_pointer, reader, at]);
+            g.not(changed)
         });
         self.goto_if(old, &next);
     }
@@ -458,14 +470,15 @@ impl Gen<'_> {
         let index = term.index;
         let relation = term.relation.index();
         let seen = self.get(&format!("q{id}_seen"));
+        let query = self.module.scans[id].query.index();
         let old = self.and(seen, |g| {
+            let reader = g.change_reader(query, relation);
             let column = g.g(&format!("r{relation}_versions"));
             let column = g.addr(column);
             let p = g.get(&format!("q{id}_p{index}"));
             let at = g.sub(p, g.u32(1));
-            let version = g.call("recs_row_version", &[column, at]);
-            let last = g.get(&format!("q{id}_last"));
-            g.le(version, last)
+            let changed = g.call("recs_row_changed", &[column, reader, at]);
+            g.not(changed)
         });
         self.goto_if(old, skip);
     }

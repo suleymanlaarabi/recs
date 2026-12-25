@@ -25,7 +25,7 @@ impl Gen<'_> {
         }
         let tracked = self.tracks_components();
         if tracked {
-            assert_eq!(self.size_of(self.named("recs_changed_column")), 56);
+            assert_eq!(self.size_of(self.named("recs_changed_column")), 48);
         }
         self.runtime(
             if tracked {
@@ -125,7 +125,7 @@ impl Gen<'_> {
                     g.apply_edge(id, m, edge, table, cmd, slot);
                     return;
                 }
-                let tid = g.follow(slot, "table");
+                let tid = g.slot_table(slot);
                 let source = g.table_at(tid);
                 let selected = g.temp(pedge);
                 let switch = g.switch(tid);
@@ -199,9 +199,9 @@ impl Gen<'_> {
                 });
                 (*target, self.call(&name, &[slot, entity, site]))
             }
-            MutationEffect::Replace { .. } => (route.source, self.follow(slot, "row")),
+            MutationEffect::Replace { .. } => (route.source, self.slot_row(slot)),
             MutationEffect::Unchanged { .. } if m.add && m.tracked && m.has_payload => {
-                (route.source, self.follow(slot, "row"))
+                (route.source, self.slot_row(slot))
             }
             MutationEffect::Unchanged { .. } => {
                 if m.discard_payload {
@@ -248,7 +248,7 @@ impl Gen<'_> {
         let src = self.addr(self.g(&format!("recs_table_{source}")));
         let dst = self.addr(self.g(&format!("recs_table_{target}")));
         let to = self.call("recs_append_row", &[dst, entity, site]);
-        let from = self.load(self.arrow(slot, "row"));
+        let from = self.slot_row(slot);
         if !m.add && m.owned {
             let old = self.seed_column(source, m.component, from);
             self.drop_value(Type::Record(m.component), old);
@@ -261,12 +261,12 @@ impl Gen<'_> {
             let input = self.addr(self.g(&format!("recs_versions_{source}_{key}")));
             match action {
                 VersionMove::Erase(_) => {
-                    self.call("recs_erase_heap_row", &[input, from, last]);
+                    self.call("recs_erase_change_row", &[input, from, last]);
                 }
                 VersionMove::Transfer(_) => {
                     let output = self.addr(self.g(&format!("recs_versions_{target}_{key}")));
                     self.call(
-                        "recs_transfer_heap_row",
+                        "recs_transfer_change_row",
                         &[output, to, input, from, last, site],
                     );
                 }
@@ -296,8 +296,7 @@ impl Gen<'_> {
                 g.call("recs_repair_row", &[src, from, last]);
             },
         );
-        self.store(self.arrow(slot, "row"), to);
-        self.store(self.arrow(slot, "table"), self.u32(*target as u64));
+        self.move_slot(slot, entity, self.u32(*target as u64), to);
         self.profile_add(super::profile::MIGRATIONS, self.u64(1));
         self.ret(Some(to));
     }
@@ -356,7 +355,10 @@ impl Gen<'_> {
                 g.profile_add(super::profile::MIGRATIONS, g.u64(1));
                 write(g, target, row, false);
             },
-            |g| write(g, source, g.follow(slot, "row"), true),
+            |g| {
+                let row = g.slot_row(slot);
+                write(g, source, row, true);
+            },
         );
         if m.discard_payload {
             self.drop_value(ty, payload.unwrap());

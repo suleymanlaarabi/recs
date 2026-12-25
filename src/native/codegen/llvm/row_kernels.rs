@@ -18,7 +18,8 @@ impl Gen<'_> {
             let table = g.load(g.member(item, "table"));
             let count = g.load(g.arrow(table, "count"));
             g.row_locals(kernel);
-            g.bind_archetype_scan(scan, item, table, count);
+            // The dispatching thread opened the tracked columns.
+            g.bind_archetype_scan(scan, item, table, count, false);
             g.run_row_range(kernel, first, end);
         });
         let grain = kernel.grain;
@@ -31,6 +32,8 @@ impl Gen<'_> {
             g.profile_kernel_rows(rows);
             let ctx = g.addr(item);
             let ctx = g.cast(ctx, PVOID);
+            let some = g.ne(rows, g.u32(0));
+            g.if_(some, |g| g.open_scan_changes(scan, item, table, rows));
             // Keep the call visible to LLVM when the table is too small.
             let large = g.ge(rows, g.u32(2 * grain as u64));
             g.if_else(
@@ -72,6 +75,17 @@ impl Gen<'_> {
         for block in &kernel.prelude {
             self.steps(self.module.blocks[block.0].code.clone());
         }
+        let checks = kernel.deferred_overflows(self.module);
+        if checks != 0 {
+            let cells = (0..checks)
+                .map(|n| {
+                    let cell = self.local(&format!("q{}_overflow_{n}", kernel.scan), U32);
+                    self.store(cell, self.u32(u32::MAX.into()));
+                    cell
+                })
+                .collect();
+            self.deferred_overflows = Some((kernel.scan, cells, Vec::new()));
+        }
         self.range(U32, first, end, |g, row| {
             g.set(&format!("q{}_row", kernel.scan), row);
             g.bind_scan_row(kernel.scan);
@@ -98,6 +112,7 @@ impl Gen<'_> {
                 g.store(column, g.load(value));
             }
         });
+        self.report_overflows();
         self.deferred_render_changes = deferred;
         self.profile_function = counted;
         if self.module.engine_graphics {

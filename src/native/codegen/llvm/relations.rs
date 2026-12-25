@@ -77,8 +77,7 @@ impl Gen<'_> {
             }
             self.global(&format!("r{id}"), relation, None);
             if module.host.versioned_pairs.contains(&id) {
-                let column = self.named("recs_changed_column");
-                self.global(&format!("r{id}_versions"), column, None);
+                self.change_column_storage(&format!("r{id}_versions"), id);
             }
         }
         if module.commands.has_despawn() {
@@ -298,7 +297,7 @@ impl Gen<'_> {
                 });
             }
             if module.host.versioned_pairs.contains(&id) {
-                let erase = "recs_erase_heap_row";
+                let erase = "recs_erase_change_row";
                 let versions = g.g(&format!("r{id}_versions"));
                 let versions = g.addr(versions);
                 let at = g.sub(row, g.u32(1));
@@ -545,7 +544,7 @@ impl Gen<'_> {
             if module.host.versioned_pairs.contains(&id) {
                 let versions = self.g(&format!("r{id}_versions"));
                 let versions = self.addr(versions);
-                self.call("recs_drop_change_heap", &[versions]);
+                self.call("recs_drop_change_column", &[versions]);
             }
             self.call("recs_drop_relation", &[graph]);
             if plan.add && plan.acyclic && !plan.exclusive {

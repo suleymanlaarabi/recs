@@ -421,7 +421,101 @@ pub(super) struct Module<'a> {
     pub target_presences: std::collections::HashSet<LocalId>,
 }
 
+/// A lookup in a scan body of an entity that the visited row stores.
+pub(super) struct ScanLookup {
+    pub column: DeclId,
+    pub fields: Vec<FieldId>,
+    pub component: DeclId,
+    /// The compiled tables with the component, and its column in each.
+    pub targets: Vec<(usize, usize)>,
+}
+
 impl Module<'_> {
+    pub fn scan_lookups(&self, scan: usize) -> Vec<ScanLookup> {
+        // Chasing pays when the component has few possible homes.
+        const TARGETS: usize = 4;
+        let mut lookups: Vec<ScanLookup> = Vec::new();
+        let changes = &self.host.scans[scan];
+        if !(self.commands.needs_lookup() || self.world_use.locations)
+            || self.scans[scan].pair_driver
+            || changes.tracked()
+        {
+            return lookups;
+        }
+        let Some(function) = self
+            .functions
+            .iter()
+            .flatten()
+            .find(|f| f.scans.contains(&scan))
+        else {
+            return lookups;
+        };
+        let blocks = &self.blocks[function.blocks.clone()];
+        for block in blocks {
+            let Exit::Present {
+                input: Presence::Dynamic(entity),
+                alias,
+                ..
+            } = block.exit
+            else {
+                continue;
+            };
+            let Type::Record(component) = self.local_types[alias.index()] else {
+                continue;
+            };
+            let read = blocks
+                .iter()
+                .flat_map(|block| &self.steps[block.code.clone()])
+                .find_map(|step| match step.op {
+                    Op::Read { out, place, .. } if out == entity => Some(place),
+                    _ => None,
+                });
+            let Some((local, fields)) =
+                read.and_then(|place| super::execution::row_kernels::field_path(self, place))
+            else {
+                continue;
+            };
+            let column =
+                self.scans[scan]
+                    .bindings
+                    .iter()
+                    .find_map(|&(id, binding)| match binding {
+                        super::world::Binding::Column(column) if id == local => Some(column),
+                        _ => None,
+                    });
+            let Some(column) = column.filter(|&column| {
+                !self.projections.contains_key(&column.index())
+                    && !self.projections.contains_key(&component.index())
+                    && self.world_use.locals[local.index()]
+                    && self.world_use.scans[scan].column(column).availability
+                        == super::world::Availability::Always
+            }) else {
+                continue;
+            };
+            let targets: Vec<_> = self
+                .world
+                .tables
+                .iter()
+                .enumerate()
+                .filter_map(|(id, table)| Some((id, table.signature_index(component).ok()?)))
+                .collect();
+            if targets.is_empty() || targets.len() > TARGETS {
+                continue;
+            }
+            if !lookups.iter().any(|lookup| {
+                (lookup.column, &lookup.fields, lookup.component) == (column, &fields, component)
+            }) {
+                lookups.push(ScanLookup {
+                    column,
+                    fields,
+                    component,
+                    targets,
+                });
+            }
+        }
+        lookups
+    }
+
     pub fn has_calculation(
         &self,
         hir: &crate::ir::Hir,

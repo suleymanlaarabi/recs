@@ -1,0 +1,18 @@
+struct P(x: f32)
+struct Seen(n: f32)
+system Seed in Startup {
+    mut i: u32 = 0;
+    while i < 100000u32 { spawn { P: {1.0} Seen: {n: 0.0} }; i += 1u32; }
+}
+mut ids: Buffer<entity> = [];
+mut at: u32 = 0;
+system Fill { if ids.count == 0u32 { for id: entity, p: P { ids.push(id); } } }
+system Poke after Fill {
+    mut k: u32 = 0;
+    while k < 1000u32 {
+        at = (at * 1021u32 + 12345u32) % 65536u32;
+        if let p = ids[at][P] { p.x += 1.0; }
+        k += 1u32;
+    }
+}
+system React after Poke { for p: P, s: Seen, changed P { s.n += 1.0; } }
