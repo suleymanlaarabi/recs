@@ -10,7 +10,7 @@
 enum {
     ENG_AVATAR_BONES = 52,
     ENG_AVATAR_MODEL_BONES = 56,
-    ENG_AVATAR_HEADER = 92,
+    ENG_AVATAR_HEADER = 99,
     ENG_AVATAR_VERTEX = 28,
     ENG_POSE_ROWS = 190,
 };
@@ -19,9 +19,10 @@ enum { ENG_AVATAR_FRAME = (ENG_AVATAR_BONES + 1) * 8 };
 typedef struct {
     char magic[4];
     uint32_t version, side, levels, vertices, indices, texture, corrections;
-    float low[4], size[4], joints[ENG_AVATAR_MODEL_BONES][4], regions[4][8], options[4];
-    float contacts[19][4];
+    float low[4], size[4], joints[ENG_AVATAR_MODEL_BONES][4], regions[4][12], options[4];
+    float contacts[19][4], hair[2][4];
     struct { uint32_t vertex, index, opaque, cut; } lods[ENG_LODS];
+    uint32_t inked[ENG_LODS]; // first opaque indices, drawn again as a contour
 } eng_model_header;
 _Static_assert(sizeof(eng_model_header) == 16 * ENG_AVATAR_HEADER, "avatar model layout");
 
@@ -412,7 +413,8 @@ static bool eng_cull_avatars(eng_avatar_list *list, const eng_frustum *frustum, 
 }
 
 // Opaque triangles come first. Alpha-tested ones use their own pipeline, so
-// only they give up early depth writes.
+// only they give up early depth writes. Contours come last and only on the two
+// nearest levels: further away the ink is thinner than half a pixel.
 static void eng_draw_avatars(const eng_avatar_list *list, unsigned pipeline, uint64_t layers)
 {
     if (!list->draw_count) return;
@@ -420,14 +422,20 @@ static void eng_draw_avatars(const eng_avatar_list *list, unsigned pipeline, uin
     gpu_bind(GPU_LEAVES, eng_model_headers);
     gpu_bind(GPU_ROWS, eng_bones);
     gpu_bind(GPU_VISIBLE, list->visible);
-    for (unsigned cut = 0; cut <= !shadow; ++cut) {
-        eng_bind_pipeline(pipeline + cut * 8, false, false);
+    for (unsigned pass = 0; pass < (shadow ? 1 : 3); ++pass) {
+        const bool cut = pass == 1, ink = pass == 2;
+        if (ink) {
+            eng_bind_pipeline(pipeline & ENG_BLOOM ? ENG_AVATAR_INK_GLOW : ENG_AVATAR_INK, false, false);
+            vkCmdSetCullMode(gpu.commands, VK_CULL_MODE_FRONT_BIT);
+        } else {
+            eng_bind_pipeline(pipeline + cut * 8, false, false);
+        }
         for (size_t i = 0; i < list->draw_count; ++i) {
             const eng_avatar_draw draw = list->draws[i];
             const eng_model *model = &eng_models[draw.model];
             const eng_model_header *file = model->file;
             const uint32_t opaque = file->lods[draw.level].opaque, cuts = file->lods[draw.level].cut;
-            const uint32_t count = shadow ? opaque + cuts : cut ? cuts : opaque;
+            const uint32_t count = shadow ? opaque + cuts : ink ? (draw.level < 2 ? file->inked[draw.level] : 0) : cut ? cuts : opaque;
             if (!count) continue;
             const VkDeviceSize vertices = model->geometry.offset + (VkDeviceSize)file->lods[draw.level].vertex * ENG_AVATAR_VERTEX;
             vkCmdBindVertexBuffers(gpu.commands, 0, 1, &model->geometry.buffer, &vertices);
@@ -439,7 +447,7 @@ static void eng_draw_avatars(const eng_avatar_list *list, unsigned pipeline, uin
             gpu_draw_indexed(count, draw.count, file->lods[draw.level].index + (cut ? opaque : 0));
             #ifdef ENG_STATS
             eng_stats.triangles += (uint64_t)draw.count * (count / 3);
-            eng_stats.instances += cut ? 0 : draw.count;
+            eng_stats.instances += pass ? 0 : draw.count;
             ++eng_stats.draws;
             #endif
         }

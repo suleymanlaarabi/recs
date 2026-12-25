@@ -1711,7 +1711,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
                fragment_code = ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
-enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_PIPELINES };
+enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_AVATAR_INK, ENG_AVATAR_INK_GLOW, ENG_PIPELINES };
 #define ENG_SCENE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
 
 // Indexed by pipeline and by target. Surface passes and UI also draw to
@@ -1737,6 +1737,8 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 #endif
     if (pipeline == ENG_PANEL || pipeline == ENG_PANEL_GLOW)
         return !offscreen && (effects & 64) && (pipeline == ENG_PANEL || (effects & 4));
+    if (pipeline >= ENG_AVATAR_INK)
+        return eng_scene.model_count && !offscreen && (pipeline == ENG_AVATAR_INK || (effects & 4));
     if (pipeline >= ENG_AVATARS)
         return eng_scene.model_count && !offscreen
             && (pipeline == ENG_AVATAR_DEPTH ? effects & 2 : !(pipeline & 7 & ~effects));
@@ -1796,6 +1798,8 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
         AVATAR_CASE(7);
 #endif
 #undef AVATAR_CASE
+        case ENG_AVATAR_INK: vertex_code = ENG_CODE(eng_ink_vert); fragment_code = ENG_CODE(eng_ink_frag_0); break;
+        case ENG_AVATAR_INK_GLOW: vertex_code = ENG_CODE(eng_ink_vert); fragment_code = ENG_CODE(eng_ink_frag_1); break;
         case ENG_AVATAR_DEPTH:
             vertex_code = ENG_CODE(eng_avatar_depth);
             fragment_code = ENG_CODE(eng_shadow_frag);
@@ -1852,13 +1856,13 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
     const bool quads = false;
 #endif
     const bool avatar = features >= ENG_AVATARS, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
-    const VkBool32 cut = avatar && !shadow && features >= ENG_AVATAR_CUT;
+    const VkBool32 cut = features >= ENG_AVATAR_CUT && features < ENG_AVATAR_DEPTH;
     const bool depth_only = shadow || features == ENG_OCCLUDERS;
     const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
     const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only && !avatar;
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool glow = features == ENG_PANEL_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
+    const bool glow = features == ENG_PANEL_GLOW || features == ENG_AVATAR_INK_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
     const bool depth = !post || relight || features >= ENG_PANEL;
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
     const VkPipelineShaderStageCreateInfo stages[] = {
@@ -1866,7 +1870,7 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
          .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
-         .pSpecializationInfo = avatar && !shadow ? &(VkSpecializationInfo){
+         .pSpecializationInfo = features >= ENG_AVATARS && features < ENG_AVATAR_DEPTH ? &(VkSpecializationInfo){
             1, &(VkSpecializationMapEntry){0, 0, sizeof(cut)}, sizeof(cut), &cut} : NULL}
     };
     const VkVertexInputBindingDescription buffer = {0, avatar ? 28 : 16, VK_VERTEX_INPUT_RATE_VERTEX};

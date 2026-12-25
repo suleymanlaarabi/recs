@@ -25,6 +25,11 @@ layout(location = 2) in vec3 world_normal;
 layout(location = 5) flat in vec4 shade; // Shadow tint and terminator shift.
 layout(location = 6) flat in vec4 rim;   // Rim color and shading sharpness.
 layout(location = 7) in vec3 to_eye;
+layout(location = 4) in vec2 strand;
+layout(location = 8) flat in uint flags;  // Region | contour << 2 | lock << 3.
+layout(location = 9) flat in vec4 hair;   // Color of the hair and shading style.
+layout(location = 10) flat in vec4 tips;
+layout(location = 11) flat in vec4 ink;   // Color and width.
 vec3 lit_color;
 const vec4 emission = vec4(0);
 #elif RELIGHT
@@ -231,18 +236,57 @@ void main() {
     if (dot(world_normal, world_normal) > 0) {
         vec3 normal = normalize(world_normal);
 #if AVATAR
-        // Two-tone shading. A shadow map darkens like the unlit side.
-        if (!gl_FrontFacing) normal = -normal;
-        float facing = dot(normal, light_direction.xyz);
+        // Mirror mtoon.wesl of mz2, under the lights of the scene.
+        // A shadow map darkens like the unlit side.
+        uint region = flags & 3u;
+        bool lock = (flags & 8u) != 0, sculpted = lock && strand.x >= 1.5;
+        bool skin = region == 0 && hair.w == 1;
+        if (lock) lit_color = mix(hair.rgb, tips.rgb, sculpted ? clamp(strand.y * 2 - 1, 0, 1) * tips.w : 0);
+        if (hair.w == 3) lit_color = vec3(dot(lit_color, vec3(0.30, 0.59, 0.11)));
+        if (skin) lit_color = min(lit_color * 1.15, vec3(1));
+        // Seen from inside, a lock is in its own shadow.
+        if (!gl_FrontFacing && !lock) normal = -normal;
+        vec3 view = normalize(to_eye);
+        float facing = dot(normal, light_direction.xyz), toward = dot(normal, view);
         float feather = max(0.005, (1 - rim.w) * 0.5);
         float tone = smoothstep(-feather, feather, facing + shade.w);
+        if (hair.w == 2) {
+            float w = max(0.022, 1 - rim.w), x = facing + shade.w;
+            tone = 0.42 * smoothstep(-0.24 - w, -0.24 + w, x) + 0.58 * smoothstep(0.13 - w, 0.13 + w, x);
+        }
+        if (lock) tone *= smoothstep(-0.30, -0.22, toward);
+        if (sculpted) tone *= smoothstep(2.23, 2.27, strand.x);
 #if SHADOW
         if (tone > 0 && shadow_enabled.x + shadow_enabled.y > 0)
             tone *= sun_visibility(normal, max(facing, 0.05));
 #endif
-        float edge = 1 - clamp(dot(normal, normalize(to_eye)), 0, 1);
-        vec3 lighting = vec3(light_direction.w)
-            + light_color.rgb * (mix(shade.rgb * 0.5, vec3(1), tone) + rim.rgb * (edge * edge * edge * edge));
+        vec3 base = lit_color;
+        if (skin) {
+            // A soft highlight on curved skin.
+            vec3 halfway = normalize(view + light_direction.xyz + vec3(1e-5));
+            lit_color += min(base, 1 - base) * (0.12 * smoothstep(0.985, 1.0, dot(normal, halfway)) * tone);
+        } else if (lock && hair.w != 0) {
+            // One band of light around the head, notched on every lock.
+            float notch = abs(fract(strand.x * 2) - 0.5) * 0.10, height = normal.y - 0.30 * view.y;
+            float mark = sculpted ? smoothstep(2.73, 2.77, strand.x)
+                : smoothstep(0.50 + notch, 0.515 + notch, height) * smoothstep(0.62, 0.66, toward)
+                    * (1 - smoothstep(0.635 - notch * 0.5, 0.65 - notch * 0.5, height));
+            vec3 shine = hair.w == 3 ? vec3(1) : min(base * 1.9 + 0.10, vec3(1));
+            lit_color = mix(lit_color, shine, mark * tone * (hair.w == 3 ? 0.90 : 0.75));
+        }
+        // Ink on the edges of surfaces without a contour of their own.
+        if (ink.w > 0.01 && region != 3 && (flags & 4u) == 0) {
+            float limit = clamp((skin ? 0.105 : 0.14) * ink.w, 0, 0.35);
+            float amount = 1 - smoothstep(limit * 0.55, limit, clamp(toward, 0, 1));
+            lit_color = mix(lit_color, hair.w == 3 ? ink.rgb : base * ink.rgb * 0.35,
+                            amount * clamp(ink.w * 0.72, 0, 0.92));
+        }
+        float edge = 1 - clamp(toward, 0, 1);
+        // Strong lights keep the ratio of both tones instead of burning whites.
+        vec3 full = light_direction.w + light_color.rgb;
+        vec3 lighting = (vec3(light_direction.w)
+            + light_color.rgb * (mix(shade.rgb * 0.7, vec3(1), tone) + rim.rgb * (edge * edge * edge * edge)))
+            / max(1, max(full.r, max(full.g, full.b)));
 #else
         float diffuse = max(dot(normal, light_direction.xyz), 0);
 #if SHADOW
@@ -287,6 +331,9 @@ void main() {
 #endif
             lighting += light.color_slot.rgb * (lambert * falloff * falloff * cone);
         }
+#endif
+#if AVATAR
+        color = lit_color;
 #endif
         color *= lighting;
 #if GLOW

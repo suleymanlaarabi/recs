@@ -904,3 +904,52 @@ fn builds_are_reproducible_and_keep_no_cache() {
     stdout(fixture.run(&["run", "game.ecs", "--ticks", "1"]));
     assert!(!fixture.0.join("cache").exists());
 }
+
+/// The smallest character the checker accepts: one triangle per level of detail.
+fn tiny_character() -> Vec<u8> {
+    let mut words = vec![0u32; 396];
+    words[0] = u32::from_le_bytes(*b"RCHR");
+    // Version, atlas side, mip levels, vertices, indices, texture bytes.
+    words[1..7].copy_from_slice(&[6, 4, 1, 12, 12, 16]);
+    words[12..15].fill(1f32.to_bits());
+    words[288] = 27f32.to_bits();
+    words[289] = 1f32.to_bits();
+    words[292..368].fill(0.1f32.to_bits());
+    for level in 0..4 {
+        let first = 3 * level as u32;
+        words[376 + 4 * level..380 + 4 * level].copy_from_slice(&[first, first, 3, 0]);
+        words[392 + level] = 3;
+    }
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    // Skin with a contour, bound to the first bone.
+    let mut vertex = [0u8; 28];
+    vertex[6] = 4;
+    vertex[20] = 255;
+    bytes.extend(vertex.repeat(12));
+    bytes.extend([0u32, 1, 2].repeat(4).iter().flat_map(|i| i.to_le_bytes()));
+    bytes.extend([0; 16]);
+    bytes
+}
+
+#[test]
+fn avatars_build_at_every_optimization_level() {
+    let path = std::env::temp_dir().join(format!("recs-avatar-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::write(fixture.0.join("hero.rchar"), tiny_character()).unwrap();
+    fs::write(
+        fixture.0.join("game.ecs"),
+        "use engine;\nwindow : Window { size: {64, 64} (View, camera) }\ncamera : Camera3d { position: {0, 1, 3} }\n\
+         sun : DirectionalLight { shadows: true }\nhero : Spatial { Avatar: {\"hero.rchar\"} }\n",
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        for level in ["-O0", "-O1", "-O3"] {
+            let fixture = &fixture;
+            scope.spawn(move || {
+                let output = format!("game{level}");
+                stdout(fixture.run(&["build", "game.ecs", level, "-o", &output]));
+            });
+        }
+    });
+}

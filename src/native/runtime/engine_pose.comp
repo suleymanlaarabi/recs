@@ -50,9 +50,11 @@ vec3 localAxis(vec4 parent, vec4 child) {
 
 vec4 quantize(vec4 v) { return round(v * 256.0) / 256.0; }
 
-// RCHR v4. Mirror mz2::avatar::contact and mz2::avatar::bust in unscaled skeleton space.
+// RCHR v6. Mirror mz2::avatar::contact and mz2::avatar::bust in unscaled skeleton space.
 vec4 turns[MODEL_BONES];
 vec3 places[MODEL_BONES];
+// Stretch of the two bust tips along their own up axis.
+vec4 squash[2];
 const uint anchor[9] = uint[](3, 3, 3, 1, 0, 0, 0, 6, 29);
 
 vec4 product(vec4 a, vec4 b) {
@@ -91,7 +93,7 @@ void contacts(Request r, vec4 radii, vec3 a, vec3 e, vec3 w, vec3 tip,
     vec3 low = min(min(a,e),min(w,tip)), high = max(max(a,e),max(w,tip));
     float detail = smoothstep(320,480,r.pixels);
     for (uint i = 0; i < (r.pixels <= 320 ? 5 : 9); ++i) {
-        uint b = anchor[i], row = r.model + 69 + 2*i;
+        uint b = anchor[i], row = r.model + 73 + 2*i;
         vec4 q = turns[b];
         vec3 center = places[b] + rotate(q, models[row].xyz - models[r.model+4+b].xyz);
         vec3 size = models[row+1].xyz;
@@ -131,7 +133,7 @@ void arm(Request r, uint b, uint history, float side) {
         bones[history] = bones[history+1] = bones[history+2] = vec4(0,0,0,1);
         return;
     }
-    vec4 radii = models[r.model+87];
+    vec4 radii = models[r.model+91];
     vec3 s = places[b], a = places[b+1], e = places[b+2], w = places[b+3];
     vec3 hand = rotate(turns[b+3],vec3(side*radii.w,0,0));
     vec3 root = a, elbow = e, wrist = w, de = vec3(0), dw = vec3(0);
@@ -242,6 +244,9 @@ void bustSegment(
         axisAngle(restUp, yaw),
         product(axisAngle(restRight, pitch), axisAngle(restFwd, roll))
     );
+    // Keeps the volume: flatter while rising, longer while falling.
+    if (bone == 53 || bone == 55)
+        squash[(bone - 53) / 2] = vec4(restUp, clamp(-pitch / limits.x, -1.0, 1.0) * 0.024);
     turns[bone] = normalize(product(parentRot, deltaRot));
     places[bone] = root;
 }
@@ -255,7 +260,7 @@ void bust(Request r, uint b1, uint b2, uint history, float side, vec3 breath) {
     vec3 restRight = normalize(cross(vec3(0, 1, 0), restFwd));
     vec3 restUp = cross(restFwd, restRight);
 
-    float f = clamp(models[r.model + 68].y, 0.55, 1.65);
+    float f = clamp(models[r.model + 72].y, 0.55, 1.65);
     float invSqrtF = inversesqrt(f);
     // Anime preset parameters matching mz2::avatar::bust.
     const float freqScale = 0.96, limitScale = 0.82;
@@ -306,9 +311,11 @@ void main() {
         vec3 joint = models[r.model + 4 + i].xyz;
         vec3 place = places[i];
         vec4 q = turns[i];
-        vec3 x = rotate(r.rotation, r.scale * rotate(q, vec3(1, 0, 0)));
-        vec3 y = rotate(r.rotation, r.scale * rotate(q, vec3(0, 1, 0)));
-        vec3 z = rotate(r.rotation, r.scale * rotate(q, vec3(0, 0, 1)));
+        vec4 s = i == 53 || i == 55 ? squash[(i - 53) / 2] : vec4(0);
+        mat3 stretch = mat3(1.0 + 0.45 * s.w) - 1.45 * s.w * outerProduct(s.xyz, s.xyz);
+        vec3 x = rotate(r.rotation, r.scale * rotate(q, stretch[0]));
+        vec3 y = rotate(r.rotation, r.scale * rotate(q, stretch[1]));
+        vec3 z = rotate(r.rotation, r.scale * rotate(q, stretch[2]));
         vec3 t = r.position + rotate(r.rotation, r.scale * place) - (x * joint.x + y * joint.y + z * joint.z);
         uint at = base + i * 3;
         bones[at] = vec4(x.x, y.x, z.x, t.x);
@@ -329,7 +336,7 @@ void main() {
         vec3 previous = bones[base + 171].xyz;
         float change = h - previous.x;
         if (abs(change) <= 0.15) {
-            float w = models[r.model + 68].x;
+            float w = models[r.model + 72].x;
             float x = previous.y - (r.dt > 0 ? change : 0);
             velocity = (previous.z - r.dt*w*w*x) / (1 + r.dt*w*(1.45 + r.dt*w));
             offset = clamp(x + r.dt*velocity, -0.04, 0.04);

@@ -1,5 +1,5 @@
 #version 450
-layout(location = 0) in vec4 position; // The fourth value is the region.
+layout(location = 0) in vec4 position; // The fourth value holds the flags.
 layout(location = 3) in uvec4 joints;
 layout(location = 4) in vec4 weights;
 layout(location = 5) in uint span;
@@ -26,6 +26,11 @@ layout(location = 3) flat out uvec2 mesh_layers;
 layout(location = 5) flat out vec4 shade;
 layout(location = 6) flat out vec4 rim;
 layout(location = 7) out vec3 to_eye;
+layout(location = 4) out vec2 strand;       // What is drawn along a lock of hair.
+layout(location = 8) flat out uint flags;   // Region | contour << 2 | lock << 3.
+layout(location = 9) flat out vec4 hair;    // Color of the hair and shading style.
+layout(location = 10) flat out vec4 tips;
+layout(location = 11) flat out vec4 ink;    // Color and width.
 #endif
 
 vec4 modelRow(uint i) { return uintBitsToFloat(words[model + i]); }
@@ -64,8 +69,21 @@ void main() {
     to_eye = eye.xyz - world;
     uv = texel;
     mesh_layers = layers;
-    uint region = model + 60 + 2 * uint(position.w * 65535 + 0.5);
-    shade = uintBitsToFloat(words[region]);
-    rim = uintBitsToFloat(words[region + 1]);
+    flags = uint(position.w * 65535 + 0.5);
+    uint region = 60 + 3 * (flags & 3u);
+    shade = modelRow(region);
+    rim = modelRow(region + 1);
+    ink = modelRow(region + 2);
+    hair = vec4(modelRow(92).rgb, modelRow(72).z);
+    tips = modelRow(93);
+    strand = texel * vec2(4, 1);
+#if INK
+    // Back faces inflated along the normals. Ink fades where locks meet at
+    // the parting, and cords are barely wider than the ink of the body.
+    float pen = (flags & 8u) != 0 ? 0.15 + 0.85 * smoothstep(0.02, 0.22, strand.y)
+        : (flags & 3u) == 2 ? 0.55 : 1;
+    float width = min(0.0011 * gl_Position.w, 0.0022) * ink.w * pen;
+    gl_Position = projection_view * vec4(world + normalize(world_normal) * width, 1);
+#endif
 #endif
 }

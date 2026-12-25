@@ -4,7 +4,7 @@ use std::path::Path;
 pub(crate) const BONES: usize = 52;
 const MODEL_BONES: usize = 56;
 /// Words of a model before its vertices.
-const HEADER: usize = 368;
+const HEADER: usize = 396;
 const VERTEX: usize = 28;
 /// Same bound as the exporter.
 const LEVEL_VERTICES: u64 = 1 << 18;
@@ -36,7 +36,7 @@ fn read(
 
 /// The renderer indexes with these counts, so every range is checked here.
 pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
-    let (bytes, words) = read(path, b"RCHR", HEADER, 5)?;
+    let (bytes, words) = read(path, b"RCHR", HEADER, 6)?;
     let [side, mips, vertices, indices, texture] = [2, 3, 4, 5, 6].map(|i| u64::from(words[i]));
     let invalid = || "damaged character file".to_string();
     if !side.is_power_of_two() || !(4..=16384).contains(&side) {
@@ -51,9 +51,9 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
         + index_bytes
         + u64::from(words[7]) * 16
         + texture;
-    // RCHR v5 stores 56 joints (52 humanoid + 4 bust), 4 regions, options, then nine
+    // RCHR v6 stores 56 joints (52 humanoid + 4 bust), 4 regions, options, then nine
     // center/radii pairs followed by four limb dimensions.
-    for (i, row) in words[276..352].chunks_exact(4).enumerate() {
+    for (i, row) in words[292..368].chunks_exact(4).enumerate() {
         for (j, &bits) in row.iter().enumerate() {
             let v = f32::from_bits(bits);
             if !(-3.0..=3.0).contains(&v) || ((i == 18 || (i % 2 == 1 && j < 3)) && v <= 0.0) {
@@ -61,8 +61,8 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let frequency = f32::from_bits(words[272]);
-    let fullness = f32::from_bits(words[273]);
+    let frequency = f32::from_bits(words[288]);
+    let fullness = f32::from_bits(words[289]);
     if !(1.0..=100.0).contains(&frequency)
         || !(0.5..=2.0).contains(&fullness)
         || vertices > 4 * LEVEL_VERTICES
@@ -76,7 +76,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
     let table = &bytes[first_index + index_bytes as usize..bytes.len() - texture as usize];
     let mut cursor = 0;
     let mut next = (0, 0);
-    let levels: Vec<[u64; 4]> = words[HEADER - 16..]
+    let levels: Vec<[u64; 4]> = words[HEADER - 20..HEADER - 4]
         .chunks_exact(4)
         .map(|level| [0, 1, 2, 3].map(|i| u64::from(level[i])))
         .collect();
@@ -88,6 +88,8 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
             || end - vertex > LEVEL_VERTICES
             || index + opaque + cut > indices
             || opaque % 3 != 0
+            || u64::from(words[HEADER - 4 + at]) > opaque
+            || words[HEADER - 4 + at] % 3 != 0
             || cut % 3 != 0
         {
             return Err(invalid());
@@ -95,7 +97,7 @@ pub(super) fn model(path: &Path) -> Result<Vec<u8>, String> {
         let geometry =
             &bytes[HEADER * 4 + vertex as usize * VERTEX..HEADER * 4 + end as usize * VERTEX];
         for v in geometry.chunks_exact(VERTEX) {
-            if u16::from_le_bytes([v[6], v[7]]) >= 4
+            if u16::from_le_bytes([v[6], v[7]]) >= 16
                 || v[16..20]
                     .iter()
                     .any(|&bone| usize::from(bone) >= MODEL_BONES)

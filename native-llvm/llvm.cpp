@@ -365,7 +365,7 @@ SmallVector<char, 0> emit(StringRef bitcode, const Plan &plan, unsigned part, un
             // into it, inline across partitions, then vectorize and unroll.
             check(builder.parsePassPipeline(manager,
                 "ipsccp,globalopt,cgscc(inline,function(sroa,early-cse<memssa>,jump-threading,"
-                "correlated-propagation,simplifycfg,instcombine,simplifycfg))"));
+                "correlated-propagation,simplifycfg,instcombine<no-verify-fixpoint>,simplifycfg))"));
             manager.addPass(builder.buildModuleOptimizationPipeline(OptimizationLevel::O3, ThinOrFullLTOPhase::None));
             return;
         }
