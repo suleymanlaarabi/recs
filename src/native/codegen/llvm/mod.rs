@@ -26,16 +26,15 @@ mod partitions;
 mod persist;
 mod profile;
 mod program;
-mod row_kernels;
-mod spawn_batches;
-pub(super) use profile::ABI as PROFILE_ABI;
 mod projections;
 mod publication;
 mod query;
 mod ready;
 mod relations;
+mod row_kernels;
 mod row_reactions;
 mod scalar;
+mod spawn_batches;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -202,21 +201,22 @@ impl Object {
     }
 
     // Direct callees must still have bodies when LLVM enforces the inline
-    // contract. Scalarize both arguments and the temporaries exposed by inlining.
+    // contract. Scalarize both arguments and the temporaries exposed by inlining,
+    // so that partitions weigh bodies by the work they represent.
     fn prepare(&self, opt: Optimization) -> Result<()> {
         self.verify()?;
         self.run_passes(match opt {
             Optimization::O0 => c"always-inline",
-            Optimization::O1 | Optimization::O3 =>
-                c"function(sroa),always-inline,function(sroa,early-cse,sccp,instsimplify,simplifycfg)",
+            Optimization::O1 | Optimization::O3 => {
+                c"function(sroa),always-inline,function(sroa,simplifycfg)"
+            }
         })
     }
 
-    fn optimize(&self, opt: Optimization, thin: bool) -> Result<()> {
+    fn optimize(&self, opt: Optimization) -> Result<()> {
         let passes = match opt {
             Optimization::O0 => c"default<O0>",
             Optimization::O1 => c"default<O1>",
-            Optimization::O3 if thin => c"thinlto-pre-link<O3>",
             Optimization::O3 => c"default<O3>",
         };
         self.run_passes(passes)
@@ -243,6 +243,7 @@ impl Object {
         unsafe { message(LLVMPrintModuleToString(self.module)) }
     }
 
+    #[cfg(test)]
     fn finish(self) -> Result<Vec<u8>> {
         unsafe {
             let mut buffer = null_mut();
@@ -466,23 +467,35 @@ fn lower(
 ) -> Result<Object> {
     let object = generate(source, verified, catch_up, opt, false)?;
     object.prepare(opt)?;
-    object.optimize(opt, false)?;
+    object.optimize(opt)?;
     Ok(object)
 }
 
 use super::{Artifact, BuildError, Stage};
 pub use artifact::{LinkError, Runtime};
 
-/// The program object and the exact runtime requirements for this build.
+/// The generated program and the exact runtime requirements for this build.
 pub struct Unit {
     explanation: Option<String>,
     pub(super) inline: Vec<bool>,
     link_remarks: bool,
     artifact: Artifact,
-    objects: Vec<Vec<u8>>,
-    data: Option<super::data::DataObject>,
+    opt: Optimization,
+    code: Code,
+    tables: Vec<super::data::Table>,
     audio: bool,
     engine: Option<engine::EngineLink>,
+}
+
+enum Code {
+    Text(String),
+    Module(Object),
+}
+
+/// A staged artifact and the number of objects linked into it.
+pub(super) struct Staged {
+    pub path: std::path::PathBuf,
+    pub partitions: usize,
 }
 
 pub(in crate::native) fn emit(
@@ -505,25 +518,13 @@ pub(in crate::native) fn emit(
     )?;
     let engine = object.engine.take();
     let tables = object.tables.take();
-    let audio = module.module().uses_audio();
-    let clips = if audio {
-        module.module().audio_clips
+    object.prepare(opt)?;
+    let code = if matches!(artifact, Artifact::LlvmIr) {
+        object.optimize(opt)?;
+        Code::Text(object.inspect())
     } else {
-        &[]
+        Code::Module(object)
     };
-    let (objects, data) = if matches!(artifact, Artifact::LlvmIr) {
-        object.prepare(opt)?;
-        object.optimize(opt, false)?;
-        (vec![object.inspect().into_bytes()], None)
-    } else {
-        std::thread::scope(|scope| -> Result<_> {
-            let job = (!tables.is_empty())
-                .then(|| scope.spawn(move || super::data::DataObject::prepare(tables, clips)));
-            let objects = object.compile(opt)?;
-            Ok((objects, job.map(|j| j.join().unwrap())))
-        })?
-    };
-    let explanation = explanation.map(|plan| format!(r#"{plan},"partitions":{}"#, objects.len()));
     let inline = if explanation.is_some() && matches!(artifact, Artifact::Executable) {
         module
             .module()
@@ -539,9 +540,10 @@ pub(in crate::native) fn emit(
         explanation,
         link_remarks: diagnostics == Diagnostics::Explain && matches!(opt, Optimization::O3),
         artifact,
-        objects,
-        data,
-        audio,
+        opt,
+        code,
+        tables,
+        audio: module.module().uses_audio(),
         engine,
     })
 }
@@ -551,47 +553,58 @@ impl Unit {
         self.explanation.as_deref()
     }
 
-    pub(super) fn cache_key(&self, tools: &[u8]) -> String {
-        let variant = self.engine.as_ref().map_or(255, |e| e.variant as u8);
-        let id = [variant];
-        let mut parts = vec![tools, id.as_slice()];
-        if let Some(data) = &self.data {
-            parts.push(data.key.as_bytes());
-        }
-        parts.extend(self.objects.iter().map(Vec::as_slice));
-        super::cache::key(&parts) + ".link"
-    }
-
     pub fn artifact(&self) -> Artifact {
         self.artifact
     }
+
+    /// Compile and link the program in `stage`.
     pub(super) fn stage(
-        &self,
+        self,
         runtime: &Runtime,
         stage: &Stage,
-    ) -> std::result::Result<std::path::PathBuf, BuildError> {
-        let output = match self.artifact {
-            Artifact::LlvmIr => {
+    ) -> std::result::Result<Staged, BuildError> {
+        let object = match self.code {
+            Code::Text(text) => {
                 let path = stage.0.join("game.ll");
-                std::fs::write(&path, &self.objects[0])?;
-                return Ok(path);
+                std::fs::write(&path, text)?;
+                return Ok(Staged {
+                    path,
+                    partitions: 1,
+                });
             }
-            Artifact::Executable => artifact::Output::Executable,
-            Artifact::Object => artifact::Output::Relocatable,
+            Code::Module(object) => object,
         };
-        if let Some(data) = &self.data {
-            data.stage(&stage.0.join("game.data.o"))?;
-        }
-        artifact::link_objects(
-            runtime,
-            stage,
-            &self.objects,
-            self.data.is_some(),
-            output,
-            self.engine.as_ref(),
-            self.audio,
-            self.link_remarks,
-        )
-        .map_err(BuildError::Link)
+        let output = match self.artifact {
+            Artifact::Object => artifact::Output::Relocatable,
+            _ => artifact::Output::Executable,
+        };
+        let requirements = artifact::Requirements::new(runtime, self.engine.as_ref(), self.audio)
+            .map_err(BuildError::Link)?;
+        let remarks = self
+            .link_remarks
+            .then(|| stage.0.join("vectorization.yaml"));
+        let tables = self.tables;
+        std::thread::scope(|scope| {
+            let data = (!tables.is_empty())
+                .then(|| scope.spawn(|| super::data::write(&tables, &stage.0.join("game.data.o"))));
+            let libraries = matches!(output, artifact::Output::Executable)
+                .then(|| scope.spawn(|| requirements.libraries()));
+            let objects = object
+                .compile(self.opt, &requirements.archives, remarks.as_deref())
+                .map_err(BuildError::Backend)?;
+            let has_data = data.is_some();
+            if let Some(job) = data {
+                job.join().unwrap()?;
+            }
+            let libraries = libraries
+                .map_or(Ok(Vec::new()), |job| job.join().unwrap())
+                .map_err(BuildError::Link)?;
+            let path = artifact::link(stage, &objects, has_data, output, &libraries)
+                .map_err(BuildError::Link)?;
+            Ok(Staged {
+                path,
+                partitions: objects.len(),
+            })
+        })
     }
 }

@@ -46,6 +46,8 @@ impl Optimization {
 #[derive(Debug)]
 pub enum BuildError {
     AliasesInput,
+    /// LLVM rejected the merged program.
+    Backend(String),
     Io(io::Error),
     Link(llvm::LinkError),
     Run(io::Error),
@@ -54,6 +56,9 @@ impl fmt::Display for BuildError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AliasesInput => write!(out, "error[N020] — output aliases the source file"),
+            Self::Backend(error) => {
+                write!(out, "error[N024] — cannot compile the program: {error}")
+            }
             Self::Io(error) => write!(out, "error[N021] — cannot stage or publish output: {error}"),
             Self::Run(error) => write!(out, "error[N026] — cannot run executable: {error}"),
             Self::Link(error) => error.fmt(out),
@@ -69,7 +74,7 @@ impl From<io::Error> for BuildError {
 pub fn publish_unit(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
-    unit: &llvm::Unit,
+    unit: llvm::Unit,
     runtime: &llvm::Runtime,
 ) -> Result<(), BuildError> {
     publish(inputs, destination, unit, runtime, None).map(|_| ())
@@ -78,22 +83,22 @@ pub fn publish_unit(
 pub fn publish_explained_unit(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
-    unit: &llvm::Unit,
+    unit: llvm::Unit,
     runtime: &llvm::Runtime,
 ) -> Result<String, BuildError> {
-    let plan = unit.explanation().ok_or_else(|| {
+    let plan = unit.explanation().map(str::to_owned).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected a unit with explain diagnostics",
         )
     })?;
-    Ok(publish(inputs, destination, unit, runtime, Some(plan))?.unwrap())
+    Ok(publish(inputs, destination, unit, runtime, Some(&plan))?.unwrap())
 }
 
 fn publish(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
-    unit: &llvm::Unit,
+    unit: llvm::Unit,
     runtime: &llvm::Runtime,
     explain: Option<&str>,
 ) -> Result<Option<String>, BuildError> {
@@ -108,18 +113,22 @@ fn publish(
     };
     check()?;
     let stage = Stage::new(&parent.canonicalize()?)?;
-    let staged = unit.stage(runtime, &stage)?;
+    let inline = unit.inline.clone();
+    let llvm::Staged {
+        path: staged,
+        partitions,
+    } = unit.stage(runtime, &stage)?;
     let explanation = explain
         .map(|plan| {
-            let machine = if unit.inline.is_empty() {
+            let machine = if inline.is_empty() {
                 None
             } else {
-                super::machine::report(&fs::read(&staged)?, &unit.inline)
+                super::machine::report(&fs::read(&staged)?, &inline)
             };
             linked_explanation(
                 &stage,
                 &format!(
-                    r#"{plan},"machine":{}"#,
+                    r#"{plan},"partitions":{partitions},"machine":{}"#,
                     machine.as_deref().unwrap_or("null")
                 ),
             )

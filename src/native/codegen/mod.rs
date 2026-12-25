@@ -1,5 +1,4 @@
 mod bindings;
-mod cache;
 mod data;
 mod features;
 

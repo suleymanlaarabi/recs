@@ -239,7 +239,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                     let explanation = native::publish_explained_unit(
                         program.paths(),
                         &destination,
-                        &unit,
+                        unit,
                         &RUNTIME,
                     )
                     .map_err(|error| eprintln!("{error}"))?;
@@ -247,7 +247,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                         .map_err(|error| eprintln!("cannot write explain report: {error}"))?;
                     report.publish().map_err(|error| eprintln!("{error}"))?;
                 } else {
-                    native::publish_unit(program.paths(), &destination, &unit, &RUNTIME)
+                    native::publish_unit(program.paths(), &destination, unit, &RUNTIME)
                         .map_err(|error| eprintln!("{error}"))?;
                 }
                 Ok(0)

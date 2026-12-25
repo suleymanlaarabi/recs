@@ -5,8 +5,6 @@ use crate::native::diagnostics::declaration;
 use crate::syntax::ast::DeclId;
 use std::collections::HashMap;
 
-pub(in crate::native::codegen) const ABI: &[u8] = b"profile-v4";
-
 pub(super) struct Plan<'a> {
     hir: &'a Hir,
     pub(super) caller: Option<DeclId>,

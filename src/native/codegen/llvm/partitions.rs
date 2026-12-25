@@ -1,98 +1,48 @@
-//! LLVM owns each module on one thread. Only serialized partitions cross threads.
+//! Compile the program together with its runtime. The bridge partitions the
+//! merged module and owns every LLVM handle it creates.
 use super::*;
-use llvm_sys::{
-    bit_reader::LLVMParseBitcodeInContext2, bit_writer::LLVMWriteBitcodeToMemoryBuffer,
-};
-use recs_llvm::{recs_split, recs_thin_object};
+use recs_llvm::{Bytes, recs_compile};
 use std::ffi::c_void;
+use std::path::Path;
 
-unsafe fn take(buffer: LLVMMemoryBufferRef) -> Vec<u8> {
+extern "C" fn collect(context: *mut c_void, data: *const c_char, size: usize) {
+    // The bridge calls back on the thread that owns the vector.
     unsafe {
-        let data = std::slice::from_raw_parts(
-            LLVMGetBufferStart(buffer).cast(),
-            LLVMGetBufferSize(buffer),
-        )
-        .to_vec();
-        LLVMDisposeMemoryBuffer(buffer);
-        data
-    }
-}
-
-extern "C" fn collect(module: LLVMModuleRef, context: *mut c_void) {
-    // SplitModule calls synchronously, with a temporary module in the original context.
-    unsafe {
-        let parts = &mut *context.cast::<Vec<Vec<u8>>>();
-        parts.push(take(LLVMWriteBitcodeToMemoryBuffer(module)));
+        let objects = &mut *context.cast::<Vec<Vec<u8>>>();
+        objects.push(std::slice::from_raw_parts(data.cast(), size).to_vec());
     }
 }
 
 impl Object {
-    fn code(self, opt: Optimization) -> Result<Vec<u8>> {
-        let thin = matches!(opt, Optimization::O3);
-        self.optimize(opt, thin)?;
-        if thin {
-            Ok(unsafe { take(recs_thin_object(self.module)) })
-        } else {
-            self.finish()
-        }
-    }
-
-    fn from_bitcode(bytes: &[u8], opt: Optimization) -> Result<Self> {
-        let mut o = Self::new(opt)?;
+    /// Compile a prepared module. Return one ELF object per partition. `remarks` is the path prefix of the
+    /// vectorization remarks.
+    pub(super) fn compile(
+        self,
+        opt: Optimization,
+        archives: &[&[u8]],
+        remarks: Option<&Path>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let archives: Vec<_> = archives.iter().map(|bytes| Bytes::new(bytes)).collect();
+        let level = match opt {
+            Optimization::O0 => 0,
+            Optimization::O1 => 1,
+            Optimization::O3 => 3,
+        };
+        let mut objects: Vec<Vec<u8>> = Vec::new();
         unsafe {
-            let buffer =
-                LLVMCreateMemoryBufferWithMemoryRange(bytes.as_ptr().cast(), bytes.len(), EMPTY, 0);
-            let mut module = null_mut();
-            let status = LLVMParseBitcodeInContext2(o.context, buffer, &mut module);
-            LLVMDisposeMemoryBuffer(buffer);
-            if status != 0 {
-                return Err("invalid LLVM partition".into());
-            }
-            LLVMDisposeModule(o.module);
-            o.module = module;
-        }
-        Ok(o)
-    }
-
-    pub(super) fn compile(self, opt: Optimization) -> Result<Vec<Vec<u8>>> {
-        let mut blocks = 0usize;
-        unsafe {
-            let mut f = LLVMGetFirstFunction(self.module);
-            while !f.is_null() {
-                blocks += LLVMCountBasicBlocks(f) as usize;
-                f = LLVMGetNextFunction(f);
-            }
-        }
-        // Amortize cloning and serialization, bound simultaneous optimizer memory.
-        let workers = (blocks / 2000)
-            .min(8)
-            .min(std::thread::available_parallelism().map_or(1, usize::from));
-        self.prepare(opt)?;
-        if workers < 2 {
-            return Ok(vec![self.code(opt)?]);
-        }
-        let mut parts: Vec<Vec<u8>> = Vec::with_capacity(workers);
-        unsafe {
-            recs_split(
+            let error = recs_compile(
                 self.module,
-                workers as u32,
+                archives.as_ptr(),
+                archives.len(),
+                level,
+                Bytes::new(remarks.map_or(&[], |path| path.as_os_str().as_encoded_bytes())),
                 collect,
-                (&raw mut parts).cast(),
+                (&raw mut objects).cast(),
             );
+            if !error.is_null() {
+                return Err(message(error));
+            }
         }
-        drop(self);
-        std::thread::scope(|scope| {
-            let jobs: Vec<_> = parts
-                .into_iter()
-                .map(|bytes| {
-                    scope.spawn(move || {
-                        let part = Self::from_bitcode(&bytes, opt)?;
-                        drop(bytes);
-                        part.code(opt)
-                    })
-                })
-                .collect();
-            jobs.into_iter().map(|job| job.join().unwrap()).collect()
-        })
+        Ok(objects)
     }
 }

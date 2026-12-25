@@ -26,7 +26,6 @@ impl Fixture {
         Command::new(env!("CARGO_BIN_EXE_recs"))
             .args(arguments)
             .current_dir(&self.0)
-            .env("XDG_CACHE_HOME", self.0.join("cache"))
             .output()
             .unwrap()
     }

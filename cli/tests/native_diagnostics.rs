@@ -273,11 +273,11 @@ fn pyramid_inlines_math_in_linked_code() {
             .next()
             .unwrap();
         assert!(pair.contains(r#""parallel_claims":0"#), "{pair}");
-        // LLVM can inline phySolve into SolvePhysics while retaining the
-        // substep loop in phyAdvance. Inspect the surviving solver code.
+        // LLVM can inline phySolve into phyRun, its only caller. Inspect the
+        // surviving solver code.
         let code = machine.split_once("],\"llvm\"").unwrap().0;
         assert!(
-            ["phySolve", "phyAdvance"].iter().any(|name| {
+            ["phySolve", "phyRun"].iter().any(|name| {
                 let key = format!(r#""declaration":"{name}"}},"symbol":""#);
                 let symbol = plan.split_once(&key).unwrap().1.split('"').next().unwrap();
                 code.contains(&format!(r#""symbol":"{symbol}""#))
@@ -874,34 +874,33 @@ system Show in Shutdown {
 }
 
 #[test]
-fn run_rebuilds_when_an_embedded_asset_changes() {
-    let path = std::env::temp_dir().join(format!("recs-run-assets-{}", std::process::id()));
+fn builds_are_reproducible_and_keep_no_cache() {
+    let path = std::env::temp_dir().join(format!("recs-rebuild-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scenes/plaza/characters");
-    let clip = fixture.0.join("motion.ranim");
+    // Mono 16-bit PCM at 48 kHz.
+    let clip = |sample: i16| {
+        let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(96_000u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data\x08\0\0\0");
+        wav.extend([sample; 4].iter().flat_map(|s| s.to_le_bytes()));
+        fs::write(fixture.0.join("tone.wav"), wav).unwrap();
+    };
     fs::write(
         fixture.0.join("game.ecs"),
-        "use engine;\nactor : Spatial { Animator: {clip: \"motion.ranim\"} }\n",
+        "use engine;\nsystem Start in Startup { emit PlaySound(\"tone.wav\"); }\n",
     )
     .unwrap();
-    let executables = || {
-        let entries = fs::read_dir(fixture.0.join("cache/recs")).unwrap();
-        let mut files: Vec<_> = entries
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|e| e == "run"))
-            .collect();
-        files.sort();
-        files
+    let build = || {
+        stdout(fixture.run(&["build", "game.ecs", "-o", "game"]));
+        fs::read(fixture.0.join("game")).unwrap()
     };
-    let run = || stdout(fixture.run(&["run", "game.ecs", "-O0", "--ticks", "1"]));
-    fs::copy(assets.join("idle.ranim"), &clip).unwrap();
-    run();
-    let first = executables();
-    assert_eq!(first.len(), 1);
-    run();
-    assert_eq!(executables(), first);
-    fs::copy(assets.join("walk.ranim"), &clip).unwrap();
-    run();
-    assert_eq!(executables().len(), 2);
+    clip(1);
+    let first = build();
+    assert!(first == build());
+    clip(2);
+    assert!(first != build());
+    stdout(fixture.run(&["run", "game.ecs", "--ticks", "1"]));
+    assert!(!fixture.0.join("cache").exists());
 }

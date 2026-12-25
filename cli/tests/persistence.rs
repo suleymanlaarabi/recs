@@ -27,7 +27,6 @@ impl Game {
         let out = Command::new(env!("CARGO_BIN_EXE_recs"))
             .current_dir(&self.0)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
-            .env("XDG_CACHE_HOME", self.0.join("cache"))
             .env("XDG_DATA_HOME", self.0.join("data"))
             .args([
                 "run",

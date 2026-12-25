@@ -1,13 +1,35 @@
 //! LLVM operations missing from its C API.
-use llvm_sys::prelude::{LLVMMemoryBufferRef, LLVMModuleRef};
-use std::ffi::c_void;
+use llvm_sys::prelude::LLVMModuleRef;
+use std::ffi::{c_char, c_void};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Bytes {
+    data: *const c_char,
+    size: usize,
+}
+
+impl Bytes {
+    /// The caller keeps `bytes` alive while the result is in use.
+    pub fn new(bytes: &[u8]) -> Self {
+        Self {
+            data: bytes.as_ptr().cast(),
+            size: bytes.len(),
+        }
+    }
+}
 
 unsafe extern "C" {
-    pub fn recs_split(
+    /// Merge the runtime archives into `module`, then optimize and emit it in
+    /// parallel. `collect` receives each object on the calling thread. The
+    /// result is null or an LLVM message.
+    pub fn recs_compile(
         module: LLVMModuleRef,
-        count: u32,
-        emit: extern "C" fn(LLVMModuleRef, *mut c_void),
+        archives: *const Bytes,
+        count: usize,
+        level: u32,
+        remarks: Bytes,
+        collect: extern "C" fn(*mut c_void, *const c_char, usize),
         context: *mut c_void,
-    );
-    pub fn recs_thin_object(module: LLVMModuleRef) -> LLVMMemoryBufferRef;
+    ) -> *mut c_char;
 }

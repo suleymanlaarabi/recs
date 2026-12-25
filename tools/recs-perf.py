@@ -206,7 +206,7 @@ on SaveFailed(e) {{ println(e.message); }}
             path.write_text(source)
             report = output / f"{name}.json"
             env = dict(os.environ, XDG_DATA_HOME=str(stage / "data"),
-                       XDG_CONFIG_HOME=str(stage / "config"), XDG_CACHE_HOME=str(stage / "cache"))
+                       XDG_CONFIG_HOME=str(stage / "config"))
             command = [compiler, "run", path, "-O3", "--profile", report, "--ticks", "600",
                        "--tick-period", "16ms"]
             start = time.monotonic()

@@ -16,7 +16,8 @@ fn main() {
     assert!(
         Command::new("clang++")
             .args(String::from_utf8_lossy(&flags.stdout).split_whitespace())
-            .args(["-fPIC", "-O2", "-c", "llvm.cpp", "-o"])
+            // The bridge reports LLVM errors through exceptions of its own.
+            .args(["-fexceptions", "-fPIC", "-O2", "-c", "llvm.cpp", "-o"])
             .arg(&bridge)
             .status()
             .unwrap()

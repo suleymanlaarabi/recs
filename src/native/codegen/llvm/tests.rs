@@ -6,6 +6,23 @@ pub(super) const RUNTIME: Runtime = Runtime {
     engine: recs_runtime::ENGINE,
 };
 
+fn executable(
+    source: &Source<'_>,
+    module: Verified<'_>,
+    catch_up: u32,
+    opt: Optimization,
+) -> std::result::Result<Unit, crate::native::CompileError> {
+    emit(
+        source,
+        module,
+        catch_up,
+        Artifact::Executable,
+        opt,
+        crate::native::Diagnostics::None,
+    )
+    .map_err(crate::native::CompileError::Defect)
+}
+
 fn run(text: &str, opt: Optimization) -> std::process::Output {
     run_args(text, opt, &["--ticks", "2"])
 }
@@ -91,28 +108,29 @@ pub(in crate::native) fn build_program(build: &Build<'_>, opt: Optimization) -> 
 
     let source = Source::new(FileId(0), "fixture.ecs", build.text).unwrap();
     TEST_HOOKS.set(build.hooks);
+    let stage = Stage::new(&std::env::temp_dir()).unwrap();
+    if build.fixture.is_empty() {
+        let unit = with_program(&source, build.catch_up, build.waves, |module, catch_up| {
+            executable(&source, module, catch_up, opt)
+        });
+        TEST_HOOKS.set(TestHooks::default());
+        let unit = unit.unwrap_or_else(|error| panic!("{error:?}"));
+        let path = unit.stage(&RUNTIME, &stage).unwrap().path;
+        return Program {
+            _stage: stage,
+            path,
+        };
+    }
     let bytes = with_program(&source, build.catch_up, build.waves, |module, catch_up| {
         lower(&source, module, catch_up, opt)
-            .and_then(|mut object| {
-                let engine = object.engine.take();
-                fixture_object(object).map(|bytes| (bytes, engine))
-            })
+            .and_then(fixture_object)
             .map_err(CompileError::Defect)
     });
     TEST_HOOKS.set(TestHooks::default());
-    let (bytes, engine) = bytes.unwrap_or_else(|error| panic!("{error:?}"));
+    let bytes = bytes.unwrap_or_else(|error| panic!("{error:?}"));
     assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
     assert_eq!(&bytes[16..20], &[1, 0, 62, 0]);
-    let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
-    let path = if build.fixture.is_empty() {
-        artifact::link_engine(
-            &stage,
-            &bytes,
-            artifact::Output::Executable,
-            engine.as_ref(),
-        )
-        .unwrap()
-    } else {
+    let path = {
         let dir = &stage.0;
         std::fs::write(dir.join("game.o"), &bytes).unwrap();
         std::fs::write(dir.join("librecs.a"), recs_runtime::CORE).unwrap();
@@ -385,7 +403,7 @@ fn inspection_and_standalone_relocatable() {
     })
     .unwrap();
     let stage = Stage::new(&std::env::temp_dir()).unwrap();
-    let object = unit.stage(&RUNTIME, &stage).unwrap();
+    let object = unit.stage(&RUNTIME, &stage).unwrap().path;
     let external = Stage::new(&std::env::temp_dir()).unwrap();
     fs::rename(object, external.0.join("program.o")).unwrap();
     drop(stage);
@@ -537,10 +555,17 @@ on enter Mode.C { println("enter C"); }
 #[test]
 fn link_diagnostic_preserves_lld_output() {
     let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
-    let error = artifact::link(&stage, b"\x7fELF", artifact::Output::Executable).unwrap_err();
+    let error = artifact::link(
+        &stage,
+        &[b"\x7fELF".to_vec()],
+        false,
+        artifact::Output::Executable,
+        &[],
+    )
+    .unwrap_err();
     let diagnostic = error.to_string();
     assert!(diagnostic.starts_with("error[N025]"), "{diagnostic}");
-    assert!(diagnostic.contains("game.o"), "{diagnostic}");
+    assert!(diagnostic.contains("game.0.o"), "{diagnostic}");
     assert!(!stage.0.join("game").exists());
 }
 
@@ -603,19 +628,16 @@ system Start in Startup {
 #[test]
 #[ignore = "requires SDL3 and the full scene"]
 fn port_soleil_virtual_window() {
-    use crate::native::{CompileError, with_program};
+    use crate::native::with_program;
     use crate::source::{FileId, Program};
     let program = Program::load(std::path::Path::new("scenes/port-soleil/main.ecs")).unwrap();
     let source = program.source(FileId(0));
-    let mut object = with_program(&source, None, None, |module, catch_up| {
-        lower(&source, module, catch_up, Optimization::O3).map_err(CompileError::Defect)
+    let unit = with_program(&source, None, None, |module, catch_up| {
+        executable(&source, module, catch_up, Optimization::O3)
     })
     .unwrap();
-    let engine = object.engine.take().unwrap();
-    let bytes = fixture_object(object).unwrap();
-    let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
-    let path =
-        artifact::link_engine(&stage, &bytes, artifact::Output::Executable, Some(&engine)).unwrap();
+    let stage = Stage::new(&std::env::temp_dir()).unwrap();
+    let path = unit.stage(&RUNTIME, &stage).unwrap().path;
     let status = std::process::Command::new(path)
         .args(["--ticks", "1500"])
         .status()

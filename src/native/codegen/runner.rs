@@ -1,12 +1,8 @@
 use super::Stage;
-use super::cache::{self, Cache};
 
 use super::{Artifact, BuildError, Optimization, Runtime, Unit};
 use crate::native::{CompileError, Diagnostics, compile_with_diagnostics};
 use crate::source::Source;
-use crate::syntax::ast::StringPart;
-use crate::syntax::{TokenKind, token_iter};
-use std::collections::HashSet;
 use std::ffi::{OsString, c_int, c_ulong};
 use std::io;
 use std::num::NonZeroU32;
@@ -102,28 +98,6 @@ pub enum RunError {
     Build(BuildError),
 }
 
-/// Append the path and content hash of every file named by a string literal.
-/// This runs before parsing, so it covers any literal that may name an asset.
-fn embedded_files(source: &Source<'_>, out: &mut Vec<u8>) {
-    let mut seen = HashSet::new();
-    for token in token_iter(source).filter(|token| token.kind == TokenKind::Text) {
-        let Some(text) = StringPart::Text(token.span(source.id())).text(source) else {
-            continue;
-        };
-        let base = source.path_at(token.start as usize).parent();
-        let path = base.unwrap_or(Path::new("")).join(&*text);
-        if !path.is_file() || !seen.insert(path.clone()) {
-            continue;
-        }
-        let name = path.as_os_str().as_encoded_bytes();
-        out.extend(name.len().to_le_bytes());
-        out.extend(name);
-        // An unreadable asset is reported by the compiler.
-        let content = std::fs::read(&path).unwrap_or_default();
-        out.extend(cache::key(&[&content]).as_bytes());
-    }
-}
-
 impl Runner {
     pub fn start(runtime: Runtime) -> Result<Self, BuildError> {
         Signals::block()
@@ -151,49 +125,6 @@ impl Runner {
         arguments: &[OsString],
         profile: Option<&Path>,
     ) -> Result<ExitStatus, RunError> {
-        let cache = Cache::open();
-        let compiler = cache::compiler();
-        let entry = cache
-            .as_ref()
-            .zip(compiler.as_deref())
-            .and_then(|(cache, tools)| {
-                let mut files = Vec::new();
-                if source.text().contains("persist") {
-                    let path = source.path_at(0);
-                    let game = crate::source::ImportResolver::new(path);
-                    files.extend(path.canonicalize().ok()?.as_os_str().as_encoded_bytes());
-                    files.push(0);
-                    files.extend(game.game_id().ok()?.unwrap_or_default().as_bytes());
-                }
-                for file in source.files {
-                    files.extend(file.start.to_le_bytes());
-                    files.extend(file.name.len().to_le_bytes());
-                    files.extend(file.name.as_bytes());
-                }
-                embedded_files(source, &mut files);
-                let name = cache::key(&[
-                    tools,
-                    optimization.flag().as_bytes(),
-                    if profile.is_some() {
-                        super::llvm::PROFILE_ABI
-                    } else {
-                        b""
-                    },
-                    &catch_up.map_or(0, NonZeroU32::get).to_le_bytes(),
-                    &waves.map_or(0, NonZeroU32::get).to_le_bytes(),
-                    source.name().as_bytes(),
-                    &files,
-                    source.text().as_bytes(),
-                ]) + ".run";
-                Some((cache, name))
-            });
-        if let Some((cache, name)) = &entry
-            && let Some(path) = cache.get(name)
-        {
-            return self
-                .execute(&path, arguments, profile)
-                .map_err(RunError::Build);
-        }
         let diagnostics = if profile.is_some() {
             Diagnostics::Profile
         } else {
@@ -208,27 +139,17 @@ impl Runner {
             diagnostics,
         )
         .map_err(RunError::Compile)?;
-        if let Some((cache, name)) = entry {
-            let stage = Stage::new(cache.directory()).map_err(|e| RunError::Build(e.into()))?;
-            let file = unit.stage(&self.runtime, &stage).map_err(RunError::Build)?;
-            let executable = cache
-                .insert(&name, &file)
-                .map_err(|e| RunError::Build(e.into()))?;
-            self.execute(&executable, arguments, profile)
-                .map_err(RunError::Build)
-        } else {
-            self.run_unit(&unit, arguments, profile)
-                .map_err(RunError::Build)
-        }
+        self.run_unit(unit, arguments, profile)
+            .map_err(RunError::Build)
     }
 
-    pub fn run(&self, unit: &Unit, arguments: &[OsString]) -> Result<ExitStatus, BuildError> {
+    pub fn run(&self, unit: Unit, arguments: &[OsString]) -> Result<ExitStatus, BuildError> {
         self.run_unit(unit, arguments, None)
     }
 
     fn run_unit(
         &self,
-        unit: &Unit,
+        unit: Unit,
         arguments: &[OsString],
         profile: Option<&Path>,
     ) -> Result<ExitStatus, BuildError> {
@@ -238,18 +159,8 @@ impl Runner {
                 "expected an executable unit",
             )));
         }
-        if let (Some(cache), Some(tools)) = (Cache::open(), cache::compiler()) {
-            let key = unit.cache_key(&tools);
-            let path = if let Some(path) = cache.get(&key) {
-                path
-            } else {
-                let stage = Stage::new(cache.directory())?;
-                cache.insert(&key, &unit.stage(&self.runtime, &stage)?)?
-            };
-            return self.execute(&path, arguments, profile);
-        }
         let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
-        let file = unit.stage(&self.runtime, &stage)?;
+        let file = unit.stage(&self.runtime, &stage)?.path;
         self.execute(&file, arguments, profile)
     }
 
