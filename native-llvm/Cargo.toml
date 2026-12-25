@@ -1,0 +1,11 @@
+[package]
+name = "recs-llvm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+llvm-sys = { version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }

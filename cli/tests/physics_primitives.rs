@@ -1,4 +1,4 @@
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::path::PathBuf;
@@ -653,7 +653,7 @@ system Draw after Fixed { println("{steps} {time.since(Fixed)}"); }
 /// Run a scene against the shared libraries. Rows are `name value...`.
 fn physique(name: &str, source: &str, ticks: &str) -> impl Fn(&str) -> Vec<f32> {
     let fixture = Fixture::new(name);
-    let libs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenes/libs");
+    let libs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scenes/libs");
     std::os::unix::fs::symlink(libs, fixture.0.join("libs")).unwrap();
     fixture.write(
         "recs.toml",

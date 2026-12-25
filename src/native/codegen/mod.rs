@@ -20,8 +20,8 @@ use stage::Stage;
 pub use delivery::{
     Artifact, BuildError, Optimization, Report, publish_explained_unit, publish_unit,
 };
-pub use llvm::Unit;
 pub(super) use llvm::emit;
+pub use llvm::{Runtime, Unit};
 
 pub use runner::{RunError, Runner};
 

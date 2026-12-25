@@ -70,14 +70,16 @@ pub fn publish_unit(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
     unit: &llvm::Unit,
+    runtime: &llvm::Runtime,
 ) -> Result<(), BuildError> {
-    publish(inputs, destination, unit, None).map(|_| ())
+    publish(inputs, destination, unit, runtime, None).map(|_| ())
 }
 
 pub fn publish_explained_unit(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
     unit: &llvm::Unit,
+    runtime: &llvm::Runtime,
 ) -> Result<String, BuildError> {
     let plan = unit.explanation().ok_or_else(|| {
         io::Error::new(
@@ -85,13 +87,14 @@ pub fn publish_explained_unit(
             "expected a unit with explain diagnostics",
         )
     })?;
-    Ok(publish(inputs, destination, unit, Some(plan))?.unwrap())
+    Ok(publish(inputs, destination, unit, runtime, Some(plan))?.unwrap())
 }
 
 fn publish(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
     unit: &llvm::Unit,
+    runtime: &llvm::Runtime,
     explain: Option<&str>,
 ) -> Result<Option<String>, BuildError> {
     let parent = destination
@@ -105,7 +108,7 @@ fn publish(
     };
     check()?;
     let stage = Stage::new(&parent.canonicalize()?)?;
-    let staged = unit.stage(&stage)?;
+    let staged = unit.stage(runtime, &stage)?;
     let explanation = explain
         .map(|plan| {
             let machine = if unit.inline.is_empty() {

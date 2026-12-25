@@ -1,4 +1,4 @@
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use std::{
     fs,

@@ -1,0 +1,16 @@
+[package]
+name = "recs-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "recs"
+path = "src/main.rs"
+
+[dependencies]
+# Also serves the allocations of LLVM.
+mimalloc = { version = "3.7.3", features = ["override"] }
+recs = { path = ".." }
+recs-runtime = { path = "../native-runtime" }
+serde_json = "1"

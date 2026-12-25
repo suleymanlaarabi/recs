@@ -471,7 +471,7 @@ fn lower(
 }
 
 use super::{Artifact, BuildError, Stage};
-pub use artifact::LinkError;
+pub use artifact::{LinkError, Runtime};
 
 /// The program object and the exact runtime requirements for this build.
 pub struct Unit {
@@ -567,6 +567,7 @@ impl Unit {
     }
     pub(super) fn stage(
         &self,
+        runtime: &Runtime,
         stage: &Stage,
     ) -> std::result::Result<std::path::PathBuf, BuildError> {
         let output = match self.artifact {
@@ -582,6 +583,7 @@ impl Unit {
             data.stage(&stage.0.join("game.data.o"))?;
         }
         artifact::link_objects(
+            runtime,
             stage,
             &self.objects,
             self.data.is_some(),

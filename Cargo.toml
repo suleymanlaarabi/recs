@@ -5,21 +5,26 @@ edition = "2024"
 
 
 [workspace]
-members = ["lsp"]
+members = ["cli", "lsp"]
+default-members = [".", "cli"]
 exclude = ["editors/zed"]
 
-[[bin]]
-name = "recs"
-path = "src/main.rs"
-required-features = ["native"]
+# Rebuild only what an edit touches. ThinLTO stays on for compiler speed.
+[profile.release]
+incremental = true
 
 [features]
 default = ["native"]
-native = ["dep:object", "dep:llvm-sys", "dep:recs-runtime", "dep:serde_json"]
+native = ["dep:object", "dep:llvm-sys", "dep:recs-llvm", "dep:serde_json"]
 
 [dependencies]
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 object = { version = "0.37.3", optional = true, default-features = false, features = ["write_std", "read_core", "elf"] }
 llvm-sys = { optional = true, version = "231.0.6", features = ["force-dynamic", "strict-versioning"] }
-recs-runtime = { optional = true, path = "native-runtime" }
+recs-llvm = { optional = true, path = "native-llvm" }
 serde_json = { version = "1", optional = true }
+
+# Tests link programs. The library itself never depends on the C runtime, so
+# editing the runtime leaves the compiler crate untouched.
+[dev-dependencies]
+recs-runtime = { path = "native-runtime" }

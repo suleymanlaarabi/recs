@@ -43,6 +43,16 @@ impl fmt::Display for LinkError {
     }
 }
 
+/// Precompiled archives linked into generated programs.
+#[derive(Clone, Copy)]
+pub struct Runtime {
+    pub core: &'static [u8],
+    /// Empty when the system libraries were missing.
+    pub audio: &'static [u8],
+    /// Indexed by variant. Missing system libraries leave a variant empty.
+    pub engine: [&'static [u8]; 8],
+}
+
 pub(super) enum Output {
     Executable,
     Relocatable,
@@ -60,7 +70,16 @@ pub(super) fn link_engine(
     output: Output,
     engine: Option<&super::engine::EngineLink>,
 ) -> Result<PathBuf, LinkError> {
-    link_objects(stage, &[bytes], false, output, engine, false, false)
+    link_objects(
+        &super::tests::RUNTIME,
+        stage,
+        &[bytes],
+        false,
+        output,
+        engine,
+        false,
+        false,
+    )
 }
 
 fn archive(
@@ -132,7 +151,9 @@ fn libraries(
     Ok(flags(&result.stdout))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn link_objects(
+    runtime: &Runtime,
     stage: &Stage,
     objects: &[impl AsRef<[u8]>],
     data: bool,
@@ -208,13 +229,13 @@ pub(super) fn link_objects(
         packages.push("sdl3 >= 3.2");
     }
     if audio {
-        if recs_runtime::AUDIO.is_empty() {
+        if runtime.audio.is_empty() {
             return Err(LinkError::Engine(packages.join(" ")));
         }
         archive(
             stage,
             "libaudio.a",
-            recs_runtime::AUDIO,
+            runtime.audio,
             cache.as_ref(),
             &identity,
         )
@@ -231,7 +252,7 @@ pub(super) fn link_objects(
                 "gio-2.0",
             ]);
         }
-        let bytes = recs_runtime::ENGINE[engine.variant];
+        let bytes = runtime.engine[engine.variant];
         if bytes.is_empty() {
             return Err(LinkError::Engine(packages.join(" ")));
         }
@@ -242,14 +263,8 @@ pub(super) fn link_objects(
     if !packages.is_empty() && matches!(output, Output::Executable) {
         command.args(libraries(&packages, cache.as_ref(), &identity)?);
     }
-    archive(
-        stage,
-        "librecs.a",
-        recs_runtime::CORE,
-        cache.as_ref(),
-        &identity,
-    )
-    .map_err(LinkError::Stage)?;
+    archive(stage, "librecs.a", runtime.core, cache.as_ref(), &identity)
+        .map_err(LinkError::Stage)?;
     command.arg("librecs.a");
     if matches!(output, Output::Executable) {
         command.arg("-lm");

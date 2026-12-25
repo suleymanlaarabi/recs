@@ -1,4 +1,4 @@
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::path::PathBuf;
@@ -192,7 +192,7 @@ fn persistent_contacts_survive_sleep_and_row_changes_until_separation() {
     let fixture = Fixture(path);
     fs::create_dir(fixture.0.join("game")).unwrap();
     std::os::unix::fs::symlink(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../scenes/libs"),
         fixture.0.join("libs"),
     )
     .unwrap();
@@ -249,7 +249,7 @@ fn pyramid_inlines_math_in_linked_code() {
     let path = std::env::temp_dir().join(format!("recs-inlining-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
-    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/pyramid/main.ecs");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../scenes/pyramid/main.ecs");
     for level in ["-O0", "-O1", "-O3"] {
         stdout(fixture.run(&[
             "build",
@@ -410,7 +410,7 @@ fn sliding_box_refreshes_corner_offsets_and_depth() {
     let fixture = Fixture(path);
     fs::create_dir(fixture.0.join("game")).unwrap();
     std::os::unix::fs::symlink(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../scenes/libs"),
         fixture.0.join("libs"),
     )
     .unwrap();
@@ -454,7 +454,7 @@ fn pivoting_box_reclips_before_the_opposite_corners_sink() {
     let fixture = Fixture(path);
     fs::create_dir(fixture.0.join("game")).unwrap();
     std::os::unix::fs::symlink(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../scenes/libs"),
         fixture.0.join("libs"),
     )
     .unwrap();
@@ -499,7 +499,7 @@ fn physics_fixture(name: &str) -> Fixture {
     let fixture = Fixture(path);
     fs::create_dir(fixture.0.join("game")).unwrap();
     std::os::unix::fs::symlink(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/libs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../scenes/libs"),
         fixture.0.join("libs"),
     )
     .unwrap();
@@ -878,7 +878,7 @@ fn run_rebuilds_when_an_embedded_asset_changes() {
     let path = std::env::temp_dir().join(format!("recs-run-assets-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenes/plaza/characters");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scenes/plaza/characters");
     let clip = fixture.0.join("motion.ranim");
     fs::write(
         fixture.0.join("game.ecs"),

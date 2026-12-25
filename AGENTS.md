@@ -10,7 +10,8 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 | `src/ir.rs`, `src/ir/` | Typed HIR and verifier |
 | `src/native/` | Lowering, storage and binding plans |
 | `src/native/codegen/`, `src/native/runtime/` | LLVM emission, precompiled runtime and shaders |
-| `src/main.rs` | CLI: `recs check`, `recs build`, `recs run` |
+| `cli/` | CLI (`recs check`, `recs build`, `recs run`) and its end-to-end tests. Embeds the runtime archives |
+| `native-runtime/`, `native-llvm/` | Build of the embedded C runtime, C++ bridge to LLVM |
 | `lsp/`, `editors/` | Language server, Tree-sitter grammar and Zed extension |
 | `examples/`, `scenes/port-soleil/` | Small programs and the demo scene |
 | `docs/rfc.md` | Language specification |

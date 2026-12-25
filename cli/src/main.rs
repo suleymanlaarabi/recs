@@ -13,6 +13,14 @@ use recs::{lower_compact, parse_compact};
 
 const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH]";
 const FILE: FileId = FileId(0);
+const RUNTIME: native::Runtime = native::Runtime {
+    core: recs_runtime::CORE,
+    audio: recs_runtime::AUDIO,
+    engine: recs_runtime::ENGINE,
+};
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     if let Some(result) = persist_cli::dispatch() {
@@ -156,7 +164,7 @@ fn positive_limit(value: OsString) -> Option<NonZeroU32> {
 
 fn compile(path: OsString, action: Action) -> Result<u8, ()> {
     let runner = matches!(action, Action::Build { run: Some(_), .. })
-        .then(native::Runner::start)
+        .then(|| native::Runner::start(RUNTIME))
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
     let program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
@@ -228,14 +236,18 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                 )
                 .map_err(diagnostic)?;
                 if let Some(report) = report {
-                    let explanation =
-                        native::publish_explained_unit(program.paths(), &destination, &unit)
-                            .map_err(|error| eprintln!("{error}"))?;
+                    let explanation = native::publish_explained_unit(
+                        program.paths(),
+                        &destination,
+                        &unit,
+                        &RUNTIME,
+                    )
+                    .map_err(|error| eprintln!("{error}"))?;
                     std::fs::write(report.path(), explanation)
                         .map_err(|error| eprintln!("cannot write explain report: {error}"))?;
                     report.publish().map_err(|error| eprintln!("{error}"))?;
                 } else {
-                    native::publish_unit(program.paths(), &destination, &unit)
+                    native::publish_unit(program.paths(), &destination, &unit, &RUNTIME)
                         .map_err(|error| eprintln!("{error}"))?;
                 }
                 Ok(0)

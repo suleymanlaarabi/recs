@@ -3,17 +3,8 @@ use super::*;
 use llvm_sys::{
     bit_reader::LLVMParseBitcodeInContext2, bit_writer::LLVMWriteBitcodeToMemoryBuffer,
 };
+use recs_llvm::{recs_split, recs_thin_object};
 use std::ffi::c_void;
-
-unsafe extern "C" {
-    fn recs_split(
-        module: LLVMModuleRef,
-        count: u32,
-        emit: extern "C" fn(LLVMModuleRef, *mut c_void),
-        context: *mut c_void,
-    );
-    fn recs_thin_object(module: LLVMModuleRef) -> LLVMMemoryBufferRef;
-}
 
 unsafe fn take(buffer: LLVMMemoryBufferRef) -> Vec<u8> {
     unsafe {

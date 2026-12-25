@@ -7,7 +7,7 @@ Start with the command, error, or behavior in the request. Find its entry point 
 | Area | Where to start | Check that matches the change |
 | --- | --- | --- |
 | Parser, semantic analysis, HIR | `src/syntax/`, `src/semantic/`, `src/ir/` | Run an existing Rust test with `cargo test -p recs --lib <test_name>` or run `recs check` on a small ECS program that exercises the changed rule. Use the current compiler build. |
-| Native lowering, runtime, physics | `src/native/`, `scenes/libs/physique/`, `tests/` | Run an existing case with `cargo test -p recs --test native_diagnostics <test_name>` or `cargo test -p recs --test physics_primitives <test_name>`. For a behavior change that only appears in a scene, run that scene. |
+| Native lowering, runtime, physics | `src/native/`, `scenes/libs/physique/`, `cli/tests/` | Run an existing case with `cargo test -p recs-cli --test native_diagnostics <test_name>` or `cargo test -p recs-cli --test physics_primitives <test_name>`. For a behavior change that only appears in a scene, run that scene. |
 | LSP and editor support | `lsp/src/`, `lsp/tests/`, `editors/` | Run the relevant request or session test with `cargo test -p recs-lsp <test_name>`. Check grammar rules, snippets and highlighting in the affected editor when an LSP test cannot cover them. |
 | Scenes and rendering | Affected scene, prefab or rendering system | Run `python3 tools/recs-surfaces.py <file>` after geometry changes. Use `recs check <file>` for language errors, a headless run for simulation behavior or the normal windowed entry point for visual and input changes. Measure frame intervals with rendering when FPS is the requested outcome. |
 

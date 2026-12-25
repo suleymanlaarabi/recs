@@ -1,7 +1,7 @@
 use super::Stage;
 use super::cache::{self, Cache};
 
-use super::{Artifact, BuildError, Optimization, Unit};
+use super::{Artifact, BuildError, Optimization, Runtime, Unit};
 use crate::native::{CompileError, Diagnostics, compile_with_diagnostics};
 use crate::source::Source;
 use crate::syntax::ast::StringPart;
@@ -91,7 +91,10 @@ impl Drop for Signals {
 
 /// Signal forwarding for the single-threaded run CLI. Create it before reading
 /// the source so pending requests survive compilation.
-pub struct Runner(Signals);
+pub struct Runner {
+    signals: Signals,
+    runtime: Runtime,
+}
 
 #[derive(Debug)]
 pub enum RunError {
@@ -122,8 +125,10 @@ fn embedded_files(source: &Source<'_>, out: &mut Vec<u8>) {
 }
 
 impl Runner {
-    pub fn start() -> Result<Self, BuildError> {
-        Signals::block().map(Self).map_err(BuildError::Run)
+    pub fn start(runtime: Runtime) -> Result<Self, BuildError> {
+        Signals::block()
+            .map(|signals| Self { signals, runtime })
+            .map_err(BuildError::Run)
     }
 
     pub fn run_source(
@@ -205,7 +210,7 @@ impl Runner {
         .map_err(RunError::Compile)?;
         if let Some((cache, name)) = entry {
             let stage = Stage::new(cache.directory()).map_err(|e| RunError::Build(e.into()))?;
-            let file = unit.stage(&stage).map_err(RunError::Build)?;
+            let file = unit.stage(&self.runtime, &stage).map_err(RunError::Build)?;
             let executable = cache
                 .insert(&name, &file)
                 .map_err(|e| RunError::Build(e.into()))?;
@@ -239,12 +244,12 @@ impl Runner {
                 path
             } else {
                 let stage = Stage::new(cache.directory())?;
-                cache.insert(&key, &unit.stage(&stage)?)?
+                cache.insert(&key, &unit.stage(&self.runtime, &stage)?)?
             };
             return self.execute(&path, arguments, profile);
         }
         let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
-        let file = unit.stage(&stage)?;
+        let file = unit.stage(&self.runtime, &stage)?;
         self.execute(&file, arguments, profile)
     }
 
@@ -268,7 +273,7 @@ impl Runner {
             if let Some(status) = child.try_wait().map_err(BuildError::Run)? {
                 return Ok(status);
             }
-            let signal = self.0.wait().map_err(BuildError::Run)?;
+            let signal = self.signals.wait().map_err(BuildError::Run)?;
             if signal != SIGCHLD && !forwarded {
                 // The child cannot be reaped by anyone else, so its PID is stable.
                 unsafe { kill(child.id() as c_int, signal) };

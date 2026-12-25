@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) const RUNTIME: Runtime = Runtime {
+    core: recs_runtime::CORE,
+    audio: recs_runtime::AUDIO,
+    engine: recs_runtime::ENGINE,
+};
+
 fn run(text: &str, opt: Optimization) -> std::process::Output {
     run_args(text, opt, &["--ticks", "2"])
 }
@@ -379,7 +385,7 @@ fn inspection_and_standalone_relocatable() {
     })
     .unwrap();
     let stage = Stage::new(&std::env::temp_dir()).unwrap();
-    let object = unit.stage(&stage).unwrap();
+    let object = unit.stage(&RUNTIME, &stage).unwrap();
     let external = Stage::new(&std::env::temp_dir()).unwrap();
     fs::rename(object, external.0.join("program.o")).unwrap();
     drop(stage);

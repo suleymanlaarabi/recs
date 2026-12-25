@@ -26,8 +26,8 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Artifact, BuildError, Optimization, Report, RunError, Runner, Unit, publish_explained_unit,
-    publish_unit,
+    Artifact, BuildError, Optimization, Report, RunError, Runner, Runtime, Unit,
+    publish_explained_unit, publish_unit,
 };
 
 use crate::{
