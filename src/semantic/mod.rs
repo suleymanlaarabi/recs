@@ -1226,6 +1226,14 @@ impl Checker<'_, '_> {
             if let Some(name) = decl_name(node.kind) {
                 self.hir.declarations[id.index()].name = Some(name.span);
                 let builtin = ast.spelling(self.source, name.symbol).unwrap();
+                if self.source.text().get(name.span.range()) != Some(builtin) {
+                    let track = ast.tweens.iter().find(|tween| tween.tick == id);
+                    let name = track.map_or(builtin.into(), |tween| {
+                        let path = tween.path.iter().filter_map(|&s| ast.spelling(self.source, s));
+                        format!("animate {}", path.collect::<Vec<_>>().join("."))
+                    });
+                    self.hir.library_names.insert(id.index(), name.into());
+                }
                 if self.ast.engine.is_some()
                     && id.index() < self.ast.engine_start
                     && builtin.starts_with("__engine_")

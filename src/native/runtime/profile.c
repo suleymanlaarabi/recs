@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #define API __attribute__((visibility("hidden")))
@@ -19,6 +20,8 @@ typedef struct {
 
 typedef struct {
     uint64_t start, children;
+    // Time spent by the probes nested in this sample.
+    uint64_t probes;
     uint32_t series;
 } sample;
 
@@ -32,6 +35,8 @@ static unsigned stage, frame_count;
 static _Thread_local unsigned depth, suppressed;
 static _Thread_local sample stack[STACK_LIMIT];
 static uint64_t metrics[STAGES][METRICS];
+// Cost of an empty sample, as seen by itself and by its caller.
+static uint64_t probe_inside, probe_outside;
 
 static uint64_t add(uint64_t a, uint64_t b)
 {
@@ -58,12 +63,15 @@ static uint64_t now(void)
     return add((uint64_t)value.tv_sec * UINT64_C(1000000000), (uint64_t)value.tv_nsec);
 }
 
+static void calibrate(void);
+
 API void recs_profile_bind(const char *const *names, void *counts, void *work, uint32_t len)
 {
     labels = names;
     histograms = counts;
     series_metrics = work;
     series_count = len;
+    if (len) calibrate();
 }
 
 API void recs_profile_next_frame(void)
@@ -139,11 +147,37 @@ API void recs_profile_end(void)
     }
     const uint64_t end = now();
     const sample current = stack[--depth];
-    const uint64_t elapsed = end - current.start;
+    const uint64_t raw = end - current.start, cost = add(current.probes, probe_inside);
+    const uint64_t elapsed = raw > cost ? raw - cost : 0;
     const uint64_t exclusive = elapsed > current.children ? elapsed - current.children : 0;
-    if (depth) stack[depth - 1].children = add(stack[depth - 1].children, elapsed);
+    if (depth) {
+        sample *caller = &stack[depth - 1];
+        caller->children = add(caller->children, elapsed);
+        caller->probes = add(caller->probes, add(current.probes, probe_outside));
+    }
     record(distribution(current.series, 0), elapsed);
     record(distribution(current.series, 1), exclusive);
+}
+
+// Keep the fastest batch, so an interruption cannot inflate the correction.
+static void calibrate(void)
+{
+    enum { BATCHES = 64, SAMPLES = 256 };
+    uint64_t inside = UINT64_MAX, outside = UINT64_MAX;
+    for (unsigned i = 0; i < BATCHES; ++i) {
+        memset(histograms, 0, 2 * sizeof(*histograms));
+        const uint64_t start = now();
+        for (unsigned j = 0; j < SAMPLES; ++j) {
+            recs_profile_begin(0);
+            recs_profile_end();
+        }
+        const uint64_t total = now() - start;
+        if (total < outside) outside = total;
+        if (histograms->total < inside) inside = histograms->total;
+    }
+    memset(histograms, 0, 2 * sizeof(*histograms));
+    probe_inside = inside / SAMPLES;
+    probe_outside = outside / SAMPLES;
 }
 
 API void recs_profile_add(uint32_t metric, uint64_t count)

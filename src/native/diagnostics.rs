@@ -68,7 +68,10 @@ pub(super) fn site(source: &Source<'_>, span: Span) -> String {
 pub(super) fn declaration(source: &Source<'_>, hir: &Hir, id: DeclId) -> String {
     let decl = &hir.declarations[id.index()];
     let span = decl.name.unwrap_or(hir.declaration_info[id.index()].span);
-    let name = decl.name.map_or("", |name| &source.text()[name.range()]);
+    let name = match hir.library_names.get(&id.index()) {
+        Some(name) => name,
+        None => decl.name.map_or("", |name| &source.text()[name.range()]),
+    };
     let position = site(source, span);
     format!(r#"{{{position},"declaration":{}}}"#, quote(name))
 }

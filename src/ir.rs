@@ -645,6 +645,8 @@ pub struct Hir {
     pub constants: Vec<Constant>,
     pub constant_fields: Vec<ConstantId>,
     pub declaration_info: Vec<Node<DeclarationKind>>,
+    /// Names of the declarations that the engine libraries add to the program.
+    pub library_names: std::collections::BTreeMap<usize, Box<str>>,
     pub variants: Vec<Span>,
     /// Variant spellings, parallel to `variants`; formatting an enum prints them.
     pub variant_names: Vec<Box<str>>,

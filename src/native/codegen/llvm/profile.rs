@@ -19,6 +19,12 @@ impl<'a> Plan<'a> {
             indices: HashMap::new(),
         }
     }
+
+    /// Whether calls to `id` have their own series. Small library functions
+    /// run once per row, so a clock around them would dominate the report.
+    pub fn samples(&self, id: DeclId) -> bool {
+        !self.hir.library_names.contains_key(&id.index())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

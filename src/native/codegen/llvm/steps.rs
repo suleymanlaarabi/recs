@@ -314,8 +314,8 @@ impl Gen<'_> {
             self.loan_argument(&mut values, site, param);
         }
         let name = format!("f{}", func.index());
-        let sample =
-            self.profile.is_some() && !self.module.functions[func.index()].as_ref().unwrap().inline;
+        let sample = self.profile.as_ref().is_some_and(|p| p.samples(func))
+            && !self.module.functions[func.index()].as_ref().unwrap().inline;
         if sample {
             let caller = self.profile.as_ref().and_then(|p| p.caller);
             self.profile_begin(super::profile::Series::Function(func, span, caller));

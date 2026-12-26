@@ -23,7 +23,8 @@ enum {
     LIMIT = 16,
     OPEN = 16,
     GENERATION = 32,
-    SPIN_ITERS = 2048,
+    // A few microseconds. Longer waits cost more CPU than a wakeup saves.
+    SPIN_ITERS = 128,
     LANES = 2,
 };
 
@@ -54,6 +55,7 @@ static _Thread_local unsigned lane; // one plus the index, zero before the first
 
 // Every posted job advances the epoch workers sleep on.
 static _Alignas(64) _Atomic uint32_t epoch;
+// One bit per sleeping worker. A job wakes its own participants only.
 static _Atomic uint32_t workers_sleeping;
 static _Thread_local bool in_worker;
 
@@ -62,6 +64,16 @@ static inline void cpu_pause(void)
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
 #endif
+}
+
+static inline void futex_wait_as(_Atomic uint32_t *addr, uint32_t expected, uint32_t self)
+{
+    syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAIT_BITSET_PRIVATE, expected, NULL, NULL, self);
+}
+
+static inline void futex_wake_each(_Atomic uint32_t *addr, uint32_t workers)
+{
+    syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAKE_BITSET_PRIVATE, INT_MAX, NULL, NULL, workers);
 }
 
 static inline void futex_wait(_Atomic uint32_t *addr, uint32_t expected)
@@ -108,10 +120,13 @@ static void *worker_main(void *arg)
 {
     unsigned id = (unsigned)(uintptr_t)arg;
     uint32_t seen = 0, served[LANES] = {0};
+    const uint32_t self = UINT32_C(1) << id;
+    bool worked = false;
     in_worker = true;
     for (;;) {
         uint32_t cur = atomic_load_explicit(&epoch, memory_order_acquire);
-        if (cur == seen) {
+        // Another job usually follows the one this worker just finished.
+        if (cur == seen && worked) {
             for (unsigned s = 0; s < SPIN_ITERS; ++s) {
                 cpu_pause();
                 cur = atomic_load_explicit(&epoch, memory_order_acquire);
@@ -120,20 +135,23 @@ static void *worker_main(void *arg)
             }
         }
         while (cur == seen) {
-            atomic_fetch_add_explicit(&workers_sleeping, 1, memory_order_seq_cst);
+            atomic_fetch_or_explicit(&workers_sleeping, self, memory_order_seq_cst);
             cur = atomic_load_explicit(&epoch, memory_order_acquire);
             if (cur == seen)
-                futex_wait(&epoch, seen);
-            atomic_fetch_sub_explicit(&workers_sleeping, 1, memory_order_relaxed);
+                futex_wait_as(&epoch, seen, self);
+            atomic_fetch_and_explicit(&workers_sleeping, ~self, memory_order_relaxed);
             cur = atomic_load_explicit(&epoch, memory_order_acquire);
         }
         seen = cur;
+        worked = false;
         for (unsigned i = 0; i < LANES; ++i) {
             uint32_t posted = atomic_load_explicit(&jobs[i].posted, memory_order_acquire);
             if (posted == served[i]) continue;
             served[i] = posted;
-            if (id < (posted & (GENERATION - 1)))
+            if (id < (posted & (GENERATION - 1))) {
                 join_job(&jobs[i], posted);
+                worked = true;
+            }
         }
     }
 }
@@ -261,8 +279,10 @@ void recs_parallel_range(
     atomic_store_explicit(&job->posted, generation | parts, memory_order_release);
     atomic_fetch_add_explicit(&epoch, 1, memory_order_seq_cst);
     atomic_thread_fence(memory_order_seq_cst);
-    if (atomic_load_explicit(&workers_sleeping, memory_order_relaxed) > 0)
-        futex_wake(&epoch, INT_MAX);
+    const uint32_t asleep = atomic_load_explicit(&workers_sleeping, memory_order_relaxed)
+        & ((UINT32_C(1) << parts) - 1);
+    if (asleep)
+        futex_wake_each(&epoch, asleep);
 
     in_worker = true;
     run_chunks(job);

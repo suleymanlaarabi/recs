@@ -112,6 +112,24 @@ on Burst(e) as Second after First { println("second {e.value}"); }
 }
 
 #[test]
+fn profiles_name_library_systems() {
+    let path = std::env::temp_dir().join(format!("recs-profile-names-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    fs::write(
+        fixture.0.join("game.ecs"),
+        r#"use engine;
+ball { Transform3d {} }
+"#,
+    )
+    .unwrap();
+    let run = ["run", "game.ecs", "--ticks", "3", "--profile", "profile.json"];
+    stdout(fixture.run(&run));
+    let report = fixture.read("profile.json");
+    assert!(report.contains(r#""declaration":"__engine_billboards""#), "{report}");
+}
+
+#[test]
 fn profiles_dense_and_sparse_scans() {
     use std::fmt::Write;
 
