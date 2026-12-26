@@ -99,10 +99,10 @@ const fn kit_color(i: u32) -> Color {
 }
 const fn teammate(i: u32) -> Look {
     let face = PEOPLE[(i*7)%20];
-    return Look {face.skin,face.hair,kit_color(i),#253653,#fff8d8,Outfit.Sailor,0.93,0.94,1.5,face.model};
+    return Look {face.skin,face.hair,kit_color(i),#253653,#fff8d8,Outfit.Sailor,0.93,0.94,1.5};
 }
 
-prefab Supporter(const look: Look, pitch: entity) : Seated(look: look, act: Gait.Cheer) {
+prefab Supporter(const look: Look, pitch: entity) : Seated(look: look) {
     rotation: {0,180deg,0}
     scale: 0.93
     Sleeves(look: look) {

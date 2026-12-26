@@ -2,25 +2,18 @@ use "./residents.ecs";
 
 // Seat coordinates are the top of the cushion. Fixed legs and a shared
 // shoulder pivot keep seated crowds out of the walking and skeleton queries.
-prefab Seated(const look: Look, const act: Gait = Gait.Sit) : Spatial {
-    AvatarBody(model: look.model, seed: look.pace*3, act: act) { position: {0,-0.655,0} }
-    Spatial {
-        BlockBody
-        Visible
-        Cube { position: {0,0.33,0} scale: {0.41,0.52,0.28} color: look.top }
-        Cube { position: {0,0.57,0} scale: {0.25,0.08,0.29} color: look.accent }
-        Face(look: look) { position: {0,0.59,0.02} }
-        for side in [-1,1] {
-            Cube { position: {side*0.11,0.09,0.12} scale: {0.19,0.18,0.5} color: look.trousers }
-            Cube { position: {side*0.11,-0.1,0.32} scale: {0.16,0.39,0.17} color: look.trousers }
-            Cube { position: {side*0.11,-0.31,0.38} scale: {0.18,0.12,0.27} color: #2a3244 }
-        }
+prefab Seated(const look: Look) : Spatial {
+    Cube { position: {0,0.33,0} scale: {0.41,0.52,0.28} color: look.top }
+    Cube { position: {0,0.57,0} scale: {0.25,0.08,0.29} color: look.accent }
+    Face(look: look) { position: {0,0.59,0.02} }
+    for side in [-1,1] {
+        Cube { position: {side*0.11,0.09,0.12} scale: {0.19,0.18,0.5} color: look.trousers }
+        Cube { position: {side*0.11,-0.1,0.32} scale: {0.16,0.39,0.17} color: look.trousers }
+        Cube { position: {side*0.11,-0.31,0.38} scale: {0.18,0.12,0.27} color: #2a3244 }
     }
 }
 
 prefab Sleeves(const look: Look) : Spatial {
-    BlockBody
-    Visible
     position: {0,0.5,0}
     for side in [-1,1] {
         Cube { position: {side*0.25,-0.088,0} scale: {0.136,0.29,0.16} color: look.top }
@@ -29,7 +22,7 @@ prefab Sleeves(const look: Look) : Spatial {
     }
 }
 
-prefab Diner(const look: Look) : Seated(look: look, act: Gait.Eat) {
+prefab Diner(const look: Look) : Seated(look: look) {
     Signal
     Cycle: {5*look.pace,look.height*21}
     Sleeves(look: look) {
@@ -54,8 +47,8 @@ prefab Swing(const look: Look, period: f32, delay: f32) : Spatial {
             position: {0,-2.085,0.06}
             scale: 0.81
             for side in [-1,1] {
-                Cube { BlockBody Visible position: {side*0.31,0.43,0.04} rotation: {0,0,side*46deg} scale: {0.12,0.29,0.15} color: look.top }
-                Cube { BlockBody Visible position: {side*0.41,0.47,0.08} scale: {0.11,0.31,0.12} color: look.skin }
+                Cube { position: {side*0.31,0.43,0.04} rotation: {0,0,side*46deg} scale: {0.12,0.29,0.15} color: look.top }
+                Cube { position: {side*0.41,0.47,0.08} scale: {0.11,0.31,0.12} color: look.skin }
             }
         }
     }

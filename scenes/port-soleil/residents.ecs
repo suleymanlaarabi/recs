@@ -48,8 +48,8 @@ prefab MarketCrowd(const n: u32, const offset: u32, const route: WalkRoute, stal
         Person(look: PEOPLE[(i as u32*3+offset)%20]) {
             position: {i*6-6,0,stalls-1.51}
             Merchant: {i}
-            Cube { BlockBody Visible position: {0,0.93,0.145} scale: {0.354,0.47,0.032} color: #fff3dc }
-            Cube { BlockBody Visible position: {0,0.91,0.168} scale: {0.211,0.113,0.024} color: #287c7a }
+            Cube { position: {0,0.93,0.145} scale: {0.354,0.47,0.032} color: #fff3dc }
+            Cube { position: {0,0.91,0.168} scale: {0.211,0.113,0.024} color: #287c7a }
         }
     }
 }

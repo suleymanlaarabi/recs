@@ -75,27 +75,7 @@ system PlacePedestrians when pedestrians_enabled after WalkCity {
     }
 }
 
-system ActPedestrians in Act when avatars_shown before PlayMotions {
-    for &mut a: Actor, g: Gesture, h: ?Hooper {
-        a.act = if g.pushing { Gait.Carry }
-                else if g.sit > 0.5 { Gait.Sit }
-                else if g.kick > 0.05 { Gait.Kick }
-                else if g.wave > 0.2 { Gait.Wave }
-                else if g.reach > 0.2 { Gait.Reach }
-                else { Gait.Move };
-        if let play = h {
-            if max(play.shoot,play.block) > 0.15 { a.act = Gait.Shoot; }
-            else if play.control > 0.5 { a.act = Gait.Dribble; }
-        }
-    }
-}
-
-// Joints rest while the avatars are shown. Sample every figure on the way back.
-system WakeJoints when changed avatars_shown after SwapPeople before PlacePedestrians {
-    for &mut g: Gesture { g.last_sit = -1; }
-}
-
-system PosePedestrians in Animate when !avatars_shown {
+system PosePedestrians in Animate {
     let t = (time.elapsed.seconds()%3600) as f32;
     for b, &mut p, g, actor in Bones {
         if !g.refresh { continue; }

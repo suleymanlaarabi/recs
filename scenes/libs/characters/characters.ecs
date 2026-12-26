@@ -1,146 +1,33 @@
 use engine;
 
-// People with two bodies: cubes, and the avatars exported from mz2 to
-// `assets/characters`. P swaps every person at once. Both bodies always exist,
-// so the swap only changes `Visible`. The game moves the root of a person and
-// says what it does in `Actor`. Hide the parts that belong to the cubes only,
-// such as an apron, with `BlockBody Visible`.
-//
-// `Figure` has jointed limbs without any animation: each
+// Low-poly people. `Figure` has jointed limbs without any animation: each
 // `Bone` points at its figure through `BoneOf`. Add a `Stride` for a simple
 // walk, or drive the bones from a component of the game.
 enum Outfit { Cap, Pack, Sailor, Sunhat, Bun, Courier, Scarf, Shades }
 struct Look(skin: Color, hair: Color, top: Color, trousers: Color, accent: Color, outfit: Outfit,
-            height: f32, build: f32, pace: f32, model: u32 = 0)
+            height: f32, build: f32, pace: f32)
 const PEOPLE = [
-    Look {#a86548,#302434,#ff7044,#264664,#fff0bf,Outfit.Cap,1.04,1,1.49,0},
-    Look {#ffd3ac,#7d452f,#267996,#3c304a,#ffc440,Outfit.Pack,0.93,0.94,1.36,1},
-    Look {#e7ab79,#363241,#f4f3dc,#314a81,#ed5355,Outfit.Sailor,1,1.12,1.27,2},
-    Look {#724431,#291d24,#15ac98,#fff0cf,#ffaf48,Outfit.Sunhat,0.96,1,1.15,3},
-    Look {#ffc894,#d57532,#b04f80,#31385c,#ffda55,Outfit.Bun,1.06,0.91,1.42,4},
-    Look {#c88559,#44232a,#ffbc25,#354454,#2b748c,Outfit.Courier,1.03,1.08,1.67,5},
-    Look {#f4c39d,#ded8cc,#614a94,#37365a,#ff7150,Outfit.Scarf,0.94,1.13,1.09,6},
-    Look {#904f37,#211c29,#3d9bd0,#f6dfaa,#fc7049,Outfit.Shades,1.08,1.03,1.35,7},
-    Look {#f0b593,#6b3930,#50b1a2,#253352,#fb4074,Outfit.Bun,0.9,0.93,1.51,8},
-    Look {#b56b47,#271f22,#db5047,#4d3e61,#70d8ea,Outfit.Pack,1.06,1.06,1.54,9},
-    Look {#ffd3ad,#f2b04c,#287aaf,#57426c,#ffac25,Outfit.Cap,0.79,0.84,1.39,10},
-    Look {#824e37,#d1cbc3,#f1dfae,#397376,#35628b,Outfit.Sailor,1.02,1.15,1.12,11},
-    Look {#e89d6d,#472c2e,#ff8055,#fff4d8,#308aa3,Outfit.Sunhat,1.03,0.98,1.24,12},
-    Look {#653e32,#221925,#8156aa,#273444,#ffca42,Outfit.Scarf,1.01,0.95,1.32,13},
-    Look {#ffcc98,#a14b29,#30846a,#26304b,#f08739,Outfit.Courier,0.98,0.96,1.59,0},
-    Look {#cf805a,#f3d09e,#f04168,#263956,#ffdf94,Outfit.Shades,0.97,1.07,1.46,1},
-    Look {#f5ba88,#484047,#fff1ce,#ad5134,#2984a4,Outfit.Pack,0.82,0.86,1.48,2},
-    Look {#a15e3b,#322231,#175f88,#cc8345,#e7434e,Outfit.Cap,1.1,1.12,1.58,3},
-    Look {#fcd2a4,#a49986,#6487bd,#38416b,#fff1b1,Outfit.Bun,0.97,1.1,1.14,4},
-    Look {#754431,#231924,#ffa739,#224d63,#ed5550,Outfit.Shades,1.04,0.94,1.44,5}
+    Look {#a86548,#302434,#ff7044,#264664,#fff0bf,Outfit.Cap,1.04,1,1.49},
+    Look {#ffd3ac,#7d452f,#267996,#3c304a,#ffc440,Outfit.Pack,0.93,0.94,1.36},
+    Look {#e7ab79,#363241,#f4f3dc,#314a81,#ed5355,Outfit.Sailor,1,1.12,1.27},
+    Look {#724431,#291d24,#15ac98,#fff0cf,#ffaf48,Outfit.Sunhat,0.96,1,1.15},
+    Look {#ffc894,#d57532,#b04f80,#31385c,#ffda55,Outfit.Bun,1.06,0.91,1.42},
+    Look {#c88559,#44232a,#ffbc25,#354454,#2b748c,Outfit.Courier,1.03,1.08,1.67},
+    Look {#f4c39d,#ded8cc,#614a94,#37365a,#ff7150,Outfit.Scarf,0.94,1.13,1.09},
+    Look {#904f37,#211c29,#3d9bd0,#f6dfaa,#fc7049,Outfit.Shades,1.08,1.03,1.35},
+    Look {#f0b593,#6b3930,#50b1a2,#253352,#fb4074,Outfit.Bun,0.9,0.93,1.51},
+    Look {#b56b47,#271f22,#db5047,#4d3e61,#70d8ea,Outfit.Pack,1.06,1.06,1.54},
+    Look {#ffd3ad,#f2b04c,#287aaf,#57426c,#ffac25,Outfit.Cap,0.79,0.84,1.39},
+    Look {#824e37,#d1cbc3,#f1dfae,#397376,#35628b,Outfit.Sailor,1.02,1.15,1.12},
+    Look {#e89d6d,#472c2e,#ff8055,#fff4d8,#308aa3,Outfit.Sunhat,1.03,0.98,1.24},
+    Look {#653e32,#221925,#8156aa,#273444,#ffca42,Outfit.Scarf,1.01,0.95,1.32},
+    Look {#ffcc98,#a14b29,#30846a,#26304b,#f08739,Outfit.Courier,0.98,0.96,1.59},
+    Look {#cf805a,#f3d09e,#f04168,#263956,#ffdf94,Outfit.Shades,0.97,1.07,1.46},
+    Look {#f5ba88,#484047,#fff1ce,#ad5134,#2984a4,Outfit.Pack,0.82,0.86,1.48},
+    Look {#a15e3b,#322231,#175f88,#cc8345,#e7434e,Outfit.Cap,1.1,1.12,1.58},
+    Look {#fcd2a4,#a49986,#6487bd,#38416b,#fff1b1,Outfit.Bun,0.97,1.1,1.14},
+    Look {#754431,#231924,#ffa739,#224d63,#ed5550,Outfit.Shades,1.04,0.94,1.44}
 ];
-
-// Plain functions: scene constants cannot name files of a library yet.
-fn avatar_model(i: u32) -> AvatarModel {
-    return match i {
-        0 => "../../../assets/characters/a.rchar",
-        1 => "../../../assets/characters/b.rchar",
-        2 => "../../../assets/characters/c.rchar",
-        3 => "../../../assets/characters/d.rchar",
-        4 => "../../../assets/characters/e.rchar",
-        5 => "../../../assets/characters/f.rchar",
-        6 => "../../../assets/characters/g.rchar",
-        7 => "../../../assets/characters/h.rchar",
-        8 => "../../../assets/characters/i.rchar",
-        9 => "../../../assets/characters/k.rchar",
-        10 => "../../../assets/characters/m.rchar",
-        11 => "../../../assets/characters/t.rchar",
-        12 => "../../../assets/characters/x.rchar",
-        _ => "../../../assets/characters/y.rchar",
-    };
-}
-// `Move` stands, walks or runs and `Carry` stands or walks, both from the
-// distance covered. The others play in place. `tools/avatar-clips.py` makes them.
-enum Gait { Move, Carry, Talk, Reach, Wave, Sit, Eat, Cheer, Lounge, Swim, Kick, Shoot, Dribble, Walk, Run, CarryWalk }
-fn gait_clip(gait: Gait) -> AnimationClip {
-    return match gait {
-        Move => "../../../assets/characters/motions/idle.ranim",
-        Carry => "../../../assets/characters/motions/carry.ranim",
-        Talk => "../../../assets/characters/motions/talk.ranim",
-        Reach => "../../../assets/characters/motions/reach.ranim",
-        Wave => "../../../assets/characters/motions/wave.ranim",
-        Sit => "../../../assets/characters/motions/sit.ranim",
-        Eat => "../../../assets/characters/motions/eat.ranim",
-        Cheer => "../../../assets/characters/motions/cheer.ranim",
-        Lounge => "../../../assets/characters/motions/lounge.ranim",
-        Swim => "../../../assets/characters/motions/swim.ranim",
-        Kick => "../../../assets/characters/motions/kick.ranim",
-        Shoot => "../../../assets/characters/motions/shoot.ranim",
-        Dribble => "../../../assets/characters/motions/dribble.ranim",
-        Walk => "../../../assets/characters/motions/walk.ranim",
-        Run => "../../../assets/characters/motions/run.ranim",
-        CarryWalk => "../../../assets/characters/motions/carry-walk.ranim",
-    };
-}
-// Metres per second that keep the feet still on the ground at normal speed.
-const WALK_PACE: f32 = 0.81;
-const RUN_PACE: f32 = 2.7;
-const KEY_P = 19u16;
-
-mut avatars_shown = false;
-// `shown` is the clip in use.
-struct Actor(act: Gait = Gait.Move, shown: Gait = Gait.Move, pace: f32 = 0, last: Vec3 = Vec3 {})
-tag BlockBody()
-struct AvatarLook(model: u32, act: Gait = Gait.Move)
-
-prefab AvatarBody(const model: u32, seed: f32, const act: Gait = Gait.Move) : Spatial {
-    AvatarLook: {model,act}
-    Visible: {false}
-    Avatar: {"../../../assets/characters/a.rchar"}
-    Animator: {clip: "../../../assets/characters/motions/idle.ranim", offset: seed}
-}
-system DressPeople in Startup {
-    for look: AvatarLook, &mut body: Avatar, &mut play: Animator {
-        body.model = avatar_model(look.model);
-        play.clip = gait_clip(look.act);
-    }
-}
-
-system SwapPeople {
-    if key_pressed(KEY_P) { avatars_shown = !avatars_shown; }
-}
-system ShowPeople when changed avatars_shown after SwapPeople {
-    for &mut v: Visible, BlockBody { v.shown = !avatars_shown; }
-    for &mut v: Visible, AvatarLook { v.shown = avatars_shown; }
-}
-
-phase Act after Update
-// Always up to date, so that a swap starts in the right stride.
-system MeasurePace in Act {
-    let dt = time.delta.seconds() as f32;
-    if dt > 0 {
-        for &mut a: Actor, t: Transform3d {
-            let pace = distance(to_xz(t.position),to_xz(a.last))/dt;
-            a.last = copy(t.position);
-            // Not a jump to another place.
-            if pace < 12 { a.pace += (pace-a.pace)*min(1,dt*9); }
-        }
-    }
-}
-// Write `Actor.act` before this system, in `Act`.
-system PlayMotions in Act when avatars_shown after MeasurePace {
-    for AvatarLook, &mut play: Animator, &mut a: Actor of ChildOf {
-        mut act = a.act;
-        mut speed: f32 = 1;
-        // Each limit depends on the current clip, so nobody flickers between two.
-        let running = a.shown == Gait.Run;
-        let moving = running || a.shown == Gait.Walk || a.shown == Gait.CarryWalk;
-        if (act == Gait.Move || act == Gait.Carry) && a.pace > (if moving { 0.12 } else { 0.3 }) {
-            if act == Gait.Carry { act = Gait.CarryWalk; }
-            else if a.pace > (if running { 2 } else { 2.4 }) { act = Gait.Run; }
-            else { act = Gait.Walk; }
-            // Steps of 5% leave most frames without a write.
-            speed = max(0.4,floor(a.pace/(if act == Gait.Run { RUN_PACE } else { WALK_PACE })*20+0.5)/20);
-        }
-        if a.shown != act { a.shown = act; play.clip = gait_clip(act); }
-        if play.speed != speed { play.speed = speed; }
-    }
-}
 
 enum Joint { Head, Shoulder, Elbow, Hip, Knee }
 struct Bone(kind: Joint, side: f32 = 0)
@@ -170,68 +57,62 @@ prefab Face(const look: Look) : Spatial {
 
 prefab Figure(const look: Look) : Spatial {
     scale: {look.build,look.height,look.height}
-    Actor
-    AvatarBody(model: look.model, seed: look.pace) { scale: {look.height/look.build,1,1} }
-    Spatial {
-        BlockBody
-        Visible
-        Cube { position: {0,1.02,0} scale: {0.405,0.48,0.272} color: look.top }
-        Cube { position: {0,0.74,0} scale: {0.392,0.08,0.248} color: look.trousers }
-        Cube { position: {0,1.237,0} scale: {0.248,0.084,0.249} color: look.accent }
-        Face(look: look) { position: {0,1.26,0} Bone: {Joint.Head} (BoneOf, self) }
+    Cube { position: {0,1.02,0} scale: {0.405,0.48,0.272} color: look.top }
+    Cube { position: {0,0.74,0} scale: {0.392,0.08,0.248} color: look.trousers }
+    Cube { position: {0,1.237,0} scale: {0.248,0.084,0.249} color: look.accent }
+    Face(look: look) { position: {0,1.26,0} Bone: {Joint.Head} (BoneOf, self) }
+    for side in [-1,1] {
+        Spatial {
+            position: {side*0.253,1.186,0}
+            Bone: {Joint.Shoulder,side}
+            (BoneOf, self)
+            Cube { position: {0,-0.095,0} scale: {0.138,0.301,0.158} color: look.top }
+            Spatial {
+                position: {0,-0.227,0}
+                Bone: {Joint.Elbow,side}
+                (BoneOf, self)
+                Cube { position: {0,-0.124,0} scale: {0.111,0.282,0.116} color: look.skin }
+                Cube { position: {0,-0.207,0} scale: {0.12,0.032,0.124} color: look.accent }
+            }
+        }
+        Spatial {
+            position: {side*0.106,0.745,0}
+            Bone: {Joint.Hip,side}
+            (BoneOf, self)
+            Cube { position: {0,-0.154,0} scale: {0.178,0.373,0.208} color: look.trousers }
+            Spatial {
+                position: {0,-0.328,0}
+                Bone: {Joint.Knee,side}
+                (BoneOf, self)
+                Cube { position: {0,-0.16,0} scale: {0.148,0.36,0.168} color: look.trousers }
+                Cube { position: {0,-0.343,0.045} scale: {0.17,0.072,0.267} color: #292838 }
+                Cube { position: {0,-0.398,0.048} scale: {0.176,0.038,0.276} color: #f7e6cc }
+            }
+        }
+    }
+    if look.outfit == Outfit.Pack {
+        Cube { position: {0,1,-0.198} scale: {0.356,0.422,0.18} color: look.accent }
+        Cube { position: {0,0.957,-0.289} scale: {0.27,0.133,0.066} color: look.trousers }
         for side in [-1,1] {
-            Spatial {
-                position: {side*0.253,1.186,0}
-                Bone: {Joint.Shoulder,side}
-                (BoneOf, self)
-                Cube { position: {0,-0.095,0} scale: {0.138,0.301,0.158} color: look.top }
-                Spatial {
-                    position: {0,-0.227,0}
-                    Bone: {Joint.Elbow,side}
-                    (BoneOf, self)
-                    Cube { position: {0,-0.124,0} scale: {0.111,0.282,0.116} color: look.skin }
-                    Cube { position: {0,-0.207,0} scale: {0.12,0.032,0.124} color: look.accent }
-                }
-            }
-            Spatial {
-                position: {side*0.106,0.745,0}
-                Bone: {Joint.Hip,side}
-                (BoneOf, self)
-                Cube { position: {0,-0.154,0} scale: {0.178,0.373,0.208} color: look.trousers }
-                Spatial {
-                    position: {0,-0.328,0}
-                    Bone: {Joint.Knee,side}
-                    (BoneOf, self)
-                    Cube { position: {0,-0.16,0} scale: {0.148,0.36,0.168} color: look.trousers }
-                    Cube { position: {0,-0.343,0.045} scale: {0.17,0.072,0.267} color: #292838 }
-                    Cube { position: {0,-0.398,0.048} scale: {0.176,0.038,0.276} color: #f7e6cc }
-                }
-            }
+            Cube { position: {side*0.143,1.117,0.14} scale: {0.042,0.3,0.032} color: look.accent }
         }
-        if look.outfit == Outfit.Pack {
-            Cube { position: {0,1,-0.198} scale: {0.356,0.422,0.18} color: look.accent }
-            Cube { position: {0,0.957,-0.289} scale: {0.27,0.133,0.066} color: look.trousers }
-            for side in [-1,1] {
-                Cube { position: {side*0.143,1.117,0.14} scale: {0.042,0.3,0.032} color: look.accent }
-            }
-        } else if look.outfit == Outfit.Sailor {
-            for y in [0.915,1.035,1.155] {
-                Cube { position: {0,y,0} scale: {0.427,0.053,0.296} color: look.accent }
-            }
-        } else if look.outfit == Outfit.Courier {
-            Cube { position: {0,1.025,0.147} rotation: {0,0,39deg} scale: {0.065,0.539,0.024} color: #674434 }
-            Cube { position: {0.105,0.858,-0.206} scale: {0.328,0.276,0.172} color: look.accent }
-        } else if look.outfit == Outfit.Scarf {
-            Cube { position: {0,1.236,0} scale: {0.441,0.115,0.344} color: look.accent }
-            Cube { position: {-0.071,1.083,0.153} rotation: {0,0,-12deg} scale: {0.126,0.302,0.045} color: look.accent }
+    } else if look.outfit == Outfit.Sailor {
+        for y in [0.915,1.035,1.155] {
+            Cube { position: {0,y,0} scale: {0.427,0.053,0.296} color: look.accent }
         }
+    } else if look.outfit == Outfit.Courier {
+        Cube { position: {0,1.025,0.147} rotation: {0,0,39deg} scale: {0.065,0.539,0.024} color: #674434 }
+        Cube { position: {0.105,0.858,-0.206} scale: {0.328,0.276,0.172} color: look.accent }
+    } else if look.outfit == Outfit.Scarf {
+        Cube { position: {0,1.236,0} scale: {0.441,0.115,0.344} color: look.accent }
+        Cube { position: {-0.071,1.083,0.153} rotation: {0,0,-12deg} scale: {0.126,0.302,0.045} color: look.accent }
     }
 }
 
 // `beat` advances with the distance walked. A figure stands at zero `swing`.
 struct Stride(beat: f32 = 0, swing: f32 = 0.56, sitting: bool = false)
 query StrideBones(bone: Bone, t: Transform3d, s: Stride of BoneOf)
-system PoseStrides when !avatars_shown {
+system PoseStrides {
     for bone, &mut t, s in StrideBones {
         let swing = sin(s.beat)*s.swing*bone.side;
         match bone.kind {

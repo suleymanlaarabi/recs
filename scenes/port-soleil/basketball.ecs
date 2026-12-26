@@ -172,7 +172,7 @@ system MoveHoopers after PlayBasketball {
 
 const fn jersey(i: u32, top: Color, shorts: Color) -> Look {
     let face = PEOPLE[i];
-    return Look {face.skin,face.hair,top,shorts,#fffbdd,Outfit.Sailor,1,1,1.4,face.model};
+    return Look {face.skin,face.hair,top,shorts,#fffbdd,Outfit.Sailor,1,1,1.4};
 }
 
 prefab StreetGame(offset: f32, sideline: f32) : Spatial {

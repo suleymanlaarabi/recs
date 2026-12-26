@@ -1,10 +1,8 @@
-const fn uniform(lane: i32) -> Look {
-    return Look {#a86548,#302434,RED,STEEL,MILK,Outfit.Cap,1,1,1,((lane*5+3)%14) as u32};
-}
+const UNIFORM = Look {#a86548,#302434,RED,STEEL,MILK,Outfit.Cap,1,1,1};
 struct Server(lane: i32, since: duration = 0ns, task: Task = Task.Wait,
               reach: f32 = 0, boxed: bool = false, recipe: Recipe = Recipe.Classic)
 tag StaffBox()
-prefab Employee(const lane: i32) : Figure(look: uniform(lane)) {
+prefab Employee(const lane: i32) : Figure(look: UNIFORM) {
     Server: {lane}
     Visible: {false}
     Stride
@@ -70,17 +68,7 @@ inline const fn trayPosition(reach: f32) -> Vec3 {
     return Vec3 {0,1.186-0.227*cos(lift)+0.117,0.227*sin(lift)+0.34};
 }
 struct ServicePose(task: Task = Task.Wait, reach: f32 = 0, bite: f32 = 0)
-system ActService in Act when avatars_shown before PlayMotions {
-    for &mut a: Actor, pose: ServicePose, stride: Stride {
-        a.act = if stride.sitting { if pose.bite > 0 { Gait.Eat } else { Gait.Sit } } else { match pose.task {
-            Serve => Gait.Carry,
-            Order => if pose.reach > 0 { Gait.Talk } else { Gait.Move },
-            Dough => if pose.reach > 0 { Gait.Reach } else { Gait.Move },
-            _ => Gait.Move
-        } };
-    }
-}
-system ServeGestures when !avatars_shown after PoseStrides {
+system ServeGestures after PoseStrides {
     for bone: Bone, &mut t: Transform3d, s: ServicePose of BoneOf {
         let carrying = s.task == Task.Serve;
         let taking = s.task == Task.Order;
