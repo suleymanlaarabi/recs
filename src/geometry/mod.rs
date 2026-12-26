@@ -74,6 +74,8 @@ pub(crate) enum Shape {
     Polygons {
         points: Vec<V3>,
         faces: Vec<i32>,
+        /// One color per point, or none.
+        colors: Vec<[u8; 3]>,
     },
 }
 
@@ -89,6 +91,16 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    /// Whether some of its vertices have their own color.
+    #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
+    pub fn painted(&self) -> bool {
+        self.color.is_some() || self.graded()
+    }
+
+    fn graded(&self) -> bool {
+        matches!(&self.shape, Shape::Polygons { colors, .. } if !colors.is_empty())
+    }
+
     /// Whether the sides of a round shape show as flat faces.
     fn flat(&self, sides: usize) -> bool {
         self.smooth <= 0.
@@ -239,6 +251,8 @@ struct Corner {
     point: u32,
     normal: V3,
     color: Option<[u8; 3]>,
+    /// The part whose points have colors of their own. They blend.
+    graded: Option<u32>,
 }
 
 fn bounds(points: impl IntoIterator<Item = V3>) -> (V3, V3) {
@@ -397,11 +411,13 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
         };
         let start = soup.corners.len() as u32;
         let color = parts[*part].color;
-        for (&p, &normal) in raw.points.iter().zip(&raw.normals) {
+        let graded = (!raw.colors.is_empty()).then_some(*part as u32);
+        for (i, (&p, &normal)) in raw.points.iter().zip(&raw.normals).enumerate() {
             soup.corners.push(Corner {
                 point: soup.points.len() as u32,
                 normal,
-                color,
+                color: raw.colors.get(i).copied().or(color),
+                graded,
             });
             soup.points.push(p);
         }
@@ -540,20 +556,31 @@ impl Soup {
                 .unwrap();
             (axis, n[axis] < 0.)
         };
-        let mut sums: HashMap<_, V3> = HashMap::new();
+        let mut sums: HashMap<_, (V3, V3, f64)> = HashMap::new();
         let mut live = vec![false; self.corners.len()];
         for (t, _) in &self.triangles {
             for &i in t {
                 live[i as usize] = true;
             }
         }
-        let group = |c: &Corner| (c.point, c.color, side(c.normal));
+        let group = |c: &Corner| {
+            let color = if c.graded.is_some() { None } else { c.color };
+            (c.point, c.graded, color, side(c.normal))
+        };
         for (corner, _) in self.corners.iter().zip(&live).filter(|(_, l)| **l) {
-            let sum = sums.entry(group(corner)).or_insert([0.; 3]);
-            *sum = add(*sum, corner.normal);
+            let sum = sums
+                .entry(group(corner))
+                .or_insert(([0.; 3], [0.; 3], 0.));
+            sum.0 = add(sum.0, corner.normal);
+            sum.1 = add(sum.1, corner.color.unwrap_or_default().map(f64::from));
+            sum.2 += 1.;
         }
         for (corner, _) in self.corners.iter_mut().zip(&live).filter(|(_, l)| **l) {
-            corner.normal = unit(sums[&group(corner)]);
+            let (normal, color, count) = sums[&group(corner)];
+            corner.normal = unit(normal);
+            if corner.graded.is_some() {
+                corner.color = Some(color.map(|v| (v / count).round() as u8));
+            }
         }
     }
 
@@ -837,6 +864,8 @@ fn overlaps(parts: &[Part], soup: &Soup, radius: f64) -> Vec<Overlap> {
                 let known = found.iter().position(|(parts, _)| *parts == pair);
                 if a == b
                     || parts[*a].color == parts[*b].color
+                        && !parts[*a].graded()
+                        && !parts[*b].graded()
                     || known.is_some_and(|i| found[i].1.iter().any(|m| dot(*m, *n).abs() > 0.99))
                     || !overlap(s, t, radius * 1e-4)
                 {

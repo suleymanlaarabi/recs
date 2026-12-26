@@ -11,6 +11,8 @@ pub(super) struct Raw {
     pub points: Vec<V3>,
     pub normals: Vec<V3>,
     pub triangles: Vec<[u32; 3]>,
+    /// One color per vertex, or none.
+    pub colors: Vec<[u8; 3]>,
     /// The surface has an inside and an outside.
     pub closed: bool,
 }
@@ -40,6 +42,7 @@ impl Raw {
     fn two_sided(&mut self) {
         let shift = self.points.len() as u32;
         self.points.extend_from_within(..);
+        self.colors.extend_from_within(..);
         let back: Vec<_> = self.normals.iter().map(|&n| mul(n, -1.)).collect();
         self.normals.extend(back);
         let back: Vec<_> = self
@@ -813,6 +816,7 @@ fn surface(grid: &Grid, matrix: &Matrix, error: f64) -> Result<Raw, Fault> {
         points: ids.iter().map(|&i| grid.points[i as usize]).collect(),
         triangles: faces(stride),
         closed,
+        ..Raw::default()
     };
     // A closed surface must not collapse at a coarse level.
     if closed && !watertight(raw.triangles.iter().map(welded)) {
@@ -827,7 +831,22 @@ fn surface(grid: &Grid, matrix: &Matrix, error: f64) -> Result<Raw, Fault> {
     Ok(raw)
 }
 
-fn polygons(points: &[V3], faces: &[i32], smooth: f64) -> Result<Raw, Fault> {
+fn polygons(
+    points: &[V3],
+    faces: &[i32],
+    colors: &[[u8; 3]],
+    smooth: f64,
+) -> Result<Raw, Fault> {
+    if !colors.is_empty() && colors.len() != points.len() {
+        return fault(
+            None,
+            format!(
+                "the shape has {} points and {} colors",
+                points.len(),
+                colors.len()
+            ),
+        );
+    }
     let mut rings: Vec<(usize, Vec<u32>)> = Vec::new();
     let mut ring = Vec::new();
     let mut start = 0;
@@ -950,6 +969,7 @@ fn polygons(points: &[V3], faces: &[i32], smooth: f64) -> Result<Raw, Fault> {
                     sum = add(sum, mul(planes[other], weight));
                 }
             }
+            raw.colors.extend(colors.get(i as usize));
             raw.vertex(
                 points[i as usize],
                 mul(unit(sum), if flip { -1. } else { 1. }),
@@ -1104,7 +1124,11 @@ pub(super) fn build(part: &Part, error: f64) -> Result<Raw, Fault> {
             error,
         )?,
         Shape::Surface(grid) => surface(grid, &part.matrix, error)?,
-        Shape::Polygons { points, faces } => polygons(points, faces, part.smooth)?,
+        Shape::Polygons {
+            points,
+            faces,
+            colors,
+        } => polygons(points, faces, colors, part.smooth)?,
     })
 }
 

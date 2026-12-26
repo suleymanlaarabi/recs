@@ -13,7 +13,7 @@ enum { ENG_LODS = 5 };
 
 typedef struct { uint8_t r, g, b; } eng_color;
 typedef struct { eng_color color; float intensity; } eng_bloom;
-enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128 };
+enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128, ENG_FOGGED = 256 };
 typedef struct { float fov, near, far; } eng_lens;
 typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
 typedef struct { bool focused; float x, y, dx, dy; } eng_input;
@@ -141,7 +141,8 @@ typedef struct {
     uint32_t route_count;
     volatile sig_atomic_t *stop;
     // Runtime configuration, see engine_unit.h.
-    uint8_t effects, input;
+    uint16_t effects;
+    uint8_t input;
     bool hierarchy, anchors, scene_index;
     bool painted; // Some mesh has parts with their own color.
     bool dynamic; // Some entity can hold a MeshData.
@@ -188,6 +189,10 @@ ENG_API void eng_burst(uint64_t, eng_vec, uint32_t, eng_vec, float, eng_vec, flo
 ENG_API void eng_sample_surfaces(uint64_t simulation);
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
 ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
+ENG_API void eng_add_volume(uint64_t, eng_pose, uint64_t layers, uint32_t count, eng_vec velocity, float turbulence,
+                            float size, float stretch, eng_color, float opacity, float glow, bool follow);
+ENG_API void eng_add_shelter(uint64_t, eng_pose, uint64_t layers);
+ENG_API void eng_add_fog(uint64_t, eng_pose, uint64_t layers, eng_color, float density, float height);
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
 ENG_API void eng_add_avatar(uint64_t, eng_pose, uint64_t layers, uint32_t model, bool casts);
 typedef struct eng_mesh_data eng_mesh_data;
@@ -217,7 +222,7 @@ ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
 enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                            int32_t priority, uint64_t layers, bool shadows, float ambient,
-                           float shadow_distance);
+                           float shadow_distance, eng_color sky, eng_color ground);
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
                                  bool shadows, bool spot, float volume);

@@ -366,7 +366,7 @@ pub(super) struct Module<'a> {
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
     pub engine_cells: super::instances::RenderPlan,
-    pub engine_effects: u8,
+    pub engine_effects: u16,
     /// Some entity can hold a `MeshData`.
     pub engine_dynamic: bool,
     pub engine_meshes: [bool; crate::ir::Engine::PRIMITIVES.len()],

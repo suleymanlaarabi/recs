@@ -7,7 +7,7 @@
 | `Window` | `title, width, height, clear: Color, close_on_request = true`. Event `WindowCloseRequested(window)` (clear `close_on_request` in `Update` to cancel). |
 | `Camera3d` | `fov_y_degrees 60, near .1, far 1000`. Looks down −Z, +Y up. Direct child of `Window` creates a full-window `(View, cam)`. |
 | `(View, cam)` pair | `x y width height` (normalized, top-left), `order`, `layers`, `enabled`. Split-screen / minimap. |
-| `DirectionalLight` | `color, intensity 1, priority 0, shadows false, ambient .25, shadow_distance 64`. 2 cascades fading over last 10%. Shines along −Z. |
+| `DirectionalLight` | `color, intensity 1, priority 0, shadows false, ambient .25, shadow_distance 64, ambient_sky, ambient_ground` (tint shade: blue sky, warm ground). 2 cascades fading over last 10%. Shines along −Z. |
 | `PointLight` / `SpotLight` | `color, intensity 1, range 6, priority 0`. Spot adds `outer_angle_degrees 60, shadows, volumetric 0..1` (4 beams/view, midpoint scattering). |
 | `Bloom` | `color, intensity 1` (0..16) on a mesh entity. |
 | `Visible` | `shown true`. Hides the entity and its descendants. |
@@ -15,6 +15,9 @@
 | `Billboard` | `upright true, facing`. Turns +Z toward the first view. |
 | `Water` | XZ sheet (`scale.x/z`): `shallow_color deep_color foam_color wave_height .04 wave_length 2 wave_speed 1 foam_width .08`. Depth-based shallows & contact foam; wave displacement fades 4–8 wavelengths from eye. |
 | `ParticleEmitter` | `color lifetime 4 rise .6 drift_x drift_z spread .25 size .16 end_size 1 opacity .45 duty 1` (0 = hidden). World axes; Y scale multiplies travel/size. |
+| `Fog` | `color, density .01, height 0`. Position Y = base; `height` = falloff upward, also gives the sky a gradient. Start at `density: 1.5 / view distance`, `color` = horizon, near `clear`. |
+| `ParticleVolume` | Weather, dust, fireflies: one entity, GPU only, never one entity per flake. `count velocity turbulence size stretch color opacity glow follow_view`. `scale` = box. |
+| `ParticleShelter` | Box (`scale`) that volumes avoid. Child of a car or house keeps it dry. 16 nearest. |
 | `Trail` | `color lifetime 2 spacing .12 width .1 end_width .7 foam false`. 32 distance-spaced points; jump ≥ 32 spacings resets. `foam: true` spreads horizontally and samples nearby `Water` waves. |
 | Tags / layers | `NoShadowCast` (receives shadows only), `KeepAlive` (survives closing last window), `RenderLayers(mask: u64 = 1)`. |
 
@@ -25,6 +28,17 @@
 - `world_pose(id)` composes parents. `project_to_view(window,cam,p)` returns logical `.position`, `.depth`, `.status` (Visible/Outside/Behind/Unavailable). `use picking;` for raycasts.
 - Audio embeds literal PCM16 WAV paths relative to their module. `emit PlaySound("click.wav");` for UI. Put `AudioListener` on the camera and `SpatialSound: {clip: "surf.wav", loop: true, gain_db: -6}` on a Spatial. See `examples/audio/`.
 - Burst once with `emit SpawnParticleBurst(ParticleBurst {position: p, count: 16, velocity: {0,2,0}, spread: 1, acceleration: {0,-5,0}, lifetime: 0.4, color: #ffa440});` in world units and seconds.
+
+**Weather**
+
+```ecs
+snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 velocity: {0.9, -1.5, 0.3} turbulence: 0.6 size: 0.045 }
+// Rain: count: 12000 velocity: {1, -14, 0} size: 0.02 stretch: 0.05 opacity: 0.6
+// Fireflies (fixed box): count: 200 turbulence: 0.6 size: 0.1 color: #d0ff60 glow: 1
+// Gust, without a jump: if let &mut v = snow[ParticleVolume] { v.velocity.x = 3; }
+```
+- Full example: `scenes/night-train/weather.ecs`, snowy slopes: `cover` in `terrain.ecs`.
+- Never mirror with a negative `scale`: one such entity makes open meshes (`Polygons`, `Surface`) shade wrong in the whole view. Rotate by `180deg`.
 
 **Field animation**
 

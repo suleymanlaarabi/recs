@@ -990,7 +990,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 };
                 faces.push(index as i32);
             }
-            Shape::Polygons { points, faces }
+            // Mistakes in the shape name a face, not a color.
+            let elements = reader.elements.len();
+            let mut colors = Vec::new();
+            if let Some((value, span)) = reader.find("colors") {
+                let ty = self.known_name("Color", span);
+                for (data, _) in self.list(reader, value, Expect::Record(ty.symbol))? {
+                    colors.push(vector::<3>(&data)?.map(|v| v as u8));
+                }
+                reader.elements.truncate(elements);
+            }
+            Shape::Polygons {
+                points,
+                faces,
+                colors,
+            }
         } else {
             let (value, span) = self.required(reader, "at")?;
             let grid = self.surface(reader.expansion, value, matrix)?;

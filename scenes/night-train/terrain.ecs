@@ -82,8 +82,23 @@ const fn ground(i: u32, ix: i32, iz: i32, patch: u32) -> Vec3 {
     let z = ((grid_v(i) + (patch / 2) as f32) / 2 - 0.5) * TILE;
     return Vec3 {x, height(x + (ix as f32 + 0.5) * TILE, z + (iz as f32 + 0.5) * TILE), z};
 }
+// Rock shows where the slope is too steep for snow, in broken bands.
+const fn cover(slope: f32, x: f32, z: f32) -> Color {
+    let snow = 1 - ease(1.25, 1.75, slope + 0.9 * (noise(x / 9 + 40, z / 9) - 0.5));
+    let rock = 0.75 + 0.5 * noise(x / 5, z / 21 + 60);
+    let shade = 0.93 + 0.07 * noise(x / 13, z / 13 + 30);
+    return Color {blend(78 * rock, 234 * shade, snow) as u8, blend(84 * rock, 241 * shade, snow) as u8, blend(100 * rock, 250 * shade, snow) as u8};
+}
+const fn ground_color(i: u32, ix: i32, iz: i32, patch: u32) -> Color {
+    let x = ((grid_u(i) + (patch % 2) as f32) / 2 + ix as f32) * TILE;
+    let z = ((grid_v(i) + (patch / 2) as f32) / 2 + iz as f32) * TILE;
+    let y = height(x, z);
+    let dx = (height(x + 2, z) - y) / 2;
+    let dz = (height(x, z + 2) - y) / 2;
+    return cover(sqrt(dx * dx + dz * dz), x, z);
+}
 mesh Ground(const ix: i32, const iz: i32) {
-    for patch in 0..4 { Polygons { points: [for i in 0..POINTS { ground(i, ix, iz, patch) }] faces: GRID smooth: 80deg color: #e4ecf8 } }
+    for patch in 0..4 { Polygons { points: [for i in 0..POINTS { ground(i, ix, iz, patch) }] faces: GRID colors: [for i in 0..POINTS { ground_color(i, ix, iz, patch) }] smooth: 80deg } }
 }
 for ix in 0..12 {
     for iz in 0..12 {
@@ -99,8 +114,14 @@ const fn summit(i: u32, seed: f32, patch: u32) -> Vec3 {
     let y = across * (90 + 250 * ridge(u * 3.1 + seed, v * 0.8 + seed) + 60 * ridge(u * 9 + seed, v * 3)) - 60;
     return Vec3 {(u - 0.5) * 760, y, (v - 0.5) * 420};
 }
+const fn summit_color(i: u32, seed: f32, patch: u32) -> Color {
+    let p = summit(i, seed, patch);
+    let d = summit(if i % (CELLS + 1) == CELLS { i - 1 } else { i + 1 }, seed, patch) - p;
+    let snow = 1 - ease(1.0, 1.9, abs(d.y / d.x) + 0.6 * (noise(p.x / 40 + 50, p.z / 25) - 0.5));
+    return Color {blend(74, 214, snow) as u8, blend(84, 226, snow) as u8, blend(108, 246, snow) as u8};
+}
 mesh Summits(const seed: i32) {
-    for patch in 0..4 { Polygons { points: [for i in 0..POINTS { summit(i, seed as f32 * 7.3, patch) }] faces: GRID smooth: 40deg color: #9fb2d4 } }
+    for patch in 0..4 { Polygons { points: [for i in 0..POINTS { summit(i, seed as f32 * 7.3, patch) }] faces: GRID colors: [for i in 0..POINTS { summit_color(i, seed as f32 * 7.3, patch) }] smooth: 40deg } }
 }
 for i in 0..12 {
     Spatial {
@@ -111,8 +132,8 @@ for i in 0..12 {
 
 Water {
     position: {0, LAKE_Y, 132} scale: {380, 1, 380}
-    shallow_color: #2c5a78 deep_color: #0b1d38 foam_color: #a9c3dd
-    wave_height: 0.05 wave_length: 3.4 wave_speed: 0.8 foam_width: 0.25
+    shallow_color: #1d3a55 deep_color: #060f22 foam_color: #a9c3dd
+    wave_height: 0.03 wave_length: 3.4 wave_speed: 0.6 foam_width: 0.25
 }
 
 // A fir: drooping tiers of needles, each under its snow.
@@ -124,7 +145,7 @@ mesh Fir(const tiers: u32, const seed: u32) {
             rotation: {0, rand01(seed + i + 80) * 90deg, 0}
             scale: 1 - i as f32 / (tiers as f32 + 1.2)
             Lathe { profile: [{0, 0.3}, {1.95, -0.2}, {1.8, 0.05}, {0.7, 1.15}, {0, 2.2}] facets: 9 color: #1f4038 }
-            Lathe { profile: [{0, 0.75}, {1.4, 0.44}, {1.3, 0.62}, {0.68, 1.3}, {0, 2.4}] facets: 9 color: #dbe6f5 }
+            Lathe { profile: [{0, 0.45}, {1.82, 0.02}, {1.7, 0.26}, {0.8, 1.28}, {0, 2.42}] facets: 9 color: #dbe6f5 }
         }
     }
 }

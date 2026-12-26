@@ -476,9 +476,10 @@ static void eng_relight(const eng_view *view, const eng_effect_view *effects, un
     eng_bind_pipeline(ENG_RELIGHT + lighting, false, false);
     eng_bind_effects(view, effects, features, 0, 0, false);
     if (!lighting) {
-        float output[12] = {0};
+        float output[20] = {0};
         memcpy(output + 4, view->uniforms.light_direction, sizeof(view->uniforms.light_direction));
         memcpy(output + 8, view->uniforms.light_color, sizeof(view->uniforms.light_color));
+        memcpy(output + 12, view->uniforms.ambient_sky, 2 * sizeof(view->uniforms.ambient_sky));
         gpu_uniform(GPU_OUTPUT, output, sizeof(output));
     }
     gpu_bind_image(GPU_TEXTURE, fixed->surface);

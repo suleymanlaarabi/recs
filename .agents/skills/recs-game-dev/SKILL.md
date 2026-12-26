@@ -117,6 +117,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | "Press E" focus, indoor walkers, raycasts | `use interaction;`, `use navigation;`, `use picking;` |
+| Snow, rain, dust, mist | `ParticleVolume`, `ParticleShelter`, `Fog` ([engine.md](references/engine.md), Weather) |
 | People | `use characters;` (`Figure`, `Stride`), or `Avatar` + `Animator` for mz2 models |
 | Any shape beyond the primitives | `mesh Name { Lathe {...} Sweep {...} }`, seen with `recs mesh game.ecs Name -o /tmp/m.png` |
 | Show or hide a branch, 3D lettering, camera-facing marker | `Visible`, `Text3d`, `Billboard` |

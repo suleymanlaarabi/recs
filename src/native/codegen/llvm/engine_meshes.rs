@@ -113,7 +113,7 @@ impl Gen<'_> {
             index_bytes: catalog.indices.len(),
             count: ranges.len(),
             glyphs,
-            painted: custom.iter().any(|m| m.parts.iter().any(|p| p.color.is_some())),
+            painted: custom.iter().any(|m| m.parts.iter().any(|p| p.painted())),
         };
         self.table_global("eng_vertices", U32, &catalog.vertices, true);
         self.table_global("eng_indices", U16, &catalog.indices, true);

@@ -27,6 +27,7 @@ layout(binding = 3, std140) uniform View {
     vec4 light_direction;
     vec4 light_color;
     vec4 eye_or_clear; // Depth passes: the eye, or a direction when w is zero.
+    vec4 ambient_sky, ambient_ground;
 };
 layout(push_constant) uniform Draw {
     // When `boxes` is zero, `leaf_count` names the first draw in `draws`,
@@ -50,7 +51,7 @@ const vec3 corners[7] = vec3[](vec3(1,1,-1), vec3(-1,1,1), vec3(1,-1,1), vec3(1,
 layout(location=0) flat out uint row;
 layout(location=1) out vec3 face_normal;
 #if !BOX
-layout(location=2) flat out uint paint;
+layout(location=2) out vec4 paint;
 #endif
 #elif !DEPTH
 layout(location = 0) out vec3 lit_color;
@@ -68,6 +69,12 @@ layout(location = 4) flat out vec4 emission;
 
 // The opaque pass starts from the depth of large boxes: both must agree exactly.
 invariant gl_Position;
+
+#if !DEPTH && !BOX
+vec3 linear(vec3 color) {
+    return mix(color / 12.92, pow((color + 0.055) / 1.055, vec3(2.4)), greaterThan(color, vec3(0.04045)));
+}
+#endif
 
 vec3 rotate(vec4 q, vec3 v) {
     vec3 t = 2 * cross(q.xyz, v);
@@ -158,13 +165,13 @@ void main() {
     row = visible[first_visible + instance];
     face_normal = normal;
 #if !BOX
-    paint = packUnorm4x8(part_color);
+    paint = vec4(linear(part_color.rgb), part_color.a);
 #endif
 #elif !DEPTH
     vec3 color = vec3(unpackHalf2x16(item.color_rg), unpackHalf2x16(item.color_ba).x);
 #if !BOX
     if (part_color.a > 0)
-        color = mix(part_color.rgb / 12.92, pow((part_color.rgb + 0.055) / 1.055, vec3(2.4)), greaterThan(part_color.rgb, vec3(0.04045)));
+        color = linear(part_color.rgb);
 #endif
 #if LOCAL || SHADOW
     world_position = world;
@@ -172,7 +179,7 @@ void main() {
     lit_color = color;
 #else
     float diffuse = max(dot(normal, light_direction.xyz), 0);
-    lit_color = color * (vec3(light_direction.w) + light_color.rgb * diffuse);
+    lit_color = color * (ambient_ground.rgb + (ambient_sky.rgb - ambient_ground.rgb) * (0.5 + 0.5 * normal.y) + light_color.rgb * diffuse);
 #endif
 #if LOCAL
     mesh_layers = layers;

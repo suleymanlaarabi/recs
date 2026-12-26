@@ -121,3 +121,36 @@ fn a_screenshot_has_the_size_of_the_window() {
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(png[16..24], [0, 0, 1, 64, 0, 0, 0, 200]);
 }
+
+#[test]
+fn particle_volumes_stay_out_of_shelters_and_fog_hides_the_scene() {
+    let shot = |name: &str, body: &str| {
+        let fixture = fixture(name);
+        fs::write(
+            fixture.0.join("game.ecs"),
+            format!(
+                "use engine;\nscreen : Window {{ size: {{160, 100}} clear: #102030 camera : Camera3d {{}} }}\n{body}"
+            ),
+        )
+        .unwrap();
+        let result = run(&fixture, &["--ticks", "3", "--screenshot", "shot.png"]);
+        let errors = String::from_utf8_lossy(&result.stderr).into_owned();
+        if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
+            eprintln!("skipped without a GPU or SDL 3.4: {errors}");
+            return None;
+        }
+        assert!(result.status.success(), "{errors}");
+        Some(fs::read(fixture.0.join("shot.png")).unwrap())
+    };
+    let snow = "ParticleVolume { scale: 20 follow_view: true count: 4000 velocity: {1, -2, 0} size: 0.2 }";
+    let Some(empty) = shot("volume-empty", "") else {
+        return;
+    };
+    let falling = shot("volume", snow).unwrap();
+    assert!(falling != empty);
+    let dry = format!("{snow}\nSpatial {{ ParticleShelter {{ rotation: {{0, 20deg, 0}} scale: 60 }} }}");
+    assert!(shot("volume-dry", &dry).unwrap() == empty);
+    // Dense fog of the color of the background leaves nothing else.
+    let hidden = "Fog { color: #102030 density: 40 }\nCube { position: {0, 0, -5} }";
+    assert!(shot("fog", hidden).unwrap() == empty);
+}

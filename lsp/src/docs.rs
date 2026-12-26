@@ -311,7 +311,16 @@ pub fn engine(name: &str) -> Option<&'static str> {
             "Configures a perspective camera. Its view comes from the entity's `Transform3d`. A `View` relation attaches it to a window."
         }
         "DirectionalLight" => {
-            "Lights the scene from local -Z. Set `shadows: true` to cast shadows up to `shadow_distance` world units from the camera, 64 by default. `ambient` sets the uniform fill from zero to one and defaults to 0.25."
+            "Lights the scene from local -Z. Set `shadows: true` to cast shadows up to `shadow_distance` world units from the camera, 64 by default. `ambient` sets the uniform fill from zero to one and defaults to 0.25. `ambient_sky` and `ambient_ground` tint it by the side a surface faces."
+        }
+        "Fog" => {
+            "Fades the scene and its sky into `color`. `density` is per world unit at the height of the entity. It falls by a factor of e every `height` units above, zero keeps it even."
+        }
+        "ParticleVolume" => {
+            "Fills the box of the entity with particles computed on the GPU, for snow, rain or dust. `follow_view: true` centers it on each camera. `glow` goes from lit by the scene to lit by itself."
+        }
+        "ParticleShelter" => {
+            "A box that the particles of a `ParticleVolume` avoid, such as the inside of a car."
         }
         "PointLight" => {
             "Lights nearby surfaces in every direction up to its `range` in world units."

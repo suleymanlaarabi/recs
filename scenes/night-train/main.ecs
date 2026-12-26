@@ -13,8 +13,10 @@ use "./weather.ecs";
 moonlight : DirectionalLight {
     rotation: {-34deg, 128deg, 0}
     color: #a9c4ff
-    intensity: 0.62
-    ambient: 0.13
+    intensity: 0.85
+    ambient: 0.26
+    ambient_sky: #86a6f0
+    ambient_ground: #46557c
     shadows: true
     shadow_distance: 220
 }

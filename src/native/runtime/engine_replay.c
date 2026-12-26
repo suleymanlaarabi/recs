@@ -217,6 +217,18 @@ static void eng_replay_surfaces(const eng_stream *stream)
             at += ENG_POSED(eng_trail_op);
             break;
         }
+        case ENG_OP_VOLUME: {
+            const eng_volume_op *op = (const void *)at;
+            if (ENG_EFFECTS & 32) eng_place_swarm(op, eng_replay_pose(op->id, 1, &op->pose));
+            at += ENG_POSED(eng_volume_op);
+            break;
+        }
+        case ENG_OP_SHELTER: {
+            const eng_shelter_op *op = (const void *)at;
+            if (ENG_EFFECTS & 32) eng_place_shelter(op->id, eng_replay_pose(op->id, 1, &op->pose), op->layers);
+            at += ENG_POSED(eng_shelter_op);
+            break;
+        }
         case ENG_OP_AVATAR: {
             const eng_avatar_op *op = (const void *)at;
             if (eng_scene.model_count)
@@ -254,8 +266,13 @@ static void eng_replay_lights(const eng_stream *stream)
         if (*(const uint8_t *)at == ENG_OP_LIGHT) {
             const eng_light_op *op = (const void *)at;
             eng_place_light(op->id, eng_replay_pose(op->id, 4, &op->pose), op->color, op->intensity, op->priority,
-                            op->layers, op->shadows, op->ambient, op->shadow_distance);
+                            op->layers, op->shadows, op->ambient, op->shadow_distance, op->sky, op->ground);
             at += ENG_POSED(eng_light_op);
+        } else if (*(const uint8_t *)at == ENG_OP_FOG) {
+            const eng_fog_op *op = (const void *)at;
+            if (ENG_EFFECTS & ENG_FOGGED)
+                eng_place_fog(op->id, eng_replay_pose(op->id, 4, &op->pose), op->layers, op->color, op->density, op->height);
+            at += ENG_POSED(eng_fog_op);
         } else {
             const eng_local_light_op *op = (const void *)at;
             // An unlit light needs no pose until the program lights it.

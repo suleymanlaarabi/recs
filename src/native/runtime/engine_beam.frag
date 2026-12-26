@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "engine_fog.glsl"
 layout(binding=12) uniform sampler2D scene_depth;
 layout(binding=5,std140) uniform Beam {
     vec4 right_axis, up_axis, forward_axis, offset, axis, radiance, viewport;
@@ -38,6 +40,6 @@ void main() {
     vec3 q=p+v*((lo+hi)*0.5);
     float fade=max(0,1-dot(q,q)/(r*r));
     float edge=smoothstep(axis.w, mix(axis.w,1,0.46), dot(normalize(q),n));
-    vec3 light=radiance.rgb * (edge * fade * fade * (hi-lo)/r);
+    vec3 light=radiance.rgb * (edge * fade * fade * (hi-lo)/r * fog_clarity(v*((lo+hi)*0.5)));
     pixel=vec4(radiance.w>0 ? pow(light,vec3(1.0/2.2)) : light,0);
 }

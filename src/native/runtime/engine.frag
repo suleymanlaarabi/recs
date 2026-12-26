@@ -2,6 +2,7 @@
 #if WATER
 #extension GL_GOOGLE_include_directive : require
 #include "engine_waves.glsl"
+#include "engine_fog.glsl"
 #endif
 #ifndef RELIGHT
 #define RELIGHT 0
@@ -93,8 +94,15 @@ layout(binding = 5, std140) uniform Output {
 #if LOCAL || SHADOW || RELIGHT || AVATAR
     vec4 light_direction;
     vec4 light_color;
+    vec4 ambient_sky, ambient_ground;
 #endif
 };
+#if LOCAL || SHADOW || RELIGHT || AVATAR
+// The uniform light, from the color above to the color below.
+vec3 ambient(vec3 normal) {
+    return ambient_ground.rgb + (ambient_sky.rgb - ambient_ground.rgb) * (0.5 + 0.5 * normal.y);
+}
+#endif
 
 #if SHADOW
 float filtered_shadow(sampler2DShadow map, vec3 coordinate, float step_size) {
@@ -163,6 +171,7 @@ layout(location=6) flat in vec4 camera;
 layout(location=8) flat in vec4 sun;
 layout(location=9) flat in vec3 sunlight;
 layout(location=10) flat in vec3 sea;
+layout(location=11) flat in vec3 sky;
 layout(location=7) flat in vec4 wave_phase;
 
 #endif
@@ -231,7 +240,7 @@ void main() {
         color = mix(color,foam_color.rgb,clamp(foam,0,1));
     }
 #if !LOCAL && !SHADOW
-    color *= vec3(sun.w)+sunlight*max(0,sun.y);
+    color *= sky+sunlight*max(0,sun.y);
 #endif
 #endif
 #if LOCAL || SHADOW || AVATAR
@@ -287,7 +296,7 @@ void main() {
         float edge = 1 - clamp(toward, 0, 1);
         // Strong lights keep the ratio of both tones instead of burning whites.
         vec3 full = light_direction.w + light_color.rgb;
-        vec3 lighting = (vec3(light_direction.w)
+        vec3 lighting = (ambient(normal)
             + light_color.rgb * (mix(shade.rgb * 0.7, vec3(1), tone) + rim.rgb * (edge * edge * edge * edge)))
             / max(1, max(full.r, max(full.g, full.b)));
 #else
@@ -296,7 +305,7 @@ void main() {
         if (shadow_enabled.x + shadow_enabled.y > 0)
             diffuse *= sun_visibility(normal, diffuse);
 #endif
-        vec3 lighting = vec3(light_direction.w) + light_color.rgb * diffuse;
+        vec3 lighting = ambient(normal) + light_color.rgb * diffuse;
 #endif
 #if LOCAL
         uvec2 tile = uvec2(gl_FragCoord.xy - output_options.zw) / 32u;
@@ -348,16 +357,19 @@ void main() {
     // The sky takes over toward the horizon and dims with the scene lights.
     float facing = 1-clamp(dot(v,surface),0,1);
     float rim = facing*facing*facing*facing;
-    float day = sun.w + max(sunlight.x,max(sunlight.y,sunlight.z))*0.72;
-    color = mix(color,vec3(0.36,0.71,0.86)*min(day,1),0.80*rim);
+    vec3 day = sky + max(sunlight.x,max(sunlight.y,sunlight.z))*0.72;
+    vec3 horizon = fog_color.w > 0 ? fog_color.rgb : vec3(0.36,0.71,0.86)*min(day,vec3(1));
+    color = mix(color,horizon,0.80*rim);
     // Crisp glints close by. They widen into a soft path far away.
     float glint = dot(reflect(-v,surface),sun.xyz);
     color += sunlight*(0.55*near*smoothstep(0.986,0.992,glint)
         + 0.22*(1-near)*smoothstep(0.90,1.0,glint));
+    color = fogged(color, world_position);
 #endif
 #if RELIGHT && !LOCAL && !SHADOW
-    float diffuse = max(dot(normalize(world_normal),light_direction.xyz),0);
-    color = max(lit_color*(vec3(light_direction.w)+light_color.rgb*diffuse),lit_color*min(emission.w,1));
+    vec3 normal = normalize(world_normal);
+    float diffuse = max(dot(normal,light_direction.xyz),0);
+    color = max(lit_color*(ambient(normal)+light_color.rgb*diffuse),lit_color*min(emission.w,1));
 #endif
 #if GLOW
     glow_pixel = emission.rgb;

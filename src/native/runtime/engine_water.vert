@@ -3,7 +3,7 @@
 #include "engine_waves.glsl"
 layout(binding=3, std140) uniform View {
     mat4 projection_view;
-    vec4 sun, sunlight, background;
+    vec4 sun, sunlight, background, ambient_sky;
 };
 layout(binding=4, std140) uniform Surface {
     vec4 center, axis_x, axis_z, eye, waves, shallow, deep, foam, phase;
@@ -19,6 +19,7 @@ layout(location=6) flat out vec4 camera;
 layout(location=8) flat out vec4 light;
 layout(location=9) flat out vec3 energy;
 layout(location=10) flat out vec3 sea;
+layout(location=11) flat out vec3 sky;
 layout(location=7) flat out vec4 wave_phase;
 
 // A snapped dense patch follows the view. Outer rows stretch to the edge.
@@ -49,5 +50,6 @@ void main() {
     light = sun;
     energy = sunlight.xyz;
     sea = waves.xyz;
+    sky = ambient_sky.rgb;
     wave_phase = phase;
 }

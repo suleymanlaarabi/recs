@@ -186,6 +186,7 @@ mesh CoachLamps(const dining: bool) {
 }
 
 prefab Lit(dining: bool) : Spatial {
+    ParticleShelter { position: {0, 2.1, 0} scale: {3, 4.2, 16.8} }
     for z in [-5.2, 0, 5.2] { PointLight { position: {0, 3, z} color: #ffb866 intensity: 1.5 range: 6.5 } }
     for z in [-6.8, -4.6, 4.6, 6.8] { WheelPair { Roller: {0.46} position: {0, 0.46, z} scale: {1, 0.46, 0.46} } }
 }
@@ -197,7 +198,7 @@ locomotive : Spatial {
         for z in [-2.1, -0.15, 1.8] {
             Spatial {
                 Roller: {DRIVER} position: {side * 0.75, DRIVER, z}
-                SpokedWheel(spokes: 12) { scale: {side, DRIVER * 0.95, DRIVER * 0.95} }
+                SpokedWheel(spokes: 12) { rotation: {0, if side < 0 { 180deg } else { 0deg }, 0} scale: {1, DRIVER * 0.95, DRIVER * 0.95} }
                 Counterweight { position: {side * 0.04, 0, 0} scale: 0.8 }
             }
         }

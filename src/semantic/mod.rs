@@ -1299,6 +1299,9 @@ impl Checker<'_, '_> {
                         "PointLight" => engine.point_light = Some(id),
                         "Water" => engine.water = Some(id),
                         "ParticleEmitter" => engine.particles = Some(id),
+                        "ParticleVolume" => engine.volume = Some(id),
+                        "ShelterBox" => engine.shelter = Some(id),
+                        "Fog" => engine.fog = Some(id),
                         "Trail" => engine.trail = Some(id),
                         "Avatar" => engine.avatar = Some(id),
                         "MeshData" => engine.mesh_data = Some(id),
@@ -1341,11 +1344,11 @@ impl Checker<'_, '_> {
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" | "MeshData"
+                        "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox" | "Avatar" | "Animator" | "MeshData"
                         | "MeshPose" | "ShapeOf" => {
                             Engine::SURFACES_DIRTY
                         },
-                        "DirectionalLight" | "PointLight" | "SpotLight" => 4,
+                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" => 4,
                         "View" | "CameraDisplay" => 8,
                         "CameraCanvas" | "Camera3d" => 9,
                         "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,

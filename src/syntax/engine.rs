@@ -92,6 +92,8 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_window",
         "__engine_water",
         "__engine_particles",
+        "__engine_volume",
+        "__engine_shelter",
         "__engine_trail",
         "__engine_avatar",
         "__engine_animate",
@@ -110,6 +112,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_tint",
         "__engine_glow",
         "__engine_light",
+        "__engine_fog",
         "__engine_point",
         "__engine_spot",
         "__engine_view",
@@ -147,7 +150,7 @@ pub const MESH_PARTS: [(&str, &[&str]); 12] = [
     ("Extrude", &["outline", "depth", "bevel", "curve", "smooth"]),
     ("Sweep", &["path", "radius", "outline", "closed", "curve", "facets", "smooth"]),
     ("Surface", &["at"]),
-    ("Polygons", &["points", "faces", "smooth"]),
+    ("Polygons", &["points", "faces", "colors", "smooth"]),
 ];
 
 /// Properties of every part of a mesh.
@@ -181,6 +184,20 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "color", "lifetime", "rise", "drift_x", "drift_z", "spread", "size", "end_size",
             "opacity", "duty",
         ]
+    } else if is("ParticleVolume") {
+        &[
+            "count",
+            "velocity",
+            "turbulence",
+            "size",
+            "stretch",
+            "color",
+            "opacity",
+            "glow",
+            "follow_view",
+        ]
+    } else if is("Fog") {
+        &["color", "density", "height"]
     } else if is("Text3d") {
         &["value", "size", "depth", "color", "align", "spacing"]
     } else if is("Trail") {
@@ -195,6 +212,8 @@ pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static 
             "shadows",
             "ambient",
             "shadow_distance",
+            "ambient_sky",
+            "ambient_ground",
         ]
     } else if is("PointLight") {
         &["color", "intensity", "range", "priority"]

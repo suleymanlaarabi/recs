@@ -62,6 +62,12 @@ with tempfile.TemporaryDirectory() as temporary:
     lines.append("/* shader 32 2 */")
     emit(lines, folder, "eng_particle_vert", "engine_particle.vert")
     emit(lines, folder, "eng_particle_frag", "engine_particle.frag")
+    for local in range(2):
+        lines.append(f"/* shader {32 | local} 2 */")
+        emit(lines, folder, f"eng_swarm_vert_{local}", "engine_swarm.vert", LOCAL=local)
+    lines.append("/* shader 256 2 */")
+    emit(lines, folder, "eng_fog_vert", "engine_post.vert")
+    emit(lines, folder, "eng_fog_frag", "engine_fog.frag")
     lines.append("/* shader 16 2 */")
     emit(lines, folder, "eng_trail_vert", "engine_trail.vert")
     emit(lines, folder, "eng_trail_frag", "engine_trail.frag")

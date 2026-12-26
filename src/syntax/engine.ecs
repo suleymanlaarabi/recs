@@ -12,7 +12,11 @@ enum CubeFace { PositiveZ, NegativeZ, PositiveX, NegativeX, PositiveY, NegativeY
 relation CameraDisplay(face: CubeFace = CubeFace.PositiveZ, interactive: bool = true)
 struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
 struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0,
-                        shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64)
+                        shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64,
+                        ambient_sky: Color = Color {}, ambient_ground: Color = Color {})
+// Fades the scene and its sky into `color`. The density is per world unit at the
+// entity. Above it, it falls by a factor of e every `height`; zero keeps it even.
+struct Fog(color: Color = Color {}, density: f32 = 0.01, height: f32 = 0)
 struct PointLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0)
 struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0,
                  outer_angle_degrees: f32 = 60, shadows: bool = false, volumetric: f32 = 0)
@@ -22,6 +26,16 @@ struct Water(shallow_color: Color = Color {72, 218, 210}, deep_color: Color = Co
 struct ParticleEmitter(color: Color = Color {}, lifetime: f32 = 4, rise: f32 = 0.6,
                        drift_x: f32 = 0, drift_z: f32 = 0, spread: f32 = 0.25,
                        size: f32 = 0.16, end_size: f32 = 1, opacity: f32 = 0.45, duty: f32 = 1)
+// Fills the box of the entity with `count` particles that drift at `velocity`
+// and wrap around. The GPU computes every particle from the clock. With
+// `follow_view` the box is centered on each camera and the particles keep their
+// place in the world. `stretch` is the time of motion a particle shows.
+// `glow` goes from lit by the scene to lit by itself.
+struct ParticleVolume(count: u32 = 1000, velocity: Vec3 = Vec3 {}, turbulence: f32 = 0, size: f32 = 0.05,
+                      stretch: f32 = 0, color: Color = Color {}, opacity: f32 = 1, glow: f32 = 0,
+                      follow_view: bool = false)
+// Keeps the particles of volumes out of the box of the entity.
+tag ShelterBox()
 struct Trail(color: Color = Color {}, lifetime: f32 = 2, spacing: f32 = 0.12,
              width: f32 = 0.1, end_width: f32 = 0.7, foam: bool = false)
 // A character exported by mz2, standing on its origin and facing +Z.
@@ -69,6 +83,10 @@ prefab Spatial {
     expose Transform3d.position
     expose Transform3d.rotation
     expose Transform3d.scale
+}
+
+prefab ParticleShelter : Spatial {
+    ShelterBox
 }
 
 prefab Mesh3d : Spatial {
@@ -158,6 +176,8 @@ fn __engine_display(id: entity, transform: &Transform3d, camera: entity, display
 fn __engine_window(id: entity, window: &Window) {}
 fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u64) {}
 fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleEmitter, layers: u64) {}
+fn __engine_volume(id: entity, transform: &Transform3d, volume: &ParticleVolume, layers: u64) {}
+fn __engine_shelter(id: entity, transform: &Transform3d, layers: u64) {}
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_avatar(id: entity, transform: &Transform3d, avatar: &Avatar, layers: u64, casts: bool) {}
 fn __engine_instance(id: entity, source: entity, transform: &Transform3d, color: &Color, layers: u64, bloom: &Bloom, casts: bool) {}
@@ -168,6 +188,7 @@ fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64
 
 fn __engine_text(id: entity, transform: &Transform3d, text: &Text3d, layers: u64, bloom: &Bloom, casts: bool) {}
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
+fn __engine_fog(id: entity, transform: &Transform3d, fog: &Fog, layers: u64) {}
 fn __engine_point(id: entity, transform: &Transform3d, light: &PointLight, layers: u64) {}
 fn __engine_spot(id: entity, transform: &Transform3d, light: &SpotLight, layers: u64) {}
 fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: &Camera3d, view: &View) {}
@@ -177,6 +198,8 @@ fn __engine_close_requested(window: entity) -> bool { return false; }
 phase __engine_frame after Update
 query __engine_water_rows(id: entity, transform: Transform3d, water: Water, layers: ?RenderLayers)
 query __engine_particles_rows(id: entity, transform: Transform3d, particles: ParticleEmitter, layers: ?RenderLayers)
+query __engine_volume_rows(id: entity, transform: Transform3d, volume: ParticleVolume, layers: ?RenderLayers)
+query __engine_shelter_rows(id: entity, transform: Transform3d, ShelterBox, layers: ?RenderLayers)
 query __engine_trail_rows(id: entity, transform: Transform3d, trail: Trail, layers: ?RenderLayers)
 query __engine_avatar_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, !NoShadowCast)
 query __engine_avatar_uncast_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, NoShadowCast)
@@ -203,6 +226,7 @@ query __engine_shape_uncast_rows(id: entity, transform: Transform3d, shape: __Sh
 query __engine_text_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
 query __engine_text_uncast_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
+query __engine_fog_rows(id: entity, transform: Transform3d, fog: Fog, layers: ?RenderLayers)
 query __engine_point_rows(id: entity, transform: Transform3d, light: PointLight, layers: ?RenderLayers)
 query __engine_spot_rows(id: entity, transform: Transform3d, light: SpotLight, layers: ?RenderLayers)
 query __engine_view_rows(window: entity, view: (View, as __engine_target_camera))
@@ -237,6 +261,16 @@ system __engine_surfaces in __engine_frame {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
         __engine_particles(id, &transform, &particles, mask);
+    }
+    for id, transform, volume, layers in __engine_volume_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_volume(id, &transform, &volume, mask);
+    }
+    for id, transform, layers in __engine_shelter_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_shelter(id, &transform, mask);
     }
     for id, transform, avatar, animator, layers in __engine_avatar_rows {
         mut mask: u64 = 1;
@@ -440,6 +474,11 @@ system __engine_lights in __engine_frame {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
         __engine_light(id, &transform, &light, mask);
+    }
+    for id, transform, fog, layers in __engine_fog_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_fog(id, &transform, &fog, mask);
     }
     for id, transform, light, layers in __engine_point_rows {
         mut mask: u64 = 1;

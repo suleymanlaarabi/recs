@@ -50,7 +50,7 @@ Every part takes `position`, `rotation`, `scale`, `look_at` and `color`. A part 
 | Beam, gutter, tire | `Sweep { path: [...] outline: [...] closed: true }` |
 | Spout, horn, tapered branch | `Surface { at: horn(u, v) }`, or a stretched `Cone` |
 | Hull, wing, sail, terrain | `Surface { at: hull(u, v) }` with a `const fn` returning `Vec3`; `u` and `v` go from 0 to 1 |
-| Rock, crystal, low-poly shape | `Polygons { points: [...] faces: [0, 1, 2, -1, 0, 2, 3] }`: counterclockwise from outside, `-1` ends a face |
+| Rock, crystal, low-poly shape | `Polygons { points: [...] faces: [0, 1, 2, -1, 0, 2, 3] }`: counterclockwise from outside, `-1` ends a face. `colors: [...]`, one `Color` per point, blends (snow on rock) |
 | Repeated group | another mesh as a part, or `Spatial { ... }` around parts |
 
 - Points go in either direction, except in `Polygons`. Ends are closed. A `Surface` whose borders meet becomes a solid, any other shows both sides.

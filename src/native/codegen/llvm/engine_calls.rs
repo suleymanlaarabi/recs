@@ -775,6 +775,47 @@ impl Gen<'_> {
                 }
                 self.call(function, &arguments);
             }
+            "__engine_volume" => {
+                if module.engine_effects & Engine::PARTICLES == 0 {
+                    return;
+                }
+                let mut arguments = vec![
+                    call.value(self, 0),
+                    call.world_pose(self, 1),
+                    call.value(self, 3),
+                    call.scalar(self, 2, 0),
+                ];
+                arguments.push(call.component(self, 2, 1, "eng_vec", 3));
+                arguments.extend((2..5).map(|i| call.scalar(self, 2, i)));
+                arguments.push(call.component(self, 2, 5, "eng_color", 3));
+                arguments.extend((6..9).map(|i| call.scalar(self, 2, i)));
+                self.call("eng_add_volume", &arguments);
+            }
+            "__engine_shelter" => {
+                if module.engine_effects & Engine::PARTICLES == 0 {
+                    return;
+                }
+                let arguments = [
+                    call.value(self, 0),
+                    call.world_pose(self, 1),
+                    call.value(self, 2),
+                ];
+                self.call("eng_add_shelter", &arguments);
+            }
+            "__engine_fog" => {
+                if module.engine_effects & Engine::FOG == 0 {
+                    return;
+                }
+                let arguments = [
+                    call.value(self, 0),
+                    call.world_pose(self, 1),
+                    call.value(self, 3),
+                    call.component(self, 2, 0, "eng_color", 3),
+                    call.scalar(self, 2, 1),
+                    call.scalar(self, 2, 2),
+                ];
+                self.call("eng_add_fog", &arguments);
+            }
             "__engine_avatar" => {
                 if module.avatar_models.is_empty() {
                     return;
@@ -902,6 +943,8 @@ impl Gen<'_> {
                     call.scalar(self, 2, 3),
                     call.scalar(self, 2, 4),
                     call.scalar(self, 2, 5),
+                    call.component(self, 2, 6, "eng_color", 3),
+                    call.component(self, 2, 7, "eng_color", 3),
                 ];
                 self.call("eng_add_light", &arguments);
             }

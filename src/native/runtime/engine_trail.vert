@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "engine_waves.glsl"
+#include "engine_fog.glsl"
 layout(binding=3,std140) uniform View { mat4 projection_view; };
 layout(binding=4,std140) uniform Ribbon {
     vec4 tint, style, eye, waves, phase, samples[33];
@@ -31,6 +32,6 @@ void main() {
     }
     gl_Position = projection_view * vec4(world,1);
     uv = vec3(x, age, style.w);
-    color = tint;
+    color = vec4(fogged(tint.rgb,world),tint.a);
     color.a *= smoothstep(0, min(3.0,style.z), style.z-float(i));
 }

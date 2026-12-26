@@ -719,6 +719,9 @@ pub(crate) struct Engine {
     pub point_light: Option<DeclId>,
     pub water: Option<DeclId>,
     pub particles: Option<DeclId>,
+    pub volume: Option<DeclId>,
+    pub shelter: Option<DeclId>,
+    pub fog: Option<DeclId>,
     pub trail: Option<DeclId>,
     pub avatar: Option<DeclId>,
     /// The points and faces a program writes. Its last field tells which
@@ -789,14 +792,15 @@ impl Engine {
             })
     }
 
-    pub const LOCAL_LIGHTS: u8 = 1;
-    pub const SHADOWS: u8 = 2;
-    pub const WATER: u8 = 8;
-    pub const PARTICLES: u8 = 32;
-    pub const CANVAS: u8 = 64;
-    pub const VISIBLE: u8 = 128;
-    pub const TRAIL: u8 = 16;
-    pub const BLOOM: u8 = 4;
+    pub const LOCAL_LIGHTS: u16 = 1;
+    pub const SHADOWS: u16 = 2;
+    pub const WATER: u16 = 8;
+    pub const PARTICLES: u16 = 32;
+    pub const CANVAS: u16 = 64;
+    pub const VISIBLE: u16 = 128;
+    pub const TRAIL: u16 = 16;
+    pub const BLOOM: u16 = 4;
+    pub const FOG: u16 = 256;
     pub const PRIMITIVES: [(&str, &str); 6] = [
         ("Cube", "BoxMesh"),
         ("Cylinder", "CylinderMesh"),
@@ -945,7 +949,7 @@ impl Engine {
         Self::can_have_component(hir, window)
     }
 
-    pub fn render_effects(&self, hir: &Hir) -> u8 {
+    pub fn render_effects(&self, hir: &Hir) -> u16 {
         let local = [self.point_light, self.spot_light]
             .into_iter()
             .flatten()
@@ -962,34 +966,36 @@ impl Engine {
         let bloom = self.bloom.is_some_and(|id| {
             Self::field_can_match(hir, id, 1, |value| !matches!(value, Constant::F32(0.0)))
         });
-        (u8::from(local) * Self::LOCAL_LIGHTS)
-            | (u8::from(shadows) * Self::SHADOWS)
-            | (u8::from(
+        (u16::from(local) * Self::LOCAL_LIGHTS)
+            | (u16::from(shadows) * Self::SHADOWS)
+            | (u16::from(
                 self.water
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::WATER)
-            | (u8::from(
+            | (u16::from(
                 self.trail
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::TRAIL)
-            | (u8::from(
+            | (u16::from(
                 self.burst.is_some_and(|id| {
                     hir.flows
                         .iter()
                         .any(|node| matches!(node.kind, Flow::Emit(event, _, _) if event == id))
-                }) || self
-                    .particles
-                    .is_some_and(|id| Self::can_have_component(hir, id)),
+                }) || [self.particles, self.volume]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| Self::can_have_component(hir, id)),
             ) * Self::PARTICLES)
-            | (u8::from(
+            | (u16::from(
                 self.visible
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::VISIBLE)
-            | (u8::from(
+            | (u16::from(
                 self.canvas
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::CANVAS)
-            | (u8::from(bloom) * Self::BLOOM)
+            | (u16::from(self.fog.is_some_and(|id| Self::can_have_component(hir, id))) * Self::FOG)
+            | (u16::from(bloom) * Self::BLOOM)
     }
 
     fn field_can_match(

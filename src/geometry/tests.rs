@@ -160,6 +160,7 @@ fn shapes() -> Vec<(&'static str, Shape, bool)> {
             Shape::Polygons {
                 points: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                 faces: vec![0, 1, 2, -1, 0, 2, 3, -1, 0, 3, 1, -1, 1, 3, 2],
+                colors: Vec::new(),
             },
             true,
         ),
@@ -169,6 +170,7 @@ fn shapes() -> Vec<(&'static str, Shape, bool)> {
             Shape::Polygons {
                 points: vec![[0.; 3], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
                 faces: vec![0, 1, 2, 3],
+                colors: Vec::new(),
             },
             false,
         ),
@@ -341,6 +343,7 @@ fn limits_and_mistakes_name_their_part() {
     let polygons = |faces: &[i32]| Shape::Polygons {
         points: square.clone(),
         faces: faces.to_vec(),
+                colors: Vec::new(),
     };
     assert_eq!(bad(polygons(&[0, 1, 9])).element, Some(2));
     assert!(
@@ -353,7 +356,8 @@ fn limits_and_mistakes_name_their_part() {
     assert!(
         bad(Shape::Polygons {
             points: bent,
-            faces: vec![0, 1, 2, 3]
+            faces: vec![0, 1, 2, 3],
+                colors: Vec::new(),
         })
         .message
         .contains("not flat")
@@ -470,4 +474,62 @@ fn detail_gives_way_before_the_limit() {
     let radius = extent(&parts).unwrap();
     let finest = assemble(&parts, radius, radius * tolerance(0), radius * tolerance(0)).unwrap();
     assert!(finest.triangles.len() > TRIANGLES[0]);
+}
+
+#[test]
+fn polygons_blend_the_colors_of_their_points() {
+    const N: i32 = 30;
+    let mut points = Vec::new();
+    let mut colors = Vec::new();
+    let mut faces = Vec::new();
+    for z in 0..=N {
+        for x in 0..=N {
+            points.push([f64::from(x), 0.2 * (f64::from(x * z) * 0.05).sin(), f64::from(z)]);
+            colors.push([(x * 6) as u8, 0, (z * 6) as u8]);
+            if x < N && z < N {
+                let a = z * (N + 1) + x;
+                faces.extend([a, a + N + 1, a + 1, -1, a + 1, a + N + 1, a + N + 2, -1]);
+            }
+        }
+    }
+    let shape = |colors| part(Shape::Polygons {
+        points: points.clone(),
+        faces: faces.clone(),
+        colors,
+    });
+    // An open sheet has two sides: keep it within the limit of one mesh.
+    let sheet = [Part {
+        smooth: std::f64::consts::PI,
+        ..shape(colors.clone())
+    }];
+    let close = |mesh: &Mesh, error: f32| {
+        for v in &mesh.vertices {
+            let [r, g, b] = v.color.unwrap().map(f32::from);
+            assert!((r - v.position[0] * 6.).abs() <= error && g == 0.);
+            assert!((b - v.position[2] * 6.).abs() <= error);
+        }
+    };
+    let fine = match fine(&sheet) {
+        Ok(fine) => fine,
+        Err(Failure::Triangles(_)) => panic!("too many triangles"),
+        Err(other) => panic!("{other:?}"),
+    };
+    close(&fine.mesh, 1.);
+    let mut levels = 0;
+    for mesh in coarse(&sheet, &fine.mesh).iter().flatten() {
+        levels += 1;
+        close(mesh, 60.);
+        // Neighbors keep one vertex per side, so no seam appears.
+        let mut seen = std::collections::HashSet::new();
+        for v in &mesh.vertices {
+            assert!(seen.insert((v.position.map(f32::to_bits), v.normal[1] > 0.)));
+        }
+    }
+    assert!(levels > 0);
+    colors.pop();
+    let message = match super::fine(&[shape(colors)]) {
+        Err(Failure::Part(0, fault)) => fault.message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(message, "the shape has 961 points and 960 colors");
 }

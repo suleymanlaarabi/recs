@@ -142,11 +142,11 @@ fn with_verified<T>(
             if let Some(used) = low.engine_meshes.get_mut(leaf.mesh) {
                 *used = true;
             }
-            low.engine_effects |= u8::from(leaf.bloom.intensity > 0.) * crate::ir::Engine::BLOOM;
+            low.engine_effects |= u16::from(leaf.bloom.intensity > 0.) * crate::ir::Engine::BLOOM;
         }
         for light in cells.iter().flat_map(|cells| &cells.lights) {
             low.engine_effects |= crate::ir::Engine::LOCAL_LIGHTS
-                | (u8::from(light.shadows) * crate::ir::Engine::SHADOWS);
+                | (u16::from(light.shadows) * crate::ir::Engine::SHADOWS);
         }
         low.engine_cells = instances::RenderPlan::new(cells);
     }

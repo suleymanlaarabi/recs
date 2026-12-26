@@ -50,6 +50,13 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
                 && (5..=7).all(|i| float(i) >= 0.0) && (0.0..=1.0).contains(&float(8))
                 && (0.0..=1.0).contains(&float(9))))
                 .then_some("ParticleEmitter needs finite fields, positive lifetime, nonnegative spread and sizes and opacity and duty between zero and one")
+        } else if resource == engine.volume {
+            (!((2..=7).all(|i| i == 5 || (float(i) >= 0.0 && float(i).is_finite()))
+                && float(6) <= 1.0 && float(7) <= 1.0))
+                .then_some("ParticleVolume needs finite nonnegative turbulence, size and stretch, and opacity and glow between zero and one")
+        } else if resource == engine.fog {
+            (!(1..=2).all(|i| float(i) >= 0.0 && float(i).is_finite()))
+                .then_some("Fog needs a finite nonnegative density and height")
         } else if resource == engine.trail {
             (!(float(1) > 0.0 && float(2) > 0.0 && float(3) >= 0.0 && float(4) >= 0.0
                 && (1..=4).all(|i| float(i).is_finite())))

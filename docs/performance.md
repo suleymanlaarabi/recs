@@ -119,3 +119,7 @@ Inspect `--explain` for compiled persistence bindings. `Persist.Publish` measure
 Capture aims for 250 µs per pump and 4 KiB blocks aligned to whole elements. A larger element forms one block. The worker consumes frozen copies while gameplay writes preserve any needed old bytes. The payload queue has a 16 MiB ceiling and copy-on-write can fail earlier to leave space for forward progress. Metadata, scratch buffers, settings copies and load staging are additional allocations. The time target excludes scheduling, large indivisible copies, write barriers and blocking transitions.
 
 The writer scans the page directory and appends changed blocks for fields of at least 64 KiB. Smaller fields are fully rewritten. Run `cargo test --test persistence second_checkpoint` to verify physical payload growth. A 200,000-byte inventory grows by one 4,096-byte block after a single indexed write and again after reloading and editing another page. The manifest is rewritten separately.
+
+## Weather
+
+`scenes/night-train` at 1280 by 800, `ENG_STATS` compiler, `-O3 --ticks 1200`, measured on 2026-12-26 on mains power. 7,000 snow cubes moved by a system became one `ParticleVolume` of 26,000 particles, with a `Fog`. Simulation went from 0.25–0.62 ms to 0.01–0.02 ms per frame, pose propagation and replay from 0.4–0.9 ms to 0.02 ms. At equal GPU clocks the surfaces pass, which includes the fog, went from 0.12 to 0.31–0.37 ms.

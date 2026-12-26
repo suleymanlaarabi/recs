@@ -413,6 +413,10 @@ impl Gen<'_> {
         self.int(I64, n.into())
     }
 
+    pub fn u16(&self, n: u64) -> V {
+        self.int(U16, n.into())
+    }
+
     pub fn u8(&self, n: u64) -> V {
         self.int(U8, n.into())
     }

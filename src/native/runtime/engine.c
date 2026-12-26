@@ -111,14 +111,20 @@ typedef struct {
     int32_t priority;
     eng_vec direction;
     float color[3];
-    float ambient;
+    float ambient, sky[3], ground[3];
     float shadow_distance;
     bool shadows;
 } eng_light;
 
 typedef struct {
     float matrix[16], light_direction[4], light_color[4], eye_or_clear[4];
+    float ambient_sky[4], ambient_ground[4]; // Times the ambient light.
 } eng_uniforms;
+
+typedef struct {
+    uint64_t id, layers;
+    float color[3], density, base, falloff;
+} eng_fog;
 
 typedef struct {
     uint64_t window, camera;
@@ -131,6 +137,7 @@ typedef struct {
     float focal_x, focal_y;
     eng_uniforms uniforms;
     const eng_light *sun;
+    const eng_fog *fog;
 } eng_view;
 
 ENG_API bool eng_keep_alive, eng_any_close;
@@ -1433,7 +1440,7 @@ static void eng_place_text(uint64_t id, const eng_pose *transform, const char *t
 
 static void eng_place_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                           int32_t priority, uint64_t layers, bool shadows, float ambient,
-                          float shadow_distance)
+                          float shadow_distance, eng_color sky, eng_color ground)
 {
     if (!isfinite(intensity) || intensity < 0)
         eng_error("DirectionalLight intensity must be finite and nonnegative");
@@ -1448,13 +1455,30 @@ static void eng_place_light(uint64_t id, eng_pose pose, eng_color color, float i
     eng_lights[eng_light_count++] = (eng_light){
         id, layers, priority, {rotation[8], rotation[9], rotation[10]},
         {eng_linear(color.r) * intensity, eng_linear(color.g) * intensity, eng_linear(color.b) * intensity},
-        ambient, shadow_distance, shadows && intensity > 0
+        ambient, {eng_linear(sky.r) * ambient, eng_linear(sky.g) * ambient, eng_linear(sky.b) * ambient},
+        {eng_linear(ground.r) * ambient, eng_linear(ground.g) * ambient, eng_linear(ground.b) * ambient},
+        shadow_distance, shadows && intensity > 0
+    };
+}
+
+static eng_fog *eng_fogs;
+static size_t eng_fog_count, eng_fog_capacity;
+
+static void eng_place_fog(uint64_t id, eng_pose pose, uint64_t layers, eng_color color, float density, float height)
+{
+    if (!eng_finite_vec(pose.position) || !(density >= 0 && height >= 0) || !isfinite(density) || !isfinite(height))
+        eng_error("Fog density and height must be finite and nonnegative");
+    if (eng_hidden(id) || !density) return;
+    eng_fogs = eng_reserve(eng_fogs, &eng_fog_capacity, eng_fog_count + 1, sizeof(*eng_fogs));
+    eng_fogs[eng_fog_count++] = (eng_fog){
+        id, layers, {eng_linear(color.r), eng_linear(color.g), eng_linear(color.b)},
+        density, pose.position.y, height ? 1 / height : 0
     };
 }
 
 static void eng_begin_lights(void)
 {
-    eng_light_count = 0;
+    eng_light_count = eng_fog_count = 0;
     if (ENG_EFFECTS & 1) {
     eng_previous_local_count = eng_local_count;
     eng_local_count = 0;
@@ -1951,10 +1975,18 @@ static void eng_update_lighting(void)
             view->uniforms.light_direction[2] = light->direction.z;
             view->uniforms.light_direction[3] = light->ambient;
             memcpy(view->uniforms.light_color, light->color, sizeof(light->color));
+            memcpy(view->uniforms.ambient_sky, light->sky, sizeof(light->sky));
+            memcpy(view->uniforms.ambient_ground, light->ground, sizeof(light->ground));
         } else {
             memset(view->uniforms.light_color, 0, sizeof(view->uniforms.light_color));
             view->uniforms.light_direction[3] = 1;
+            for (unsigned j = 0; j < 3; ++j)
+                view->uniforms.ambient_sky[j] = view->uniforms.ambient_ground[j] = 1;
         }
+        view->fog = NULL;
+        for (size_t j = 0; j < eng_fog_count; ++j)
+            if ((eng_fogs[j].layers & view->rect.layers) && (!view->fog || eng_fogs[j].id < view->fog->id))
+                view->fog = &eng_fogs[j];
     }
 }
 
@@ -2013,7 +2045,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
     case mask: vertex_code = box ? ENG_CODE(ENG_BOX_VERTEX(vertex)) : ENG_CODE(ENG_VERTEX(vertex)); \
                fragment_code = box ? ENG_CODE(ENG_JOIN(eng_box_frag_, mask)) : ENG_CODE(ENG_JOIN(eng_frag_, mask)); break
 
-enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_RELIGHT = 24 };
+enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_FOG_PASS, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_SWARM, ENG_RELIGHT = 24 };
 enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_AVATAR_INK, ENG_AVATAR_INK_GLOW,
        // The forward, depth and cache pipelines again, for boxes.
        ENG_BOXES, ENG_PIPELINES = ENG_BOXES + ENG_OCCLUDERS + 1 };
@@ -2067,7 +2099,9 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
         case ENG_DOWNSAMPLE: case ENG_BLUR: case ENG_COMPOSITE: return !offscreen && (effects & 4);
         case ENG_BEAM: return effects & 1;
         case ENG_RIBBON: return effects & 16;
-        case ENG_PARTICLES: return effects & 32;
+        case ENG_PARTICLES: case ENG_SWARM: return effects & 32;
+        case ENG_SWARM + 1: return (effects & 33) == 33;
+        case ENG_FOG_PASS: return effects & ENG_FOGGED;
         case ENG_CACHE: return ENG_PERSISTENT && !offscreen;
         case ENG_OCCLUDERS: return box && ENG_PERSISTENT && !offscreen;
         default: break;
@@ -2125,6 +2159,14 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
             vertex_code = ENG_CODE(eng_particle_vert);
             fragment_code = ENG_CODE(eng_particle_frag);
             break;
+        case ENG_SWARM: case ENG_SWARM + 1:
+            vertex_code = features == ENG_SWARM ? ENG_CODE(eng_swarm_vert_0) : ENG_CODE(eng_swarm_vert_1);
+            fragment_code = ENG_CODE(eng_particle_frag);
+            break;
+        case ENG_FOG_PASS:
+            vertex_code = ENG_CODE(eng_fog_vert);
+            fragment_code = ENG_CODE(eng_fog_frag);
+            break;
         case ENG_RIBBON:
             vertex_code = ENG_CODE(eng_trail_vert);
             fragment_code = ENG_CODE(eng_trail_frag);
@@ -2178,8 +2220,9 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
     const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only && !avatar;
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
-    const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
-    const bool glow = features == ENG_PANEL_GLOW || features == ENG_AVATAR_INK_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
+    const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES || features == ENG_SWARM || features == ENG_SWARM + 1;
+    const bool fog = features == ENG_FOG_PASS;
+    const bool glow = (fog && offscreen) || features == ENG_PANEL_GLOW || features == ENG_AVATAR_INK_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
     const bool surface = water || ribbon;
     const bool depth = !post || relight || surface || features >= ENG_PANEL;
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
@@ -2212,9 +2255,9 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
         | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     const VkPipelineColorBlendAttachmentState blend = {
-        .blendEnable = features == ENG_BEAM || ribbon || quads,
-        .srcColorBlendFactor = ribbon ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = ribbon || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .blendEnable = features == ENG_BEAM || ribbon || fog || quads,
+        .srcColorBlendFactor = ribbon || fog ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = ribbon || fog || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .srcAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .colorWriteMask = all
@@ -3416,6 +3459,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         if (ENG_EFFECTS & 56) {
         if (eng_has_surfaces()) depth.transient = false;
         }
+        if (view->fog) depth.transient = false;
         gpu_begin_pass(&target, 1, &depth);
         target.load = GPU_LOAD;
         eng_bind_pipeline(features, false, !mirrored);
@@ -3442,6 +3486,9 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         eng_draw_panels(view,false);
         gpu_end_pass();
         GPU_MARK(opaque);
+        if (ENG_EFFECTS) {
+        eng_fog_view(&target, 1, depth.image, view, x, y, encode, false);
+        }
         if (ENG_EFFECTS & 56) {
         eng_surfaces(target, depth.image, view, effects, features, x, y, encode, false);
         }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "engine_fog.glsl"
 layout(binding=3,std140) uniform View { mat4 projection_view; };
 struct Source { vec4 origin, travel, tint, shape; };
 layout(binding=4,std140) uniform Batch { Source sources[32]; };
@@ -22,7 +24,7 @@ void main() {
         mat4 rows = transpose(projection_view);
         gl_Position = projection_view * vec4(p,1);
         gl_Position.xy += uv*mix(s.shape.x,s.shape.y,age)*0.5*vec2(length(rows[0].xyz),length(rows[1].xyz));
-        color = vec4(s.tint.rgb,s.tint.a*(1-age));
+        color = vec4(fogged(s.tint.rgb,p),s.tint.a*(1-age));
         return;
     }
     // A new random sample is chosen only at birth, where alpha is zero.
@@ -51,5 +53,5 @@ void main() {
     mat4 rows = transpose(projection_view);
     gl_Position = projection_view * vec4(p,1);
     gl_Position.xy += uv*size*0.5*vec2(length(rows[0].xyz),length(rows[1].xyz));
-    color = vec4(s.tint.rgb, s.tint.a*emission*(0.76+0.24*gust)*smoothstep(0,0.12,age)*(1-smoothstep(0.28,1,age)));
+    color = vec4(fogged(s.tint.rgb,p), s.tint.a*emission*(0.76+0.24*gust)*smoothstep(0,0.12,age)*(1-smoothstep(0.28,1,age)));
 }

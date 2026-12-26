@@ -44,9 +44,9 @@ enum {
     ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
     ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
-    ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC, ENG_OP_BEND,
+    ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_VOLUME, ENG_OP_SHELTER, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC, ENG_OP_BEND,
     ENG_OP_PAGES,
-    ENG_OP_LIGHT, ENG_OP_LOCAL_LIGHT,
+    ENG_OP_LIGHT, ENG_OP_LOCAL_LIGHT, ENG_OP_FOG,
     ENG_OP_VIEW, ENG_OP_DISPLAY,
 };
 
@@ -80,10 +80,19 @@ typedef struct {
 typedef struct { uint8_t op; eng_color shallow, deep, foam; uint64_t id, layers; float values[4]; eng_pose pose; } eng_water_op;
 typedef struct { uint8_t op; eng_color color; uint64_t id, layers; float values[9]; eng_pose pose; } eng_particles_op;
 typedef struct { uint8_t op; eng_color color; bool foam; uint64_t id, layers; float values[4]; eng_pose pose; } eng_trail_op;
+typedef struct {
+    uint8_t op; bool follow; eng_color color; uint32_t count;
+    uint64_t id, layers;
+    eng_vec velocity;
+    float turbulence, size, stretch, opacity, glow;
+    eng_pose pose;
+} eng_volume_op;
+typedef struct { uint8_t op; uint64_t id, layers; eng_pose pose; } eng_shelter_op;
+typedef struct { uint8_t op; eng_color color; uint64_t id, layers; float density, height; eng_pose pose; } eng_fog_op;
 typedef struct { uint8_t op; bool casts; uint32_t model; uint64_t id, layers; eng_pose pose; } eng_avatar_op;
 typedef struct { uint8_t op; bool loop; uint32_t clip; uint64_t id; float speed, offset, fade; } eng_animate_op;
 typedef struct {
-    uint8_t op; eng_color color; bool shadows; int32_t priority;
+    uint8_t op; eng_color color, sky, ground; bool shadows; int32_t priority;
     uint64_t id, layers;
     float intensity, ambient, shadow_distance;
     eng_pose pose;
@@ -232,6 +241,23 @@ ENG_API void eng_add_trail(uint64_t id, eng_pose pose, uint64_t layers, eng_colo
     ENG_RECORD_POSED(ENG_SURFACES, eng_trail_op, &pose, ENG_OP_TRAIL, color, foam, id, layers, {a, b, c, d});
 }
 
+ENG_API void eng_add_volume(uint64_t id, eng_pose pose, uint64_t layers, uint32_t count, eng_vec velocity, float turbulence,
+                            float size, float stretch, eng_color color, float opacity, float glow, bool follow)
+{
+    ENG_RECORD_POSED(ENG_SURFACES, eng_volume_op, &pose, ENG_OP_VOLUME, follow, color, count, id, layers, velocity,
+                     turbulence, size, stretch, opacity, glow);
+}
+
+ENG_API void eng_add_shelter(uint64_t id, eng_pose pose, uint64_t layers)
+{
+    ENG_RECORD_POSED(ENG_SURFACES, eng_shelter_op, &pose, ENG_OP_SHELTER, id, layers);
+}
+
+ENG_API void eng_add_fog(uint64_t id, eng_pose pose, uint64_t layers, eng_color color, float density, float height)
+{
+    ENG_RECORD_POSED(ENG_LAMPS, eng_fog_op, &pose, ENG_OP_FOG, color, id, layers, density, height);
+}
+
 ENG_API void eng_add_avatar(uint64_t id, eng_pose pose, uint64_t layers, uint32_t model, bool casts)
 {
     ENG_RECORD_POSED(ENG_SURFACES, eng_avatar_op, &pose, ENG_OP_AVATAR, casts, model, id, layers);
@@ -243,9 +269,10 @@ ENG_API void eng_animate(uint64_t id, uint32_t clip, float speed, float offset, 
 }
 
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity, int32_t priority,
-                           uint64_t layers, bool shadows, float ambient, float shadow_distance)
+                           uint64_t layers, bool shadows, float ambient, float shadow_distance,
+                           eng_color sky, eng_color ground)
 {
-    ENG_RECORD_POSED(ENG_LAMPS, eng_light_op, &pose, ENG_OP_LIGHT, color, shadows, priority, id, layers,
+    ENG_RECORD_POSED(ENG_LAMPS, eng_light_op, &pose, ENG_OP_LIGHT, color, sky, ground, shadows, priority, id, layers,
                      intensity, ambient, shadow_distance);
 }
 

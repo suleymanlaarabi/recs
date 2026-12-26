@@ -217,6 +217,160 @@ static void eng_place_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, 
     };
 }
 
+// A volume of particles that the vertex shader computes from the clock. The
+// drift is a fraction of the box, summed here so that a new velocity never
+// makes a particle jump.
+enum { ENG_SHELTERS = 16, ENG_SWARM_LIMIT = 1 << 20 };
+typedef struct {
+    uint64_t id, layers;
+    eng_pose pose;
+    eng_vec velocity, tint;
+    double drift[3];
+    float turbulence, size, stretch, opacity, glow;
+    uint32_t count;
+    bool follow;
+} eng_swarm;
+typedef struct { uint64_t layers; eng_vec center; float radius, rows[3][4]; } eng_shelter;
+static eng_swarm *eng_swarms;
+static size_t eng_swarm_count, eng_old_swarms, eng_swarm_capacity;
+static eng_shelter *eng_shelters;
+static size_t eng_shelter_count, eng_shelter_capacity;
+static uint64_t eng_swarm_clock;
+
+static void eng_place_swarm(const eng_volume_op *op, eng_pose pose)
+{
+    if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale) || !eng_finite_vec(op->velocity)
+        || !(op->turbulence >= 0 && op->size >= 0 && op->stretch >= 0 && op->opacity >= 0 && op->opacity <= 1
+             && op->glow >= 0 && op->glow <= 1)
+        || !isfinite(op->turbulence) || !isfinite(op->size) || !isfinite(op->stretch))
+        eng_error("invalid ParticleVolume parameters");
+    if (op->count > ENG_SWARM_LIMIT) eng_error("a ParticleVolume holds at most 1,048,576 particles");
+    pose.scale = (eng_vec){fabsf(pose.scale.x), fabsf(pose.scale.y), fabsf(pose.scale.z)};
+    // Keep the drift of a volume that is only hidden for now.
+    const bool shown = !eng_hidden(op->id) && pose.scale.x && pose.scale.y && pose.scale.z && op->size && op->opacity;
+    size_t i = eng_swarm_count++, j = i;
+    while (j < eng_old_swarms && eng_swarms[j].id != op->id) ++j;
+    if (j == eng_old_swarms) {
+        eng_swarms = eng_reserve(eng_swarms, &eng_swarm_capacity, ++eng_old_swarms, sizeof(*eng_swarms));
+        eng_swarms[j] = (eng_swarm){.id = op->id};
+    }
+    eng_swarm s = eng_swarms[j];
+    eng_swarms[j] = eng_swarms[i];
+    s.layers = op->layers;
+    s.pose = pose;
+    s.velocity = op->velocity;
+    s.tint = eng_tint(op->color);
+    s.turbulence = op->turbulence;
+    s.size = op->size;
+    s.stretch = op->stretch;
+    s.opacity = op->opacity;
+    s.glow = op->glow;
+    s.count = shown ? op->count : 0;
+    s.follow = op->follow;
+    eng_swarms[i] = s;
+}
+
+static void eng_place_shelter(uint64_t id, eng_pose pose, uint64_t layers)
+{
+    if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale)) eng_error("invalid ParticleShelter transform");
+    const float size[3] = {fabsf(pose.scale.x), fabsf(pose.scale.y), fabsf(pose.scale.z)};
+    if (eng_hidden(id) || !size[0] || !size[1] || !size[2]) return;
+    float m[16];
+    eng_rotation_matrix(pose.rotation, m);
+    const eng_vec p = pose.position;
+    eng_shelter s = {.layers = layers, .center = p,
+                     .radius = 0.5f * sqrtf(size[0]*size[0] + size[1]*size[1] + size[2]*size[2])};
+    for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned j = 0; j < 3; ++j) s.rows[i][j] = m[4*i + j] / size[i];
+        s.rows[i][3] = -(s.rows[i][0]*p.x + s.rows[i][1]*p.y + s.rows[i][2]*p.z);
+    }
+    eng_shelters = eng_reserve(eng_shelters, &eng_shelter_capacity, eng_shelter_count + 1, sizeof(*eng_shelters));
+    eng_shelters[eng_shelter_count++] = s;
+}
+
+static void eng_advance_swarms(uint64_t simulation)
+{
+    const double step = simulation > eng_swarm_clock ? (simulation - eng_swarm_clock) * 1e-9 : 0;
+    eng_swarm_clock = simulation;
+    for (size_t i = 0; i < eng_swarm_count; ++i) {
+        eng_swarm *s = &eng_swarms[i];
+        const float v[3] = {s->velocity.x, s->velocity.y, s->velocity.z};
+        const float size[3] = {s->pose.scale.x, s->pose.scale.y, s->pose.scale.z};
+        for (unsigned j = 0; j < 3; ++j)
+            if (size[j]) s->drift[j] = fmod(s->drift[j] + v[j] * step / size[j], 1);
+    }
+}
+
+static void eng_draw_swarms(const eng_view *view, const eng_frustum *frustum, const eng_effect_view *effects,
+    unsigned features, uint32_t x, uint32_t y, bool encode, bool offscreen)
+{
+    features &= ENG_LOCAL_LIGHTS;
+    bool bound = false;
+    for (size_t i = 0; i < eng_swarm_count; ++i) {
+        const eng_swarm *s = &eng_swarms[i];
+        if (!(s->layers & view->rect.layers) || !s->count) continue;
+        const float size[3] = {s->pose.scale.x, s->pose.scale.y, s->pose.scale.z};
+        const float radius = 0.5f * sqrtf(size[0]*size[0] + size[1]*size[1] + size[2]*size[2]) + s->turbulence + s->size;
+        eng_vec center = s->pose.position;
+        float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        double drift[3] = {s->drift[0], s->drift[1], s->drift[2]};
+        if (s->follow) {
+            // Particles keep their place in the world while the box moves.
+            const eng_vec eye = view->transform.position;
+            center = (eng_vec){center.x + eye.x, center.y + eye.y, center.z + eye.z};
+            drift[0] -= (double)center.x / size[0];
+            drift[1] -= (double)center.y / size[1];
+            drift[2] -= (double)center.z / size[2];
+        } else {
+            if (eng_visible_depth(frustum, center.x, center.y, center.z, radius) < 0) continue;
+            eng_rotation_matrix(s->pose.rotation, m);
+        }
+        struct {
+            float center[4], drift[4], axes[3][4], motion[4], tint[4], shape[4], screen[4];
+            float shelters[ENG_SHELTERS][3][4];
+        } u = {
+            .center = {center.x, center.y, center.z},
+            .tint = {s->tint.x, s->tint.y, s->tint.z, s->opacity},
+            // Sways repeat with the clock: their rates are tenths of a radian.
+            .shape = {s->size, s->turbulence, s->glow, (float)fmod(eng_surface_time, 62.83185307179586)},
+            .screen = {(float)view->width, (float)view->height, view->focal_y * view->height * 0.5f, view->lens.near}
+        };
+        const float v[3] = {s->velocity.x, s->velocity.y, s->velocity.z};
+        for (unsigned j = 0; j < 3; ++j) {
+            u.drift[j] = (float)(drift[j] - floor(drift[j]));
+            for (unsigned k = 0; k < 3; ++k) {
+                u.axes[j][k] = m[4*j + k] * size[j];
+                u.motion[k] += m[4*j + k] * v[j] * s->stretch;
+            }
+        }
+        // The shelters that touch the volume, nearest to the camera first.
+        float nearest[ENG_SHELTERS];
+        unsigned kept = 0;
+        for (size_t j = 0; j < eng_shelter_count; ++j) {
+            const eng_shelter *shelter = &eng_shelters[j];
+            const float reach = radius + shelter->radius;
+            if (!(shelter->layers & s->layers) || eng_distance2(shelter->center, center) > reach * reach) continue;
+            const float d = sqrtf(eng_distance2(shelter->center, view->transform.position)) - shelter->radius;
+            unsigned k = kept < ENG_SHELTERS ? kept++ : ENG_SHELTERS;
+            if (k == ENG_SHELTERS && !(d < nearest[--k])) continue;
+            for (; k && nearest[k-1] > d; --k) {
+                nearest[k] = nearest[k-1];
+                memcpy(u.shelters[k], u.shelters[k-1], sizeof(*u.shelters));
+            }
+            nearest[k] = d;
+            memcpy(u.shelters[k], shelter->rows, sizeof(*u.shelters));
+        }
+        u.center[3] = (float)kept;
+        if (!bound) {
+            eng_bind_pipeline(ENG_SWARM + (features != 0), offscreen, false);
+            eng_bind_effects(view, effects, features, x, y, encode);
+            bound = true;
+        }
+        gpu_uniform(GPU_BATCH, &u, sizeof(u));
+        gpu_draw(6 * s->count, 1);
+    }
+}
+
 static void eng_draw_bursts(const eng_view *view, const eng_frustum *frustum)
 {
     // One instance per burst, grouped by the next power of two. Unused vertices
@@ -294,7 +448,9 @@ static void eng_reset_surfaces(void)
     for (size_t i = 0; i < eng_target_count; i++) eng_targets[i].scene_dirty = true;
     eng_avatar_count = 0;
     if (ENG_EFFECTS & 32) {
-    eng_emitter_count = 0;
+    eng_emitter_count = eng_shelter_count = 0;
+    eng_old_swarms = eng_swarm_count;
+    eng_swarm_count = 0;
     }
     if (ENG_EFFECTS & 8) {
     eng_water_count = 0;
@@ -308,7 +464,7 @@ static void eng_reset_surfaces(void)
 static bool eng_has_surfaces(void)
 {
     if (ENG_EFFECTS & 32) {
-    if (eng_emitter_count || eng_burst_count) return true;
+    if (eng_emitter_count || eng_burst_count || eng_swarm_count) return true;
     }
     if (ENG_EFFECTS & 8) {
     if (eng_water_count) return true;
@@ -322,6 +478,9 @@ static bool eng_has_surfaces(void)
 static void eng_advance_surfaces(uint64_t simulation)
 {
     eng_particle_clock = simulation;
+    if (ENG_EFFECTS & 32) {
+    eng_advance_swarms(simulation);
+    }
     if (eng_burst_count) {
         eng_expire_bursts(simulation);
         if (!eng_burst_count)
@@ -341,6 +500,8 @@ static void eng_free_surfaces(void)
     free(eng_bursts);
     if (eng_rejected_bursts) fprintf(stderr, "RECS: %llu particle bursts rejected\n", (unsigned long long)eng_rejected_bursts);
     free(eng_emitters);
+    free(eng_swarms);
+    free(eng_shelters);
     }
     if (ENG_EFFECTS & 8) {
     free(eng_waters);
@@ -354,6 +515,7 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
     const eng_effect_view *effects, unsigned features, uint32_t x, uint32_t y, bool encode, bool offscreen)
 {
     if (!eng_has_surfaces()) return;
+    const unsigned lights = features & ENG_LOCAL_LIGHTS;
     target.load = GPU_LOAD;
     gpu_begin_pass(&target, 1, &(gpu_target){.image = depth, .load = GPU_LOAD, .tested = true});
     gpu_viewport(x, y, view->width, view->height);
@@ -447,6 +609,7 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
     }
     if (ENG_EFFECTS & 32) {
     eng_draw_particles(view, &frustum, encode, offscreen);
+    eng_draw_swarms(view, &frustum, effects, lights, x, y, encode, offscreen);
     }
     gpu_end_pass();
 }
