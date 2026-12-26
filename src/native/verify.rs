@@ -441,8 +441,7 @@ impl<'a> Verifier<'a, '_> {
                     )?;
                     let at = self.module.world.location(entity);
                     let found = self.module.world.tables[at.table]
-                        .column(component)
-                        .is_some();
+                        .contains(component);
                     require(
                         location == found.then_some(at) && !self.module.commands.erases(at.table),
                         "static presence or location",

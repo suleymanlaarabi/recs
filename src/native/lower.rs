@@ -1020,9 +1020,7 @@ impl Lower<'_, '_> {
                             .erases(self.module.world.location(entity).table) =>
                     {
                         let at = self.module.world.location(entity);
-                        let found = self.module.world.tables[at.table]
-                            .column(component)
-                            .is_some();
+                        let found = self.module.world.tables[at.table].contains(component);
                         if found {
                             locals.push(alias);
                         }

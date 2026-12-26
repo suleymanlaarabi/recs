@@ -291,7 +291,7 @@ impl WorldUse {
                     let component = DeclId::from_index(index);
                     let mut present = 0;
                     for &table in scan.tables.iter() {
-                        if world.tables[table].column(component).is_some() {
+                        if world.tables[table].contains(component) {
                             present += 1;
                             if address {
                                 result.use_column(world, table, component, ColumnUse::Scan);

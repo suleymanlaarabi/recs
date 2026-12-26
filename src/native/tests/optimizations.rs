@@ -1272,3 +1272,39 @@ system Move {
         assert_eq!(success(output), expected.as_bytes(), "{extra}");
     }
 }
+
+#[test]
+fn tag_lookups_follow_membership_without_a_column() {
+    let text = r#"
+tag Moving()
+struct Pos(x: i32)
+relation See()
+a { Moving Pos: {1} }
+b { Pos: {2} Moving }
+c { Pos: {3} }
+w { (See, a) (See, c) }
+query Seen(id: entity, (See, as target))
+mut tick = 0;
+system Check {
+    if let &m = a[Moving] { println("static a"); }
+    if let &m = c[Moving] { println("static c"); }
+    if let &m, &p = b[Moving, Pos] { println("pair {p.x}"); }
+    for id, target in Seen { if let &m = target[Moving] { println("seen {target == a}"); } }
+    for id: entity, p: Pos { if let &m = id[Moving] { println("row {p.x}"); } }
+    for id: entity, p: Pos, Moving { if let &m = id[Moving] { println("sure {p.x}"); } }
+    for id: entity, p: Pos, !Moving { if let &m = id[Moving] { println("never"); } }
+    tick += 1;
+    EDIT
+}
+"#;
+    let first = "static a\npair 2\nseen true\nrow 1\nrow 2\nsure 1\nsure 2\n";
+    let moved = "static c\npair 2\nseen false\nrow 2\nrow 3\nsure 2\nsure 3\n";
+    for (edit, second) in [
+        ("", first),
+        ("if tick == 1 { a.remove(Moving); c.add(Moving); }", moved),
+    ] {
+        for output in run_llvm(&text.replace("EDIT", edit), &["--ticks", "2"]) {
+            assert_eq!(success(output), format!("{first}{second}").as_bytes(), "{edit}");
+        }
+    }
+}
