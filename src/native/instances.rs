@@ -333,6 +333,8 @@ fn plan(
                 engine.particles,
                 engine.avatar,
                 engine.mesh_data,
+                engine.mesh_pose,
+                engine.shape_of,
             ]
             .contains(&Some(id))
             {

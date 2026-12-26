@@ -64,7 +64,17 @@ The programs in `tools/benchmarks/dynamic-mesh/` draw one `DynamicMesh` with a s
 | `brush`: 2,025 of 1,000,000 points | 0.32 ms | 0.24 ms | under 1 ms |
 | `deform`: all of 99,856 points | 0.42 ms | 1.10 ms | under 2 ms |
 
-`brush` compares 12 MB of points with the copy sent last, in parallel. Work after that follows the changed pages. The GPU draws the two million triangles in every pass that sees them: the mesh has no levels of detail and no culling by block.
+`brush` compares 12 MB of points with the copy sent last, in parallel. Work after that follows the changed pages. The GPU draws the two million triangles in every pass that sees them: a mesh has no coarser levels while a program writes it.
+
+The other programs measure many entities and large scenes. Same machine and settings, `terrain` with `--ticks 5000`:
+
+| Case | Simulation thread | Replay | GPU | Drawn |
+| --- | --- | --- | --- | --- |
+| `instances`: 10,000 of 19,800 faces, 1,000 move | 0.03 ms | 0.55 ms | 2.8 ms | 6.3 of 198 million faces and their shadows, 5 draws |
+| `crowd`: 500 bodies of 4,000 points, 32 bones and 4 sliders, all change | 0.5 ms | 0.4 ms | 4.1 ms, 1.2 of them bend | 1,100 draws |
+| `terrain`: a camera over 1,000,000 points | 0.01 ms | 0.001 ms | 0.6 ms | 1.2 of 2 million faces |
+
+`terrain` writes its faces in long rows, the worst order for culling by block. The replay of `instances` places all entities again when one moves.
 
 `query.ecs` asks one million points and two million faces without a window. Its constants choose the work of a tick. Time per tick or per question, same machine:
 

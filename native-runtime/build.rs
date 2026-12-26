@@ -213,6 +213,7 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
         .unwrap();
     push(&mut out, "engine.c", &engine, before);
     whole(&mut out, "engine_avatars.c");
+    whole(&mut out, "engine_simplify.c");
     whole(&mut out, "engine_dynamic.c");
     let effects = read("engine_effects.c");
     let (lighting, bloom_pass) = effects.split_once("/* Surface rendering. */").unwrap();

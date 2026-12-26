@@ -460,7 +460,7 @@ static bool eng_shadow_casters_changed(uint64_t version, uint64_t layers, const 
 
 static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility, const eng_indirect *indirect,
     const float *matrix, const float *eye, VkRect2D area, bool mirrored, bool load,
-    const eng_frustum *movers, uint64_t layers)
+    const eng_frustum *movers, float focal, uint64_t layers)
 {
     gpu_begin_pass(NULL, 0, &(gpu_target){.image = image, .load = load ? GPU_LOAD : GPU_CLEAR, .clear = {1}, .area = area});
     eng_bind_pipeline(ENG_DEPTH_PASS, false, !mirrored);
@@ -473,7 +473,7 @@ static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility, 
     eng_draw_view(visibility, ENG_DEPTH_PASS, !mirrored);
     if (indirect) eng_draw_indirect(indirect, ENG_DEPTH_PASS);
     // An image kept for its still casters leaves these out.
-    if (movers && eng_scene.dynamic) eng_draw_dynamics(movers, ENG_DEPTH_PASS, layers, true);
+    if (movers && eng_scene.dynamic) eng_draw_dynamics(movers, focal, ENG_DEPTH_PASS, layers, true);
     if (movers) eng_draw_avatars(&visibility->avatars, ENG_AVATAR_DEPTH, UINT64_MAX);
     gpu_end_pass();
 }
@@ -594,7 +594,7 @@ static bool eng_scroll_shadow(eng_shadow_map *map, const float *previous, const 
         part.extent[2] *= fmaxf(zoom_x, zoom_y);
         eng_select_rows(&map->indirect, part, map->layers, map->mirrored, false, true);
         GPU_MARK(shadow_cull);
-        eng_shadow_pass(image, &map->visibility, &map->indirect, matrix, eye, band, map->mirrored, false, NULL, 0);
+        eng_shadow_pass(image, &map->visibility, &map->indirect, matrix, eye, band, map->mirrored, false, NULL, 0, 0);
         GPU_MARK(shadow_draw);
     }
     return true;
@@ -652,7 +652,7 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
                 if (indirect) eng_select_rows(&map->indirect, sight, layers, mirrored, false, true);
                 GPU_MARK(shadow_cull);
                 eng_shadow_pass(map->stationary, &map->visibility, indirect ? &map->indirect : NULL, matrix, eye,
-                                (VkRect2D){0}, mirrored, false, NULL, 0);
+                                (VkRect2D){0}, mirrored, false, NULL, 0, 0);
             }
             map->stationary_version = eng_stationary_version;
         }
@@ -673,7 +673,7 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
         eng_cull_geometry(frustum, focal, layers, &map->visibility, selection);
     GPU_MARK(shadow_cull);
     eng_shadow_pass(map->texture, &map->visibility, indirect ? &map->indirect : NULL, matrix, eye,
-                    (VkRect2D){0}, mirrored, selection == ENG_MOBILE, frustum, layers);
+                    (VkRect2D){0}, mirrored, selection == ENG_MOBILE, frustum, focal, layers);
     GPU_MARK(shadow_draw);
 }
 
@@ -961,7 +961,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     eng_draw_view(visibility, features, !mirrored);
     if (eng_scene.dynamic) {
         const eng_frustum frustum = eng_view_frustum(view);
-        eng_draw_dynamics(&frustum, features, view->rect.layers, false);
+        eng_draw_dynamics(&frustum, view->focal_y * view->height * 0.5f, features, view->rect.layers, false);
     }
     eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
     eng_draw_panels(view,true);

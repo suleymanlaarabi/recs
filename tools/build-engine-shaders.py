@@ -39,6 +39,8 @@ with tempfile.TemporaryDirectory() as temporary:
              LOCAL=mask & 1, SHADOW=mask >> 1, GLOW=1)
     lines.append("/* shader 0 2 */")
     emit(lines, folder, "eng_glide_comp", "engine_glide.comp")
+    lines.append("/* shader 0 2 */")
+    emit(lines, folder, "eng_deform_comp", "engine_deform.comp")
     lines.append("/* shader 1 2 */")
     emit(lines, folder, "eng_beam_vert", "engine_post.vert")
     emit(lines, folder, "eng_beam_frag", "engine_beam.frag")

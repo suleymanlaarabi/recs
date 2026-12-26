@@ -1,0 +1,26 @@
+// A camera flies over one million points that nobody writes.
+use engine;
+window : Window { size: {960, 540} clear: #202428 Camera3d { position: {0, 6, 60} rotation: {-10deg, 0, 0} } }
+DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true }
+clay : DynamicMesh { color: #d8a080 }
+const N: u32 = 1000;
+fn sheet(m: &mut MeshData) {
+    m.points.reserve(N * N);
+    m.faces.reserve((N - 1) * (N - 1) * 2);
+    mut z: u32 = 0;
+    while z < N {
+        mut x: u32 = 0;
+        while x < N {
+            m.points.push(Vec3 {(x as f32 / N as f32 - 0.5) * 400, 2 * sin(x as f32 * 0.05) * sin(z as f32 * 0.04), (z as f32 / N as f32 - 0.5) * 400});
+            if x > 0 && z > 0 {
+                let i = z * N + x;
+                m.faces.push([i, i - N, i - N - 1]);
+                m.faces.push([i, i - N - 1, i - 1]);
+            }
+            x += 1;
+        }
+        z += 1;
+    }
+}
+system build in Startup { if let &mut m = clay[MeshData] { sheet(&mut m); } }
+system fly { let t = time.elapsed.seconds() as f32; for &mut p: Transform3d, Camera3d { p.position.z = 60 - t; } }

@@ -1,0 +1,65 @@
+// 500 instances of one body of 4,000 points, 32 bones and 4 sliders. Every
+// bone and slider of every instance changes on every tick.
+use engine;
+window : Window { size: {960, 540} clear: #202428 Camera3d { position: {0, 14, 34} look_at: {0, 2, 0} } }
+DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true }
+Cube { position: {0, -0.1, 0} scale: {80, 0.2, 80} color: #607060 }
+body : DynamicMesh { position: {0, 0, 20} color: #d8a080 }
+const RINGS: u32 = 200;
+const SIDES: u32 = 20;
+const BONES: u32 = 32;
+fn tube(m: &mut MeshData) {
+    let long: f32 = 4;
+    mut b: u32 = 0;
+    while b < BONES {
+        if b == 0 { m.bones.push(MeshBone {}); }
+        else { m.bones.push(MeshBone { parent: b - 1, rest: Transform3d {position: {0, long / BONES as f32, 0}} }); }
+        b += 1;
+    }
+    mut r: u32 = 0;
+    while r < RINGS {
+        let along = r as f32 / RINGS as f32 * BONES as f32;
+        let bone = along as u32;
+        let next = min(bone + 1, BONES - 1);
+        let w = along - bone as f32;
+        mut s: u32 = 0;
+        while s < SIDES {
+            let around = s as f32 / SIDES as f32 * 360deg;
+            let i = m.points.count;
+            m.points.push(Vec3 {cos(around) * 0.3, r as f32 / RINGS as f32 * long, sin(around) * 0.3});
+            m.joints.push([bone as u16, next as u16, 0, 0]);
+            m.weights.push([1 - w, w, 0, 0]);
+            m.moves.push(SliderMove {r * 4 / RINGS, i, Vec3 {cos(around) * 0.2, 0, sin(around) * 0.2}});
+            if r > 0 {
+                let a = r * SIDES + s;
+                let c = r * SIDES + (s + 1) % SIDES;
+                m.faces.push([a, c, a - SIDES]);
+                m.faces.push([c, c - SIDES, a - SIDES]);
+            }
+            s += 1;
+        }
+        r += 1;
+    }
+}
+system build in Startup {
+    if let &mut m = body[MeshData] { tube(&mut m); }
+    mut i: u32 = 0;
+    while i < 500 {
+        spawn MeshInstance { (ShapeOf, body) position: {(i % 25) as f32 * 1.6 - 19, 0, (i / 25) as f32 * -1.6 + 14} color: #80a0d8 MeshPose: {} };
+        i += 1;
+    }
+}
+system dance {
+    let t = time.elapsed.seconds() as f32;
+    for at: Transform3d, &mut p: MeshPose {
+        while p.bones.count < BONES { p.bones.push(Transform3d {}); }
+        while p.sliders.count < 4 { p.sliders.push(0); }
+        let beat = t * 2 + at.position.x + at.position.z;
+        parallel for b in 0..p.bones.count {
+            p.bones[b].position = Vec3 {0, if b == 0 { 0 } else { 0.125 }, 0};
+            p.bones[b].rotation = axis_angle(Vec3 {0, 0, 1}, 0.05 * sin(beat + b as f32 * 0.1));
+        }
+        mut s: u32 = 0;
+        while s < 4 { p.sliders[s] = 0.5 + 0.5 * sin(beat + s as f32); s += 1; }
+    }
+}

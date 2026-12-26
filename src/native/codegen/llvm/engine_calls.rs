@@ -87,6 +87,7 @@ impl Gen<'_> {
                     | "__engine_mesh_hit"
                     | "__engine_mesh_near"
                     | "__engine_mesh_box"
+                    | "__engine_shape_of"
             )
         {
             return false;
@@ -119,6 +120,7 @@ impl Gen<'_> {
             "__engine_mesh_hit" | "__engine_mesh_near" | "__engine_mesh_box" => {
                 self.mesh_query(&call)
             }
+            "__engine_shape_of" => self.window_function(&call),
             _ if name.starts_with("__engine_rows_") => self.table_function(&call),
             _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
             _ if name.starts_with("__engine_primary_") => self.window_function(&call),
@@ -786,29 +788,44 @@ impl Gen<'_> {
                 ];
                 self.call("eng_add_avatar", &args);
             }
-            "__engine_dynamic" => {
+            "__engine_dynamic" | "__engine_instance" => {
                 if !module.engine_dynamic {
                     return;
                 }
+                // An instance names its shape after its own handle.
+                let instance = call.name == "__engine_instance";
+                let at = usize::from(instance);
                 let ty = self.named("eng_bloom");
                 let bloom = if module.engine_effects & Engine::BLOOM != 0 {
-                    let color = call.component(self, 4, 0, "eng_color", 3);
-                    let intensity = call.scalar(self, 4, 1);
+                    let color = call.component(self, at + 4, 0, "eng_color", 3);
+                    let intensity = call.scalar(self, at + 4, 1);
                     self.literal(ty, &[Init::V(color), Init::V(intensity)])
                 } else {
                     self.literal(ty, &[])
                 };
-                let data = self.addr(call.args[6].0);
-                let args = [
+                let mut args = vec![
                     call.value(self, 0),
-                    call.world_pose(self, 1),
-                    call.record(self, 2, "eng_color", 3),
-                    call.value(self, 3),
+                    call.world_pose(self, at + 1),
+                    call.record(self, at + 2, "eng_color", 3),
+                    call.value(self, at + 3),
                     bloom,
-                    call.value(self, 5),
-                    self.cast(data, PVOID),
+                    call.value(self, at + 5),
                 ];
-                self.call("eng_add_dynamic", &args);
+                if instance {
+                    args.push(call.value(self, 1));
+                    self.call("eng_add_instance", &args);
+                } else {
+                    let data = self.addr(call.args[6].0);
+                    args.push(self.cast(data, PVOID));
+                    self.call("eng_add_dynamic", &args);
+                }
+            }
+            "__engine_mesh_pose" => {
+                if module.engine_dynamic {
+                    let pose = self.addr(call.args[1].0);
+                    let args = [call.value(self, 0), self.cast(pose, PVOID)];
+                    self.call("eng_pose_mesh", &args);
+                }
             }
             "__engine_animate" => {
                 if module.avatar_models.is_empty() {
@@ -942,12 +959,15 @@ impl Gen<'_> {
                 let v = self.call("eng_close_requested", &[call.value(self, 0)]);
                 self.ret(Some(v));
             }
-            "pose_parent" => {
+            "pose_parent" | "__engine_shape_of" => {
                 let id = call.value(self, 0);
-                let result = if let Some(parent) = call
-                    .engine
-                    .parent
-                    .filter(|p| self.module.relations.contains_key(&p.index()))
+                let relation = if call.name == "pose_parent" {
+                    call.engine.parent
+                } else {
+                    call.engine.shape_of
+                };
+                let result = if let Some(parent) =
+                    relation.filter(|p| self.module.relations.contains_key(&p.index()))
                 {
                     let graph = self.graph(parent.index());
                     let row = self.first_pair(parent.index(), id);

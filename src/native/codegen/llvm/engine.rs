@@ -635,6 +635,12 @@ impl Gen<'_> {
                 VOID,
                 vec![U64, pose, color, U64, bloom, BOOL, PVOID],
             ),
+            (
+                "eng_add_instance",
+                VOID,
+                vec![U64, pose, color, U64, bloom, BOOL, U64],
+            ),
+            ("eng_pose_mesh", VOID, vec![U64, PVOID]),
             ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
             (
@@ -1123,7 +1129,25 @@ impl Gen<'_> {
         // A whole value brings its own bits.
         let table = table?.index() as u32 - self.module.records[data.index()].start;
         // One bit for the renderer, one for the index of `mesh_query.c`.
-        (table < 4).then_some((root, 0x11 << table))
+        (table < 8).then_some((root, 0x101 << table))
+    }
+
+    /// Whether a write into `place` changes a `MeshPose` of the world.
+    fn poses_mesh(&self, mut place: PlaceId) -> bool {
+        use crate::native::low::Address;
+        let Some(pose) = self.module.engine.and_then(|engine| engine.mesh_pose) else {
+            return false;
+        };
+        loop {
+            match self.module.places[place.0].address {
+                Address::Field(parent, _) | Address::Index(parent, _) => place = parent,
+                Address::Local(local) => {
+                    return self.module.storage[local.index()] != Storage::Value
+                        && self.module.local_types[local.index()] == Type::Record(pose);
+                }
+                Address::Global(_) => return false,
+            }
+        }
     }
 
     /// Tell the renderer which table of a `MeshData` a write into `place` changes.
@@ -1134,7 +1158,7 @@ impl Gen<'_> {
         if let Some((root, bits)) = self.mesh_tables(place) {
             let data = self.module.engine.unwrap().mesh_data.unwrap();
             let base = self.address(root);
-            let (changes, _) = self.engine_member(Type::Record(data), base, 4);
+            let (changes, _) = self.engine_member(Type::Record(data), base, 8);
             let bits = self.u32(bits.into());
             self.compound(Arith::Or, changes, bits);
         }
@@ -1144,6 +1168,7 @@ impl Gen<'_> {
     pub(super) fn mark_parallel_meshes(&mut self, blocks: &[crate::native::low::BlockId]) {
         use crate::native::low::Op;
         let mut marked = std::collections::BTreeSet::new();
+        let mut posed = false;
         for block in blocks {
             let steps = self.module.blocks[block.0].code.clone();
             for step in &self.module.steps[steps] {
@@ -1156,6 +1181,10 @@ impl Gen<'_> {
                     }
                     _ => continue,
                 };
+                if self.module.engine_graphics && self.poses_mesh(place) && !posed {
+                    posed = true;
+                    self.mark_dirty(Engine::SURFACES_DIRTY.into());
+                }
                 if let Some((root, bits)) = self.mesh_tables(place)
                     && marked.insert((root.0, bits))
                 {
@@ -1188,8 +1217,10 @@ impl Gen<'_> {
         let Type::Record(component) = self.module.local_types[local.index()] else {
             return 0;
         };
-        // A parallel loop marks its meshes before it starts.
-        if Some(component) == engine.mesh_data && self.parallel_done.is_some() {
+        // A parallel loop marks its meshes and poses before it starts.
+        if [engine.mesh_data, engine.mesh_pose].contains(&Some(component))
+            && self.parallel_done.is_some()
+        {
             return 0;
         }
         if engine.hierarchy()

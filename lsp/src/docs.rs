@@ -329,7 +329,22 @@ pub fn engine(name: &str) -> Option<&'static str> {
             "A mesh whose points and faces the program writes in `MeshData`, at any time. The engine finds what changed and sends only that."
         }
         "MeshData" => {
-            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move."
+            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move. `bones`, `joints`, `weights` and `moves` let a `MeshPose` bend it."
+        }
+        "MeshInstance" => {
+            "Draws the `MeshData` of another entity: `MeshInstance { (ShapeOf, clay) position: at }`. It has its own transform, color and `MeshPose`."
+        }
+        "ShapeOf" => {
+            "An exclusive relation to the entity whose `MeshData` this one draws and answers questions with."
+        }
+        "MeshPose" => {
+            "Bends what one entity draws, on the GPU. `bones` hold where each bone is from its parent, or nothing for the rest pose. `sliders` scale the `moves` of the shape."
+        }
+        "MeshBone" => {
+            "A joint of a skeleton in `MeshData.bones`. `rest` is its place in the shape as written, from its parent, which comes earlier in the table."
+        }
+        "SliderMove" => {
+            "How far a slider at one moves a point of a `MeshData`. Moves of one slider on one point add up."
         }
         "MeshHit" => {
             "The answer of `mesh_hit(entity, ray)`: the first face of a `MeshData` whose front the ray meets. `position` and `normal` are in the world, `local` and `local_normal` in the axes of the mesh."

@@ -49,7 +49,8 @@ struct MeshBounds(min: Vec3 = Vec3 {-0.5, -0.5, -0.5}, max: Vec3 = Vec3 {0.5, 0.
 const __engine_boxes: [MeshBounds; 1] = [MeshBounds {}];
 fn mesh_bounds(id: entity) -> MeshBounds {
     if let shape = id[__Shape] { return copy(__engine_boxes[shape.id as u32 - 6]); }
-    if let &mesh = id[MeshData] { return __engine_mesh_box(&mesh); }
+    let source = __mesh_source(id);
+    if let &mesh = source[MeshData] { return __engine_mesh_box(&mesh); }
     return MeshBounds {};
 }
 // Hides an entity and its descendants. Transforms and simulation go on.
@@ -75,11 +76,26 @@ prefab Mesh3d : Spatial {
     expose Color as color
 }
 
+const NO_BONE: u32 = 4294967295;
+// A joint of a skeleton. `rest` is where it is in the shape as written, from
+// its parent, which comes earlier in the table.
+struct MeshBone(parent: u32 = NO_BONE, rest: Transform3d = Transform3d {})
+// How far a slider at one moves a point.
+struct SliderMove(slider: u32, point: u32, move: Vec3)
 // A mesh that the program writes. `points` and `faces` make the shape: a face
-// names three points, counterclockwise from outside. `colors` and `normals`
-// hold one value per point, or nothing.
+// names three points, counterclockwise from outside. `colors`, `normals`,
+// `joints` and `weights` hold one value per point, or nothing. Each point
+// follows four `bones`. `moves` describe the sliders, in any order.
 struct MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Color>, normals: Buffer<Vec3>,
-                __changes: u32 = 255, __index: Buffer<u32>)
+                bones: Buffer<MeshBone>, joints: Buffer<[u16; 4]>, weights: Buffer<[f32; 4]>, moves: Buffer<SliderMove>,
+                __changes: u32 = 65535, __index: Buffer<u32>)
+// Bends what one entity draws. `bones` hold where each bone is from its
+// parent, or nothing for the rest pose. A missing slider is at zero.
+struct MeshPose(bones: Buffer<Transform3d>, sliders: Buffer<f32>)
+// Draws the `MeshData` of the target.
+relation ShapeOf() exclusive
+
+prefab MeshInstance : Mesh3d {}
 
 prefab DynamicMesh : Mesh3d {
     MeshData: {}
@@ -144,6 +160,8 @@ fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u6
 fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleEmitter, layers: u64) {}
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_avatar(id: entity, transform: &Transform3d, avatar: &Avatar, layers: u64, casts: bool) {}
+fn __engine_instance(id: entity, source: entity, transform: &Transform3d, color: &Color, layers: u64, bloom: &Bloom, casts: bool) {}
+fn __engine_mesh_pose(id: entity, pose: &MeshPose) {}
 fn __engine_dynamic(id: entity, transform: &Transform3d, color: &Color, layers: u64, bloom: &Bloom, casts: bool, data: &MeshData) {}
 fn __engine_animate(id: entity, animator: &Animator) {}
 fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u16, bloom: &Bloom, casts: bool) {}
@@ -162,8 +180,10 @@ query __engine_particles_rows(id: entity, transform: Transform3d, particles: Par
 query __engine_trail_rows(id: entity, transform: Transform3d, trail: Trail, layers: ?RenderLayers)
 query __engine_avatar_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, !NoShadowCast)
 query __engine_avatar_uncast_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, NoShadowCast)
-query __engine_dynamic_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
-query __engine_dynamic_uncast_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_dynamic_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, pose: ?MeshPose, !NoShadowCast)
+query __engine_dynamic_uncast_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, pose: ?MeshPose, NoShadowCast)
+query __engine_instance_rows(id: entity, transform: Transform3d, (ShapeOf, as source), color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, pose: ?MeshPose, !MeshData, !NoShadowCast)
+query __engine_instance_uncast_rows(id: entity, transform: Transform3d, (ShapeOf, as source), color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, pose: ?MeshPose, !MeshData, NoShadowCast)
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
 query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
@@ -230,7 +250,7 @@ system __engine_surfaces in __engine_frame {
         __engine_avatar(id, &transform, &avatar, mask, false);
         if let source = animator { __engine_animate(id, &source); }
     }
-    for id, transform, data, color, layers, bloom in __engine_dynamic_rows {
+    for id, transform, data, color, layers, bloom, pose in __engine_dynamic_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
@@ -238,8 +258,19 @@ system __engine_surfaces in __engine_frame {
         mut glow = Bloom {intensity: 0};
         if let source = bloom { glow = copy(source); }
         __engine_dynamic(id, &transform, &tint, mask, &glow, true, &data);
+        if let source = pose { __engine_mesh_pose(id, &source); }
     }
-    for id, transform, data, color, layers, bloom in __engine_dynamic_uncast_rows {
+    for id, transform, source, color, layers, bloom, pose in __engine_instance_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let value = color { tint = copy(value); }
+        if let value = layers { mask = value.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let value = bloom { glow = copy(value); }
+        __engine_instance(id, source, &transform, &tint, mask, &glow, true);
+        if let value = pose { __engine_mesh_pose(id, &value); }
+    }
+    for id, transform, data, color, layers, bloom, pose in __engine_dynamic_uncast_rows {
         mut tint = Color {};
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
@@ -247,6 +278,17 @@ system __engine_surfaces in __engine_frame {
         mut glow = Bloom {intensity: 0};
         if let source = bloom { glow = copy(source); }
         __engine_dynamic(id, &transform, &tint, mask, &glow, false, &data);
+        if let source = pose { __engine_mesh_pose(id, &source); }
+    }
+    for id, transform, source, color, layers, bloom, pose in __engine_instance_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let value = color { tint = copy(value); }
+        if let value = layers { mask = value.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let value = bloom { glow = copy(value); }
+        __engine_instance(id, source, &transform, &tint, mask, &glow, false);
+        if let value = pose { __engine_mesh_pose(id, &value); }
     }
 }
 
@@ -617,11 +659,19 @@ fn __engine_mesh_hit(data: &MeshData, origin: Vec3, direction: Vec3) -> __MeshCr
 fn __engine_mesh_near(data: &MeshData, center: Vec3, scale: Vec3, radius: f32, near: &mut MeshNear) {}
 fn __engine_mesh_box(data: &MeshData) -> MeshBounds { return MeshBounds {}; }
 
+fn __engine_shape_of(id: entity) -> entity { return id; }
+// The entity whose `MeshData` this one draws.
+fn __mesh_source(id: entity) -> entity {
+    if let &own = id[MeshData] { return id; }
+    return __engine_shape_of(id);
+}
+
 // The first face of a `MeshData` that shows its front to the ray.
 fn mesh_hit(id: entity, ray: Ray3d) -> MeshHit {
     let size = length(ray.direction);
     if !(size > 0) { return MeshHit {}; }
-    if let &mesh = id[MeshData] {
+    let source = __mesh_source(id);
+    if let &mesh = source[MeshData] {
         let pose = world_pose(id);
         let s = pose.scale;
         if s.x == 0 || s.y == 0 || s.z == 0 { return MeshHit {}; }
@@ -649,7 +699,8 @@ fn mesh_hit(id: entity, ray: Ray3d) -> MeshHit {
 // in the order of the table, with their distances.
 fn mesh_near(id: entity, center: Vec3, radius: f32) -> MeshNear {
     mut near = MeshNear {};
-    if let &mesh = id[MeshData] {
+    let source = __mesh_source(id);
+    if let &mesh = source[MeshData] {
         let pose = world_pose(id);
         __engine_mesh_near(&mesh, conj(pose.rotation) * (center - pose.position), pose.scale, radius, &mut near);
     }

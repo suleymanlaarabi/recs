@@ -24,7 +24,7 @@ fn sheet(m: &mut MeshData) {
 }
 system build in Startup { if let &mut m = clay[MeshData] { sheet(&mut m); } }
 system wave {
-    let t = time.elapsed as f32;
+    let t = time.elapsed.seconds() as f32;
     if let &mut m = clay[MeshData] {
         parallel for i in 0..m.points.count { m.points[i].y = 0.4 * sin(m.points[i].x * 3 + t * 4) * cos(m.points[i].z * 2 + t); }
     }

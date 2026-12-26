@@ -1294,6 +1294,8 @@ impl Checker<'_, '_> {
                         "Trail" => engine.trail = Some(id),
                         "Avatar" => engine.avatar = Some(id),
                         "MeshData" => engine.mesh_data = Some(id),
+                        "MeshPose" => engine.mesh_pose = Some(id),
+                        "ShapeOf" => engine.shape_of = Some(id),
                         "SpotLight" => engine.spot_light = Some(id),
                         "Bloom" => engine.bloom = Some(id),
                         "NoShadowCast" => engine.no_shadow_cast = Some(id),
@@ -1331,7 +1333,8 @@ impl Checker<'_, '_> {
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" | "MeshData" => {
+                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" | "MeshData"
+                        | "MeshPose" | "ShapeOf" => {
                             Engine::SURFACES_DIRTY
                         },
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,

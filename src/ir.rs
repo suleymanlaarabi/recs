@@ -722,6 +722,8 @@ pub(crate) struct Engine {
     /// The points and faces a program writes. Its last field tells which
     /// tables changed, see `Gen::mark_mesh`.
     pub mesh_data: Option<DeclId>,
+    pub mesh_pose: Option<DeclId>,
+    pub shape_of: Option<DeclId>,
     pub spot_light: Option<DeclId>,
     pub bloom: Option<DeclId>,
     pub no_shadow_cast: Option<DeclId>,

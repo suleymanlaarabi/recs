@@ -10,23 +10,32 @@ A program writes points and faces in ordinary buffers of a component. The engine
 4. **The renderer owns a copy** and refills a lost device from it. It encodes the moved points and those that share a face with them. It uses the pipelines of the other meshes, without a new shader.
 5. **Questions use an index that the component owns**, in the hidden buffer `__index`: boxes around 16 points and around 64 faces, in groups of 32. Writes set a second bit per table. The first question refreshes the index under a lock, later ones only read. It needs neither the renderer nor its copy, and a copied component starts without one. Two faces compute opposite values for a shared edge, so no ray passes between them.
 
-Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/mesh_query.c`, `Checker::check_component_buffers` in `src/semantic/body.rs`, `cli/tests/dynamic_meshes.rs`, `examples/dynamic-mesh.ecs`.
+6. **Shapes and entities are separate in the renderer.** `eng_dynamic` holds the tables of one `MeshData`, `eng_placed` one entity that draws it. `eng_finish_dynamics` joins them after each pass of the surfaces. A draw takes the entities of one shape, level and side of the faces.
+7. **Blocks are boxes around 1,024 faces**, joined from the boxes of the pages of points they use. They are tested in the axes of the mesh, only for entities that cross the edge of a view.
+8. **Levels keep the vertices and have their own faces** (`engine_simplify.c`). Points of one cell of a grid become the one nearest to their mean. Every face keeps its order of points, so a closed surface stays closed. A thread reads the tables of the renderer: `eng_cancel_levels` waits for it before a write. Runs that write an image wait for the thread, so an image is always the same.
+9. **One compute shader bends points** (`engine_deform.comp`). It writes ordinary vertices, one buffer per posed entity, so every pass keeps its pipelines. It runs only for poses or shapes that changed. Bounds come from the sphere of points that follow each bone.
+
+Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/engine_simplify.c`, `src/native/runtime/mesh_query.c`, `Checker::check_component_buffers` in `src/semantic/body.rs`, `cli/tests/dynamic_meshes.rs`, `examples/dynamic-mesh.ecs`.
 
 ## Steps
 
 - [x] 1. Buffers in components, `MeshData`, `DynamicMesh`, page updates, automatic normals, lights, shadows, bloom.
 - [x] 2. `mesh_hit`, `mesh_near`, `mesh_bounds`, `view_ray`, and a sculpting editor in `examples/dynamic-mesh.ecs`.
-- [ ] 3. Instances that share one `MeshData`, culling by block, levels of detail at rest.
-- [ ] 4. Deformation on the GPU: skeletons and blended shapes.
+- [x] 3. Instances that share one `MeshData` (`ShapeOf`), culling by block, levels of detail at rest.
+- [x] 4. Deformation on the GPU: skeletons and sliders (`MeshPose`), and `examples/mesh-instances.ecs`.
 
 ## Next action
 
-Step 3. Culling by block can take its boxes from the pages of faces. Decide first how `Instance { (ShapeOf, clay) }` shares one `MeshData`.
+The four steps are done. For an editor like mz2, the next need is files: persistence of buffers in components, and import of characters.
 
 ## Known limits
 
 - Changing `faces` or the number of points encodes the whole mesh again and rebuilds its adjacency.
-- One mesh is one draw and is culled as a whole.
+- A mesh has one level at a time. A terrain around the camera is drawn at full detail where it is visible: split it into several meshes to use the levels.
+- A posed entity has its own draw and its own vertices on the GPU, 16 bytes per point. It is culled as a whole.
+- Normals of several sliders at once are a sum, exact for one slider. Bones turn the normals of the rest shape.
+- Questions describe the rest shape, not the pose.
+- Bones are not interpolated between the steps of a slower `cadence`.
 - A mesh of N points and 2N faces takes 36 N bytes in the component, 36 N in the copy it is compared with, about 80 N in the renderer and 80 N on the GPU, which holds one copy per frame in flight. Buffers can reserve up to twice as much.
 - A question reads the whole changed table again: a write of one point among a million costs about 0.5 ms at the next question.
 - The index follows the order of `faces`. Faces scattered at random make every box large, and a ray then tests most of them.

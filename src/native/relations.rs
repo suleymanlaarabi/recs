@@ -130,6 +130,16 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
         // Audio follows ChildOf from an entity handle, independently of a scan row.
         use_relation(&mut used, hir, parent).indexes |= IDENTITY;
     }
+    if let Some(shape_of) = module.engine.and_then(|engine| {
+        let follows = |(id, name): (&DeclId, &&str)| {
+            *name == "__engine_shape_of" && module.functions[id.index()].is_some()
+        };
+        engine
+            .shape_of
+            .filter(|_| engine.functions.iter().any(follows))
+    }) {
+        use_relation(&mut used, hir, shape_of).indexes |= IDENTITY;
+    }
     if used.is_empty() {
         return used;
     }

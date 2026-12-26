@@ -95,7 +95,7 @@ system build in Startup {
     }
 }
 system wave {
-    let t = time.elapsed as f32;
+    let t = time.elapsed.seconds() as f32;
     if let &mut m = clay[MeshData] {
         parallel for i in 0..m.points.count { m.points[i].z = 0.1 * sin(m.points[i].x * 4 + t); }
     }
@@ -125,4 +125,16 @@ system wave {
 
   Ask before you borrow `&mut` the `MeshData`: the questions read it. `examples/dynamic-mesh.ecs` is a small sculpting editor.
 - Keep the rest shape in another component or global buffer when you deform from it: `m.points[i]` must be written at the loop index in `parallel for`.
-- Use `mesh` for everything else. It has levels of detail and shares one draw between instances.
+- Order `faces` by place, in tiles rather than long rows: culling works on blocks of 1,024 faces.
+- Draw one shape many times with `spawn MeshInstance { (ShapeOf, clay) position: at color: #80a0d8 };`. Change the shape with `e.add((ShapeOf, other))`.
+- For characters and blended sliders, do not move the points yourself. Fill `m.bones`, `m.joints`, `m.weights` and `m.moves` once, then write a small `MeshPose` per entity: the GPU bends the points.
+
+  ```ecs
+  for sway: Sway, &mut pose: MeshPose {
+      pose.bones[1].rotation = axis_angle(Vec3 {0, 0, 1}, sway.angle);   // local, from the parent bone
+      pose.sliders[0] = 0.5;
+  }
+  ```
+
+  `pose.bones` holds one transform per bone, positions included, or nothing for the rest pose. In a struct value a rotation is a `Quat`: use `axis_angle` or `rotation_euler`, not three angles. `examples/mesh-instances.ecs` shows all of it.
+- Use `mesh` for shapes that never change: they are built at compile time.

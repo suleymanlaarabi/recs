@@ -1518,7 +1518,7 @@ impl Gen<'_> {
                             let empty = g.zero(index.t);
                             g.store(index, empty);
                             let changes = g.arrow(value, &format!("m{}", members.end - 1));
-                            g.store(changes, g.u32(255));
+                            g.store(changes, g.u32(65535));
                         }
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];

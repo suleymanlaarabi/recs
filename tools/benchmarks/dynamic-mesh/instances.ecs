@@ -1,0 +1,38 @@
+// 10,000 instances of one shape with 19,800 faces. One in ten moves.
+use engine;
+window : Window { size: {960, 540} clear: #202428 Camera3d { position: {0, 30, 80} look_at: {0, 0, 0} } }
+DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true }
+clay : DynamicMesh { position: {0, 6, 0} color: #d8a080 }
+const RINGS: u32 = 100;
+tag Moves()
+fn ball(m: &mut MeshData) {
+    mut r: u32 = 0;
+    while r <= RINGS {
+        mut s: u32 = 0;
+        while s < 100 {
+            let up = r as f32 / RINGS as f32 * 180deg;
+            let around = s as f32 / 100 * 360deg;
+            let wide = 1 + 0.1 * sin(around * 6) * sin(up * 5);
+            m.points.push(Vec3 {sin(up) * cos(around) * wide, cos(up), sin(up) * sin(around) * wide});
+            if r > 0 {
+                let a = r * 100 + s;
+                let b = r * 100 + (s + 1) % 100;
+                if r < RINGS { m.faces.push([a, a - 100, b]); }
+                if r > 1 { m.faces.push([b, a - 100, b - 100]); }
+            }
+            s += 1;
+        }
+        r += 1;
+    }
+}
+system build in Startup {
+    if let &mut m = clay[MeshData] { ball(&mut m); }
+    mut i: u32 = 0;
+    while i < 10000 {
+        let at = Vec3 {(i % 100) as f32 * 3 - 150, 0, (i / 100) as f32 * -3 + 40};
+        if i % 10 == 0 { spawn MeshInstance { (ShapeOf, clay) position: at color: #80a0d8 Moves }; }
+        else { spawn MeshInstance { (ShapeOf, clay) position: at color: #a0a0a0 }; }
+        i += 1;
+    }
+}
+system move { let t = time.elapsed.seconds() as f32; for &mut p: Transform3d, Moves { p.position.y = sin(t * 2 + p.position.x); } }

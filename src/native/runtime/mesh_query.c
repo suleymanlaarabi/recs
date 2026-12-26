@@ -21,15 +21,15 @@ extern void recs_parallel_range(void (*body)(uint32_t, uint32_t, void *), uint32
 // A page is also what a query tests one by one: small pages have tight boxes.
 enum { PAGE = 64, POINT_PAGE = 16, GROUP = 32, REFS = 8 };
 // Bits of `changes` for the tables of this index. The renderer has its own.
-enum { POINTS_CHANGED = 1 << 4, FACES_CHANGED = 1 << 5 };
+enum { POINTS_CHANGED = 1 << 8, FACES_CHANGED = 1 << 9 };
 
 typedef struct { void *data; uint32_t count, capacity; } table;
 typedef struct {
-    table points, faces, colors, normals;
+    table points, faces, colors, normals, bones, joints, weights, moves;
     uint32_t changes;
     table index; // words
 } mesh_data;
-_Static_assert(offsetof(mesh_data, changes) == 64 && offsetof(mesh_data, index) == 72, "MeshData layout");
+_Static_assert(offsetof(mesh_data, changes) == 128 && offsetof(mesh_data, index) == 136, "MeshData layout");
 
 typedef struct { float low[3], high[3]; } box;
 typedef struct {

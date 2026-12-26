@@ -1,0 +1,77 @@
+#version 450
+layout(local_size_x=64) in;
+// Write the vertices of one posed mesh, in the format of every other mesh.
+layout(push_constant,std430) uniform Constants {
+    uint count, row;      // workgroups of a dispatch before this one
+    uint bones, sliders;  // first word in `pose`, all bits set when unused
+    uint slider_count;
+};
+layout(binding=0,std430) readonly buffer Rest { uvec4 rest[]; };
+// Four joints of 16 bits, then their weights.
+layout(binding=1,std430) readonly buffer Skin { uvec4 skin[]; };
+// The moves of vertex V are moves[starts[V] .. starts[V + 1]].
+layout(binding=2,std430) readonly buffer Starts { uint starts[]; };
+struct Move { uint slider; float x, y, z, nx, ny, nz; };
+layout(binding=3,std430) readonly buffer Moves { Move moves[]; };
+layout(binding=4,std430) readonly buffer Pose { float pose[]; };
+layout(binding=5,std430) writeonly buffer Bent { uvec4 bent[]; };
+
+vec4 matrixRow(uint at) { return vec4(pose[at], pose[at+1], pose[at+2], pose[at+3]); }
+
+void main() {
+    uint i = gl_GlobalInvocationID.x + row*64;
+    if (i>=count) return;
+    uvec4 vertex = rest[i];
+    uvec2 packed_position = vertex.xy;
+    ivec3 whole = ivec3(bitfieldExtract(int(packed_position.x), 0, 19),
+                        int(packed_position.y << 26 | packed_position.x >> 6 & 0x3ffe000u) >> 13,
+                        bitfieldExtract(int(packed_position.y), 6, 19));
+    vec3 p = vec3(whole)*uintBitsToFloat((packed_position.y >> 25)+45 << 23);
+    vec2 octahedral = unpackSnorm2x16(vertex.z);
+    vec3 n = vec3(octahedral, 1-abs(octahedral.x)-abs(octahedral.y));
+    n.xy -= clamp(-n.z,0,1)*mix(vec2(-1),vec2(1),greaterThanEqual(octahedral,vec2(0)));
+    n = normalize(n);
+    if (sliders != ~0u) {
+        vec3 turn = vec3(0);
+        for (uint j=starts[i]; j<starts[i+1]; ++j) {
+            Move move = moves[j];
+            float weight = move.slider<slider_count ? pose[sliders+move.slider] : 0;
+            p += weight*vec3(move.x,move.y,move.z);
+            turn += weight*vec3(move.nx,move.ny,move.nz);
+        }
+        n += turn;
+    }
+    if (bones != ~0u) {
+        uvec4 follow = skin[i];
+        vec4 weights = vec4(unpackUnorm2x16(follow.z),unpackUnorm2x16(follow.w));
+        vec4 x = vec4(0), y = vec4(0), z = vec4(0);
+        float total = 0;
+        for (int k=0; k<4; ++k) {
+            if (weights[k]==0) continue;
+            uint at = bones+(follow[k/2] >> (k&1)*16 & 0xffffu)*12;
+            x += weights[k]*matrixRow(at);
+            y += weights[k]*matrixRow(at+4);
+            z += weights[k]*matrixRow(at+8);
+            total += weights[k];
+        }
+        // A point without weights stays at rest.
+        if (total>0) {
+            p = vec3(dot(x,vec4(p,1)),dot(y,vec4(p,1)),dot(z,vec4(p,1)))/total;
+            n = vec3(dot(cross(y.xyz,z.xyz),n),dot(cross(z.xyz,x.xyz),n),dot(cross(x.xyz,y.xyz),n));
+        }
+    }
+    // The same formats as eng_pack_position and eng_pack_normal.
+    vec3 size = abs(p);
+    float largest = max(size.x,max(size.y,size.z));
+    int e = -64;
+    if (largest>0) {
+        e = max(int(floatBitsToUint(largest) >> 23)-126,-64);
+        if (largest*uintBitsToFloat(uint(18-e+127) << 23)>=262143.5) ++e;
+    }
+    uvec3 q = uvec3(ivec3(roundEven(p*uintBitsToFloat(uint(18-e+127) << 23)))) & 0x7ffffu;
+    float sum = max(abs(n.x)+abs(n.y)+abs(n.z),1e-30);
+    vec2 flat_normal = n.xy/sum;
+    if (n.z<0)
+        flat_normal = (1-abs(flat_normal.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(flat_normal,vec2(0)));
+    bent[i] = uvec4(q.x | q.y << 19, q.y >> 13 | q.z << 6 | uint(e+64) << 25, packSnorm2x16(flat_normal), vertex.w);
+}

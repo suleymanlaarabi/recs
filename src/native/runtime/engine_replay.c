@@ -227,8 +227,14 @@ static void eng_replay_surfaces(const eng_stream *stream)
         case ENG_OP_DYNAMIC: {
             const eng_dynamic_op *op = (const void *)at;
             if (eng_scene.dynamic)
-                eng_place_dynamic(op->id, eng_replay_pose(op->id, 1, &op->pose), op->color, op->layers, op->bloom, op->casts);
+                eng_place_dynamic(op->id, op->shape, eng_replay_pose(op->id, 1, &op->pose), op->color, op->layers, op->bloom, op->casts);
             at += ENG_POSED(eng_dynamic_op);
+            break;
+        }
+        case ENG_OP_BEND: {
+            const eng_bend_op *op = (const void *)at;
+            if (eng_scene.dynamic) eng_bend_dynamic(op);
+            at += eng_align(sizeof(*op) + (size_t)op->bones * sizeof(eng_pose) + op->sliders * sizeof(float));
             break;
         }
         default: {
@@ -312,7 +318,7 @@ static void eng_replay(eng_packet *packet)
     if (eng_section_due(packet, ENG_SURFACES, 256)) {
         eng_reset_surfaces();
         eng_replay_surfaces(&eng_kept[ENG_SURFACES]);
-        if (eng_scene.dynamic) eng_sweep_dynamics();
+        if (eng_scene.dynamic) eng_finish_dynamics();
     }
     if (packet->replaced & (1u << ENG_MESHES)) {
         eng_begin_meshes();

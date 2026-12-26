@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Buffers inside components, and the meshes a program writes with them.
+mod png;
+use png::pixels;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -684,4 +686,442 @@ system s { check(a, 100, 50); check(a, 399, 499); check(a, 401, 10); check(b, 40
         "true true\ntrue true\nfalse false\ntrue true\ntrue true\n",
         "{errors}"
     );
+}
+
+/// Instances draw exactly what copies of the mesh would.
+#[test]
+fn instances_render_like_copies() {
+    let fixture = fixture("mesh-instances");
+    for (name, light) in [("sun", SUN), ("spot", SPOT)] {
+        let base = format!("{SCENE}{light}{WRITER}");
+        let place = |i: usize| {
+            [
+                "position: {-2, 0.8, 0} color: #4080c0",
+                "position: {0, 0.8, 1} rotation: {0, 40deg, 10deg} color: #c08040",
+                "position: {2, 0.8, 0} scale: {-0.5, 0.7, 0.5} NoShadowCast",
+                "position: {1, 2, -2} scale: {0.4, 0.4, 0.4} Bloom: {color: #ff8040, intensity: 2}",
+                "position: {-3, 1, 2} RenderLayers: {mask: 2}",
+                "position: {-1, 1.5, 2} scale: {0.3, 0.3, 0.3} Visible: {shown: false}",
+            ][i]
+        };
+        let fill = "sheet(&mut m); bump(&mut m, 2000, 0.6); cube(&mut m, 0.6);";
+        let copies = (0..6)
+            .map(|i| format!("m{i} : DynamicMesh {{ {} }}\n", place(i)))
+            .collect::<String>();
+        let copies = format!(
+            "{base}{copies}system build in Startup {{ for &mut m: MeshData {{ {fill} }} }}"
+        );
+        let Some(expected) = shot(&fixture.0, &format!("{name}-copies"), &copies, "5") else {
+            return;
+        };
+        // The hidden source still gives its shape.
+        let instances = (1..6)
+            .map(|i| format!("m{i} : MeshInstance {{ (ShapeOf, m0) {} }}\n", place(i)))
+            .collect::<String>();
+        let instances = format!("{base}m0 : DynamicMesh {{ {} }}\n{instances}", place(0));
+        let once = format!(
+            "{instances}system build in Startup {{ if let &mut m = m0[MeshData] {{ {fill} }} }}"
+        );
+        assert!(
+            expected == shot(&fixture.0, &format!("{name}-once"), &once, "5").unwrap(),
+            "{name}"
+        );
+        // The shape changes while it is drawn, and an instance changes its shape.
+        let edited = format!(
+            "{instances}
+other : DynamicMesh {{ Visible: {{shown: false}} }}
+mut tick: u32 = 0;
+system edit {{
+    tick += 1;
+    if let &mut m = other[MeshData] {{ if tick == 1 {{ cube(&mut m, 2); }} }}
+    if let &mut m = m0[MeshData] {{
+        if tick == 1 {{ sheet(&mut m); }}
+        if tick == 3 {{ bump(&mut m, 2000, 0.6); cube(&mut m, 0.6); }}
+    }}
+    if tick == 2 {{ m1.add((ShapeOf, other)); m3.add((ShapeOf, other)); }}
+    if tick == 4 {{ m1.add((ShapeOf, m0)); m3.add((ShapeOf, m0)); }}
+}}"
+        );
+        assert!(
+            expected == shot(&fixture.0, &format!("{name}-edited"), &edited, "5").unwrap(),
+            "{name} edited"
+        );
+    }
+}
+
+/// Instances leave with their shape, and come back with another one.
+#[test]
+fn instances_follow_the_life_of_their_shape() {
+    let fixture = fixture("mesh-instance-life");
+    let base = format!("{SCENE}{SUN}{WRITER}");
+    let empty = format!("{base}system go {{}}");
+    let Some(expected) = shot(&fixture.0, "empty", &empty, "6") else {
+        return;
+    };
+    let source = format!(
+        "{base}
+m0 : DynamicMesh {{ position: {{-2, 1, 0}} }}
+m1 : MeshInstance {{ (ShapeOf, m0) position: {{0, 1, 0}} }}
+mut tick: u32 = 0;
+system go {{
+    tick += 1;
+    if let &mut m = m0[MeshData] {{ if tick == 1 {{ cube(&mut m, 0.5); }} }}
+    if tick == 3 {{ despawn m0; }}
+}}"
+    );
+    assert!(expected == shot(&fixture.0, "gone", &source, "6").unwrap());
+}
+
+/// Questions about an instance use its own pose.
+#[test]
+fn questions_follow_instances() {
+    let fixture = fixture("mesh-instance-questions");
+    let source = format!(
+        "use engine;
+{WRITER}
+clay : DynamicMesh {{ position: {{9, 9, 9}} }}
+twin : MeshInstance {{ (ShapeOf, clay) position: {{1, 2, 3}} scale: {{2, 2, 2}} }}
+system build in Startup {{ if let &mut m = clay[MeshData] {{ cube(&mut m, 0.5); }} }}
+system ask {{
+    let hit = mesh_hit(twin, Ray3d {{Vec3 {{1, 9, 3}}, Vec3 {{0, -1, 0}}}});
+    let near = mesh_near(twin, Vec3 {{2, 3, 4}}, 0.1);
+    let box = mesh_bounds(twin);
+    println(\"{{hit.hit}} {{hit.distance}} {{hit.position.y}} {{near.points.count}} {{box.max.x}}\");
+}}"
+    );
+    fs::write(fixture.0.join("ask.ecs"), source).unwrap();
+    let output = recs(&fixture.0, &["run", "ask.ecs", "-O1", "--ticks", "1"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "true 6 3 3 0.5\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A bar of two bones along x, and the same bar bent by the program.
+const BAR: &str = "
+const COLUMNS: u32 = 60;
+fn weight(column: u32) -> f32 { return clamp((column as f32 - 24) / 12, 0, 1); }
+fn bar(m: &mut MeshData, bend: bool, lift: f32, skin: bool) {
+    let turn = rotation_euler(0, 0, 40deg);
+    mut c: u32 = 0;
+    while c < COLUMNS {
+        mut k: u32 = 0;
+        while k < 4 {
+            let y: f32 = if k == 1 || k == 2 { 0.3 } else { -0.3 };
+            let z: f32 = if k >= 2 { -0.3 } else { 0.3 };
+            mut p = Vec3 {c as f32 / 15 - 2, y, z};
+            let w = weight(c);
+            if lift != 0 && c > 40 && y > 0 { p.y += lift; }
+            if bend { p = p * (1 - w) + (turn * p + Vec3 {0, 0.2, 0}) * w; }
+            m.points.push(p);
+            if skin {
+                m.joints.push([0, 1, 0, 0]);
+                m.weights.push([1 - w, w, 0, 0]);
+                if c > 40 && y > 0 { m.moves.push(SliderMove {2, c * 4 + k, Vec3 {0, 0.5, 0}}); }
+            }
+            if c > 0 {
+                let a = c * 4 + k;
+                let b = c * 4 + (k + 1) % 4;
+                m.faces.push([a, a - 4, b]);
+                m.faces.push([b, a - 4, b - 4]);
+            }
+            k += 1;
+        }
+        c += 1;
+    }
+    m.faces.push([0, 3, 2]); m.faces.push([0, 2, 1]);
+    let e = (COLUMNS - 1) * 4;
+    m.faces.push([e, e + 1, e + 2]); m.faces.push([e, e + 2, e + 3]);
+    if skin {
+        m.bones.push(MeshBone { rest: Transform3d {position: {0.5, 0, 0}} });
+        m.bones.push(MeshBone { parent: 0, rest: Transform3d {position: {-0.5, 0, 0}} });
+    }
+}
+";
+
+/// The mean difference of a color between two images, out of 255.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    let (a, b) = (pixels(a), pixels(b));
+    assert_eq!(a.len(), b.len());
+    let sum: u64 = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    sum as f64 / a.len() as f64
+}
+
+#[test]
+fn a_posed_mesh_matches_one_bent_by_the_program() {
+    let fixture = fixture("mesh-pose");
+    let base = format!("{SCENE}{SUN}{WRITER}{BAR}");
+    let place = "position: {0, 1.2, 1} color: #c08040";
+    let written = |bend: bool, lift: &str| {
+        format!(
+            "{base}
+clay : DynamicMesh {{ {place} }}
+system build in Startup {{ if let &mut m = clay[MeshData] {{ bar(&mut m, {bend}, {lift}, false); }} }}"
+        )
+    };
+    let posed = |entity: &str, system: &str| {
+        format!(
+            "{base}
+{entity}
+mut tick: u32 = 0;
+system build in Startup {{ if let &mut m = clay[MeshData] {{ bar(&mut m, false, 0, true); }} }}
+system pose {{ tick += 1; if let &mut p = actor[MeshPose] {{ {system} }} }}"
+        )
+    };
+    let own = format!("clay : DynamicMesh {{ {place} MeshPose: {{}} }}");
+    let own = |system: &str| posed(&own, system).replace("actor[", "clay[");
+    let twin = |system: &str| {
+        posed(
+            &format!(
+                "clay : DynamicMesh {{ Visible: {{shown: false}} }}
+actor : MeshInstance {{ (ShapeOf, clay) {place} MeshPose: {{}} }}"
+            ),
+            system,
+        )
+    };
+    let Some(rest) = shot(&fixture.0, "rest", &written(false, "0"), "4") else {
+        return;
+    };
+    let bones = "p.bones.push(Transform3d {position: {0.5, 0, 0}});
+                 p.bones.push(Transform3d {position: {-0.5, 0.2, 0}, rotation: rotation_euler(0, 0, 40deg)});";
+    // Nothing to bend: exactly the shape as written.
+    assert!(rest == shot(&fixture.0, "own-empty", &own(""), "4").unwrap());
+    let still = "if tick == 1 { p.bones.push(Transform3d {position: {0.5, 0, 0}}); p.bones.push(Transform3d {position: {-0.5, 0, 0}}); p.sliders.push(0); }";
+    let near = |name: &str, expected: &[u8], source: &str| {
+        let actual = shot(&fixture.0, name, source, "4").unwrap();
+        let away = difference(expected, &actual);
+        assert!(away < 0.12, "{name}: {away}");
+        actual
+    };
+    near("still", &rest, &own(still));
+    let slid = shot(&fixture.0, "cpu-slid", &written(false, "0.4"), "4").unwrap();
+    let bent = shot(&fixture.0, "cpu-bent", &written(true, "0"), "4").unwrap();
+    let both = shot(&fixture.0, "cpu-both", &written(true, "0.4"), "4").unwrap();
+    assert!(difference(&rest, &slid) > 0.3 && difference(&rest, &bent) > 1.0);
+    let slide = "p.sliders.push(9); p.sliders.push(9); p.sliders.push(0.8);";
+    let first = |text: &str| format!("if tick == 1 {{ {text} }}");
+    near("slid", &slid, &own(&first(slide)));
+    near("bent", &bent, &own(&first(bones)));
+    let all = near("both", &both, &own(&first(&format!("{bones}{slide}"))));
+    let twins = near("twin", &both, &twin(&first(&format!("{bones}{slide}"))));
+    assert!(all == twins, "an instance bends like the mesh");
+    // The pose comes later, changes in a parallel loop, or goes away.
+    let late = format!(
+        "if tick == 1 {{ {bones} {slide} p.sliders[2] = 0; }}
+         if tick == 3 {{ parallel for i in 0..p.sliders.count {{ if i == 2 {{ p.sliders[i] = 0.8; }} }} }}"
+    );
+    assert!(all == near("late", &both, &own(&late)));
+    let gone = format!(
+        "if tick == 1 {{ {bones} {slide} }} if tick == 3 {{ p.bones.clear(); p.sliders.clear(); }}"
+    );
+    assert!(rest == shot(&fixture.0, "gone", &own(&gone), "4").unwrap());
+}
+
+/// Pieces too small to have blocks draw what one mesh in blocks does.
+#[test]
+fn blocks_render_like_separate_meshes() {
+    let fixture = fixture("mesh-blocks");
+    let program = |step: u32, place: &str| {
+        format!(
+            "{SCENE}{SPOT}{SUN}{WRITER}
+const STEP: u32 = {step};
+system build in Startup {{
+    mut first: u32 = 0;
+    while first < 12482 {{
+        spawn DynamicMesh {{ {place} color: #c08040 }};
+        first += STEP;
+    }}
+}}
+mut next: u32 = 0;
+system fill {{
+    for &mut m: MeshData {{
+        if m.points.count > 0 {{ continue; }}
+        sheet(&mut m);
+        mut i: u32 = 0;
+        while i < m.points.count {{
+            m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3);
+            m.normals.push(Vec3 {{0, 1, 0}});
+            i += 1;
+        }}
+        mut k: u32 = 0;
+        while k < STEP && next + k < m.faces.count {{ m.faces[k] = copy(m.faces[next + k]); k += 1; }}
+        m.faces.truncate(k);
+        next += STEP;
+    }}
+}}"
+        )
+    };
+    for (name, place) in [
+        ("inside", "position: {0, 1, 5} scale: {4, 1, 4}"),
+        (
+            "turned",
+            "position: {3, 1, 4} rotation: {20deg, 50deg, 0} scale: {-3, 2, 5}",
+        ),
+        ("edge", "position: {-9, 0.5, 0} scale: {3, 3, 3}"),
+    ] {
+        let Some(expected) = shot(
+            &fixture.0,
+            &format!("{name}-pieces"),
+            &program(1000, place),
+            "3",
+        ) else {
+            return;
+        };
+        let actual = shot(
+            &fixture.0,
+            &format!("{name}-blocks"),
+            &program(20000, place),
+            "3",
+        )
+        .unwrap();
+        assert!(expected == actual, "{name}");
+    }
+}
+
+/// A mesh at rest gets fewer faces far away, and the same look.
+#[test]
+fn levels_and_blocks_keep_the_image() {
+    let fixture = fixture("mesh-levels");
+    let program = |edit: &str, position: &str, scale: &str| {
+        format!(
+            "{SCENE}{SUN}{WRITER}
+clay : DynamicMesh {{ position: {position} scale: {scale} color: #c08040 }}
+mut tick: u32 = 0;
+system edit {{
+    tick += 1;
+    if let &mut m = clay[MeshData] {{
+        if tick == 1 {{ sheet(&mut m); mut i: u32 = 0; while i < m.points.count {{
+            m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3); i += 1; }} }}
+        {edit}
+    }}
+}}"
+        )
+    };
+    // Writing on every tick keeps the mesh from its rest.
+    let busy = "m.points[0].x = if tick % 2 == 0 { -2 } else { -2.01 };";
+    for (name, position, scale, most) in [
+        ("far", "{0, 1, -45}", "{2, 2, 2}", 0.03),
+        ("near", "{0, 1, 4}", "{4, 1, 4}", 0.0),
+    ] {
+        let Some(expected) = shot(
+            &fixture.0,
+            &format!("{name}-busy"),
+            &program(busy, position, scale),
+            "90",
+        ) else {
+            return;
+        };
+        let actual = shot(
+            &fixture.0,
+            &format!("{name}-rest"),
+            &program("", position, scale),
+            "90",
+        )
+        .unwrap();
+        let away = difference(&expected, &actual);
+        // The far one is close to the same, and not the same: a level is in use.
+        assert!(
+            away <= most && (away > 0.0) == (most > 0.0),
+            "{name}: {away}"
+        );
+        // An edit after the rest shows at once.
+        let late = "if tick == 88 { parallel for i in 0..m.points.count { m.points[i].y = 0; } }
+                    if tick == 89 { parallel for i in 0..m.points.count { m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3); } }";
+        assert!(
+            expected
+                == shot(
+                    &fixture.0,
+                    &format!("{name}-late"),
+                    &program(late, position, scale),
+                    "90"
+                )
+                .unwrap(),
+            "{name} late"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_pose_stops_with_a_message() {
+    let fixture = fixture("mesh-pose-errors");
+    for (name, shape, pose, message) in [
+        (
+            "order",
+            "m.bones[0].parent = 1;",
+            "",
+            "bone must come after its parent",
+        ),
+        (
+            "joint",
+            "m.joints[3] = [0, 7, 0, 0]; m.weights[3] = [0, 1, 0, 0];",
+            "",
+            "joint names a missing bone",
+        ),
+        (
+            "weights",
+            "m.weights.truncate(3);",
+            "",
+            "joints and weights for every point",
+        ),
+        (
+            "weight",
+            "m.weights[2] = [-1, 0, 0, 0];",
+            "",
+            "weights must be finite and positive",
+        ),
+        (
+            "move",
+            "m.moves.push(SliderMove {0, 9999, Vec3 {}});",
+            "",
+            "slider moves a missing point",
+        ),
+        (
+            "flat",
+            "m.bones[1].rest.scale = Vec3 {};",
+            "p.bones.push(Transform3d {}); p.bones.push(Transform3d {});",
+            "bone has no size at rest",
+        ),
+        (
+            "count",
+            "",
+            "p.bones.push(Transform3d {});",
+            "one transform per bone",
+        ),
+        (
+            "slider",
+            "",
+            "p.sliders.push(sqrt(0.0 - 1 - tick as f32));",
+            "sliders must be finite",
+        ),
+    ] {
+        let source = format!(
+            "{SCENE}{WRITER}{BAR}
+mut tick: u32 = 0;
+clay : DynamicMesh {{ MeshPose: {{}} }}
+system build in Startup {{
+    if let &mut m = clay[MeshData] {{ bar(&mut m, false, 0, true); {shape} }}
+    if let &mut p = clay[MeshPose] {{ {pose} }}
+}}"
+        );
+        let file = format!("{name}.ecs");
+        fs::write(fixture.0.join(&file), source).unwrap();
+        let output = recs(
+            &fixture.0,
+            &["run", &file, "-O1", "--ticks", "2", "--screenshot", "x.png"],
+        );
+        let errors = String::from_utf8_lossy(&output.stderr);
+        if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
+            return;
+        }
+        assert!(
+            !output.status.success() && errors.contains(message),
+            "{name}: {errors}"
+        );
+    }
 }

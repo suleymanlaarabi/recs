@@ -2025,7 +2025,7 @@ enum { ENG_BOX_RUN = 64, ENG_BOX_INDICES = 18 };
 // intermediate images. Everything the program can use exists before the
 // first frame, so nothing compiles during play.
 static VkPipeline eng_pipelines[ENG_PIPELINES][2];
-static VkPipeline eng_reduce_pipeline, eng_cluster_pipeline, eng_cull_pipeline, eng_placement_pipeline, eng_pose_pipeline, eng_glide_pipeline;
+static VkPipeline eng_reduce_pipeline, eng_cluster_pipeline, eng_cull_pipeline, eng_placement_pipeline, eng_pose_pipeline, eng_glide_pipeline, eng_deform_pipeline;
 
 // A cached pixel holds its row and normal, then the color of its part.
 static VkFormat eng_surface_format(void)
@@ -2286,10 +2286,12 @@ static VkPipeline eng_create_compute(eng_shader_code code)
 static int eng_compile_pipelines(void *next)
 {
     enum { graphics = 2 * ENG_PIPELINES };
-    for (int i; (i = SDL_AddAtomicInt(next, 1)) < graphics + 4;) {
+    for (int i; (i = SDL_AddAtomicInt(next, 1)) < graphics + 5;) {
         if (i < graphics) {
             if (eng_reachable(i / 2, i % 2))
                 eng_pipelines[i / 2][i % 2] = eng_create_pipeline(i / 2, i % 2);
+        } else if (i == graphics + 4) {
+            if (eng_scene.dynamic) eng_deform_pipeline = eng_create_compute(ENG_CODE(eng_deform_comp));
         } else if (i == graphics + 3) {
             if (ENG_HIERARCHY) eng_glide_pipeline = eng_create_compute(ENG_CODE(eng_glide_comp));
         } else if (i == graphics + 2) {
@@ -2331,8 +2333,9 @@ static void eng_destroy_pipelines(void)
     vkDestroyPipeline(gpu.device, eng_placement_pipeline, NULL);
     vkDestroyPipeline(gpu.device, eng_pose_pipeline, NULL);
     vkDestroyPipeline(gpu.device, eng_glide_pipeline, NULL);
+    vkDestroyPipeline(gpu.device, eng_deform_pipeline, NULL);
     memset(eng_pipelines, 0, sizeof(eng_pipelines));
-    eng_reduce_pipeline = eng_cluster_pipeline = eng_cull_pipeline = eng_placement_pipeline = eng_pose_pipeline = eng_glide_pipeline = VK_NULL_HANDLE;
+    eng_reduce_pipeline = eng_cluster_pipeline = eng_cull_pipeline = eng_placement_pipeline = eng_pose_pipeline = eng_glide_pipeline = eng_deform_pipeline = VK_NULL_HANDLE;
 }
 
 static void eng_bind_pipeline(unsigned features, bool offscreen, bool cull)
@@ -3433,7 +3436,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         eng_draw_view(visibility, features, !mirrored);
         if (eng_scene.dynamic) {
             const eng_frustum frustum = eng_view_frustum(view);
-            eng_draw_dynamics(&frustum, features, view->rect.layers, false);
+            eng_draw_dynamics(&frustum, view->focal_y * view->height * 0.5f, features, view->rect.layers, false);
         }
         eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
         eng_draw_panels(view,false);
@@ -3671,6 +3674,7 @@ static void eng_render_packet(void)
     if (ENG_EFFECTS & 2) {
     if (eng_caster_change_count) ++eng_caster_version;
     }
+    if (eng_scene.dynamic) eng_refresh_levels();
     // Only the last frame of a screenshot run is drawn. The others leave the
     // same state as the frames of a minimized window. Measurement builds draw all.
 #ifndef ENG_STATS
