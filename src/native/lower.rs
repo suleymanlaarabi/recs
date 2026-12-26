@@ -371,7 +371,8 @@ fn lower_bodies<'a, 'p>(
                 .fold(0, |bits, value| match value.operation {
                     Operation::Call(function, _) => bits | engine.input_kind(function),
                     _ => bits,
-                });
+                })
+                | engine.library_input(hir);
             (
                 changes,
                 input | u8::from(engine_snapshots[0]) * 4 | u8::from(engine_snapshots[1]) * 8,
@@ -431,12 +432,11 @@ fn lower_bodies<'a, 'p>(
                 .as_ref()
                 .filter(|_| engine_graphics)
                 .map_or(0, |engine| engine.render_effects(hir)),
-            engine_dynamic: engine_graphics
-                && hir
-                    .engine
-                    .as_ref()
-                    .and_then(|engine| engine.mesh_data)
-                    .is_some_and(|id| crate::ir::Engine::can_have_component(hir, id)),
+            engine_dynamic: hir
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.mesh_data)
+                .is_some_and(|id| crate::ir::Engine::can_have_component(hir, id)),
             engine_meshes: hir.engine.as_ref().map_or(
                 [false; crate::ir::Engine::PRIMITIVES.len()],
                 |engine| {

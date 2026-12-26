@@ -66,6 +66,14 @@ The programs in `tools/benchmarks/dynamic-mesh/` draw one `DynamicMesh` with a s
 
 `brush` compares 12 MB of points with the copy sent last, in parallel. Work after that follows the changed pages. The GPU draws the two million triangles in every pass that sees them: the mesh has no levels of detail and no culling by block.
 
+`query.ecs` asks one million points and two million faces without a window. Its constants choose the work of a tick. Time per tick or per question, same machine:
+
+| Case | Time |
+| --- | --- |
+| First question after moving a point, with its ray | 0.4 to 0.6 ms |
+| `mesh_hit`, nothing written since | 0.03 ms |
+| `mesh_near`, about 700 points found | 0.017 ms |
+
 ## Pyramid
 
 Run the scripted collapse from the repository root. The harness appends [the benchmark fragment](../tools/benchmarks/pyramid.ecs.inc) to a temporary copy of the playable scene, imports the current shared libraries, and fires the existing Ball prefab three times near the base. Scene geometry, projectile properties, physics cadence and rendering settings come from the game. Keep the window focused and leave the controls alone during window runs.

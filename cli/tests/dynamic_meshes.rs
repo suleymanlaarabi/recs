@@ -185,6 +185,14 @@ fn component_buffer_rules_have_diagnostics() {
             "struct Early(list: Buffer<Late>) struct Late(list: Buffer<u32>)",
         ),
         ("E304", "fn f(list: Buffer<u32>) {}"),
+        (
+            "E306",
+            "fn f() -> Bag { return Bag {}; } system s { println(\"{f().items.count}\"); }",
+        ),
+        (
+            "E306",
+            "fn f() -> Bag { return Bag {}; } system s { println(\"{f().items[0]}\"); }",
+        ),
     ] {
         let source = format!(
             "struct Bag(items: Buffer<u32>, other: Buffer<u32>)\na {{ Bag: {{}} }}\n{text}\n"
@@ -422,4 +430,258 @@ system build in Startup {{ if let &mut m = clay[MeshData] {{
             "{name}: {errors}"
         );
     }
+}
+
+/// Every answer against a walk over all faces and points: poses with uneven and
+/// mirrored scales, faces in a scattered order, edits between two questions.
+const QUESTIONS: &str = r#"
+use engine;
+const N: u32 = 60;
+flat : DynamicMesh { position: {1, 2, -1} rotation: {20deg, 50deg, -10deg} scale: {1.5, 0.7, 2} }
+mirror : DynamicMesh { position: {-2, 0, 1} rotation: {0, 30deg, 5deg} scale: {-1, 2, 1} }
+mixed : DynamicMesh {}
+empty : DynamicMesh {}
+box : Cube {}
+mut seed: u32 = 7;
+fn random() -> f32 { seed = seed * 16807 % 65537; return seed as f32 / 65537; }
+fn fill(m: &mut MeshData, step: u32) {
+    mut z: u32 = 0;
+    while z < N {
+        mut x: u32 = 0;
+        while x < N {
+            let a = x as f32 * 0.1 - 3;
+            let b = z as f32 * 0.1 - 3;
+            m.points.push(Vec3 {a, 0.4 * sin(a * 2) * cos(b * 3), b});
+            x += 1;
+        }
+        z += 1;
+    }
+    // A step that shares no factor with the count visits every cell once.
+    let cells = (N - 1) * (N - 1);
+    mut c: u32 = 0;
+    while c < cells {
+        let cell = c * step % cells;
+        let i = (cell / (N - 1) + 1) * N + cell % (N - 1) + 1;
+        m.faces.push([i, i - N, i - N - 1]);
+        m.faces.push([i, i - N - 1, i - 1]);
+        c += 1;
+    }
+}
+system build in Startup {
+    if let &mut m = flat[MeshData] { fill(&mut m, 1); }
+    if let &mut m = mirror[MeshData] { fill(&mut m, 1); }
+    if let &mut m = mixed[MeshData] { fill(&mut m, 1009); }
+}
+fn world(pose: Transform3d, p: Vec3) -> Vec3 {
+    return pose.position + pose.rotation * Vec3 {p.x * pose.scale.x, p.y * pose.scale.y, p.z * pose.scale.z};
+}
+mut wrong: u32 = 0;
+mut hits: u32 = 0;
+mut nears: u32 = 0;
+fn check_hit(id: entity, ray: Ray3d) {
+    let found = mesh_hit(id, ray);
+    mut best: f32 = 1000000;
+    if let &m = id[MeshData] {
+        let pose = world_pose(id);
+        let flip: f32 = if pose.scale.x * pose.scale.y * pose.scale.z < 0 { -1 } else { 1 };
+        mut i: u32 = 0;
+        while i < m.faces.count {
+            let a = world(copy(pose), m.points[m.faces[i][0]]);
+            let u = world(copy(pose), m.points[m.faces[i][1]]) - a;
+            let v = world(copy(pose), m.points[m.faces[i][2]]) - a;
+            let n = cross(u, v) * flip;
+            let down = dot(n, ray.direction);
+            if down < 0 {
+                let t = dot(a - ray.origin, n) / down;
+                let p = ray.origin + ray.direction * t - a;
+                let q = cross(u, v);
+                let s = dot(cross(p, v), q) / dot(q, q);
+                let r = dot(cross(u, p), q) / dot(q, q);
+                if t >= 0 && s >= -0.00001 && r >= -0.00001 && s + r <= 1.00001 && t < best { best = t; }
+            }
+            i += 1;
+        }
+    }
+    if found.hit { hits += 1; }
+    if found.hit != (best < 1000000) || (found.hit && abs(found.distance - best) > 0.001) {
+        wrong += 1;
+        println("hit {found.hit} {found.distance} instead of {best}");
+    }
+    if found.hit {
+        let pose = world_pose(id);
+        if distance(world(copy(pose), found.local), found.position) > 0.001 { wrong += 1; println("local"); }
+        if dot(found.normal, ray.direction) >= 0 || abs(length(found.normal) - 1) > 0.001 { wrong += 1; println("normal"); }
+    }
+}
+fn check_near(id: entity, at: Vec3, radius: f32) {
+    let near = mesh_near(id, at, radius);
+    mut next: u32 = 0;
+    if let &m = id[MeshData] {
+        let pose = world_pose(id);
+        mut i: u32 = 0;
+        while i < m.points.count {
+            let away = distance(world(copy(pose), m.points[i]), at);
+            if next < near.points.count && near.points[next] == i {
+                if away > radius + 0.0001 || abs(near.distances[next] - away) > 0.0001 { wrong += 1; println("near {i} {away}"); }
+                next += 1;
+            } else if away < radius - 0.0001 { wrong += 1; println("missed {i} {away}"); }
+            i += 1;
+        }
+    }
+    nears += next;
+    if next != near.points.count || next != near.distances.count { wrong += 1; println("order"); }
+}
+fn check(id: entity) {
+    let pose = world_pose(id);
+    mut i: u32 = 0;
+    while i < 25 {
+        let target = pose.position + Vec3 {random() * 4 - 2, 0, random() * 4 - 2};
+        let origin = target + Vec3 {random() * 6 - 3, 6, random() * 6 - 3};
+        check_hit(id, Ray3d {origin, normalize(target - origin)});
+        check_near(id, target, random());
+        i += 1;
+    }
+}
+fn span(id: entity) { let b = mesh_bounds(id); println("{b.min.x} {b.min.y} {b.min.z} {b.max.x} {b.max.y} {b.max.z}"); }
+mut rays: Buffer<f32> = [];
+system test {
+    check(flat); check(mirror); check(mixed); check(empty); check(box);
+    if let &mut m = mixed[MeshData] { m.points[1830].y += 3; }
+    check(mixed);
+    if let &mut m = flat[MeshData] { m.faces.truncate(3000); }
+    check(flat);
+    // Down through the shared edges and corners of the grid.
+    mut x: u32 = 1;
+    mut lost: u32 = 0;
+    while x < 58 {
+        if !mesh_hit(mirror, Ray3d {world(world_pose(mirror), Vec3 {x as f32 * 0.1 - 3, 9, x as f32 * 0.1 - 3}), world_pose(mirror).rotation * Vec3 {0, -1, 0}}).hit { lost += 1; }
+        rays.push(0);
+        x += 1;
+    }
+    if let &mut m = mirror[MeshData] { m.points[0].y = 1; }
+    parallel for i in 0..rays.count {
+        rays[i] = mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -2, 0}}).distance;
+    }
+    mut i: u32 = 0;
+    while i < rays.count {
+        if rays[i] != mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -1, 0}}).distance || rays[i] == 0 { wrong += 1; }
+        i += 1;
+    }
+    println("wrong {wrong} lost {lost} some {hits > 80 && nears > 1000}");
+    span(mixed); span(empty); span(box);
+}
+"#;
+
+#[test]
+fn questions_match_a_walk_over_the_mesh() {
+    let fixture = fixture("mesh-questions");
+    fs::write(fixture.0.join("ask.ecs"), QUESTIONS).unwrap();
+    for level in ["-O1", "-O3"] {
+        let output = recs(&fixture.0, &["run", "ask.ecs", level, "--ticks", "1"]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "wrong 0 lost 0 some true\n-3 -0.39982945 -3 2.9 3 2.9\n0 0 0 0 0 0\n-0.5 -0.5 -0.5 0.5 0.5 0.5\n",
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_question_checks_the_mesh() {
+    let fixture = fixture("mesh-question-errors");
+    for (text, message) in [
+        ("m.faces.push([0, 1, 3]);", "names point 3 of 3"),
+        (
+            "m.points[1].x = sqrt(0.0 - m.points[1].y - 1);",
+            "points must be finite",
+        ),
+    ] {
+        let source = format!(
+            "use engine;
+clay : DynamicMesh {{}}
+system build in Startup {{ if let &mut m = clay[MeshData] {{
+    m.points.push(Vec3 {{0, 0, 0}}); m.points.push(Vec3 {{1, 0, 0}}); m.points.push(Vec3 {{0, 1, 0}});
+    {text}
+}} }}
+system ask {{ let b = mesh_bounds(clay); println(\"{{b.max.x}}\"); }}"
+        );
+        fs::write(fixture.0.join("ask.ecs"), source).unwrap();
+        let output = recs(&fixture.0, &["run", "ask.ecs", "-O1", "--ticks", "1"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains(message),
+            "{errors}"
+        );
+    }
+}
+
+/// The renderer and the questions follow the same writes separately.
+#[test]
+fn questions_leave_the_image_alone() {
+    let fixture = fixture("mesh-question-image");
+    let mut images = Vec::new();
+    for (name, ask) in [
+        ("quiet", ""),
+        (
+            "asked",
+            "let h = mesh_hit(clay, Ray3d {Vec3 {0, 5, 1}, Vec3 {0, -1, 0}}); let n = mesh_near(clay, h.position, 1); sum += n.points.count;",
+        ),
+    ] {
+        let source = format!(
+            "{SCENE}{SUN}{WRITER}
+clay : DynamicMesh {{ position: {{0, 0.8, 1}} }}
+mut sum: u32 = 0;
+system build in Startup {{ if let &mut m = clay[MeshData] {{ sheet(&mut m); }} }}
+system edit {{ {ask} if let &mut m = clay[MeshData] {{ bump(&mut m, 40, 0.1); }} }}
+system again after edit {{ {ask} }}
+"
+        );
+        let Some(image) = shot(&fixture.0, name, &source, "8") else {
+            return;
+        };
+        images.push(image);
+    }
+    assert!(images[0] == images[1]);
+}
+
+#[test]
+fn a_view_ray_reverses_a_projection() {
+    let fixture = fixture("view-ray");
+    let source = r#"
+use engine;
+a : Camera3d { position: {1, 4, 7} look_at: {0, 0.6, 0} }
+b : Camera3d { fov_y_degrees: 40 position: {-5, 4, 2} look_at: {0, 0, 0} }
+screen { Window: {width: 800, height: 500} (View, a): {width: 0.5} (View, b): {x: 0.5, width: 0.5} }
+Cube {}
+fn check(camera: entity, x: f32, y: f32) {
+    let ray = view_ray(screen, camera, Vec2 {x, y});
+    let seen = project_to_view(screen, camera, ray.origin + ray.direction * 5).position;
+    println("{length(ray.direction) > 0.99} {distance(seen, Vec2 {x, y}) < 0.01}");
+}
+system s { check(a, 100, 50); check(a, 399, 499); check(a, 401, 10); check(b, 401, 10); check(b, 700.5, 333.25); }
+"#;
+    fs::write(fixture.0.join("ray.ecs"), source).unwrap();
+    let output = recs(
+        &fixture.0,
+        &[
+            "run",
+            "ray.ecs",
+            "-O1",
+            "--ticks",
+            "1",
+            "--screenshot",
+            "x.png",
+        ],
+    );
+    let errors = String::from_utf8_lossy(&output.stderr);
+    if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
+        return;
+    }
+    // The third point is outside of its view.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "true true\ntrue true\nfalse false\ntrue true\ntrue true\n",
+        "{errors}"
+    );
 }

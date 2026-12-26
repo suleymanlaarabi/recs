@@ -40,6 +40,11 @@ fn main() {
     compile(&runtime.join("batch_unit.c"), &out.join("batches.o"), &[]);
     compile(&runtime.join("profile.c"), &out.join("profile.o"), &[]);
     compile(&runtime.join("workers.c"), &out.join("workers.o"), &[]);
+    compile(
+        &runtime.join("mesh_query.c"),
+        &out.join("mesh_query.o"),
+        &[],
+    );
     for unit in ["toml", "storage"] {
         compile(
             &runtime.join(format!("persist/{unit}.c")),
@@ -58,6 +63,7 @@ fn main() {
             out.join("batches.o"),
             out.join("profile.o"),
             out.join("workers.o"),
+            out.join("mesh_query.o"),
             out.join("persist_toml.o"),
             out.join("persist_storage.o"),
         ],

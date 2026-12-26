@@ -1,0 +1,48 @@
+// Rays and searches on one million points, without a window. `WRITE` moves one
+// point before the queries of a tick, so the first of them refreshes the index.
+use engine;
+const N: u32 = 1000;
+const WRITE: bool = true;
+const RAYS: u32 = 1;
+const NEARS: u32 = 1;
+clay : DynamicMesh {}
+system build in Startup {
+    if let &mut m = clay[MeshData] {
+        m.points.reserve(N * N);
+        m.faces.reserve((N - 1) * (N - 1) * 2);
+        mut z: u32 = 0;
+        while z < N {
+            mut x: u32 = 0;
+            while x < N {
+                let a = (x as f32 / N as f32 - 0.5) * 12;
+                let b = (z as f32 / N as f32 - 0.5) * 12;
+                m.points.push(Vec3 {a, 0.4 * sin(a * 2) * cos(b * 3), b});
+                if x > 0 && z > 0 {
+                    let i = z * N + x;
+                    m.faces.push([i, i - N, i - N - 1]);
+                    m.faces.push([i, i - N - 1, i - 1]);
+                }
+                x += 1;
+            }
+            z += 1;
+        }
+    }
+}
+mut tick: u32 = 0;
+mut sum: f32 = 0;
+system search {
+    tick += 1;
+    if WRITE { if let &mut m = clay[MeshData] { m.points[tick % (N * N)].y += 0.01; } }
+    mut i: u32 = 0;
+    while i < RAYS {
+        let from = Vec3 {((tick * 7 + i) % 100) as f32 * 0.02 - 1, 8, 12};
+        sum += mesh_hit(clay, Ray3d {from, Vec3 {0, -0.6, -0.8}}).distance;
+        i += 1;
+    }
+    i = 0;
+    while i < NEARS {
+        let near = mesh_near(clay, Vec3 {((tick * 7 + i) % 100) as f32 * 0.05 - 2.5, 0, 0}, 0.3);
+        sum += near.points.count as f32;
+        i += 1;
+    }
+}

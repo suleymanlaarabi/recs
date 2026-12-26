@@ -331,6 +331,15 @@ pub fn engine(name: &str) -> Option<&'static str> {
         "MeshData" => {
             "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move."
         }
+        "MeshHit" => {
+            "The answer of `mesh_hit(entity, ray)`: the first face of a `MeshData` whose front the ray meets. `position` and `normal` are in the world, `local` and `local_normal` in the axes of the mesh."
+        }
+        "MeshNear" => {
+            "The answer of `mesh_near(entity, center, radius)`: the points of a `MeshData` in a sphere of the world, in the order of the table, with their distances."
+        }
+        "Ray3d" => {
+            "A half line in the world. `view_ray(window, camera, point)` gives the one under a point of the window, such as the pointer."
+        }
         "Animator" => {
             "Plays an `.ranim` motion on an `Avatar`. Changing `clip` blends from the previous motion over `fade` seconds. `offset` starts the motion later, which keeps a crowd from moving in step."
         }

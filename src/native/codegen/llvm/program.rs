@@ -1507,13 +1507,18 @@ impl Gen<'_> {
                 } else {
                     self.func(&name, VOID, &[pointer], attr::INLINE);
                     let action = action.to_owned();
-                    // The renderer has not seen the tables of a copy.
+                    // Nobody has seen the tables of a copy, and it has no index yet.
                     let copied = action == "retain"
                         && self.module.engine.and_then(|engine| engine.mesh_data) == Some(owner);
                     self.define(&name, |g, [value]| {
+                        let mut members = members;
                         if copied {
+                            members.end -= 1;
+                            let index = g.arrow(value, &format!("m{}", members.end));
+                            let empty = g.zero(index.t);
+                            g.store(index, empty);
                             let changes = g.arrow(value, &format!("m{}", members.end - 1));
-                            g.store(changes, g.u32(15));
+                            g.store(changes, g.u32(255));
                         }
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];

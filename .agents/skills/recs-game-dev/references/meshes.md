@@ -105,5 +105,24 @@ system wave {
 - Write only the points that move. The engine finds them, sends them and updates the normals around them. There is no upload call.
 - Share points for a smooth surface, duplicate them for a hard edge. `m.colors` takes one color per point, or stays empty.
 - Changing `faces` or the number of points encodes the whole mesh again. Moving points does not.
+- To pick and brush, ask the mesh, then write:
+
+  ```ecs
+  let input = window_input(window);
+  let hit = mesh_hit(clay, view_ray(window, window.camera, Vec2 {input.x, input.y}));
+  if hit.hit {
+      let brush = mesh_near(clay, copy(hit.position), 0.9);    // bind it, then read its buffers
+      if let &mut m = clay[MeshData] {
+          mut n: u32 = 0;
+          while n < brush.points.count {
+              let i = brush.points[n];
+              m.points[i] = m.points[i] + hit.local_normal * (0.02 * (1 - brush.distances[n] / 0.9));
+              n += 1;
+          }
+      }
+  }
+  ```
+
+  Ask before you borrow `&mut` the `MeshData`: the questions read it. `examples/dynamic-mesh.ecs` is a small sculpting editor.
 - Keep the rest shape in another component or global buffer when you deform from it: `m.points[i]` must be written at the loop index in `parallel for`.
 - Use `mesh` for everything else. It has levels of detail and shares one draw between instances.

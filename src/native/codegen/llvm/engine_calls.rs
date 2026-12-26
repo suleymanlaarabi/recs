@@ -78,7 +78,16 @@ impl Gen<'_> {
         let Some(&name) = engine.functions.get(&DeclId::from_index(index)) else {
             return false;
         };
-        if !module.engine_graphics && !matches!(name, "rotation_euler" | "look_at" | "pose_parent")
+        if !module.engine_graphics
+            && !matches!(
+                name,
+                "rotation_euler"
+                    | "look_at"
+                    | "pose_parent"
+                    | "__engine_mesh_hit"
+                    | "__engine_mesh_near"
+                    | "__engine_mesh_box"
+            )
         {
             return false;
         }
@@ -107,6 +116,9 @@ impl Gen<'_> {
             "despawn_tree" => return self.despawn_tree(&call),
             "reorder" | "__engine_table_extent" => self.table_function(&call),
             "__engine_keep_alive" | "__engine_close_requested" => self.window_function(&call),
+            "__engine_mesh_hit" | "__engine_mesh_near" | "__engine_mesh_box" => {
+                self.mesh_query(&call)
+            }
             _ if name.starts_with("__engine_rows_") => self.table_function(&call),
             _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
             _ if name.starts_with("__engine_primary_") => self.window_function(&call),
@@ -114,6 +126,51 @@ impl Gen<'_> {
             _ => self.window_function(&call),
         }
         true
+    }
+
+    /// Questions about the points and faces of a `MeshData`, see `mesh_query.c`.
+    fn mesh_query(&mut self, call: &Call<'_>) {
+        let data = self.addr(call.args[0].0);
+        let mut args = vec![self.cast(data, PVOID)];
+        match call.name {
+            "__engine_mesh_box" => {
+                let ty = self.rty(call.result);
+                let out = self.temp(ty);
+                self.runtime("recs_mesh_box", VOID, &[PVOID, PVOID]);
+                let place = self.addr(out);
+                args.push(self.cast(place, PVOID));
+                self.call("recs_mesh_box", &args);
+                let bounds = self.load(out);
+                self.ret(Some(bounds));
+            }
+            "__engine_mesh_hit" => {
+                let ty = self.struct_ty("recs_mesh_cross", &[("face", U32), ("distance", F32)]);
+                self.runtime("recs_mesh_hit", ty, &[PVOID, F32, F32, F32, F32, F32, F32]);
+                for vector in 1..3 {
+                    args.extend((0..3).map(|axis| call.scalar(self, vector, axis)));
+                }
+                let cross = self.call("recs_mesh_hit", &args);
+                let cross = self.spill(cross);
+                let items = ["face", "distance"].map(|name| Init::V(field(self, cross, name)));
+                call.result(self, &items);
+            }
+            _ => {
+                self.runtime(
+                    "recs_mesh_near",
+                    VOID,
+                    &[PVOID, F32, F32, F32, F32, F32, F32, F32, PVOID, PVOID],
+                );
+                for vector in 1..3 {
+                    args.extend((0..3).map(|axis| call.scalar(self, vector, axis)));
+                }
+                args.push(call.value(self, 3));
+                for table in 0..2 {
+                    let place = self.addr(call.member(self, 4, table).0);
+                    args.push(self.cast(place, PVOID));
+                }
+                self.call("recs_mesh_near", &args);
+            }
+        }
     }
 
     /// Queue the despawn of a whole subtree, children first.

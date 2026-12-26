@@ -105,7 +105,13 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
   - `MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Color>, normals: Buffer<Vec3>)`. A face names three points, counterclockwise from outside; its back is not drawn. A shared point is smooth, a duplicated one makes a hard edge. `DynamicMesh` is `Mesh3d` with a `MeshData`; the component also works on any entity with a `Transform3d`.
   - `colors` and `normals` hold one value per point or none. Without colors the mesh takes the `Color` of its entity. Without normals the engine computes them, weighted by the area of the faces, around the points that moved.
   - There is nothing to upload or invalidate: the frame draws the tables as they are after `Update`. The engine compares only tables the program could have written and sends the pages of 256 items that differ. A mesh nobody writes costs one culling test and its draw. Changing `faces`, or the number of points, encodes the whole mesh again.
-  - Lights, shadows, `Bloom`, `RenderLayers`, `NoShadowCast` and `Visible` work as on other meshes. A dynamic mesh is culled as a whole and has one level of detail. `mesh_bounds` returns the unit box for it, and UI occlusion ignores it.
+  - Lights, shadows, `Bloom`, `RenderLayers`, `NoShadowCast` and `Visible` work as on other meshes. A dynamic mesh is culled as a whole and has one level of detail. UI occlusion ignores it.
+  - Questions, with positions and lengths in the world. They see every earlier write, work without a window and inside `parallel for`, and give an empty answer for an entity without `MeshData`.
+    - `mesh_hit(e, Ray3d {origin, direction}) -> MeshHit(hit, face, distance, position, normal, local, local_normal)`: the first face that shows its front to the ray. `local` and `local_normal` are in the axes of the mesh. `Visible` and `RenderLayers` do not matter.
+    - `mesh_near(e, center, radius) -> MeshNear(points, distances)`: the indices of the points in a sphere, ascending, with their distances.
+    - `mesh_bounds(e)`: the box around the points in the axes of the mesh, empty at the origin without points.
+    - The first question after a write reads the changed table again, in parallel. Later ones cost what their ray or sphere crosses. Neighbors in `points` and `faces` should be neighbors in space.
+  - `view_ray(window, camera, point: Vec2) -> Ray3d` is the ray under a point of the window, in the units of `window_input`. It reverses `project_to_view`. Outside of the view the direction is zero, which hits nothing.
   - A face that names a missing point, `colors` or `normals` of another length, and a coordinate that is not finite or reaches 2^62 stop the program with `R030`.
 - **Prefabs & Trees**:
   - Single acyclic inheritance; instance overrides inherited entries; `self` refers to instance root (usable in descendants & nested prefabs).

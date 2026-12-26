@@ -909,6 +909,31 @@ impl Engine {
         }
     }
 
+    /// The input that functions of the engine library read for the program,
+    /// such as the window size in `project_to_view`.
+    pub fn library_input(&self, hir: &Hir) -> u8 {
+        let effects = &hir.analysis.effects;
+        effects.iter().fold(0, |bits, effect| {
+            let (EffectKind::EngineInput, Some((call, mut from))) = (effect.kind, effect.via)
+            else {
+                return bits;
+            };
+            if Some(hir.values[call.index()].span) == self.anchor {
+                return bits;
+            }
+            while let Some((_, next)) = effects[from.index()].via {
+                from = next;
+            }
+            let Site::Value(site) = effects[from.index()].site else {
+                return bits;
+            };
+            match hir.values[site.index()].operation {
+                Operation::Call(function, _) => bits | self.input_kind(function),
+                _ => bits,
+            }
+        })
+    }
+
     pub fn can_open_window(&self, hir: &Hir) -> bool {
         let Some(window) = self.window else {
             return false;

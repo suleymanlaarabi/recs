@@ -1122,7 +1122,8 @@ impl Gen<'_> {
         }
         // A whole value brings its own bits.
         let table = table?.index() as u32 - self.module.records[data.index()].start;
-        (table < 4).then_some((root, 1 << table))
+        // One bit for the renderer, one for the index of `mesh_query.c`.
+        (table < 4).then_some((root, 0x11 << table))
     }
 
     /// Tell the renderer which table of a `MeshData` a write into `place` changes.
@@ -1158,7 +1159,9 @@ impl Gen<'_> {
                 if let Some((root, bits)) = self.mesh_tables(place)
                     && marked.insert((root.0, bits))
                 {
-                    self.mark_dirty(Engine::SURFACES_DIRTY.into());
+                    if self.module.engine_graphics {
+                        self.mark_dirty(Engine::SURFACES_DIRTY.into());
+                    }
                     self.mark_mesh(place);
                 }
             }

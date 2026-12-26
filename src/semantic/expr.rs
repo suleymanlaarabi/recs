@@ -148,6 +148,20 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Reading a buffer needs an owner that lives through the read.
+    fn stored_buffer(&mut self, id: ValueId) -> bool {
+        let value = self.get(id);
+        let stored = value.place != Place::Owned;
+        if !stored {
+            self.error(
+                "E306",
+                value.span,
+                "this value ends before its buffer is read: bind it with let first",
+            );
+        }
+        stored
+    }
+
     pub(super) fn writable(&mut self, id: ValueId) {
         let value = self.get(id);
         if value.ty != Type::Error
@@ -1049,6 +1063,9 @@ impl Checker<'_, '_> {
         if let Type::Buffer(id) = input.ty {
             let element = self.hir.arrays[id.index()].element;
             let place = input.place;
+            if !self.stored_buffer(base) {
+                return self.bad(span);
+            }
             let index = index(self, Some(U32));
             let key = self.get(index);
             self.require(key.span, key.ty, U32);
@@ -1455,6 +1472,9 @@ impl Checker<'_, '_> {
                 _ => None,
             };
             if let Some(op) = op {
+                if !self.stored_buffer(base) {
+                    return self.bad(span);
+                }
                 return self.value(
                     span,
                     U32,
@@ -1712,6 +1732,9 @@ impl Checker<'_, '_> {
         };
         if op.writes() && !matches!(self.get(base).place, Place::Addressable { mutable: true, .. }) {
             self.error("E306", self.get(base).span, "expected a mutable place");
+        }
+        if !op.writes() && !self.stored_buffer(base) {
+            return self.bad(span);
         }
         if self.parallel_depth > 0 && op.writes() {
             self.error(

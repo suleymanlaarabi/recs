@@ -9,10 +9,11 @@ enum { ENG_PAGE = 256 };
 static const uint8_t eng_table_stride[ENG_MESH_TABLES] = {12, 12, 3, 12};
 
 // The component of the program. Bit N of `changes` tells that table N may have
-// changed. Copying the component sets every bit.
+// changed, bit N + 4 tells it to `mesh_query.c`, which owns the index. Copying
+// the component sets every bit.
 typedef struct { const char *data; uint32_t count, capacity; } eng_mesh_table;
-struct eng_mesh_data { eng_mesh_table tables[ENG_MESH_TABLES]; uint32_t changes; };
-_Static_assert(sizeof(struct eng_mesh_data) == 72, "MeshData layout");
+struct eng_mesh_data { eng_mesh_table tables[ENG_MESH_TABLES]; uint32_t changes; eng_mesh_table index; };
+_Static_assert(sizeof(struct eng_mesh_data) == 88, "MeshData layout");
 
 typedef struct {
     uint8_t op, table;
@@ -144,7 +145,7 @@ ENG_API void eng_add_dynamic(uint64_t id, eng_pose pose, eng_color color, uint64
     source->seen = true;
     // A mesh the program never writes can live in read-only memory: its tables
     // are empty and its bits stay.
-    uint32_t changes = mesh->changes, items = 0;
+    uint32_t changes = mesh->changes & ((1u << ENG_MESH_TABLES) - 1), items = 0;
     if (eng_mesh_source_count != known) changes = (1u << ENG_MESH_TABLES) - 1;
     for (unsigned i = 0; i < ENG_MESH_TABLES; ++i) items |= mesh->tables[i].count | source->sent[i].count;
     if (changes && items) {
@@ -161,7 +162,7 @@ ENG_API void eng_add_dynamic(uint64_t id, eng_pose pose, eng_color color, uint64
                 snprintf(message, sizeof(message), "a MeshData face names point %u of %u", source->tops[i], points);
                 eng_error(message);
             }
-        mesh->changes = 0;
+        mesh->changes &= ~((1u << ENG_MESH_TABLES) - 1);
     }
     ENG_RECORD_POSED(ENG_SURFACES, eng_dynamic_op, &pose, ENG_OP_DYNAMIC, casts, color, id, layers, bloom);
 }

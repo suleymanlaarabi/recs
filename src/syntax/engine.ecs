@@ -43,11 +43,13 @@ tag ConeMesh()
 tag TriangularPrismMesh()
 // Names a `mesh` of the program. The compiler places it.
 struct __Shape(id: u16)
-// The box around an entity's shape before its transform.
+// The box around an entity's shape before its transform. Empty at the origin
+// for a `MeshData` without points.
 struct MeshBounds(min: Vec3 = Vec3 {-0.5, -0.5, -0.5}, max: Vec3 = Vec3 {0.5, 0.5, 0.5})
 const __engine_boxes: [MeshBounds; 1] = [MeshBounds {}];
 fn mesh_bounds(id: entity) -> MeshBounds {
     if let shape = id[__Shape] { return copy(__engine_boxes[shape.id as u32 - 6]); }
+    if let &mesh = id[MeshData] { return __engine_mesh_box(&mesh); }
     return MeshBounds {};
 }
 // Hides an entity and its descendants. Transforms and simulation go on.
@@ -77,7 +79,7 @@ prefab Mesh3d : Spatial {
 // names three points, counterclockwise from outside. `colors` and `normals`
 // hold one value per point, or nothing.
 struct MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Color>, normals: Buffer<Vec3>,
-                __changes: u32 = 15)
+                __changes: u32 = 255, __index: Buffer<u32>)
 
 prefab DynamicMesh : Mesh3d {
     MeshData: {}
@@ -604,9 +606,61 @@ fn world_pose(id: entity) -> Transform3d {
     return result;
 }
 
+struct Ray3d(origin: Vec3 = Vec3 {}, direction: Vec3 = Vec3 {})
+// `distance`, `position` and `normal` are in the world, `local` and
+// `local_normal` in the axes of the mesh.
+struct MeshHit(hit: bool = false, face: u32 = 0, distance: f32 = 0, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {},
+               local: Vec3 = Vec3 {}, local_normal: Vec3 = Vec3 {})
+struct MeshNear(points: Buffer<u32>, distances: Buffer<f32>)
+struct __MeshCross(face: u32 = 4294967295, distance: f32 = 0)
+fn __engine_mesh_hit(data: &MeshData, origin: Vec3, direction: Vec3) -> __MeshCross { return __MeshCross {}; }
+fn __engine_mesh_near(data: &MeshData, center: Vec3, scale: Vec3, radius: f32, near: &mut MeshNear) {}
+fn __engine_mesh_box(data: &MeshData) -> MeshBounds { return MeshBounds {}; }
+
+// The first face of a `MeshData` that shows its front to the ray.
+fn mesh_hit(id: entity, ray: Ray3d) -> MeshHit {
+    let size = length(ray.direction);
+    if !(size > 0) { return MeshHit {}; }
+    if let &mesh = id[MeshData] {
+        let pose = world_pose(id);
+        let s = pose.scale;
+        if s.x == 0 || s.y == 0 || s.z == 0 { return MeshHit {}; }
+        let direction = ray.direction / size;
+        let back = conj(pose.rotation);
+        let o = back * (ray.origin - pose.position);
+        let d = back * direction;
+        let from = Vec3 {o.x / s.x, o.y / s.y, o.z / s.z};
+        let along = Vec3 {d.x / s.x, d.y / s.y, d.z / s.z};
+        let cross_at = __engine_mesh_hit(&mesh, from, along);
+        if cross_at.face == 4294967295 { return MeshHit {}; }
+        let face = mesh.faces[cross_at.face];
+        let a = mesh.points[face[0]];
+        let n = normalize(cross(mesh.points[face[1]] - a, mesh.points[face[2]] - a));
+        return MeshHit {
+            true, cross_at.face, cross_at.distance, ray.origin + direction * cross_at.distance,
+            normalize(pose.rotation * Vec3 {n.x / s.x, n.y / s.y, n.z / s.z}),
+            from + along * cross_at.distance, n,
+        };
+    }
+    return MeshHit {};
+}
+
+// The points of a `MeshData` at most `radius` away from a point of the world,
+// in the order of the table, with their distances.
+fn mesh_near(id: entity, center: Vec3, radius: f32) -> MeshNear {
+    mut near = MeshNear {};
+    if let &mesh = id[MeshData] {
+        let pose = world_pose(id);
+        __engine_mesh_near(&mesh, conj(pose.rotation) * (center - pose.position), pose.scale, radius, &mut near);
+    }
+    return near;
+}
+
 enum ProjectionState { Unavailable, Behind, Outside, Visible }
 struct ViewPoint(status: ProjectionState = ProjectionState.Unavailable, position: Vec2 = Vec2 {}, depth: f32 = 0)
-fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
+// Where a camera draws in a window: pixels, and window units for one pixel.
+struct __ViewArea(x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0, sx: f32 = 1, sy: f32 = 1)
+fn __view_area(window: entity, camera: entity) -> __ViewArea {
     mut x: f32 = 0;
     mut y: f32 = 0;
     mut w: f32 = 0;
@@ -622,7 +676,7 @@ fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
         let size = window_size(window);
         let pw = size.pixel_width as f32;
         let ph = size.pixel_height as f32;
-        if pw <= 0 || ph <= 0 { return ViewPoint {}; }
+        if pw <= 0 || ph <= 0 { return __ViewArea {}; }
         sx = size.width as f32 / pw;
         sy = size.height as f32 / ph;
         if let &rect = window[(View, camera)] {
@@ -634,7 +688,7 @@ fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
                 if let &canvas = camera[CameraCanvas] {
                     let cw = canvas.width as f32;
                     let ch = canvas.height as f32;
-                    if cw <= 0 || ch <= 0 { return ViewPoint {}; }
+                    if cw <= 0 || ch <= 0 { return __ViewArea {}; }
                     let fit = min(w/cw,h/ch);
                     let fw = floor(cw*fit+0.5);
                     let fh = floor(ch*fit+0.5);
@@ -646,6 +700,13 @@ fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
             }
         }
     }
+    return __ViewArea {x, y, w, h, sx, sy};
+}
+
+fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
+    let area = __view_area(window, camera);
+    let w = area.w;
+    let h = area.h;
     if w <= 0 || h <= 0 { return ViewPoint {}; }
     if let &lens, &relative_pose = camera[Camera3d, Transform3d] {
         let pose = world_pose(camera);
@@ -657,7 +718,25 @@ fn project_to_view(window: entity, camera: entity, point: Vec3) -> ViewPoint {
         let u = w*0.5 + v.x*scale;
         let t = h*0.5 - v.y*scale;
         let inside = d >= lens.near && d <= lens.far && u >= 0 && u < w && t >= 0 && t < h;
-        return ViewPoint {if inside { ProjectionState.Visible } else { ProjectionState.Outside }, Vec2 {(x+u)*sx,(y+t)*sy}, d};
+        return ViewPoint {if inside { ProjectionState.Visible } else { ProjectionState.Outside }, Vec2 {(area.x+u)*area.sx,(area.y+t)*area.sy}, d};
     }
     return ViewPoint {};
+}
+
+// The ray of the world under a point of the window, such as the pointer: the
+// inverse of `project_to_view`. No direction outside of the view.
+fn view_ray(window: entity, camera: entity, point: Vec2) -> Ray3d {
+    let area = __view_area(window, camera);
+    if area.w <= 0 || area.h <= 0 { return Ray3d {}; }
+    let u = point.x / area.sx - area.x;
+    let t = point.y / area.sy - area.y;
+    if u < 0 || t < 0 || u >= area.w || t >= area.h { return Ray3d {}; }
+    if let &lens = camera[Camera3d] {
+        let pose = world_pose(camera);
+        let angle = lens.fov_y_degrees * 0.5deg;
+        let scale = 2 * sin(angle) / (cos(angle) * area.h);
+        let local = Vec3 {(u - area.w * 0.5) * scale, (area.h * 0.5 - t) * scale, -1};
+        return Ray3d {pose.position, pose.rotation * normalize(local)};
+    }
+    return Ray3d {};
 }
