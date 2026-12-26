@@ -23,7 +23,7 @@ typedef struct {
 static eng_water *eng_waters;
 static size_t eng_water_count, eng_water_capacity;
 
-ENG_API void eng_add_water(uint64_t id, eng_pose pose, uint64_t layers, eng_color shallow,
+static void eng_place_water(uint64_t id, eng_pose pose, uint64_t layers, eng_color shallow,
     eng_color deep, eng_color foam, float height, float length, float speed, float width)
 {
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale) ||
@@ -69,7 +69,7 @@ static eng_trail *eng_trails;
 static size_t eng_trail_count, eng_old_trails, eng_trail_capacity;
 static uint32_t eng_surface_ms;
 
-ENG_API void eng_add_trail(uint64_t id, eng_pose pose, uint64_t layers, eng_color color,
+static void eng_place_trail(uint64_t id, eng_pose pose, uint64_t layers, eng_color color,
     float lifetime, float spacing, float width, float end_width, bool foam)
 {
     if (!eng_finite_vec(pose.position) || !(lifetime > 0 && spacing > 0 && width >= 0 && end_width >= 0)
@@ -141,7 +141,7 @@ typedef struct {
 static eng_emitter *eng_emitters;
 static size_t eng_emitter_count, eng_emitter_capacity;
 
-ENG_API void eng_add_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_color color,
+static void eng_place_particles(uint64_t id, eng_pose pose, uint64_t layers, eng_color color,
     float lifetime, float rise, float dx, float dz, float spread, float size, float end_size, float opacity, float duty)
 {
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale) ||
@@ -195,7 +195,7 @@ static void eng_expire_bursts(uint64_t now)
     eng_burst_count = kept;
 }
 
-ENG_API void eng_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, float spread,
+static void eng_place_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, float spread,
                        eng_vec a, float life, eng_color color, float size, float end, float opacity, uint64_t layers)
 {
     float radius = fmaxf(size,end) + life * (2*spread + fabsf(v.x)+fabsf(v.y)+fabsf(v.z)
@@ -289,9 +289,9 @@ static void eng_draw_particles(const eng_view *view, const eng_frustum *frustum,
     }
 }
 
-ENG_API void eng_reset_surfaces(void)
+static void eng_reset_surfaces(void)
 {
-    for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
+    for (size_t i = 0; i < eng_target_count; i++) eng_targets[i].scene_dirty = true;
     eng_avatar_count = 0;
     if (ENG_EFFECTS & 32) {
     eng_emitter_count = 0;
@@ -319,13 +319,13 @@ static bool eng_has_surfaces(void)
     return false;
 }
 
-ENG_API void eng_sample_surfaces(uint64_t simulation)
+static void eng_advance_surfaces(uint64_t simulation)
 {
     eng_particle_clock = simulation;
     if (eng_burst_count) {
         eng_expire_bursts(simulation);
         if (!eng_burst_count)
-            for (size_t i = 0; i < eng_canvas_count; i++) eng_canvases[i].scene_dirty = true;
+            for (size_t i = 0; i < eng_target_count; i++) eng_targets[i].scene_dirty = true;
     }
     eng_surface_time = eng_avatar_clock = simulation * 1e-9;
     if (ENG_EFFECTS & 16) {

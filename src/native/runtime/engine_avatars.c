@@ -138,7 +138,7 @@ static void eng_open_avatars(void)
     }
 }
 
-ENG_API void eng_add_avatar(uint64_t id, eng_pose pose, uint64_t layers, uint32_t model, bool casts)
+static void eng_place_avatar(uint64_t id, eng_pose pose, uint64_t layers, uint32_t model, bool casts)
 {
     const eng_vec s = pose.scale;
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(s) || !(s.x >= 0 && s.y >= 0 && s.z >= 0))
@@ -172,8 +172,8 @@ static double eng_track_phase(const eng_motion_track *track)
     return track->phase + (eng_avatar_clock - track->since) * track->speed;
 }
 
-// Follows eng_add_avatar for the same entity.
-ENG_API void eng_animate(uint64_t id, uint32_t clip, float speed, float offset, float fade, bool loop)
+// Follows eng_place_avatar for the same entity.
+static void eng_play_avatar(uint64_t id, uint32_t clip, float speed, float offset, float fade, bool loop)
 {
     if (!isfinite(speed) || !isfinite(offset) || !isfinite(fade) || fade < 0)
         eng_error("Animator needs finite parameters and a nonnegative fade");

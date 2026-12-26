@@ -97,9 +97,10 @@ impl Gen<'_> {
                 ("count", U32),
                 ("mesh", U8),
                 ("casts", BOOL),
-                ("ready", BOOL),
+                ("sent", BOOL),
                 ("instance", SIZE),
                 ("caster", SIZE),
+                ("rows", PVOID),
             ],
         );
         let columns = self.array(PVOID, 10);
@@ -175,7 +176,7 @@ impl Gen<'_> {
         // engine_api.c asserts the same layouts.
         assert_eq!(self.size_of(program), 200, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
-        assert_eq!(self.size_of(run), 32, "eng_mesh_run layout");
+        assert_eq!(self.size_of(run), 40, "eng_mesh_run layout");
         self.ui_types();
     }
 
@@ -602,7 +603,7 @@ impl Gen<'_> {
             ),
             ("eng_canvas", VOID, vec![U64, U32, U32, U64, color, F32]),
             ("eng_display", VOID, vec![U64, pose, U64, U8, BOOL, U64]),
-            ("eng_reset_surfaces", VOID, vec![]),
+            ("eng_begin_section", VOID, vec![U8]),
             ("eng_sample_surfaces", VOID, vec![U64]),
             (
                 "eng_add_water",
@@ -624,7 +625,6 @@ impl Gen<'_> {
             ("eng_add_avatar", VOID, vec![U64, pose, U64, U32, BOOL]),
             ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
-            ("eng_begin_meshes", VOID, vec![]),
             (
                 "eng_add_mesh",
                 VOID,
@@ -637,34 +637,24 @@ impl Gen<'_> {
                     U64, PVOID, PCHAR, SIZE, F32, F32, color, U8, F32, U64, bloom, BOOL,
                 ],
             ),
-            ("eng_patch_meshes", BOOL, vec![]),
             ("eng_tween_color", BOOL, vec![U64, color, color, F64]),
             ("eng_restyle_color", VOID, vec![U64, color]),
             ("eng_restyle_bloom", VOID, vec![U64, bloom]),
-            ("eng_bind_anchors", VOID, vec![]),
-            ("eng_finish_meshes", VOID, vec![]),
             (
                 "eng_add_light",
                 VOID,
                 vec![U64, pose, color, F32, I32, U64, BOOL, F32, F32],
             ),
-            ("eng_begin_lights", VOID, vec![]),
-            ("eng_finish_lights", VOID, vec![]),
             (
                 "eng_add_local_light",
                 VOID,
                 vec![U64, pose, color, F32, F32, I32, U64, F32, BOOL, BOOL, F32],
             ),
             ("eng_add_view", VOID, vec![U64, U64, pose, lens, viewport]),
-            ("eng_begin_views", VOID, vec![]),
-            ("eng_finish_views", VOID, vec![]),
-            ("eng_update_lighting", VOID, vec![]),
             ("eng_reset_tree", VOID, vec![]),
             ("eng_parent", VOID, vec![U64, U64]),
             ("eng_local", VOID, vec![U64, pose]),
             ("eng_show", VOID, vec![U64, BOOL]),
-            ("eng_propagate", VOID, vec![]),
-            ("eng_world_pose", PVOID, vec![U64, U8]),
             ("strlen", SIZE, vec![PCHAR]),
         ];
         for (name, ret, params) in declarations {
@@ -675,7 +665,6 @@ impl Gen<'_> {
         self.extern_global("eng_keep_alive", BOOL);
         self.extern_global("eng_windows", PVOID);
         self.extern_global("eng_window_count", SIZE);
-        self.extern_global("eng_view_count", SIZE);
         let request = self.named("ui_widget_request");
         let step = self.named("ui_step");
         let task = self.named("ui_row_task");
@@ -1200,6 +1189,7 @@ impl Gen<'_> {
         });
     }
 
+    /// Record what changed since the last frame, then hand it to the renderer.
     pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
         let surfaces = self.module.engine_effects
@@ -1224,74 +1214,39 @@ impl Gen<'_> {
                         g.store(g.member(window, "seen"), g.bool(false));
                     }
                 });
-                let visible = g.module.engine_effects & Engine::VISIBLE != 0;
-                if visible {
-                    // Relinking resets the flags. Read them before poses move.
+                if g.module.engine_effects & Engine::VISIBLE != 0 {
+                    // Relinking resets the flags.
                     let toggled = g.dirty_any(32 | u32::from(Engine::VISIBLE_DIRTY));
                     g.if_(toggled, |g| g.engine_invoke(Engine::VISIBILITY));
                 }
                 let moved = g.dirty_any(16);
                 g.if_(moved, |g| g.engine_invoke(Engine::TRANSFORMS));
-                let changed = if visible {
-                    g.dirty_any(16 | u32::from(Engine::VISIBLE_DIRTY))
-                } else {
-                    moved
-                };
-                g.if_(changed, |g| {
-                    g.call("eng_propagate", &[]);
-                });
-            }
-            if g.module
-                .engine_cells
-                .sets
-                .iter()
-                .any(|set| !set.anchors.is_empty())
-            {
-                g.call("eng_bind_anchors", &[]);
-            }
-            for (flag, work, reset, finish) in [
-                (2, Engine::MESHES, "eng_begin_meshes", "eng_finish_meshes"),
-                (4, Engine::LIGHTS, "eng_begin_lights", "eng_finish_lights"),
-                (8, Engine::VIEWS, "", "eng_finish_views"),
-            ] {
-                if flag == 2 && surfaces {
-                    // Surfaces follow both their own changes and a full mesh
-                    // pass, which flat programs use for every transform write.
-                    let changed = g.dirty_any(258);
-                    g.if_(changed, |g| {
-                        g.call("eng_reset_surfaces", &[]);
-                        g.engine_invoke(Engine::SURFACES);
-                    });
+                if engine.host_work[Engine::RESTYLE].is_some() {
+                    // A full mesh pass reads every style itself.
+                    let dirty = g.get("eng_dirty");
+                    let bits = g.band(dirty, g.u32(130));
+                    let restyle = g.eq(bits, g.u32(128));
+                    g.if_(restyle, |g| g.engine_invoke(Engine::RESTYLE));
                 }
-                let run = if flag == 2 && engine.hierarchy() {
-                    if engine.host_work[Engine::RESTYLE].is_some() {
-                        let dirty = g.get("eng_dirty");
-                        let bits = g.band(dirty, g.u32(130));
-                        let restyle = g.eq(bits, g.u32(128));
-                        g.if_(restyle, |g| g.engine_invoke(Engine::RESTYLE));
-                    }
-                    let full = g.dirty_any(2);
-                    g.or(full, |g| {
-                        let patched = g.call("eng_patch_meshes", &[]);
-                        g.not(patched)
-                    })
-                } else {
-                    g.dirty_any(flag)
-                };
-                g.if_(run, |g| {
-                    if reset.is_empty() {
-                        g.call("eng_begin_views", &[]);
-                    } else {
-                        g.call(reset, &[]);
-                    }
+            }
+            // The section numbers of engine_packet.c. Surfaces follow both
+            // their own changes and a full mesh pass, which flat programs use
+            // for every transform write.
+            for (flags, work, section) in [
+                (2, Engine::MESHES, 3),
+                (258, Engine::SURFACES, 4),
+                (4, Engine::LIGHTS, 5),
+                (8, Engine::VIEWS, 6),
+            ] {
+                if work == Engine::SURFACES && !surfaces {
+                    continue;
+                }
+                let changed = g.dirty_any(flags);
+                g.if_(changed, |g| {
+                    g.call("eng_begin_section", &[g.u8(section)]);
                     g.engine_invoke(work);
-                    g.call(finish, &[]);
                 });
             }
-            let lighting = g.dirty_any(12);
-            g.if_(lighting, |g| {
-                g.call("eng_update_lighting", &[]);
-            });
             g.clear_dirty(446 | u32::from(Engine::VISIBLE_DIRTY));
             if surfaces {
                 g.call("eng_sample_surfaces", &[simulation]);
@@ -1313,8 +1268,8 @@ impl Gen<'_> {
                     g.clear_dirty(1536);
                 });
             }
-            g.call("eng_present", &[]);
         });
+        self.call("eng_present", &[]);
     }
 
     // Bake packed child ranges when publication cannot change the tree.

@@ -1,5 +1,6 @@
 // Low-latency worker pool using atomics, short adaptive spin, and Linux futex.
-// One dispatcher per generation.
+// Each dispatching thread owns one lane, so the simulation and the renderer can
+// run jobs at the same time. Workers serve every lane.
 #define _GNU_SOURCE
 #include <limits.h>
 #include <linux/futex.h>
@@ -23,23 +24,37 @@ enum {
     OPEN = 16,
     GENERATION = 32,
     SPIN_ITERS = 2048,
+    LANES = 2,
 };
 
 typedef void (*recs_range_kernel)(uint32_t, uint32_t, void *);
 
-static unsigned threads, available;
+static _Atomic unsigned threads;
+static unsigned available;
+static pthread_once_t topology = PTHREAD_ONCE_INIT;
+static pthread_mutex_t growth = PTHREAD_MUTEX_INITIALIZER;
+
 // Claim blocks on demand. A worker that was descheduled before joining
 // cannot hold up the next generation or keep a block reserved.
-static unsigned job_blocks;
-static _Alignas(64) _Atomic unsigned next_block;
-static uint32_t job_start, job_count;
-static recs_range_kernel job_fn;
-static void *job_ctx;
+typedef struct {
+    // The generation, with the number of participants in the low bits.
+    _Alignas(64) _Atomic uint32_t posted;
+    // The generation, the admission bit and the live workers.
+    _Atomic uint32_t remaining;
+    _Atomic uint32_t waiting;
+    uint32_t start, count;
+    unsigned blocks;
+    recs_range_kernel fn;
+    void *ctx;
+    _Alignas(64) _Atomic unsigned next;
+} recs_job;
+static recs_job jobs[LANES];
+static _Atomic unsigned lanes;
+static _Thread_local unsigned lane; // one plus the index, zero before the first job
 
-static _Alignas(64) _Atomic uint32_t job_gen;
-static _Atomic uint32_t job_remaining;
+// Every posted job advances the epoch workers sleep on.
+static _Alignas(64) _Atomic uint32_t epoch;
 static _Atomic uint32_t workers_sleeping;
-static _Atomic uint32_t main_sleeping;
 static _Thread_local bool in_worker;
 
 static inline void cpu_pause(void)
@@ -59,57 +74,66 @@ static inline void futex_wake(_Atomic uint32_t *addr, int count)
     syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
 }
 
-static void run_chunks(void)
+static void run_chunks(recs_job *job)
 {
-    while (atomic_load_explicit(&next_block, memory_order_relaxed) < job_blocks) {
-        unsigned id = atomic_fetch_add_explicit(&next_block, 1, memory_order_relaxed);
-        if (id >= job_blocks) break;
-        uint32_t first = job_start + (uint32_t)((uint64_t)job_count * id / job_blocks);
-        uint32_t end = job_start + (uint32_t)((uint64_t)job_count * (id + 1) / job_blocks);
-        job_fn(first, end, job_ctx);
+    while (atomic_load_explicit(&job->next, memory_order_relaxed) < job->blocks) {
+        unsigned id = atomic_fetch_add_explicit(&job->next, 1, memory_order_relaxed);
+        if (id >= job->blocks) break;
+        uint32_t first = job->start + (uint32_t)((uint64_t)job->count * id / job->blocks);
+        uint32_t end = job->start + (uint32_t)((uint64_t)job->count * (id + 1) / job->blocks);
+        job->fn(first, end, job->ctx);
+    }
+}
+
+static void join_job(recs_job *job, uint32_t posted)
+{
+    // The generation and admission bit share a word with the live
+    // count. Never read the job until admission succeeds.
+    uint32_t ticket = atomic_load_explicit(&job->remaining, memory_order_relaxed);
+    uint32_t gate = (posted & ~(GENERATION - 1u)) | OPEN;
+    while ((ticket & ~(OPEN - 1u)) == gate &&
+           !atomic_compare_exchange_weak_explicit(&job->remaining, &ticket, ticket + 1,
+                memory_order_acquire, memory_order_relaxed)) {}
+    if ((ticket & ~(OPEN - 1u)) != gate) return;
+    run_chunks(job);
+    if ((atomic_fetch_sub_explicit(&job->remaining, 1, memory_order_acq_rel)
+            & (GENERATION - 1u)) == 1) {
+        atomic_thread_fence(memory_order_seq_cst);
+        if (atomic_load_explicit(&job->waiting, memory_order_relaxed))
+            futex_wake(&job->remaining, 1);
     }
 }
 
 static void *worker_main(void *arg)
 {
     unsigned id = (unsigned)(uintptr_t)arg;
-    uint32_t seen = 0;
+    uint32_t seen = 0, served[LANES] = {0};
     in_worker = true;
     for (;;) {
-        uint32_t cur = atomic_load_explicit(&job_gen, memory_order_acquire);
+        uint32_t cur = atomic_load_explicit(&epoch, memory_order_acquire);
         if (cur == seen) {
             for (unsigned s = 0; s < SPIN_ITERS; ++s) {
                 cpu_pause();
-                cur = atomic_load_explicit(&job_gen, memory_order_acquire);
+                cur = atomic_load_explicit(&epoch, memory_order_acquire);
                 if (cur != seen)
                     break;
             }
         }
         while (cur == seen) {
             atomic_fetch_add_explicit(&workers_sleeping, 1, memory_order_seq_cst);
-            cur = atomic_load_explicit(&job_gen, memory_order_acquire);
+            cur = atomic_load_explicit(&epoch, memory_order_acquire);
             if (cur == seen)
-                futex_wait(&job_gen, seen);
+                futex_wait(&epoch, seen);
             atomic_fetch_sub_explicit(&workers_sleeping, 1, memory_order_relaxed);
-            cur = atomic_load_explicit(&job_gen, memory_order_acquire);
+            cur = atomic_load_explicit(&epoch, memory_order_acquire);
         }
         seen = cur;
-        if (id >= (cur & (GENERATION - 1)))
-            continue;
-        // The generation and admission bit share a word with the live
-        // count. Never read the job until admission succeeds.
-        uint32_t ticket = atomic_load_explicit(&job_remaining, memory_order_relaxed);
-        uint32_t gate = (cur & ~(GENERATION - 1u)) | OPEN;
-        while ((ticket & ~(OPEN - 1u)) == gate &&
-               !atomic_compare_exchange_weak_explicit(&job_remaining, &ticket, ticket + 1,
-                    memory_order_acquire, memory_order_relaxed)) {}
-        if ((ticket & ~(OPEN - 1u)) != gate) continue;
-        run_chunks();
-        if ((atomic_fetch_sub_explicit(&job_remaining, 1, memory_order_acq_rel)
-                & (GENERATION - 1u)) == 1) {
-            atomic_thread_fence(memory_order_seq_cst);
-            if (atomic_load_explicit(&main_sleeping, memory_order_relaxed))
-                futex_wake(&job_remaining, 1);
+        for (unsigned i = 0; i < LANES; ++i) {
+            uint32_t posted = atomic_load_explicit(&jobs[i].posted, memory_order_acquire);
+            if (posted == served[i]) continue;
+            served[i] = posted;
+            if (id < (posted & (GENERATION - 1)))
+                join_job(&jobs[i], posted);
         }
     }
 }
@@ -157,29 +181,38 @@ static void find_fast_cores(const cpu_set_t *allowed)
     fast_threads = CPU_COUNT(&seen);
 }
 
-static void ensure_workers(unsigned parts)
+static void read_topology(void)
 {
-    if (!threads) {
-        cpu_set_t cpus;
-        threads = 1;
-        available = sched_getaffinity(0, sizeof(cpus), &cpus) ? 1 : (unsigned)CPU_COUNT(&cpus);
-        if (available > 1) find_fast_cores(&cpus);
-        if (available > LIMIT)
-            available = LIMIT;
-    }
+    cpu_set_t cpus;
+    available = sched_getaffinity(0, sizeof(cpus), &cpus) ? 1 : (unsigned)CPU_COUNT(&cpus);
+    if (available > 1) find_fast_cores(&cpus);
+    if (available > LIMIT)
+        available = LIMIT;
+    atomic_store_explicit(&threads, 1, memory_order_release);
+}
+
+// The number of participants a job can have, up to `parts`.
+static unsigned ensure_workers(unsigned parts)
+{
+    pthread_once(&topology, read_topology);
     if (parts > available)
         parts = available;
-    while (threads < parts) {
+    unsigned running = atomic_load_explicit(&threads, memory_order_acquire);
+    if (running >= parts)
+        return parts;
+    pthread_mutex_lock(&growth);
+    running = atomic_load_explicit(&threads, memory_order_relaxed);
+    while (running < parts) {
         pthread_t thread;
-        if (pthread_create(&thread, NULL, worker_main, (void *)(uintptr_t)threads)) {
-            available = threads;
+        if (pthread_create(&thread, NULL, worker_main, (void *)(uintptr_t)running))
             break;
-        }
-        if (threads < fast_threads)
+        if (running < fast_threads)
             pthread_setaffinity_np(thread, sizeof(fast_cpus), &fast_cpus);
         pthread_detach(thread);
-        ++threads;
+        atomic_store_explicit(&threads, ++running, memory_order_release);
     }
+    pthread_mutex_unlock(&growth);
+    return running < parts ? running : parts;
 }
 
 void recs_parallel_range(
@@ -192,8 +225,13 @@ void recs_parallel_range(
         body(start, end, ctx);
         return;
     }
-    if (!threads)
-        ensure_workers(1);
+    if (!lane)
+        lane = atomic_fetch_add_explicit(&lanes, 1, memory_order_relaxed) + 1;
+    if (lane > LANES) {
+        body(start, end, ctx);
+        return;
+    }
+    pthread_once(&topology, read_topology);
     unsigned parts = count / grain;
     if (parts > available)
         parts = available;
@@ -201,56 +239,53 @@ void recs_parallel_range(
     // waking slower cores. They can still steal from long ranges.
     if (fast_threads > 1 && parts > fast_threads && count / grain < available * 8)
         parts = fast_threads;
-    if (parts < 2) {
-        body(start, end, ctx);
-        return;
-    }
-    ensure_workers(parts);
-    if (parts > threads)
-        parts = threads;
+    if (parts >= 2)
+        parts = ensure_workers(parts);
     if (parts < 2) {
         body(start, end, ctx);
         return;
     }
 
-    job_start = start;
-    job_count = count;
-    job_blocks = count / grain;
-    if (job_blocks > parts * 8)
-        job_blocks = parts * 8;
-    atomic_store_explicit(&next_block, 0, memory_order_relaxed);
-    job_fn = body;
-    job_ctx = ctx;
-    uint32_t generation = atomic_load_explicit(&job_gen, memory_order_relaxed);
+    recs_job *job = &jobs[lane - 1];
+    job->start = start;
+    job->count = count;
+    job->blocks = count / grain;
+    if (job->blocks > parts * 8)
+        job->blocks = parts * 8;
+    atomic_store_explicit(&job->next, 0, memory_order_relaxed);
+    job->fn = body;
+    job->ctx = ctx;
+    uint32_t generation = atomic_load_explicit(&job->posted, memory_order_relaxed);
     generation = (generation & ~(GENERATION - 1u)) + GENERATION;
-    atomic_store_explicit(&job_remaining, generation | OPEN, memory_order_release);
-    atomic_store_explicit(&job_gen, generation | parts, memory_order_release);
+    atomic_store_explicit(&job->remaining, generation | OPEN, memory_order_release);
+    atomic_store_explicit(&job->posted, generation | parts, memory_order_release);
+    atomic_fetch_add_explicit(&epoch, 1, memory_order_seq_cst);
     atomic_thread_fence(memory_order_seq_cst);
     if (atomic_load_explicit(&workers_sleeping, memory_order_relaxed) > 0)
-        futex_wake(&job_gen, INT_MAX);
+        futex_wake(&epoch, INT_MAX);
 
     in_worker = true;
-    run_chunks();
+    run_chunks(job);
     in_worker = false;
 
     // Closing admission after exhausting the queue makes the job storage
     // reusable as soon as the last admitted worker has returned.
-    uint32_t rem = atomic_fetch_and_explicit(&job_remaining, ~OPEN, memory_order_acq_rel) & ~OPEN;
+    uint32_t rem = atomic_fetch_and_explicit(&job->remaining, ~OPEN, memory_order_acq_rel) & ~OPEN;
     if (rem != generation) {
         for (unsigned s = 0; s < SPIN_ITERS; ++s) {
             cpu_pause();
-            rem = atomic_load_explicit(&job_remaining, memory_order_acquire);
+            rem = atomic_load_explicit(&job->remaining, memory_order_acquire);
             if (rem == generation)
                 break;
         }
     }
     while (rem != generation) {
-        atomic_store_explicit(&main_sleeping, 1, memory_order_seq_cst);
-        rem = atomic_load_explicit(&job_remaining, memory_order_acquire);
+        atomic_store_explicit(&job->waiting, 1, memory_order_seq_cst);
+        rem = atomic_load_explicit(&job->remaining, memory_order_acquire);
         if (rem != generation)
-            futex_wait(&job_remaining, rem);
-        atomic_store_explicit(&main_sleeping, 0, memory_order_relaxed);
-        rem = atomic_load_explicit(&job_remaining, memory_order_acquire);
+            futex_wait(&job->remaining, rem);
+        atomic_store_explicit(&job->waiting, 0, memory_order_relaxed);
+        rem = atomic_load_explicit(&job->remaining, memory_order_acquire);
     }
 }
 
@@ -458,8 +493,7 @@ void recs_parallel_partition(recs_range_kernel body, uint32_t start, uint32_t en
     unsigned parts = count / (PARTITION_GRAIN * 4);
     atomic_store_explicit(&plan.idle, 0, memory_order_relaxed);
     if (parts > 1 && plan.blocks != groups) {
-        ensure_workers(parts);
-        if (parts > threads) parts = threads;
+        parts = ensure_workers(parts);
         if (fast_threads > 1 && parts > fast_threads) parts = fast_threads;
         plan.body = body;
         plan.ctx = ctx;

@@ -19,6 +19,12 @@ Use one profile to choose the next change with enough potential savings. Run a f
 
 Record the workload, build or commit, before/after result, and pending item in the existing plan. Link raw results when available. Reserve claims about real-time FPS for the window workload.
 
+## Simulation and render threads
+
+The main thread reads input, simulates and records what changed in a packet (`engine_packet.c`). The render thread replays the packet, propagates transforms, culls and submits Vulkan commands (`engine_replay.c`). There are two packets, so the simulation waits when the renderer falls behind, and no packet is dropped because each one holds only changes. Code after the handover must not read ECS memory. Both threads share the worker pool, with one lane each.
+
+A graphics program runs at the pace of its slowest part: simulation, render thread or GPU. Build a copy of the compiler with `#define ENG_STATS 1` at the top of `src/native/runtime/engine_unit.h` to print the time of each thread and render pass, on the CPU and the GPU, and run the scene with `--ticks N --screenshot out.png`. Measure one scene at a time on mains power. A laptop on battery lowers its clocks.
+
 ## ECS operations
 
 `make bench-ecs` measures scans, change detection, spawns, migrations, lookups and events with the programs in `tools/benchmarks/ecs/`. It reports user-mode cycles and instructions per item on one core, without startup, under a memory and time limit. Keep a reference compiler to compare with, and name cases to run only those.

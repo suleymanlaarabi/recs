@@ -45,14 +45,12 @@ impl Call<'_> {
         g.literal(ty, &[Init::V(position), Init::V(rotation), Init::V(scale)])
     }
 
-    fn world_pose(&self, g: &mut Gen<'_>, id: usize, transform: usize, mask: u64) -> V {
+    /// The pose of a flat scene entity. With a hierarchy the renderer
+    /// propagates the pose itself and ignores this one.
+    fn world_pose(&self, g: &mut Gen<'_>, transform: usize) -> V {
         if self.engine.hierarchy() {
-            let id = self.value(g, id);
-            let p = g.call("eng_world_pose", &[id, g.u8(mask)]);
-            V {
-                v: p.v,
-                t: g.named("eng_pose"),
-            }
+            let ty = g.named("eng_pose");
+            g.literal(ty, &[])
         } else {
             self.pose(g, transform)
         }
@@ -672,7 +670,7 @@ impl Gen<'_> {
             "__engine_display" => {
                 let args = [
                     call.value(self, 0),
-                    call.world_pose(self, 0, 1, 8),
+                    call.world_pose(self, 1),
                     call.value(self, 2),
                     call.scalar(self, 3, 0),
                     call.scalar(self, 3, 1),
@@ -705,8 +703,7 @@ impl Gen<'_> {
                     return;
                 }
                 let id = call.value(self, 0);
-                // Consumer 1 marks the surfaces pass.
-                let pose = call.world_pose(self, 0, 1, 1);
+                let pose = call.world_pose(self, 1);
                 let layers = call.value(self, 3);
                 let mut arguments = vec![id, pose, layers];
                 for i in 0..fields {
@@ -723,10 +720,9 @@ impl Gen<'_> {
                 if module.avatar_models.is_empty() {
                     return;
                 }
-                // Consumer 1 marks the surfaces pass.
                 let args = [
                     call.value(self, 0),
-                    call.world_pose(self, 0, 1, 1),
+                    call.world_pose(self, 1),
                     call.value(self, 3),
                     call.scalar(self, 2, 0),
                     call.value(self, 4),
@@ -757,11 +753,8 @@ impl Gen<'_> {
                 } else {
                     self.literal(ty, &[])
                 };
-                // With a hierarchy, propagation patches moved instances
-                // without a full mesh pass.
-                let consumer = if call.engine.hierarchy() { 128 } else { 2 };
                 let id = call.value(self, 0);
-                let pose = call.world_pose(self, 0, 1, consumer);
+                let pose = call.world_pose(self, 1);
                 let pose = V {
                     v: pose.v,
                     t: PVOID,
@@ -799,7 +792,7 @@ impl Gen<'_> {
             }
             "__engine_light" => {
                 let id = call.value(self, 0);
-                let pose = call.world_pose(self, 0, 1, 4);
+                let pose = call.world_pose(self, 1);
                 let color = call.component(self, 2, 0, "eng_color", 3);
                 let arguments = [
                     id,
@@ -820,7 +813,7 @@ impl Gen<'_> {
                 }
                 let spot = call.name == "__engine_spot";
                 let id = call.value(self, 0);
-                let pose = call.world_pose(self, 0, 1, 4);
+                let pose = call.world_pose(self, 1);
                 let color = call.component(self, 2, 0, "eng_color", 3);
                 let (angle, shadows, volume) = if spot {
                     (
@@ -848,7 +841,7 @@ impl Gen<'_> {
             }
             "__engine_view" => {
                 let (window, camera) = (call.value(self, 0), call.value(self, 1));
-                let pose = call.world_pose(self, 1, 2, 8);
+                let pose = call.world_pose(self, 2);
                 let lens = call.record(self, 3, "eng_lens", 3);
                 let viewport = call.record(self, 4, "eng_viewport", 6);
                 self.call("eng_add_view", &[window, camera, pose, lens, viewport]);

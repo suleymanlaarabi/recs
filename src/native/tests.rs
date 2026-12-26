@@ -1073,8 +1073,8 @@ fn local_transforms_propagate_once_per_changed_branch() {
         let input = format!("{scene}{extra}");
         let output = engine_probe(&input, false, Optimization::O3, 5, |code| {
             code.replace(
-                "ENG_API void eng_propagate(void)\n{",
-                "static int visits;\nENG_API void eng_propagate(void)\n{",
+                "static void eng_move_branches(",
+                "static int visits;\nstatic void eng_move_branches(",
             )
             .replace("node->queued = false;", "node->queued = false; visits++;")
             .replace(

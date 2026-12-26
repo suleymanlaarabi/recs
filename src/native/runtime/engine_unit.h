@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
+#include <unistd.h>
 
 #define RECS_API __attribute__((visibility("hidden")))
 RECS_API __attribute__((cold, noreturn)) void recs_fail(

@@ -151,7 +151,7 @@ ENG_SHARED const eng_program eng_scene;
 ENG_SHARED bool eng_keep_alive, eng_any_close;
 ENG_SHARED unsigned eng_dirty;
 ENG_SHARED eng_window *eng_windows;
-ENG_SHARED size_t eng_window_count, eng_light_count, eng_view_count;
+ENG_SHARED size_t eng_window_count;
 
 ENG_API void eng_start(bool finite, const char *screenshot, const char *input);
 ENG_API void eng_capture(void);
@@ -167,8 +167,10 @@ ENG_API bool eng_close_requested(uint64_t id);
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse);
 ENG_API eng_input eng_get_input(uint64_t id);
 ENG_API eng_size eng_get_size(uint64_t id);
+// The calls below record the frame for the renderer. With a hierarchy the
+// renderer owns world poses, so the pose arguments are ignored.
+ENG_API void eng_begin_section(uint8_t section);
 ENG_API void eng_burst(uint64_t, eng_vec, uint32_t, eng_vec, float, eng_vec, float, eng_color, float, float, float, uint64_t);
-ENG_API void eng_reset_surfaces(void);
 ENG_API void eng_sample_surfaces(uint64_t simulation);
 ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, eng_color, float, float, float, float);
 ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
@@ -178,43 +180,32 @@ ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, flo
 typedef struct {
     uint32_t first, count;
     uint8_t mesh;
-    bool casts, ready;
+    // The program sent its rows. The renderer keeps them and their place.
+    bool casts, sent;
     size_t instance, caster;
+    void *rows;
 } eng_mesh_run;
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
-ENG_API void eng_begin_meshes(void);
 ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
 ENG_API void eng_add_text(uint64_t id, const eng_pose *transform, const char *text, size_t length, float size,
                           float depth, eng_color color, uint8_t align, float spacing, uint64_t layers,
                           eng_bloom bloom, bool casts);
-// Patch the instances whose world pose changed since the last mesh pass.
-// False when only a full pass can apply the changes.
-ENG_API bool eng_patch_meshes(void);
 ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress);
-// Restyle one instance in place. A stale instance needs a full pass.
+// Restyle one instance in place.
 ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
 // A mesh instance follows its node: propagation records it for patching.
 enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
-ENG_API void eng_bind_anchors(void);
-ENG_API void eng_finish_meshes(void);
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                            int32_t priority, uint64_t layers, bool shadows, float ambient,
                            float shadow_distance);
-ENG_API void eng_begin_lights(void);
-ENG_API void eng_finish_lights(void);
 ENG_API void eng_add_local_light(uint64_t id, eng_pose pose, eng_color color, float intensity,
                                  float range, int32_t priority, uint64_t layers, float angle,
                                  bool shadows, bool spot, float volume);
 ENG_API void eng_canvas(uint64_t, uint32_t, uint32_t, uint64_t, eng_color, float);
 ENG_API void eng_display(uint64_t, eng_pose, uint64_t, uint8_t, bool, uint64_t);
 ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect);
-ENG_API void eng_begin_views(void);
-ENG_API void eng_finish_views(void);
-ENG_API void eng_update_lighting(void);
 ENG_API void eng_reset_tree(void);
 ENG_API void eng_parent(uint64_t id, uint64_t parent);
 ENG_API void eng_local(uint64_t id, eng_pose pose);
 ENG_API void eng_show(uint64_t id, bool shown);
-ENG_API void eng_propagate(void);
-ENG_API const eng_pose *eng_world_pose(uint64_t id, uint8_t consumer);

@@ -915,6 +915,51 @@ system Show in Shutdown {
 }
 
 #[test]
+fn row_kernels_divide_relation_scans() {
+    let text = r#"
+struct Signal(value: i32)
+struct Position(x: i32, y: i32, z: i32)
+struct Depth(value: i32)
+tag Loose()
+relation DrivenBy() exclusive
+relation Near()
+a { Signal: {1} Depth: {1} }
+b { Signal: {10} Depth: {2} }
+prefab Row { Position: {0, 0, 0} Depth: {0} }
+for i in 0..20000 { Row { (DrivenBy, a) (Near, a) } }
+for i in 0..10000 { Row { (DrivenBy, b) } }
+for i in 0..5000 { Row { Loose } }
+system Seed in Startup { spawn { Position: {0, 0, 0} Loose }; }
+system Follow { for p: Position, s: Signal of DrivenBy { p.x += s.value; } }
+system Maybe { for p: Position, ?(DrivenBy, as d) { if let to = d { p.y += 2; } else { p.y += 3; } } }
+system Several { for p: Position, s: Signal of Near { p.z += s.value; } }
+system Chain { for d: Depth, up: Depth of DrivenBy { d.value = up.value + 1; } }
+system Change { for s: Signal { s.value += 1; } }
+system Show in Shutdown {
+    mut x = 0; mut y = 0; mut z = 0; mut depth = 0;
+    for p: Position { x += p.x; y += p.y; z += p.z; }
+    for d: Depth { depth += d.value; }
+    println("{x} {y} {z} {depth}");
+}
+"#;
+    let (_, hir) = lowered(text);
+    let module = ecs::Module::from_hir(&hir);
+    let low = lower::lower(&module).unwrap();
+    // Follow and Change. Near can link a row twice, and a chain reads depths
+    // that other rows write.
+    assert_eq!(
+        low.execution.parallel.len(),
+        2,
+        "{:?}",
+        low.execution.parallel
+    );
+    // x: 20000*(1+2) + 10000*(10+11). y: 2*(30000*2 + 5001*3).
+    for output in run_llvm(text, &["--ticks", "2"]) {
+        assert_eq!(success(output), b"270000 150006 60000 70003\n");
+    }
+}
+
+#[test]
 fn conditional_row_kernel_vectorizes_and_repeats_setup() {
     let text = r#"
 struct Velocity(x: f32, y: f32)
@@ -1304,7 +1349,11 @@ system Check {
         ("if tick == 1 { a.remove(Moving); c.add(Moving); }", moved),
     ] {
         for output in run_llvm(&text.replace("EDIT", edit), &["--ticks", "2"]) {
-            assert_eq!(success(output), format!("{first}{second}").as_bytes(), "{edit}");
+            assert_eq!(
+                success(output),
+                format!("{first}{second}").as_bytes(),
+                "{edit}"
+            );
         }
     }
 }

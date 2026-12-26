@@ -681,9 +681,14 @@ pub(in crate::native) fn engine_probe(
     fs::write(dir.join("librecs.a"), recs_runtime::CORE).unwrap();
     let file = Path::new(recs_runtime::PROBE_DIRECTORY).join(format!("engine{}.c", engine.variant));
     let code = fs::read_to_string(file).unwrap();
-    let marker = "ENG_API void eng_present(void)\n{";
+    // Probe the replayed state of every frame, before the next tick prints.
+    let marker = "static void eng_render_packet(void)\n{";
     assert!(code.contains(marker));
     let code = code.replace(marker, &format!("{marker}\n    /* probe */"));
+    let replay = "#include \"engine_replay.c\"\n";
+    assert!(code.contains(replay));
+    let wait = "#define eng_submit_packet() (eng_submit_packet(), eng_wait_renderer())\n";
+    let code = code.replace(replay, &format!("{wait}{replay}"));
     let code = edit(code);
     fs::write(dir.join("engine.c"), code).unwrap();
     let mut flags = Command::new("pkg-config");

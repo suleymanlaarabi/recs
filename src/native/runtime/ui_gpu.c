@@ -11,12 +11,8 @@ typedef struct {
     bool clear;
     SDL_Rect scissor;
 } ui_batch;
-typedef struct {
-    gpu_image *gpu;
-    unsigned w, h, x, y, row;
-    uint8_t *pixels;
-    unsigned top, bottom;
-} ui_page;
+// The packer's side of an atlas page. The renderer keeps its pixels.
+typedef struct { unsigned w, h, x, y, row; } ui_page;
 typedef struct {
     uint32_t page, x, y, w, h;
     int left, top;
@@ -48,7 +44,9 @@ typedef struct {
     SDL_Rect scissor;
 } ui_draw_slot;
 
+// The painted UI of one window, kept to patch it and to send only changes.
 struct ui_view {
+    uint64_t id;
     ui_quad *items, *patch;
     ui_draw_slot *slots;
     ui_slice editing;
@@ -57,29 +55,48 @@ struct ui_view {
     bool patching, patch_failed;
     ui_batch *batches;
     ui_page *pages;
-    gpu_image **groups;
     size_t count, capacity, retained_count, batch_count, batch_capacity, page_count, page_capacity,
-        depth, levels, group_capacity;
+        depth, levels;
     unsigned w, h;
     float scale;
-    bool pending, encode, clear;
-    gpu_mirror mirror;
-    gpu_slice buffer;
+    bool encode, clear;
     GHashTable *glyphs;
     GHashTable *images;
     GHashTable *icons;
 };
-static gpu_image *ui_image_new(unsigned w, unsigned h, VkImageUsageFlags usage)
+enum { UI_OP_QUADS, UI_OP_PAGE, UI_OP_REGION, UI_OP_DROP_PAGES, UI_OP_VIEW, UI_OP_RELEASE };
+typedef struct { uint8_t op; uint32_t first, count; uint64_t id; ui_quad quads[]; } ui_quads_op;
+typedef struct { uint8_t op; uint32_t w, h; uint64_t id; } ui_page_op;
+typedef struct { uint8_t op; ui_region region; uint64_t id; uint8_t pixels[]; } ui_region_op;
+typedef struct { uint8_t op; uint64_t id; } ui_simple_op;
+typedef struct { uint8_t op; uint32_t w, h; uint64_t id; size_t count, levels, batch_count; ui_batch batches[]; } ui_view_op;
+
+// Send one quad, in the record of its predecessor when nothing came between.
+static void ui_send(const ui_view *v, size_t index)
 {
-    // Scripted input without a screenshot paints for hit testing only.
-    return eng_virtual ? NULL : gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, usage, w, h);
+    const eng_stream *stream = &eng_recording->sections[ENG_OVERLAY];
+    if (eng_recording->quads) {
+        ui_quads_op *last = (void *)(stream->data + eng_recording->quads - 1);
+        if ((char *)(last->quads + last->count) == stream->data + stream->count && last->id == v->id &&
+            last->first + last->count == index) {
+            ++last->count;
+            memcpy(eng_append(ENG_OVERLAY, sizeof(ui_quad)), v->items + index, sizeof(ui_quad));
+            return;
+        }
+    }
+    eng_recording->quads = stream->count + 1;
+    ui_quads_op *op = eng_append(ENG_OVERLAY, sizeof(*op) + sizeof(ui_quad));
+    op->op = UI_OP_QUADS;
+    op->first = (uint32_t)index;
+    op->count = 1;
+    op->id = v->id;
+    memcpy(op->quads, v->items + index, sizeof(ui_quad));
 }
+
 static void ui_drop_pages(ui_view *v)
 {
-    for (size_t i = 0; i < v->page_count; i++) {
-        gpu_retire_image(&v->pages[i].gpu);
-        free(v->pages[i].pixels);
-    }
+    if (v->page_count)
+        ENG_RECORD(ENG_OVERLAY, ui_simple_op, UI_OP_DROP_PAGES, v->id);
     v->page_count = 0;
     if (UI_TEXT) {
     if (v->glyphs)
@@ -94,18 +111,12 @@ static void ui_drop_pages(ui_view *v)
         g_hash_table_remove_all(v->icons);
     }
 }
-static void ui_drop_groups(ui_view *v)
-{
-    for (size_t i = 0; i < v->levels; i++)
-        gpu_retire_image(&v->groups[i]);
-    v->levels = 0;
-}
 static void ui_release(ui_view *v)
 {
     if (!v)
         return;
     ui_drop_pages(v);
-    ui_drop_groups(v);
+    ENG_RECORD(ENG_OVERLAY, ui_simple_op, UI_OP_RELEASE, v->id);
     if (UI_TEXT) {
     if (v->glyphs)
         g_hash_table_destroy(v->glyphs);
@@ -118,23 +129,19 @@ static void ui_release(ui_view *v)
     if (v->icons)
         g_hash_table_destroy(v->icons);
     }
-    gpu_release_mirror(&v->mirror);
     free(v->items);
     free(v->patch);
     free(v->slots);
     free(v->batches);
     free(v->pages);
-    free(v->groups);
     free(v);
 }
 static ui_page *ui_page_new(ui_view *v, unsigned w, unsigned h)
 {
     v->pages = eng_reserve(v->pages, &v->page_capacity, v->page_count + 1, sizeof(ui_page));
     ui_page *p = v->pages + v->page_count++;
-    *p = (ui_page){
-        .gpu = ui_image_new(w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT), .w = w, .h = h, .pixels = calloc(w * (size_t)h, 4), .top = h};
-    if (!p->pixels)
-        eng_error("UI atlas allocation failed");
+    *p = (ui_page){.w = w, .h = h};
+    ENG_RECORD(ENG_OVERLAY, ui_page_op, UI_OP_PAGE, w, h, v->id);
     return p;
 }
 static ui_region *ui_pack(ui_view *v, unsigned w, unsigned h)
@@ -153,11 +160,17 @@ static ui_region *ui_pack(ui_view *v, unsigned w, unsigned h)
     p->x += w + 2;
     if (p->row < h + 2)
         p->row = h + 2;
-    if (p->top > p->y)
-        p->top = p->y;
-    if (p->bottom < p->y + h + 2)
-        p->bottom = p->y + h + 2;
     return r;
+}
+// Transparent pixels of a new region, to fill before the next record.
+static uint8_t *ui_raster(const ui_view *v, const ui_region *r)
+{
+    const size_t bytes = 4 * r->w * (size_t)r->h;
+    ui_region_op *op = eng_append(ENG_OVERLAY, sizeof(*op) + bytes);
+    op->op = UI_OP_REGION;
+    op->region = *r;
+    op->id = v->id;
+    return memset(op->pixels, 0, bytes);
 }
 static void ui_rgba(float *out, ui_paint c)
 {
@@ -212,7 +225,7 @@ static uint32_t ui_emit(ui_view *v, ui_quad q, uint32_t page, bool draw)
     v->slots = eng_reserve(v->slots, &v->slot_capacity, v->count, sizeof(*v->slots));
     if (index >= v->retained_count || memcmp(v->items + index, &q, sizeof(q))) {
         v->items[index] = q;
-        gpu_touch(&v->mirror, index);
+        ui_send(v, index);
     }
     v->slots[index] = slot;
     if (draw) {
@@ -249,10 +262,9 @@ static ui_region *ui_icon_region(ui_view *v, uint8_t name, unsigned pixels)
         return r;
 
     r = ui_pack(v, pixels, pixels);
-    ui_page *page = v->pages + r->page;
-    uint8_t *data = page->pixels + 4 * (r->y * page->w + r->x);
+    uint8_t *data = ui_raster(v, r);
     cairo_surface_t *surface =
-        cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, pixels, pixels, page->w * 4);
+        cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, pixels, pixels, pixels * 4);
     cairo_t *cr = cairo_create(surface);
     cairo_scale(cr, pixels / 24.0, pixels / 24.0);
     cairo_set_source_rgba(cr, 1, 1, 1, 1);
@@ -302,9 +314,8 @@ static ui_region *ui_glyph(ui_view *v, PangoFont *font, uint32_t glyph)
     r = ui_pack(v, w, h);
     r->left = x;
     r->top = y;
-    ui_page *p = v->pages + r->page;
-    cairo_surface_t *surface = cairo_image_surface_create_for_data(p->pixels + 4 * (r->y * p->w + r->x),
-                                                                   CAIRO_FORMAT_ARGB32, w, h, p->w * 4);
+    cairo_surface_t *surface =
+        cairo_image_surface_create_for_data(ui_raster(v, r), CAIRO_FORMAT_ARGB32, w, h, w * 4);
     cairo_t *cr = cairo_create(surface);
     cairo_set_source_rgba(cr, 1, 1, 1, 1);
     cairo_translate(cr, -x, -y);
@@ -374,11 +385,11 @@ static void ui_image(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
         }
         r = ui_pack(v, w, h);
         g_hash_table_insert(v->images, key, r);
-        ui_page *p = v->pages + r->page;
+        uint8_t *pixels = ui_raster(v, r);
         int channels = gdk_pixbuf_get_n_channels(n->bitmap);
         for (unsigned j = 0; j < h; j++) {
             const uint8_t *src = gdk_pixbuf_read_pixels(n->bitmap) + j * gdk_pixbuf_get_rowstride(n->bitmap);
-            uint8_t *dst = p->pixels + 4 * ((r->y + j) * p->w + r->x);
+            uint8_t *dst = pixels + 4 * (j * (size_t)w);
             for (unsigned i = 0; i < w; i++, src += channels, dst += 4) {
                 dst[3] = channels == 4 ? src[3] : 255;
                 for (int k = 0; k < 3; k++)
@@ -593,10 +604,8 @@ static void ui_paint_node(ui_view *v, ui_node *n, float px, float py, uint32_t c
     bool group = s->appearance.opacity < 1, prior = v->clear;
     size_t start = v->batch_count;
     if (group) {
-        if (++v->depth > v->levels) {
-            v->groups = eng_reserve(v->groups, &v->group_capacity, v->depth, sizeof(*v->groups));
-            v->groups[v->levels++] = ui_image_new(v->w, v->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        }
+        if (++v->depth > v->levels)
+            v->levels = v->depth;
         v->clear = true;
     }
     n->paint = (ui_slice){group ? 0 : v->revision, v->count, 0, v->depth, px, py, clip};
@@ -665,10 +674,9 @@ static bool ui_patch_view(eng_window *window)
             ui_quad *item = v->patch + j - part.first;
             if (memcmp(v->items + j, item, sizeof(*item))) {
                 v->items[j] = *item;
-                gpu_touch(&v->mirror, j);
+                ui_send(v, j);
             }
         }
-        v->pending = true;
         window->invalidated = true;
     }
     return true;
@@ -689,10 +697,9 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
         window->ui = v = calloc(1, sizeof(*v));
         if (!v)
             eng_error("UI view allocation failed");
-        v->encode = gpu_surface_encodes();
+        v->id = window->id;
     }
-    if (v->w != window->size.pixel_width || v->h != window->size.pixel_height)
-        ui_drop_groups(v);
+    v->encode = gpu_surface_encodes();
     v->w = window->size.pixel_width;
     v->h = window->size.pixel_height;
     float scale = window->ui_scale;
@@ -712,13 +719,184 @@ static void ui_rebuild(eng_window *window, uint32_t *roots, size_t count)
         }
     if (v->batch_count && !v->page_count)
         ui_page_new(v, 1, 1);
-    v->pending = true;
+    const size_t bytes = v->batch_count * sizeof(ui_batch);
+    ui_view_op *op = eng_append(ENG_OVERLAY, sizeof(*op) + bytes);
+    *op = (ui_view_op){UI_OP_VIEW, v->w, v->h, v->id, v->count, v->levels, v->batch_count};
+    if (bytes) memcpy(op->batches, v->batches, bytes);
+}
+
+/* The renderer's side. */
+
+typedef struct {
+    gpu_image *gpu;
+    unsigned w, h, top, bottom; // rows to upload
+    uint8_t *pixels;
+} ui_atlas;
+typedef struct ui_layer {
+    ui_quad *items;
+    ui_batch *batches;
+    ui_atlas *pages;
+    gpu_image **groups;
+    size_t count, capacity, batch_count, batch_capacity, page_count, page_capacity, levels, group_count, group_capacity;
+    unsigned w, h;
+    gpu_mirror mirror;
+} ui_layer;
+
+static void ui_drop_groups(ui_layer *layer)
+{
+    while (layer->group_count)
+        gpu_retire_image(&layer->groups[--layer->group_count]);
+}
+static void ui_drop_atlas(ui_layer *layer)
+{
+    for (; layer->page_count; --layer->page_count) {
+        ui_atlas *page = &layer->pages[layer->page_count - 1];
+        if (page->gpu) gpu_retire_image(&page->gpu);
+        free(page->pixels);
+    }
+}
+// Drop the copies on the device. The next draw makes them again.
+static void ui_unload_layer(ui_layer *layer)
+{
+    if (!layer)
+        return;
+    ui_drop_groups(layer);
+    for (size_t i = 0; i < layer->page_count; i++) {
+        ui_atlas *page = &layer->pages[i];
+        if (page->gpu) gpu_retire_image(&page->gpu);
+        page->top = 0;
+        page->bottom = page->h;
+    }
+    gpu_release_mirror(&layer->mirror);
+}
+static void ui_release_layer(ui_layer *layer)
+{
+    if (!layer)
+        return;
+    if (gpu.device)
+        ui_unload_layer(layer);
+    ui_drop_atlas(layer);
+    for (unsigned i = 0; i < GPU_FRAMES; ++i)
+        free(layer->mirror.frames[i].dirty);
+    free(layer->items);
+    free(layer->batches);
+    free(layer->pages);
+    free(layer->groups);
+    free(layer);
+}
+
+static eng_target *ui_target(uint64_t id)
+{
+    for (size_t i = 0; i < eng_screen_count; i++)
+        if (eng_screens[i].id == id)
+            return &eng_screens[i];
+    return eng_find_target(id);
+}
+
+static void ui_replay(const eng_stream *stream)
+{
+    for (const char *at = stream->data, *end = at + stream->count; at < end;) {
+        // Every record starts with its kind. Its target can be gone.
+        const uint8_t kind = *(const uint8_t *)at;
+        size_t bytes;
+        uint64_t id;
+        switch (kind) {
+        case UI_OP_QUADS: {
+            const ui_quads_op *op = (const void *)at;
+            bytes = sizeof(*op) + op->count * sizeof(ui_quad);
+            id = op->id;
+            break;
+        }
+        case UI_OP_PAGE:
+            bytes = sizeof(ui_page_op);
+            id = ((const ui_page_op *)(const void *)at)->id;
+            break;
+        case UI_OP_REGION: {
+            const ui_region_op *op = (const void *)at;
+            bytes = sizeof(*op) + 4 * op->region.w * (size_t)op->region.h;
+            id = op->id;
+            break;
+        }
+        case UI_OP_VIEW: {
+            const ui_view_op *op = (const void *)at;
+            bytes = sizeof(*op) + op->batch_count * sizeof(ui_batch);
+            id = op->id;
+            break;
+        }
+        default:
+            bytes = sizeof(ui_simple_op);
+            id = ((const ui_simple_op *)(const void *)at)->id;
+        }
+        const void *record = at;
+        at += eng_align(bytes);
+        eng_target *target = ui_target(id);
+        if (!target)
+            continue;
+        ui_layer *layer = target->ui;
+        if (kind == UI_OP_RELEASE) {
+            ui_release_layer(layer);
+            target->ui = NULL;
+            continue;
+        }
+        if (!layer && !(layer = target->ui = calloc(1, sizeof(*layer))))
+            eng_error("UI layer allocation failed");
+        switch (kind) {
+        case UI_OP_QUADS: {
+            const ui_quads_op *op = record;
+            layer->items = eng_reserve(layer->items, &layer->capacity, (size_t)op->first + op->count, sizeof(ui_quad));
+            memcpy(layer->items + op->first, op->quads, op->count * sizeof(ui_quad));
+            for (uint32_t i = 0; i < op->count; i++)
+                gpu_touch(&layer->mirror, op->first + i);
+            break;
+        }
+        case UI_OP_PAGE: {
+            const ui_page_op *op = record;
+            layer->pages = eng_reserve(layer->pages, &layer->page_capacity, layer->page_count + 1, sizeof(ui_atlas));
+            ui_atlas *page = &layer->pages[layer->page_count++];
+            *page = (ui_atlas){.w = op->w, .h = op->h, .top = op->h, .pixels = calloc(op->w * (size_t)op->h, 4)};
+            if (!page->pixels)
+                eng_error("UI atlas allocation failed");
+            break;
+        }
+        case UI_OP_REGION: {
+            const ui_region_op *op = record;
+            const ui_region r = op->region;
+            ui_atlas *page = &layer->pages[r.page];
+            for (uint32_t i = 0; i < r.h; i++)
+                memcpy(page->pixels + 4 * ((r.y + i) * (size_t)page->w + r.x), op->pixels + 4 * (i * (size_t)r.w), 4 * r.w);
+            // Include the transparent border that filtering reads.
+            if (page->top > r.y - 1)
+                page->top = r.y - 1;
+            if (page->bottom < r.y + r.h + 1)
+                page->bottom = r.y + r.h + 1;
+            break;
+        }
+        case UI_OP_DROP_PAGES:
+            ui_drop_atlas(layer);
+            break;
+        default: {
+            const ui_view_op *op = record;
+            if (layer->w != op->w || layer->h != op->h)
+                ui_drop_groups(layer);
+            layer->w = op->w;
+            layer->h = op->h;
+            layer->count = op->count;
+            layer->levels = op->levels;
+            layer->batch_count = op->batch_count;
+            layer->batches = eng_reserve(layer->batches, &layer->batch_capacity, op->batch_count, sizeof(ui_batch));
+            if (op->batch_count)
+                memcpy(layer->batches, op->batches, op->batch_count * sizeof(ui_batch));
+        }
+        }
+    }
 }
 // Copy the changed bands of the atlas pages.
-static void ui_upload_pages(ui_view *v)
+static void ui_upload_pages(ui_layer *v)
 {
     for (size_t i = 0; i < v->page_count; i++) {
-        ui_page *p = v->pages + i;
+        ui_atlas *p = v->pages + i;
+        if (!p->gpu)
+            p->gpu = gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT, p->w, p->h);
         if (p->top < p->bottom) {
             const unsigned h = p->bottom - p->top;
             const size_t bytes = 4 * p->w * (size_t)h;
@@ -737,23 +915,20 @@ static void ui_upload_pages(ui_view *v)
         gpu_transition(p->gpu, GPU_SAMPLED, false);
     }
 }
-static void ui_draw(eng_window *window, gpu_image *surface, eng_rect rect)
+static void ui_draw(eng_target *window, gpu_image *surface, eng_rect rect)
 {
-    ui_view *v = window->ui;
+    ui_layer *v = window->ui;
     if (!v || !v->batch_count)
         return;
     if (!rect.w || !rect.h) return;
-    if (window->native && (v->w != surface->width || v->h != surface->height)) {
-        // The window can resize between the event poll and acquisition.
-        ui_release(v);
-        window->ui = NULL;
-        eng_update_size(window);
+    // A window that just resized gets its UI with the next packet.
+    if (window->swapchain.surface && (v->w != surface->width || v->h != surface->height))
         return;
-    }
-    if (v->pending)
-        ui_upload_pages(v);
-    v->pending = false;
-    v->buffer = gpu_sync(&v->mirror, v->items, v->count, sizeof(ui_quad));
+    ui_upload_pages(v);
+    v->groups = eng_reserve(v->groups, &v->group_capacity, v->levels, sizeof(*v->groups));
+    while (v->group_count < v->levels)
+        v->groups[v->group_count++] = gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, v->w, v->h);
+    const gpu_slice buffer = gpu_sync(&v->mirror, v->items, v->count, sizeof(ui_quad));
     unsigned depth = UINT32_MAX;
     for (size_t i = 0; i < v->batch_count; i++) {
         const ui_batch batch = v->batches[i];
@@ -768,7 +943,7 @@ static void ui_draw(eng_window *window, gpu_image *surface, eng_rect rect)
                                          .load = batch.clear ? GPU_CLEAR : GPU_LOAD}, 1, NULL);
             if (!depth) gpu_viewport(rect.x,rect.y,rect.w,rect.h);
             eng_bind_pipeline(ENG_QUADS, depth != 0, false);
-            gpu_bind(GPU_QUADS, v->buffer);
+            gpu_bind(GPU_QUADS, buffer);
         }
         eng_rect area = depth ? (eng_rect){0,0,v->w,v->h} : rect;
         float sx = (float)area.w/v->w, sy = (float)area.h/v->h;

@@ -58,6 +58,11 @@ static bool ui_widget_descends(ui_node *, ui_node *);
 static void ui_route(ui_record *);
 static ui_input *ui_dispatch_window;
 static uint64_t ui_prior_focus;
+// The views and displays of the last finished frame, which the pointer sees.
+// They are copied while the renderer is idle.
+static eng_view *ui_views;
+static eng_panel *ui_panels;
+static size_t ui_view_count, ui_view_capacity, ui_panel_count, ui_panel_capacity;
 static bool ui_prior_visible;
 static ui_action *ui_actions;
 static size_t ui_read, ui_written, ui_action_capacity;
@@ -117,6 +122,8 @@ static void ui_input_shutdown(void)
     for (size_t i = ui_cursor; i < ui_total; i++)
         SDL_free(ui_records[i].text);
     free(ui_records);
+    free(ui_views);
+    free(ui_panels);
     free(ui_path);
     for (size_t i = 0; i < ui_written; i++)
         SDL_free(ui_actions[i].text);
@@ -894,10 +901,25 @@ static bool ui_blocks(eng_pose pose, eng_range range, eng_vec eye, eng_vec ray, 
     return false;
 }
 
-static bool ui_obstructed(const eng_view *v, eng_vec ray, float depth)
+static void ui_remember_views(void)
 {
-    size_t index = v-eng_views;
-    if (index >= eng_visibility_count) return false;
+    ui_view_count = eng_view_count;
+    ui_views = eng_reserve(ui_views, &ui_view_capacity, eng_view_count, sizeof(*ui_views));
+    if (eng_view_count) memcpy(ui_views, eng_views, eng_view_count * sizeof(*ui_views));
+    ui_panel_count = eng_interactive ? eng_panel_count : 0;
+    ui_panels = eng_reserve(ui_panels, &ui_panel_capacity, ui_panel_count, sizeof(*ui_panels));
+    if (ui_panel_count) memcpy(ui_panels, eng_panels, ui_panel_count * sizeof(*ui_panels));
+}
+
+// Rays need the drawn instances, too many to copy. Take them from the renderer.
+static bool ui_obstructed(const eng_view *seen, eng_vec ray, float depth)
+{
+    eng_wait_renderer();
+    size_t index = 0;
+    while (index < eng_view_count && (eng_views[index].window != seen->window || eng_views[index].camera != seen->camera))
+        ++index;
+    if (index >= eng_visibility_count || index == eng_view_count) return false;
+    const eng_view *v = eng_views+index;
     const eng_visibility *vis = eng_visibilities+index;
     for (size_t i = 0; i < vis->draw_count; i++) {
         eng_draw d = vis->draws[i];
@@ -926,8 +948,8 @@ static eng_window *ui_canvas_at(eng_window *w, float *x, float *y, uint64_t *dis
         if (!w->routing->pointers[i].device && w->routing->pointers[i].owner) return NULL;
     if (!w->canvas_capture && (w->routing->modal || w->routing->popup || ui_hit(w->routing,*x,*y))) return NULL;
     float px = *x*w->ui_scale, py = *y*w->ui_scale;
-    for (size_t i = eng_view_count; i-- > 0;) {
-        const eng_view *v = eng_views+i;
+    for (size_t i = ui_view_count; i-- > 0;) {
+        const eng_view *v = ui_views+i;
         if (v->window != w->id || !v->width || !v->height) continue;
         uint32_t left = v->left, top = v->top;
         float u = px-left, t = py-top;
@@ -952,12 +974,12 @@ static eng_window *ui_canvas_at(eng_window *w, float *x, float *y, uint64_t *dis
         eng_window *best = NULL;
         float depth = v->lens.far;
         const eng_frustum frustum = eng_view_frustum(v);
-        for (size_t j = 0; j < eng_panel_count; j++) {
-            const eng_panel *p = eng_panels+j;
+        for (size_t j = 0; j < ui_panel_count; j++) {
+            const eng_panel *p = ui_panels+j;
             if (!p->interactive || (w->canvas_capture && p->id+1 != w->captured_display)) continue;
             eng_window *canvas = eng_find_canvas(p->camera);
             eng_screen_rect rect;
-            if (!canvas || !canvas->routing || !canvas->canvas || !eng_panel_rect(p,v,&frustum,canvas,&rect)) continue;
+            if (!canvas || !canvas->routing || !eng_panel_rect(p,v,&frustum,canvas->width,canvas->height,&rect)) continue;
             eng_vec n = eng_cross(rect.right,rect.down);
             eng_vec rel = eng_sub3(rect.center,v->transform.position);
             float denom = eng_dot3(ray,n);

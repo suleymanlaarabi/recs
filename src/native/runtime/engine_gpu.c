@@ -17,6 +17,12 @@ static __attribute__((cold, noreturn)) void eng_error(const char *message);
 static __attribute__((cold, noreturn)) void eng_sdl_error(const char *operation);
 static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t stride);
 
+#ifdef ENG_STATS
+#define GPU_STATS_FUNCTIONS(X) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool) \
+    X(vkCmdWriteTimestamp2) X(vkGetQueryPoolResults)
+#else
+#define GPU_STATS_FUNCTIONS(X)
+#endif
 #define GPU_INSTANCE_FUNCTIONS(X) \
     X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties) \
@@ -42,7 +48,7 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) \
     X(vkCmdPushConstants) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdCopyBufferToImage) \
-    X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer)
+    X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) GPU_STATS_FUNCTIONS(X)
 #define GPU_DECLARE(name) static PFN_##name name;
 GPU_INSTANCE_FUNCTIONS(GPU_DECLARE)
 GPU_DEVICE_FUNCTIONS(GPU_DECLARE)
@@ -127,6 +133,78 @@ static struct {
     uint32_t dirty_bindings;
     union { VkDescriptorBufferInfo buffer; VkDescriptorImageInfo image; } bindings[GPU_BINDINGS];
 } gpu;
+
+// Measurement builds charge CPU and GPU time to the pass that just ended.
+#ifdef ENG_STATS
+#define GPU_PASSES(X) X(wait) X(acquire) X(upload) X(cull) X(lights) X(shadow_cull) X(shadow_draw) \
+    X(opaque) X(surfaces) X(glow) X(ui) X(submit)
+#define GPU_PASS_ID(name) GPU_PASS_##name,
+enum { GPU_PASSES(GPU_PASS_ID) GPU_PASS_COUNT, GPU_MARKS = 128 };
+static struct {
+    VkQueryPool pools[GPU_FRAMES];
+    uint8_t tags[GPU_FRAMES][GPU_MARKS];
+    uint32_t used[GPU_FRAMES];
+    double period, gpu[GPU_PASS_COUNT], total, worst;
+    uint64_t cpu[GPU_PASS_COUNT], last, frames;
+} gpu_stats;
+
+static void gpu_mark(unsigned pass)
+{
+    const uint64_t now = recs_now();
+    gpu_stats.cpu[pass] += now - gpu_stats.last;
+    gpu_stats.last = now;
+    if (pass <= GPU_PASS_acquire || pass == GPU_PASS_submit) return;
+    const unsigned slot = gpu.frame % GPU_FRAMES;
+    const uint32_t mark = gpu_stats.used[slot];
+    if (mark == GPU_MARKS) return;
+    gpu_stats.tags[slot][gpu_stats.used[slot]++] = (uint8_t)pass;
+    vkCmdWriteTimestamp2(gpu.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gpu_stats.pools[slot], mark);
+}
+#define GPU_MARK(name) gpu_mark(GPU_PASS_##name)
+
+// The frame that last used this slot has finished.
+static void gpu_begin_marks(void)
+{
+    const unsigned slot = gpu.frame % GPU_FRAMES;
+    uint64_t times[GPU_MARKS];
+    const uint32_t used = gpu_stats.used[slot];
+    if (!gpu_stats.pools[slot]) {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(gpu.physical, &properties);
+        gpu_stats.period = properties.limits.timestampPeriod;
+        vkCreateQueryPool(gpu.device, &(VkQueryPoolCreateInfo){.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_MARKS}, NULL, &gpu_stats.pools[slot]);
+    } else if (used > 1 && vkGetQueryPoolResults(gpu.device, gpu_stats.pools[slot], 0, used, sizeof(times), times,
+                   sizeof(*times), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        for (uint32_t i = 1; i < used; ++i)
+            gpu_stats.gpu[gpu_stats.tags[slot][i]] += (double)(times[i] - times[i - 1]) * gpu_stats.period;
+        const double total = (double)(times[used - 1] - times[0]) * gpu_stats.period;
+        gpu_stats.total += total;
+        gpu_stats.worst = total > gpu_stats.worst ? total : gpu_stats.worst;
+        ++gpu_stats.frames;
+    }
+    gpu_stats.used[slot] = 0;
+    vkCmdResetQueryPool(gpu.commands, gpu_stats.pools[slot], 0, GPU_MARKS);
+    GPU_MARK(upload);
+}
+
+static void gpu_print_marks(double frames)
+{
+#define GPU_PASS_NAME(name) #name,
+    static const char *const names[] = {GPU_PASSES(GPU_PASS_NAME)};
+    const double measured = gpu_stats.frames ? (double)gpu_stats.frames : 1;
+    printf("gpu_us %.0f gpu_worst_us %.0f |", gpu_stats.total / 1e3 / measured, gpu_stats.worst / 1e3);
+    for (unsigned i = 0; i < GPU_PASS_COUNT; ++i)
+        printf(" %s %.0f/%.0f", names[i], (double)gpu_stats.cpu[i] / 1e3 / frames, gpu_stats.gpu[i] / 1e3 / measured);
+    printf(" (cpu/gpu us)\n");
+    memset(gpu_stats.cpu, 0, sizeof(gpu_stats.cpu));
+    memset(gpu_stats.gpu, 0, sizeof(gpu_stats.gpu));
+    gpu_stats.total = gpu_stats.worst = 0;
+    gpu_stats.frames = 0;
+}
+#else
+#define GPU_MARK(name) ((void)0)
+#endif
 
 static __attribute__((cold, noreturn)) void gpu_error(const char *operation, VkResult result)
 {
@@ -301,17 +379,22 @@ typedef struct {
     struct { gpu_slice slice; uint64_t *dirty; size_t words; } frames[GPU_FRAMES];
 } gpu_mirror;
 
-static inline void gpu_touch(gpu_mirror *mirror, size_t row)
+static inline void gpu_reserve_marks(gpu_mirror *mirror, size_t rows)
 {
     for (unsigned i = 0; i < GPU_FRAMES; ++i) {
         const size_t words = mirror->frames[i].words;
-        if (row / 64 >= words) {
-            mirror->frames[i].dirty = eng_reserve(mirror->frames[i].dirty, &mirror->frames[i].words,
-                                                  row / 64 + 1, sizeof(uint64_t));
-            memset(mirror->frames[i].dirty + words, 0, (mirror->frames[i].words - words) * sizeof(uint64_t));
-        }
-        mirror->frames[i].dirty[row / 64] |= UINT64_C(1) << (row % 64);
+        if ((rows + 63) / 64 <= words) continue;
+        mirror->frames[i].dirty = eng_reserve(mirror->frames[i].dirty, &mirror->frames[i].words,
+                                              (rows + 63) / 64, sizeof(uint64_t));
+        memset(mirror->frames[i].dirty + words, 0, (mirror->frames[i].words - words) * sizeof(uint64_t));
     }
+}
+
+static inline void gpu_touch(gpu_mirror *mirror, size_t row)
+{
+    gpu_reserve_marks(mirror, row + 1);
+    for (unsigned i = 0; i < GPU_FRAMES; ++i)
+        mirror->frames[i].dirty[row / 64] |= UINT64_C(1) << (row % 64);
 }
 
 // Rows past `count` lose their mark. Touch them again when the table regrows.
@@ -819,6 +902,11 @@ static void gpu_close(void)
     for (unsigned pool = 0; pool < GPU_POOLS; ++pool)
         for (unsigned order = 0; order < 32; ++order)
             free(gpu.pools[pool].free[order].items);
+#ifdef ENG_STATS
+    for (unsigned i = 0; i < GPU_FRAMES; ++i)
+        vkDestroyQueryPool(gpu.device, gpu_stats.pools[i], NULL);
+    memset(&gpu_stats, 0, sizeof(gpu_stats));
+#endif
     for (unsigned i = 0; i < GPU_FRAMES; ++i)
         vkDestroyCommandPool(gpu.device, gpu.frames[i].pool, NULL);
     vkDestroySemaphore(gpu.device, gpu.timeline, NULL);
@@ -998,6 +1086,7 @@ static bool gpu_begin_frame(void)
     uint64_t finished = 0;
     if (!gpu_alive(vkGetSemaphoreCounterValue(gpu.device, gpu.timeline, &finished), "cannot read GPU progress"))
         return false;
+    GPU_MARK(wait);
     gpu_collect(finished);
     const unsigned slot = gpu.frame % GPU_FRAMES;
     gpu.commands = gpu.frames[slot].commands;
@@ -1007,6 +1096,9 @@ static bool gpu_begin_frame(void)
         "cannot record GPU commands");
     gpu_retire(&gpu.uniforms);
     gpu.dirty_bindings = 0;
+#ifdef ENG_STATS
+    gpu_begin_marks();
+#endif
     return true;
 }
 

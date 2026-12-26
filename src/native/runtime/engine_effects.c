@@ -444,29 +444,48 @@ static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility,
     gpu_end_pass();
 }
 
+enum { ENG_SHADOW_GRID = 16 };
+typedef struct {
+    const eng_shadow_map *map;
+    float focal;
+    unsigned tile;
+    uint32_t rows[ENG_SHADOW_GRID];
+} eng_shadow_tiles;
+
+static void eng_mark_shadow_tiles(uint32_t first, uint32_t last, void *context)
+{
+    enum { grid = ENG_SHADOW_GRID };
+    eng_shadow_tiles *tiles = context;
+    const float *m = tiles->map->matrix;
+    uint32_t rows[grid] = {0};
+    for (uint32_t i = first; i < last; ++i) {
+        const eng_caster_change change = eng_caster_changes[i];
+        if (!(change.layers & tiles->map->layers)) continue;
+        const eng_bounds b = change.bounds;
+        const float x = (1 + m[0]*b.x + m[4]*b.y + m[8]*b.z + m[12]) * (grid / 2);
+        const float y = (1 - m[1]*b.x - m[5]*b.y - m[9]*b.z - m[13]) * (grid / 2);
+        const float r = (b.radius * tiles->focal + 2) / tiles->tile;
+        if (x+r < 0 || y+r < 0 || x-r >= grid || y-r >= grid) continue;
+        const unsigned lo = (unsigned)fmaxf(0, x-r), hi = (unsigned)fminf(grid-1, x+r);
+        const uint32_t mask = (2u << hi) - (1u << lo);
+        for (unsigned j = (unsigned)fmaxf(0, y-r); j < grid && j <= y+r; ++j)
+            rows[j] |= mask;
+    }
+    for (unsigned j = 0; j < grid; ++j)
+        if (rows[j]) __atomic_fetch_or(&tiles->rows[j], rows[j], __ATOMIC_RELAXED);
+}
+
 // Restore the union of old and new caster footprints before drawing movers.
 // Adjacent tiles share a copy. A changed projection or missed revision needs
 // the whole base image, as do dense changes where splitting loses bandwidth.
 static void eng_restore_shadow(eng_shadow_map *map, uint32_t size, float focal, bool incremental)
 {
-    enum { grid = 16 };
+    enum { grid = ENG_SHADOW_GRID };
     const unsigned tile = size / grid;
-    uint32_t rows[grid] = {0};
+    eng_shadow_tiles tiles = {.map = map, .focal = focal, .tile = tile};
+    uint32_t *rows = tiles.rows;
     if (incremental) {
-        const float *m = map->matrix;
-        for (size_t i = 0; i < eng_caster_change_count; ++i) {
-            const eng_caster_change change = eng_caster_changes[i];
-            if (!(change.layers & map->layers)) continue;
-            const eng_bounds b = change.bounds;
-            const float x = (1 + m[0]*b.x + m[4]*b.y + m[8]*b.z + m[12]) * (grid / 2);
-            const float y = (1 - m[1]*b.x - m[5]*b.y - m[9]*b.z - m[13]) * (grid / 2);
-            const float r = (b.radius * focal + 2) / tile;
-            if (x+r < 0 || y+r < 0 || x-r >= grid || y-r >= grid) continue;
-            const unsigned lo = (unsigned)fmaxf(0, x-r), hi = (unsigned)fminf(grid-1, x+r);
-            const uint32_t mask = (2u << hi) - (1u << lo);
-            for (unsigned j = (unsigned)fmaxf(0, y-r); j < grid && j <= y+r; ++j)
-                rows[j] |= mask;
-        }
+        recs_parallel_range(eng_mark_shadow_tiles, 0, (uint32_t)eng_caster_change_count, 2048, &tiles);
         unsigned touched = 0;
         for (unsigned j = 0; j < grid; ++j) touched += __builtin_popcount(rows[j]);
         if (touched > grid * grid / 2) incremental = false;
@@ -534,17 +553,21 @@ static void eng_render_shadow(eng_shadow_map *map, const eng_frustum *frustum,
             if (!map->stationary)
                 map->stationary = eng_new_shadow(size);
             eng_cull_geometry(frustum, focal, layers, &map->visibility, ENG_STATIONARY);
+            GPU_MARK(shadow_cull);
             eng_shadow_pass(map->stationary, &map->visibility, matrix, mirrored, false, false);
             map->stationary_version = eng_stationary_version;
         }
         eng_restore_shadow(map, size, focal, incremental);
+        GPU_MARK(shadow_draw);
         selection = ENG_MOBILE;
     } else {
         map->stationary_version = 0;
     }
     }
     eng_cull_geometry(frustum, focal, layers, &map->visibility, selection);
+    GPU_MARK(shadow_cull);
     eng_shadow_pass(map->texture, &map->visibility, matrix, mirrored, selection == ENG_MOBILE, true);
+    GPU_MARK(shadow_draw);
 }
 
 static bool eng_prepare_shadows(const eng_view *view,
@@ -718,6 +741,7 @@ static unsigned eng_prepare_effects(const eng_view *view,
     if (ENG_EFFECTS & 1) {
     if (eng_prepare_local(view, &effects->local))
         features |= ENG_LOCAL_LIGHTS;
+    GPU_MARK(lights);
     }
     if (ENG_EFFECTS & 2) {
     if (eng_prepare_shadows(view, effects, mirrored))
@@ -828,12 +852,14 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
     eng_draw_panels(view,true);
     gpu_end_pass();
+    GPU_MARK(opaque);
     if (ENG_EFFECTS & 56) {
     eng_surfaces(targets[0], glow->depth, view, effects, features, 0, 0, false, true);
     }
     if (ENG_EFFECTS & 1) {
     eng_beams(targets[0], glow->depth, view, &effects->local, 0, 0, false, true);
     }
+    GPU_MARK(surfaces);
     const uint32_t qw = glow->quarter->width, qh = glow->quarter->height;
     const uint32_t ew = glow->eighth->width, eh = glow->eighth->height;
     eng_filter_glow(glow->quarter, glow->emission, ENG_DOWNSAMPLE, 1.0f / width, 1.0f / height);
@@ -842,5 +868,6 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     eng_filter_glow(glow->eighth, glow->scratch, ENG_BLUR, 0, 1.0f / eh);
     eng_post(surface, (gpu_image *[]){glow->scene, glow->eighth}, 2, ENG_COMPOSITE,
              x, y, width, height, 0, 0, encode);
+    GPU_MARK(glow);
 }
 #endif

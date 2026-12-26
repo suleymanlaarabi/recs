@@ -2,7 +2,7 @@ use crate::ir::{Builtin, FieldId, Type};
 use crate::native::low::{
     Address, BlockId, Exit, Guard, Module, Op, PlaceId, Presence, Scalar, Storage,
 };
-use crate::syntax::ast::{Binary, DeclId};
+use crate::syntax::ast::{Binary, DeclId, Filter};
 use std::collections::BTreeSet;
 
 // Rows per participant for the cheapest bodies. Costlier rows use a smaller
@@ -147,10 +147,17 @@ impl Loop {
             return Err("function does not contain one unobserved scan");
         }
         let scan = function.scans.start;
-        if (!module.commands.creates_tables() && module.scans[scan].tables.is_empty())
-            || !module.scans[scan].pairs.is_empty()
-        {
+        let query = &module.scans[scan];
+        if query.pair_driver || (!module.commands.creates_tables() && query.tables.is_empty()) {
             return Err("query has no large table to divide");
+        }
+        // Each row then follows at most one link of every relation.
+        if query.pairs.iter().any(|term| {
+            term.target.is_none()
+                && term.filter != Filter::Excluded
+                && !module.relations[&term.relation.index()].exclusive
+        }) {
+            return Err("a row can visit several pairs");
         }
         let result = Self::shape(module, work, function)?;
         let effects = super::effects::row_effects(module, summaries, index)?;

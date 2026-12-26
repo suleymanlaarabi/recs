@@ -18,9 +18,14 @@ impl Gen<'_> {
             let table = g.load(g.member(item, "table"));
             let count = g.load(g.arrow(table, "count"));
             g.row_locals(kernel);
+            g.let_(&format!("q{scan}_storage"), table);
             // The dispatching thread opened the tracked columns.
             g.bind_archetype_scan(scan, item, table, count, false);
             g.run_row_range(kernel, first, end);
+            if !g.module.scans[scan].pairs.is_empty() {
+                // A table without a required relation has no row to visit.
+                g.label(&format!("q{scan}_advance"));
+            }
         });
         let grain = kernel.grain;
         let count = self.get(&format!("recs_matches_{query}_count"));
@@ -88,6 +93,7 @@ impl Gen<'_> {
         }
         self.range(U32, first, end, |g, row| {
             g.set(&format!("q{}_row", kernel.scan), row);
+            g.pair_scan_body(kernel.scan);
             g.bind_scan_row(kernel.scan);
             let mut kept = Vec::new();
             for (n, place) in kernel.conditional_fields(g.module).into_iter().enumerate() {
@@ -110,6 +116,9 @@ impl Gen<'_> {
             g.row_fields.clear();
             for (column, value) in kept {
                 g.store(column, g.load(value));
+            }
+            if !g.module.scans[kernel.scan].pairs.is_empty() {
+                g.label(&format!("q{}_source_next", kernel.scan));
             }
         });
         self.report_overflows();
