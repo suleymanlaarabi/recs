@@ -1,58 +1,33 @@
 #version 450
-layout(local_size_x=64) in;
+#extension GL_GOOGLE_include_directive : require
+#include "engine_cull.glsl"
+// Append the visible rows of each kept cluster to the draw of their level.
 layout(binding=0,std430) readonly buffer Items { vec4 items[]; };
-layout(binding=1,std430) readonly buffer Rows { uvec4 rows[]; };
-layout(binding=2,std430) readonly buffer Pyramid { float levels[]; };
+layout(binding=1,std430) readonly buffer List { uvec4 groups; uint kept[]; };
+layout(binding=5,std430) readonly buffer Rows { uvec2 rows[]; };
 layout(binding=3,std430) writeonly buffer Visible { uint visible[]; };
 layout(binding=4,std430) buffer Draws { uint commands[]; };
-layout(push_constant,std430) uniform Camera {
-    mat4 projection;
-    vec4 extent; // width, height, focal x and y in pixels
-    vec4 lens;   // near, far, reversed depth scale and bias
-    uvec4 limits;
-};
-
-bool hidden(vec2 pixel, vec2 radius, float nearest) {
-    uvec2 size = (uvec2(extent.xy)+31)/32;
-    uint shift = max(radius.x,radius.y) <= 6 ? 2 : 5;
-    uint base = shift == 2 ? 0 : size.x*size.y*64;
-    uint pitch = shift == 2 ? size.x*8 : size.x;
-    uvec2 lo = uvec2(clamp(pixel-radius,vec2(0),extent.xy-1)) >> shift;
-    uvec2 hi = uvec2(clamp(pixel+radius,vec2(0),extent.xy-1)) >> shift;
-    if (any(greaterThan(hi-lo,uvec2(3)))) return false;
-    float test = lens.z/nearest-lens.w;
-    for (uint y=lo.y; y<=hi.y; ++y)
-        for (uint x=lo.x; x<=hi.x; ++x)
-            if (levels[base+y*pitch+x] <= test + 1e-6) return false;
-    return true;
-}
+// Per batch: first draw and its mesh, first visible row, rows per level.
+layout(binding=6,std430) readonly buffer Batches { uvec4 batches[]; };
 
 void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i>=limits.x) return;
-    uvec4 row = rows[i];
+    uint i = kept[gl_WorkGroupID.x]*64+gl_LocalInvocationIndex;
+    if (i>=count) return;
+    uvec2 row = rows[i];
+    if (row.x==~0u) return;
+    uvec4 batch = batches[row.y];
+    if (batch.w==0) return;
     vec3 scale = items[4*row.x+2].xyz;
     if (any(equal(scale,vec3(0)))) return;
-    // Match eng_pose_bounds, including the vertex quantization margin.
-    uint mesh = row.y >> 16;
-    float radial = max(abs(scale.x),abs(scale.z));
-    float r = mesh == 2 ? 0.50003 * max(radial,abs(scale.y))
-            : (mesh == 1 || mesh == 4) ? 0.50003 * length(vec2(radial,scale.y))
-            : length(scale)*0.5;
-    vec4 center = projection*vec4(items[4*row.x].xyz,1);
-    float z = center.w;
-    if (z+r<lens.x || z-r>lens.y) return;
-    float nearest = max(z-r,lens.x);
-    float pixels = extent.w*r/nearest;
+    float r = mesh_radius(batch.x>>16,scale);
+    float pixels = r*visible_scale(items[4*row.x].xyz,r);
     if (pixels<0.5) return;
-    if (z>r) {
-        vec2 delta = center.xy*vec2(0.5,-0.5)*extent.xy/z;
-        // Conservative bounds account for variation of the perspective divisor.
-        vec2 radius = (extent.zw+abs(delta))*r/nearest + 1;
-        if (any(greaterThan(abs(delta),extent.xy*0.5+radius))) return;
-        if (hidden(delta+extent.xy*0.5,radius,nearest)) return;
-    }
-    uint lod = row.w==0 ? 0 : uint(pixels<=26)+uint(pixels<=6.56)+uint(pixels<=3.73);
-    uint index = atomicAdd(commands[((row.y&65535u)+lod)*5+1],1);
-    visible[row.z+row.w*lod+index] = row.x;
+    if (batch.x>>16 == 0 && !box_visible(items[4*row.x].xyz,items[4*row.x+1],scale)) return;
+    uint level = batch.z==0 ? 0 : mesh_level(pixels);
+    uint draw = ((batch.x&65535u)+level)*DRAW_WORDS, index;
+    if (batch.x>>16 != 0)
+        index = atomicAdd(commands[draw+1],1);
+    else if (((index = atomicAdd(commands[draw+5],1))&63) == 0)
+        atomicAdd(commands[draw+1],1); // One instance holds 64 boxes.
+    visible[batch.y+batch.z*level+index] = row.x;
 }

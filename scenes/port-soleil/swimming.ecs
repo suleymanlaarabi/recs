@@ -6,7 +6,7 @@ struct Swimmer(length: f32, period: f32, offset: f32, visitor: bool, prone: f32 
 enum SwimJoint { Head, Arm, Leg }
 struct SwimLimb(joint: SwimJoint, side: f32 = 0)
 
-system SwimLaps {
+system SwimLaps in Animate {
     let now = time.elapsed.seconds();
     for &mut s: Swimmer, &mut p: Transform3d {
         let t = ((now%s.period as f64) as f32+s.offset)%s.period;

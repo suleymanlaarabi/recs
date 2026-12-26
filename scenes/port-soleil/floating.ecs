@@ -22,7 +22,7 @@ inline fn swell_height(motion: Vec2) -> f32 {
     return 0.72 * motion.x + 0.28 * motion.y;
 }
 
-system Swell {
+system Swell in Animate {
     let a = sin_cos(time_fraction(4.8) * 360deg);
     let b = sin_cos(time_fraction(7.2) * 360deg);
     for &mut p, m in Bobbing {

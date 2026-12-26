@@ -43,7 +43,7 @@ struct MatchClock(offset: f32, beat: u32 = 0, u: f32 = 0, ball: Vec2 = Vec2 {}, 
 struct Player(index: u32, receiving: bool = false)
 tag Football()
 
-system PlayFootball {
+system PlayFootball in Animate {
     let time_in_game = (time.elapsed.seconds()%16.5) as f32;
     for &mut game: MatchClock, &mut cheer: Signal {
         let clock = (time_in_game+game.offset)%16.5 / PASS_TIME;
@@ -68,8 +68,8 @@ animation CatchBall {
     tween Gesture.wave to 0 over 380ms ease EaseInOut
 }
 
-system MovePlayers after PlayFootball {
-    let rate = time.delta.seconds() as f32*360deg;
+system MovePlayers in Animate after PlayFootball {
+    let rate = time.step.seconds() as f32*360deg;
     for id: entity, &mut role: Player, &mut p: Transform3d, &mut g: Gesture, game: MatchClock of ChildOf {
         let i = role.index;
         let u = game.u;

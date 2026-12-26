@@ -1727,6 +1727,15 @@ impl Plan {
         }
     }
 
+    /// The cadences before those of `first`'s group.
+    pub fn cadence_number(&self, first: DeclId) -> usize {
+        self.cadence_groups
+            .iter()
+            .take_while(|group| group.timers[0] != first)
+            .map(|group| group.timers.len())
+            .sum()
+    }
+
     fn add_cadence_group(
         &mut self,
         hir: &crate::ir::Hir,

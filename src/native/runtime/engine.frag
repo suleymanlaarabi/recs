@@ -42,11 +42,16 @@ layout(binding=7,std140) uniform Camera {
 };
 vec3 world_position;
 #else
-layout(location = 0) in vec3 lit_color;
+#if BOX
+#define FACE flat
+#else
+#define FACE
+#endif
+layout(location = 0) FACE in vec3 lit_color;
 
 #if LOCAL || SHADOW || WATER
 layout(location = 1) in vec3 world_position;
-layout(location = 2) in vec3 world_normal;
+layout(location = 2) FACE in vec3 world_normal;
 #endif
 #if GLOW
 layout(location = 4) flat in vec4 emission;

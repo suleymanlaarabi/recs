@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "engine_cull.glsl"
+// Keep the clusters of stationary rows that can touch the image.
+struct Cluster { vec3 center; float radius; vec3 unused; float largest; };
+layout(binding=0,std430) readonly buffer Clusters { Cluster clusters[]; };
+layout(binding=1,std430) buffer List { uvec4 groups; uint kept[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i>=count) return;
+    Cluster c = clusters[i];
+    if (visible_scale(c.center,c.radius)*c.largest >= 0.5)
+        kept[atomicAdd(groups.x,1)] = first+i;
+}

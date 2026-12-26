@@ -217,7 +217,7 @@ impl Gen<'_> {
                 ],
             )
         } else {
-            self.call("recs_pair_first", &[graph, self.u32(0), entity])
+            self.first_pair(id, entity)
         }
     }
 

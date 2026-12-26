@@ -31,7 +31,7 @@ query Poses(t: Travel, p: Transform3d, body: BodySize, lamps: Lamps, (ChildOf, a
 
 // Both straights and circular arcs use distance as their parameter.
 // The tangent at each endpoint is exactly the adjoining lane direction.
-system PlaceVehicles after Drive {
+system PlaceVehicles in Animate {
     let step = DRIVE_PERIOD.seconds() as f32;
     // How far the drawn pose trails the last driving step.
     let lag = max(0, step - time.since(Drive).seconds() as f32);

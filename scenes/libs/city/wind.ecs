@@ -46,8 +46,8 @@ query Rotors(spin: Spin, drive: Rotor)
 tag Nacelle()
 query Nacelles(p: Transform3d, Nacelle)
 mut bearing_angle: f32 = 54deg;
-system SpinRotors after SeaBreeze {
-    let dt = time.delta.seconds() as f32;
+system SpinRotors in Animate {
+    let dt = time.step.seconds() as f32;
     bearing_angle += (wind_heading - bearing_angle) * min(1, dt * 0.4);
     let yaw = rotation_y(bearing_angle + 180deg);
     for &mut p in Nacelles { p.rotation = yaw; }

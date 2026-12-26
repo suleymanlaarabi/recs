@@ -833,6 +833,16 @@ impl Ast<'_> {
         })
     }
 
+    pub(crate) fn has_cadence(&self) -> bool {
+        self.declarations
+            .iter()
+            .any(|declaration| match declaration.kind {
+                Decl::Phase { cadence, .. } => cadence.is_some(),
+                Decl::System { schedule, .. } => schedule.cadence.is_some(),
+                _ => false,
+            })
+    }
+
     pub(crate) fn symbol_count(&self) -> usize {
         self.symbols.len()
     }

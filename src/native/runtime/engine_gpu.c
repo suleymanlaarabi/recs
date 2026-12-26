@@ -14,6 +14,7 @@
 enum { GPU_FRAMES = 2 };
 
 static __attribute__((cold, noreturn)) void eng_error(const char *message);
+extern void recs_parallel_range(void (*)(uint32_t, uint32_t, void *), uint32_t, uint32_t, uint32_t, void *);
 static __attribute__((cold, noreturn)) void eng_sdl_error(const char *operation);
 static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t stride);
 
@@ -47,7 +48,7 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     X(vkCmdPipelineBarrier2) X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdSetViewport) \
     X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) \
     X(vkCmdPushConstants) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
-    X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdCopyBufferToImage) \
+    X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdCopyBufferToImage) \
     X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) GPU_STATS_FUNCTIONS(X)
 #define GPU_DECLARE(name) static PFN_##name name;
 GPU_INSTANCE_FUNCTIONS(GPU_DECLARE)
@@ -87,10 +88,10 @@ typedef struct {
 // Binding numbers of the graphics layout, shared with the shaders.
 enum {
     GPU_LEAVES, GPU_ROWS, GPU_VISIBLE, GPU_VIEW, GPU_BATCH, GPU_OUTPUT, GPU_SHADOWS, GPU_CAMERA,
-    GPU_SHADOW_MAPS, GPU_TEXTURE = 12, GPU_TEXTURE_2, GPU_TILES, GPU_LIGHTS, GPU_MATERIALS, GPU_BINDINGS,
+    GPU_SHADOW_MAPS, GPU_TEXTURE = 12, GPU_TEXTURE_2, GPU_TILES, GPU_LIGHTS, GPU_MATERIALS, GPU_DRAWS, GPU_BINDINGS,
     GPU_QUADS = GPU_LEAVES
 };
-enum { GPU_COMPUTE_BUFFERS = 5, GPU_PUSH_BYTES = 128 };
+enum { GPU_COMPUTE_BUFFERS = 7, GPU_PUSH_BYTES = 128 };
 enum { GPU_MAPPED, GPU_LOCAL, GPU_POOLS };
 enum { GPU_MIN_ORDER = 8, GPU_CHUNK_ORDER = 24 };
 
@@ -397,6 +398,29 @@ static inline void gpu_touch(gpu_mirror *mirror, size_t row)
         mirror->frames[i].dirty[row / 64] |= UINT64_C(1) << (row % 64);
 }
 
+typedef struct { char *to; const char *from; uint64_t *dirty; size_t count, stride; } gpu_copy;
+
+static void gpu_copy_rows(uint32_t first, uint32_t last, void *context)
+{
+    const gpu_copy *copy = context;
+    for (size_t word = first; word < last; ++word) {
+        uint64_t bits = copy->dirty[word];
+        if (!bits) continue;
+        copy->dirty[word] = 0;
+        while (bits) {
+            // Neighbors are copied together.
+            const unsigned start = (unsigned)__builtin_ctzll(bits);
+            const uint64_t run = ~(bits >> start);
+            const unsigned length = run ? (unsigned)__builtin_ctzll(run) : 64;
+            bits = length + start >= 64 ? 0 : bits >> (start + length) << (start + length);
+            const size_t row = word * 64 + start;
+            if (row >= copy->count) break;
+            const size_t rows = length < copy->count - row ? length : copy->count - row;
+            memcpy(copy->to + row * copy->stride, copy->from + row * copy->stride, rows * copy->stride);
+        }
+    }
+}
+
 // Rows past `count` lose their mark. Touch them again when the table regrows.
 static inline __attribute__((always_inline)) gpu_slice gpu_sync(gpu_mirror *mirror, const void *rows,
                                                                size_t count, size_t stride)
@@ -411,16 +435,8 @@ static inline __attribute__((always_inline)) gpu_slice gpu_sync(gpu_mirror *mirr
             memset(dirty, 0, words * sizeof(*dirty));
         return *slice;
     }
-    for (size_t word = 0; word < words; ++word) {
-        uint64_t bits = dirty[word];
-        dirty[word] = 0;
-        while (bits) {
-            const size_t row = word * 64 + (size_t)__builtin_ctzll(bits);
-            bits &= bits - 1;
-            if (row < count)
-                memcpy(slice->data + row * stride, (const char *)rows + row * stride, stride);
-        }
-    }
+    gpu_copy copy = {slice->data, rows, dirty, count, stride};
+    recs_parallel_range(gpu_copy_rows, 0, (uint32_t)words, 64, &copy);
     return *slice;
 }
 
@@ -561,6 +577,7 @@ typedef struct {
     bool transient; // contents end with the pass
     bool tested;    // depth that the pass reads and never writes
     float clear[4]; // the first value also clears depth
+    VkRect2D area;  // of a depth-only pass, the whole image when empty
 } gpu_target;
 
 static void gpu_viewport(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
@@ -602,12 +619,14 @@ static void gpu_begin_pass(const gpu_target *colors, uint32_t count, const gpu_t
         depth_info = gpu_attachment(depth);
     gpu_flush_barriers();
     const gpu_image *image = count ? colors->image : depth->image;
+    VkRect2D area = {.extent = {image->width, image->height}};
+    if (!count && depth->area.extent.width) area = depth->area;
     vkCmdBeginRendering(gpu.commands, &(VkRenderingInfo){
-        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {.extent = {image->width, image->height}},
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area,
         .layerCount = 1, .colorAttachmentCount = count, .pColorAttachments = color_info,
         .pDepthAttachment = depth ? &depth_info : NULL});
     gpu_viewport(0, 0, image->width, image->height);
-    gpu_scissor(0, 0, image->width, image->height);
+    gpu_scissor((uint32_t)area.offset.x, (uint32_t)area.offset.y, area.extent.width, area.extent.height);
 }
 
 static void gpu_end_pass(void)
@@ -698,8 +717,8 @@ static void gpu_draw_indirect(gpu_slice commands, uint32_t offset)
 }
 
 // Compute bindings: storage buffers in order, then one optional image.
-static void gpu_dispatch(VkPipeline pipeline, const gpu_slice *slices, unsigned count, const gpu_image *image,
-                         const void *constants, uint32_t bytes, uint32_t x, uint32_t y)
+static void gpu_bind_compute(VkPipeline pipeline, const gpu_slice *slices, unsigned count, const gpu_image *image,
+                             const void *constants, uint32_t bytes)
 {
     gpu_flush_barriers();
     VkDescriptorBufferInfo buffers[GPU_COMPUTE_BUFFERS];
@@ -720,7 +739,21 @@ static void gpu_dispatch(VkPipeline pipeline, const gpu_slice *slices, unsigned 
     vkCmdPushDescriptorSetKHR(gpu.commands, VK_PIPELINE_BIND_POINT_COMPUTE, gpu.compute_layout, 0, count, writes);
     if (bytes)
         vkCmdPushConstants(gpu.commands, gpu.compute_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, constants);
+}
+
+static void gpu_dispatch(VkPipeline pipeline, const gpu_slice *slices, unsigned count, const gpu_image *image,
+                         const void *constants, uint32_t bytes, uint32_t x, uint32_t y)
+{
+    gpu_bind_compute(pipeline, slices, count, image, constants, bytes);
     vkCmdDispatch(gpu.commands, x, y, 1);
+}
+
+// `groups` starts with the number of workgroups on each axis.
+static void gpu_dispatch_indirect(VkPipeline pipeline, const gpu_slice *slices, unsigned count,
+                                  const void *constants, uint32_t bytes, gpu_slice groups)
+{
+    gpu_bind_compute(pipeline, slices, count, NULL, constants, bytes);
+    vkCmdDispatchIndirect(gpu.commands, groups.buffer, groups.offset);
 }
 
 /* Device. */

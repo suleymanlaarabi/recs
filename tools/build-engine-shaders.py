@@ -26,13 +26,19 @@ with tempfile.TemporaryDirectory() as temporary:
     folder = pathlib.Path(temporary)
     lines.append("/* shader 6 2 cache */")
     emit(lines, folder, "eng_hiz_comp", "engine_hiz.comp")
+    emit(lines, folder, "eng_clusters_comp", "engine_clusters.comp")
     emit(lines, folder, "eng_cull_comp", "engine_cull.comp")
+    emit(lines, folder, "eng_placements_comp", "engine_placements.comp")
     emit(lines, folder, "eng_cache_vert", "engine.vert", CACHE=1, ITEM_BLOOM=1)
     emit(lines, folder, "eng_cache_frag", "engine_cache.frag")
+    emit(lines, folder, "eng_box_cache_vert", "engine.vert", CACHE=1, ITEM_BLOOM=1, BOX=1)
+    emit(lines, folder, "eng_box_cache_frag", "engine_cache.frag", BOX=1)
     for mask in range(4):
         lines.append(f"/* shader {6 | mask} 2 cache */")
         emit(lines, folder, f"eng_relight_{mask}", "engine.frag", RELIGHT=1,
              LOCAL=mask & 1, SHADOW=mask >> 1, GLOW=1)
+    lines.append("/* shader 0 2 */")
+    emit(lines, folder, "eng_glide_comp", "engine_glide.comp")
     lines.append("/* shader 1 2 */")
     emit(lines, folder, "eng_beam_vert", "engine_post.vert")
     emit(lines, folder, "eng_beam_frag", "engine_beam.frag")
@@ -71,13 +77,16 @@ with tempfile.TemporaryDirectory() as temporary:
             for stride in ((1,) if mask & 4 else (0, 1)):
                 lines.append(f"/* shader {mask} {stride} */")
                 emit(lines, folder, f"eng_vert_{mask}_{stride}", "engine.vert", ITEM_BLOOM=stride, **defines)
+                emit(lines, folder, f"eng_box_vert_{mask}_{stride}", "engine.vert", ITEM_BLOOM=stride, BOX=1, **defines)
         lines.append(f"/* shader {mask} 2 */")
         emit(lines, folder, f"eng_frag_{mask}", "engine.frag", **defines)
+        emit(lines, folder, f"eng_box_frag_{mask}", "engine.frag", BOX=1, **defines)
     lines.append("/* shader 2 2 */")
     emit(lines, folder, "eng_shadow_frag", "engine.frag", DEPTH=1)
     for stride in (0, 1):
         lines.append(f"/* shader 2 {stride} */")
         emit(lines, folder, "eng_shadow_vert", "engine.vert", DEPTH=1, ITEM_BLOOM=stride)
+        emit(lines, folder, "eng_box_shadow_vert", "engine.vert", DEPTH=1, ITEM_BLOOM=stride, BOX=1)
     lines.append("/* shader 4 2 */")
     emit(lines, folder, "eng_post_vert", "engine_post.vert")
     for name in ("down", "blur", "compose"):

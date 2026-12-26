@@ -655,6 +655,9 @@ impl Gen<'_> {
             ("eng_parent", VOID, vec![U64, U64]),
             ("eng_local", VOID, vec![U64, pose]),
             ("eng_show", VOID, vec![U64, BOOL]),
+            ("eng_begin_step", VOID, vec![U32, U64, U64]),
+            ("eng_end_step", VOID, vec![]),
+            ("eng_set_clock", VOID, vec![U64]),
             ("strlen", SIZE, vec![PCHAR]),
         ];
         for (name, ret, params) in declarations {
@@ -1189,6 +1192,27 @@ impl Gen<'_> {
         });
     }
 
+    /// Record the poses written since the last call. Those of one step of a
+    /// cadence carry its number, deadline and period: the renderer shows the
+    /// motion between two steps.
+    pub(super) fn engine_flush_poses(&mut self, step: Option<(V, V, V)>) {
+        let windows = self.get("eng_window_count");
+        let open = self.ne(windows, self.size(0));
+        self.if_(open, |g| {
+            if let Some((cadence, deadline, period)) = step {
+                g.call("eng_begin_step", &[cadence, deadline, period]);
+            }
+            let moved = g.dirty_any(Engine::LOCAL.into());
+            g.if_(moved, |g| {
+                g.engine_invoke(Engine::TRANSFORMS);
+                g.clear_dirty(Engine::LOCAL.into());
+            });
+            if step.is_some() {
+                g.call("eng_end_step", &[]);
+            }
+        });
+    }
+
     /// Record what changed since the last frame, then hand it to the renderer.
     pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
@@ -1200,6 +1224,7 @@ impl Gen<'_> {
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {
             if engine.hierarchy() {
+                g.call("eng_set_clock", &[simulation]);
                 let scene = g.g("eng_scene");
                 let nodes = g.load(g.member(scene, "node_count"));
                 let unbaked = g.eq(nodes, g.u32(0));
@@ -1219,7 +1244,8 @@ impl Gen<'_> {
                     let toggled = g.dirty_any(32 | u32::from(Engine::VISIBLE_DIRTY));
                     g.if_(toggled, |g| g.engine_invoke(Engine::VISIBILITY));
                 }
-                let moved = g.dirty_any(16);
+                // A step may have recorded every write before the tree was reset.
+                let moved = g.or(relink, |g| g.dirty_any(16));
                 g.if_(moved, |g| g.engine_invoke(Engine::TRANSFORMS));
                 if engine.host_work[Engine::RESTYLE].is_some() {
                     // A full mesh pass reads every style itself.

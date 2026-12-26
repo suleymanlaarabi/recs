@@ -219,6 +219,24 @@ impl Gen<'_> {
         }
     }
 
+    fn work_moves(&self, work: crate::syntax::ast::DeclId) -> bool {
+        let module = self.module;
+        module.engine.is_some_and(crate::ir::Engine::hierarchy)
+            && module
+                .engine_changes
+                .get(work.index())
+                .is_some_and(|flags| flags & crate::ir::Engine::LOCAL != 0)
+    }
+
+    /// Whether a step of the phase can write a pose.
+    fn phase_moves(&self, mut slots: Range<u32>) -> bool {
+        let facts = self.module.schedule.facts;
+        slots.any(|rank| match facts.slots[rank as usize].kind {
+            crate::ir::SlotKind::Work(id) => self.work_moves(id),
+            crate::ir::SlotKind::CadenceGroup => false,
+        })
+    }
+
     pub(super) fn cadence_group(
         &mut self,
         group: usize,
@@ -274,6 +292,15 @@ impl Gen<'_> {
                     });
                     g.store(ran, g.bool(true));
                 }
+                let first = data.timers[0];
+                let moves = match &slots {
+                    Some((_, slots)) => g.phase_moves(slots.clone()),
+                    None => data.timers.iter().any(|&work| g.work_moves(work)),
+                };
+                if moves {
+                    // Earlier writes of this frame are not part of the step.
+                    g.engine_flush_poses(None);
+                }
                 let lag = g.get("recs_report_lag");
                 let ok = g.call("recs_catch_up", &[timer, simulation, lag]);
                 g.if_(g.not(ok), |g| g.brk());
@@ -299,6 +326,12 @@ impl Gen<'_> {
                         g.brk();
                     }
                     g.end_switch(s);
+                }
+                if moves {
+                    let period = g.load(g.arrow(timer, "period"));
+                    let rank = g.load(g.arrow(timer, "rank"));
+                    let cadence = g.add(g.u32(plan.cadence_number(first) as u64), rank);
+                    g.engine_flush_poses(Some((cadence, deadline, period)));
                 }
                 let rearm = |g: &mut Self| {
                     let next = g.call("recs_next_deadline", &[timer, deadline]);

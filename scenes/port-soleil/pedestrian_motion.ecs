@@ -12,7 +12,7 @@ animation Serve {
     }
 }
 
-system PlacePedestrians when pedestrians_enabled after WalkCity {
+system PlacePedestrians in Animate when pedestrians_enabled {
     let now = time.elapsed.seconds();
     let step = DRIVE_PERIOD.seconds() as f32;
     let lag = max(0, step - time.since(Drive).seconds() as f32);

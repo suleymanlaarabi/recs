@@ -365,7 +365,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     fair : Fairground { position: {32, 0, 32} }
 }
 
-const CITY_GRID_SIDE = 3u32;
+const CITY_GRID_SIDE = 1u32;
 
 // One sea for every city: stacked sheets would shade each pixel several times.
 Water {

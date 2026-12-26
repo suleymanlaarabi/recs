@@ -28,6 +28,7 @@ pub(super) struct Relation {
 const SOURCE: u8 = 1;
 const TARGET: u8 = 2;
 const IDENTITY: u8 = 4;
+const SLOTS: u8 = 8;
 
 pub(super) type Plan = BTreeMap<usize, Relation>;
 
@@ -118,7 +119,12 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
     }
     if let Some(parent) = module
         .engine
-        .filter(|engine| module.uses_spatial_audio() || engine.functions.iter().any(|(id,name)| *name == "pose_parent" && module.functions[id.index()].is_some()))
+        .filter(|engine| {
+            module.uses_spatial_audio()
+                || engine.functions.iter().any(|(id, name)| {
+                    *name == "pose_parent" && module.functions[id.index()].is_some()
+                })
+        })
         .and_then(|engine| engine.parent)
     {
         // Audio follows ChildOf from an entity handle, independently of a scan row.
@@ -181,6 +187,16 @@ impl Relation {
     /// Whether the relation keeps the shared pair rows and hash indexes.
     pub fn graph(&self) -> bool {
         !self.direct && !self.column
+    }
+
+    /// The indexes of the shared runtime. A source of an exclusive relation has
+    /// one pair at most, so a table by entity slot replaces its hash index.
+    pub fn index_mask(&self) -> u64 {
+        u64::from(if self.exclusive && self.indexes & SOURCE != 0 {
+            self.indexes & !SOURCE | SLOTS
+        } else {
+            self.indexes
+        })
     }
 }
 

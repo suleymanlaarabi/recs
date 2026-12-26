@@ -1,5 +1,7 @@
 use engine;
 const DRIVE_PERIOD = 40ms;
+// The drawn poses of the city. The engine interpolates between two steps.
+const MOTION_PERIOD = 8ms;
 
 // Generic motion kit. A driver entity publishes a `Signal`; parts read it
 // through `DrivenBy` and map it through their `Range`. Each component kind
@@ -75,7 +77,7 @@ system DriveCycles {
     }
 }
 
-phase Animate after Update
+phase Animate every MOTION_PERIOD after Update
 
 system SlideParts in Animate {
     for &mut p: Transform3d, m: Slide, r: Range, s: Signal of DrivenBy {
@@ -96,7 +98,7 @@ system TurnParts in Animate {
 }
 
 system SpinParts in Animate {
-    let dt = time.delta.seconds() as f32;
+    let dt = time.step.seconds() as f32;
     for &mut p: Transform3d, &mut m: Spin {
         m.angle = wrap_angle(m.angle + m.rate * dt);
         p.rotation = axis_angle(m.axis, m.angle);
@@ -104,7 +106,7 @@ system SpinParts in Animate {
 }
 
 // Sample on the traffic clock so the lenses match the last driving step.
-system LightLits in Animate every DRIVE_PERIOD {
+system LightLits every DRIVE_PERIOD {
     for id: entity, &mut m: Lit, s: Signal of DrivenBy {
         let lit = s.value >= m.start && s.value < m.end;
         if lit == m.active { continue; }

@@ -55,10 +55,22 @@ static void eng_replay_tree(const eng_stream *stream)
         switch (*(const uint8_t *)at) {
         case ENG_OP_LOCAL: {
             const eng_local_op *op = (const void *)at;
-            eng_place_local(op->slot, &op->pose);
+            uint32_t count = 1;
+            while ((const char *)(op + count) < end && op[count].op == ENG_OP_LOCAL) ++count;
+            eng_place_run(op, count);
+            at += count * sizeof(*op);
+            break;
+        }
+        case ENG_OP_STEP: {
+            const eng_step_op *op = (const void *)at;
+            eng_step_cadence(op->cadence, op->deadline, op->period);
             at += eng_align(sizeof(*op));
             break;
         }
+        case ENG_OP_STEPPED:
+            eng_stepping = 0;
+            at += eng_align(sizeof(eng_reset_op));
+            break;
         case ENG_OP_SHOW: {
             const eng_show_op *op = (const void *)at;
             eng_place_visibility(op->id, op->shown);
@@ -84,17 +96,28 @@ static void eng_replay_tree(const eng_stream *stream)
             at += eng_align(sizeof(eng_reset_op));
         }
     }
+    eng_recall_count = 0;
 }
 
-static const eng_pose *eng_replay_pose(uint64_t id, uint8_t consumer, const eng_pose *pose)
+static eng_pose eng_replay_pose(uint64_t id, uint8_t consumer, const eng_pose *pose)
 {
-    return ENG_HIERARCHY ? eng_world_pose(id, consumer) : pose;
+    if (!ENG_HIERARCHY) return *pose;
+    eng_consume_pose((uint32_t)id, consumer);
+    return eng_shown_pose((uint32_t)id);
+}
+
+// Rows hold the pose at the end of the step. The GPU interpolates them.
+static const eng_pose *eng_replay_row_pose(uint64_t id, const eng_pose *pose)
+{
+    if (!ENG_HIERARCHY) return pose;
+    eng_consume_pose((uint32_t)id, ENG_INSTANCE);
+    return &eng_nodes[(uint32_t)id].world;
 }
 
 static const char *eng_replay_mesh(const char *at)
 {
     const eng_mesh_op *op = (const void *)at;
-    eng_place_mesh(op->id, eng_replay_pose(op->id, ENG_INSTANCE, &op->pose), op->color, op->layers, op->mesh, op->bloom, op->casts);
+    eng_place_mesh(op->id, eng_replay_row_pose(op->id, &op->pose), op->color, op->layers, op->mesh, op->bloom, op->casts);
     return at + ENG_POSED(eng_mesh_op);
 }
 
@@ -108,7 +131,7 @@ static void eng_replay_meshes(const eng_stream *stream)
         case ENG_OP_TEXT: {
             const eng_text_op *op = (const void *)at;
             const char *text = at + ENG_POSED(eng_text_op);
-            eng_place_text(op->id, eng_replay_pose(op->id, ENG_INSTANCE, &op->pose), text, op->length, op->size,
+            eng_place_text(op->id, eng_replay_row_pose(op->id, &op->pose), text, op->length, op->size,
                            op->depth, op->color, op->align, op->spacing, op->layers, op->bloom, op->casts);
             at = text + eng_align(op->length);
             break;
@@ -171,7 +194,7 @@ static void eng_replay_surfaces(const eng_stream *stream)
             const eng_water_op *op = (const void *)at;
             const float *v = op->values;
             if (ENG_EFFECTS & 8)
-                eng_place_water(op->id, *eng_replay_pose(op->id, 1, &op->pose), op->layers, op->shallow, op->deep, op->foam,
+                eng_place_water(op->id, eng_replay_pose(op->id, 1, &op->pose), op->layers, op->shallow, op->deep, op->foam,
                                 v[0], v[1], v[2], v[3]);
             at += ENG_POSED(eng_water_op);
             break;
@@ -180,7 +203,7 @@ static void eng_replay_surfaces(const eng_stream *stream)
             const eng_particles_op *op = (const void *)at;
             const float *v = op->values;
             if (ENG_EFFECTS & 32)
-                eng_place_particles(op->id, *eng_replay_pose(op->id, 1, &op->pose), op->layers, op->color,
+                eng_place_particles(op->id, eng_replay_pose(op->id, 1, &op->pose), op->layers, op->color,
                                     v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
             at += ENG_POSED(eng_particles_op);
             break;
@@ -189,7 +212,7 @@ static void eng_replay_surfaces(const eng_stream *stream)
             const eng_trail_op *op = (const void *)at;
             const float *v = op->values;
             if (ENG_EFFECTS & 16)
-                eng_place_trail(op->id, *eng_replay_pose(op->id, 1, &op->pose), op->layers, op->color,
+                eng_place_trail(op->id, eng_replay_pose(op->id, 1, &op->pose), op->layers, op->color,
                                 v[0], v[1], v[2], v[3], op->foam);
             at += ENG_POSED(eng_trail_op);
             break;
@@ -197,7 +220,7 @@ static void eng_replay_surfaces(const eng_stream *stream)
         case ENG_OP_AVATAR: {
             const eng_avatar_op *op = (const void *)at;
             if (eng_scene.model_count)
-                eng_place_avatar(op->id, *eng_replay_pose(op->id, 1, &op->pose), op->layers, op->model, op->casts);
+                eng_place_avatar(op->id, eng_replay_pose(op->id, 1, &op->pose), op->layers, op->model, op->casts);
             at += ENG_POSED(eng_avatar_op);
             break;
         }
@@ -217,13 +240,14 @@ static void eng_replay_lights(const eng_stream *stream)
     for (const char *at = stream->data, *end = at + stream->count; at < end;) {
         if (*(const uint8_t *)at == ENG_OP_LIGHT) {
             const eng_light_op *op = (const void *)at;
-            eng_place_light(op->id, *eng_replay_pose(op->id, 4, &op->pose), op->color, op->intensity, op->priority,
+            eng_place_light(op->id, eng_replay_pose(op->id, 4, &op->pose), op->color, op->intensity, op->priority,
                             op->layers, op->shadows, op->ambient, op->shadow_distance);
             at += ENG_POSED(eng_light_op);
         } else {
             const eng_local_light_op *op = (const void *)at;
-            if (ENG_EFFECTS & 1)
-                eng_place_local_light(op->id, *eng_replay_pose(op->id, 4, &op->pose), op->color, op->intensity, op->range,
+            // An unlit light needs no pose until the program lights it.
+            if ((ENG_EFFECTS & 1) && op->intensity)
+                eng_place_local_light(op->id, eng_replay_pose(op->id, 4, &op->pose), op->color, op->intensity, op->range,
                                       op->priority, op->layers, op->angle, op->shadows, op->spot, op->volume);
             at += ENG_POSED(eng_local_light_op);
         }
@@ -237,11 +261,11 @@ static void eng_replay_views(const eng_stream *stream)
     for (const char *at = stream->data, *end = at + stream->count; at < end;) {
         if (*(const uint8_t *)at == ENG_OP_VIEW) {
             const eng_view_op *op = (const void *)at;
-            eng_place_view(op->window, op->camera, *eng_replay_pose(op->camera, 8, &op->pose), op->lens, op->rect);
+            eng_place_view(op->window, op->camera, eng_replay_pose(op->camera, 8, &op->pose), op->lens, op->rect);
             at += ENG_POSED(eng_view_op);
         } else {
             const eng_display_op *op = (const void *)at;
-            eng_place_display(op->id, *eng_replay_pose(op->id, 8, &op->pose), op->camera, op->face, op->interactive, op->layers);
+            eng_place_display(op->id, eng_replay_pose(op->id, 8, &op->pose), op->camera, op->face, op->interactive, op->layers);
             at += ENG_POSED(eng_display_op);
         }
     }
@@ -268,7 +292,11 @@ static void eng_replay(eng_packet *packet)
 #endif
     eng_replay_targets(packet);
     eng_replay_tree(&packet->sections[ENG_TREE]);
-    if (ENG_HIERARCHY) eng_propagate(!(packet->replaced & (1u << ENG_MESHES)));
+    eng_advance_cadences(packet->clock);
+    if (ENG_HIERARCHY) {
+        eng_propagate(!(packet->replaced & (1u << ENG_MESHES)));
+        eng_settle_step();
+    }
 #ifdef ENG_STATS
     eng_stats.propagate += recs_now() - stats_begin;
 #endif
@@ -299,6 +327,8 @@ static void eng_replay(eng_packet *packet)
 #ifdef ENG_STATS
     eng_stats.replay += recs_now() - stats_begin;
 #endif
+    if (eng_stepped)
+        eng_keep_step(eng_wave.due, eng_wave.instances || eng_wave.placements || packet->replaced & (1u << ENG_MESHES));
     eng_render_packet();
 }
 

@@ -42,7 +42,7 @@ inline fn arc_parameter(s: f32) -> f32 {
     return lerp(ARC_PARAMETER[i], ARC_PARAMETER[i + 1], point - i as f32);
 }
 
-system SailCoast {
+system SailCoast in Animate {
     for &mut p: Transform3d, route: Cruise {
         let u = (time_fraction(route.period) * 4 + route.start) % 4;
         // Quadrant signs; the arc runs backward in the odd quadrants.

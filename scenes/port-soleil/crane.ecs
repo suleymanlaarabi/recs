@@ -8,7 +8,7 @@ tag Ropes()
 tag Latch()
 struct Payload(inbound: bool)
 
-system TransferCargo {
+system TransferCargo in Animate {
     let clock = (time.elapsed.seconds()%100) as f32;
     for &mut p: Transform3d, &mut h: Hoist {
         let local = (clock+h.offset)%100;

@@ -11,7 +11,7 @@ inline fn crossing_distance(t: f32) -> f32 {
            else { 12 + 4 * (t - 7) };
 }
 
-system NavigateCanal {
+system NavigateCanal in Animate {
     let now = (time.elapsed.seconds() % 312) as f32;
     for &mut p: Transform3d, service: Shuttle {
         let clock = (now + service.offset) % 312;

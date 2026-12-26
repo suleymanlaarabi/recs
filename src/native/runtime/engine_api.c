@@ -20,6 +20,10 @@ typedef struct { uint32_t width, height, pixel_width, pixel_height; } eng_size;
 typedef struct eng_window eng_window;
 typedef struct { uint32_t slot; eng_vec position, scale; } eng_box_edit;
 
+// The record of a changed local pose in a packet.
+typedef struct { uint8_t op; uint64_t id; eng_pose pose; } eng_local_op;
+_Static_assert(sizeof(eng_local_op) % 8 == 0, "runs of poses are arrays");
+
 // Entity slots are stable between structural publications. Rebuild links
 // only after a structural change, then reuse them for local pose updates.
 typedef struct {
@@ -208,4 +212,9 @@ ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_l
 ENG_API void eng_reset_tree(void);
 ENG_API void eng_parent(uint64_t id, uint64_t parent);
 ENG_API void eng_local(uint64_t id, eng_pose pose);
+// Poses recorded between the two calls belong to one step of a cadence. The
+// renderer moves them to their new place over the period that follows it.
+ENG_API void eng_begin_step(uint32_t cadence, uint64_t deadline, uint64_t period);
+ENG_API void eng_end_step(void);
+ENG_API void eng_set_clock(uint64_t simulation);
 ENG_API void eng_show(uint64_t id, bool shown);

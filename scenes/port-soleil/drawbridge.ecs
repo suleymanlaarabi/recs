@@ -116,9 +116,9 @@ inline fn slot_clear(t: f32) -> bool {
     let slot = (t + 156) % 78;
     return slot >= 14 && slot < 71;
 }
-system LiftBridges {
+system LiftBridges in Animate {
     if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { forced = !forced; }
-    let step = time.delta.seconds() as f32;
+    let step = time.step.seconds() as f32;
     if forced {
         warning_time += step;
         if warning_time > 7 { manual_lift = min(4, manual_lift + step); }

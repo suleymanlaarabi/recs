@@ -1,5 +1,8 @@
 #version 450
 layout(location=0) flat in uint row;
+#if BOX
+flat
+#endif
 layout(location=1) in vec3 normal;
 layout(location=0) out uvec2 surface;
 

@@ -190,7 +190,7 @@ fn parking_pose(stage: ParkingStage, side: f32, t: f32) -> DrivePose {
     return DrivePose {side*5.9,14.85,nose};
 }
 
-system PlaceParking when cars_enabled after PlaceVehicles {
+system PlaceParking in Animate when cars_enabled after PlaceVehicles {
     for trip: ParkingTrip, &mut p: Transform3d {
         if trip.stage == ParkingStage.Road { continue; }
         let age = (time.elapsed.seconds()-trip.since) as f32;
@@ -202,7 +202,7 @@ system PlaceParking when cars_enabled after PlaceVehicles {
 
 // Walk around the nose along the protected outer pavement. The reverse
 // trip retraces the same path after collecting the order at the counter.
-system PlaceVisitors after PlacePedestrians {
+system PlaceVisitors in Animate after PlacePedestrians {
     for v: Visitor, &mut p: Transform3d, &mut g: Gesture, &mut bag: Signal, lot: ParkingLot of ChildOf {
         if let trip = lot.cars[v.bay][ParkingTrip] {
             let age = (time.elapsed.seconds()-trip.since) as f32;

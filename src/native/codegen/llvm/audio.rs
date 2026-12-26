@@ -145,7 +145,7 @@ impl Gen<'_> {
                 .filter(|id| g.module.relations.contains_key(&id.index()))
             {
                 let graph = g.graph(parent.index());
-                let row = g.call("recs_pair_first", &[graph, g.u32(0), id]);
+                let row = g.first_pair(parent.index(), id);
                 g.ternary(
                     g.truth(row),
                     |g| g.pair_endpoint(graph, row, 1),

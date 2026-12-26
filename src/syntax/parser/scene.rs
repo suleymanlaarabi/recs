@@ -79,6 +79,8 @@ impl<T: TokenStream> Parser<'_, T> {
         self.symbols.contains_key("ChildOf")
             || self.symbols.contains_key("Visible")
             || self.symbols.contains_key("Billboard")
+            // The renderer keeps the poses it interpolates between two steps.
+            || (self.symbols.contains_key("Transform3d") && self.ast.has_cadence())
             || !self.scenes.groups.is_empty()
             || self
                 .scenes

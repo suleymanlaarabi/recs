@@ -32,7 +32,7 @@ typedef struct {
     // Every window, then every canvas.
     eng_target_state *targets;
     size_t window_count, canvas_count, target_capacity;
-    uint64_t simulation;
+    uint64_t simulation, clock;
     bool sampled;
     size_t quads; // one plus the offset of the last run of UI quads
 } eng_packet;
@@ -41,7 +41,7 @@ static eng_packet eng_packets[2];
 static eng_packet *eng_recording = &eng_packets[0];
 
 enum {
-    ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST,
+    ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
     ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
     ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_AVATAR, ENG_OP_ANIMATE,
@@ -52,7 +52,7 @@ enum {
 typedef struct { uint8_t op; } eng_reset_op;
 typedef struct { uint8_t op; uint64_t id, parent; } eng_parent_op;
 typedef struct { uint8_t op; bool shown; uint64_t id; } eng_show_op;
-typedef struct { uint8_t op; uint32_t slot; eng_pose pose; } eng_local_op;
+typedef struct { uint8_t op; uint32_t cadence; uint64_t deadline, period; } eng_step_op;
 typedef struct {
     uint8_t op; eng_color color; uint32_t count;
     uint64_t now, layers;
@@ -145,7 +145,23 @@ ENG_API void eng_show(uint64_t id, bool shown)
 
 ENG_API void eng_local(uint64_t id, eng_pose pose)
 {
-    ENG_RECORD(ENG_TREE, eng_local_op, ENG_OP_LOCAL, (uint32_t)id, pose);
+    ENG_RECORD(ENG_TREE, eng_local_op, ENG_OP_LOCAL, id, pose);
+}
+
+ENG_API void eng_begin_step(uint32_t cadence, uint64_t deadline, uint64_t period)
+{
+    ENG_RECORD(ENG_TREE, eng_step_op, ENG_OP_STEP, cadence, deadline, period);
+}
+
+ENG_API void eng_end_step(void)
+{
+    ENG_RECORD(ENG_TREE, eng_reset_op, ENG_OP_STEPPED);
+}
+
+// The simulation time the frame shows.
+ENG_API void eng_set_clock(uint64_t simulation)
+{
+    eng_recording->clock = simulation;
 }
 
 ENG_API void eng_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, float spread, eng_vec a, float life,

@@ -869,7 +869,7 @@ impl Gen<'_> {
                     .filter(|p| self.module.relations.contains_key(&p.index()))
                 {
                     let graph = self.graph(parent.index());
-                    let row = self.call("recs_pair_first", &[graph, self.u32(0), id]);
+                    let row = self.first_pair(parent.index(), id);
                     self.ternary(self.truth(row), |g| g.pair_endpoint(graph, row, 1), |_| id)
                 } else {
                     id

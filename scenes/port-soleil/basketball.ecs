@@ -91,7 +91,7 @@ fn ball_path(k: u32,t: f32) -> Vec3 {
     return Vec3 {catch.x*pull,drop.y,lerp(rim.z,catch.z,pull)};
 }
 
-system PlayBasketball {
+system PlayBasketball in Animate {
     let clock = (time.elapsed.seconds()%51) as f32;
     for id: entity, &mut play: Possession {
         let previous = play.t;
@@ -147,8 +147,8 @@ fn play_role(h: &mut Hooper, k: u32, i: u32, t: f32, attack: bool) -> f32 {
     return jump;
 }
 
-system MoveHoopers after PlayBasketball {
-    let dt = time.delta.seconds() as f32;
+system MoveHoopers in Animate after PlayBasketball {
+    let dt = time.step.seconds() as f32;
     for &mut h: Hooper, &mut p: Transform3d, &mut g: Gesture, play: Possession of ChildOf {
         let t = play.t;
         let d = play.direction;

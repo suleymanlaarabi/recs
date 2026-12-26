@@ -389,7 +389,7 @@ impl Gen<'_> {
                 let exclusive = self.bool(plan.exclusive);
                 self.call("recs_pair_find", &[graph, source, target, exclusive])
             }
-            _ => self.call("recs_pair_first", &[graph, self.u32(0), source]),
+            _ => self.first_pair(relation, source),
         }
     }
 

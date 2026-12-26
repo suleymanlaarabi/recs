@@ -219,7 +219,7 @@ impl Gen<'_> {
         params.push(PCHAR);
         let name = format!("recs_insert_pair_{id}");
         self.func(&name, VOID, &params, attr::INLINE);
-        let (route, indexes) = (plan.route as u64, u64::from(plan.indexes));
+        let (route, indexes) = (plan.route as u64, plan.index_mask());
         self.define_with(&name, |g, params| {
             let (source, target) = (params[0], params[1]);
             let value = plan.data.then(|| params[2]);
@@ -246,6 +246,15 @@ impl Gen<'_> {
                     g.grow(values, none, g.u32(0), capacity, site);
                 }
             });
+            if indexes & 8 != 0 {
+                let slot = g.convert(source, U32);
+                let held = g.load(g.arrow(graph, "source_capacity"));
+                let outside = g.ge(slot, held);
+                g.if_(outside, |g| {
+                    let count = g.add(slot, g.u32(1));
+                    g.call("recs_grow_sources", &[graph, count, site]);
+                });
+            }
             let count = g.load(g.arrow(graph, "count"));
             if plan.data {
                 let values = g.get(&format!("r{id}_values"));
@@ -310,7 +319,7 @@ impl Gen<'_> {
                 &[
                     graph,
                     g.u32(plan.route as u64),
-                    g.u32(u64::from(plan.indexes)),
+                    g.u32(plan.index_mask()),
                     row,
                 ],
             );
@@ -337,7 +346,7 @@ impl Gen<'_> {
             let site = params[2 + usize::from(plan.data)];
             let graph = g.graph(id);
             let row = if plan.exclusive {
-                g.call("recs_pair_first", &[graph, g.u32(0), source])
+                g.call("recs_pair_source", &[graph, source])
             } else {
                 g.call("recs_pair_find", &[graph, source, target, g.bool(false)])
             };
@@ -380,7 +389,7 @@ impl Gen<'_> {
                         &[
                             graph,
                             g.u32(plan.route as u64),
-                            g.u32(u64::from(plan.indexes)),
+                            g.u32(plan.index_mask()),
                             row,
                             target,
                         ],
@@ -425,7 +434,7 @@ impl Gen<'_> {
                         let t = g.load(target);
                         let same = g.eq(source, t);
                         g.if_(same, |g| g.brk());
-                        let row = g.call("recs_pair_first", &[graph, g.u32(0), t]);
+                        let row = g.call("recs_pair_source", &[graph, t]);
                         let none = g.eq(row, g.u32(0));
                         g.if_(none, |g| g.ret(None));
                         let next = g.pair_endpoint(graph, row, 1);
@@ -491,12 +500,16 @@ impl Gen<'_> {
             let count = plan.initial.len() as u64;
             let capacity = count.next_power_of_two().max(16);
             let site = self.location(first.span);
-            let (route, indexes) = (plan.route as u64, u64::from(plan.indexes));
+            let (route, indexes) = (plan.route as u64, plan.index_mask());
             let graph = self.graph(id);
             self.call(
                 "recs_grow_relation",
                 &[graph, self.u32(indexes), self.u32(capacity), site],
             );
+            if indexes & 8 != 0 {
+                let slots = module.world.entities.len() as u64;
+                self.call("recs_grow_sources", &[graph, self.u32(slots), site]);
+            }
             if plan.data {
                 let values = self.g(&format!("r{id}_values"));
                 let initial = self.g(&format!("r{id}_initial_values"));
@@ -558,10 +571,11 @@ impl Gen<'_> {
         }
     }
 
-    // The relation runtime, from relations.c. A dense edge index is stable
-    // until publication. The two hash indexes use row numbers so growth needs
-    // no pointer fixups. Zero denotes an empty link. The compiled mask enables
-    // source (bit 0), target (bit 1) and pair (bit 2).
+    // The relation runtime. A dense edge index is stable until publication.
+    // The hash indexes use row numbers so growth needs no pointer fixups. Zero
+    // denotes an empty link. The compiled mask enables source (bit 0), target
+    // (bit 1) and pair (bit 2). Bit 3 is the source index of an exclusive
+    // relation: `sources` holds the row of each entity slot, or zero.
 
     /// Declare the relation types and the functions of the relation runtime.
     fn relation_runtime(&mut self) {
@@ -584,6 +598,8 @@ impl Gen<'_> {
                 ("buckets", buckets),
                 ("count", U32),
                 ("capacity", U32),
+                ("sources", pu32),
+                ("source_capacity", U32),
             ],
         );
         let graph = self.ptr(relation);
@@ -592,7 +608,14 @@ impl Gen<'_> {
         self.func("recs_edge_bucket", U32, &[ppair, U32, U32], inline);
         self.func("recs_pair_next", U32, &[graph, U32, U64, U32], inline);
         self.func("recs_pair_first", U32, &[graph, U32, U64], inline);
+        self.func("recs_pair_source", U32, &[graph, U64], inline);
         self.func("recs_pair_find", U32, &[graph, U64, U64, BOOL], inline);
+        self.func(
+            "recs_grow_sources",
+            VOID,
+            &[graph, U32, PCHAR],
+            attr::COLD | attr::NOINLINE,
+        );
         self.func("recs_pair_link", VOID, &[graph, U32, U32], inline);
         self.func(
             "recs_grow_relation",
@@ -695,9 +718,59 @@ impl Gen<'_> {
             let row = g.call("recs_pair_next", &[graph, axis, entity, head]);
             g.ret(Some(row));
         });
+        self.define("recs_pair_source", |g, [graph, entity]| {
+            let slot = g.convert(entity, U32);
+            let held = g.load(g.arrow(graph, "source_capacity"));
+            let outside = g.ge(slot, held);
+            g.if_(outside, |g| g.ret(Some(g.u32(0))));
+            let sources = g.load(g.arrow(graph, "sources"));
+            let row = g.load(g.index(sources, slot));
+            let none = g.eq(row, g.u32(0));
+            g.if_(none, |g| g.ret(Some(row)));
+            // An old handle can name a reused slot.
+            let source = g.pair_endpoint(graph, row, 0);
+            let same = g.eq(source, entity);
+            let row = g.select(same, row, g.u32(0));
+            g.ret(Some(row));
+        });
+        self.define("recs_grow_sources", |g, [graph, count, site]| {
+            let held = g.load(g.arrow(graph, "source_capacity"));
+            let capacity = g.spill(g.u32(16));
+            g.while_(
+                |g| {
+                    let v = g.load(capacity);
+                    g.lt(v, count)
+                },
+                |g| {
+                    let v = g.load(capacity);
+                    let limit = g.eq(v, g.u32(0x8000_0000));
+                    g.if_(limit, |g| {
+                        g.call("recs_storage_error", &[site]);
+                        g.unreachable();
+                    });
+                    let double = g.mul(v, g.u32(2));
+                    g.store(capacity, double);
+                },
+            );
+            let capacity = g.load(capacity);
+            let grow = g.gt(capacity, held);
+            g.if_(g.not(grow), |g| g.ret(None));
+            let sources = g.arrow(graph, "sources");
+            let none = g.null(PVOID);
+            g.grow(sources, none, g.u32(0), capacity, site);
+            let base = g.load(sources);
+            let from = g.index(base, held);
+            let from = g.addr(from);
+            let from = g.cast(from, PVOID);
+            let added = g.sub(capacity, held);
+            let added = g.convert(added, SIZE);
+            let bytes = g.mul(added, g.size(4));
+            g.memset(from, 0, bytes);
+            g.store(g.arrow(graph, "source_capacity"), capacity);
+        });
         self.define("recs_pair_find", |g, [graph, source, target, exclusive]| {
             g.if_(exclusive, |g| {
-                let row = g.call("recs_pair_first", &[graph, g.u32(0), source]);
+                let row = g.call("recs_pair_source", &[graph, source]);
                 let found = g.and(row, |g| {
                     let old = g.pair_endpoint(graph, row, 1);
                     g.eq(old, target)
@@ -814,6 +887,7 @@ impl Gen<'_> {
                         g.call("recs_pair_link", &[graph, g.u32(axis), row]);
                     });
                 }
+                g.store_source(graph, indexes, source, row);
                 if incidence {
                     let pointer = g.addr(pair);
                     let reference = g.pair_reference(relation, row);
@@ -897,6 +971,8 @@ impl Gen<'_> {
                     g.call("recs_pair_unlink", &[graph, removed, g.u32(axis)]);
                 });
             }
+            let source = g.pair_endpoint(graph, row, 0);
+            g.store_source(graph, indexes, source, g.u32(0));
             if incidence {
                 for axis in 0..2 {
                     g.call("recs_incidence_unlink", &[removed, g.u32(axis)]);
@@ -910,6 +986,8 @@ impl Gen<'_> {
                 g.copy(pair, source);
                 let target = g.pair_row(graph, row);
                 g.copy(target, pair);
+                let source = g.pair_endpoint(graph, row, 0);
+                g.store_source(graph, indexes, source, row);
                 let pointer = g.addr(pair);
                 for axis in 0..3 {
                     let on = enabled(g, axis);
@@ -949,7 +1027,31 @@ impl Gen<'_> {
                 let buckets = g.cast(buckets, PVOID);
                 g.call("free", &[buckets]);
             }
+            let sources = g.load(g.arrow(graph, "sources"));
+            let sources = g.cast(sources, PVOID);
+            g.call("free", &[sources]);
         });
+    }
+
+    /// Point the slot of a source at its row, when the mask has that index.
+    fn store_source(&mut self, graph: V, indexes: V, source: V, row: V) {
+        let set = self.band(indexes, self.u32(8));
+        let set = self.ne(set, self.u32(0));
+        self.if_(set, |g| {
+            let slot = g.convert(source, U32);
+            let sources = g.load(g.arrow(graph, "sources"));
+            g.store(g.index(sources, slot), row);
+        });
+    }
+
+    /// The row of the pair that starts at this entity, or zero.
+    pub(super) fn first_pair(&mut self, id: usize, entity: V) -> V {
+        let graph = self.graph(id);
+        if self.module.relations[&id].exclusive {
+            self.call("recs_pair_source", &[graph, entity])
+        } else {
+            self.call("recs_pair_first", &[graph, self.u32(0), entity])
+        }
     }
 
     /// `(uint64_t)relation << 32 | row`

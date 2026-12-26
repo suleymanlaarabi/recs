@@ -920,7 +920,12 @@ static bool ui_obstructed(const eng_view *seen, eng_vec ray, float depth)
         ++index;
     if (index >= eng_visibility_count || index == eng_view_count) return false;
     const eng_view *v = eng_views+index;
-    const eng_visibility *vis = eng_visibilities+index;
+    eng_visibility *vis = eng_visibilities+index;
+    // Rows selected on the GPU never came back. Select them again here.
+    if (ENG_PERSISTENT && vis->effects && vis->effects->fixed.indirect_view) {
+        const eng_frustum frustum = eng_view_frustum(v);
+        eng_cull_geometry(&frustum, v->focal_y * v->height * 0.5f, v->rect.layers, vis, ENG_CAMERA);
+    }
     for (size_t i = 0; i < vis->draw_count; i++) {
         eng_draw d = vis->draws[i];
         eng_range range = eng_scene.meshes[d.mesh][d.level];
@@ -931,7 +936,10 @@ static bool ui_obstructed(const eng_view *seen, eng_vec ray, float depth)
                 if (row >= vis->pick_capacity) continue;
                 base = vis->pick_cells[row];
             } else {
-                base = ui_item_pose((d.source == ENG_ANCHOR_ROWS ? eng_anchor_items : eng_items)+row);
+                const bool anchor = d.source == ENG_ANCHOR_ROWS;
+                const eng_item item = eng_read_item(anchor ? &eng_anchor_glides : &eng_row_glides,
+                                                    anchor ? eng_anchor_items : eng_items, row);
+                base = ui_item_pose(&item);
             }
             for (uint32_t k = 0; k < d.leaf_count; k++) {
                 eng_pose p = d.first_leaf ? eng_compose(base,ui_item_pose(eng_scene.leaves+d.first_leaf+k)) : base;

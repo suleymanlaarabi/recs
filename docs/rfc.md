@@ -151,6 +151,9 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - In a real-time graphics loop each due periodic phase gets its first step. Before each additional due step, the host defers it to the next frame if the elapsed wall time since frame start has reached the configured tick period. The deadline stays armed. Finite virtual ticks and non-graphics loops retain the count limit alone.
   - Pause/resume: evaluated at publications; deactivation clears pending deadlines; reactivation sets next deadline to `frame_start_sim_time + D`; pause+resume within one publication preserves deadline.
   - Ordinary phases have one indivisible cadence group slot (splitting via constraints is a compile error; internal `before`/`after` breaks deadline ties; publishes after each invocation).
+  - Rendering interpolates the `Transform3d` poses that a periodic system or phase writes: each frame shows the world one period late, between the two last steps, for meshes, text, cameras, lights, surfaces and every descendant. Choose `D` for the simulation, not for the display. Do not blend poses by hand. ECS reads (`world_pose`, queries, `--state`) always return the last step.
+    - Shown at once, without interpolation: poses written outside a cadence, new entities, and an entity that a step moves faster than 1,000 units per second along its own local position (a teleport).
+    - Position and scale blend linearly, rotation along the shortest arc. Colors, sizes and other fields change at the step.
   - Combined `every D when Cond && changed X`: due deadline with no pending change skips body; pending change persists.
 - **Events**:
   - `event E(fields...)`, `emit E(...)` (buffers 1 batch/event type/publication), `on E[(e)] [as Name] [in Phase] [when Cond] [before/after ...]`.
@@ -347,7 +350,7 @@ Always design for archetype locality, auto-parallelism, and zero wasted per-fram
 | **Zero-Overhead Lookups** | Use `[T; Enum]` (no bounds check), `query` `local` dense columns, and `buf.checked_end(n)` before hot loops. | External entity-to-index lookup tables or unchecked repeated dynamic indexing. |
 | **Declarative Scenes** | Build static worlds/grids with `prefab`, `const` params, `with`, and scene `for` loops (enables compact templates). | Spawning static grids in `Startup` loops. |
 | **Reactivity & Strings** | Put formatting/derived state in `derive` / `when changed` / `changed Comp`; explicit `copy()` only when storing strings. | Formatting strings, rebuilding UI, or polling unchanged data every tick. |
-| **Scheduling & Events** | Use `phase ... every D` + `time.step` for sim, `time.since(Phase)` for render interp, `state` + `when`, filtered pair `event`s, and `Event.subscribed` guards. | Manual accumulator timers, boolean phase flags, or giant `match` event routers. |
+| **Scheduling & Events** | Use `phase ... every D` + `time.step` for sim, poses interpolated by the renderer, `state` + `when`, filtered pair `event`s, and `Event.subscribed` guards. | Manual accumulator timers, boolean phase flags, or giant `match` event routers. |
 | **Parallel Compute** | Use `Buffer<f32x4>`/`f32x8` + `fma` + `parallel for i in 0..end` (index by `i` for zero-overhead disjoint writes). | Scalar sequential loops over large uniform arrays when iterations are independent. |
 
 ### Reference Pattern (Canonical RECS)

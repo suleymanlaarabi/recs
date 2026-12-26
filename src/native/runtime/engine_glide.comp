@@ -1,0 +1,43 @@
+#version 450
+layout(local_size_x=64) in;
+// Write the rows that move with a cadence at their place in this frame.
+layout(push_constant,std430) uniform Constants { uint count, stride; };
+struct Move {
+    vec3 from; uint row;
+    vec4 turned_from;
+    vec3 scale_from; uint tick;
+    vec3 to; uint cadence;
+    vec4 turned_to;
+    vec3 scale_to; uint unused;
+};
+layout(binding=0,std430) readonly buffer Moves { Move moves[]; };
+// Current tick of each cadence, and progress since it.
+layout(binding=1,std430) readonly buffer Clocks { uvec2 clocks[]; };
+layout(binding=2,std430) buffer Items { uint items[]; };
+
+void store(uint at, vec3 v) {
+    items[at] = floatBitsToUint(v.x);
+    items[at+1] = floatBitsToUint(v.y);
+    items[at+2] = floatBitsToUint(v.z);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i>=count) return;
+    Move m = moves[i];
+    uvec2 clock = clocks[m.cadence];
+    float t = m.tick != 0 && m.tick == clock.x ? uintBitsToFloat(clock.y) : 1;
+    uint at = m.row*stride;
+    vec3 position = m.to, scale = m.scale_to;
+    vec4 rotation = m.turned_to;
+    if (t<1) {
+        position = mix(m.from,m.to,t);
+        scale = mix(m.scale_from,m.scale_to,t);
+        vec4 turned = dot(m.turned_from,m.turned_to)<0 ? -m.turned_from : m.turned_from;
+        rotation = normalize(mix(turned,m.turned_to,t));
+    }
+    store(at,position);
+    store(at+4,rotation.xyz);
+    items[at+7] = floatBitsToUint(rotation.w);
+    store(at+8,scale);
+}

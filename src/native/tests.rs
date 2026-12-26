@@ -1324,8 +1324,8 @@ fn frozen_scene_loops_render_the_same_world_as_expanded_ones() {
     }
     let output = success(engine_probe(scene, true, Optimization::O1, 1, |code| {
         code.replace(
-        "eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);",
-        r#"eng_instance_bounds[eng_instance_count] = eng_pose_bounds(pose, mesh);
+        "eng_instance_bounds[eng_instance_count] = bounds;",
+        r#"eng_instance_bounds[eng_instance_count] = bounds;
         printf("%d %llu %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f [%d, %d, %d] %d [%d, %d, %d] %.4f\n",
             mesh, (unsigned long long)layers, pose.position.x, pose.position.y, pose.position.z,
             eng_instance_bounds[eng_instance_count].radius,
@@ -1768,4 +1768,62 @@ fn camera_canvas_projects_parented_targets_and_expires_bursts() {
     let text = String::from_utf8(success(output)).unwrap();
     assert!(text.contains("720 270"), "{text}");
     assert!(text.contains("1 1 4 1"), "{text}");
+}
+
+/// Frames between two steps show the motion between them. A jump, an entity
+/// spawned by a step and a pose written every frame are shown at once.
+#[test]
+fn poses_of_a_cadence_glide_between_its_steps() {
+    if !sdl_available() {
+        return;
+    }
+    let source = r#"
+        use engine;
+        tag Slow()
+        tag Jumping()
+        tag Immediate()
+        prefab Late : Cube { position: {0, 0, 7} Slow }
+        screen : Window { camera : Camera3d {} }
+        slow : Cube { position: {0, 0, 1} Slow
+            child : Cube { position: {0.5, 1, 0} }
+        }
+        jumping : Cube { position: {0, 0, 3} Jumping }
+        immediate : Cube { position: {0, 0, 5} Immediate }
+        mut steps: i32 = 0;
+        phase Step every 16ms after Update
+        system Glide in Step for (t: Transform3d, Slow) { t.position.x += 4; }
+        system Jump in Step for (t: Transform3d, Jumping) { t.position.x += 100; }
+        system Spawn in Step {
+            steps += 1;
+            if steps == 2 { spawn Late {}; }
+        }
+        system Run for (t: Transform3d, Immediate) { t.position.x += 1; }
+    "#;
+    let output = success(engine_probe(source, false, Optimization::O1, 14, |code| {
+        code.replace(
+            "/* probe */",
+            r#"
+            for (uint32_t i = 0; i < eng_node_capacity; ++i) {
+                const eng_pose p = eng_shown_pose(i);
+                if (eng_nodes[i].motion && p.position.z > 0) printf("%g:%g ", p.position.z + p.position.y / 2, p.position.x);
+            }
+            printf("\n");
+        "#,
+        )
+    }));
+    let text = String::from_utf8(output).unwrap();
+    let frames: Vec<_> = text.lines().map(str::trim).collect();
+    // Steps end at frames 4, 8 and 12. The first one has no start to show.
+    assert_eq!(
+        frames[6..13],
+        [
+            "1:4 3:100 5:7 1.5:4.5",
+            "1:4 3:200 5:8 1.5:4.5 7:0",
+            "1:5 3:200 5:9 1.5:5.5 7:0",
+            "1:6 3:200 5:10 1.5:6.5 7:0",
+            "1:7 3:200 5:11 1.5:7.5 7:0",
+            "1:8 3:300 5:12 1.5:8.5 7:0",
+            "1:9 3:300 5:13 1.5:9.5 7:1",
+        ]
+    );
 }

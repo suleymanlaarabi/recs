@@ -1,10 +1,10 @@
 #version 450
-// Reversed depth. Every tile stores its most distant covered sample.
-// A sky sample therefore prevents rejection for the whole tile.
+// Reversed depth. Every cell stores its most distant covered sample, for
+// cells of 4, 8, 16 and 32 pixels. A sky sample prevents rejection.
 layout(local_size_x=8,local_size_y=8) in;
-layout(binding=5) uniform sampler2D depth;
+layout(binding=7) uniform sampler2D depth;
 layout(binding=0,std430) writeonly buffer Pyramid { float levels[]; };
-shared float tiles[64];
+shared float cells[8][8];
 void main() {
     ivec2 size = textureSize(depth,0);
     ivec2 p = ivec2(gl_GlobalInvocationID.xy)*4;
@@ -12,15 +12,20 @@ void main() {
     for (int j=0;j<4;++j)
         for (int i=0;i<4;++i)
             z = min(z,texelFetch(depth,min(p+ivec2(i,j),size-1),0).x);
-    uint index = gl_LocalInvocationIndex;
-    tiles[index] = z;
-    uvec2 stride = gl_NumWorkGroups.xy*8;
-    levels[gl_GlobalInvocationID.y*stride.x+gl_GlobalInvocationID.x] = z;
-    barrier();
-    for (uint step=32;step>0;step>>=1) {
-        if (index<step) tiles[index] = min(tiles[index],tiles[index+step]);
+    uvec2 at = gl_LocalInvocationID.xy, cell = gl_GlobalInvocationID.xy;
+    uvec2 extent = gl_NumWorkGroups.xy*8;
+    uint base = 0;
+    cells[at.y][at.x] = z;
+    levels[cell.y*extent.x+cell.x] = z;
+    for (uint step=1; step<8; step*=2) {
         barrier();
+        base += extent.x*extent.y;
+        extent /= 2;
+        cell /= 2;
+        if (any(notEqual(at & (2*step-1),uvec2(0)))) continue;
+        z = min(min(cells[at.y][at.x],cells[at.y][at.x+step]),
+                min(cells[at.y+step][at.x],cells[at.y+step][at.x+step]));
+        cells[at.y][at.x] = z;
+        levels[base+cell.y*extent.x+cell.x] = z;
     }
-    if (index==0)
-        levels[stride.x*stride.y+gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x] = tiles[0];
 }

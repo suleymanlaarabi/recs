@@ -9,7 +9,7 @@ tag Customer()
 struct CartLoad(items: u32 = 0, last: u32 = 0)
 struct Parcel(slot: u32)
 
-system OpenShops after PlaceVisitors {
+system OpenShops in Animate after PlaceVisitors {
     let now = time.elapsed.seconds();
     for p: Transform3d, Customer, &mut sensor: Sensors of ChildOf {
         if p.scale.x > 0 && abs(p.position.z-1) < 2.45 {
