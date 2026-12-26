@@ -134,7 +134,7 @@ impl Verifier<'_, '_> {
                 Op::BufferSubscript(base, index) => {
                     let place = get(&self.module.places, base.0)?;
                     require(
-                        matches!(place.address, Address::Global(_))
+                        matches!(place.address, Address::Global(_) | Address::Field(..))
                             && matches!(place.ty, Type::Buffer(_)),
                         "buffer index receiver",
                     )?;
@@ -445,18 +445,20 @@ impl Verifier<'_, '_> {
         }
         let value = get(&self.ecs.hir.values, site.index())?;
         let place = get(&self.module.places, base.0)?;
-        let (Type::Buffer(id), Address::Global(global)) = (place.ty, place.address) else {
+        let Type::Buffer(id) = place.ty else {
             return Err("buffer receiver type".into());
+        };
+        let owner = match place.address {
+            Address::Global(global) => self.module.globals[global.index()]
+                .as_ref()
+                .is_some_and(|global| global.mutable),
+            Address::Field(..) => true,
+            _ => false,
         };
         let shape = get(&self.module.layouts.arrays, id.index())?;
         let layout = self.module.layouts.get(shape.element);
         require(
-            layout.size > 0
-                && layout.align <= 32
-                && !layout.owned
-                && self.module.globals[global.index()]
-                    .as_ref()
-                    .is_some_and(|global| global.mutable),
+            layout.size > 0 && layout.align <= 32 && !layout.owned && owner,
             "buffer element layout or ownership",
         )?;
         let expected = match op {

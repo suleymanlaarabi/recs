@@ -80,3 +80,30 @@ mesh Horn { Surface { at: horn(u, v) color: #e8dcc0 } }
 4,096 triangles and 1,024 parts per mesh, 256 different meshes. Curves use the budget that is left: a report near 4,096 is normal and more parts still fit, with fewer sides each. The error names the expensive part. Lower `facets` (round parts, `Lathe`, `Sweep`), or place it as a child in a prefab. A `Surface` with many folds costs the most and has no `facets`: use a `Sweep` or `Lathe` when one fits. Variants by `color` and transform are free, variants by parameter are new meshes.
 
 At runtime `mesh_bounds(entity)` returns the local `min` and `max`. The mesh of a living entity cannot change: spawn another one. Tag an entity to query it, a mesh name is not a component.
+
+## Shapes that change while the program runs
+
+`mesh` is fixed at compile time. For terrain, sculpting, cloth or an editor, write a `DynamicMesh`:
+
+```ecs
+clay : DynamicMesh { color: #d8a080 }
+
+system build in Startup {
+    if let &mut m = clay[MeshData] {
+        m.points.push(Vec3 {0, 0, 0}); m.points.push(Vec3 {1, 0, 0}); m.points.push(Vec3 {0, 1, 0});
+        m.faces.push([0, 1, 2]);      // counterclockwise from outside
+    }
+}
+system wave {
+    let t = time.elapsed as f32;
+    if let &mut m = clay[MeshData] {
+        parallel for i in 0..m.points.count { m.points[i].z = 0.1 * sin(m.points[i].x * 4 + t); }
+    }
+}
+```
+
+- Write only the points that move. The engine finds them, sends them and updates the normals around them. There is no upload call.
+- Share points for a smooth surface, duplicate them for a hard edge. `m.colors` takes one color per point, or stays empty.
+- Changing `faces` or the number of points encodes the whole mesh again. Moving points does not.
+- Keep the rest shape in another component or global buffer when you deform from it: `m.points[i]` must be written at the loop index in `parallel for`.
+- Use `mesh` for everything else. It has levels of detail and shares one draw between instances.

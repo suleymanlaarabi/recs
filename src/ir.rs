@@ -719,6 +719,9 @@ pub(crate) struct Engine {
     pub particles: Option<DeclId>,
     pub trail: Option<DeclId>,
     pub avatar: Option<DeclId>,
+    /// The points and faces a program writes. Its last field tells which
+    /// tables changed, see `Gen::mark_mesh`.
+    pub mesh_data: Option<DeclId>,
     pub spot_light: Option<DeclId>,
     pub bloom: Option<DeclId>,
     pub no_shadow_cast: Option<DeclId>,
@@ -1108,6 +1111,24 @@ impl Hir {
         let shape = self.arrays.get(array.index())?;
         (shape.element == U32 && shape.length > 0 && rows != ends && rows != dst && ends != dst)
             .then_some(([rows, ends, dst], shape.length))
+    }
+
+    /// Whether `id` is a global buffer. Other buffers are fields of components.
+    pub(crate) fn global_buffer(&self, id: ValueId) -> bool {
+        let value = &self.values[id.index()];
+        matches!(value.ty, Type::Buffer(_)) && matches!(value.operation, Operation::Global(_))
+    }
+
+    pub(crate) fn owns_buffer(&self, ty: Type) -> bool {
+        match ty {
+            Type::Buffer(_) => true,
+            Type::Array(id) => self.owns_buffer(self.arrays[id.index()].element),
+            Type::Record(id) => self.declarations[id.index()]
+                .fields
+                .clone()
+                .any(|field| self.owns_buffer(self.fields[field as usize].ty)),
+            _ => false,
+        }
     }
 
     pub fn partition_row(&self, id: ValueId, rows: DeclId, iter: LocalId) -> bool {

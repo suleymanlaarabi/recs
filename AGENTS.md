@@ -15,6 +15,7 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 | `lsp/`, `editors/` | Language server, Tree-sitter grammar and Zed extension |
 | `examples/`, `scenes/port-soleil/` | Small programs and the demo scene |
 | `docs/rfc.md` | Language specification |
+| [Dynamic meshes](docs/dynamic-meshes.md) | Design, handoff and next steps of meshes written at run time |
 | [Development guide](docs/development.md) | Focused checks by subsystem and resuming interrupted work |
 | [Performance guide](docs/performance.md) | Profiling, compiled plans and comparable measurements |
 

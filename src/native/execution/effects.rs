@@ -127,6 +127,9 @@ impl Effects {
                                 .unwrap_or((0, u32::MAX))
                         };
                         domain = Domain::Elements(lo, hi);
+                    } else if matches!(m.places[base.0].ty, Type::Buffer(_)) {
+                        // The elements live outside of the row.
+                        return None;
                     } else {
                         start = 0;
                         size = m.layouts.get(m.places[base.0].ty).size;

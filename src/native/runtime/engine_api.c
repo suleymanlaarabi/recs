@@ -144,6 +144,7 @@ typedef struct {
     uint8_t effects, input;
     bool hierarchy, anchors, scene_index;
     bool painted; // Some mesh has parts with their own color.
+    bool dynamic; // Some entity can hold a MeshData.
     uint32_t ui;
     // The characters Text3d can draw, by ascending code.
     const eng_glyph *glyphs;
@@ -189,6 +190,8 @@ ENG_API void eng_add_water(uint64_t, eng_pose, uint64_t, eng_color, eng_color, e
 ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, float, float, float, float, float);
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
 ENG_API void eng_add_avatar(uint64_t, eng_pose, uint64_t layers, uint32_t model, bool casts);
+typedef struct eng_mesh_data eng_mesh_data;
+ENG_API void eng_add_dynamic(uint64_t, eng_pose, eng_color, uint64_t layers, eng_bloom, bool casts, eng_mesh_data *);
 ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, float fade, bool loop);
 typedef struct {
     uint32_t first, count;

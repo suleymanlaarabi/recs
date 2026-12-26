@@ -53,10 +53,10 @@ impl Pass<'_> {
                 Calculation::Global(id) | Calculation::Membership(id) => id,
                 Calculation::Field(field) => self.hir.fields[field.index()].owner,
             };
-            if matches!(
-                self.hir.declarations[declaration.index()].result,
-                Some(Type::Unit)
-            ) || matches!(calculation, Calculation::Field(field) if self.hir.fields[field.index()].ty == Type::Unit)
+            if self.hir.declarations[declaration.index()]
+                .result
+                .is_some_and(|ty| ty == Type::Unit || self.hir.owns_buffer(ty))
+                || matches!(calculation, Calculation::Field(field) if self.hir.fields[field.index()].ty == Type::Unit)
             {
                 self.diagnostics.push(Diagnostic::new(
                     "E325",

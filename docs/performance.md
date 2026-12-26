@@ -54,6 +54,18 @@ A prefab that moves as a whole is already one group for the CPU, so a mesh saves
 
 A level of detail that exceeds its triangle limit grows its error up to one pixel. Falling back to the finer level instead made distant assemblies eight times heavier.
 
+## Dynamic meshes
+
+The programs in `tools/benchmarks/dynamic-mesh/` draw one `DynamicMesh` with a shadow map. Run them with an `ENG_STATS` compiler, `-O3 --ticks 1500 --screenshot out.png`. Measured on 2026-12-26, laptop on battery, 960 by 540, CPU time per frame:
+
+| Case | Simulation thread | Replay on the render thread | Target |
+| --- | --- | --- | --- |
+| `still`: 1,000,000 points, no write | 0.01 ms | 0.001 ms | no work |
+| `brush`: 2,025 of 1,000,000 points | 0.32 ms | 0.24 ms | under 1 ms |
+| `deform`: all of 99,856 points | 0.42 ms | 1.10 ms | under 2 ms |
+
+`brush` compares 12 MB of points with the copy sent last, in parallel. Work after that follows the changed pages. The GPU draws the two million triangles in every pass that sees them: the mesh has no levels of detail and no culling by block.
+
 ## Pyramid
 
 Run the scripted collapse from the repository root. The harness appends [the benchmark fragment](../tools/benchmarks/pyramid.ecs.inc) to a temporary copy of the playable scene, imports the current shared libraries, and fires the existing Ball prefab three times near the base. Scene geometry, projectile properties, physics cadence and rendering settings come from the game. Keep the window focused and leave the controls alone during window runs.

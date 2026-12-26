@@ -106,9 +106,12 @@ impl Gen<'_> {
             .globals
             .iter()
             .flatten()
-            .any(|global| matches!(global.ty, Type::Buffer(_)))
+            .map(|global| global.ty)
+            .chain(self.module.field_types.iter().copied())
+            .any(|ty| matches!(ty, Type::Buffer(_)))
         {
             self.runtime("recs_buffer_grow", PVOID, &[PVOID, U32, U32, size, PCHAR]);
+            self.runtime("recs_buffer_copy", PVOID, &[PVOID, U32, size]);
         }
         self.runtime("recs_capacity", size, &[size, size, size]);
         self.runtime("recs_print", VOID, &[ppiece, size, BOOL, PCHAR, PCHAR]);
@@ -700,6 +703,7 @@ impl Gen<'_> {
         self.parallel_done = prev_done;
         self.profile_function = prev_profile;
 
+        self.mark_parallel_meshes(&body_blocks);
         // Invalidate once on the dispatcher, never concurrently per row.
         for id in &ploop.writes {
             self.invalidate_table(*id);
@@ -1192,6 +1196,13 @@ impl Gen<'_> {
                 );
             }
         }
+        if op.writes() {
+            let dirty = self.store_dirty(base);
+            if dirty != 0 {
+                self.mark_dirty(dirty.into());
+            }
+            self.mark_mesh(base);
+        }
         let buffer = self.address(base);
         let metadata = self
             .dense_buffer(base)
@@ -1359,9 +1370,9 @@ impl Gen<'_> {
         }
     }
 
-    /// Records and arrays pass by address; strings by value.
+    /// Records, arrays and buffers pass by address; strings by value.
     pub(super) fn helper_arg(&mut self, ty: Type, value: L) -> V {
-        if matches!(ty, Type::Record(_) | Type::Array(_)) {
+        if matches!(ty, Type::Record(_) | Type::Array(_) | Type::Buffer(_)) {
             self.addr(value)
         } else {
             self.load(value)
@@ -1373,6 +1384,7 @@ impl Gen<'_> {
             Type::String => "string".into(),
             Type::Record(id) => format!("r{}", id.index()),
             Type::Array(id) => format!("a{}", id.index()),
+            Type::Buffer(id) => format!("b{}", id.index()),
             _ => unreachable!("scalar helper"),
         }
     }
@@ -1448,6 +1460,27 @@ impl Gen<'_> {
                     }
                 }
             }
+            // A copy owns its elements: retaining the header duplicates them.
+            Type::Buffer(id) => {
+                let element = self.module.layouts.arrays[id.index()].element;
+                let size = self.module.layouts.get(element).size;
+                let pointer = self.ptr(c);
+                self.func(&name, VOID, &[pointer], attr::INLINE);
+                let retain = action == "retain";
+                self.define(&name, |g, [value]| {
+                    let data = g.arrow(value, "base");
+                    if !retain {
+                        let old = g.cast(g.load(data), PVOID);
+                        g.call("free", &[old]);
+                        return;
+                    }
+                    let old = g.cast(g.load(data), PVOID);
+                    let count = g.load(g.arrow(value, "count"));
+                    let copy = g.call("recs_buffer_copy", &[old, count, g.size(size)]);
+                    g.assign(data, g.cast(copy, data.t));
+                    g.assign(g.arrow(value, "capacity"), count);
+                });
+            }
             Type::Record(owner) => {
                 let pointer = self.ptr(c);
                 let members = self.module.records[owner.index()].clone();
@@ -1474,7 +1507,14 @@ impl Gen<'_> {
                 } else {
                     self.func(&name, VOID, &[pointer], attr::INLINE);
                     let action = action.to_owned();
+                    // The renderer has not seen the tables of a copy.
+                    let copied = action == "retain"
+                        && self.module.engine.and_then(|engine| engine.mesh_data) == Some(owner);
                     self.define(&name, |g, [value]| {
+                        if copied {
+                            let changes = g.arrow(value, &format!("m{}", members.end - 1));
+                            g.store(changes, g.u32(15));
+                        }
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];
                             if g.module.layouts.get(ty).owned {

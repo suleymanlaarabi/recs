@@ -45,6 +45,16 @@ impl Object {
             self.constant(m, ty, item)
         };
         match constant {
+            Constant::EmptyBuffer => Ok(unsafe {
+                let ptr = LLVMPointerTypeInContext(self.context, 0);
+                let mut fields = [ptr, self.int(32), self.int(32)];
+                LLVMConstNull(LLVMStructTypeInContext(
+                    self.context,
+                    fields.as_mut_ptr(),
+                    3,
+                    0,
+                ))
+            }),
             Constant::Entity(id) => Ok(self.number(64, m.world.location(*id).handle())),
             Constant::Record { owner, fields } => {
                 let mut values = m.records[owner.index()]

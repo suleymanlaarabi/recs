@@ -729,6 +729,30 @@ impl Gen<'_> {
                 ];
                 self.call("eng_add_avatar", &args);
             }
+            "__engine_dynamic" => {
+                if !module.engine_dynamic {
+                    return;
+                }
+                let ty = self.named("eng_bloom");
+                let bloom = if module.engine_effects & Engine::BLOOM != 0 {
+                    let color = call.component(self, 4, 0, "eng_color", 3);
+                    let intensity = call.scalar(self, 4, 1);
+                    self.literal(ty, &[Init::V(color), Init::V(intensity)])
+                } else {
+                    self.literal(ty, &[])
+                };
+                let data = self.addr(call.args[6].0);
+                let args = [
+                    call.value(self, 0),
+                    call.world_pose(self, 1),
+                    call.record(self, 2, "eng_color", 3),
+                    call.value(self, 3),
+                    bloom,
+                    call.value(self, 5),
+                    self.cast(data, PVOID),
+                ];
+                self.call("eng_add_dynamic", &args);
+            }
             "__engine_animate" => {
                 if module.avatar_models.is_empty() {
                     return;

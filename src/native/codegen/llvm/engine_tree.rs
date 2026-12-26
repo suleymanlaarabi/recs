@@ -117,6 +117,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                 || has(engine.water)
                 || has(engine.trail)
                 || has(engine.avatar)
+                || has(engine.mesh_data)
                 || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table]))
             {
                 continue;
@@ -207,6 +208,7 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
                     engine.water,
                     engine.trail,
                     engine.avatar,
+                    engine.mesh_data,
                 ]
                 .into_iter()
                 .flatten()

@@ -95,6 +95,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_trail",
         "__engine_avatar",
         "__engine_animate",
+        "__engine_dynamic",
         "__engine_mesh",
         "__engine_text",
         "__engine_parent",

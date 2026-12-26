@@ -224,6 +224,13 @@ static void eng_replay_surfaces(const eng_stream *stream)
             at += ENG_POSED(eng_avatar_op);
             break;
         }
+        case ENG_OP_DYNAMIC: {
+            const eng_dynamic_op *op = (const void *)at;
+            if (eng_scene.dynamic)
+                eng_place_dynamic(op->id, eng_replay_pose(op->id, 1, &op->pose), op->color, op->layers, op->bloom, op->casts);
+            at += ENG_POSED(eng_dynamic_op);
+            break;
+        }
         default: {
             const eng_animate_op *op = (const void *)at;
             if (eng_scene.model_count)
@@ -301,9 +308,11 @@ static void eng_replay(eng_packet *packet)
     eng_stats.propagate += recs_now() - stats_begin;
 #endif
     if (ENG_ANCHORS) eng_bind_anchors();
+    if (eng_scene.dynamic) eng_replay_shapes(&packet->sections[ENG_SHAPES]);
     if (eng_section_due(packet, ENG_SURFACES, 256)) {
         eng_reset_surfaces();
         eng_replay_surfaces(&eng_kept[ENG_SURFACES]);
+        if (eng_scene.dynamic) eng_sweep_dynamics();
     }
     if (packet->replaced & (1u << ENG_MESHES)) {
         eng_begin_meshes();
@@ -337,6 +346,7 @@ static void eng_replay(eng_packet *packet)
 ENG_API void eng_present(void)
 {
     eng_packet *packet = eng_recording;
+    if (eng_scene.dynamic && (packet->replaced & (1u << ENG_SURFACES))) eng_sweep_mesh_sources();
     const size_t targets = eng_window_count + eng_canvas_count;
 #if ENG_UI
     for (size_t i = 0; i < eng_canvas_count; ++i)

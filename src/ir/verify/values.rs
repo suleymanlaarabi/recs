@@ -68,7 +68,10 @@ impl Verify<'_, '_> {
                             *checked
                                 && index.ty == crate::ir::U32
                                 && value.ty == array.element
-                                && matches!(base.operation, Operation::Global(_))
+                                && matches!(
+                                    base.operation,
+                                    Operation::Global(_) | Operation::Field(..)
+                                )
                                 && value.place == base.place,
                             "buffer index types",
                         );
@@ -103,8 +106,11 @@ impl Verify<'_, '_> {
                     BufferOp::CheckedEnd | BufferOp::Reserve | BufferOp::Truncate => Some(U32),
                 };
                 let actual = argument.map(|id| input(id).map(|arg| arg.ty)).transpose()?;
-                matches!(base.operation, Operation::Global(_))
-                    && matches!(base.place, Place::Addressable { mutable: true, .. })
+                matches!(base.operation, Operation::Global(_) | Operation::Field(..))
+                    && match base.place {
+                        Place::Addressable { mutable, .. } => mutable || !op.writes(),
+                        _ => false,
+                    }
                     && expected == actual
                     && value.ty == if op.writes() { Type::Unit } else { U32 }
             }

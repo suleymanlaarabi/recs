@@ -161,21 +161,28 @@ impl Checker<'_, '_> {
             let span = value.span;
             let mut cur = id;
             let mut indexed_buffer = false;
+            let mut own_element = false;
             loop {
                 match self.hir.values[cur.index()].operation {
                     Operation::Field(base, _) => cur = base,
-                    Operation::Index { base, .. } => {
+                    Operation::Index { base, index, .. } => {
                         if matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
                             indexed_buffer = true;
+                            own_element = matches!(self.hir.values[index.index()].operation,
+                                Operation::Local(local) if Some(local) == self.parallel_index);
                         }
                         cur = base;
                     }
                     Operation::Local(local) => {
-                        if local.index() < self.parallel_local_floor {
+                        if local.index() < self.parallel_local_floor && !own_element {
                             self.error(
                                 "E315",
                                 span,
-                                "cannot mutate an outer local variable inside a parallel for loop",
+                                if indexed_buffer {
+                                    "a parallel for loop writes a component buffer only at its own index"
+                                } else {
+                                    "cannot mutate an outer local variable inside a parallel for loop"
+                                },
                             );
                         }
                         break;
@@ -710,6 +717,9 @@ impl Checker<'_, '_> {
                     if operand == Type::Unit {
                         self.error("E305", span, "unit has no equality operation");
                     }
+                    if self.hir.owns_buffer(operand) {
+                        self.error("E305", span, "a value that owns a buffer has no equality operation");
+                    }
                     Type::Bool
                 }
                 Binary::BitAnd | Binary::BitOr | Binary::BitXor | Binary::Shl | Binary::Shr => {
@@ -858,11 +868,11 @@ impl Checker<'_, '_> {
         if !matches!(place, Place::Addressable { alias: true, .. }) {
             return arg;
         }
-        if self.owns_string(ty) {
+        if self.owns_storage(ty) {
             self.error(
                 "E306",
                 span,
-                "use copy to pass or store a value that owns a string",
+                "use copy to pass or store a value that owns a string or a buffer",
             );
         }
         let operands = self.operands([arg]);
@@ -874,14 +884,14 @@ impl Checker<'_, '_> {
         )
     }
 
-    pub(super) fn owns_string(&self, ty: Type) -> bool {
+    pub(super) fn owns_storage(&self, ty: Type) -> bool {
         match ty {
-            Type::String => true,
-            Type::Array(id) => self.owns_string(self.hir.arrays[id.index()].element),
+            Type::String | Type::Buffer(_) => true,
+            Type::Array(id) => self.owns_storage(self.hir.arrays[id.index()].element),
             Type::Record(owner) => self.hir.declarations[owner.index()]
                 .fields
                 .clone()
-                .any(|field| self.owns_string(self.hir.fields[field as usize].ty)),
+                .any(|field| self.owns_storage(self.hir.fields[field as usize].ty)),
             _ => false,
         }
     }
@@ -1470,7 +1480,7 @@ impl Checker<'_, '_> {
                 Place::Addressable {
                     mutable,
                     alias: true,
-                } if !matches!(ty, Type::Record(_) | Type::Array(_)) => Place::Addressable {
+                } if !matches!(ty, Type::Record(_) | Type::Array(_) | Type::Buffer(_)) => Place::Addressable {
                     mutable,
                     alias: false,
                 },
@@ -1683,6 +1693,10 @@ impl Checker<'_, '_> {
         use ir::BufferOp;
         let base = self.expression(base, None);
         let Type::Buffer(shape) = self.get(base).ty else {
+            let span = self.get(base).span;
+            if self.get(base).ty != Type::Error {
+                self.error("E308", field.span, "only a buffer has this method");
+            }
             return self.bad(span);
         };
         let (op, argument_type) = match self.spelling(field) {
@@ -1696,6 +1710,9 @@ impl Checker<'_, '_> {
                 return self.bad(span);
             }
         };
+        if op.writes() && !matches!(self.get(base).place, Place::Addressable { mutable: true, .. }) {
+            self.error("E306", self.get(base).span, "expected a mutable place");
+        }
         if self.parallel_depth > 0 && op.writes() {
             self.error(
                 "E315",
@@ -1768,6 +1785,14 @@ impl Checker<'_, '_> {
                         self.hir.declarations[id.index()].result,
                         Some(Type::Buffer(_))
                     ) =>
+            {
+                return self.buffer_call(span, base, field, args);
+            }
+            Expr::Member { base, field }
+                if matches!(
+                    self.spelling(field),
+                    "push" | "clear" | "truncate" | "reserve" | "checked_end"
+                ) && matches!(self.ast.expression(base).kind, Expr::Member { .. }) =>
             {
                 return self.buffer_call(span, base, field, args);
             }

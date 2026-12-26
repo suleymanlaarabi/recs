@@ -8,6 +8,102 @@ pub(super) struct Loop {
 }
 
 impl Checker<'_, '_> {
+    /// Iterations may run together. One that writes a component buffer must be
+    /// the only one to touch the element, so every use of a written buffer
+    /// names the loop index itself.
+    fn check_component_buffers(&mut self, index: LocalId, first: usize) {
+        use crate::syntax::ast::Unary;
+        let values = &self.hir.values[first..];
+        // The buffers written by the body, by the local that holds the component.
+        let buffer = |mut id: ValueId| {
+            let mut found = None;
+            let mut fields = Vec::new();
+            loop {
+                match self.hir.values[id.index()].operation {
+                    Operation::Field(base, field) => {
+                        fields.push(field);
+                        id = base;
+                    }
+                    Operation::Index { base, .. } => {
+                        if matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
+                            fields.clear();
+                            found = Some(base);
+                        }
+                        id = base;
+                    }
+                    Operation::Local(local) => return found.map(|_| (local, fields)),
+                    _ => return None,
+                }
+            }
+        };
+        let mut written = std::collections::HashSet::new();
+        for flow in &self.hir.flows {
+            if let Flow::Assign { target, .. } = flow.kind
+                && target.index() >= first
+            {
+                written.extend(buffer(target));
+            }
+        }
+        for value in values {
+            if let Operation::Unary(Unary::BorrowMut, target) = value.operation {
+                written.extend(buffer(target));
+            }
+        }
+        if written.is_empty() {
+            return;
+        }
+        let mut wrong = Vec::new();
+        let mut used = std::collections::HashSet::new();
+        for (at, value) in values.iter().enumerate() {
+            let (base, own) = match value.operation {
+                Operation::Index {
+                    base, index: at, ..
+                } => (
+                    base,
+                    matches!(self.hir.values[at.index()].operation, Operation::Local(l) if l == index),
+                ),
+                Operation::Buffer { base, .. } => (base, true),
+                Operation::Field(base, _) => {
+                    // A path that goes on is judged at its end.
+                    used.insert(base);
+                    continue;
+                }
+                _ => continue,
+            };
+            used.insert(base);
+            if own || !matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut root = base;
+            while let Operation::Field(parent, field) = self.hir.values[root.index()].operation {
+                path.push(field);
+                root = parent;
+            }
+            if let Operation::Local(local) = self.hir.values[root.index()].operation
+                && written.contains(&(local, path))
+            {
+                wrong.push(self.hir.values[first + at].span);
+            }
+        }
+        // The whole component must not reach a function or another place.
+        for (at, value) in values.iter().enumerate() {
+            if let Operation::Local(local) = value.operation
+                && !used.contains(&ValueId((first + at) as u32))
+                && written.iter().any(|(root, _)| *root == local)
+            {
+                wrong.push(value.span);
+            }
+        }
+        for span in wrong {
+            self.error(
+                "E315",
+                span,
+                "a component buffer written by a parallel for loop is used only at the loop index",
+            );
+        }
+    }
+
     pub(super) fn flow(&mut self, span: Span, kind: Flow) -> FlowId {
         let id = FlowId(self.hir.flows.len() as u32);
         self.hir.flows.push(Node { span, kind });
@@ -692,6 +788,8 @@ impl Checker<'_, '_> {
                 let old_floor = self.parallel_local_floor;
                 self.parallel_local_floor = self.hir.locals.len();
                 self.parallel_depth += 1;
+                self.parallel_index = Some(index_local);
+                let first_value = self.hir.values.len();
                 self.loops.push(Loop {
                     next: body_leave,
                     exit: body_leave,
@@ -701,6 +799,7 @@ impl Checker<'_, '_> {
                 self.block(body, body_start, body_leave);
                 self.loops.pop();
                 self.parallel_depth -= 1;
+                self.check_component_buffers(index_local, first_value);
                 self.parallel_local_floor = old_floor;
                 self.scope.leave();
                 Flow::ParallelFor {

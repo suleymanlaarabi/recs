@@ -323,6 +323,7 @@ impl Object {
                     let mut raw = match ty {
                         Type::Unit | Type::Bool | Type::Enum(_) => self.int(8),
                         Type::String => string,
+                        Type::Buffer(_) => record(&mut [ptr, self.int(32), self.int(32)]),
                         Type::Duration | Type::Entity => self.int(64),
                         Type::AudioClip | Type::AvatarModel | Type::AnimationClip => self.int(32),
                         Type::Int { bits, .. } => self.int(bits.into()),

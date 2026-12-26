@@ -653,8 +653,19 @@ impl Pass<'_> {
     }
 
     pub(super) fn is_buffer_access(&self, access: AccessId) -> bool {
-        matches!(self.out.accesses[access.index()].root, AccessRoot::Global(id)
-            if matches!(self.hir.declarations[id.index()].result, Some(Type::Buffer(_))))
+        let path = &self.out.accesses[access.index()];
+        let mut ty = match path.root {
+            AccessRoot::Global(id) => self.hir.declarations[id.index()].result,
+            AccessRoot::Data { data, .. } => Some(Type::Record(data)),
+            _ => None,
+        };
+        if let Some(field) = path.fields.iter().next_back() {
+            ty = match ty {
+                Some(Type::Buffer(_)) => ty,
+                _ => Some(self.hir.fields[field.index()].ty),
+            };
+        }
+        ty.is_some_and(|ty| self.hir.owns_buffer(ty))
     }
 
     pub(super) fn path(&mut self, id: ValueId) -> Option<AccessId> {
@@ -674,7 +685,8 @@ impl Pass<'_> {
                 }
                 Operation::Index { base, .. } => {
                     // Unknown buffer indices can alias, but distinct fields cannot.
-                    if !matches!(self.hir.values[base.index()].ty, Type::Buffer(_)) {
+                    // The path of a component stops at its buffer.
+                    if !self.hir.global_buffer(base) {
                         first = None;
                         fields.clear();
                     }

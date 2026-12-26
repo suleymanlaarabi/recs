@@ -327,7 +327,15 @@ fn plan(
                     continue;
                 }
             };
-            if [engine.water, engine.trail, engine.particles, engine.avatar].contains(&Some(id)) {
+            if [
+                engine.water,
+                engine.trail,
+                engine.particles,
+                engine.avatar,
+                engine.mesh_data,
+            ]
+            .contains(&Some(id))
+            {
                 return None;
             }
             let role = engine.resources.contains_key(&id);

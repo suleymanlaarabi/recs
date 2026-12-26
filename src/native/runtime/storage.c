@@ -46,6 +46,18 @@ RECS_API __attribute__((cold, noinline)) void *recs_grow_aligned(
     return storage;
 }
 
+// The elements of a copied buffer, with a capacity of `count`.
+RECS_API void *recs_buffer_copy(const void *base, uint32_t count, size_t stride)
+{
+    if (!count)
+        return NULL;
+    const size_t bytes = (size_t)count * stride;
+    void *copy = stride >= 32 && (stride & 31) == 0
+        ? recs_grow_aligned(NULL, NULL, 0, bytes, 32, "buffer copy")
+        : recs_grow(NULL, NULL, 0, bytes, "buffer copy");
+    return memcpy(copy, base, bytes);
+}
+
 RECS_API __attribute__((cold, noinline)) void *recs_buffer_grow(
     void *base, uint32_t previous, uint32_t capacity, size_t stride, const char *site)
 {

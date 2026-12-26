@@ -436,6 +436,8 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         symbols: vec![None; ast.symbol_count()],
         members: HashMap::default(),
         pending_defaults: Vec::new(),
+        buffer_fields: Vec::new(),
+        parallel_index: None,
         projection_exprs: Vec::new(),
         projection_names: HashMap::default(),
         projection_stack: Vec::new(),
@@ -834,6 +836,8 @@ checker! {
     symbols: Vec<Option<DeclId>>,
     members: HashMap<(DeclId, Symbol), u32>,
     pending_defaults: Vec<(FieldId, ExprId)>,
+    buffer_fields: Vec<FieldId>,
+    parallel_index: Option<LocalId>,
     projection_exprs: Vec<Option<ExprId>>,
     projection_names: HashMap<DeclId, Vec<Name>>,
     projection_stack: Vec<FieldId>,
@@ -1007,7 +1011,7 @@ impl Checker<'_, '_> {
             self.error(
                 "E304",
                 ty.span,
-                "Buffer is only allowed on a mutable global",
+                "Buffer is only allowed on a mutable global or a struct field",
             );
             return Type::Error;
         }
@@ -1149,8 +1153,8 @@ impl Checker<'_, '_> {
         if element == Type::Error {
             return Type::Error;
         }
-        if self.owns_string(element) {
-            self.error("E347", span, "array elements cannot own strings");
+        if self.owns_storage(element) {
+            self.error("E347", span, "array and buffer elements cannot own a string or a buffer");
             return Type::Error;
         }
         let key = ArrayType {
@@ -1289,6 +1293,7 @@ impl Checker<'_, '_> {
                         "ParticleEmitter" => engine.particles = Some(id),
                         "Trail" => engine.trail = Some(id),
                         "Avatar" => engine.avatar = Some(id),
+                        "MeshData" => engine.mesh_data = Some(id),
                         "SpotLight" => engine.spot_light = Some(id),
                         "Bloom" => engine.bloom = Some(id),
                         "NoShadowCast" => engine.no_shadow_cast = Some(id),
@@ -1326,7 +1331,7 @@ impl Checker<'_, '_> {
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" => {
+                        "Water" | "Trail" | "ParticleEmitter" | "Avatar" | "Animator" | "MeshData" => {
                             Engine::SURFACES_DIRTY
                         },
                         "DirectionalLight" | "PointLight" | "SpotLight" => 4,
@@ -1432,8 +1437,18 @@ impl Checker<'_, '_> {
                 | Decl::Relation { fields, .. }
                 | Decl::Event { fields, .. } => {
                     for field in ast.fields(fields) {
-                        let ty = self.type_ref(field.ty, false);
+                        // A buffer belongs to its component and starts empty.
+                        let ty = if field.ty.buffer && matches!(node.kind, Decl::Struct { .. }) {
+                            let element = self.value_type_ref(field.ty, false);
+                            self.buffer_type(field.ty.span, element)
+                        } else {
+                            self.type_ref(field.ty, false)
+                        };
                         let fid = self.field(id, field.name, ty);
+                        if matches!(ty, Type::Buffer(_)) {
+                            self.hir.fields[fid.index()].has_default = true;
+                            self.buffer_fields.push(fid);
+                        }
                         if let Some(expr) = field.default {
                             self.pending_defaults.push((fid, expr));
                             self.hir.fields[fid.index()].has_default = true;

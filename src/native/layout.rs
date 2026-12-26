@@ -31,7 +31,7 @@ impl Layout {
             Type::Buffer(_) => Self {
                 size: 16,
                 align: 8,
-                owned: false,
+                owned: true,
             },
             Type::Unit | Type::Bool | Type::Enum(_) => Self::plain(1),
             Type::AudioClip | Type::AvatarModel | Type::AnimationClip => Self::plain(4),

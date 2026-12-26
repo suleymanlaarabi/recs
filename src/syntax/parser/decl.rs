@@ -284,7 +284,14 @@ impl<T: TokenStream> Parser<'_, T> {
                 let default = if matches!(context, FieldContext::Fields | FieldContext::Prefab)
                     && p.eat(Kind::Equal)
                 {
-                    Some(p.expr()?)
+                    // A buffer has no other default than `[]`.
+                    if ty.buffer {
+                        p.require(Kind::LBracket, "a buffer field starts empty: write = []")?;
+                        p.require(Kind::RBracket, "a buffer field starts empty: write = []")?;
+                        None
+                    } else {
+                        Some(p.expr()?)
+                    }
                 } else {
                     None
                 };

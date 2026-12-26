@@ -325,6 +325,12 @@ pub fn engine(name: &str) -> Option<&'static str> {
         "Avatar" => {
             "Draws a character exported by mz2, standing on its origin and facing local +Z. `model` is the path of a `.rchar` file relative to this source."
         }
+        "DynamicMesh" => {
+            "A mesh whose points and faces the program writes in `MeshData`, at any time. The engine finds what changed and sends only that."
+        }
+        "MeshData" => {
+            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move."
+        }
         "Animator" => {
             "Plays an `.ranim` motion on an `Avatar`. Changing `clip` blends from the previous motion over `fade` seconds. `offset` starts the motion later, which keeps a crowd from moving in step."
         }

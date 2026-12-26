@@ -353,9 +353,7 @@ impl Pass<'_> {
         loop {
             match self.hir.values[place.index()].operation {
                 Operation::Field(parent, _) => place = parent,
-                Operation::Index { base: parent, .. }
-                    if !matches!(self.hir.values[parent.index()].ty, Type::Buffer(_)) =>
-                {
+                Operation::Index { base: parent, .. } if !self.hir.global_buffer(parent) => {
                     return Some(base);
                 }
                 _ => break,

@@ -1,0 +1,31 @@
+// Every one of 99,856 points moves on every tick.
+use engine;
+window : Window { size: {960, 540} clear: #202428 Camera3d { position: {0, 9, 14} look_at: {0, 0, 0} } }
+DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true }
+clay : DynamicMesh { color: #d8a080 }
+const N: u32 = 316;
+fn sheet(m: &mut MeshData) {
+    m.points.reserve(N * N);
+    m.faces.reserve((N - 1) * (N - 1) * 2);
+    mut z: u32 = 0;
+    while z < N {
+        mut x: u32 = 0;
+        while x < N {
+            m.points.push(Vec3 {(x as f32 / N as f32 - 0.5) * 12, 0, (z as f32 / N as f32 - 0.5) * 12});
+            if x > 0 && z > 0 {
+                let i = z * N + x;
+                m.faces.push([i, i - N, i - N - 1]);
+                m.faces.push([i, i - N - 1, i - 1]);
+            }
+            x += 1;
+        }
+        z += 1;
+    }
+}
+system build in Startup { if let &mut m = clay[MeshData] { sheet(&mut m); } }
+system wave {
+    let t = time.elapsed as f32;
+    if let &mut m = clay[MeshData] {
+        parallel for i in 0..m.points.count { m.points[i].y = 0.4 * sin(m.points[i].x * 3 + t * 4) * cos(m.points[i].z * 2 + t); }
+    }
+}

@@ -73,6 +73,16 @@ prefab Mesh3d : Spatial {
     expose Color as color
 }
 
+// A mesh that the program writes. `points` and `faces` make the shape: a face
+// names three points, counterclockwise from outside. `colors` and `normals`
+// hold one value per point, or nothing.
+struct MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Color>, normals: Buffer<Vec3>,
+                __changes: u32 = 15)
+
+prefab DynamicMesh : Mesh3d {
+    MeshData: {}
+}
+
 prefab Cube : Mesh3d {
     BoxMesh
 }
@@ -132,6 +142,7 @@ fn __engine_water(id: entity, transform: &Transform3d, water: &Water, layers: u6
 fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleEmitter, layers: u64) {}
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_avatar(id: entity, transform: &Transform3d, avatar: &Avatar, layers: u64, casts: bool) {}
+fn __engine_dynamic(id: entity, transform: &Transform3d, color: &Color, layers: u64, bloom: &Bloom, casts: bool, data: &MeshData) {}
 fn __engine_animate(id: entity, animator: &Animator) {}
 fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u16, bloom: &Bloom, casts: bool) {}
 
@@ -149,6 +160,8 @@ query __engine_particles_rows(id: entity, transform: Transform3d, particles: Par
 query __engine_trail_rows(id: entity, transform: Transform3d, trail: Trail, layers: ?RenderLayers)
 query __engine_avatar_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, !NoShadowCast)
 query __engine_avatar_uncast_rows(id: entity, transform: Transform3d, avatar: Avatar, animator: ?Animator, layers: ?RenderLayers, NoShadowCast)
+query __engine_dynamic_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_dynamic_uncast_rows(id: entity, transform: Transform3d, data: MeshData, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_windows(id: entity, window: Window)
 query __engine_running(id: entity, KeepAlive)
 query __engine_boxmesh_rows(id: entity, transform: Transform3d, BoxMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
@@ -214,6 +227,24 @@ system __engine_surfaces in __engine_frame {
         if let source = layers { mask = source.mask; }
         __engine_avatar(id, &transform, &avatar, mask, false);
         if let source = animator { __engine_animate(id, &source); }
+    }
+    for id, transform, data, color, layers, bloom in __engine_dynamic_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_dynamic(id, &transform, &tint, mask, &glow, true, &data);
+    }
+    for id, transform, data, color, layers, bloom in __engine_dynamic_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_dynamic(id, &transform, &tint, mask, &glow, false, &data);
     }
 }
 

@@ -10,7 +10,7 @@ An AI agent describes a shape in a few lines, assembles shapes, and gets a fast 
 
 Rules that shape everything:
 
-1. **Meshes exist only at compile time.** The runtime never builds, edits or uploads a mesh during a frame.
+1. **A `mesh` exists only at compile time.** The runtime never builds, edits or uploads one during a frame. Meshes that a program writes are another feature: [dynamic-meshes.md](docs/dynamic-meshes.md).
 2. **A mesh body is written like a scene**: same properties, `for`, `if` and const parameters as a `prefab`.
 3. **What moves is an entity. What does not move is a part of a mesh.**
 4. **The author describes the shape, the compiler picks the triangles.**

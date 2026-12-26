@@ -140,6 +140,7 @@ impl<'a> Printer<'a> {
             .ast
             .fields(fields)
             .iter()
+            .filter(|field| !self.text(field.name).starts_with("__"))
             .map(|field| {
                 let name = self.text(field.name);
                 let value = self.value(field.ty, &format!("{path}.{name}"), depth + 1);

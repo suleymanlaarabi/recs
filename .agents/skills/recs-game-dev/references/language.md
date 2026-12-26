@@ -16,7 +16,7 @@ const SPECS: [f32; Mode] = [0, 4, 7];             // enum-indexed array (no boun
 const RING: [Vec3; 8] = [for i in 0..8 { Vec3 {sin(i as f32 * 45deg), 0, cos(i as f32 * 45deg)} }];
 ```
 
-- Types: `bool i8..i64 u8..u64 f32 f64 f32x4 f32x8 string duration entity`, enums, `[T; N]`, `[T; Enum]`, `Buffer<T>` (mutable global only), structs. Literals: `0u32`, `1.5`, `16ms`, `2s`, `30deg` (`f32` radians), `#ff8040` (`Color`), `#00000080` (`UiPaint`).
+- Types: `bool i8..i64 u8..u64 f32 f64 f32x4 f32x8 string duration entity`, enums, `[T; N]`, `[T; Enum]`, `Buffer<T>` (mutable global or struct field), structs. Literals: `0u32`, `1.5`, `16ms`, `2s`, `30deg` (`f32` radians), `#ff8040` (`Color`), `#00000080` (`UiPaint`).
 - Untyped literals are `i32`/`f64`. No implicit numeric conversions: annotate `mut t: f32 = 0;`, compare counts with `0u32`, cast with checked `x as f32`.
 - Bitwise operators (integers only): `~ & | ^ << >>` and `&= |= ^= <<= >>=` (higher precedence than comparisons, so `mask & bit != 0` needs no parens; shift count `< 0` or `>= bits` traps with `N101`; `>>` is arithmetic on signed, logical on unsigned). Bit counts: `trailing_zeros(x)`, `leading_zeros(x)`, `count_ones(x) -> u32`.
 - SIMD (`x86-64-v3` AVX2 + FMA, 16B/32B aligned): `f32x4(x)` / `f32x8(x)` splat or 4/8-arg constructors, unary `-`, element-wise `+ - * /` (`+= -= *= /=`), `== !=`, lane indexing `v[i]` (read/write, `N111` on dynamic OOB), and lane-wise `fma(a, b, c)`, `select(cond, yes, no)` (`yes` where `cond > 0`), `min`, `max`, `clamp`, `abs`, `sqrt`, `floor`, `fract`.

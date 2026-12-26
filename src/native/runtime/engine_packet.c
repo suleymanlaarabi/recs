@@ -14,10 +14,10 @@
 
 typedef struct { char *data; size_t count, capacity; } eng_stream;
 
-// The tree, styles and UI hold changes. Every other section replaces its
+// The tree, styles, UI and shapes of dynamic meshes hold changes. Every other section replaces its
 // predecessor. Mesh rows are placed once, the last three are kept: a pose that
 // moves in the renderer replays them without the simulation.
-enum { ENG_TREE, ENG_STYLES, ENG_OVERLAY, ENG_MESHES, ENG_SURFACES, ENG_LAMPS, ENG_VIEWS, ENG_SECTIONS };
+enum { ENG_TREE, ENG_STYLES, ENG_OVERLAY, ENG_MESHES, ENG_SURFACES, ENG_LAMPS, ENG_VIEWS, ENG_SHAPES, ENG_SECTIONS };
 
 typedef struct {
     uint64_t id, refresh;
@@ -44,7 +44,8 @@ enum {
     ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
     ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
-    ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_AVATAR, ENG_OP_ANIMATE,
+    ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC,
+    ENG_OP_PAGES,
     ENG_OP_LIGHT, ENG_OP_LOCAL_LIGHT,
     ENG_OP_VIEW, ENG_OP_DISPLAY,
 };
@@ -356,8 +357,15 @@ static void eng_submit_packet(void)
     eng_pending = true;
     sem_post(&eng_ready);
     eng_recording = eng_recording == eng_packets ? eng_packets + 1 : eng_packets;
+    const size_t shapes_used = eng_recording->sections[ENG_SHAPES].count;
     for (unsigned i = 0; i < ENG_SECTIONS; ++i) eng_recording->sections[i].count = 0;
     eng_recording->replaced = 0;
+    // Points of a large mesh cross once: do not keep room for them.
+    eng_stream *shapes = &eng_recording->sections[ENG_SHAPES];
+    if (shapes->capacity > (1u << 22) && shapes_used < shapes->capacity / 4) {
+        free(shapes->data);
+        *shapes = (eng_stream){0};
+    }
     eng_recording->quads = 0;
     eng_recording->sampled = false;
 }

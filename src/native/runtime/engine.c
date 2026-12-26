@@ -1616,9 +1616,8 @@ static eng_item *eng_styled_item(uint64_t id)
 }
 
 // Interpolate in linear light, directly into the row.
-static void eng_style_tween(uint64_t id, eng_color from, eng_color to, double progress)
+static void eng_tween_item(eng_item *item, eng_color from, eng_color to, double progress)
 {
-    eng_item *item = eng_styled_item(id);
     if (!item) return;
     const float t = (float)progress;
     const float r = eng_linear(from.r), g = eng_linear(from.g), b = eng_linear(from.b);
@@ -1626,8 +1625,19 @@ static void eng_style_tween(uint64_t id, eng_color from, eng_color to, double pr
     item->color_ba = eng_half(b + (eng_linear(to.b) - b) * t) | UINT32_C(0x3c00) << 16;
 }
 
+static eng_item *eng_style_dynamic(uint64_t id);
+
+static void eng_style_tween(uint64_t id, eng_color from, eng_color to, double progress)
+{
+    eng_tween_item(eng_styled_item(id), from, to, progress);
+    eng_tween_item(eng_style_dynamic(id), from, to, progress);
+}
+
 static void eng_style_color(uint64_t id, eng_color color)
 {
+    eng_item *shape = eng_style_dynamic(id);
+    if (shape)
+        eng_item_color(shape, color);
     eng_item *item = eng_styled_item(id);
     if (item)
         eng_item_color(item, color);
@@ -1641,6 +1651,9 @@ static void eng_style_bloom(uint64_t id, eng_bloom bloom)
     eng_item *item = eng_styled_item(id);
     for (uint32_t i = 0; item && i < eng_refs[(uint32_t)id].count; ++i)
         eng_item_bloom(&item[i], bloom);
+    item = eng_style_dynamic(id);
+    if (item)
+        eng_item_bloom(item, bloom);
 #else
     (void)id; (void)bloom;
 #endif
@@ -3418,6 +3431,10 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         }
         gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
         eng_draw_view(visibility, features, !mirrored);
+        if (eng_scene.dynamic) {
+            const eng_frustum frustum = eng_view_frustum(view);
+            eng_draw_dynamics(&frustum, features, view->rect.layers, false);
+        }
         eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
         eng_draw_panels(view,false);
         gpu_end_pass();
@@ -3476,6 +3493,7 @@ static void eng_release_device(void)
     gpu_retire(&eng_shapes_gpu);
     gpu_retire(&eng_clocks_gpu);
     eng_release_avatars();
+    eng_release_dynamics();
     gpu_release_mirror(&eng_item_mirror);
     gpu_release_mirror(&eng_anchor_mirror);
     gpu_release_mirror(&eng_row_glides.mirror);
@@ -3557,6 +3575,7 @@ static void eng_render_frame(void)
     if (!eng_vertices_gpu.buffer)
         eng_upload_static();
     if (eng_scene.model_count) eng_begin_avatars();
+    if (eng_scene.dynamic) eng_begin_dynamics();
     if (ENG_ANCHORS) {
     if (eng_anchor_items)
         eng_anchor_gpu = gpu_sync(&eng_anchor_mirror, eng_anchor_items, eng_scene.route_count, sizeof(eng_item));
@@ -3705,6 +3724,7 @@ ENG_API void eng_shutdown(void)
     }
     eng_release_device();
     eng_free_avatars();
+    eng_free_dynamics();
     while (eng_target_count) eng_release_target(&eng_targets[--eng_target_count]);
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);

@@ -143,6 +143,26 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn lower_defaults(&mut self) {
+        for field in std::mem::take(&mut self.buffer_fields) {
+            let crate::ir::Field { ty, span, .. } = self.hir.fields[field.index()];
+            let Type::Buffer(shape) = ty else {
+                unreachable!()
+            };
+            if !self.plain_buffer_element(self.hir.arrays[shape.index()].element) {
+                self.error(
+                    "E304",
+                    span,
+                    "buffer elements must have a fixed layout without owned values",
+                );
+            }
+            let empty = self.value(
+                span,
+                ty,
+                Place::Owned,
+                Operation::Literal(Constant::EmptyBuffer),
+            );
+            self.hir.fields[field.index()].default = Some(empty);
+        }
         for (field, expression) in std::mem::take(&mut self.pending_defaults) {
             let value = self.owned(expression, Some(self.hir.fields[field.index()].ty), true);
             self.hir.fields[field.index()].default = Some(value);

@@ -169,6 +169,7 @@ impl Gen<'_> {
                 ("anchors", BOOL),
                 ("scene_index", BOOL),
                 ("painted", BOOL),
+                ("dynamic", BOOL),
                 ("ui", U32),
                 ("glyphs", PVOID),
                 ("glyph_count", U32),
@@ -629,6 +630,11 @@ impl Gen<'_> {
                 vec![U64, pose, U64, color, F32, F32, F32, F32, BOOL],
             ),
             ("eng_add_avatar", VOID, vec![U64, pose, U64, U32, BOOL]),
+            (
+                "eng_add_dynamic",
+                VOID,
+                vec![U64, pose, color, U64, bloom, BOOL, PVOID],
+            ),
             ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
             (
@@ -794,6 +800,7 @@ impl Gen<'_> {
             ("shapes", address(self, "eng_shapes")),
             ("mesh_count", self.u32(meshes.count as u64)),
             ("painted", self.bool(meshes.painted)),
+            ("dynamic", self.bool(self.module.engine_dynamic)),
             ("vertex_bytes", self.u32(meshes.vertex_bytes as u64)),
             ("index_bytes", self.u32(meshes.index_bytes as u64)),
             ("anchor_slots", address(self, "eng_anchors")),
@@ -1037,7 +1044,7 @@ impl Gen<'_> {
             if Some(*id) == engine.visible {
                 return Engine::TREE;
             }
-            engine.resources.get(id).copied().unwrap_or(0)
+            self.render_mask(*id)
         };
         let flags = match &command.action {
             Action::Spawn { table, pairs, .. } => {
@@ -1076,6 +1083,88 @@ impl Gen<'_> {
         }
     }
 
+    /// The passes that read a component.
+    fn render_mask(&self, id: DeclId) -> u16 {
+        let engine = self.module.engine.unwrap();
+        let mask = engine.resources.get(&id).copied().unwrap_or(0);
+        // Dynamic meshes are drawn with the surfaces and share these.
+        let style = [engine.color, engine.bloom, engine.no_shadow_cast];
+        if self.module.engine_dynamic && style.contains(&Some(id)) {
+            mask | Engine::SURFACES_DIRTY
+        } else {
+            mask
+        }
+    }
+
+    /// The component and table bits of a `MeshData` that a write into `place`
+    /// changes. Values outside of the world have no renderer.
+    fn mesh_tables(&self, place: PlaceId) -> Option<(PlaceId, u32)> {
+        use crate::native::low::Address;
+        let engine = self.module.engine.filter(|_| self.module.engine_dynamic)?;
+        let data = engine.mesh_data?;
+        let mut root = place;
+        let mut table = None;
+        let local = loop {
+            match self.module.places[root.0].address {
+                Address::Field(parent, field) => {
+                    table = Some(field);
+                    root = parent;
+                }
+                Address::Index(parent, _) => root = parent,
+                Address::Local(local) => break local,
+                Address::Global(_) => return None,
+            }
+        };
+        if self.module.storage[local.index()] == Storage::Value
+            || self.module.local_types[local.index()] != Type::Record(data)
+        {
+            return None;
+        }
+        // A whole value brings its own bits.
+        let table = table?.index() as u32 - self.module.records[data.index()].start;
+        (table < 4).then_some((root, 1 << table))
+    }
+
+    /// Tell the renderer which table of a `MeshData` a write into `place` changes.
+    pub(super) fn mark_mesh(&mut self, place: PlaceId) {
+        if self.parallel_done.is_some() {
+            return;
+        }
+        if let Some((root, bits)) = self.mesh_tables(place) {
+            let data = self.module.engine.unwrap().mesh_data.unwrap();
+            let base = self.address(root);
+            let (changes, _) = self.engine_member(Type::Record(data), base, 4);
+            let bits = self.u32(bits.into());
+            self.compound(Arith::Or, changes, bits);
+        }
+    }
+
+    /// Mark the meshes that the blocks of a parallel loop write.
+    pub(super) fn mark_parallel_meshes(&mut self, blocks: &[crate::native::low::BlockId]) {
+        use crate::native::low::Op;
+        let mut marked = std::collections::BTreeSet::new();
+        for block in blocks {
+            let steps = self.module.blocks[block.0].code.clone();
+            for step in &self.module.steps[steps] {
+                let place = match step.op {
+                    Op::Store(place, _) => place,
+                    Op::Borrow(out, place, _)
+                        if self.module.references[out.0] == Storage::Exclusive =>
+                    {
+                        place
+                    }
+                    _ => continue,
+                };
+                if let Some((root, bits)) = self.mesh_tables(place)
+                    && marked.insert((root.0, bits))
+                {
+                    self.mark_dirty(Engine::SURFACES_DIRTY.into());
+                    self.mark_mesh(place);
+                }
+            }
+        }
+    }
+
     /// The renderer state a store into `place` invalidates.
     pub(super) fn store_dirty(&self, place: PlaceId) -> u16 {
         use crate::native::low::Address;
@@ -1096,13 +1185,17 @@ impl Gen<'_> {
         let Type::Record(component) = self.module.local_types[local.index()] else {
             return 0;
         };
+        // A parallel loop marks its meshes before it starts.
+        if Some(component) == engine.mesh_data && self.parallel_done.is_some() {
+            return 0;
+        }
         if engine.hierarchy()
             && engine.host_work[Engine::RESTYLE].is_some()
             && (Some(component) == engine.color || Some(component) == engine.bloom)
         {
-            return Engine::STYLE;
+            return Engine::STYLE | self.render_mask(component) & Engine::SURFACES_DIRTY;
         }
-        match engine.resources.get(&component).copied().unwrap_or(0) {
+        match self.render_mask(component) {
             Engine::TREE => Engine::LOCAL,
             mask => mask,
         }
@@ -1229,7 +1322,8 @@ impl Gen<'_> {
         let surfaces = self.module.engine_effects
             & (Engine::WATER | Engine::TRAIL | Engine::PARTICLES | Engine::CANVAS)
             != 0
-            || !self.module.avatar_models.is_empty();
+            || !self.module.avatar_models.is_empty()
+            || self.module.engine_dynamic;
         let windows = self.get("eng_window_count");
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {

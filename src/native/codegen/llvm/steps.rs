@@ -263,6 +263,7 @@ impl Gen<'_> {
             if dirty != 0 {
                 self.mark_dirty(dirty.into());
             }
+            self.mark_mesh(place);
         }
     }
 
@@ -518,6 +519,7 @@ impl Gen<'_> {
         self.loan_checks(site, AccessMode::Write, None, pointer, ty, false);
         let dirty = self.store_dirty(PlaceId(id));
         self.store_value(id, target, temp, span, dirty);
+        self.mark_mesh(place);
     }
 
     fn state_test(&mut self, out: Temp, machine: DeclId, variant: u32) {
