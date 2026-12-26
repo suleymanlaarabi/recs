@@ -175,7 +175,7 @@ void main() {
 #endif
 #if RELIGHT
     ivec2 coord = ivec2(gl_FragCoord.xy);
-    uvec2 hit = texelFetch(surfaces, coord, 0).rg;
+    uvec4 hit = texelFetch(surfaces, coord, 0);
     if (hit.x == 0) discard;
     float depth = texelFetch(depths, coord, 0).r;
     gl_FragDepth = depth;
@@ -187,6 +187,10 @@ void main() {
     world_normal.xy -= clamp(-world_normal.z,0,1)*mix(vec2(-1),vec2(1),greaterThanEqual(xy,vec2(0)));
     uint base = (hit.x-1)*4;
     vec3 lit_color = vec3(unpackHalf2x16(data[base].w),unpackHalf2x16(data[base+2].w).x);
+    if (hit.z != 0) {
+        vec3 paint = unpackUnorm4x8(hit.z).rgb;
+        lit_color = mix(paint/12.92, pow((paint+0.055)/1.055, vec3(2.4)), greaterThan(paint, vec3(0.04045)));
+    }
     uvec4 glow = data[base+3];
     vec2 bi = unpackHalf2x16(glow.y);
     vec4 emission = vec4(vec3(unpackHalf2x16(glow.x),bi.x)*bi.y,bi.y);

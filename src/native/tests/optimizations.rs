@@ -97,6 +97,79 @@ system Change after Show {
 }
 
 #[test]
+fn constant_functions_compute_what_native_code_computes() {
+    let source = r#"
+struct P(x: f32, y: f32, n: i32)
+struct Q(p: P, k: u32)
+enum Kind { Low, Mid, High }
+const T: [i32; 5] = [3, 1, 4, 1, 5];
+const BASE: i32 = sum(5);
+const fn sum(n: u32) -> i32 { mut s: i32 = 0; mut i: u32 = 0; while i < n { s += T[i]; i += 1; } return s; }
+const fn fib(n: u32) -> u32 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+const fn edit(a: f32) -> Q {
+    mut q = Q {p: P {x: a, y: 2, n: 7}, k: 1};
+    let old = q;
+    q.p.x += 3;
+    q.p.n *= q.p.n;
+    q.p.y = q.p.x - q.p.y * old.p.x;
+    q.k <<= 4u32;
+    return q;
+}
+const fn swap(a: bool, b: bool) -> bool {
+    mut x = a;
+    x = b && (x || !x);
+    x = (x && a) || (x && b);
+    return x != a;
+}
+const fn choose(i: i32) -> i32 {
+    mut x = i;
+    x = if x > 2 { x - 1 } else if x == 0 { BASE } else { x * -3 };
+    return x - (if x < 0 { x / 2 } else { x % 4 }) * 3;
+}
+const fn kind(i: u32) -> Kind { return (i % 3) as Kind; }
+const fn nested(n: u32) -> u32 {
+    mut t: u32 = 0;
+    mut i: u32 = 0;
+    while i < n {
+        i += 1;
+        if i == 3 { continue; }
+        if i == 8 { break; }
+        mut j: u32 = 0;
+        while j < i { t += i * j; j += 1; }
+    }
+    return t;
+}
+const fn wave(i: u32) -> f32 { return floor(sqrt(i as f32) * 100) + clamp(i as f32, 2, 5) + min(i as f32, 3); }
+const A = fib(12);
+const B = edit(1.25);
+const C = [for i in 0..6 { choose(i as i32) }];
+const D = nested(10);
+const E = [swap(true, false), swap(false, true), swap(true, true)];
+const F = [kind(5), kind(3)];
+const G = wave(17);
+mut one: u32 = 1;
+system Show {
+    println("{A} {B.p.x} {B.p.y} {B.p.n} {B.k} {D} {G}");
+    let q = edit(one as f32 * 1.25);
+    println("{fib(one * 12)} {q.p.x} {q.p.y} {q.p.n} {q.k} {nested(one * 10)} {wave(one * 17)}");
+    mut i: u32 = 0;
+    while i < 6 { println("{C[i] == choose((i * one) as i32)}"); i += 1; }
+    println("{E[0] == swap(one == 1, one == 2)} {E[1] == swap(one == 2, one == 1)} {E[2] == swap(one == 1, one == 1)}");
+    println("{F[0]} {F[1]} {kind(one * 5)} {kind(one * 3)}");
+}
+"#;
+    for output in run_llvm(source, &["--ticks", "1"]) {
+        let text = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 10, "{text}");
+        assert!(lines[0].starts_with("144 4.25 1.75 49 16 "), "{text}");
+        assert_eq!(lines[0], lines[1]);
+        assert!(lines[2..8].iter().all(|line| *line == "true"), "{text}");
+        assert_eq!(lines[8..], ["true true true", "High Low High Low"]);
+    }
+}
+
+#[test]
 fn conditional_values_evaluate_one_branch_in_native_and_constant_code() {
     let (source, hir) = lowered(
         r#"

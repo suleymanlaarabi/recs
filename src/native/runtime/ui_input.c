@@ -852,24 +852,34 @@ static eng_pose ui_item_pose(const eng_item *item)
     return p;
 }
 
-static eng_vec ui_vertex(uint32_t offset)
+static eng_vec ui_vertex(uint32_t first, uint32_t offset)
 {
     uint16_t index;
-    int16_t v[3];
+    int64_t v; // Three signed fractions of 19 bits and their exponent.
     memcpy(&index,eng_scene.indices+2*offset,2);
-    memcpy(v,eng_scene.vertices+16*index,sizeof(v));
-    return (eng_vec){v[0]/65534.f,v[1]/65534.f,v[2]/65534.f};
+    memcpy(&v,eng_scene.vertices+16*((size_t)first+index),sizeof(v));
+    const float unit = ldexpf(1,(int)((uint64_t)v >> 57) - 82);
+    return (eng_vec){(float)((int64_t)((uint64_t)v << 45) >> 45)*unit,(float)((int64_t)((uint64_t)v << 26) >> 45)*unit,
+                     (float)((int64_t)((uint64_t)v << 7) >> 45)*unit};
 }
 
 // Test the same indexed triangles and LOD as the last presented view.
-// Reject the local unit box before visiting any triangles.
-static bool ui_blocks(eng_pose pose, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
+// Reject the box of the mesh before visiting any triangles.
+static bool ui_blocks(eng_pose pose, uint16_t mesh, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
 {
     eng_vec offset = eng_sub3(eye,pose.position);
-    // Most instances are far from the ray. Reject the bounding sphere of the
-    // unit box before deriving a rotation.
+    // Most instances are far from the ray. Reject a sphere around the origin
+    // of the mesh before deriving a rotation.
+    const eng_shape *shape = &eng_scene.shapes[mesh];
+    float reach = 0;
+    for (unsigned j = 0; j < 3; j++) {
+        const float far = fmaxf(fabsf(shape->low[j]),fabsf(shape->high[j]));
+        reach += far*far;
+    }
+    const eng_vec most = {fabsf(pose.scale.x),fabsf(pose.scale.y),fabsf(pose.scale.z)};
+    const float widest = fmaxf(most.x,fmaxf(most.y,most.z));
     float along = -eng_dot3(offset,ray), length = eng_dot3(ray,ray);
-    float outside = eng_dot3(offset,offset) - 0.2501f*eng_dot3(pose.scale,pose.scale);
+    float outside = eng_dot3(offset,offset) - 1.0004f*reach*widest*widest;
     if (outside > 0 && (along <= 0 || along*along < outside*length)) return false;
     float m[16];
     eng_rotation_matrix(pose.rotation,m);
@@ -881,17 +891,18 @@ static bool ui_blocks(eng_pose pose, eng_range range, eng_vec eye, eng_vec ray, 
         origin[j] = eng_dot3(offset,axis)/size[j];
         direction[j] = eng_dot3(ray,axis)/size[j];
         if (!direction[j]) {
-            if (fabsf(origin[j]) > 0.5f) return false;
+            if (origin[j] < shape->low[j] || origin[j] > shape->high[j]) return false;
             continue;
         }
-        float a = (-0.5f-origin[j])/direction[j], b = (0.5f-origin[j])/direction[j];
+        float a = (shape->low[j]-origin[j])/direction[j], b = (shape->high[j]-origin[j])/direction[j];
         start = fmaxf(start,fminf(a,b));
         end = fminf(end,fmaxf(a,b));
         if (start > end) return false;
     }
     eng_vec o = {origin[0],origin[1],origin[2]}, d = {direction[0],direction[1],direction[2]};
     for (uint32_t i = range.first; i < range.first+range.count; i += 3) {
-        eng_vec a = ui_vertex(i), u = eng_sub3(ui_vertex(i+1),a), v = eng_sub3(ui_vertex(i+2),a);
+        eng_vec a = ui_vertex(range.vertex,i);
+        eng_vec u = eng_sub3(ui_vertex(range.vertex,i+1),a), v = eng_sub3(ui_vertex(range.vertex,i+2),a);
         eng_vec p = eng_cross(d,v), s = eng_sub3(o,a), q = eng_cross(s,u);
         float det = eng_dot3(u,p);
         if (!det) continue;
@@ -943,7 +954,7 @@ static bool ui_obstructed(const eng_view *seen, eng_vec ray, float depth)
             }
             for (uint32_t k = 0; k < d.leaf_count; k++) {
                 eng_pose p = d.first_leaf ? eng_compose(base,ui_item_pose(eng_scene.leaves+d.first_leaf+k)) : base;
-                if (ui_blocks(p,range,v->transform.position,ray,v->lens.near,depth*0.99999f)) return true;
+                if (ui_blocks(p,d.mesh,range,v->transform.position,ray,v->lens.near,depth*0.99999f)) return true;
             }
         }
     }

@@ -3,6 +3,7 @@ use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
 mod handlers;
+mod meshes;
 mod pairs;
 mod rows;
 #[cfg(feature = "native")]
@@ -49,6 +50,7 @@ struct Expansion {
     /// Prefabs whose own children a partial parse has expanded once.
     sampled: std::collections::HashSet<Symbol>,
     literal_option_keys: HashMap<Symbol, (u32, Span)>,
+    meshes: meshes::Meshes,
     /// The global of each prefab argument, by parameter and value.
     arguments: HashMap<(Symbol, Symbol, ExprId), Name>,
     /// The component entries of each property list, by the prefab that
@@ -143,6 +145,7 @@ impl<T: TokenStream> Parser<'_, T> {
             && scenes.reactive.is_empty()
             && scenes.paths.is_empty()
             && scenes.groups.is_empty()
+            && scenes.meshes.is_empty()
             && scenes.roots.iter().all(|(_, s)| {
                 s.children.is_empty()
                     && s.handlers.is_empty()
@@ -164,6 +167,8 @@ impl<T: TokenStream> Parser<'_, T> {
             return scenes;
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
+        self.scenes.meshes = std::mem::take(&mut scenes.meshes);
+        self.scenes.extents = std::mem::take(&mut scenes.extents);
         self.share_nodes(true);
         let mut expansion = Expansion::default();
         for (_, node) in self.ast.declarations() {
@@ -176,10 +181,23 @@ impl<T: TokenStream> Parser<'_, T> {
                 expansion.prefabs.insert(scene.name.symbol, scene.clone());
             }
         }
+        self.find_extents(&mut expansion);
         let original = self.ast.declarations.len();
         for &(index, ref scene) in &scenes.roots {
             if matches!(self.ast.declarations[index].kind, Decl::Prefab { .. }) {
                 self.prepare_prefab(&mut expansion, index, scene);
+            }
+        }
+        // A constant evaluated during the expansion sees every declaration.
+        // `Cube {}` does not declare a second `Cube`.
+        for &(index, ref scene) in &scenes.roots {
+            if self.anonymous_base(&expansion, scene)
+                && matches!(self.ast.declarations[index].kind, Decl::Entity { .. })
+            {
+                let fresh = self.fresh(scene.name.span);
+                if let Decl::Entity { name, .. } = &mut self.ast.declarations[index].kind {
+                    *name = fresh;
+                }
             }
         }
         for &(index, ref scene) in &scenes.roots {
@@ -244,12 +262,14 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
+        self.finish_meshes(&mut expansion);
         self.share_nodes(false);
         self.install_handlers(&expansion.handlers);
         self.route_pairs();
         self.resolve_paths(&expansion, &scenes.paths, &mut scenes.resolved);
         if self.partial {
             scenes.children = expansion.paths;
+            scenes.meshes = std::mem::take(&mut self.scenes.meshes);
         }
         if self.ast.engine.is_some() {
             let extra = self.ast.declarations.len() - original;
@@ -492,7 +512,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 if let Some(extra) = args.next() {
                     self.issue(extra.name.unwrap().span, "duplicate prefab argument");
                 }
-                self.substitute(arg.value, outer)
+                let value = self.substitute(arg.value, outer);
+                if self.scenes.meshes.contains_key(&prefab.name.symbol)
+                    && !self.constant_arg(expansion, value)
+                {
+                    continue;
+                }
+                value
             } else if let Some(default) = param.default {
                 self.substitute(default, &bindings)
             } else {
@@ -656,6 +682,10 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.ast.ui.is_some() && !instance.aliases.is_empty() {
             geometry |= self.ui_geometry_mask(&scope.defaults, &instance.aliases);
         }
+        let shape = chain
+            .iter()
+            .find(|(prefab, _)| self.scenes.meshes.contains_key(&prefab.name.symbol))
+            .map(|(prefab, bindings)| (prefab.name, bindings.clone()));
         let mut inherited = Vec::new();
         for (prefab, bindings) in chain.into_iter().rev() {
             let specialized = !bindings.is_empty() || !prefab.args.is_empty();
@@ -733,6 +763,10 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         Self::overlay(&mut instance.entries, entries);
+        if let Some((mesh, bindings)) = shape {
+            let entries = self.place_mesh(expansion, mesh, &bindings);
+            instance.entries.extend(entries);
+        }
         if self.ast.ui.is_some() && !instance.aliases.is_empty() {
             self.ui_explicit(&mut instance.entries, geometry, scene.name.span);
         }
@@ -1595,58 +1629,7 @@ impl<T: TokenStream> Parser<'_, T> {
             Expr::Number(_) | Expr::Bool(_) => return false,
             _ => {}
         }
-        let mut pending = vec![expr];
-        while let Some(id) = pending.pop() {
-            match self.ast.expression(id).kind {
-                Expr::Name(name) => {
-                    if matches(name.symbol) {
-                        return true;
-                    }
-                }
-                Expr::Access {
-                    key: WorldKey::Component(name),
-                    ..
-                } if matches(name.symbol) => return true,
-                Expr::Group(v)
-                | Expr::Unary { arg: v, .. }
-                | Expr::Cast { value: v, .. }
-                | Expr::Member { base: v, .. }
-                | Expr::Pair { target: v, .. }
-                | Expr::Access { base: v, .. } => pending.push(v),
-                Expr::Binary { left, right, .. }
-                | Expr::Index {
-                    base: left,
-                    index: right,
-                } => pending.extend([left, right]),
-                Expr::Repeat { value, count } => pending.extend([value, count]),
-                Expr::If {
-                    condition,
-                    then,
-                    otherwise,
-                } => pending.extend([condition, then, otherwise]),
-                Expr::Match { scrutinee, arms } => {
-                    pending.push(scrutinee);
-                    pending.extend(self.ast.value_arms(arms).iter().map(|arm| arm.value));
-                }
-                Expr::ArrayFor {
-                    start, end, item, ..
-                } => pending.extend([start, end, item]),
-                Expr::Call { args: items, .. } | Expr::Array(items) => {
-                    pending.extend(self.ast.args(items))
-                }
-                Expr::Record { fields, .. } => {
-                    pending.extend(self.ast.values(fields).iter().map(|field| field.value))
-                }
-                Expr::String(parts) => {
-                    pending.extend(self.ast.parts(parts).iter().filter_map(|part| match part {
-                        StringPart::Interpolation(v) => Some(*v),
-                        _ => None,
-                    }))
-                }
-                _ => {}
-            }
-        }
-        false
+        self.ast.any_name(vec![expr], |name, _| matches(name.symbol))
     }
 
     fn items(
@@ -1964,7 +1947,9 @@ impl<T: TokenStream> Parser<'_, T> {
             .map(|&(lo, hi)| (span, first_slot as u16, lo, hi));
         expansion.in_set = true;
         expansion.shape_axis = u16::MAX;
+        let extents = self.ast.extents.len();
         self.items(expansion, entities, nest, &inner);
+        self.varying_extents(expansion, extents);
         expansion.in_set = false;
         expansion.sources.clear();
         expansion.domain = None;
@@ -2093,6 +2078,12 @@ impl<T: TokenStream> Parser<'_, T> {
                 then,
                 otherwise,
             } => axis(condition).min(axis(then)).min(axis(otherwise)),
+            Expr::Extent(index) => self.ast.extents[index as usize]
+                .args
+                .iter()
+                .map(|arg| axis(arg.value))
+                .min()
+                .unwrap_or(u16::MAX),
             Expr::Call { args, .. } | Expr::Array(args) => self
                 .ast
                 .args(args)
@@ -2173,17 +2164,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(items) = expansion.arrays.get(&base) {
             return Some(Rc::clone(items));
         }
-        let source =
-            Source::new(self.file, "", self.source).expect("source length already checked");
-        let (length, index) = match expansion.constants.array(&source, &self.ast, base) {
-            Ok(shape) => shape,
-            Err(diagnostics) => {
-                for diagnostic in diagnostics {
-                    self.diagnostics.push(diagnostic);
-                }
-                return None;
-            }
-        };
+        let (length, index) = self.constant(expansion, |constants, source, ast| {
+            constants.array(source, ast, base)
+        })?;
         let span = self.ast.expression(base).span;
         let index_type = index.map(|index| {
             let Decl::Enum { name, .. } = self.ast.declaration(index).kind else {
@@ -2234,17 +2217,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(value) = expansion.conditions.get(&expr) {
             return *value;
         }
-        let source =
-            Source::new(self.file, "", self.source).expect("source length already checked");
-        let value = match expansion.constants.condition(&source, &self.ast, expr) {
-            Ok(value) => Some(value),
-            Err(diagnostics) => {
-                for diagnostic in diagnostics {
-                    self.diagnostics.push(diagnostic);
-                }
-                None
-            }
-        };
+        let value = self.constant(expansion, |constants, source, ast| {
+            constants.condition(source, ast, expr)
+        });
         expansion.conditions.insert(expr, value);
         value
     }
@@ -2270,17 +2245,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(value) = expansion.bounds.get(&expr) {
             return *value;
         }
-        let source =
-            Source::new(self.file, "", self.source).expect("source length already checked");
-        let value = match expansion.constants.bound(&source, &self.ast, expr) {
-            Ok(value) => Some(value),
-            Err(diagnostics) => {
-                for diagnostic in diagnostics {
-                    self.diagnostics.push(diagnostic);
-                }
-                None
-            }
-        };
+        let value = self.constant(expansion, |constants, source, ast| {
+            constants.bound(source, ast, expr)
+        });
         expansion.bounds.insert(expr, value);
         value
     }

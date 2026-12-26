@@ -390,6 +390,12 @@ impl Item {
                     pending.push(Self::Expr(callee));
                     pending.extend(ast.args(args).iter().copied().map(Self::Expr));
                 }
+                Expr::Extent(index) => pending.extend(
+                    ast.extents[index as usize]
+                        .args
+                        .iter()
+                        .map(|arg| Self::Expr(arg.value)),
+                ),
                 Expr::Changed(args) => {
                     pending.extend(ast.args(args).iter().copied().map(Self::Expr))
                 }

@@ -153,6 +153,13 @@ impl<T: TokenStream> Parser<'_, T> {
                             item,
                         }
                     }
+                    Expr::Extent(index) => {
+                        let mut extent = self.ast.extents[index as usize].clone();
+                        for arg in &mut extent.args {
+                            arg.value = self.substitute(arg.value, bindings);
+                        }
+                        self.extent(extent)
+                    }
                     Expr::Index { base, index } => Expr::Index {
                         base: sub(base),
                         index: sub(index),
@@ -312,7 +319,10 @@ impl<T: TokenStream> Parser<'_, T> {
                     }
                 } else if self.is(field, "scale")
                     && record.is_none()
-                    && !matches!(self.ast.expression(value).kind, Expr::Record { .. })
+                    && !matches!(
+                        self.ast.expression(value).kind,
+                        Expr::Record { .. } | Expr::Extent(_)
+                    )
                 {
                     value = self.call_scene(entry.span, "__engine_uniform", vec![value]);
                 } else if self.is(field, "look_at") {
@@ -396,7 +406,7 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 }
 
-fn property_distance(a: &[u8], b: &[u8]) -> usize {
+pub(super) fn property_distance(a: &[u8], b: &[u8]) -> usize {
     let mut row: Vec<_> = (0..=b.len()).collect();
     for (i, &x) in a.iter().enumerate() {
         let mut diagonal = i;

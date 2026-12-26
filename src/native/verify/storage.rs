@@ -196,7 +196,10 @@ fn verify_cells(module: &Module<'_>) -> Result {
         leaves = leaves.checked_add(template.len()).ok_or("template size")?;
         for leaf in template {
             require(
-                module.engine_meshes.get(leaf.mesh) == Some(&true)
+                module.engine_meshes.get(leaf.mesh).copied().unwrap_or_else(|| {
+                    leaf.mesh - module.engine_meshes.len()
+                        < module.engine.map_or(0, |engine| engine.shapes.len())
+                })
                     && (leaf.bloom.intensity == 0. || module.engine_effects & Engine::BLOOM != 0),
                 "template mesh or bloom feature",
             )?;

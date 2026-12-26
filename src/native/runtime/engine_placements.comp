@@ -26,13 +26,13 @@ void main() {
         if (batch.w==0) continue;
         vec3 offset = scale*leaves[4*leaf].xyz;
         vec3 center = position+rotate(q,offset), extents = scale*leaves[4*leaf+2].xyz;
-        float size = mesh_radius(batch.x>>16,extents);
+        vec4 p = leaves[4*leaf+1];
+        vec4 turn = vec4(q.w*p.xyz+p.w*q.xyz+cross(q.xyz,p.xyz),q.w*p.w-dot(q.xyz,p.xyz));
+        float size = mesh_bounds(batch.x>>16,center,turn,extents);
         float pixels = size*visible_scale(center,size);
         if (pixels<0.5) continue;
-        vec4 p = leaves[4*leaf+1];
-        if (batch.x>>16 == 0 && !box_visible(center,vec4(q.w*p.xyz+p.w*q.xyz+cross(q.xyz,p.xyz),q.w*p.w-dot(q.xyz,p.xyz)),extents))
-            continue;
-        uint level = batch.z==0 ? 0 : mesh_level(pixels);
+        if (batch.x>>16 == 0 && !box_visible(center,turn,extents)) continue;
+        uint level = mesh_level(batch.w,pixels);
         uint draw = ((batch.x&65535u)+level)*DRAW_WORDS, index;
         if (batch.x>>16 != 0)
             index = atomicAdd(commands[draw+1],1);

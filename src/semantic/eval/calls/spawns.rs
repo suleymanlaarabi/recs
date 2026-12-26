@@ -13,10 +13,7 @@ pub(in crate::semantic) fn bake_spawns(checker: &mut Checker<'_, '_>) {
         let root = checker.hir.declarations[function.index()].root.unwrap();
         let mut evaluator = Calls::new(0);
         evaluator.mode = Mode::Spawn;
-        evaluator.frames.push(Frame {
-            call: checker.hir.flows[root.index()].span,
-            locals: HashMap::default(),
-        });
+        evaluator.calls.push(checker.hir.flows[root.index()].span);
         let recipes = evaluator.spawn_sequence(checker, root, domains);
         if let Some(recipes) = recipes.filter(|_| checker.diagnostics.is_empty()) {
             checker.hir.spawn_batches.insert(function.index(), recipes);
@@ -89,7 +86,7 @@ impl Calls {
                             bindings.push((local, value));
                         }
                         let value = self.spawn_value(checker, value)?;
-                        self.frames[0].locals.insert(local, value);
+                        self.locals.insert(local, value);
                     } else {
                         return None;
                     }
@@ -117,9 +114,7 @@ impl Calls {
     }
 
     fn spawn_value(&mut self, checker: &mut Checker<'_, '_>, value: ValueId) -> Option<ConstantId> {
-        self.tasks.push(Task::Evaluate(value, Scope::Call));
-        self.run(checker)?;
-        let value = self.results.pop()?;
+        let value = self.evaluate_in(checker, value, Scope::Call)?;
         plain_value(&checker.hir, value).then_some(value)
     }
 }
@@ -211,7 +206,7 @@ impl Calls {
         let mut numbers = Vec::with_capacity(rank);
         let mut bits = Vec::with_capacity(first.len());
         let mut row = 0;
-        let template = self.frames[0].locals.clone();
+        let template = self.locals.clone();
         // Keep only the first row in the constant arena. Later rows reuse
         // its typed expressions and temporary storage, even for const calls.
         let result = domain.range.visit(&mut numbers, &mut |numbers| {
@@ -228,7 +223,7 @@ impl Calls {
                 }
                 for &(local, value) in &locals {
                     let result = self.spawn_value(checker, value)?;
-                    self.frames[0].locals.insert(local, result);
+                    self.locals.insert(local, result);
                 }
                 for &(input, value, ref range) in &outputs {
                     bits.clear();
@@ -256,7 +251,7 @@ impl Calls {
             row += 1;
             Some(())
         });
-        self.frames[0].locals = template;
+        self.locals = template;
         for (id, axis, negative) in literals {
             let n = numeric::literal(
                 "",

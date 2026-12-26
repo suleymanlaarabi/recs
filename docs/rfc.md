@@ -83,6 +83,24 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
 
 - **Constants & Globals**: `const` evaluated at compile time (file-wide refs; cycles/errors rejected). Initializers and field defaults allow only literals, consts, built-ins, value constructors, static entity handles, and `const fn`. Mutable globals (`mut`) join dependency analysis.
 - **Startup materialization**: Static handles are reserved first (enabling forward relation refs) -> initial values/components/relations materialized -> world validated -> derivations -> initial entry hooks -> `Startup`. Invalid init aborts startup at expression.
+- **Meshes** (`mesh Name(const params) { parts }`, needs `use engine;`): one object built by the compiler, placed, spawned and derived from like a primitive. `mesh` is a contextual keyword.
+  - Parts take `position`, `rotation`, `scale`, `look_at`, `color` (absent = color of the entity) and what the table gives. A part is one of these, another mesh (acyclic) or `Spatial` around parts. Scene `for`, `if` and `with` apply. Anything else (components, tags, systems, lights, text, `Bloom`, entity names) is an error.
+
+    | Part | Properties |
+    | --- | --- |
+    | `Cube` | `bevel` |
+    | `Cylinder`, `Sphere`, `Cone`, `Torus` | `facets`, `smooth` |
+    | `TriangularPrism` | none |
+    | `Lathe` | `profile: [Vec2; N]` (radius, height), `curve`, `facets`, `smooth` |
+    | `Extrude` | `outline: [Vec2; N]`, `depth` along Z (centered), `bevel`, `curve`, `smooth` |
+    | `Sweep` | `path: [Vec3; N]`, `radius` or `outline`, `closed`, `curve`, `facets`, `smooth` |
+    | `Surface` | `at`: `Vec3` expression of `u`, `v` in `[0,1]`, `smooth` |
+    | `Polygons` | `points: [Vec3; N]`, `faces`: indices, `-1` ends a face, `smooth` |
+  - All values are const. `smooth = 30deg` is the crease angle, `curve` a centripetal Catmull-Rom curve, `facets` (3 to 64) a number of sides kept at every level. Ends close; open surfaces show both sides.
+  - `Name.min`, `Name.max`, `Name.size` and `Name(args).size` are const `Vec3`. `mesh_bounds(e) -> MeshBounds(min, max)` reads the local box of any mesh entity.
+  - Instances vary by transform and `color`. A mesh name cannot be queried, read or replaced on a live entity.
+  - Limits, all errors that name the part: 4,096 triangles, 1,024 parts, 4,096 points per part, 8,000,000 constant steps and 48 nested meshes per mesh; 256 distinct meshes and 32 MiB per program. Curves use up to twice the error of level 1 before the triangle limit fails. Identical geometry is shared. An unplaced mesh is checked, not embedded.
+  - Warning `W209`: two colors in one plane, with the offset that separates them; a `Surface` still coarse at 64 by 64.
 - **Prefabs & Trees**:
   - Single acyclic inheritance; instance overrides inherited entries; `self` refers to instance root (usable in descendants & nested prefabs).
   - Record init is positional OR named (never mixed); omitted fields use defaults or error; each component or `(Rel, tgt)` listed at most once per decl.
@@ -191,6 +209,8 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Scripted input: `--input "5:Space 10-40:Right 50:MouseLeft@480,300"` with `--ticks` (engine programs, exe accepts it). Steps are `TICK[-LAST]:ACTION`, ticks from 1, both ends included. A key or `MouseLeft|MouseMiddle|MouseRight[@X,Y]` is held for the range and released on the next tick; `Move@X,Y`, `Look@DX,DY`, `Wheel@DY` repeat each tick. Steps become events of the primary window, read by gameplay and UI. Windows open on SDL's offscreen driver; no GPU unless a screenshot is requested.
   - Screenshot: `--screenshot PNG` with `--ticks` (engine programs, exe accepts it) draws the primary window offscreen on the GPU once, after the last tick and before `Shutdown`. Needs SDL 3.4 and `VK_EXT_headless_surface`. A run without an open window fails.
   - State: `recs run FILE --state NAMES` compiles a `Shutdown` system that prints each comma-separated component, tag, `state` or global to standard output: up to 20 rows and the total per component. Arrays and opaque values print as `…`. Storage may differ from a build without it; behavior does not.
+  - Meshes: `recs mesh FILE ['Name(arg: value)'] [-o PNG]` prints size, triangles, vertices and bytes per level and the most expensive parts. The PNG shows four angles, then each level at its switching size, without a window. `recs check FILE --emit=meshes` prints the triangles as JSON. `--state` accepts mesh names, and `--explain` lists meshes with bytes and constant steps.
+  - Warnings (codes in `W`) go to standard error and do not change the exit status.
   - Optimization & target: `recs run` and `recs build` default to `-O3`; both compile the program from its sources every time, through the same pipeline and without a cache. `-O0/-O1/-O3` behave identically except float accumulation rounding. Linux `x86-64-v3` (AVX2, FMA, BMI1/2, POPCNT): native exe default, `--emit=obj` (`.o` ELF + runtime), `--emit=llvm-ir` (`.ll`).
 - **Diagnostics** (dest paths must differ from sources & build artifact):
   - `recs run FILE -O3 --profile PATH`: versioned JSON after `Shutdown`; host monotonic ns clock; buckets for Startup, first 64 frames, later frames, Shutdown; per catch-up step, handler batch, non-`inline` direct call site; inclusive/exclusive ns, exact buckets `<=7ns` then 4/power-of-2 capped at max, saturating `u64`, 64-level stack discard count; counters for commands, migrations, versioned updates, event rows, deliveries, scan candidates/rows, point probes, LLVM storage growth sites/bytes copied (excludes allocator realloc moves & peak live). Profiling runtime linked only when profiling.
@@ -207,7 +227,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Right-handed, +Y up, cameras/lights look down `-Z`. `Transform3d(position: Vec3, rotation: Quat, scale: Vec3 = {1,1,1})`: local-to-parent TRS without shear (component scale, `parent_q * local_q`, scale->rotate->translate offset; transformless node passes parent pose; detach keeps local).
   - Shorthands: `deg` suffix -> `f32` radians; `#RRGGBB` -> `Color(r,g,b)` (opaque sRGB bytes, default 255); scalar `scale`; 3-tuple `rotation` (`rotation_euler`); `look_at` (+Y up).
   - Prefabs: `Spatial` (exposes `Transform3d`), `Mesh3d : Spatial` (+ `Color` as `color`), component-base prefabs (`Window`, `Camera3d`, `DirectionalLight`, `PointLight`, `SpotLight`, `Water`, `ParticleEmitter`, `Trail`; direct `Camera3d` child of `Window` creates full-window `View`; cameras/lights/water/trails have spatial props).
-  - Primitives (extend `Mesh3d`; query by prefab name selects mesh tag; absent `Color` = white; smooth curved shading, ~0.5px silhouette tessellation, sub-0.5px cull):
+  - Primitives (extend `Mesh3d`; query by prefab name selects mesh tag; absent `Color` = white; smooth curved shading, sub-0.5px cull, 5 levels of 64/32/16/8/6 sides switching at projected radii of 104/26/6.56/3.73 px, a ~0.5px silhouette):
     `Cube`/`BoxMesh` (1³), `Cylinder`/`CylinderMesh` (r=0.5, h=1 Y, flat caps), `Sphere`/`SphereMesh` (r=0.5), `Torus`/`TorusMesh` (R=0.375, r=0.125, Y-axis), `Cone`/`ConeMesh` (base r=0.5 Y=-0.5, tip Y=0.5), `TriangularPrism`/`TriangularPrismMesh` (XZ `(-0.5,-0.5),(0.5,-0.5),(0,0.5)`, Y `-0.5..0.5`).
   - `Visible(shown=true)`: hides its entity and every descendant (meshes, text, lights, FX; no shadow) while `shown` is false. Poses keep updating; absent = shown. Toggle the field instead of scaling to zero.
   - `Text3d(value, size=1, depth=0.1, color=white, align=Text3dAlign.Center, spacing=0)`: solid lettering facing local +Z, with spatial props. `size` is the em in local units (capitals are 0.729 high), `depth` the extrusion, `spacing` extra advance; `align` is `Left|Center|Right` on X. The capitals of the first line are centred on the origin; `\n` starts a line 1.2 em lower. All fields are editable. One instance per visible glyph over shared embedded glyph meshes.
@@ -255,7 +275,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 
 ## 10. Retained Window UI (`use ui;`)
 
-Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors (rendering, loaded when the first window opens), PangoCairo (text), Cairo (icons), GdkPixbuf (images), Linux `atk`/`atk-bridge-2.0` (AT-SPI). Omitted if only `use engine;`. Layout rules: [rfc-ui.md#5-values-and-box-model](../rfc-ui.md#5-values-and-box-model).
+Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors, `multiDrawIndirect` and `shaderDrawParameters` (rendering, loaded when the first window opens), PangoCairo (text), Cairo (icons), GdkPixbuf (images), Linux `atk`/`atk-bridge-2.0` (AT-SPI). Omitted if only `use engine;`. Layout rules: [rfc-ui.md#5-values-and-box-model](../rfc-ui.md#5-values-and-box-model).
 
 - **Camera UI** — A transparent `CameraRoot` under a camera with `CameraCanvas` draws after that view, before the next view and window UI. `UiWorldAnchor(camera, target?, point, offset)` places an absolute child at a projected world point or target position plus point, then applies a pixel offset. Out-of-view anchors collapse. Window controls precede camera controls and visible interactive cube faces. Mouse capture and drops stay within the source canvas.
 - **Nodes & Tree**: `Root` (direct `Window` child, fills viewport w/ theme canvas; `#00000000` for 3D overlay; missing window link = inactive). Containers: `Node`, `Column`, `Row`, `Stack`, `Panel` (decorated column + `actions` slot). Leaves: `Text`, `Heading` (`Title`/`Section`), `Image` (`source` relative to entry file; `fit`: `Contain`/`Cover`/`Fill`/`Native`; missing = 0 size), `Icon` (Lucide `name: IconName`, `size` default 20, inherits foreground, `IconName.None` empty; tree-shaken unless int cast), `Badge` (`Neutral`/`Success`/`Warning`/`Danger`), `Progress`, `Separator`.
@@ -349,6 +369,7 @@ Always design for archetype locality, auto-parallelism, and zero wasted per-fram
 | **Dense Scans over Pointer Chasing** | Split logic into focused systems with `&` / `&mut` queries (enables row-range parallelism, SIMD). | Nested `e[Comp]` random lookups inside hot `for` loops when a query or `Comp of Rel` works. |
 | **Zero-Overhead Lookups** | Use `[T; Enum]` (no bounds check), `query` `local` dense columns, and `buf.checked_end(n)` before hot loops. | External entity-to-index lookup tables or unchecked repeated dynamic indexing. |
 | **Declarative Scenes** | Build static worlds/grids with `prefab`, `const` params, `with`, and scene `for` loops (enables compact templates). | Spawning static grids in `Startup` loops. |
+| **Meshes** | Write what does not move alone as parts of one `mesh` per object. | Trees of 30 primitive entities per prop, or one mesh for a whole building. |
 | **Reactivity & Strings** | Put formatting/derived state in `derive` / `when changed` / `changed Comp`; explicit `copy()` only when storing strings. | Formatting strings, rebuilding UI, or polling unchanged data every tick. |
 | **Scheduling & Events** | Use `phase ... every D` + `time.step` for sim, poses interpolated by the renderer, `state` + `when`, filtered pair `event`s, and `Event.subscribed` guards. | Manual accumulator timers, boolean phase flags, or giant `match` event routers. |
 | **Parallel Compute** | Use `Buffer<f32x4>`/`f32x8` + `fma` + `parallel for i in 0..end` (index by `i` for zero-overhead disjoint writes). | Scalar sequential loops over large uniform arrays when iterations are independent. |

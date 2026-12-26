@@ -36,9 +36,22 @@ fn pickRelease(node: u32) {
     phyFree.push(node);
 }
 
+fn pickScaled(v: Vec3, scale: Vec3) -> Vec3 {
+    return Vec3 {v.x*scale.x,v.y*scale.y,v.z*scale.z};
+}
+
 fn pickShape(id: entity, t: Transform3d) -> Collider {
     if let c = id[Collider] { return copy(c); }
-    return cuboid(phyAbs(t.scale));
+    let b = mesh_bounds(id);
+    return cuboid(phyAbs(pickScaled(b.max-b.min,t.scale)));
+}
+
+// The center of the shape: a collider surrounds the entity's origin, a mesh
+// can stand on it.
+fn pickCenter(id: entity, t: Transform3d) -> Vec3 {
+    if let c = id[Collider] { return t.position; }
+    let b = mesh_bounds(id);
+    return t.position + phyUnit(t.rotation)*pickScaled((b.min+b.max)*0.5,t.scale);
 }
 
 fn pickSync(id: entity) {
@@ -47,7 +60,8 @@ fn pickSync(id: entity) {
     if let t = id[Transform3d] {
         let c = pickShape(id,copy(t));
         let ext = spatialExtent(phyUnit(t.rotation),c);
-        let box = PhyBox {t.position-ext,t.position+ext};
+        let center = pickCenter(id,copy(t));
+        let box = PhyBox {center-ext,center+ext};
         mut node = PickTargets.leaf[i];
         let body = SpatialBodies.index(id);
         if body != PHY_END {

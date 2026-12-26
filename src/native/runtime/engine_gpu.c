@@ -91,7 +91,7 @@ enum {
     GPU_SHADOW_MAPS, GPU_TEXTURE = 12, GPU_TEXTURE_2, GPU_TILES, GPU_LIGHTS, GPU_MATERIALS, GPU_DRAWS, GPU_BINDINGS,
     GPU_QUADS = GPU_LEAVES
 };
-enum { GPU_COMPUTE_BUFFERS = 7, GPU_PUSH_BYTES = 128 };
+enum { GPU_COMPUTE_BUFFERS = 8, GPU_PUSH_BYTES = 128 };
 enum { GPU_MAPPED, GPU_LOCAL, GPU_POOLS };
 enum { GPU_MIN_ORDER = 8, GPU_CHUNK_ORDER = 24 };
 
@@ -648,7 +648,8 @@ static void gpu_bind(unsigned binding, gpu_slice slice)
 static void gpu_bind_image(unsigned binding, const gpu_image *image)
 {
     // Integer and depth images are fetched by texel, except shadow maps.
-    const bool fetched = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_R32G32_UINT;
+    const bool fetched = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_R32G32_UINT
+        || image->format == VK_FORMAT_R32G32B32A32_UINT;
     gpu.bindings[binding].image = (VkDescriptorImageInfo){
         binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : image->levels > 1 ? gpu.mipmapped : gpu.linear,
         image->view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL
@@ -703,17 +704,16 @@ static void gpu_draw(uint32_t vertices, uint32_t instances)
     vkCmdDraw(gpu.commands, vertices, instances, 0, 0);
 }
 
-static void gpu_draw_indexed(uint32_t indices, uint32_t instances, uint32_t first)
+static void gpu_draw_indexed(uint32_t indices, uint32_t instances, uint32_t first, uint32_t vertex)
 {
     gpu_flush_bindings();
-    vkCmdDrawIndexed(gpu.commands, indices, instances, first, 0, 0);
+    vkCmdDrawIndexed(gpu.commands, indices, instances, first, (int32_t)vertex, 0);
 }
 
-static void gpu_draw_indirect(gpu_slice commands, uint32_t offset)
+static void gpu_draw_indirect(gpu_slice commands, uint32_t offset, uint32_t count, uint32_t stride)
 {
     gpu_flush_bindings();
-    vkCmdDrawIndexedIndirect(gpu.commands, commands.buffer, commands.offset + offset, 1,
-                             sizeof(VkDrawIndexedIndirectCommand));
+    vkCmdDrawIndexedIndirect(gpu.commands, commands.buffer, commands.offset + offset, count, stride);
 }
 
 // Compute bindings: storage buffers in order, then one optional image.
@@ -804,9 +804,11 @@ static unsigned gpu_rate(VkPhysicalDevice device, uint32_t *family)
     vkGetPhysicalDeviceProperties(device, &properties);
     if (properties.apiVersion < VK_API_VERSION_1_3)
         return 0;
-    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceVulkan11Features features11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11};
     vkGetPhysicalDeviceFeatures2(device, &features);
-    if (!features.features.depthClamp)
+    if (!features.features.depthClamp || !features.features.multiDrawIndirect
+        || !features.features.drawIndirectFirstInstance || !features11.shaderDrawParameters)
         return 0;
     uint32_t count = 0;
     vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
@@ -871,15 +873,20 @@ static void gpu_open(void)
         }
     }
     if (!best)
-        eng_error("no GPU supports Vulkan 1.3 with push descriptors and presentation");
+        eng_error("no GPU supports Vulkan 1.3 with push descriptors, multiDrawIndirect, drawIndirectFirstInstance, "
+                  "shaderDrawParameters and presentation");
     vkGetPhysicalDeviceMemoryProperties(gpu.physical, &gpu.memory);
 
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .synchronization2 = true, .dynamicRendering = true
     };
+    VkPhysicalDeviceVulkan11Features features11 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &features13,
+        .shaderDrawParameters = true
+    };
     VkPhysicalDeviceVulkan12Features features12 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features13,
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features11,
         .timelineSemaphore = true
     };
     gpu_check(vkCreateDevice(gpu.physical, &(VkDeviceCreateInfo){
@@ -888,7 +895,8 @@ static void gpu_open(void)
             .queueFamilyIndex = gpu.family, .queueCount = 1, .pQueuePriorities = (float[]){1}},
         .enabledExtensionCount = 2, .ppEnabledExtensionNames = (const char *[]){
             VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME},
-        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true,
+        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true, .multiDrawIndirect = true,
+            .drawIndirectFirstInstance = true,
             .textureCompressionBC = eng_scene.model_count != 0}}, NULL, &gpu.device),
         "cannot initialize the Vulkan device");
 #define GPU_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(gpu.device, #name);

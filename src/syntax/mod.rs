@@ -10,7 +10,7 @@ pub use parser::{Scene, SceneItem, SceneIteration, Scenes, parse, parse_compact,
 
 /// Source for the public built-in engine declarations.
 pub const ENGINE_SOURCE: &str = engine::BASE;
-pub use engine::{TRANSFORM_PROPERTIES, scene_properties};
+pub use engine::{MESH_PARTS, PART_PROPERTIES, TRANSFORM_PROPERTIES, scene_properties};
 
 pub(crate) fn duration_literal(text: &str, number: ast::Number) -> Option<u64> {
     use ast::Number::*;

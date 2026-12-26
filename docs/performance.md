@@ -36,6 +36,24 @@ make bench-ecs BENCH_ARGS="migrate lookup --baseline /tmp/recs-before"
 
 Instruction counts are stable. Cycles still move with cache and memory contention, so repeat a surprising ratio on an idle machine.
 
+## Meshes
+
+`python3 tools/recs-perf.py mesh` compares custom meshes with the entities they replace: 10,000 cylinders, 1,000 objects of 30 parts as a prefab (`assemblies`) and as separate entities (`loose`), 256 different meshes against one, 1,000 spawns and despawns per tick, and compile time. Name cases to run only those. An ordinary compiler draws only the last tick, which measures simulation. Pass a build with `ENG_STATS` as `--compiler` to draw every tick and add render thread and GPU times. The lowest of `--runs` is reported because GPU clocks move by a factor of three.
+
+Measured on 2026-12-26, mesh relative to entities:
+
+| Case | Instructions | Render thread | GPU |
+| --- | --- | --- | --- |
+| `cylinders` | x1.07 | x1.00 | x0.95 |
+| `assemblies` | x0.97 | x0.77 | x0.76 |
+| `loose` | x0.04 | x0.47 | x0.35 |
+| `variants` | x0.92 | x1.07 | x1.09 |
+| `spawns` | x1.07 | wall time x1.01 | |
+
+A prefab that moves as a whole is already one group for the CPU, so a mesh saves GPU work there and not instructions.
+
+A level of detail that exceeds its triangle limit grows its error up to one pixel. Falling back to the finer level instead made distant assemblies eight times heavier.
+
 ## Pyramid
 
 Run the scripted collapse from the repository root. The harness appends [the benchmark fragment](../tools/benchmarks/pyramid.ecs.inc) to a temporary copy of the playable scene, imports the current shared libraries, and fires the existing Ball prefab three times near the base. Scene geometry, projectile properties, physics cadence and rendering settings come from the game. Keep the window focused and leave the controls alone during window runs.
@@ -55,8 +73,6 @@ make bench-pyramid BENCH_ARGS="--output target/pyramid-after --baseline target/p
 ```
 
 Add `MODE=window` to both commands for a window comparison. Use `python3 tools/recs-perf.py pyramid --compiler /path/to/recs` when working with an explicitly chosen prebuilt compiler. Pass `--scene` to measure a scene from a separate checkout with that checkout's shared libraries. A comparison rejects changes to the playable scene or scripted shots.
-
-For the physics optimization plan, see [PLAN.md](../PLAN.md).
 
 The previous light-impact experiment reported 29.35 ms to 6.30 ms headless with 11,325 bricks. A separate 529-body fully active case reported 2.85 ms to 2.63 ms. These historical workloads used different impacts and should stay separate from the scripted collapse baseline. The 240 FPS goal remains open.
 

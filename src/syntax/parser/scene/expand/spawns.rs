@@ -64,7 +64,9 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         expansion.in_set = true;
         expansion.shape_axis = u16::MAX;
+        let extents = self.ast.extents.len();
         self.items(expansion, entities, body, &inner);
+        self.varying_extents(expansion, extents);
         expansion.in_set = false;
         expansion.sources.clear();
         // Subtrees with internal handles need their own per-copy remapping.

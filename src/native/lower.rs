@@ -422,6 +422,7 @@ fn lower_bodies<'a, 'p>(
             persist_types: super::persist::descriptors(hir, &layouts),
             buffers: Default::default(),
             dense_queries: Default::default(),
+            warnings: &hir.warnings,
             engine: hir.engine.as_ref(),
             engine_graphics,
             engine_cells: Default::default(),

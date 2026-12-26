@@ -779,6 +779,32 @@ impl Collector<'_> {
                     self.def_item(def, 800);
                 }
             }
+            Role::MeshPart => {
+                for def in self.defs(&[DefKind::Prefab]) {
+                    if self.ix.meshes.contains_key(&def) {
+                        self.def_item(def, 900);
+                    }
+                }
+                for (name, _) in recs::syntax::MESH_PARTS {
+                    let item = self.snippet(
+                        name,
+                        CompletionItemKind::CLASS,
+                        format!("{name} {{ $0 }}"),
+                        800,
+                    );
+                    item.description = Some("part".into());
+                }
+            }
+            Role::PartProperty { properties } => {
+                for name in properties {
+                    self.snippet(
+                        format!("{name}:"),
+                        CompletionItemKind::FIELD,
+                        format!("{name}: $0"),
+                        990,
+                    );
+                }
+            }
             Role::OnTrigger => self.triggers(),
             Role::EntityTrigger => self.entity_triggers(false),
             Role::EntityChildren(owner) => {
@@ -950,6 +976,7 @@ impl Collector<'_> {
         self.keyword("state", "state ${1:Name} {\n\t${2:Variant},\n}", 945);
         self.keyword("relation", "relation ${1:Name}()", 940);
         self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
+        self.keyword("mesh", "mesh ${1:Name} {\n\t$0\n}", 932);
         self.keyword("derive", "derive ${1:name} = $0;", 930);
         self.keyword("phase", "phase ${1:Name} after ${2:Update}", 925);
         self.snippet(

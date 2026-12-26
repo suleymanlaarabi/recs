@@ -2,7 +2,7 @@
 use super::cg::*;
 use super::{Gen, Value};
 use crate::ir::{Engine, SceneExpr, SceneFloat};
-use crate::native::instances::{Cells, group, radius};
+use crate::native::instances::{Cells, group, radius, reach};
 use crate::native::pose::Pose;
 use crate::syntax::ast::Binary;
 use llvm_sys::core::LLVMConstInBoundsGEP2;
@@ -228,15 +228,11 @@ impl Gen<'_> {
                 groups.extend((chunk.len() as u32).to_le_bytes());
                 groups.extend(chunk[0].layers.to_le_bytes());
                 groups.extend(largest.to_le_bytes());
-                groups.extend([
-                    chunk[0].mesh as u8,
-                    chunk[0].casts.into(),
-                    (chunk[0].bloom.intensity > 0.).into(),
-                    0,
-                ]);
+                groups.extend((chunk[0].mesh as u16).to_le_bytes());
+                groups.push(chunk[0].casts.into());
+                groups.push((chunk[0].bloom.intensity > 0.).into());
                 for leaf in chunk {
-                    let [x, y, z] = leaf.pose.position;
-                    bounds = bounds.max((x * x + y * y + z * z).sqrt() + radius(leaf));
+                    bounds = bounds.max(reach(leaf));
                     leaves.push(*leaf);
                 }
                 leaf_count += chunk.len() as u32;

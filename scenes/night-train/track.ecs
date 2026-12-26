@@ -1,0 +1,122 @@
+use engine;
+use "./terrain.ecs";
+
+const BEND_LENGTH: f32 = BEND * 3.1415927;
+const LINE_LENGTH: f32 = 4 * HALF + 2 * BEND_LENGTH;
+const RAIL: [Vec2; 8] = [{-0.07, -0.16}, {0.07, -0.16}, {0.07, -0.13}, {0.02, -0.11}, {0.035, 0}, {-0.035, 0}, {-0.02, -0.11}, {-0.07, -0.13}];
+
+// Point of the line after `s` meters: viaduct, east bend, village, tunnel.
+fn line_point(distance_run: f32) -> Vec3 {
+    let s = distance_run - floor(distance_run / LINE_LENGTH) * LINE_LENGTH;
+    if s < 2 * HALF { return Vec3 {s - HALF, 0, BEND}; }
+    if s < 2 * HALF + BEND_LENGTH {
+        let a = 90deg - (s - 2 * HALF) / BEND;
+        return Vec3 {HALF + BEND * cos(a), 0, BEND * sin(a)};
+    }
+    if s < 4 * HALF + BEND_LENGTH { return Vec3 {HALF - (s - 2 * HALF - BEND_LENGTH), 0, -BEND}; }
+    let a = -90deg - (s - 4 * HALF - BEND_LENGTH) / BEND;
+    return Vec3 {-HALF + BEND * cos(a), 0, BEND * sin(a)};
+}
+
+mesh StraightTrack {
+    Extrude { outline: [{-2.7, -1.5}, {2.7, -1.5}, {1.75, -0.3}, {-1.75, -0.3}] depth: 20 rotation: {0, 90deg, 0} color: #8791a3 }
+    for i in 0..30 { Cube { position: {-9.67 + i as f32 * 0.667, -0.23, 0} scale: {0.26, 0.17, 2.5} color: #4a372e } }
+    for side in [-1, 1] { Sweep { path: [{-10, 0, side * 0.75}, {10, 0, side * 0.75}] outline: RAIL color: #aab4c6 } }
+}
+
+const STEP: f32 = 11.25deg;
+const fn arc(radius: f32, y: f32, i: u32) -> Vec3 {
+    let a = STEP * i as f32 / 6;
+    return Vec3 {radius * cos(a), y, -radius * sin(a)};
+}
+// One sixteenth of a bend, with the center of the bend as pivot.
+mesh BendTrack {
+    Sweep { path: [for i in 0..7 { arc(BEND, 0, i) }] outline: [{-2.7, -1.5}, {2.7, -1.5}, {1.75, -0.3}, {-1.75, -0.3}] color: #8791a3 }
+    for i in 0..27 {
+        Spatial { rotation: {0, STEP * (i as f32 + 0.5) / 27, 0}
+            Cube { position: {BEND, -0.23, 0} scale: {2.5, 0.17, 0.26} color: #4a372e } }
+    }
+    for side in [-1, 1] { Sweep { path: [for i in 0..7 { arc(BEND + side * 0.75, 0, i) }] outline: RAIL color: #aab4c6 } }
+}
+
+for i in 0..12 {
+    for side in [-1, 1] { StraightTrack { position: {-110 + i as f32 * 20, 0, side * BEND} } }
+}
+for i in 0..16 {
+    BendTrack { position: {HALF, 0, 0} rotation: {0, i as f32 * STEP - 90deg, 0} }
+    BendTrack { position: {-HALF, 0, 0} rotation: {0, i as f32 * STEP + 90deg, 0} }
+}
+
+// Viaduct: one arch and two half piers per 20 m.
+const ARCH_FRAME: [Vec2; 6] = [{-7.8, -46}, {-10, -46}, {-10, -1.6}, {10, -1.6}, {10, -46}, {7.8, -46}];
+const fn arch(i: u32) -> Vec2 {
+    if i > 16 { return ARCH_FRAME[i - 17]; }
+    let a = 180deg * i as f32 / 16;
+    return Vec2 {7.8 * cos(a), -12 + 7.8 * sin(a)};
+}
+mesh Arch {
+    Extrude { outline: [for i in 0..23 { arch(i) }] depth: 5 color: #77809a }
+    for side in [-1, 1] {
+        // Voussoirs, cornice, parapet and its snow.
+        for i in 0..15 {
+            Spatial { position: {0, -12, side * 2.52} rotation: {0, 0, (i as f32 + 0.5) * 12deg}
+                Cube { position: {8.35, 0, 0} scale: {1.0, 1.5, 0.3} color: #98a2ba } }
+        }
+        Cube { position: {0, -1.75, side * 2.8} scale: {19.97, 0.4, 0.9} color: #98a2ba }
+        Cube { position: {0, -0.85, side * 2.98} scale: {19.99, 1.4, 0.36} color: #838da6 }
+        Cube { position: {0, -0.09, side * 2.98} scale: {19.95, 0.13, 0.48} color: #e4ecf8 }
+        for x in [-1, 1] {
+            Cube { position: {x * 9.38, -28.5, side * 2.7} scale: {1.2, 34.8, 0.8} color: #838da6 }
+            Cube { position: {x * 8.94, -11.6, side * 2.75} scale: {2.0, 0.7, 1.1} color: #98a2ba }
+        }
+    }
+}
+for i in 0..12 { Arch { position: {-110 + i as f32 * 20, 0, BEND} } }
+
+// Lanterns: the glowing glass is an entity of its own.
+mesh LampPost {
+    Lathe { profile: [{0, 0}, {0.2, 0}, {0.17, 0.25}, {0.06, 0.4}, {0.05, 3.3}, {0, 3.3}] color: #20242e }
+    Lathe { position: {0, 3.86, 0} profile: [{0, 0}, {0.3, 0}, {0.06, 0.22}, {0, 0.34}] color: #dbe6f5 }
+    for i in 0..4 {
+        Spatial { rotation: {0, i as f32 * 90deg, 0} Cube { position: {0.17, 3.58, 0.17} scale: {0.03, 0.56, 0.03} color: #20242e } }
+    }
+}
+mesh LampGlass { Cube { scale: {0.28, 0.46, 0.28} } }
+prefab Lantern : Spatial {
+    LampPost {}
+    LampGlass { NoShadowCast position: {0, 3.58, 0} color: #ffc56b Bloom: {color: #ff9f3d, intensity: 1.6} }
+    PointLight { position: {0, 3.5, 0} color: #ffa04a intensity: 2.2 range: 13 }
+}
+for i in 0..6 { Lantern { position: {-100 + i as f32 * 40, -0.03, BEND + 2.98} } }
+
+// Tunnel, centered on the apex of the west bend.
+const fn lining(u: f32, v: f32) -> Vec3 {
+    let a = STEP * u;
+    let t = 180deg * v;
+    let radius = BEND + 3.3 * cos(t);
+    return Vec3 {radius * cos(a), -1 + 6.6 * sin(t), -radius * sin(a)};
+}
+mesh Lining { Surface { at: lining(u, v) color: #4d5468 } }
+for i in 0..5 { Lining { NoShadowCast position: {-HALF, 0, 0} rotation: {0, 180deg + (i as f32 - 2.5) * STEP, 0} } }
+
+const MOUTH_FRAME: [Vec2; 8] = [{-3.1, -2}, {-8, -2}, {-8, 8}, {-6, 9.4}, {6, 9.4}, {8, 8}, {8, -2}, {3.1, -2}];
+const fn mouth(i: u32) -> Vec2 {
+    if i > 14 { return MOUTH_FRAME[i - 15]; }
+    let a = 180deg * i as f32 / 14;
+    return Vec2 {3.1 * cos(a), 2.4 + 3.2 * sin(a)};
+}
+mesh Portal {
+    Extrude { outline: [for i in 0..23 { mouth(i) }] depth: 5 color: #77809a }
+    for i in 0..13 {
+        Spatial { position: {0, 2.4, 2.52} rotation: {0, 0, (i as f32 + 0.5) * 180deg / 13}
+            Cube { position: {3.65, 0, 0} scale: {0.95, 0.78, 0.36} color: #a4aec6 } }
+    }
+    Cube { position: {0, 9.55, 0} scale: {12.4, 0.5, 5.4} color: #e4ecf8 }
+    Cube { position: {0, 1.8, -2.3} scale: {6.6, 9, 0.2} color: #000000 }
+}
+for side in [-1, 1] {
+    Spatial {
+        position: {-HALF, 0, 0} rotation: {0, 180deg + side * 29deg, 0}
+        Portal { position: {BEND, 0, 0} rotation: {0, if side > 0 { 180deg } else { 0deg }, 0} }
+    }
+}

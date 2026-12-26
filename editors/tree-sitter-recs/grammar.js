@@ -95,6 +95,7 @@ module.exports = grammar({
         $.scene_condition,
         $.scene_defaults,
         $.prefab_declaration,
+        $.mesh_declaration,
         $.function_declaration,
         $.query_declaration,
         $.state_declaration,
@@ -179,7 +180,7 @@ module.exports = grammar({
 
     entity_declaration: ($) =>
       seq(
-        field('name', choice($.identifier, alias('use', $.identifier))),
+        field('name', choice($.identifier, alias(choice('use', 'mesh'), $.identifier))),
         optional(seq(':', field('base', $._type_name))),
         optional($.prefab_arguments),
         field('body', $.world_block),
@@ -189,6 +190,13 @@ module.exports = grammar({
       seq('prefab', field('name', $._type_name),
         optional(seq('(', commaSep($.prefab_parameter), ')')),
         optional(seq(':', field('base', $._type_name), optional($.prefab_arguments))), field('body', $.world_block)),
+
+    mesh_declaration: ($) =>
+      seq('mesh', field('name', $._type_name),
+        optional(seq('(', commaSep($.prefab_parameter), ')')), field('body', $.world_block)),
+
+    // `Lamp(arms: 5).size`
+    mesh_variant: ($) => seq(field('mesh', $._type_name), '(', commaSep1($.field_initializer), ')'),
 
     prefab_parameter: ($) => seq(optional('const'), field('name', $.identifier), ':', field('type', $._type),
       optional(seq('=', field('default', $._expression)))),
@@ -465,7 +473,7 @@ module.exports = grammar({
     ...expressionRules(true),
 
     _atom: ($) =>
-      choice(
+      choice($.mesh_variant, 
         $.identifier,
         $.number,
         $.color,

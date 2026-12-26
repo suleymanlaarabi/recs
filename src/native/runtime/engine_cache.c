@@ -123,36 +123,54 @@ static void eng_release_indirect(eng_indirect *d)
     *d = (eng_indirect){0};
 }
 
-typedef struct { uint32_t draw, first, stride, enabled; } eng_draw_range;
+// `levels` is zero for a disabled batch. Bit 0 enables it, then three bits
+// per level of detail give the draw of that level after `draw`.
+typedef struct { uint32_t draw, first, stride, levels; } eng_draw_range;
 
-// Append the draws of every level and reserve room for `count` visible rows in
-// each. A row takes two words when it names a leaf.
-static eng_draw_range eng_reserve_draws(eng_indirect *d, uint32_t *offset, uint8_t mesh, uint64_t layers,
+// Append the draws of every distinct level and reserve room for `count`
+// visible rows in each. A row takes two words when it names a leaf.
+static eng_draw_range eng_reserve_draws(eng_indirect *d, uint32_t *offset, uint16_t mesh, uint64_t layers,
                                         uint32_t count, bool leaves)
 {
-    const unsigned levels = mesh == 0 || mesh == 5 ? 1 : ENG_LODS;
-    const eng_draw_range range = {d->draw_count | (uint32_t)mesh << 16, *offset, levels > 1 ? count : 0, 1};
-    for (unsigned level = 0; level < levels; ++level) {
+    eng_draw_range range = {d->draw_count | (uint32_t)mesh << 16, *offset, 0, 1};
+    uint32_t draws = 0;
+    for (unsigned level = 0; level < (mesh ? ENG_LODS : 1); ++level) {
         const eng_range indices = eng_scene.meshes[mesh][level];
-        d->draws[d->draw_count] = (eng_draw){.first_leaf = leaves ? UINT32_MAX : 0, .leaf_count = 1,
-            .first_visible = *offset, .mesh = mesh, .level = (uint8_t)level,
-            .source = leaves ? ENG_ANCHOR_ROWS : ENG_MESH_ROWS, .layers = layers};
-        d->reset[d->draw_count++] = (eng_command){mesh
-            ? (VkDrawIndexedIndirectCommand){indices.count, 0, indices.first, 0, 0}
-            : (VkDrawIndexedIndirectCommand){ENG_BOX_RUN * ENG_BOX_INDICES, 0, eng_scene.index_bytes / 2, 0, 0}, 0};
-        *offset += leaves ? 2 * count : count;
+        if (!level || indices.first != eng_scene.meshes[mesh][level - 1].first) {
+            d->draws[d->draw_count] = (eng_draw){.first_leaf = leaves ? UINT32_MAX : 0, .leaf_count = 1,
+                .first_visible = *offset, .mesh = mesh, .level = (uint8_t)level,
+                .source = leaves ? ENG_ANCHOR_ROWS : ENG_MESH_ROWS, .layers = layers};
+            // The first instance selects the visible rows of the draw.
+            d->reset[d->draw_count++] = (eng_command){mesh
+                ? (VkDrawIndexedIndirectCommand){indices.count, 0, indices.first, (int32_t)indices.vertex,
+                                                 leaves ? *offset / 2 : *offset}
+                : (VkDrawIndexedIndirectCommand){ENG_BOX_RUN * ENG_BOX_INDICES, 0, eng_scene.index_bytes / 2, 0, 0},
+                0, {(uint32_t)layers, (uint32_t)(layers >> 32)}};
+            *offset += leaves ? 2 * count : count;
+            if (draws++) range.stride = count;
+        }
+        range.levels |= (draws - 1) << (1 + 3 * level);
     }
     return range;
 }
 
 // Leaves that share a mesh and layers share one draw per level.
-typedef struct { uint64_t layers, count; uint8_t mesh; eng_draw_range range; } eng_leaf_kind;
+typedef struct { uint64_t layers, count; uint16_t mesh; eng_draw_range range; } eng_leaf_kind;
+typedef struct { eng_leaf_kind *items; uint32_t *slots; size_t count, mask; } eng_leaf_kinds;
 
-static eng_leaf_kind *eng_find_leaf_kind(eng_leaf_kind *kinds, size_t count, const eng_group *group, uint64_t layers)
+static eng_leaf_kind *eng_find_leaf_kind(eng_leaf_kinds *kinds, const eng_group *group, uint64_t layers)
 {
-    size_t i = 0;
-    while (i < count && (kinds[i].mesh != group->mesh || kinds[i].layers != (group->layers & layers))) ++i;
-    return kinds + i;
+    layers &= group->layers;
+    uint64_t hash = (layers ^ group->mesh * 0x9e3779b97f4a7c15u) * 0xd6e8feb86659fd93u;
+    for (size_t at = hash ^ hash >> 32;; ++at) {
+        uint32_t *slot = &kinds->slots[at & kinds->mask];
+        if (!*slot) {
+            kinds->items[kinds->count] = (eng_leaf_kind){.layers = layers, .mesh = group->mesh};
+            *slot = (uint32_t)++kinds->count;
+        }
+        eng_leaf_kind *kind = &kinds->items[*slot - 1];
+        if (kind->mesh == group->mesh && kind->layers == layers) return kind;
+    }
 }
 
 static void eng_prepare_indirect(eng_indirect *d, uint64_t layers, bool shadow, bool mirrored)
@@ -164,41 +182,47 @@ static void eng_prepare_indirect(eng_indirect *d, uint64_t layers, bool shadow, 
     d->layers = layers;
     d->shadow = shadow;
     d->mirrored = mirrored;
-    eng_leaf_kind *kinds = NULL;
-    size_t kind_count = 0, kind_capacity = 0;
     const size_t set_count = eng_gpu_scene.placement_count ? eng_scene.set_count : 0;
+    size_t groups = 0, slots = 16;
+    for (size_t i = 0; i < set_count; ++i)
+        if (eng_scene.sets[i].last_group > groups) groups = eng_scene.sets[i].last_group;
+    while (slots < 2 * groups) slots *= 2;
+    eng_leaf_kinds kinds = {calloc(groups + 1, sizeof(*kinds.items)), calloc(slots, sizeof(*kinds.slots)), 0, slots - 1};
+    if (!kinds.items || !kinds.slots) eng_error("cannot allocate visible batch ranges");
     for (size_t i = 0; i < set_count; ++i) {
         const eng_set *set = &eng_scene.sets[i];
         for (uint32_t j = set->first_group; set->anchors && j < set->last_group; ++j) {
             const eng_group *group = &eng_scene.groups[j];
             if (!(group->layers & layers) || (shadow && !group->casts)) continue;
-            kinds = eng_reserve(kinds, &kind_capacity, kind_count + 1, sizeof(*kinds));
-            eng_leaf_kind *kind = eng_find_leaf_kind(kinds, kind_count, group, layers);
-            if (kind == kinds + kind_count) {
-                *kind = (eng_leaf_kind){.layers = group->layers & layers, .mesh = group->mesh};
-                ++kind_count;
-            }
-            kind->count += (uint64_t)set->count * group->count;
+            eng_find_leaf_kind(&kinds, group, layers)->count += (uint64_t)set->count * group->count;
         }
     }
-    const size_t limit = (eng_batch_count + kind_count) * ENG_LODS;
+    const size_t limit = (eng_batch_count + kinds.count) * ENG_LODS;
     d->draws = calloc(limit + 1, sizeof(*d->draws));
     d->reset = calloc(limit + 1, sizeof(*d->reset));
     if (!d->draws || !d->reset) eng_error("cannot allocate visible batch ranges");
     uint64_t words = 0;
     for (size_t i = 0; i < eng_batch_count; ++i) words += (uint64_t)eng_batches[i].count * ENG_LODS;
-    for (size_t i = 0; i < kind_count; ++i) words += 2 * kinds[i].count * ENG_LODS;
-    if (words > UINT32_MAX / sizeof(uint32_t)) eng_error("visible rows exceed GPU buffer capacity");
+    for (size_t i = 0; i < kinds.count; ++i) words += 2 * kinds.items[i].count * ENG_LODS;
+    if (words >= UINT32_MAX / sizeof(uint32_t)) eng_error("visible rows exceed GPU buffer capacity");
 
     uint32_t offset = 0;
     eng_draw_range *batches = gpu_rewrite(&d->batches, (eng_batch_count + 1) * sizeof(*batches));
-    for (size_t i = 0; i < eng_batch_count; ++i) {
-        const eng_batch b = eng_batches[i];
-        batches[i] = (b.layers & layers) && (!shadow || b.casts)
-            ? eng_reserve_draws(d, &offset, b.mesh, b.layers & layers, b.count, false) : (eng_draw_range){0};
-    }
-    for (size_t i = 0; i < kind_count; ++i)
-        kinds[i].range = eng_reserve_draws(d, &offset, kinds[i].mesh, kinds[i].layers, (uint32_t)kinds[i].count, true);
+    // Boxes come first, so the draws of all other meshes are neighbors.
+    for (unsigned boxes = 2; boxes-- > 0;)
+        for (size_t i = 0; i < eng_batch_count; ++i) {
+            const eng_batch b = eng_batches[i];
+            if (boxes != !b.mesh) continue;
+            batches[i] = (b.layers & layers) && (!shadow || b.casts)
+                ? eng_reserve_draws(d, &offset, b.mesh, b.layers & layers, b.count, false) : (eng_draw_range){0};
+        }
+    offset += offset & 1; // Pairs of words need an even start.
+    for (unsigned boxes = 2; boxes-- > 0;)
+        for (size_t i = 0; i < kinds.count; ++i) {
+            eng_leaf_kind *kind = &kinds.items[i];
+            if (boxes == !kind->mesh)
+                kind->range = eng_reserve_draws(d, &offset, kind->mesh, kind->layers, (uint32_t)kind->count, true);
+        }
     if (set_count) {
         eng_draw_range *leaves = gpu_rewrite(&d->leaves, ((size_t)eng_scene.leaf_count + 1) * sizeof(*leaves));
         memset(leaves, 0, ((size_t)eng_scene.leaf_count + 1) * sizeof(*leaves));
@@ -207,12 +231,13 @@ static void eng_prepare_indirect(eng_indirect *d, uint64_t layers, bool shadow, 
             for (uint32_t j = set->first_group; set->anchors && j < set->last_group; ++j) {
                 const eng_group *group = &eng_scene.groups[j];
                 if (!(group->layers & layers) || (shadow && !group->casts)) continue;
-                const eng_draw_range range = eng_find_leaf_kind(kinds, kind_count, group, layers)->range;
+                const eng_draw_range range = eng_find_leaf_kind(&kinds, group, layers)->range;
                 for (uint32_t k = 0; k < group->count; ++k) leaves[group->first + k] = range;
             }
         }
     }
-    free(kinds);
+    free(kinds.items);
+    free(kinds.slots);
     d->visible = gpu_new_slice(((size_t)offset + 1) * sizeof(uint32_t), GPU_LOCAL);
 }
 
@@ -269,11 +294,11 @@ static void eng_dispatch_visibility(eng_indirect *d, eng_sight sight, const gpu_
     if (stationary) eng_select_clusters(d->list, sight, depth);
     sight.count = eng_gpu_scene.count;
     gpu_dispatch_indirect(eng_cull_pipeline, (gpu_slice[]){eng_instances_gpu, d->list, depth, d->visible, d->commands,
-                          eng_gpu_scene.rows, d->batches}, 7, &sight, sizeof(sight), d->list);
+                          eng_gpu_scene.rows, d->batches, eng_shapes_gpu}, 8, &sight, sizeof(sight), d->list);
     if (moving && eng_gpu_scene.placement_count) {
         sight.count = eng_gpu_scene.placement_count;
         gpu_dispatch(eng_placement_pipeline, (gpu_slice[]){eng_anchor_gpu, eng_gpu_scene.placements, depth, d->visible,
-                     d->commands, eng_leaves_gpu, d->leaves}, 7, NULL, &sight, sizeof(sight), (sight.count + 63) / 64, 1);
+                     d->commands, eng_leaves_gpu, d->leaves, eng_shapes_gpu}, 8, NULL, &sight, sizeof(sight), (sight.count + 63) / 64, 1);
     }
     eng_await_rows();
 }
@@ -308,14 +333,18 @@ static void eng_draw_indirect(const eng_indirect *d, unsigned pipeline)
     bool boxes = false;
     gpu_bind(GPU_VISIBLE, d->visible);
     gpu_bind(GPU_DRAWS, d->commands);
-    for (uint32_t i = 0; i < d->draw_count; ++i) {
+    for (uint32_t i = 0, count; i < d->draw_count; i += count) {
         const eng_draw draw = d->draws[i];
+        // Boxes count themselves. Everything else shares one call.
+        count = 1;
+        while (draw.mesh && i + count < d->draw_count && d->draws[i + count].mesh
+               && d->draws[i + count].source == draw.source) ++count;
         if (!i || draw.source != d->draws[i - 1].source)
             gpu_bind(GPU_ROWS, draw.source == ENG_ANCHOR_ROWS ? eng_anchor_gpu : eng_instances_gpu);
         if (boxes != !draw.mesh) eng_bind_kind(pipeline, boxes = !draw.mesh, !d->mirrored);
-        const eng_draw_constants constants = {draw.first_leaf, i, draw.first_visible, 0, draw.layers};
+        const eng_draw_constants constants = {draw.first_leaf, i, draw.mesh ? 0 : draw.first_visible, 0, draw.layers};
         gpu_constants(&constants, sizeof(constants));
-        gpu_draw_indirect(d->commands, i * sizeof(eng_command));
+        gpu_draw_indirect(d->commands, i * sizeof(eng_command), count, sizeof(eng_command));
 #ifdef ENG_STATS
         ++eng_stats.draws;
 #endif
@@ -340,7 +369,7 @@ static void eng_prepare_static_view(eng_static_view *f, const eng_view *view, bo
     f->width = view->width;
     f->height = view->height;
     f->mirrored = mirrored;
-    f->surface = gpu_new_image(VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, f->width, f->height);
+    f->surface = gpu_new_image(eng_surface_format(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, f->width, f->height);
     f->depth = gpu_new_image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, f->width, f->height);
     f->pyramid = gpu_new_slice(((f->width+31)/32)*((f->height+31)/32)*85*sizeof(float), GPU_LOCAL);
     uint32_t *occluders = gpu_rewrite(&f->occluders, (eng_instance_count + 1) * sizeof(*occluders));

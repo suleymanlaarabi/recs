@@ -11,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     core: recs_runtime::CORE,
@@ -45,10 +45,15 @@ fn main() -> ExitCode {
 enum Emit {
     Ast,
     Hir,
+    Meshes,
 }
 
 enum Action {
     Check(Option<Emit>),
+    Mesh {
+        name: Option<OsString>,
+        sheet: Option<OsString>,
+    },
     Build {
         destination: Option<OsString>,
         artifact: Artifact,
@@ -73,12 +78,26 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 None => None,
                 Some(flag) if flag == "--emit=ast" => Some(Emit::Ast),
                 Some(flag) if flag == "--emit=hir" => Some(Emit::Hir),
+                Some(flag) if flag == "--emit=meshes" => Some(Emit::Meshes),
                 _ => return None,
             };
             if args.next().is_some() {
                 return None;
             }
             Action::Check(emit)
+        }
+        "mesh" => {
+            let (mut name, mut sheet) = (None, None);
+            while let Some(arg) = args.next() {
+                if arg == "-o" && sheet.is_none() {
+                    sheet = Some(args.next()?);
+                } else if name.is_none() && !arg.as_encoded_bytes().starts_with(b"-") {
+                    name = Some(arg);
+                } else {
+                    return None;
+                }
+            }
+            Action::Mesh { name, sheet }
         }
         mode @ ("build" | "run") => {
             let run = mode == "run";
@@ -182,7 +201,10 @@ fn positive_limit(value: OsString) -> Option<NonZeroU32> {
 }
 
 fn compile(path: OsString, action: Action) -> Result<u8, ()> {
-    let runner = matches!(action, Action::Build { run: Some(_), .. })
+    let runner = matches!(
+        action,
+        Action::Build { run: Some(_), .. } | Action::Mesh { sheet: Some(_), .. }
+    )
         .then(|| native::Runner::start(RUNTIME))
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
@@ -194,8 +216,33 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         recs::inspect::print_state(&mut program, &names.to_string_lossy())
             .map_err(|error| eprintln!("{error}"))?;
     }
+    if let Action::Mesh { name, sheet } = action {
+        let name = name.as_ref().map(|name| name.to_string_lossy());
+        let (text, stage) =
+            recs::inspect::meshes(&program, Path::new(&path), name.as_deref(), sheet.is_some())
+                .map_err(|error| eprintln!("{error}"))?;
+        print!("{text}");
+        let (Some(stage), Some(sheet), Some(runner)) = (stage, sheet, runner) else {
+            return Ok(0);
+        };
+        let source = stage.source(FILE);
+        let unit = native::compile_with_diagnostics(
+            &source,
+            None,
+            None,
+            Artifact::Executable,
+            Optimization::O1,
+            Diagnostics::None,
+        )
+        .map_err(|error| failure(&source, error))?;
+        let status = runner
+            .run(unit, &["--ticks".into(), "2".into(), "--screenshot".into(), sheet], None)
+            .map_err(|error| eprintln!("{error}"))?;
+        return if status.success() { Ok(0) } else { Err(()) };
+    }
     let source = program.source(FILE);
     match action {
+        Action::Mesh { .. } => unreachable!("handled above"),
         Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
             destination,
@@ -208,14 +255,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             state: _,
         } => {
             let input = Path::new(&path);
-            let diagnostic = |error| match error {
-                CompileError::Frontend(diagnostics) | CompileError::Unsupported(diagnostics) => {
-                    report(&source, &diagnostics)
-                }
-                CompileError::Defect(error) => {
-                    eprintln!("error[N010] — native compiler defect: {error}")
-                }
-            };
+            let diagnostic = |error| failure(&source, error);
             let destination = run
                 .is_none()
                 .then(|| destination.map_or_else(|| artifact.destination(input), Into::into));
@@ -226,19 +266,27 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                 .transpose()
                 .map_err(|error| eprintln!("{error}"))?;
             if let (Some(runner), Some(arguments)) = (runner, run) {
+                let unit = native::compile_with_diagnostics(
+                    &source,
+                    max_catch_up,
+                    max_transition_waves,
+                    Artifact::Executable,
+                    optimization,
+                    if report.is_some() {
+                        Diagnostics::Profile
+                    } else {
+                        Diagnostics::None
+                    },
+                )
+                .map_err(diagnostic)?;
+                self::report(&source, unit.warnings());
                 let status = runner
-                    .run_source_with_profile(
-                        &source,
-                        optimization,
-                        max_catch_up,
-                        max_transition_waves,
+                    .run(
+                        unit,
                         &arguments,
                         report.as_ref().map(native::Report::path).as_deref(),
                     )
-                    .map_err(|error| match error {
-                        native::RunError::Build(error) => eprintln!("{error}"),
-                        native::RunError::Compile(error) => diagnostic(error),
-                    })?;
+                    .map_err(|error| eprintln!("{error}"))?;
                 if status.success()
                     && let Some(report) = report
                 {
@@ -262,6 +310,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                     },
                 )
                 .map_err(diagnostic)?;
+                self::report(&source, unit.warnings());
                 if let Some(report) = report {
                     let explanation = native::publish_explained_unit(
                         program.paths(),
@@ -288,7 +337,12 @@ fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
         let ast = parse_compact(source).map_err(|diagnostics| report(source, &diagnostics))?;
         return dump("AST", |out| ast.dump(out, source));
     }
+    if matches!(emit, Some(Emit::Meshes)) {
+        let text = recs::inspect::triangles(source).map_err(|error| eprint!("{error}"))?;
+        return dump("meshes", |out| out.write_all(text.as_bytes()));
+    }
     let hir = lower_compact(source).map_err(|diagnostics| report(source, &diagnostics))?;
+    report(source, &hir.warnings);
     if matches!(emit, Some(Emit::Hir)) {
         dump("HIR", |out| hir.dump(out, source))?;
     }
@@ -303,6 +357,15 @@ fn dump(
     write(&mut out)
         .and_then(|()| out.flush())
         .map_err(|error| eprintln!("error[E005] — cannot write the {name}: {error}"))
+}
+
+fn failure(source: &Source<'_>, error: CompileError) {
+    match error {
+        CompileError::Frontend(diagnostics) | CompileError::Unsupported(diagnostics) => {
+            report(source, &diagnostics)
+        }
+        CompileError::Defect(error) => eprintln!("error[N010] — native compiler defect: {error}"),
+    }
 }
 
 fn report(source: &Source<'_>, diagnostics: &[Diagnostic]) {

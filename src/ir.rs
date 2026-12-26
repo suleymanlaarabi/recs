@@ -611,6 +611,8 @@ impl SceneFloat {
 
 #[derive(Default)]
 pub struct Hir {
+    /// Reports that do not prevent the program from running.
+    pub warnings: Vec<crate::source::Diagnostic>,
     pub(crate) persist: crate::semantic::persist::Plan,
     pub(crate) audio_clips: Vec<crate::semantic::audio::Clip>,
     /// Validated file contents, by constant value.
@@ -701,6 +703,10 @@ pub(crate) struct Engine {
     pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
+    /// The component that names a mesh of the program.
+    pub shape: Option<DeclId>,
+    /// The meshes of the program. Their numbers follow the primitives.
+    pub shapes: std::rc::Rc<[std::rc::Rc<crate::geometry::Custom>]>,
     pub transform: Option<DeclId>,
     pub visible: Option<DeclId>,
     pub text3d: Option<DeclId>,
@@ -750,6 +756,32 @@ pub(crate) struct Engine {
     allow(dead_code, reason = "shared frontend data used by native lowering")
 )]
 impl Engine {
+    /// The mesh that a `__Shape` value names.
+    pub fn shape_of(
+        &self,
+        constants: &[Constant],
+        fields: &[ConstantId],
+        value: ConstantId,
+    ) -> Option<usize> {
+        let Constant::Record { fields: range, .. } = &constants[value.index()] else {
+            return None;
+        };
+        match constants[fields[range.start as usize].index()] {
+            Constant::Int(id) => usize::try_from(id).ok(),
+            _ => None,
+        }
+    }
+
+    /// The bounding sphere of a mesh of the program, zero for primitives.
+    pub fn sphere(&self, mesh: usize) -> [f32; 4] {
+        mesh.checked_sub(Self::PRIMITIVES.len())
+            .and_then(|index| self.shapes.get(index))
+            .map_or([0.; 4], |shape| {
+                let [x, y, z] = shape.fine.center;
+                [x, y, z, shape.fine.radius]
+            })
+    }
+
     pub const LOCAL_LIGHTS: u8 = 1;
     pub const SHADOWS: u8 = 2;
     pub const WATER: u8 = 8;

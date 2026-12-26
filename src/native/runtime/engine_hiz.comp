@@ -2,7 +2,7 @@
 // Reversed depth. Every cell stores its most distant covered sample, for
 // cells of 4, 8, 16 and 32 pixels. A sky sample prevents rejection.
 layout(local_size_x=8,local_size_y=8) in;
-layout(binding=7) uniform sampler2D depth;
+layout(binding=8) uniform sampler2D depth;
 layout(binding=0,std430) writeonly buffer Pyramid { float levels[]; };
 shared float cells[8][8];
 void main() {

@@ -1,5 +1,5 @@
 //! Select disjoint render-only subtrees before allocating ECS rows.
-use super::{Cells, Leaf, Pose, entries, fields, observed, plan};
+use super::{Cells, Leaf, Pose, entries, fields, observed, plan, radius, reach};
 use crate::ir::{
     Constant, ConstantId, DeclarationKind, Hir, InstanceSet, Match, SceneFloat, StaticKey,
 };
@@ -218,6 +218,7 @@ impl Index {
                     StaticKey::Component(key) => {
                         blocked |= varying(entry).is_some()
                             || !(engine.meshes.contains(&Some(key))
+                                || engine.shape == Some(key)
                                 || [
                                     engine.color,
                                     engine.layers,
@@ -518,10 +519,8 @@ fn local_group(leaves: &[Leaf]) -> bool {
     let mut bound = 0f32;
     let mut occupied = 0f32;
     for leaf in leaves {
-        let [x, y, z] = leaf.pose.position;
-        let [a, b, c] = leaf.pose.scale;
-        let radius = a.hypot(b).hypot(c) * 0.5;
-        bound = bound.max(x.hypot(y).hypot(z) + radius);
+        let radius = radius(leaf);
+        bound = bound.max(reach(leaf));
         occupied += radius * radius;
     }
     bound.is_finite() && occupied.is_finite() && bound * bound <= 64. * occupied

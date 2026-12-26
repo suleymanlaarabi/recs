@@ -179,6 +179,17 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"lowered_buffer_checks":{checks},"proved_buffer_indices":{proved},"indexed_stores":{indexed_writes},"parallel_claims":{claims}}}"#, function.inline).unwrap();
         separator = ",";
     }
+    json.push_str("],\"meshes\":[");
+    let shapes = module.engine.map_or(&[][..], |engine| &engine.shapes);
+    let mut separator = "";
+    for (shape, coarse) in shapes.iter().zip(crate::geometry::coarse_all(shapes)) {
+        let levels = std::iter::once(Some(&shape.fine.mesh)).chain(coarse.iter().map(Option::as_ref));
+        // A missing level reuses the one before it.
+        let triangles: Vec<_> = levels.clone().map(|mesh| mesh.map_or(0, |m| m.triangles())).collect();
+        let bytes: usize = levels.flatten().map(|mesh| mesh.bytes()).sum();
+        write!(json, r#"{separator}{{"name":{},"triangles":{triangles:?},"bytes":{bytes},"constant_steps":{}}}"#, quote(&shape.name), shape.steps).unwrap();
+        separator = ",";
+    }
     json.push(']');
     if !module.persist.api.is_empty() {
         let p = module.persist;

@@ -22,7 +22,7 @@ pub use delivery::{
 pub(super) use llvm::emit;
 pub use llvm::{Runtime, Unit};
 
-pub use runner::{RunError, Runner};
+pub use runner::Runner;
 
 fn location_text(source: &Source<'_>, lines: &[usize], span: Span) -> String {
     let offset = span.start as usize;

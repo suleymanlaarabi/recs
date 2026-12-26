@@ -812,3 +812,59 @@ fn play_completion_shows_compiled_timeline() {
         .unwrap();
     assert!(detail.contains("450ms · 2 tracks"), "{detail}");
 }
+
+const MESH: &str = "\
+use engine;
+const RADIUS: f32 = 0.2;
+mesh Lamp(const arms: u32 = 3) {
+    Cylinder { scale: {RADIUS, 1, RADIUS} }
+    for i in 0..arms { Arm { rotation: {0, i as f32, 0} } }
+    Surface { at: {u, v * RADIUS, 0} }
+}
+mesh Arm { Sphere { position: {0.4, 0, 0} scale: RADIUS } }
+Lamp(arms: 4) { position: {0, Lamp(arms: 4).size.y, 0} }
+";
+
+#[test]
+fn meshes_have_definitions_references_and_a_hover_summary() {
+    let (ix, reported) = (index::build(None, MESH, None), diagnostics::compile(MESH));
+    assert!(reported.is_empty(), "{reported:?}");
+    let at = |word: &str| MESH.find(word).unwrap() as u32;
+    let lamp = hover::hover(&ix, MESH, at("Lamp(const")).unwrap();
+    let lamp = lamp.markdown;
+    assert!(lamp.contains("triangles"), "{lamp}");
+    assert!(lamp.contains("2 references"), "{lamp}");
+    let radius = hover::hover(&ix, MESH, at("RADIUS")).unwrap().markdown;
+    assert!(radius.contains("4 references"), "{radius}");
+    let arm = hover::hover(&ix, MESH, at("Arm {")).unwrap().markdown;
+    assert!(arm.contains("1 reference"), "{arm}");
+    let axis = hover::hover(&ix, MESH, at("u, v *")).unwrap().markdown;
+    assert!(axis.contains("Surface"), "{axis}");
+}
+
+#[test]
+fn meshes_complete_parts_and_their_properties() {
+    let labels = |case: &str| -> Vec<String> {
+        source_completions(case, true)
+            .into_iter()
+            .map(|item| item.label)
+            .collect()
+    };
+    let parts = labels("use engine;\nmesh Arm { Cube {} }\nmesh Lamp { Cube {} L§ }");
+    assert!(parts.iter().any(|label| label == "Lathe"), "{parts:?}");
+    let parts = labels("use engine;\nmesh Arm { Cube {} }\nmesh Lamp { Cube {} A§ }");
+    assert!(parts.iter().any(|label| label == "Arm"), "{parts:?}");
+    let own = labels("use engine;\nmesh Lamp { Extrude { depth: 1 be§ } }");
+    assert!(own.iter().any(|label| label == "bevel:"), "{own:?}");
+    let keyword = labels("use engine;\nme§");
+    assert!(keyword.iter().any(|label| label == "mesh"), "{keyword:?}");
+}
+
+#[test]
+fn mesh_warnings_are_not_errors() {
+    let source = "use engine;\nmesh A { Cube { color: #ff0000 } Cube { position: {0.5, 0, 0} color: #00ff00 } }\nA {}\n";
+    let reported = diagnostics::compile(source);
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].code, "W209");
+    assert!(reported[0].message.contains("flickers"));
+}

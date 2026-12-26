@@ -101,6 +101,7 @@ fn describe(ast: &Ast<'_>, node: &Node<Expr>, out: &mut Vec<u32>) -> bool {
             id(out, then);
             id(out, otherwise);
         }
+        Expr::Extent(index) => out.extend([12, index]),
         _ => return false,
     }
     true

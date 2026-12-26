@@ -137,7 +137,7 @@ prefab PalmGrove : Spatial {
     Sphere { position: {2.1, 0, 0} scale: {2.23, 0.84, 1.62} color: #a4c947 }
 }
 
-prefab SurfRack : Spatial {
+mesh SurfRack {
     for x in [-2, 2] {
         Cube { position: {x, 0.79, 0} scale: {0.18, 1.98, 0.18} color: #835431 }
     }
@@ -146,7 +146,7 @@ prefab SurfRack : Spatial {
     Sphere { position: {0, 1.53, 0.23} rotation: {-14deg, 0, 0} scale: {1.09, 3.44, 0.22} color: #12a9be }
     Sphere { position: {1.27, 1.82, 0.23} rotation: {-14deg, 0, 0} scale: {1.05, 4.12, 0.22} color: #ffac1d }
     for x in [-1.32, 0, 1.27] {
-        Trim { position: {x, 1.6, 0.35} rotation: {-14deg, 0, 0} scale: {0.13, 2.78, 0.05} }
+        Cube { position: {x, 1.6, 0.35} rotation: {-14deg, 0, 0} scale: {0.13, 2.78, 0.05} color: #fff0cb }
     }
 }
 

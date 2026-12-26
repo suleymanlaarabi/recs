@@ -41,6 +41,15 @@ tag SphereMesh()
 tag TorusMesh()
 tag ConeMesh()
 tag TriangularPrismMesh()
+// Names a `mesh` of the program. The compiler places it.
+struct __Shape(id: u16)
+// The box around an entity's shape before its transform.
+struct MeshBounds(min: Vec3 = Vec3 {-0.5, -0.5, -0.5}, max: Vec3 = Vec3 {0.5, 0.5, 0.5})
+const __engine_boxes: [MeshBounds; 1] = [MeshBounds {}];
+fn mesh_bounds(id: entity) -> MeshBounds {
+    if let shape = id[__Shape] { return copy(__engine_boxes[shape.id as u32 - 6]); }
+    return MeshBounds {};
+}
 // Hides an entity and its descendants. Transforms and simulation go on.
 struct Visible(shown: bool = true)
 // Turns +Z toward the camera of the first enabled View. `upright` keeps the
@@ -124,7 +133,7 @@ fn __engine_particles(id: entity, transform: &Transform3d, particles: &ParticleE
 fn __engine_trail(id: entity, transform: &Transform3d, trail: &Trail, layers: u64) {}
 fn __engine_avatar(id: entity, transform: &Transform3d, avatar: &Avatar, layers: u64, casts: bool) {}
 fn __engine_animate(id: entity, animator: &Animator) {}
-fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u8, bloom: &Bloom, casts: bool) {}
+fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64, mesh: u16, bloom: &Bloom, casts: bool) {}
 
 fn __engine_text(id: entity, transform: &Transform3d, text: &Text3d, layers: u64, bloom: &Bloom, casts: bool) {}
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
@@ -154,6 +163,8 @@ query __engine_conemesh_rows(id: entity, transform: Transform3d, ConeMesh, color
 query __engine_conemesh_uncast_rows(id: entity, transform: Transform3d, ConeMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_triangularprismmesh_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
 query __engine_triangularprismmesh_uncast_rows(id: entity, transform: Transform3d, TriangularPrismMesh, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
+query __engine_shape_rows(id: entity, transform: Transform3d, shape: __Shape, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
+query __engine_shape_uncast_rows(id: entity, transform: Transform3d, shape: __Shape, color: ?Color, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_text_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, !NoShadowCast)
 query __engine_text_uncast_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
@@ -314,6 +325,24 @@ system __engine_meshes in __engine_frame {
         mut glow = Bloom {intensity: 0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 5, &glow, false);
+    }
+    for id, transform, shape, color, layers, bloom in __engine_shape_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, shape.id, &glow, true);
+    }
+    for id, transform, shape, color, layers, bloom in __engine_shape_uncast_rows {
+        mut tint = Color {};
+        mut mask: u64 = 1;
+        if let source = color { tint = copy(source); }
+        if let source = layers { mask = source.mask; }
+        mut glow = Bloom {intensity: 0};
+        if let source = bloom { glow = copy(source); }
+        __engine_mesh(id, &transform, &tint, mask, shape.id, &glow, false);
     }
     for id, transform, text, layers, bloom in __engine_text_rows {
         mut mask: u64 = 1;

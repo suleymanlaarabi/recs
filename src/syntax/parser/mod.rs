@@ -33,9 +33,11 @@ pub(crate) fn parse_selected<'a>(
 ) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut expanded = expanded.to_vec();
     let mut splits = HashMap::default();
+    let mut built = Vec::new();
     loop {
         let mut parser = run_files(source, false);
         parser.compact = true;
+        parser.built = built;
         parser.splits = splits;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
@@ -45,6 +47,7 @@ pub(crate) fn parse_selected<'a>(
         }
         expanded.append(&mut parser.ast.expanded_ranges);
         splits = parser.splits;
+        built = parser.built;
         for (span, cut) in parser.new_splits {
             splits.entry(span).or_default().push(cut);
         }
@@ -144,6 +147,8 @@ struct Parser<'a, T> {
     synthetic: Option<Span>,
     tracks: Vec<tween::Target>,
     scenes: scene::Scenes,
+    /// Meshes already built from this source, kept when it is parsed again.
+    built: Vec<std::rc::Rc<crate::geometry::Custom>>,
 }
 
 impl<'a, Stream: TokenStream> Parser<'a, Stream> {
@@ -175,6 +180,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             synthetic: None,
             tracks: Vec::new(),
             scenes: scene::Scenes::default(),
+            built: Vec::new(),
         }
     }
 
@@ -453,7 +459,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     fn declaration_start(&self) -> bool {
         match self.current.kind {
             Kind::Mut => true,
-            Kind::Name => matches!(self.next.kind, Kind::LBrace | Kind::Colon),
+            Kind::Name => {
+                matches!(self.next.kind, Kind::LBrace | Kind::Colon)
+                    || self.word("mesh") && self.next.kind == Kind::Name
+            }
             kind => declaration_keyword(kind),
         }
     }

@@ -1,0 +1,57 @@
+use engine;
+use "./train.ecs";
+
+const FLAKES: u32 = 7000;
+const REACH: Vec3 = Vec3 {40, 26, 40};
+
+struct Flake(home: Vec3, sway: f32)
+
+for i in 0..FLAKES {
+    Cube {
+        NoShadowCast
+        Flake: {Vec3 {rand01(i * 5) * REACH.x, rand01(i * 5 + 1) * REACH.y, rand01(i * 5 + 2) * REACH.z}, rand01(i * 5 + 3) * 6.28}
+        rotation: {i as f32, i as f32 * 1.7, 0} scale: 0.022 + 0.026 * rand01(i * 5 + 4) color: #ffffff
+    }
+}
+
+const fn wrap(x: f32, size: f32) -> f32 { return x - size * floor(x / size + 0.5); }
+
+// The same flakes fall forever in a box around the camera. A flake keeps its
+// place in the world, so flying or riding goes through the snow.
+system Snowfall after Ride {
+    if let &eye = camera[Transform3d] {
+        let now = time.elapsed.seconds() as f32;
+        // The coach around the camera keeps its inside dry.
+        mut roof: Vec3 = Vec3 {0, -1000, 0};
+        mut unturn = Quat {};
+        for &t: Transform3d, v: Vehicle {
+            if distance(t.position, eye.position) < distance(roof, eye.position) { roof = t.position; unturn = conj(t.rotation); }
+        }
+        let near_roof = distance(roof, eye.position) < 40;
+        let near_tunnel = eye.position.x < -170 && abs(eye.position.z) < 70;
+        for &mut t: Transform3d, f: Flake {
+            let x = f.home.x + now * 0.9 + 0.5 * sin(now * 0.8 + f.sway) - eye.position.x;
+            let y = f.home.y - now * 1.5 - eye.position.y;
+            let z = f.home.z + now * 0.35 + 0.5 * cos(now * 0.7 + f.sway) - eye.position.z;
+            mut p = eye.position + Vec3 {wrap(x, REACH.x), wrap(y, REACH.y), wrap(z, REACH.z)};
+            if near_roof {
+                let q = unturn * (p - roof);
+                if abs(q.x) < 1.5 && q.y > 0 && q.y < 4.2 && abs(q.z) < 8.4 { p.y = -500; }
+            }
+            if near_tunnel && in_tunnel(p.x, p.z) > 0 && abs(off_line(p.x, p.z)) < 3.4 { p.y = -500; }
+            t.position = p;
+        }
+    }
+}
+
+// The moon stands where its light comes from.
+Spatial {
+    rotation: {-34deg, 128deg, 0}
+    Sphere { NoShadowCast position: {0, 0, 1900} scale: 95 color: #f2f5ff Bloom: {color: #8fb0ff, intensity: 1.2} }
+}
+for i in 0..500 {
+    Spatial {
+        rotation: {-(4deg + 80deg * rand01(i as u32 + 3000) * rand01(i as u32 + 3500)), 360deg * rand01(i as u32 + 4000), 0}
+        Cube { NoShadowCast position: {0, 0, 2000} rotation: {0, 0, 45deg} scale: 2 + 3.4 * rand01(i as u32 + 5000) * rand01(i as u32 + 5500) color: #ffffff Bloom: {color: #c4d6ff, intensity: 0.35} }
+    }
+}

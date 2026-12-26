@@ -21,6 +21,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.word("animation") && self.next.kind == Kind::Name {
             return self.animation();
         }
+        if self.word("mesh") && self.next.kind == Kind::Name {
+            return self.mesh_declaration();
+        }
         let token = self.bump();
         match token.kind {
             Kind::Name => {

@@ -89,13 +89,16 @@ impl Gen<'_> {
                 ("pixel_height", U32),
             ],
         );
-        self.struct_ty("eng_range", &[("first", U32), ("count", U32)]);
+        self.struct_ty(
+            "eng_range",
+            &[("first", U32), ("count", U32), ("vertex", U32)],
+        );
         let run = self.struct_ty(
             "eng_mesh_run",
             &[
                 ("first", U32),
                 ("count", U32),
-                ("mesh", U8),
+                ("mesh", U16),
                 ("casts", BOOL),
                 ("sent", BOOL),
                 ("instance", SIZE),
@@ -143,6 +146,7 @@ impl Gen<'_> {
                 ("vertex_bytes", U32),
                 ("index_bytes", U32),
                 ("meshes", PVOID),
+                ("shapes", PVOID),
                 ("leaves", PVOID),
                 ("groups", PVOID),
                 ("light_leaves", PVOID),
@@ -164,6 +168,7 @@ impl Gen<'_> {
                 ("hierarchy", BOOL),
                 ("anchors", BOOL),
                 ("scene_index", BOOL),
+                ("painted", BOOL),
                 ("ui", U32),
                 ("glyphs", PVOID),
                 ("glyph_count", U32),
@@ -171,10 +176,11 @@ impl Gen<'_> {
                 ("animations", PVOID),
                 ("model_count", U32),
                 ("animation_count", U32),
+                ("mesh_count", U32),
             ],
         );
         // engine_api.c asserts the same layouts.
-        assert_eq!(self.size_of(program), 200, "eng_program layout");
+        assert_eq!(self.size_of(program), 216, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 40, "eng_mesh_run layout");
         self.ui_types();
@@ -628,7 +634,7 @@ impl Gen<'_> {
             (
                 "eng_add_mesh",
                 VOID,
-                vec![U64, PVOID, color, U64, U8, bloom, BOOL],
+                vec![U64, PVOID, color, U64, U16, bloom, BOOL],
             ),
             (
                 "eng_add_text",
@@ -743,7 +749,7 @@ impl Gen<'_> {
             variant: usize::from(bloom) | usize::from(compact) << 1 | usize::from(ui) << 2,
             ui,
         });
-        let (vertex_bytes, index_bytes, glyphs) = self.engine_meshes();
+        let meshes = self.engine_meshes();
         self.engine_cells(plan.indexed, plan.tree.as_ref());
         if let Some(tree) = &plan.tree {
             self.engine_tree(tree);
@@ -785,8 +791,11 @@ impl Gen<'_> {
             ("vertices", address(self, "eng_vertices")),
             ("indices", address(self, "eng_indices")),
             ("meshes", address(self, "eng_mesh_ranges")),
-            ("vertex_bytes", self.u32(vertex_bytes as u64)),
-            ("index_bytes", self.u32(index_bytes as u64)),
+            ("shapes", address(self, "eng_shapes")),
+            ("mesh_count", self.u32(meshes.count as u64)),
+            ("painted", self.bool(meshes.painted)),
+            ("vertex_bytes", self.u32(meshes.vertex_bytes as u64)),
+            ("index_bytes", self.u32(meshes.index_bytes as u64)),
             ("anchor_slots", address(self, "eng_anchors")),
             ("routes", address(self, "eng_routes")),
             ("route_count", self.u32(routes as u64)),
@@ -808,7 +817,7 @@ impl Gen<'_> {
             ("scene_index", self.bool(plan.indexed)),
             ("ui", self.u32(ui.into())),
             ("glyphs", address(self, "eng_glyphs")),
-            ("glyph_count", self.u32(glyphs as u64)),
+            ("glyph_count", self.u32(meshes.glyphs as u64)),
             ("models", address(self, "eng_models")),
             ("animations", address(self, "eng_animations")),
             ("model_count", self.u32(models.len() as u64)),
@@ -865,6 +874,7 @@ impl Gen<'_> {
                     && engine
                         .meshes
                         .iter()
+                        .chain([&engine.shape])
                         .flatten()
                         .any(|&mesh| table.contains(mesh))
                     && module
@@ -1101,7 +1111,7 @@ impl Gen<'_> {
     /// The scan's retained mesh runs, one sentinel after each table.
     pub(super) fn mesh_run_locals(&mut self, id: usize) {
         let runs = &self.mesh_runs[&id];
-        let mut rows: Vec<(u32, u32, u8, bool)> = Vec::new();
+        let mut rows: Vec<(u32, u32, u16, bool)> = Vec::new();
         for (i, run) in runs.iter().enumerate() {
             if i > 0 && runs[i - 1].table != run.table {
                 rows.push((u32::MAX, 0, 0, false));
@@ -1109,7 +1119,7 @@ impl Gen<'_> {
             rows.push((
                 run.first as u32,
                 run.count as u32,
-                run.mesh as u8,
+                run.mesh as u16,
                 run.casts,
             ));
         }
@@ -1121,7 +1131,7 @@ impl Gen<'_> {
                 let fields = [
                     ("first", self.u32(first.into())),
                     ("count", self.u32(count.into())),
-                    ("mesh", self.u8(mesh.into())),
+                    ("mesh", self.int(U16, mesh.into())),
                     ("casts", self.bool(casts)),
                 ];
                 self.const_fields(ty, &fields)

@@ -74,6 +74,9 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         "prefab" => {
             "Declares an entity template: `prefab Monster : Base { Health: {100} }`.\n\nSingle inheritance; instances override inherited values. `spawn Monster { ... }` creates an instance."
         }
+        "mesh" => {
+            "Declares a shape made of parts: `mesh Lamp(const arms: u32 = 3) { Cylinder { ... } }`.\n\nThe compiler builds it once with its levels of detail. Place it, spawn it or use it as a prefab base like `Cube`. Inspect it with `recs mesh`."
+        }
         "fn" => {
             "Declares a function: `fn name(a: T, b: &T, c: &mut T) -> R { ... }`.\n\n`T` passes a value, `&T` a read borrow, `&mut T` an exclusive borrow. Result and effects are inferred; recursive functions annotate their result."
         }
@@ -166,6 +169,10 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
         Builtin::LookAtProperty => (
             "look_at: Vec3",
             "Orients the entity toward a point in the parent's coordinate space.",
+        ),
+        Builtin::SurfaceAxis => (
+            "u, v: f32",
+            "The position on a `Surface`, from 0 to 1 in each direction. The compiler picks the number of cells.",
         ),
         Builtin::Min => (
             "fn min(a: T, b: T) -> T",

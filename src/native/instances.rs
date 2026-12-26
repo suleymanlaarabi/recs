@@ -42,6 +42,9 @@ pub(super) struct Leaf {
     pub color: [u8; 3],
     pub layers: u64,
     pub mesh: usize,
+    /// The bounding sphere of a mesh of the program: its center, then its
+    /// radius. A primitive fills its unit box and has none.
+    pub bounds: [f32; 4],
     pub bloom: Bloom,
     pub casts: bool,
 }
@@ -58,10 +61,31 @@ pub(super) fn group(leaf: &Leaf) -> (usize, u64, i32, bool, bool) {
     )
 }
 
-// Every primitive fits in its unit box.
 pub(super) fn radius(leaf: &Leaf) -> f32 {
     let [x, y, z] = leaf.pose.scale;
+    if leaf.bounds[3] > 0. {
+        return leaf.bounds[3] * x.abs().max(y.abs()).max(z.abs());
+    }
     (x * x + y * y + z * z).sqrt() * 0.5
+}
+
+/// The distance from the root of a template that covers a leaf.
+pub(super) fn reach(leaf: &Leaf) -> f32 {
+    let [x, y, z, _] = leaf.bounds;
+    let [a, b, c] = leaf.pose.scale;
+    let [i, j, k, w] = leaf.pose.rotation;
+    let (x, y, z) = (x * a, y * b, z * c);
+    let cross = |(a, b, c), (x, y, z)| (b * z - c * y, c * x - a * z, a * y - b * x);
+    let t: (f32, f32, f32) = cross((i, j, k), (x, y, z));
+    let t = (2. * t.0, 2. * t.1, 2. * t.2);
+    let u: (f32, f32, f32) = cross((i, j, k), t);
+    let [px, py, pz] = leaf.pose.position;
+    let center = [
+        px + x + w * t.0 + u.0,
+        py + y + w * t.1 + u.1,
+        pz + z + w * t.2 + u.2,
+    ];
+    center.iter().map(|v| v * v).sum::<f32>().sqrt() + radius(leaf)
 }
 
 /// The meshes below one template root, in its local space.
@@ -288,6 +312,7 @@ fn plan(
         let mut casts = true;
         let mut lights = Vec::new();
         let mut meshes = [false; Engine::PRIMITIVES.len()];
+        let mut shape = None;
         for (entry, data) in entries(hir, index) {
             if anchor == Some(index) {
                 break;
@@ -316,6 +341,8 @@ fn plan(
                 ));
             } else if let Some(mesh) = engine.meshes.iter().position(|&mesh| mesh == Some(id)) {
                 meshes[mesh] = true;
+            } else if Some(id) == engine.shape {
+                shape = Some(engine.shape_of(&hir.constants, &hir.constant_fields, data.value?)?);
             } else if Some(id) == engine.no_shadow_cast {
                 casts = false;
             } else if [
@@ -467,7 +494,7 @@ fn plan(
                 .chain(&node.pose.scale)
                 .all(|v| v.is_finite());
             let pose = node.pose.normalized();
-            for mesh in (0..meshes.len()).filter(|&mesh| meshes[mesh]) {
+            for mesh in (0..meshes.len()).filter(|&mesh| meshes[mesh]).chain(shape) {
                 if !finite {
                     return None;
                 }
@@ -477,6 +504,7 @@ fn plan(
                         color,
                         layers,
                         mesh,
+                        bounds: engine.sphere(mesh),
                         bloom,
                         casts,
                     });

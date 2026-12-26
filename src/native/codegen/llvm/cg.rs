@@ -143,7 +143,6 @@ pub(super) const VOID: Ty = Ty(0);
 pub(super) const BOOL: Ty = Ty(1);
 pub(super) const I8: Ty = Ty(2);
 pub(super) const U8: Ty = Ty(3);
-pub(super) const I16: Ty = Ty(4);
 pub(super) const U16: Ty = Ty(5);
 pub(super) const I32: Ty = Ty(6);
 pub(super) const U32: Ty = Ty(7);

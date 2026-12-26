@@ -156,6 +156,9 @@ fn def_markdown(ix: &Index, text: &str, def: DefId) -> String {
     if let Some(summary) = ix.clips.get(&def) {
         facts.push(format!("{summary}\n\n`play(entity, {});`", d.name));
     }
+    if let Some(summary) = ix.meshes.get(&def) {
+        facts.push(format!("**Mesh**: {summary}"));
+    }
     match d.kind {
         DefKind::Struct | DefKind::Relation | DefKind::Event | DefKind::Projection
             if !d.members.is_empty() =>

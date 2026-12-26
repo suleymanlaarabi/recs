@@ -13,6 +13,7 @@ use recs::ir::{Hir, Type};
 use recs::source::{Diagnostic, FileId, Program, Source};
 use recs::syntax::ast::*;
 use recs::syntax::{Scene, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
+use recs::syntax::{MESH_PARTS, PART_PROPERTIES};
 
 use crate::model::{self, *};
 
@@ -70,8 +71,7 @@ pub(crate) fn analyze(path: Option<&Path>, text: &str) -> (Index, Vec<Diagnostic
     let limit = text.len() as u32;
     let inside = |span: recs::source::Span| span.end <= limit;
     let mut diagnostics: Vec<_> = recs::lower_compact(&source)
-        .err()
-        .unwrap_or_default()
+        .map_or_else(|errors| errors, |hir| hir.warnings)
         .into_iter()
         .filter(|diagnostic| inside(diagnostic.primary))
         .collect();
@@ -189,6 +189,10 @@ struct Walk<'a, 's> {
     def: Option<DefId>,
     loops: u32,
     in_fn: bool,
+    /// The scene items under the walk are parts of a mesh.
+    in_mesh: bool,
+    /// The expression under the walk can read `u` and `v`.
+    surface: bool,
     cursor: Option<u32>,
     focus: Option<model::Span>,
     expr_depth: u16,
@@ -266,6 +270,8 @@ impl<'a, 's> Walk<'a, 's> {
             def: None,
             loops: 0,
             in_fn: false,
+            in_mesh: false,
+            surface: false,
             cursor,
             focus,
             expr_depth: 0,
@@ -885,10 +891,31 @@ impl<'a, 's> Walk<'a, 's> {
                 } else if self.at_line_start(name.span.start) {
                     decl_name(self, name, Role::DeclStart);
                 }
-                let base = self.scene_base(scene, prefab);
+                let parts = self
+                    .ast
+                    .editor_scenes()
+                    .and_then(|(_, scenes)| scenes.meshes.get(&name.symbol))
+                    .filter(|_| prefab);
+                // The compiler gives a mesh its base.
+                let base = parts
+                    .is_none()
+                    .then(|| self.scene_base(scene, prefab))
+                    .flatten();
                 self.decl_ref(id);
                 let listed = self.scene(scene, base);
                 self.ix.defs[id as usize].listed = listed;
+                if let Some(parts) = parts {
+                    if let Some((size, triangles)) = self.ast.mesh_summary(name.symbol) {
+                        let [x, y, z] = size;
+                        self.ix.meshes.insert(
+                            id,
+                            format!("{x:.2} × {y:.2} × {z:.2} · {triangles} triangles"),
+                        );
+                    }
+                    self.in_mesh = true;
+                    self.scene_items(parts, scene.span.end);
+                    self.in_mesh = false;
+                }
             }
             Decl::Function {
                 name,
@@ -1315,22 +1342,8 @@ impl<'a, 's> Walk<'a, 's> {
             .or_else(|| (!prefab && self.is_scene_base(scene.name)).then_some(scene.name))
     }
 
-    fn scene(&mut self, scene: &Scene, base: Option<Name>) -> Vec<String> {
-        let base = base.and_then(
-            |name| match self.global(name, Want::Prefab, |_| Role::Prefab) {
-                Target::Def(id) => Some(id),
-                _ => None,
-            },
-        );
-        if let (Some(owner), Some(base)) = (self.def, base)
-            && self
-                .scenes
-                .get(&(owner as usize))
-                .is_some_and(|root| std::ptr::eq(*root, scene))
-        {
-            self.ix.scene_bases.insert(owner, base);
-        }
-        for arg in &scene.args {
+    fn scene_args(&mut self, args: &[ValueField], base: Option<DefId>) {
+        for arg in args {
             let param = arg.name.and_then(|name| {
                 let key = self.name_text(name);
                 let param = base.and_then(|id| {
@@ -1352,6 +1365,83 @@ impl<'a, 's> Walk<'a, 's> {
             let ty = param.map_or(Type::Error, |param| self.ix.local(param).ty);
             self.expr_record(arg.value, Ctx::value(ty), self.ix.record(ty));
         }
+    }
+
+    /// A part of a mesh.
+    fn part(&mut self, scene: &Scene) {
+        let kind = scene.base.unwrap_or(scene.name);
+        let text = self.name_text(kind);
+        let own = MESH_PARTS.iter().find(|(name, _)| *name == text);
+        let base = if own.is_some() && self.ix.lookup(text).is_none() {
+            self.note(kind, |_| Role::MeshPart);
+            None
+        } else {
+            match self.global(kind, Want::Prefab, |_| Role::MeshPart) {
+                Target::Def(id) => Some(id),
+                _ => None,
+            }
+        };
+        self.scene_args(&scene.args, base);
+        let entries = self.ast.entries(scene.entries);
+        self.part_entries(entries, own.map_or(&[], |own| own.1));
+        self.scene_items(&scene.children, scene.span.end);
+    }
+
+    fn part_entries(&mut self, entries: &[Entry], own: &[&'static str]) {
+        let mut listed: Vec<String> = Vec::new();
+        for entry in entries {
+            let WorldKey::Component(key) = entry.key else {
+                continue;
+            };
+            let text = self.name_text(key).to_owned();
+            let known = listed.clone();
+            self.note(key, |_| Role::PartProperty {
+                properties: PART_PROPERTIES
+                    .iter()
+                    .chain(own)
+                    .copied()
+                    .filter(|name| known.iter().all(|used| used != name))
+                    .collect(),
+            });
+            if let Some(value) = entry.value {
+                let record = match text.as_str() {
+                    "position" | "scale" | "look_at" => Some("Vec3"),
+                    "rotation" => Some("Quat"),
+                    "color" => Some("Color"),
+                    _ => None,
+                };
+                let record = record.and_then(|name| self.ix.lookup(name));
+                self.surface = text == "at";
+                let angles = text == "rotation"
+                    && matches!(self.ast.expression(value).kind,
+                        Expr::Record { ty: None, fields } if self.ast.values(fields).len() == 3);
+                self.expr_record(
+                    value,
+                    Ctx::value(Type::Error),
+                    record.filter(|_| !angles),
+                );
+                self.surface = false;
+            }
+            listed.push(text);
+        }
+    }
+
+    fn scene(&mut self, scene: &Scene, base: Option<Name>) -> Vec<String> {
+        let base = base.and_then(
+            |name| match self.global(name, Want::Prefab, |_| Role::Prefab) {
+                Target::Def(id) => Some(id),
+                _ => None,
+            },
+        );
+        if let (Some(owner), Some(base)) = (self.def, base)
+            && self
+                .scenes
+                .get(&(owner as usize))
+                .is_some_and(|root| std::ptr::eq(*root, scene))
+        {
+            self.ix.scene_bases.insert(owner, base);
+        }
+        self.scene_args(&scene.args, base);
         for alias in &scene.aliases {
             self.global(alias.component, Want::Component, |_| Role::AccessKey);
             if let Some(field) = alias.field {
@@ -1416,11 +1506,16 @@ impl<'a, 's> Walk<'a, 's> {
         for item in items {
             match item {
                 SceneItem::Slot(_) => {}
+                SceneItem::Entity(scene) if self.in_mesh => self.part(scene),
                 SceneItem::Entity(scene) => {
                     self.scene(scene, self.scene_base(scene, false));
                 }
                 SceneItem::With(entries, children) => {
-                    self.scene_entries(entries, None);
+                    if self.in_mesh {
+                        self.part_entries(entries, &[]);
+                    } else {
+                        self.scene_entries(entries, None);
+                    }
                     self.scene_items(children, end);
                 }
                 SceneItem::Repeat(var, iteration, children) => {
@@ -2086,6 +2181,14 @@ impl<'a, 's> Walk<'a, 's> {
         match node.kind {
             Expr::Name(name) => self.value_name(name, &ctx),
             Expr::Bool(_) | Expr::Number(_) => {}
+            Expr::Extent(index) => {
+                let extent = self.ast.extents[index as usize].clone();
+                let mesh = match self.global(extent.mesh, Want::Prefab, |_| Role::Prefab) {
+                    Target::Def(id) => Some(id),
+                    _ => None,
+                };
+                self.scene_args(&extent.args, mesh);
+            }
             Expr::If {
                 condition,
                 then,
@@ -2310,6 +2413,8 @@ impl<'a, 's> Walk<'a, 's> {
         let text = self.name_text(name);
         let target = if let Some(id) = self.ast.persistent_global(name.symbol) {
             Target::Def(id.index() as DefId)
+        } else if self.surface && matches!(text, "u" | "v") {
+            Target::Builtin(Builtin::SurfaceAxis)
         } else if let Some(local) = self.find_local(text) {
             Target::Local(local)
         } else if let Some(builtin) = Builtin::value(text) {

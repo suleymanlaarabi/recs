@@ -1,0 +1,316 @@
+use engine;
+use "./track.ecs";
+
+const COACHES: u32 = 7;
+const COACH_STEP: f32 = 16.7;
+const FIRST_COACH: f32 = 19.2;
+const DINING_BACK: f32 = FIRST_COACH + 2 * COACH_STEP;
+const CRUISE: f32 = 15;
+const BRAKING: f32 = 0.8;
+// Where the locomotive stands with its coaches along the platform.
+const STOP_AT: f32 = 2 * HALF + BEND_LENGTH + HALF + 62;
+const DRIVER: f32 = 0.86;
+const CRANK: f32 = 0.34;
+const ROD: f32 = 3.3;
+
+// Meters run by the locomotive since the origin of the line.
+mut run: f32 = 172;
+mut speed: f32 = CRUISE;
+mut standing: f32 = 0;
+
+struct Vehicle(back: f32, half: f32)
+struct Roller(radius: f32)
+struct Rod(side: f32, driving: bool)
+struct Crosshead(side: f32)
+
+mesh SpokedWheel(const spokes: u32) {
+    // Unit radius around X, flange inside.
+    Lathe { rotation: {0, 0, 90deg} profile: [{0.86, -0.08}, {1, -0.08}, {1, 0.05}, {1.05, 0.07}, {1.05, 0.11}, {0.86, 0.11}, {0.86, -0.08}] color: #aab4c6 }
+    Cylinder { rotation: {0, 0, 90deg} scale: {0.42, 0.26, 0.42} color: #7d2430 }
+    for i in 0..spokes {
+        Spatial { rotation: {i as f32 * 360deg / spokes as f32, 0, 0} Cube { position: {0, 0.52, 0} scale: {0.08, 0.74, 0.09} color: #a5303c } }
+    }
+}
+mesh Counterweight { Extrude { outline: [{-0.6, -0.55}, {-0.3, -0.8}, {0, -0.86}, {0.3, -0.8}, {0.6, -0.55}] depth: 0.14 rotation: {0, 90deg, 0} color: #7d2430 } }
+mesh WheelPair {
+    for side in [-1, 1] {
+        Lathe { position: {side * 0.75, 0, 0} rotation: {0, 0, side * 90deg} profile: [{0, -0.07}, {1, -0.07}, {1, 0.05}, {1.06, 0.12}, {0, 0.1}] color: #4e586b }
+    }
+    Cylinder { rotation: {0, 0, 90deg} scale: {0.3, 1.5, 0.3} color: #333a48 }
+}
+
+mesh Engine {
+    // Boiler, bands, smokebox and door. A profile turns around Y, here laid along Z.
+    Lathe { position: {0, 2.5, 0} rotation: {90deg, 0, 0} profile: [{0, -2.7}, {0.94, -2.7}, {0.88, 4.5}, {0, 4.5}] color: #16324a }
+    for z in [-1.9, -0.3, 1.3, 2.9, 4.42] { Cylinder { position: {0, 2.5, z} rotation: {90deg, 0, 0} scale: {1.9, 0.09, 1.9} color: #d2a24a } }
+    Lathe { position: {0, 2.5, 0} rotation: {90deg, 0, 0} profile: [{0, 4.4}, {0.96, 4.4}, {0.96, 5.75}, {0.84, 5.8}, {0.6, 5.95}, {0, 6.05}] color: #171b24 }
+    Torus { position: {0, 2.5, 5.93} rotation: {90deg, 0, 0} scale: {0.62, 0.3, 0.62} color: #d2a24a }
+    // Chimney, sand and steam domes, whistle.
+    Lathe { position: {0, 3.3, 5.1} profile: [{0, 0}, {0.42, 0}, {0.27, 0.22}, {0.24, 0.75}, {0.38, 0.86}, {0.36, 0.98}, {0.22, 0.98}, {0.2, 0.7}, {0, 0.7}] color: #171b24 }
+    Lathe { position: {0, 3.28, 2.1} profile: [{0, 0}, {0.44, 0}, {0.36, 0.14}, {0.34, 0.44}, {0.2, 0.62}, {0, 0.66}] color: #d2a24a }
+    Lathe { position: {0, 3.28, 0.4} profile: [{0, 0}, {0.4, 0}, {0.33, 0.14}, {0.3, 0.38}, {0.16, 0.5}, {0, 0.52}] color: #16324a }
+    Cylinder { position: {0.3, 3.62, -1.8} scale: {0.1, 0.5, 0.1} color: #d2a24a }
+    // Frame, running boards with a gold edge, buffer beam.
+    Cube { position: {0, 1.2, 0.5} scale: {1.12, 0.62, 10.6} color: #171b24 }
+    for side in [-1, 1] {
+        Cube { position: {side * 1.14, 1.86, 1.2} scale: {0.62, 0.08, 8.2} color: #232a38 }
+        Cube { position: {side * 1.46, 1.785, 1.2} scale: {0.04, 0.2, 8.16} color: #d2a24a }
+        // Splashers over the drivers, cylinders and hand rails.
+        for z in [-2.1, -0.15, 1.8] {
+            Extrude { outline: [{-0.8, 0}, {-0.62, 0.32}, {-0.3, 0.46}, {0.3, 0.46}, {0.62, 0.32}, {0.8, 0}] depth: 0.34 position: {side * 1.02, 1.89, z} rotation: {0, 90deg, 0} color: #16324a }
+        }
+        Cylinder { position: {side * 1.18, 0.86, 4.35} rotation: {90deg, 0, 0} scale: {0.74, 1.3, 0.74} color: #16324a }
+        for z in [3.68, 5.02] { Cylinder { position: {side * 1.18, 0.86, z} rotation: {90deg, 0, 0} scale: {0.8, 0.1, 0.8} color: #d2a24a } }
+        Sweep { path: [{side * 0.82, 3.02, -2.5}, {side * 0.82, 3.02, 5.3}, {side * 0.5, 3.1, 5.85}] radius: 0.025 color: #d2a24a }
+        Cylinder { position: {side * 0.85, 1.2, 6.2} rotation: {90deg, 0, 0} scale: {0.2, 0.6, 0.2} color: #232a38 }
+        Cylinder { position: {side * 0.85, 1.2, 6.52} rotation: {90deg, 0, 0} scale: {0.46, 0.07, 0.46} color: #7b879d }
+    }
+    Cube { position: {0, 1.2, 5.95} scale: {2.6, 0.46, 0.2} color: #a5303c }
+    // The snow plough.
+    Polygons { points: [{-1.35, 0.95, 5.9}, {1.35, 0.95, 5.9}, {1.35, 0.1, 5.9}, {-1.35, 0.1, 5.9}, {0, 0.8, 6.9}, {0, 0.1, 7.2}]
+               faces: [0, 3, 5, -1, 0, 5, 4, -1, 1, 4, 5, -1, 1, 5, 2, -1, 0, 4, 1, -1, 3, 2, 5, -1, 0, 1, 2, 3] color: #3a4458 }
+    // Cab, open to the tender.
+    Cube { position: {0, 1.55, -3.9} scale: {2.72, 0.14, 2.6} color: #232a38 }
+    Cube { position: {0, 2.3, -2.66} scale: {2.68, 1.38, 0.1} color: #16324a }
+    Cube { position: {0, 3.62, -2.66} scale: {2.68, 0.3, 0.1} color: #16324a }
+    for side in [-1, 1] {
+        Cube { position: {side * 1.3, 2.14, -3.75} scale: {0.09, 1.04, 2.1} color: #16324a }
+        Cube { position: {side * 1.355, 2.14, -3.75} scale: {0.03, 0.72, 1.7} color: #a5303c }
+        for z in [-2.82, -4.7] { Cube { position: {side * 1.3, 3.2, z} scale: {0.09, 1.1, 0.2} color: #16324a } }
+        Cube { position: {side * 1.0, 3.14, -2.66} scale: {0.6, 0.66, 0.1} color: #16324a }
+    }
+    Extrude { outline: [{-1.5, 0}, {-0.9, 0.26}, {0, 0.36}, {0.9, 0.26}, {1.5, 0}, {1.5, -0.08}, {-1.5, -0.08}] depth: 2.7 position: {0, 3.83, -3.8} color: #171b24 }
+    Extrude { outline: [{-1.38, 0.08}, {-0.9, 0.34}, {0, 0.46}, {0.9, 0.34}, {1.38, 0.08}] depth: 2.5 position: {0, 3.83, -3.8} color: #dbe6f5 }
+}
+mesh FireDoor { Cube { scale: {0.7, 0.5, 0.06} } }
+mesh LampLens {
+    Sphere { position: {0, 3.62, 5.7} scale: 0.36 }
+    for side in [-1, 1] { Sphere { position: {side * 0.95, 1.68, 6.0} scale: 0.3 } }
+}
+mesh SideRod {
+    Cube { position: {0, 0, -0.15} scale: {0.07, 0.13, 4.1} color: #c3ccda }
+    for z in [-2.1, -0.15, 1.8] { Cylinder { position: {0, 0, z} rotation: {0, 0, 90deg} scale: {0.26, 0.1, 0.26} color: #d2a24a } }
+}
+mesh MainRod {
+    Cube { scale: {0.07, 0.15, ROD} color: #c3ccda }
+    for side in [-1, 1] { Cylinder { position: {0, 0, side * ROD * 0.5} rotation: {0, 0, 90deg} scale: {0.28, 0.1, 0.28} color: #d2a24a } }
+}
+mesh Piston {
+    Cube { scale: {0.2, 0.3, 0.32} color: #7b879d }
+    Cylinder { position: {0, 0, 0.55} rotation: {90deg, 0, 0} scale: {0.09, 1.0, 0.09} color: #c3ccda }
+}
+
+mesh TenderBody {
+    Cube { position: {0, 1.15, 0} scale: {2.5, 0.3, 6.7} color: #171b24 }
+    Cube { position: {0, 2.05, 0} scale: {2.72, 1.5, 6.5} bevel: 0.08 color: #16324a }
+    for side in [-1, 1] {
+        Cube { position: {side * 1.365, 2.05, 0} scale: {0.03, 0.9, 5.7} color: #d2a24a }
+        Cube { position: {side * 1.375, 2.05, 0} scale: {0.03, 0.8, 5.6} color: #16324a }
+        Cube { position: {side * 1.25, 2.96, 0.4} scale: {0.1, 0.36, 5.2} color: #16324a }
+    }
+    for i in 0..46 {
+        Sphere { position: {(rand01(i as u32) - 0.5) * 1.9, 2.78 + rand01(i as u32 + 60) * 0.3, (rand01(i as u32 + 120) - 0.45) * 4.6}
+                 scale: 0.5 + rand01(i as u32 + 180) * 0.3 facets: 5 smooth: 0 color: #262b36 }
+    }
+}
+
+// Coaches are hollow: windows are openings and the inside is furnished.
+const fn vault(i: u32, lift: f32, reach: f32) -> Vec2 {
+    let a = 180deg * i as f32 / 12;
+    return Vec2 {reach * cos(a), 3.5 + lift + 0.62 * sin(a)};
+}
+mesh Coach(const dining: bool) {
+    Cube { position: {0, 0.98, 0} scale: {2.6, 0.28, 16} color: #171b24 }
+    Cube { position: {0, 1.17, 0} scale: {2.8, 0.1, 16} color: #7a2532 }
+    Extrude { outline: [for i in 0..13 { vault(i, 0, 1.52) }] depth: 16.2 color: #59657d }
+    Extrude { outline: [for i in 0..13 { vault(i, 0.1, 1.34) }] depth: 15.9 color: #dbe6f5 }
+    Cube { position: {0, 3.46, 0} scale: {2.7, 0.06, 15.8} color: #ecd9b0 }
+    for side in [-1, 1] {
+        Cube { position: {side * 1.44, 1.56, 0} scale: {0.08, 0.86, 16} color: #1c3a63 }
+        Cube { position: {side * 1.38, 1.6, 0} scale: {0.05, 0.75, 15.8} color: #7d4a2a }
+        Cube { position: {side * 1.44, 3.24, 0} scale: {0.08, 0.5, 16} color: #1c3a63 }
+        Cube { position: {side * 1.38, 3.22, 0} scale: {0.05, 0.43, 15.8} color: #a8703f }
+        Cube { position: {side * 1.49, 2.03, 0} scale: {0.05, 0.06, 15.9} color: #d2a24a }
+        Cube { position: {side * 1.49, 3.06, 0} scale: {0.05, 0.05, 15.9} color: #d2a24a }
+        Cube { position: {side * 1.49, 1.24, 0} scale: {0.04, 0.05, 15.9} color: #d2a24a }
+        for i in 0..8 {
+            Cube { position: {side * 1.44, 2.49, -7.7 + i as f32 * 2.2} scale: {0.08, 1.0, 0.6} color: #1c3a63 }
+            Cube { position: {side * 1.38, 2.49, -7.7 + i as f32 * 2.2} scale: {0.05, 1.03, 0.58} color: #8d552f }
+        }
+        for i in 0..7 {
+            for edge in [-1, 1] {
+                Cube { position: {side * 1.33, 2.62, -6.6 + i as f32 * 2.2 + edge * 0.71} scale: {0.05, 0.86, 0.17} color: #b03a48 }
+            }
+            for way in [-1, 1] {
+                Cube { position: {side * 0.92, 1.52, -6.6 + i as f32 * 2.2 + way * 0.74} scale: {0.82, 0.24, 0.46} bevel: 0.04 color: #b03a48 }
+                Cube { position: {side * 0.92, 1.93, -6.6 + i as f32 * 2.2 + way * 1.0} scale: {0.82, 1.02, 0.1} bevel: 0.03 color: #8f2b3a }
+            }
+            if dining {
+                Cube { position: {side * 0.96, 1.92, -6.6 + i as f32 * 2.2} scale: {0.78, 0.05, 0.72} color: #f4efe2 }
+                Cylinder { position: {side * 0.96, 1.55, -6.6 + i as f32 * 2.2} scale: {0.08, 0.7, 0.08} facets: 6 color: #d2a24a }
+            }
+        }
+    }
+    for tip in [-1, 1] {
+        for side in [-1, 1] { Cube { position: {side * 0.935, 2.3, tip * 7.97} scale: {0.9, 2.2, 0.08} color: #1c3a63 } }
+        Cube { position: {0, 3.33, tip * 7.97} scale: {1.02, 0.2, 0.08} color: #1c3a63 }
+        for side in [-1, 1] { Cube { position: {side * 0.6, 2.2, tip * 8.15} scale: {0.12, 2.1, 0.36} color: #232a38 } }
+        Cube { position: {0, 3.29, tip * 8.15} scale: {1.3, 0.1, 0.36} color: #232a38 }
+        Cube { position: {0, 0.72, tip * 5.6} scale: {1.9, 0.3, 2.9} color: #232a38 }
+    }
+}
+mesh TableSet {
+    // A cup on its saucer, a teapot and a plate with a slice of cake.
+    Lathe { position: {0.17, 0, 0.2} profile: [{0, 0}, {0.07, 0}, {0.095, 0.014}, {0, 0.012}] color: #dfe7f0 }
+    Lathe { position: {0.17, 0.012, 0.2} profile: [{0, 0}, {0.026, 0}, {0.042, 0.03}, {0.047, 0.07}, {0.041, 0.07}, {0.034, 0.028}, {0, 0.02}] color: #3b6ea8 }
+    Cylinder { position: {0.17, 0.066, 0.2} scale: {0.082, 0.006, 0.082} color: #6b3a1c }
+    Sweep { path: [{0.21, 0.07, 0.2}, {0.243, 0.062, 0.2}, {0.238, 0.036, 0.2}, {0.205, 0.03, 0.2}] radius: 0.005 curve: true color: #3b6ea8 }
+    Lathe { position: {-0.14, 0, 0.13} profile: [{0, 0}, {0.05, 0}, {0.085, 0.045}, {0.08, 0.1}, {0.04, 0.135}, {0.015, 0.145}, {0.018, 0.165}, {0, 0.172}] curve: true color: #c9d3e2 }
+    Sweep { path: [{-0.07, 0.05, 0.13}, {-0.03, 0.08, 0.13}, {-0.01, 0.13, 0.13}] radius: 0.012 curve: true color: #c9d3e2 }
+    Sweep { path: [{-0.2, 0.11, 0.13}, {-0.27, 0.1, 0.13}, {-0.265, 0.05, 0.13}, {-0.21, 0.04, 0.13}] radius: 0.008 curve: true color: #3b6ea8 }
+    Lathe { position: {0.1, 0, -0.2} profile: [{0, 0}, {0.08, 0}, {0.13, 0.018}, {0, 0.01}] color: #dfe7f0 }
+    TriangularPrism { position: {0.1, 0.045, -0.2} scale: {0.1, 0.07, 0.13} color: #7a3f22 }
+    TriangularPrism { position: {0.1, 0.087, -0.2} scale: {0.104, 0.014, 0.134} color: #f7d6dc }
+    // The foot of the lamp.
+    Lathe { position: {-0.16, 0, -0.13} profile: [{0, 0}, {0.06, 0}, {0.05, 0.015}, {0.012, 0.03}, {0.01, 0.2}, {0, 0.2}] color: #d2a24a }
+}
+mesh CoachLamps(const dining: bool) {
+    for i in 0..7 {
+        Lathe { position: {0, 3.27, -6.6 + i as f32 * 2.2} profile: [{0, 0}, {0.13, 0.04}, {0.17, 0.12}, {0, 0.16}] facets: 10 }
+        if dining {
+            for side in [-1, 1] {
+                Lathe { position: {side * 0.96 - 0.16, 2.12, -6.73 + i as f32 * 2.2} profile: [{0, 0}, {0.085, 0}, {0.045, 0.12}, {0, 0.12}] facets: 10 }
+            }
+        }
+    }
+}
+
+prefab Lit(dining: bool) : Spatial {
+    for z in [-5.2, 0, 5.2] { PointLight { position: {0, 3, z} color: #ffb866 intensity: 1.5 range: 6.5 } }
+    for z in [-6.8, -4.6, 4.6, 6.8] { WheelPair { Roller: {0.46} position: {0, 0.46, z} scale: {1, 0.46, 0.46} } }
+}
+
+locomotive : Spatial {
+    Vehicle: {0, 6}
+    Engine {}
+    for side in [-1, 1] {
+        for z in [-2.1, -0.15, 1.8] {
+            Spatial {
+                Roller: {DRIVER} position: {side * 0.75, DRIVER, z}
+                SpokedWheel(spokes: 12) { scale: {side, DRIVER * 0.95, DRIVER * 0.95} }
+                Counterweight { position: {side * 0.04, 0, 0} scale: 0.8 }
+            }
+        }
+        SideRod { Rod: {side, false} position: {side * 0.96, DRIVER, 0} }
+        MainRod { Rod: {side, true} position: {side * 1.08, DRIVER, 0} }
+        Piston { Crosshead: {side} position: {side * 1.08, DRIVER, 3} }
+    }
+    for z in [3.45, 5.3] { WheelPair { Roller: {0.42} position: {0, 0.42, z} scale: {0.9, 0.42, 0.42} } }
+    WheelPair { Roller: {0.5} position: {0, 0.5, -4} scale: {1, 0.5, 0.5} }
+    FireDoor { NoShadowCast position: {0, 2.1, -2.75} color: #ff8a3c Bloom: {color: #ff6a1c, intensity: 2} }
+    fire : PointLight { position: {0, 2.3, -3.5} color: #ff7a2c intensity: 2.6 range: 7 }
+    LampLens { NoShadowCast color: #fff0c4 Bloom: {color: #ffd58a, intensity: 3} }
+    SpotLight { position: {0, 3.62, 6.2} rotation: {-5deg, 180deg, 0} color: #ffdf9e intensity: 5 range: 85 outer_angle_degrees: 34 shadows: true volumetric: 0.35 }
+}
+Spatial {
+    Vehicle: {10, 3}
+    TenderBody {}
+    for z in [-2.4, -0.8, 0.8, 2.4] { WheelPair { Roller: {0.5} position: {0, 0.5, z} scale: {1, 0.5, 0.5} } }
+}
+dining_car : Spatial {
+    Vehicle: {DINING_BACK, 6}
+    Lit(dining: true) {}
+    Coach(dining: true) {}
+    CoachLamps(dining: true) { NoShadowCast color: #ffd890 Bloom: {color: #ffb04a, intensity: 0.7} }
+    for side in [-1, 1] { for i in 0..7 { TableSet { position: {side * 0.96, 1.945, -6.6 + i as f32 * 2.2} } } }
+}
+for i in 0..COACHES {
+    if i != 2 {
+        Spatial {
+            Vehicle: {FIRST_COACH + i as f32 * COACH_STEP, 6}
+            Lit(dining: false) {}
+            Coach(dining: false) {}
+            CoachLamps(dining: false) { NoShadowCast color: #ffd890 Bloom: {color: #ffb04a, intensity: 1} }
+        }
+    }
+}
+
+fn train_yaw(back: f32) -> f32 {
+    let way = line_point(run - back + 6) - line_point(run - back - 6);
+    return atan2(way.x, way.z);
+}
+
+// Cruise, brake for the station, wait, leave.
+system Drive {
+    let dt = min(0.1, time.delta.seconds() as f32);
+    if standing > 0 {
+        standing -= dt;
+        if standing <= 0 { run += 0.3; }
+    } else {
+        let ahead = STOP_AT - run;
+        mut goal: f32 = CRUISE;
+        if ahead > 0 { goal = min(goal, sqrt(2 * BRAKING * ahead) + 0.05); }
+        speed = min(goal, speed + 0.7 * dt);
+        run += speed * dt;
+        if ahead > 0 && ahead < 0.15 { speed = 0; standing = 12; }
+        if run >= LINE_LENGTH { run -= LINE_LENGTH; }
+    }
+}
+
+system MoveTrain after Drive {
+    for &mut t: Transform3d, v: Vehicle {
+        let front = line_point(run - v.back + v.half);
+        let rear = line_point(run - v.back - v.half);
+        t.position = (front + rear) * 0.5;
+        t.rotation = rotation_y(atan2(front.x - rear.x, front.z - rear.z));
+    }
+}
+
+system TurnWheels after Drive {
+    for &mut t: Transform3d, r: Roller { t.rotation = rotation_euler(wrap_angle(run / r.radius), 0, 0); }
+    // The two sides of a locomotive are a quarter turn apart.
+    for &mut t: Transform3d, r: Rod {
+        let turn = run / DRIVER + (if r.side > 0 { 90deg } else { 0deg });
+        let y = -CRANK * sin(turn);
+        let z = CRANK * cos(turn);
+        if r.driving {
+            let reach = sqrt(ROD * ROD - y * y);
+            t.position.y = DRIVER + y * 0.5;
+            t.position.z = -0.15 + z + reach * 0.5;
+            t.rotation = rotation_euler(atan2(y, reach), 0, 0);
+        } else {
+            t.position.y = DRIVER + y;
+            t.position.z = z;
+        }
+    }
+    for &mut t: Transform3d, c: Crosshead {
+        let turn = run / DRIVER + (if c.side > 0 { 90deg } else { 0deg });
+        let y = CRANK * sin(turn);
+        t.position.z = -0.15 + CRANK * cos(turn) + sqrt(ROD * ROD - y * y);
+    }
+}
+
+system Flicker every 60ms {
+    let beat = time.elapsed.seconds() as f32;
+    if let &mut fire = locomotive.fire[PointLight] { fire.intensity = 2.5 + 0.5 * sin(beat * 17) * sin(beat * 7.3); }
+}
+
+// Steam and snow stay in the air behind the train.
+system Steam every 50ms after MoveTrain {
+    if let &t = locomotive[Transform3d] {
+        let forward = t.rotation * Vec3 {0, 0, 1};
+        let push = 0.35 + 0.65 * speed / CRUISE;
+        emit SpawnParticleBurst(ParticleBurst {position: t.position + t.rotation * Vec3 {0, 4.5, 5.1}, count: 3,
+            velocity: forward * (speed * 0.35) + Vec3 {0.7, 3.4 * push, 0.3}, acceleration: {0, -0.35, 0}, spread: 0.45,
+            lifetime: 5.5, size: 0.7, end_size: 5.5, opacity: 0.3 * push, color: #b9c4d8});
+        if speed > 1 {
+            mut side: f32 = -1;
+            while side < 2 {
+                emit SpawnParticleBurst(ParticleBurst {position: t.position + t.rotation * Vec3 {side * 1.4, 0.3, 5.6}, count: 3,
+                    velocity: forward * (speed * 0.5) + t.rotation * Vec3 {side * 1.8, 1.5, 0}, acceleration: {0, -1.6, 0}, spread: 0.8,
+                    lifetime: 1.5, size: 0.25, end_size: 1.6, opacity: 0.22 * speed / CRUISE, color: #dbe6f5});
+                side += 2;
+            }
+        }
+    }
+}

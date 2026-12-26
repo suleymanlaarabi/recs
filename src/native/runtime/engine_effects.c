@@ -35,7 +35,9 @@ typedef struct {
 // Rows the GPU selects for one view or shadow map. Each batch and each kind of
 // leaf owns disjoint worst-case ranges for its levels, so no draw needs an
 // indirect first instance and nothing is read back.
-typedef struct { VkDrawIndexedIndirectCommand draw; uint32_t boxes; } eng_command;
+// The shaders read the last two fields, by the index of the draw.
+typedef struct { VkDrawIndexedIndirectCommand draw; uint32_t boxes, layers[2]; } eng_command;
+_Static_assert(sizeof(eng_command) == 32, "DRAW_WORDS in the shaders");
 typedef struct {
     uint64_t partition, layers;
     bool mirrored, shadow;

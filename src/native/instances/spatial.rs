@@ -1,5 +1,5 @@
 //! Static placement BVH. Row ordinals always refer to the original columns.
-use super::{Cells, Leaf, radius};
+use super::{Cells, Leaf, reach};
 
 #[derive(Clone, Copy)]
 struct Candidate {
@@ -113,10 +113,7 @@ impl Tree {
         }
         let extent = leaves
             .iter()
-            .map(|leaf| {
-                let [x, y, z] = leaf.pose.position;
-                (x * x + y * y + z * z).sqrt() + radius(leaf)
-            })
+            .map(reach)
             .fold(0., f32::max);
         let fields = set.fields();
         let mut items = Vec::with_capacity(set.count as usize);

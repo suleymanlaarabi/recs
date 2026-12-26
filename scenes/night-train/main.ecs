@@ -1,0 +1,76 @@
+use engine;
+use first_person;
+use "./terrain.ecs";
+use "./track.ecs";
+use "./train.ecs";
+use "./village.ecs";
+use "./weather.ecs";
+
+// A steam train crosses snowy mountains at night. Nothing to win: fly around
+// with WASD or ZQSD, Space and Ctrl, Shift to go faster, drag to look.
+// F boards the dining car and leaves it.
+
+moonlight : DirectionalLight {
+    rotation: {-34deg, 128deg, 0}
+    color: #a9c4ff
+    intensity: 0.62
+    ambient: 0.13
+    shadows: true
+    shadow_distance: 220
+}
+
+camera : Camera3d {
+    position: {-62, -9, 196}
+    FirstPerson: {yaw: -20deg, pitch: 4deg}
+    fov_y_degrees: 50
+    far: 2600
+}
+
+screen : Window {
+    title: "Night train"
+    size: {1280, 800}
+    clear: #0d1830
+    (View, camera)
+}
+
+mut aboard = false;
+// Pose of the dining car when the camera last followed it.
+mut seat_at: Vec3 = Vec3 {};
+mut seat_yaw: f32 = 0;
+
+system Fly after LookAround {
+    if key_pressed(Key.Escape) { stop; }
+    if let pose, &look = camera[Transform3d, FirstPerson] {
+        let fast: f32 = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 4 } else { 1 };
+        let base: f32 = if aboard { 2 } else { 10 };
+        pose.position += rotation_y(look.yaw) * fly_input() * (base * fast * (time.delta.seconds() as f32));
+    }
+}
+
+// Aboard, the camera moves and turns with the dining car and stays free inside it.
+system Ride after MoveTrain after Fly {
+    if let &car = dining_car[Transform3d] {
+        let yaw = train_yaw(DINING_BACK);
+        if let &mut pose, &mut look = camera[Transform3d, FirstPerson] {
+            if key_pressed(Key.F) {
+                aboard = !aboard;
+                if aboard {
+                    pose.position = car.position + rotation_y(yaw) * Vec3 {0, 2.75, -5.6};
+                    look.yaw = yaw + 205deg;
+                    look.pitch = -8deg;
+                } else {
+                    pose.position = car.position + rotation_y(yaw) * Vec3 {16, 9, 0};
+                    look.yaw = yaw + 90deg;
+                    look.pitch = -20deg;
+                }
+            } else if aboard {
+                let turn = wrap_angle(yaw - seat_yaw);
+                pose.position = car.position + rotation_y(turn) * (pose.position - seat_at);
+                look.yaw = wrap_angle(look.yaw + turn);
+            }
+            pose.rotation = rotation_euler(look.pitch, look.yaw, 0);
+        }
+        seat_at = car.position;
+        seat_yaw = yaw;
+    }
+}

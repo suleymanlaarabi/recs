@@ -1,6 +1,8 @@
 //! Evaluate compile-time expressions with the language's typed scalar operations.
 mod calls;
+mod compile;
 mod initializers;
+mod machine;
 
 pub(super) use calls::Calls;
 
@@ -23,15 +25,6 @@ impl Evaluator {
             Self(Mode::Calls(calls::Calls::new(values)))
         } else {
             Self(Mode::Initializers(initializers::Initializers::new(values)))
-        }
-    }
-
-    /// Covers values created after the evaluator. Results stay valid, as a
-    /// value never changes once created.
-    pub fn extend(&mut self, values: usize) {
-        match &mut self.0 {
-            Mode::Initializers(evaluator) => evaluator.extend(values),
-            Mode::Calls(evaluator) => evaluator.extend(values),
         }
     }
 
@@ -192,6 +185,27 @@ pub(super) fn compute(
     let hir = &checker.hir;
     let get = |index, value| operand(index, value).map(|id| &hir.constants[id.index()]);
     let result = match &value.operation {
+        // The size of a mesh, read while scenes expand.
+        Operation::Error => {
+            let &extent = checker.extents.get(&id)?;
+            let Type::Record(owner) = value.ty else {
+                return None;
+            };
+            let Some(size) = checker.ast.extents[extent as usize].value else {
+                checker.missing = Some(extent);
+                return None;
+            };
+            let start = checker.hir.constant_fields.len() as u32;
+            for value in size {
+                let id = ConstantId(checker.hir.constants.len() as u32);
+                checker.hir.constants.push(Constant::F32(value));
+                checker.hir.constant_fields.push(id);
+            }
+            Some(Constant::Record {
+                owner,
+                fields: start..start + 3,
+            })
+        }
         Operation::Literal(value) => Some(value.clone()),
         Operation::Global(decl) => match checker.ast.declaration(*decl).kind {
             Decl::Entity { .. } => Some(Constant::Entity(*decl)),
@@ -412,16 +426,19 @@ pub(super) fn compute(
         None
     }
 }
+const INSTRUCTION_LIMIT: u32 = 1_000_000;
+const CALL_LIMIT: usize = 256;
 const INVALID_CALCULATION: &str = "invalid constant calculation or result out of range";
 pub(crate) fn append(hir: &Hir, output: &mut String, value: &Constant, ty: Type) -> Option<()> {
-    use std::fmt::Write;
-    match (value, ty) {
-        (Constant::Int(index), Type::Enum(id)) => {
-            output.push_str(hir.variant_name(id, *index));
-            return Some(());
-        }
-        _ => {}
+    if let (Constant::Int(index), Type::Enum(id)) = (value, ty) {
+        output.push_str(hir.variant_name(id, *index));
+        return Some(());
     }
+    append_scalar(output, value)
+}
+
+fn append_scalar(output: &mut String, value: &Constant) -> Option<()> {
+    use std::fmt::Write;
     match value {
         Constant::String(value) => output.push_str(value),
         Constant::Bool(value) => write!(output, "{value}").ok()?,

@@ -1,11 +1,8 @@
 use super::Stage;
 
-use super::{Artifact, BuildError, Optimization, Runtime, Unit};
-use crate::native::{CompileError, Diagnostics, compile_with_diagnostics};
-use crate::source::Source;
+use super::{Artifact, BuildError, Runtime, Unit};
 use std::ffi::{OsString, c_int, c_ulong};
 use std::io;
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
@@ -92,12 +89,6 @@ pub struct Runner {
     runtime: Runtime,
 }
 
-#[derive(Debug)]
-pub enum RunError {
-    Compile(CompileError),
-    Build(BuildError),
-}
-
 impl Runner {
     pub fn start(runtime: Runtime) -> Result<Self, BuildError> {
         Signals::block()
@@ -105,49 +96,8 @@ impl Runner {
             .map_err(BuildError::Run)
     }
 
-    pub fn run_source(
-        &self,
-        source: &Source<'_>,
-        optimization: Optimization,
-        catch_up: Option<NonZeroU32>,
-        waves: Option<NonZeroU32>,
-        arguments: &[OsString],
-    ) -> Result<ExitStatus, RunError> {
-        self.run_source_with_profile(source, optimization, catch_up, waves, arguments, None)
-    }
-
-    pub fn run_source_with_profile(
-        &self,
-        source: &Source<'_>,
-        optimization: Optimization,
-        catch_up: Option<NonZeroU32>,
-        waves: Option<NonZeroU32>,
-        arguments: &[OsString],
-        profile: Option<&Path>,
-    ) -> Result<ExitStatus, RunError> {
-        let diagnostics = if profile.is_some() {
-            Diagnostics::Profile
-        } else {
-            Diagnostics::None
-        };
-        let unit = compile_with_diagnostics(
-            source,
-            catch_up,
-            waves,
-            Artifact::Executable,
-            optimization,
-            diagnostics,
-        )
-        .map_err(RunError::Compile)?;
-        self.run_unit(unit, arguments, profile)
-            .map_err(RunError::Build)
-    }
-
-    pub fn run(&self, unit: Unit, arguments: &[OsString]) -> Result<ExitStatus, BuildError> {
-        self.run_unit(unit, arguments, None)
-    }
-
-    fn run_unit(
+    /// Run an executable unit, and write its measurements to `profile`.
+    pub fn run(
         &self,
         unit: Unit,
         arguments: &[OsString],

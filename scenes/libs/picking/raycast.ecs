@@ -5,7 +5,7 @@ fn pickIntersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, star
     let h = spatialHalf(c);
     if !c.enabled || min(h.x,min(h.y,h.z)) <= 0 { return; }
     let q = phyUnit(t.rotation);
-    let o = conj(q)*(origin-t.position);
+    let o = conj(q)*(origin-pickCenter(id,t));
     let d = conj(q)*direction;
     mut round = false;
     if let mesh = id[SphereMesh] {

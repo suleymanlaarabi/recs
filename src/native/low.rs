@@ -362,6 +362,7 @@ pub(super) struct Module<'a> {
     pub persist_types: Vec<String>,
     pub buffers: BufferFacts,
     pub dense_queries: BTreeMap<usize, DenseQuery>,
+    pub warnings: &'a [crate::source::Diagnostic],
     pub engine: Option<&'a crate::ir::Engine>,
     pub engine_graphics: bool,
     pub engine_cells: super::instances::RenderPlan,

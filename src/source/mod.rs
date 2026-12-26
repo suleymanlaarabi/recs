@@ -95,13 +95,13 @@ impl<'a> Source<'a> {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Note {
     pub span: Span,
     pub message: &'static str,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub primary: Span,
@@ -146,6 +146,11 @@ pub(crate) struct Diagnostics {
 impl Diagnostics {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// How many reports are kept.
+    pub fn count(&self) -> usize {
+        self.entries.len()
     }
 
     pub fn is_saturated(&self) -> bool {
@@ -210,7 +215,12 @@ pub fn render_diagnostics(
     );
 
     for diagnostic in diagnostics {
-        writeln!(out, "error[{}] — {}", diagnostic.code, diagnostic.message)?;
+        let level = if diagnostic.code.starts_with('W') {
+            "warning"
+        } else {
+            "error"
+        };
+        writeln!(out, "{level}[{}] — {}", diagnostic.code, diagnostic.message)?;
         render_label(out, source, &lines, diagnostic.primary)?;
         for note in &diagnostic.notes {
             writeln!(out, "  note — {}", note.message)?;

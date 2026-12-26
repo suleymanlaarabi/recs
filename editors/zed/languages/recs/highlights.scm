@@ -17,6 +17,7 @@
 (projection_declaration name: (type_identifier) @type)
 (query_declaration name: (type_identifier) @type)
 (prefab_declaration name: (type_identifier) @type)
+(mesh_declaration name: (type_identifier) @type)
 (state_declaration name: (type_identifier) @enum)
 (phase_declaration name: (type_identifier) @namespace)
 (entity_declaration name: (identifier) @constant)
@@ -94,7 +95,7 @@
 ; ----- keywords ------------------------------------------------------------------------
 
 [
-  "struct" "tag" "relation" "event" "const" "mut" "prefab" "fn" "inline" "query"
+  "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "fn" "inline" "query"
   "state" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 

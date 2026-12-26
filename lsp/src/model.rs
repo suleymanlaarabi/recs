@@ -207,6 +207,7 @@ pub enum Builtin {
     Engine,
     WindowSize,
     LookAtProperty,
+    SurfaceAxis,
     Min,
     Max,
     Sqrt,
@@ -442,6 +443,10 @@ pub enum Role {
         borrow: bool,
     },
     Prefab,
+    MeshPart,
+    PartProperty {
+        properties: Vec<&'static str>,
+    },
     OnTrigger,
     EntityTrigger,
     EntityChildren(DefId),
@@ -498,6 +503,8 @@ pub struct Index {
     pub persist: bool,
     pub persistent: HashMap<DefId, String>,
     pub clips: HashMap<DefId, String>,
+    /// Size and triangles of each mesh.
+    pub meshes: HashMap<DefId, String>,
     pub snapshots: std::collections::HashSet<DefId>,
     pub const_functions: std::collections::HashSet<DefId>,
     pub defs: Vec<Def>,

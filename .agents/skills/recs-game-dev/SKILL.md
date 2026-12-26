@@ -11,6 +11,7 @@ This page is enough for a small game. Read a reference only when the task needs 
 | --- | --- |
 | [references/language.md](references/language.md) | Full syntax, types, queries, `Buffer<T>`, SIMD, publication, phases, derives, event filters |
 | [references/scenes.md](references/scenes.md) | Prefab composition, `expose`, driven assemblies, detailed geometry, colors, believable crowds |
+| [references/meshes.md](references/meshes.md) | Custom objects: `mesh`, one recipe per part, `recs mesh` previews |
 | [references/engine.md](references/engine.md) | Lights, water, particles, trails, audio, math, input codes, tweens, physics |
 | [references/ui.md](references/ui.md) | Controls, layout, themes, lists, UI events |
 | [references/patterns.md](references/patterns.md) | Ready code: round cleanup, fixed step, weapons, damage, AI, picking, waves |
@@ -117,6 +118,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | "Press E" focus, indoor walkers, raycasts | `use interaction;`, `use navigation;`, `use picking;` |
 | People | `use characters;` (`Figure`, `Stride`), or `Avatar` + `Animator` for mz2 models |
+| Any shape beyond the primitives | `mesh Name { Lathe {...} Sweep {...} }`, seen with `recs mesh game.ecs Name -o /tmp/m.png` |
 | Show or hide a branch, 3D lettering, camera-facing marker | `Visible`, `Text3d`, `Billboard` |
 | Recoil, pop, flash, UI pulse | `tween(e[C].f, to: ..., over: ...)`, or `animation` + `play(e, Clip)` |
 | Smoke, wake, ribbon, glow | `ParticleEmitter`, `Trail`, `Bloom` (up to 16) |
@@ -128,6 +130,7 @@ Library modules live in `scenes/libs/` and resolve through the nearest `recs.tom
 
 ## Rules
 
+0. What moves is an entity. What does not move alone is a part of a `mesh`: an object of 30 primitives becomes one instance (see meshes.md).
 1. One behavior is one component and one system. Never write a system per object. Prefabs compose behaviors.
 2. Put ECS logic in systems, handlers and derives. Keep `fn` for pure math or logic shared by several callers.
 3. Per-entity state lives on the entity. Globals hold unique facts such as the score.
@@ -140,5 +143,5 @@ Library modules live in `scenes/libs/` and resolve through the nearest `recs.tom
 10. Order every producer and consumer with `after` or `before`.
 11. Seed randomness explicitly: `rand01(seed)`, `hash(seed * K + i)`.
 12. Budgets per view: 256 local lights, shadows from 1 `DirectionalLight` and 2 `SpotLight`s, 4 volumetric beams.
-13. Stacked parts touch without interpenetrating, and the top one overhangs or sits inside by at least 1 cm on all four sides. Overlays stand 5 mm proud. Otherwise faces flicker.
+13. Stacked entities touch without interpenetrating, and the top one overhangs or sits inside by at least 1 cm on all four sides. Overlays stand 5 mm proud. Otherwise faces flicker.
 14. A part differs in lightness from what it rests on. Every interior has a `PointLight`.

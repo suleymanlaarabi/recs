@@ -9,8 +9,9 @@ overlap where no other solid covers them. Exit status 1 means visible conflicts.
     python3 tools/recs-surfaces.py game.ecs --ticks 600 --near 4,-0.7 --radius 10
 
 Parts hidden at the end of the run are checked too and listed apart: they
-only conflict when the game shows both sides together. Boxes, cylinders and
-cone bases are covered. Spheres, tori, prisms and Text3d are not.
+only conflict when the game shows both sides together. Boxes, cylinders, cone
+bases and `mesh` shapes are covered. Spheres, tori, prisms and Text3d are not.
+The compiler itself warns about parts that conflict inside one mesh.
 """
 import argparse
 import math
@@ -42,7 +43,7 @@ fn auditHidden(id: entity) -> entity {{
 system AuditSurfaces in Shutdown {{
 {loops}}}
 """
-LOOP = """    for id: entity, t: Transform3d, {tag}, c: ?Color {{
+LOOP = """    for id: entity, t: Transform3d, {term}, c: ?Color {{
         let w = world_pose(id);
         mut k = Color {{}};
         if let s = c {{ k = copy(s); }}
@@ -50,7 +51,7 @@ LOOP = """    for id: entity, t: Transform3d, {tag}, c: ?Color {{
         let r = world_pose(root).position;
         mut shown = root != id;
         if let v = root[Visible] {{ shown = v.shown; }} else {{ shown = true; }}
-        println("@surface {tag} {{shown}} {{w.position.x}} {{w.position.y}} {{w.position.z}} {{w.rotation.x}} {{w.rotation.y}} {{w.rotation.z}} {{w.rotation.w}} {{w.scale.x}} {{w.scale.y}} {{w.scale.z}} {{t.position.x}} {{t.position.y}} {{t.position.z}} {{t.scale.x}} {{t.scale.y}} {{t.scale.z}} {{k.r}} {{k.g}} {{k.b}} {{r.x}} {{r.y}} {{r.z}}");
+        println("@surface {label} {{shown}} {{w.position.x}} {{w.position.y}} {{w.position.z}} {{w.rotation.x}} {{w.rotation.y}} {{w.rotation.z}} {{w.rotation.w}} {{w.scale.x}} {{w.scale.y}} {{w.scale.z}} {{t.position.x}} {{t.position.y}} {{t.position.z}} {{t.scale.x}} {{t.scale.y}} {{t.scale.z}} {{k.r}} {{k.g}} {{k.b}} {{r.x}} {{r.y}} {{r.z}}");
     }}
 """
 
@@ -59,11 +60,40 @@ def dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-class Solid:
-    __slots__ = ("mesh", "shown", "at", "axes", "half", "local", "size", "color", "reach", "root")
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
-    def __init__(self, fields):
-        self.mesh = MESHES[fields[0]]
+
+class Shape:
+    """A `mesh` of the program, in half units like the other solids."""
+
+    def __init__(self, name):
+        self.name, self.triangles, self.reach = name, [], [0, 0, 0]
+
+    def add(self, fields):
+        v = [2 * float(x) for x in fields[:9]]
+        self.triangles.append(([tuple(v[i:i + 3]) for i in (0, 3, 6)], None if fields[9] == "-" else fields[9]))
+        self.reach = [max(self.reach[i], *(abs(x) for x in v[i::3])) for i in range(3)]
+
+    def contains(self, p):
+        """Count the triangles above a point. An open surface hides nothing."""
+        above = 0
+        for (a, b, c), _ in self.triangles:
+            u, v, w = ((q[0] - p[0], q[2] - p[2]) for q in (a, b, c))
+            s = (u[0] * v[1] - u[1] * v[0], v[0] * w[1] - v[1] * w[0], w[0] * u[1] - w[1] * u[0])
+            total = sum(s)
+            if total and (min(s) >= 0 or max(s) <= 0):
+                height = (s[1] * a[1] + s[2] * b[1] + s[0] * c[1]) / total
+                above += (1 if total > 0 else -1) if height > p[1] else 0
+        return above != 0
+
+
+class Solid:
+    __slots__ = ("shape", "mesh", "shown", "at", "axes", "half", "local", "size", "color", "reach", "root")
+
+    def __init__(self, fields, shapes):
+        self.shape = shapes.get(fields[0])
+        self.mesh = self.shape.name if self.shape else MESHES[fields[0]]
         self.shown = fields[1] == "true"
         v = [float(x) for x in fields[2:18]]
         self.at = v[:3]
@@ -73,11 +103,12 @@ class Solid:
             (2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)),
             (2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)),
         )
-        self.half = [abs(s) / 2 for s in v[7:10]]
+        self.half = [s / 2 for s in v[7:10]] if self.shape else [abs(s) / 2 for s in v[7:10]]
         self.local, self.size = v[10:13], v[13:16]
         self.color = "#%02x%02x%02x" % tuple(int(c) for c in fields[18:21])
         self.root = tuple(fields[21:24])
-        self.reach = [sum(abs(self.axes[k][i]) * self.half[k] for k in range(3)) for i in range(3)]
+        size = [abs(h) * (self.shape.reach[k] if self.shape else 1) for k, h in enumerate(self.half)]
+        self.reach = [sum(abs(self.axes[k][i]) * size[k] for k in range(3)) for i in range(3)]
 
     def point(self, a, b, c):
         n = (a * self.half[0], b * self.half[1], c * self.half[2])
@@ -89,6 +120,8 @@ class Solid:
             if abs(d[i]) > self.reach[i]:
                 return False
         q = [dot(d, self.axes[k]) / self.half[k] for k in range(3)]
+        if self.shape:
+            return self.shape.contains(q)
         if abs(q[1]) > 1:
             return False
         if self.mesh == "Cube":
@@ -97,7 +130,17 @@ class Solid:
         return q[0] * q[0] + q[2] * q[2] <= limit * limit
 
     def faces(self):
-        """Yield (outward normal, polygon) for each flat face."""
+        """Yield (outward normal, polygon, color) for each flat face."""
+        if self.shape:
+            for triangle, color in self.shape.triangles:
+                a, b, c = polygon = [self.point(*p) for p in triangle]
+                n = cross([b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)])
+                size = math.sqrt(dot(n, n))
+                if size > 1e-12:
+                    # A mirrored entity turns its triangles around.
+                    size *= math.copysign(1, self.half[0] * self.half[1] * self.half[2])
+                    yield tuple(x / size for x in n), polygon, color or self.color
+            return
         if self.mesh == "Cube":
             for k in range(3):
                 for s in (-1, 1):
@@ -106,11 +149,11 @@ class Solid:
                         c = [a, a, a]
                         c[k], c[(k + 1) % 3], c[(k + 2) % 3] = s, a, b
                         corners.append(self.point(*c))
-                    yield tuple(s * x for x in self.axes[k]), corners
+                    yield tuple(s * x for x in self.axes[k]), corners, self.color
             return
         ring = [(math.cos(i * math.tau / SIDES), math.sin(i * math.tau / SIDES)) for i in range(SIDES)]
         for s in (-1, 1) if self.mesh == "Cylinder" else (-1,):
-            yield tuple(s * x for x in self.axes[1]), [self.point(a, s, b) for a, b in ring]
+            yield tuple(s * x for x in self.axes[1]), [self.point(a, s, b) for a, b in ring], self.color
 
     def label(self):
         def triple(v):
@@ -119,20 +162,29 @@ class Solid:
 
 
 def capture(game, recs, ticks, opt):
-    loops = "".join(LOOP.format(tag=tag) for tag in MESHES)
+    loops = "".join(LOOP.format(term=tag, label=tag) for tag in MESHES)
+    loops += LOOP.format(term="shape: __Shape", label="{shape.id}")
     fd, name = tempfile.mkstemp(prefix="surfaces-", suffix=".ecs", dir=game.parent)
     try:
         with os.fdopen(fd, "w") as probe:
             probe.write(PROBE.format(module=game.name, loops=loops))
+        check = subprocess.run([recs, "check", name, "--emit=meshes"], capture_output=True, text=True)
         run = subprocess.run([recs, "run", name, opt, "--ticks", str(ticks), "--tick-period", "16ms"],
                              capture_output=True, text=True)
     finally:
         os.unlink(name)
     if run.returncode:
         sys.exit(run.stderr or run.stdout or f"recs exited with status {run.returncode}")
-    solids = [Solid(line.split()[1:]) for line in run.stdout.splitlines() if line.startswith("@surface ")]
+    shapes = {}
+    for line in check.stdout.splitlines():
+        fields = line.split()
+        if fields[0] == "mesh":
+            shape = shapes[fields[1]] = Shape(" ".join(fields[2:]))
+        else:
+            shape.add(fields)
+    solids = [Solid(line.split()[1:], shapes) for line in run.stdout.splitlines() if line.startswith("@surface ")]
     # A zero axis hides a mesh. Engine tools use it for parked parts.
-    return [s for s in solids if min(s.half) > 1e-5]
+    return [s for s in solids if min(abs(h) for h in s.half) > 1e-5]
 
 
 def basis(n):
@@ -191,7 +243,7 @@ def conflicts(solids, gap):
     planes = defaultdict(list)
     frames = {}
     for solid in solids:
-        for normal, polygon in solid.faces():
+        for normal, polygon, color in solid.faces():
             key = tuple(round(x * 500) for x in normal)
             if key not in frames:
                 frames[key] = (normal, *basis(normal))
@@ -201,7 +253,7 @@ def conflicts(solids, gap):
                 flat.reverse()
             depth = dot(polygon[0], normal)
             xs, ys = [p[0] for p in flat], [p[1] for p in flat]
-            planes[key].append((depth, min(xs), max(xs), min(ys), max(ys), flat, solid))
+            planes[key].append((depth, min(xs), max(xs), min(ys), max(ys), flat, solid, color))
     everything, shown = Cover(solids), Cover([s for s in solids if s.shown])
     for key, faces in planes.items():
         n, u, v = frames[key]
@@ -222,7 +274,7 @@ def conflicts(solids, gap):
                     # Parts parked on one spot take turns: lids, looks, idle actors.
                     if not a.shown and not b.shown and a.root == b.root and a.local == b.local:
                         continue
-                    if a is b or a.color == b.color or abs(other[0] - face[0]) > gap:
+                    if a is b or other[7] == face[7] or abs(other[0] - face[0]) > gap:
                         continue
                     if other[3] >= face[4] or face[3] >= other[4]:
                         continue

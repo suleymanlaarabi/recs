@@ -29,8 +29,8 @@ Transform and membership edits made during `Update` are indexed next frame.
 Queries share a reusable traversal stack and run serially.
 
 An explicit `Collider` takes precedence. Its dimensions are in world units.
-Otherwise a `SphereMesh` uses an ellipsoid and other meshes use the oriented
-box given by the absolute scale. Parent transforms are not composed. Use
+Otherwise a `SphereMesh` uses an ellipsoid and other meshes, custom ones
+included, use their oriented bounding box. Parent transforms are not composed. Use
 world-space camera and target poses.
 
 ## Mouse events

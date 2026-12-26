@@ -114,6 +114,17 @@ impl Checker<'_, '_> {
                             .position(|&(prefab, _)| prefab == self.spelling(name))
                             .and_then(|index| engine.meshes[index])
                     });
+                    if self.ast.mesh_names.contains(&name.symbol) {
+                        self.diagnostics.push(
+                            Diagnostic::new(
+                                "E311",
+                                term.span,
+                                format!("mesh `{}` cannot be queried", self.spelling(name)),
+                            )
+                            .help("declare a tag, put it on the entities and query the tag"),
+                        );
+                        continue;
+                    }
                     let Some(id) = mesh.or_else(|| {
                         self.expect_decl(name, "a component, tag, or projection", |decl| {
                             matches!(

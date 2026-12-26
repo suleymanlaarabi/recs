@@ -7,7 +7,8 @@ layout(binding=1,std430) readonly buffer List { uvec4 groups; uint kept[]; };
 layout(binding=5,std430) readonly buffer Rows { uvec2 rows[]; };
 layout(binding=3,std430) writeonly buffer Visible { uint visible[]; };
 layout(binding=4,std430) buffer Draws { uint commands[]; };
-// Per batch: first draw and its mesh, first visible row, rows per level.
+// Per batch: first draw and its mesh, first visible row, rows per draw, draw of
+// each level.
 layout(binding=6,std430) readonly buffer Batches { uvec4 batches[]; };
 
 void main() {
@@ -19,11 +20,12 @@ void main() {
     if (batch.w==0) return;
     vec3 scale = items[4*row.x+2].xyz;
     if (any(equal(scale,vec3(0)))) return;
-    float r = mesh_radius(batch.x>>16,scale);
-    float pixels = r*visible_scale(items[4*row.x].xyz,r);
+    vec3 center = items[4*row.x].xyz;
+    float r = mesh_bounds(batch.x>>16,center,items[4*row.x+1],scale);
+    float pixels = r*visible_scale(center,r);
     if (pixels<0.5) return;
-    if (batch.x>>16 == 0 && !box_visible(items[4*row.x].xyz,items[4*row.x+1],scale)) return;
-    uint level = batch.z==0 ? 0 : mesh_level(pixels);
+    if (batch.x>>16 == 0 && !box_visible(center,items[4*row.x+1],scale)) return;
+    uint level = mesh_level(batch.w,pixels);
     uint draw = ((batch.x&65535u)+level)*DRAW_WORDS, index;
     if (batch.x>>16 != 0)
         index = atomicAdd(commands[draw+1],1);

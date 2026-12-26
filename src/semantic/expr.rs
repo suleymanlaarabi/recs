@@ -491,6 +491,7 @@ impl Checker<'_, '_> {
             } => {
                 return self.array_comprehension(span, index, start, end, item, expected);
             }
+            Expr::Extent(index) => return self.extent(span, index),
             Expr::Repeat { value, count } => {
                 return self.array_repeat(span, value, count, expected);
             }
@@ -2301,5 +2302,55 @@ impl Checker<'_, '_> {
         self.hir.record_fields.extend(values);
         let op = Operation::Record(start..self.hir.record_fields.len() as u32);
         self.value(span, Type::Record(owner), Place::Owned, op)
+    }
+
+    /// The size or a corner of a mesh, as a `Vec3`.
+    fn extent(&mut self, span: Span, index: u32) -> ValueId {
+        let extent = &self.ast.extents[index as usize];
+        // The type of a scale is a `Vec3`.
+        let field = |hir: &Hir, id: DeclId, index| {
+            let fields = &hir.declarations[id.index()].fields;
+            hir.fields[(fields.start + index) as usize].ty
+        };
+        let vector = self
+            .hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.transform)
+            .and_then(|transform| {
+                self.resolve(transform);
+                match field(&self.hir, transform, 0) {
+                    Type::Record(vector) => Some(vector),
+                    _ => None,
+                }
+            });
+        let Some(vector) = vector else {
+            return self.bad(span);
+        };
+        if self.placing {
+            let value = self.value(span, Type::Record(vector), Place::Owned, Operation::Error);
+            self.extents.insert(value, index);
+            return value;
+        }
+        // The mesh is built outside functions: a local cannot shape it.
+        let mut names = Vec::new();
+        self.ast.names_in(extent.args.iter().map(|arg| arg.value), &mut names);
+        let local = names.iter().any(|name| self.scope.get(name.symbol).is_some());
+        let Some(value) = extent.value.filter(|_| !local) else {
+            self.diagnostics.push(extent.fault.as_deref().filter(|_| !local).cloned().unwrap_or_else(|| {
+                Diagnostic::new("E209", span, "the size of a mesh needs constant arguments")
+            }));
+            return self.bad(span);
+        };
+        let first = self.hir.declarations[vector.index()].fields.start;
+        let ty = Type::Float { bits: 32 };
+        let values = value.map(|v| {
+            self.value(span, ty, Place::Owned, Operation::Literal(Constant::F32(v)))
+        });
+        let start = self.hir.record_fields.len() as u32;
+        let fields = (first..).map(FieldId).zip(values);
+        self.hir.record_fields.extend(fields);
+        let op = Operation::Record(start..start + 3);
+        self.value(span, Type::Record(vector), Place::Owned, op)
     }
 }

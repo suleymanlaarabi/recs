@@ -8,6 +8,7 @@
 (relation_declaration) @class.around
 (event_declaration) @class.around
 (prefab_declaration body: (_ "{" (_)* @class.inside "}")) @class.around
+(mesh_declaration body: (_ "{" (_)* @class.inside "}")) @class.around
 (entity_declaration body: (_ "{" (_)* @class.inside "}")) @class.around
 
 (line_comment)+ @comment.around

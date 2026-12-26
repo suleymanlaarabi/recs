@@ -1,0 +1,162 @@
+use engine;
+use "./track.ecs";
+
+const FLOOR: f32 = -0.98;
+
+// Chalets: stone base, timber walls, wide snowy roof. The gable faces +Z.
+mesh Chalet(const w: f32, const d: f32, const h: f32, const walls: Color) {
+    Cube { position: {0, 0.45, 0} scale: {w + 0.3, 1.5, d + 0.3} color: #6f788c }
+    Extrude { outline: [{-w / 2, 1.2}, {w / 2, 1.2}, {w / 2, h}, {0, h + w * 0.42}, {-w / 2, h}] depth: d color: walls }
+    for side in [-1, 1] {
+        Spatial {
+            position: {side * (w / 4 + 0.32), h + w * 0.21 - 0.08, 0.2} rotation: {0, 0, side * -40deg}
+            Cube { scale: {w * 0.652 + 0.95, 0.18, d + 1.7} color: #3c2a22 }
+            Cube { position: {0, 0.24, 0} scale: {w * 0.652 + 0.8, 0.32, d + 1.55} bevel: 0.1 color: #e4ecf8 }
+        }
+        Cube { position: {side * (w / 2 + 0.02), h / 2 + 0.6, d / 2 + 0.02} scale: {0.26, h - 1.25, 0.26} color: #3c2a22 }
+    }
+    // Balcony and door.
+    Cube { position: {0, 3.62, d / 2 + 0.55} scale: {w - 0.4, 0.14, 1.1} color: #3c2a22 }
+    Cube { position: {0, 4.45, d / 2 + 1.03} scale: {w - 0.5, 0.1, 0.1} color: #a8703f }
+    for i in 0..13 { Cube { position: {(i as f32 / 12 - 0.5) * (w - 0.7), 4.04, d / 2 + 1.03} scale: {0.09, 0.72, 0.05} color: #a8703f } }
+    Cube { position: {-w * 0.27, 2.17, d / 2 + 0.04} scale: {1.1, 2.0, 0.12} color: #7d2430 }
+    Cube { position: {w * 0.24, h + w * 0.3, -d * 0.2} scale: {0.9, 2.8, 0.9} color: #6f788c }
+    Cube { position: {w * 0.24, h + w * 0.3 + 1.5, -d * 0.2} scale: {1.1, 0.2, 1.1} color: #e4ecf8 }
+}
+mesh ChaletWindows(const w: f32, const d: f32) {
+    Cube { position: {w * 0.17, 2.4, d / 2 + 0.02} scale: {1.5, 1.05, 0.1} }
+    for side in [-1, 1] {
+        Cube { position: {side * w * 0.24, 4.85, d / 2 + 0.02} scale: {1.15, 1.1, 0.1} }
+        for z in [-0.27, 0.27] {
+            for y in [2.5, 4.7] { Cube { position: {side * (w / 2 + 0.01), y, z * d} scale: {0.1, 1.05, 1.1} } }
+        }
+    }
+}
+// Crossbars stand before the glass.
+mesh ChaletFrames(const w: f32, const d: f32) {
+    Cube { position: {w * 0.17, 2.4, d / 2 + 0.08} scale: {0.07, 1.1, 0.06} color: #3c2a22 }
+    Cube { position: {w * 0.17, 1.83, d / 2 + 0.1} scale: {1.7, 0.1, 0.24} color: #e4ecf8 }
+    for side in [-1, 1] {
+        Cube { position: {side * w * 0.24, 4.85, d / 2 + 0.08} scale: {0.07, 1.15, 0.06} color: #3c2a22 }
+        for z in [-0.27, 0.27] {
+            for y in [2.5, 4.7] {
+                Cube { position: {side * (w / 2 + 0.07), y, z * d} scale: {0.06, 1.1, 0.07} color: #3c2a22 }
+                Cube { position: {side * (w / 2 + 0.09), y - 0.57, z * d} scale: {0.22, 0.1, 1.3} color: #e4ecf8 }
+            }
+        }
+    }
+}
+prefab Home(kind: u32, at: Vec2, turn: f32) : Spatial {
+    position: {at.x, FLOOR, at.y} rotation: {0, turn, 0}
+    if kind == 0 { Chalet(w: 7.6, d: 9, h: 5.6, walls: #8a5a38) {} ChaletFrames(w: 7.6, d: 9) {}
+        ChaletWindows(w: 7.6, d: 9) { NoShadowCast color: #ffc873 Bloom: {color: #ff9a3a, intensity: 0.5} } }
+    if kind == 1 { Chalet(w: 9, d: 8, h: 6, walls: #a36d43) {} ChaletFrames(w: 9, d: 8) {}
+        ChaletWindows(w: 9, d: 8) { NoShadowCast color: #ffc873 Bloom: {color: #ff9a3a, intensity: 0.5} } }
+    if kind == 2 { Chalet(w: 6.8, d: 10, h: 5.8, walls: #6d4630) {} ChaletFrames(w: 6.8, d: 10) {}
+        ChaletWindows(w: 6.8, d: 10) { NoShadowCast color: #ffc873 Bloom: {color: #ff9a3a, intensity: 0.5} } }
+    PointLight { position: {0, 3, 7.5} color: #ff9f4d intensity: 1.1 range: 9 }
+    ParticleEmitter { position: {1.8, 10.8, -1.8} color: #a3afc6 rise: 7 drift_x: 3 drift_z: 1 lifetime: 7 size: 0.5 end_size: 2.6 opacity: 0.26 }
+}
+
+// Two streets behind the station and a few houses up the slope.
+const STREET: [f32; 8] = [-92, -72, -52, -33, 33, 53, 73, 92];
+for i in 0..8 {
+    Home(kind: i as u32 % 3, at: Vec2 {STREET[i], -118 - 3 * rand01(i as u32)}, turn: (rand01(i as u32 + 20) - 0.5) * 0.3) {}
+    Home(kind: (i as u32 + 1) % 3, at: Vec2 {STREET[i] + 5, -147 - 4 * rand01(i as u32 + 40)}, turn: (rand01(i as u32 + 60) - 0.5) * 0.4) {}
+    if i % 2 == 0 { Home(kind: (i as u32 / 2) % 3, at: Vec2 {STREET[i] - 4, -174}, turn: (rand01(i as u32 + 90) - 0.5) * 0.5) {} }
+}
+
+mesh Church {
+    Cube { position: {0, 4, -8} scale: {9, 10, 16} color: #b9b7b4 }
+    Extrude { outline: [{-5.3, 0}, {5.3, 0}, {0, 6.4}] depth: 17 position: {0, 9, -8} color: #e4ecf8 }
+    Extrude { outline: [{-4.5, 0}, {4.5, 0}, {0, 5.4}] depth: 17.3 position: {0, 8.99, -8} color: #b9b7b4 }
+    Cube { position: {0, 8.95, 2.4} scale: {5, 20, 5} color: #c9c7c2 }
+    for y in [7, 14, 19.1] { Cube { position: {0, y, 2.4} scale: {5.5, 0.35, 5.5} color: #8b93a6 } }
+    Lathe { position: {0, 19.2, 2.4} profile: [{0, 0}, {3.4, 0}, {2.2, 1.6}, {1.5, 4.2}, {0.5, 9}, {0, 12.5}] facets: 8 smooth: 0 color: #39506b }
+    Lathe { position: {0, 21.6, 2.4} profile: [{0, 0}, {2.05, 0}, {1.55, 2.2}, {0.55, 6.8}, {0, 10.4}] facets: 8 smooth: 0 color: #e4ecf8 }
+    Cube { position: {0, 32.4, 2.4} scale: {0.14, 2, 0.14} color: #d2a24a }
+    Cube { position: {0, 32.7, 2.4} scale: {0.9, 0.14, 0.13} color: #d2a24a }
+    Extrude { outline: [{-1.1, 0}, {-1.1, 2.4}, {-0.7, 3.2}, {0, 3.6}, {0.7, 3.2}, {1.1, 2.4}, {1.1, 0}] depth: 0.3 position: {0, 0.1, 4.95} color: #5d3522 }
+    for i in 0..12 {
+        Spatial { position: {0, 16.6, 4.99} rotation: {0, 0, i as f32 * 30deg} Cube { position: {0, 1.15, 0.1} scale: {0.1, 0.3, 0.06} color: #20242e } }
+    }
+    Cube { position: {0, 17.1, 5.1} scale: {0.1, 1, 0.05} color: #20242e }
+    Cube { position: {0.32, 16.6, 5.12} scale: {0.7, 0.12, 0.05} color: #20242e }
+}
+mesh ChurchGlass {
+    Cylinder { position: {0, 16.6, 4.92} rotation: {90deg, 0, 0} scale: {2.8, 0.2, 2.8} }
+    for side in [-1, 1] {
+        for i in 0..4 {
+            Extrude { outline: [{-0.6, 0}, {-0.6, 3}, {-0.4, 3.8}, {0, 4.4}, {0.4, 3.8}, {0.6, 3}, {0.6, 0}] depth: 0.12
+                      position: {side * 4.5, 2.6, -2.8 - i as f32 * 3.6} rotation: {0, 90deg, 0} }
+        }
+    }
+}
+Spatial {
+    position: {2, FLOOR, -152}
+    Church {}
+    ChurchGlass { NoShadowCast color: #ffd48a Bloom: {color: #ffa542, intensity: 0.8} }
+    PointLight { position: {0, 4, 9} color: #ffab58 intensity: 2 range: 14 }
+}
+
+// The square and its lit tree.
+mesh Garland(const shade: u32) {
+    for i in 0..26 {
+        Sphere {
+            position: {(3.6 - i as f32 * 0.13) * cos(i as f32 * 1.9 + shade as f32 * 2.1), 1.6 + i as f32 * 0.37 + shade as f32 * 0.12, (3.6 - i as f32 * 0.13) * sin(i as f32 * 1.9 + shade as f32 * 2.1)}
+            scale: 0.24 facets: 6
+        }
+    }
+}
+const fn star(i: u32) -> Vec2 {
+    let r: f32 = if i % 2 == 0 { 0.8 } else { 0.34 };
+    return Vec2 {r * sin(i as f32 * 36deg), r * cos(i as f32 * 36deg)};
+}
+mesh Star { Extrude { outline: [for i in 0..10 { star(i) }] depth: 0.2 bevel: 0.05 } }
+Spatial {
+    position: {0, FLOOR, -127}
+    Fir(tiers: 7, seed: 11) { scale: 1.75 }
+    Garland(shade: 0) { NoShadowCast color: #ffd060 Bloom: {color: #ffb030, intensity: 1.2} }
+    Garland(shade: 1) { NoShadowCast color: #ff6a5a Bloom: {color: #ff3020, intensity: 1.2} }
+    Garland(shade: 2) { NoShadowCast color: #7ac0ff Bloom: {color: #3080ff, intensity: 1.2} }
+    Star { NoShadowCast position: {0, 17.2, 0} color: #ffe48a Bloom: {color: #ffc040, intensity: 2.4} }
+    PointLight { position: {0, 5, 5.5} color: #ffb458 intensity: 2.4 range: 16 }
+}
+
+// Station: platform, hall and a canopy on iron columns.
+mesh Platform {
+    Cube { position: {0, -0.25, 0} scale: {75, 1.9, 6} color: #6f788c }
+    Cube { position: {0, 0.74, 0.1} scale: {74.9, 0.09, 5.9} color: #d3deee }
+    Cube { position: {0, 0.8, 2.72} scale: {74.8, 0.05, 0.3} color: #d2a24a }
+}
+for side in [-1, 1] { Platform { position: {side * 37.5, 0, -BEND - 4.75} } }
+mesh Canopy {
+    for i in 0..5 {
+        Lathe { position: {-16 + i as f32 * 8, 0.78, 0} profile: [{0, 0}, {0.24, 0}, {0.2, 0.3}, {0.09, 0.45}, {0.08, 3.3}, {0.22, 3.6}, {0, 3.6}] color: #27506a }
+        for side in [-1, 1] {
+            Sweep { path: [{0, 3, 0}, {0, 3.5, side * 0.5}, {0, 4.1, side * 1.6}] radius: 0.05 curve: true position: {-16 + i as f32 * 8, 0.1, 0} color: #27506a }
+        }
+    }
+    Extrude { outline: [{-2.3, 0.12}, {0, 0}, {2.3, 0.12}, {2.3, 0.3}, {0, 0.16}, {-2.3, 0.3}] depth: 36 position: {0, 4.3, 0} rotation: {0, 90deg, 0} color: #27506a }
+    Extrude { outline: [{-2.2, 0.31}, {0, 0.17}, {2.2, 0.31}, {2.1, 0.55}, {0, 0.46}, {-2.1, 0.55}] depth: 35.8 position: {0, 4.3, 0} rotation: {0, 90deg, 0} color: #e4ecf8 }
+}
+mesh CanopyLamps { for i in 0..4 { Lathe { position: {-12 + i as f32 * 8, 4.05, 0} profile: [{0, 0}, {0.2, 0.05}, {0.24, 0.16}, {0, 0.22}] } } }
+mesh Bench {
+    for i in 0..3 { Cube { position: {0, 0.5, i as f32 * 0.16} scale: {2, 0.05, 0.13} color: #8a5a38 } }
+    for i in 0..2 { Cube { position: {0, 0.78 + i as f32 * 0.2, -0.1} scale: {2, 0.15, 0.05} color: #8a5a38 } }
+    for side in [-1, 1] { Sweep { path: [{side * 0.8, 0, 0.36}, {side * 0.8, 0.46, 0.34}, {side * 0.8, 0.46, -0.05}, {side * 0.8, 1.05, -0.15}] radius: 0.035 color: #20242e } }
+}
+Spatial {
+    position: {0, 0, -BEND - 5}
+    Canopy {}
+    CanopyLamps { NoShadowCast color: #ffd890 Bloom: {color: #ffb04a, intensity: 1.4} }
+    for x in [-12, -4, 4, 12] { PointLight { position: {x, 3.9, 0} color: #ffb866 intensity: 2 range: 9 } }
+    for x in [-9, 0, 9] { Bench { position: {x, 0.785, -1.4} } }
+    Text3d { value: "VALNEIGE" position: {0, 3.75, 2.36} size: 0.8 depth: 0.06 color: #ffe2a6 Bloom: {color: #ffb04a, intensity: 0.4} }
+}
+Home(kind: 1, at: Vec2 {-22, -105.5}, turn: 0) {}
+Home(kind: 0, at: Vec2 {22, -105.5}, turn: 0) {}
+for i in 0..8 {
+    Lantern { position: {-98 + i as f32 * 28, FLOOR, -134} }
+    if i != 3 && i != 4 { Lantern { position: {-70 + i as f32 * 20, 0.785, -BEND - 6.9} } }
+}

@@ -19,10 +19,16 @@ pub struct Scenes {
     pub spawns: Vec<(ExprId, Rc<Scene>)>,
     pub paths: Vec<(Name, Vec<Name>)>,
     pub groups: Vec<Item>,
+    /// The parts of each mesh.
+    pub meshes: HashMap<Symbol, Rc<[Item]>>,
+    /// Identical sizes share one entry of `Ast::extents`.
+    extents: HashMap<ExtentKey, u32>,
     /// Expanded parent, source child name and concrete child, for editors.
     pub children: HashMap<(Symbol, Symbol), Name>,
     pub resolved: HashMap<ExprId, (ExprId, Name)>,
 }
+
+type ExtentKey = (Symbol, Symbol, Vec<(Symbol, ExprId)>);
 
 pub struct Scene {
     pub span: Span,
@@ -159,6 +165,188 @@ impl<T: TokenStream> Parser<'_, T> {
                 entries,
             }
         })
+    }
+
+    /// `mesh Name(const parameters) { parts }`: a `Mesh3d` prefab whose shape
+    /// comes from the parts.
+    pub(super) fn mesh_declaration(&mut self) -> Parsed<Decl> {
+        self.bump();
+        let start = self.current.start;
+        let name = self.name()?;
+        let params = if self.at(Kind::LParen) {
+            self.fields(decl::FieldContext::Prefab)?
+        } else {
+            List::default()
+        };
+        for param in self.ast.fields(params).to_vec() {
+            if !param.constant {
+                self.diagnostics.push(
+                    Diagnostic::new("E209", param.name.span, "a mesh parameter must be const")
+                        .help("write const before its name; entities vary by transform and color"),
+                );
+            }
+        }
+        if self.at(Kind::Colon) {
+            return self.error(
+                "E209",
+                "a mesh has no base",
+                "place the other mesh as a part of this one",
+            );
+        }
+        let parts = &crate::syntax::engine::MESH_PARTS[7..];
+        if parts.iter().any(|(part, _)| self.is(name, part)) {
+            self.issue(name.span, "this name belongs to a part");
+        }
+        let parts = self.nested(Self::mesh_parts)?;
+        let span = self.span_from(start);
+        let base = Some(self.known_name("Mesh3d", name.span));
+        self.scenes.meshes.insert(name.symbol, parts.into());
+        self.ast.mesh_names.insert(name.symbol);
+        let scene = Rc::new(Scene {
+            span,
+            name,
+            base,
+            args: Vec::new(),
+            params,
+            children: Vec::new(),
+            aliases: Vec::new(),
+            handlers: Vec::new(),
+            entries: List::default(),
+        });
+        self.scenes.roots.push((self.ast.declarations.len(), scene));
+        Ok(Decl::Prefab {
+            name,
+            base,
+            entries: List::default(),
+        })
+    }
+
+    fn mesh_parts(&mut self) -> Parsed<Vec<Item>> {
+        self.require(Kind::LBrace, "expected { before the parts")?;
+        let mut parts = Vec::new();
+        while !self.eat(Kind::RBrace) {
+            if self.partial && self.at(Kind::Eof) {
+                let _ = self.expected::<()>("expected } to close the mesh");
+                break;
+            }
+            if self.scene_group_start() {
+                parts.push(self.scene_group()?);
+                continue;
+            }
+            if !self.at(Kind::Name) {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E209",
+                        self.current.span(self.file),
+                        "a mesh contains only parts",
+                    )
+                    .help("put systems, events and components on an entity or a prefab"),
+                );
+                self.close_block();
+                break;
+            }
+            // Editors complete the name of a part before its block.
+            let unfinished = self.partial && matches!(self.next.kind, Kind::Name | Kind::RBrace);
+            let property = !unfinished && match self.next.kind {
+                Kind::Colon => self.ahead(2) != Kind::Name || !self.child_base(),
+                Kind::Name | Kind::RBrace => true,
+                _ => false,
+            };
+            if property {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E209",
+                        self.current.span(self.file),
+                        "a mesh has no properties of its own",
+                    )
+                    .help("set the property on a part, or on the entity that uses the mesh"),
+                );
+                self.close_block();
+                break;
+            }
+            let name = self.name()?;
+            if unfinished {
+                parts.push(Item::Entity(Rc::new(Scene {
+                    span: name.span,
+                    name,
+                    base: None,
+                    args: Vec::new(),
+                    params: List::default(),
+                    children: Vec::new(),
+                    aliases: Vec::new(),
+                    handlers: Vec::new(),
+                    entries: List::default(),
+                })));
+                continue;
+            }
+            let base = self.prefab_base()?;
+            let part = self.scene(name, base, List::default(), false)?;
+            parts.push(Item::Entity(part));
+        }
+        Ok(parts)
+    }
+
+    /// Skip the rest of a block and its closing brace.
+    fn close_block(&mut self) {
+        let mut depth = 1;
+        while depth != 0 && !self.at(Kind::Eof) {
+            match self.current.kind {
+                Kind::LBrace => depth += 1,
+                Kind::RBrace => depth -= 1,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// `Mesh(name: value).size`, after the name of the mesh.
+    pub(super) fn mesh_extent(&mut self, mesh: Name) -> Parsed<Expr> {
+        self.bump();
+        let mut args = Vec::new();
+        while !self.at(Kind::RParen) {
+            let key = self.name()?;
+            self.require(Kind::Colon, "use name: value for mesh arguments")?;
+            args.push(ValueField {
+                name: Some(key),
+                value: self.expr()?,
+            });
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        self.require(Kind::RParen, "expected ) after the mesh arguments")?;
+        const HELP: &str = "write .size, .min or .max after the mesh arguments";
+        self.require(Kind::Dot, HELP)?;
+        if !["min", "max", "size"].into_iter().any(|word| self.word(word)) {
+            return self.expected(HELP);
+        }
+        let field = self.name()?;
+        Ok(self.extent(Extent {
+            mesh,
+            args,
+            field,
+            value: None,
+            fault: None,
+        }))
+    }
+
+    fn extent(&mut self, extent: Extent) -> Expr {
+        let args = extent.args.iter();
+        let key = (
+            extent.mesh.symbol,
+            extent.field.symbol,
+            args.map(|arg| (arg.name.unwrap().symbol, arg.value)).collect(),
+        );
+        let next = self.ast.extents.len() as u32;
+        let index = *self.scenes.extents.entry(key).or_insert(next);
+        if index == next {
+            self.ast.extents.push(Extent {
+                value: None,
+                fault: None,
+                ..extent
+            });
+        }
+        Expr::Extent(index)
     }
 
     pub(super) fn scene_spawn(&mut self, start: u32, prefab: Option<Name>) -> Parsed<ExprId> {
@@ -358,7 +546,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 !matches!(text, "Vec3" | "Quat" | "Color" | "bind")
             }
             Kind::LParen => match self.ahead(3) {
-                Kind::Name => self.ahead(4) == Kind::Colon,
+                Kind::Name if self.ahead(4) == Kind::Colon => {
+                    // `x: Lamp(arms: 3).size` is a value, not a child.
+                    let mut depth = 1;
+                    let mut n = 5;
+                    while depth != 0 {
+                        match self.ahead(n) {
+                            Kind::LParen => depth += 1,
+                            Kind::RParen => depth -= 1,
+                            Kind::Eof => return true,
+                            _ => {}
+                        }
+                        n += 1;
+                    }
+                    self.ahead(n) != Kind::Dot
+                }
                 Kind::RParen => self.ahead(4) == Kind::LBrace,
                 _ => false,
             },

@@ -81,18 +81,29 @@ bool box_visible(vec3 center, vec4 q, vec3 scale) {
     return occlusion == 0 || !hidden(first,last,nearest);
 }
 
-// Match eng_pose_bounds, including the vertex quantization margin.
-float mesh_radius(uint mesh, vec3 scale) {
-    float radial = max(abs(scale.x),abs(scale.z));
-    return mesh == 2 ? 0.50003 * max(radial,abs(scale.y))
+// The bounding sphere of each mesh, zero for shapes that fill the unit box.
+layout(binding=7,std430) readonly buffer Shapes { vec4 shapes[]; };
+
+// Match eng_pose_bounds, including the vertex quantization margin. Move
+// `center` to the middle of the mesh and return its radius.
+float mesh_bounds(uint mesh, inout vec3 center, vec4 q, vec3 scale) {
+    vec3 size = abs(scale);
+    if (mesh > 5 && shapes[mesh].w > 0) {
+        center += rotate(q,scale*shapes[mesh].xyz);
+        return shapes[mesh].w*max(size.x,max(size.y,size.z));
+    }
+    float radial = max(size.x,size.z);
+    return mesh == 2 ? 0.50003 * max(radial,size.y)
          : (mesh == 1 || mesh == 4) ? 0.50003 * length(vec2(radial,scale.y))
          : length(scale)*0.5;
 }
 
-// Every draw takes six words: an indexed indirect command, then its boxes.
-const uint DRAW_WORDS = 6;
+// Every draw takes eight words: an indexed indirect command, its boxes and
+// its layers.
+const uint DRAW_WORDS = 8;
 
-// Match eng_level.
-uint mesh_level(float pixels) {
-    return uint(pixels<=26)+uint(pixels<=6.56)+uint(pixels<=3.73);
+// Match eng_level: the draw of this size among those of its batch.
+uint mesh_level(uint levels, float pixels) {
+    uint level = uint(pixels<=104)+uint(pixels<=26)+uint(pixels<=6.56)+uint(pixels<=3.73);
+    return levels>>(1+3*level)&7;
 }

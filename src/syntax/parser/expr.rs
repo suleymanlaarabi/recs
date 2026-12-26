@@ -136,6 +136,11 @@ impl<T: TokenStream> Parser<'_, T> {
                         ty: Some(name),
                         fields: self.record()?,
                     }
+                } else if self.at(Kind::LParen)
+                    && self.next.kind == Kind::Name
+                    && self.ahead(2) == Kind::Colon
+                {
+                    self.mesh_extent(name)?
                 } else {
                     Expr::Name(name)
                 }

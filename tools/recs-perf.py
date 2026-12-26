@@ -299,6 +299,123 @@ def ecs_benchmark(args):
     (args.output / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
 
 
+MESH_HEAD = """use engine;
+window : Window { size: {960, 540} view : Camera3d { position: {0, 30, 70} look_at: {0, 0, 0} } }
+DirectionalLight { rotation: {-50deg, 30deg, 0} shadows: true }
+tag Moving()
+query movers(t: Transform3d, Moving)
+query views(t: Transform3d, Camera3d)
+system Look { for &mut t in views { t.position.x += 0.001; } }
+"""
+MESH_MOVE = "system Move { for &mut t in movers { t.position.y += 0.0001; } }\n"
+MESH_ROD = "mesh Rod { Cylinder { scale: {1, 1.0001, 1} } }\n"
+
+
+def mesh_cases():
+    """Pairs of programs that show the same thing, the reference first."""
+    rods = "for i in 0..10000 {{ {} {{ Moving position: {{(i % 100) as f32 - 50, 0, (i / 100) as f32 * -1.5}} scale: 0.5 }} }}\n"
+    parts = """    for i in 0..15 {
+        Cylinder { position: {(i % 5) as f32 * 0.3, (i / 5) as f32 * 0.4, 0} scale: 0.2 }
+        Sphere { position: {(i % 5) as f32 * 0.3, (i / 5) as f32 * 0.4 + 0.2, 0} scale: 0.2 }
+    }
+"""
+    fleet = """for i in 0..1000 { Thing { Moving position: {(i % 40) as f32 * 2 - 40, 0, (i / 40) as f32 * -2} } }
+"""
+    loose = """for i in 0..30000 { %s }
+""" % " ".join(
+        "if i %% 2 == %d { %s { Moving position: {(i / 30 %% 40) as f32 * 2 - 40 + (i / 2 %% 5) as f32 * 0.3, "
+        "(i / 2 %% 15 / 5) as f32 * 0.4 + %s, (i / 1200) as f32 * -2} scale: 0.2 } }" % row
+        for row in ((0, "Cylinder", "0"), (1, "Sphere", "0.2")))
+    variant = "mesh Rod(const n: u32) { Cylinder { scale: {1, 1 + n as f32 * 0.001, 1} } }\n"
+    spread = "for i in 0..10240 {{ Rod(n: {}) {{ position: {{(i % 100) as f32 - 50, 0, (i / 100) as f32 * -1.5}} scale: 0.5 }} }}\n"
+    churn = """tag Brief()
+system Churn {{
+    for id: entity, Brief {{ despawn id; }}
+    mut i: u32 = 0;
+    while i < 1000 {{ spawn {} {{ Brief position: {{(i % 100) as f32 - 50, 0, 0}} }}; i += 1; }}
+}}
+"""
+    return {
+        "cylinders": (rods.format("Cylinder") + MESH_MOVE, MESH_ROD + rods.format("Rod") + MESH_MOVE),
+        "assemblies": ("prefab Thing : Spatial {\n" + parts + "}\n" + fleet + MESH_MOVE,
+                       "mesh Thing {\n" + parts + "}\n" + fleet + MESH_MOVE),
+        "loose": (loose + MESH_MOVE, "mesh Thing {\n" + parts + "}\n" + fleet + MESH_MOVE),
+        "variants": (variant + spread.format("1"), variant + spread.format("i % 256")),
+        "spawns": (churn.format("Cylinder"), MESH_ROD + churn.format("Rod")),
+    }
+
+
+def mesh_benchmark(args):
+    """Compare meshes with the equivalent entities, per tick and without startup.
+    A measurement build of the compiler (`ENG_STATS`) draws every tick and adds
+    the time of each thread and of the GPU."""
+    import re
+    import time
+    names = ("simulation", "render", "gpu")
+    capped = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
+              "-p", "MemorySwapMax=0", "timeout", "60"]
+    results = {}
+    cases = mesh_cases()
+    with tempfile.TemporaryDirectory(prefix="recs-mesh-") as stage:
+        stage = Path(stage)
+        for name in args.case or cases:
+            programs = []
+            for index, body in enumerate(cases[name]):
+                source = stage / f"{name}{index}.ecs"
+                source.write_text(MESH_HEAD + body)
+                programs.append(stage / f"{name}{index}")
+                subprocess.run([args.compiler, "build", source, "-O3", "-o", programs[-1]], check=True)
+
+            def command(program, ticks):
+                return [program, "--ticks", str(ticks), "--tick-period", "16ms",
+                        "--screenshot", stage / "shot.png"]
+
+            runs = [[], []]
+            # Alternate, so a change of clock speed reaches both.
+            for turn in range(args.runs):
+                for index in ((0, 1), (1, 0))[turn % 2]:
+                    work = [measure(command(programs[index], ticks))[1] for ticks in (100, 300)]
+                    row = {"instructions": (work[1] - work[0]) / 200}
+                    start = time.monotonic()
+                    text = subprocess.run([*capped, *map(str, command(programs[index], args.ticks))],
+                                          check=True, text=True, capture_output=True).stdout
+                    row["wall_us"] = (time.monotonic() - start) / args.ticks * 1e6
+                    # The first report covers startup.
+                    threads = re.findall(r"simulation (\d+) .* render (\d+)", text)[1:]
+                    gpu = re.findall(r"gpu_us (\d+)", text)[1:]
+                    times = [tuple(map(int, (*t, g))) for t, g in zip(threads, gpu)]
+                    if times:
+                        row |= {f"{n}_us": statistics.median(c) for n, c in zip(names, zip(*times))}
+                    runs[index].append(row)
+            # The lowest run is the one with the highest clocks.
+            sides = [{k: min(r[k] for r in rows if k in r)
+                      for k in rows[0] if all(k in r for r in rows)} for rows in runs]
+            results[name] = sides
+            print(name + "".join(
+                f"\n  {k:14}{sides[0][k]:14,.0f} -> {sides[1][k]:14,.0f}  x{sides[1][k] / max(sides[0][k], 1):.3f}"
+                for k in sides[0] if k in sides[1]), flush=True)
+        if not args.case:
+            typical = ("mesh Part(const n: u32) { Lathe { profile: [{0, 0}, {0.3, 0}, {0.1 + n as f32 * 0.001, 0.2}, {0, 1}] } "
+                       "Cube { position: {0, 1, 0} scale: 0.3 bevel: 0.05 } }\n")
+            sources = {}
+            for count in (0, 1, 256):
+                sources[count] = stage / f"compile{count}.ecs"
+                part = "Part(n: i)" if count else "Cylinder"
+                sources[count].write_text(MESH_HEAD + (typical if count else "")
+                    + f"for i in 0..{max(count, 1)} {{ {part} {{ position: {{i as f32, 0, 0}} }} }}\n")
+            spent = {count: [] for count in sources}
+            for _ in range(15):
+                for count, source in sources.items():
+                    start = time.monotonic()
+                    subprocess.run([args.compiler, "build", source, "-O3", "-o", stage / "out"], check=True)
+                    spent[count].append(time.monotonic() - start)
+            build = {count: statistics.median(times) * 1000 for count, times in spent.items()}
+            results["compile_ms"] = build
+            print(f"compile\n  1 mesh      +{build[1] - build[0]:.1f} ms\n  256 meshes  +{build[256] - build[0]:.1f} ms")
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -311,6 +428,12 @@ def main():
     ecs.add_argument("--baseline", type=Path, help="a second compiler to compare with")
     ecs.add_argument("--runs", type=int, default=3)
     ecs.add_argument("--output", type=Path, default=ROOT / "target/bench-ecs")
+    mesh = commands.add_parser("mesh")
+    mesh.add_argument("case", nargs="*", choices=[[], *mesh_cases()])
+    mesh.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
+    mesh.add_argument("--runs", type=int, default=3)
+    mesh.add_argument("--ticks", type=int, default=6000)
+    mesh.add_argument("--output", type=Path, default=ROOT / "target/bench-mesh")
     bench = commands.add_parser("pyramid")
     bench.add_argument("--compiler", type=Path, default=ROOT / "target/release/recs")
     bench.add_argument("--scene", type=Path, default=ROOT / "scenes/pyramid/main.ecs")
@@ -328,6 +451,8 @@ def main():
         persist_benchmark(args)
     elif args.command == "ecs":
         ecs_benchmark(args)
+    elif args.command == "mesh":
+        mesh_benchmark(args)
     elif args.command == "pyramid":
         if args.output is None:
             args.output = ROOT / "target/bench-pyramid" / args.mode

@@ -12,6 +12,7 @@ enum {
     ENG_AVATAR_MODEL_BONES = 56,
     ENG_AVATAR_HEADER = 99,
     ENG_AVATAR_VERTEX = 28,
+    ENG_AVATAR_LODS = 4,
     ENG_POSE_ROWS = 190,
 };
 enum { ENG_AVATAR_FRAME = (ENG_AVATAR_BONES + 1) * 8 };
@@ -21,8 +22,8 @@ typedef struct {
     uint32_t version, side, levels, vertices, indices, texture, corrections;
     float low[4], size[4], joints[ENG_AVATAR_MODEL_BONES][4], regions[4][12], options[4];
     float contacts[19][4], hair[2][4];
-    struct { uint32_t vertex, index, opaque, cut; } lods[ENG_LODS];
-    uint32_t inked[ENG_LODS]; // first opaque indices, drawn again as a contour
+    struct { uint32_t vertex, index, opaque, cut; } lods[ENG_AVATAR_LODS];
+    uint32_t inked[ENG_AVATAR_LODS]; // first opaque indices, drawn again as a contour
 } eng_model_header;
 _Static_assert(sizeof(eng_model_header) == 16 * ENG_AVATAR_HEADER, "avatar model layout");
 
@@ -350,7 +351,7 @@ static eng_pose_request eng_request_pose(uint32_t slot)
 }
 
 // Smallest projected height, in pixels, that keeps each level.
-static const float eng_avatar_limits[ENG_LODS] = {720, 320, 110, 0};
+static const float eng_avatar_limits[ENG_AVATAR_LODS] = {720, 320, 110, 0};
 
 // Select the avatars of one pass and evaluate the skeletons that no earlier
 // pass of this frame needed. Call outside of any pass. False when none is visible.
@@ -360,7 +361,7 @@ static bool eng_cull_avatars(eng_avatar_list *list, const eng_frustum *frustum, 
     if (!eng_avatar_count) return false;
     static uint32_t *keys, *counts;
     static size_t key_capacity, count_capacity;
-    const size_t groups = (size_t)eng_scene.model_count * ENG_LODS;
+    const size_t groups = (size_t)eng_scene.model_count * ENG_AVATAR_LODS;
     keys = eng_reserve(keys, &key_capacity, eng_avatar_count, sizeof(*keys));
     counts = eng_reserve(counts, &count_capacity, groups, sizeof(*counts));
     memset(counts, 0, groups * sizeof(*counts));
@@ -374,9 +375,9 @@ static bool eng_cull_avatars(eng_avatar_list *list, const eng_frustum *frustum, 
         if (depth < 0 || pixels < 1) continue;
         // A shadow map only keeps the silhouette.
         uint32_t level = shadow ? 2 : 0;
-        while (level + 1 < ENG_LODS && pixels < (shadow ? 320 : eng_avatar_limits[level])) ++level;
+        while (level + 1 < ENG_AVATAR_LODS && pixels < (shadow ? 320 : eng_avatar_limits[level])) ++level;
         eng_avatars[i].pose_pixels = shadow ? fminf(pixels, 319.f) : pixels;
-        keys[i] = a->model * ENG_LODS + level;
+        keys[i] = a->model * ENG_AVATAR_LODS + level;
         ++counts[keys[i]];
         ++total;
         fresh += a->posed != gpu.frame;
@@ -388,7 +389,7 @@ static bool eng_cull_avatars(eng_avatar_list *list, const eng_frustum *frustum, 
         counts[key] = next;
         if (!count) continue;
         list->draws = eng_reserve(list->draws, &list->draw_capacity, list->draw_count + 1, sizeof(*list->draws));
-        list->draws[list->draw_count++] = (eng_avatar_draw){next, count, key / ENG_LODS, key % ENG_LODS};
+        list->draws[list->draw_count++] = (eng_avatar_draw){next, count, key / ENG_AVATAR_LODS, key % ENG_AVATAR_LODS};
         next += count;
     }
     uint32_t *rows = gpu_rewrite(&list->visible, total * sizeof(*rows));
@@ -446,7 +447,7 @@ static void eng_draw_avatars(const eng_avatar_list *list, unsigned pipeline, uin
             if (!shadow) gpu_bind_image(GPU_TEXTURE, model->atlas);
             const struct { uint32_t model, first; uint64_t layers; } constants = {draw.model * ENG_AVATAR_HEADER, draw.first, layers};
             gpu_constants(&constants, sizeof(constants));
-            gpu_draw_indexed(count, draw.count, file->lods[draw.level].index + (cut ? opaque : 0));
+            gpu_draw_indexed(count, draw.count, file->lods[draw.level].index + (cut ? opaque : 0), 0);
             #ifdef ENG_STATS
             eng_stats.triangles += (uint64_t)draw.count * (count / 3);
             eng_stats.instances += pass ? 0 : draw.count;

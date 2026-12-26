@@ -126,6 +126,26 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
     .find(|&function| function == name)
 }
 
+/// The parts that are not themselves meshes, with their own properties. The first seven
+/// are also entities.
+pub const MESH_PARTS: [(&str, &[&str]); 12] = [
+    ("Spatial", &[]),
+    ("Cube", &["bevel"]),
+    ("Cylinder", &["facets", "smooth"]),
+    ("Sphere", &["facets", "smooth"]),
+    ("Cone", &["facets", "smooth"]),
+    ("Torus", &["facets", "smooth"]),
+    ("TriangularPrism", &[]),
+    ("Lathe", &["profile", "curve", "facets", "smooth"]),
+    ("Extrude", &["outline", "depth", "bevel", "curve", "smooth"]),
+    ("Sweep", &["path", "radius", "outline", "closed", "curve", "facets", "smooth"]),
+    ("Surface", &["at"]),
+    ("Polygons", &["points", "faces", "smooth"]),
+];
+
+/// Properties of every part of a mesh.
+pub const PART_PROPERTIES: [&str; 5] = ["position", "rotation", "scale", "look_at", "color"];
+
 /// Components whose fields are available directly on engine scene instances.
 pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static str] {
     if is("Window") {

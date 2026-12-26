@@ -67,7 +67,7 @@ typedef struct { uint8_t op; bool fresh; eng_mesh_run *run; } eng_run_op;
 
 // A pose ends its record. Programs with a hierarchy leave it out, because the
 // renderer owns world poses and finds them by entity.
-typedef struct { uint8_t op, mesh; bool casts; eng_color color; uint64_t id, layers; eng_bloom bloom; eng_pose pose; } eng_mesh_op;
+typedef struct { uint8_t op; bool casts; uint16_t mesh; eng_color color; uint64_t id, layers; eng_bloom bloom; eng_pose pose; } eng_mesh_op;
 typedef struct {
     uint8_t op, align; bool casts; eng_color color;
     float size, depth, spacing;
@@ -197,11 +197,11 @@ ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
     return sent;
 }
 
-ENG_API void eng_add_mesh(uint64_t id, const eng_pose *pose, eng_color color, uint64_t layers, uint8_t mesh,
+ENG_API void eng_add_mesh(uint64_t id, const eng_pose *pose, eng_color color, uint64_t layers, uint16_t mesh,
                           eng_bloom bloom, bool casts)
 {
     if (!layers) return;
-    ENG_RECORD_POSED(ENG_MESHES, eng_mesh_op, pose, ENG_OP_MESH, mesh, casts, color, id, layers, bloom);
+    ENG_RECORD_POSED(ENG_MESHES, eng_mesh_op, pose, ENG_OP_MESH, casts, mesh, color, id, layers, bloom);
 }
 
 ENG_API void eng_add_text(uint64_t id, const eng_pose *pose, const char *text, size_t length, float size, float depth,

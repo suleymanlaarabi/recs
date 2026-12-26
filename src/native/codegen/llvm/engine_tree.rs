@@ -121,13 +121,26 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
             {
                 continue;
             }
-            let mut meshes = engine.meshes.iter().enumerate().filter(|(_, id)| has(**id));
+            let mut meshes = engine
+                .meshes
+                .iter()
+                .chain([&engine.shape])
+                .enumerate()
+                .filter(|(_, id)| has(**id));
             let Some((mesh, Some(key))) = meshes.next() else {
                 continue;
             };
             if meshes.next().is_some() || !module.commands.fixed_membership(*key) {
                 continue;
             }
+            // A shape never changes: neighbors with one shape share a run.
+            let shapes = (engine.shape == Some(*key)).then(|| storage.column(*key)).flatten();
+            let shape = |row: usize| match shapes {
+                Some(column) => engine
+                    .shape_of(&module.constants, &module.constant_fields, column.values[row])
+                    .expect("shapes are numbered"),
+                None => mesh,
+            };
             let casts = !has(engine.no_shadow_cast) && module.engine_effects & Engine::SHADOWS != 0;
             let mut first = 0;
             for row in 0..=storage.entities.len() {
@@ -137,6 +150,19 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                         && !node.moving
                         && node.world.scale.iter().all(|&scale| scale > 0.)
                     {
+                        if row == first || shape(row) == shape(first) {
+                            continue;
+                        }
+                        if row - first >= 64 {
+                            runs.entry(scan).or_default().push(Run {
+                                table,
+                                first,
+                                count: row - first,
+                                mesh: shape(first),
+                                casts,
+                            });
+                        }
+                        first = row;
                         continue;
                     }
                 }
@@ -145,7 +171,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                         table,
                         first,
                         count: row - first,
-                        mesh,
+                        mesh: shape(first),
                         casts,
                     });
                 }
@@ -172,6 +198,7 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
                 || !table.contains(cube)
                 || engine.meshes[1..]
                     .iter()
+                    .chain([&engine.shape])
                     .flatten()
                     .any(|&id| table.contains(id))
                 || [

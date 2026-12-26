@@ -8,7 +8,8 @@
 #define ENG_SHARED static
 #endif
 
-enum { ENG_LODS = 4 };
+// Levels of detail of a mesh. They match `geometry::LEVELS`.
+enum { ENG_LODS = 5 };
 
 typedef struct { uint8_t r, g, b; } eng_color;
 typedef struct { eng_color color; float intensity; } eng_bloom;
@@ -81,7 +82,7 @@ typedef struct { eng_volume volume; uint32_t skip, first, count; } eng_static_no
 _Static_assert(sizeof(eng_static_node) == 40 && offsetof(eng_static_node, skip) == 28, "static tree layout");
 _Static_assert(sizeof(eng_route) == 8, "anchor route layout");
 _Static_assert(sizeof(eng_volume) == 28 && offsetof(eng_volume, radius) == 24, "volume layout");
-typedef struct { uint32_t first, count; uint64_t layers; float radius; uint8_t mesh; bool casts, bloom; } eng_group;
+typedef struct { uint32_t first, count; uint64_t layers; float radius; uint16_t mesh; bool casts, bloom; } eng_group;
 typedef struct {
     uint32_t count, first_group, last_group;
     float radius;
@@ -107,7 +108,12 @@ typedef struct {
     float light_radius, light_range;
     uint64_t light_layers;
 } eng_set;
-typedef struct { uint32_t first, count; } eng_range;
+// Indices count from the first vertex of their own mesh level.
+typedef struct { uint32_t first, count, vertex; } eng_range;
+// Bounds in the space of the mesh. Shapes that fill the unit box have no
+// sphere: eng_pose_bounds knows a tighter one.
+typedef struct { eng_vec center; float radius; float low[3], high[3]; } eng_shape;
+_Static_assert(sizeof(eng_shape) == 40, "mesh table layout");
 
 // Metrics are in line heights from the baseline. Mesh zero draws nothing.
 typedef struct { uint32_t code, mesh; float advance, x, y, width, height; } eng_glyph;
@@ -118,6 +124,7 @@ typedef struct {
     const char *vertices, *indices;
     uint32_t vertex_bytes, index_bytes;
     const eng_range (*meshes)[ENG_LODS];
+    const eng_shape *shapes;
     const eng_item *leaves;
     const eng_group *groups;
     const eng_local_light *light_leaves;
@@ -136,6 +143,7 @@ typedef struct {
     // Runtime configuration, see engine_unit.h.
     uint8_t effects, input;
     bool hierarchy, anchors, scene_index;
+    bool painted; // Some mesh has parts with their own color.
     uint32_t ui;
     // The characters Text3d can draw, by ascending code.
     const eng_glyph *glyphs;
@@ -143,11 +151,12 @@ typedef struct {
     // Files exported by mz2, end to end.
     const char *models, *animations;
     uint32_t model_count, animation_count;
+    uint32_t mesh_count;
 } eng_program;
 
 // The program object builds these tables with the same layouts.
-_Static_assert(sizeof(eng_program) == 200 && offsetof(eng_program, stop) == 136
-               && offsetof(eng_program, ui) == 152, "program layout");
+_Static_assert(sizeof(eng_program) == 216 && offsetof(eng_program, stop) == 144
+               && offsetof(eng_program, ui) == 160, "program layout");
 _Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
                && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
 _Static_assert(sizeof(eng_group) == 24 && sizeof(eng_local_light) == 88, "group and light layout");
@@ -183,14 +192,14 @@ ENG_API void eng_add_avatar(uint64_t, eng_pose, uint64_t layers, uint32_t model,
 ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, float fade, bool loop);
 typedef struct {
     uint32_t first, count;
-    uint8_t mesh;
+    uint16_t mesh;
     // The program sent its rows. The renderer keeps them and their place.
     bool casts, sent;
     size_t instance, caster;
     void *rows;
 } eng_mesh_run;
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run);
-ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint8_t mesh, eng_bloom bloom, bool casts);
+ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint16_t mesh, eng_bloom bloom, bool casts);
 ENG_API void eng_add_text(uint64_t id, const eng_pose *transform, const char *text, size_t length, float size,
                           float depth, eng_color color, uint8_t align, float spacing, uint64_t layers,
                           eng_bloom bloom, bool casts);

@@ -22,7 +22,7 @@ mut entity_count: u32 = 0;
 
 query Entities()
 
-system UpdateEntityCount {
+system UpdateEntityCount every 1500ms {
     entity_count = Entities.count;
 }
 

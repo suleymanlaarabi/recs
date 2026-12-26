@@ -26,7 +26,7 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Artifact, BuildError, Optimization, Report, RunError, Runner, Runtime, Unit,
+    Artifact, BuildError, Optimization, Report, Runner, Runtime, Unit,
     publish_explained_unit, publish_unit,
 };
 
@@ -85,10 +85,13 @@ pub fn compile_with_diagnostics(
     optimization: Optimization,
     diagnostics: Diagnostics,
 ) -> Result<Unit, CompileError> {
-    with_program(source, catch_up, waves, |verified, limit| {
+    let mut warnings = Vec::new();
+    let unit = with_program(source, catch_up, waves, |verified, limit| {
+        warnings = verified.module().warnings.to_vec();
         codegen::emit(source, verified, limit, artifact, optimization, diagnostics)
             .map_err(CompileError::Defect)
-    })
+    })?;
+    Ok(unit.with_warnings(warnings))
 }
 
 fn with_program<T>(
@@ -136,7 +139,9 @@ fn with_verified<T>(
     })?;
     if low.engine_graphics {
         for leaf in cells.iter().flat_map(|cells| &cells.leaves) {
-            low.engine_meshes[leaf.mesh] = true;
+            if let Some(used) = low.engine_meshes.get_mut(leaf.mesh) {
+                *used = true;
+            }
             low.engine_effects |= u8::from(leaf.bloom.intensity > 0.) * crate::ir::Engine::BLOOM;
         }
         for light in cells.iter().flat_map(|cells| &cells.lights) {

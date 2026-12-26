@@ -1,5 +1,8 @@
 //! `recs run --state`: a generated `Shutdown` system prints the selected state.
 //! It uses ordinary queries, so storage and scheduling need no special case.
+mod mesh;
+pub use mesh::{meshes, triangles};
+
 use crate::source::{FileId, Program, Source, render_diagnostics};
 use crate::syntax::ast::{Ast, Decl, Name, TypeRef};
 use std::collections::HashMap;
@@ -9,6 +12,9 @@ use std::fmt::Write;
 const ROWS: u32 = 20;
 /// Nested records deeper than this print as `…`.
 const DEPTH: usize = 4;
+/// Before the name of a mesh: the tag that the parser adds to each entity
+/// placed from this mesh, when the program declares it.
+pub(crate) const PLACED: &str = "__Placed_";
 
 /// Append a system that prints each name of the comma-separated list: a
 /// component, tag, state or global variable.
@@ -23,6 +29,7 @@ pub fn print_state(program: &mut Program, names: &str) -> Result<(), String> {
         ast: &ast,
         source: &source,
         declarations: HashMap::new(),
+        tags: String::new(),
     };
     for (_, node) in ast.declarations() {
         let (Decl::Struct { name, .. }
@@ -39,7 +46,8 @@ pub fn print_state(program: &mut Program, names: &str) -> Result<(), String> {
     for name in names.split(',').map(str::trim) {
         printer.print(name, &mut body)?;
     }
-    let system = format!("system __recs_print_state in Shutdown {{\n{body}}}\n");
+    let tags = printer.tags;
+    let system = format!("{tags}system __recs_print_state in Shutdown {{\n{body}}}\n");
     program.append(&system);
     Ok(())
 }
@@ -48,6 +56,8 @@ struct Printer<'a> {
     ast: &'a Ast<'a>,
     source: &'a Source<'a>,
     declarations: HashMap<&'a str, Decl>,
+    /// Declarations of the tags of the printed meshes.
+    tags: String,
 }
 
 impl<'a> Printer<'a> {
@@ -55,7 +65,7 @@ impl<'a> Printer<'a> {
         self.ast.spelling(self.source, name.symbol).unwrap_or("")
     }
 
-    fn print(&self, name: &str, out: &mut String) -> Result<(), String> {
+    fn print(&mut self, name: &str, out: &mut String) -> Result<(), String> {
         match self.declarations.get(name) {
             Some(Decl::Struct { fields, .. }) => {
                 let value = self.record(*fields, "__v", 0);
@@ -84,23 +94,40 @@ impl<'a> Printer<'a> {
                 };
                 writeln!(out, "    println(\"{name} = {value}\");").unwrap();
             }
+            _ if self.meshes().any(|mesh| mesh == name) => {
+                let tag = format!("{PLACED}{name}");
+                let binding = format!("{tag}, __t: Transform3d");
+                let value = " position {__t.position.x} {__t.position.y} {__t.position.z}";
+                rows(out, name, &binding, value);
+                writeln!(self.tags, "tag {tag}()").unwrap();
+            }
             _ => {
                 let close = self
                     .declarations
                     .iter()
                     .filter(|(_, decl)| !matches!(decl, Decl::Enum { .. }))
-                    .map(|(known, _)| (distance(name, known), *known))
+                    .map(|(known, _)| *known)
+                    .chain(self.meshes())
+                    .map(|known| (distance(name, known), known))
                     .filter(|(cost, _)| *cost <= 1 + name.len() / 4)
                     .min();
                 let hint = close.map_or_else(String::new, |(_, known)| {
                     format!(", did you mean `{known}`?")
                 });
                 return Err(format!(
-                    "recs: --state: `{name}` is not a component, tag, state or global{hint}"
+                    "recs: --state: `{name}` is not a component, tag, state, global or placed mesh{hint}"
                 ));
             }
         }
         Ok(())
+    }
+
+    /// The meshes that the program places or spawns.
+    fn meshes(&self) -> impl Iterator<Item = &'a str> {
+        let (ast, source) = (self.ast, self.source);
+        ast.placed
+            .iter()
+            .filter_map(move |&mesh| ast.spelling(source, mesh))
     }
 
     fn record(

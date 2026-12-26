@@ -1,4 +1,7 @@
 #version 450
+#if LOCAL && !BOX
+#extension GL_ARB_shader_draw_parameters : require
+#endif
 
 struct Item {
     vec3 position;
@@ -11,8 +14,10 @@ struct Item {
 #endif
 };
 #if !BOX
-layout(location = 0) in vec4 position;
-layout(location = 1) in vec4 surface_normal;
+// Three signed fractions of 19 bits and the exponent they share.
+layout(location = 0) in uvec2 position;
+layout(location = 1) in vec2 surface_normal; // Octahedral.
+layout(location = 2) in vec4 part_color;     // Alpha tells whether the part has one.
 #endif
 layout(binding = 0, std430) readonly buffer Leaves { Item leaves[]; };
 layout(binding = 1, std430) readonly buffer Cells { Item cells[]; };
@@ -24,13 +29,16 @@ layout(binding = 3, std140) uniform View {
     vec4 eye_or_clear; // Depth passes: the eye, or a direction when w is zero.
 };
 layout(push_constant) uniform Draw {
-    // Without a number of boxes, `leaf_count` names the draw that counts them.
+    // When `boxes` is zero, `leaf_count` names the first draw in `draws`,
+    // which holds the number of boxes and the layers.
     uint first_leaf, leaf_count, first_visible, boxes;
     uvec2 layers;
 };
 
-#if BOX
+#if BOX || LOCAL
 layout(binding = 17, std430) readonly buffer Draws { uint draws[]; };
+#endif
+#if BOX
 // An instance is 64 boxes, so that small boxes still fill vertex batches. The
 // seven corners seen from outside carry three faces: the first corner of both
 // triangles of a face is its own and holds the normal.
@@ -41,6 +49,9 @@ const vec3 corners[7] = vec3[](vec3(1,1,-1), vec3(-1,1,1), vec3(1,-1,1), vec3(1,
 #if CACHE
 layout(location=0) flat out uint row;
 layout(location=1) out vec3 face_normal;
+#if !BOX
+layout(location=2) flat out uint paint;
+#endif
 #elif !DEPTH
 layout(location = 0) out vec3 lit_color;
 #if LOCAL || SHADOW
@@ -86,7 +97,7 @@ void main() {
     uint instance = uint(gl_InstanceIndex);
 #if BOX
     instance = instance * 64 + uint(gl_VertexIndex) / 8;
-    if (instance >= (boxes != 0 ? boxes : draws[leaf_count * 6 + 5])) {
+    if (instance >= (boxes != 0 ? boxes : draws[leaf_count * 8 + 5])) {
         gl_Position = vec4(2, 2, 0, 1);
         return;
     }
@@ -129,9 +140,14 @@ void main() {
     vec3 normal = rotate(rotation, side * vec3(corner == 0, corner == 1, corner == 2));
 #endif
 #else
-    vec3 world = center + rotate(rotation, scale * (position.xyz * 0.5));
+    ivec3 whole = ivec3(bitfieldExtract(int(position.x), 0, 19),
+                        int(position.y << 26 | position.x >> 6 & 0x3ffe000u) >> 13,
+                        bitfieldExtract(int(position.y), 6, 19));
+    vec3 world = center + rotate(rotation, scale * (vec3(whole) * uintBitsToFloat((position.y >> 25) + 45 << 23)));
 #if !DEPTH
-    vec3 normal = normalize(rotate(rotation, surface_normal.xyz / scale));
+    vec3 normal = vec3(surface_normal, 1 - abs(surface_normal.x) - abs(surface_normal.y));
+    normal.xy -= clamp(-normal.z, 0, 1) * mix(vec2(-1), vec2(1), greaterThanEqual(surface_normal, vec2(0)));
+    normal = normalize(rotate(rotation, normal / scale));
 #endif
 #endif
     gl_Position = projection_view * vec4(world, 1);
@@ -141,8 +157,15 @@ void main() {
 #if CACHE
     row = visible[first_visible + instance];
     face_normal = normal;
+#if !BOX
+    paint = packUnorm4x8(part_color);
+#endif
 #elif !DEPTH
     vec3 color = vec3(unpackHalf2x16(item.color_rg), unpackHalf2x16(item.color_ba).x);
+#if !BOX
+    if (part_color.a > 0)
+        color = mix(part_color.rgb / 12.92, pow((part_color.rgb + 0.055) / 1.055, vec3(2.4)), greaterThan(part_color.rgb, vec3(0.04045)));
+#endif
 #if LOCAL || SHADOW
     world_position = world;
     world_normal = normal;
@@ -153,6 +176,12 @@ void main() {
 #endif
 #if LOCAL
     mesh_layers = layers;
+#if !BOX
+    if (boxes == 0) {
+        uint draw = (leaf_count + gl_DrawIDARB) * 8;
+        mesh_layers = uvec2(draws[draw + 6], draws[draw + 7]);
+    }
+#endif
 #endif
 #if GLOW
     uvec2 packed_glow = item.bloom.xy;

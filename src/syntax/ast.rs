@@ -686,12 +686,26 @@ pub enum Expr {
         end: ExprId,
         item: ExprId,
     },
+    /// `Lamp.size` or `Lamp(arms: 5).size`, an index in `Ast::extents`.
+    Extent(u32),
     /// `match value { A | B => x, _ => y }` produces the value of the first
     /// matching arm. The scrutinee is a plain variable, field or global.
     Match {
         scrutinee: ExprId,
         arms: List<ValueArm>,
     },
+}
+
+/// The size or a corner of a mesh, measured while scenes expand.
+#[derive(Clone, Debug)]
+pub struct Extent {
+    pub mesh: Name,
+    pub args: Vec<ValueField>,
+    /// `min`, `max` or `size`.
+    pub field: Name,
+    pub(crate) value: Option<[f32; 3]>,
+    /// Why the mesh has no size.
+    pub(crate) fault: Option<Box<crate::source::Diagnostic>>,
 }
 
 macro_rules! list_accessors {
@@ -801,6 +815,16 @@ pub struct Ast<'source> {
     #[cfg(feature = "native")]
     pub(crate) spawn_constructors: Vec<(DeclId, Vec<SpawnDomain>)>,
     pub(crate) expanded_ranges: Vec<Span>,
+    pub extents: Vec<Extent>,
+    /// Names of the declared meshes.
+    pub(crate) mesh_names: std::collections::HashSet<Symbol>,
+    /// Distinct meshes placed or spawned by the program.
+    pub(crate) meshes: std::rc::Rc<[std::rc::Rc<crate::geometry::Custom>]>,
+    /// The declared meshes that the program places or spawns.
+    pub(crate) placed: std::collections::HashSet<Symbol>,
+    /// One shape of each declared mesh, preferably one that is placed.
+    pub(crate) built: std::collections::HashMap<Symbol, std::rc::Rc<crate::geometry::Custom>>,
+    pub(crate) warnings: Vec<crate::source::Diagnostic>,
     pub(crate) origin: Option<(FileId, &'source str)>,
     pub(crate) symbols: Vec<Span>,
     pub(crate) engine: Option<Span>,
@@ -858,6 +882,13 @@ impl Ast<'_> {
     pub fn spelling<'a>(&self, source: &Source<'a>, symbol: Symbol) -> Option<&'a str> {
         let span = *self.symbols.get(symbol.index())?;
         super::engine::literal_text(source, span)
+    }
+
+    /// The size and the triangles of a declared mesh.
+    pub fn mesh_summary(&self, name: Symbol) -> Option<([f32; 3], usize)> {
+        let fine = &self.built.get(&name)?.fine;
+        let size = std::array::from_fn(|i| fine.max[i] - fine.min[i]);
+        Some((size, fine.mesh.triangles()))
     }
 
     /// Original property initializer for editor completion.
@@ -918,6 +949,91 @@ impl Ast<'_> {
     pub fn statement(&self, id: StmtId) -> &Node<Stmt> {
         &self.statements[id.index()]
     }
+    /// Whether a name inside some expressions matches. The second argument
+    /// of `matches` tells the index that an array declares.
+    pub(crate) fn any_name(
+        &self,
+        pending: Vec<ExprId>,
+        mut matches: impl FnMut(Name, bool) -> bool,
+    ) -> bool {
+        self.any_expression(pending, |kind| match *kind {
+            Expr::Name(name)
+            | Expr::Access {
+                key: WorldKey::Component(name),
+                ..
+            } => matches(name, false),
+            Expr::ArrayFor { index, .. } => matches(index, true),
+            _ => false,
+        })
+    }
+
+    /// Whether an expression inside some expressions matches.
+    pub(crate) fn any_expression(
+        &self,
+        mut pending: Vec<ExprId>,
+        mut matches: impl FnMut(&Expr) -> bool,
+    ) -> bool {
+        while let Some(id) = pending.pop() {
+            let kind = self.expression(id).kind;
+            if matches(&kind) {
+                return true;
+            }
+            match kind {
+                Expr::Group(v)
+                | Expr::Unary { arg: v, .. }
+                | Expr::Cast { value: v, .. }
+                | Expr::Member { base: v, .. }
+                | Expr::Pair { target: v, .. }
+                | Expr::Access { base: v, .. } => pending.push(v),
+                Expr::Binary { left, right, .. }
+                | Expr::Index {
+                    base: left,
+                    index: right,
+                } => pending.extend([left, right]),
+                Expr::Repeat { value, count } => pending.extend([value, count]),
+                Expr::Extent(index) => {
+                    pending.extend(self.extents[index as usize].args.iter().map(|a| a.value))
+                }
+                Expr::If {
+                    condition,
+                    then,
+                    otherwise,
+                } => pending.extend([condition, then, otherwise]),
+                Expr::Match { scrutinee, arms } => {
+                    pending.push(scrutinee);
+                    pending.extend(self.value_arms(arms).iter().map(|arm| arm.value));
+                }
+                Expr::ArrayFor {
+                    start, end, item, ..
+                } => pending.extend([start, end, item]),
+                Expr::Call { args: items, .. } | Expr::Array(items) => {
+                    pending.extend(self.args(items))
+                }
+                Expr::Record { fields, .. } => {
+                    pending.extend(self.values(fields).iter().map(|field| field.value))
+                }
+                Expr::String(parts) => {
+                    pending.extend(self.parts(parts).iter().filter_map(|part| match part {
+                        StringPart::Interpolation(v) => Some(*v),
+                        _ => None,
+                    }))
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The names that some expressions read.
+    pub(crate) fn names_in(&self, roots: impl Iterator<Item = ExprId>, out: &mut Vec<Name>) {
+        let mut indices = Vec::new();
+        self.any_name(roots.collect(), |name, index| {
+            if index { &mut indices } else { &mut *out }.push(name);
+            false
+        });
+        out.retain(|name| indices.iter().all(|index: &Name| index.symbol != name.symbol));
+    }
+
     pub fn expression(&self, id: ExprId) -> &Node<Expr> {
         &self.expressions[id.index()]
     }

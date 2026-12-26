@@ -77,6 +77,16 @@ impl Program {
         Ok((program, unresolved))
     }
 
+    /// A generated program that imports nothing.
+    pub(crate) fn generated(path: &Path, text: String) -> Result<Self, String> {
+        Self::link(
+            vec![path.to_owned()],
+            Some(text),
+            &ImportResolver::new(path),
+            &mut |_, source, diagnostic| Err(render(source, diagnostic)),
+        )
+    }
+
     /// Breadth-first discovery gives stable declaration order without recursive I/O.
     fn link(
         mut paths: Vec<PathBuf>,

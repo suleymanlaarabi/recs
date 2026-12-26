@@ -483,6 +483,7 @@ pub struct Unit {
     explanation: Option<String>,
     pub(super) inline: Vec<bool>,
     link_remarks: bool,
+    warnings: Vec<crate::source::Diagnostic>,
     artifact: Artifact,
     opt: Optimization,
     code: Code,
@@ -540,6 +541,7 @@ pub(in crate::native) fn emit(
         Vec::new()
     };
     Ok(Unit {
+        warnings: Vec::new(),
         inline,
         explanation,
         link_remarks: diagnostics == Diagnostics::Explain && matches!(opt, Optimization::O3),
@@ -553,6 +555,18 @@ pub(in crate::native) fn emit(
 }
 
 impl Unit {
+    pub(in crate::native) fn with_warnings(
+        self,
+        warnings: Vec<crate::source::Diagnostic>,
+    ) -> Self {
+        Self { warnings, ..self }
+    }
+
+    /// Reports about the source that did not prevent its compilation.
+    pub fn warnings(&self) -> &[crate::source::Diagnostic] {
+        &self.warnings
+    }
+
     pub(in crate::native::codegen) fn explanation(&self) -> Option<&str> {
         self.explanation.as_deref()
     }
