@@ -565,7 +565,8 @@ impl Gen<'_> {
         let run = self.named("eng_mesh_run");
         let prun = self.ptr(run);
         let declarations: Vec<(&str, Ty, Vec<Ty>)> = vec![
-            ("eng_start", VOID, vec![BOOL]),
+            ("eng_start", VOID, vec![BOOL, PCHAR, PCHAR]),
+            ("eng_capture", VOID, vec![]),
             ("eng_shutdown", VOID, vec![]),
             ("eng_poll", VOID, vec![]),
             ("eng_present", VOID, vec![]),

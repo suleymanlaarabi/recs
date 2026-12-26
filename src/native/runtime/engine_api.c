@@ -153,7 +153,8 @@ ENG_SHARED unsigned eng_dirty;
 ENG_SHARED eng_window *eng_windows;
 ENG_SHARED size_t eng_window_count, eng_light_count, eng_view_count;
 
-ENG_API void eng_start(bool finite);
+ENG_API void eng_start(bool finite, const char *screenshot, const char *input);
+ENG_API void eng_capture(void);
 ENG_API void eng_shutdown(void);
 ENG_API void eng_poll(void);
 ENG_API void eng_present(void);

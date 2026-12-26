@@ -1745,7 +1745,8 @@ ENG_API void ui_finish(bool measure_only)
             ui_access_update(window);
         }
         bool geometry = ui_geometry_dirty || window->ui_geometry;
-        if (!eng_virtual && !window->ui_stale &&
+        // Painting assigns the stacking order that pointer hits read.
+        if ((!eng_virtual || eng_offscreen) && !window->ui_stale &&
             (geometry || window->ui_paint || (!window->ui && window->ui_first_root)) &&
             (geometry || !ui_patch_view(window))) {
             window->ui_stale = window->invalidated = true;

@@ -1,0 +1,55 @@
+use ui;
+
+struct Mover(speed: f32)
+struct Fall(speed: f32)
+tag Player()
+tag RoundPiece()
+state Game { Playing, Over }
+
+mut score: u32 = 0;
+derive label = "Score {score}";
+
+prefab Rock(x: f32, speed: f32) : Cube {
+    RoundPiece Fall: {speed}
+    position: {x, 6, 0} scale: 0.8 color: #ff8a5c
+}
+
+screen : Window {
+    title: "Dodge" size: {960, 720} clear: #14213d
+    camera : Camera3d { position: {0, 2, 11} }
+    hud : Root { background: #00000000 padding: 20 Heading { value: bind label color: #ffffff } }
+}
+sun : Spatial { DirectionalLight: {ambient: 0.5} rotation: {-50deg, 30deg, 0} }
+ground : Cube { position: {0, -2, 0} scale: {12, 0.4, 3} color: #3d5a80 }
+
+on enter Game.Playing {
+    for id: entity, RoundPiece { despawn id; }
+    score = 0;
+    spawn Sphere { RoundPiece Player Mover: {7} position: {0, -1.3, 0} color: #98f5e1 };
+}
+
+system Quit { if key_pressed(Key.Escape) { stop; } }
+system Retry when Game.Over { if key_pressed(Key.Space) { transition Game.Playing; } }
+
+system Move for (t: Transform3d, m: Mover, Player) when Game.Playing {
+    mut dir: f32 = 0;
+    if key_down(Key.Left) { dir -= 1; }
+    if key_down(Key.Right) { dir += 1; }
+    t.position.x = clamp(t.position.x + dir * m.speed * (time.delta.seconds() as f32), -5.5, 5.5);
+}
+
+system DropRocks every 500ms when Game.Playing {
+    let n = (time.elapsed.seconds() * 2) as u32;
+    spawn Rock(x: rand01(n) * 11 - 5.5, speed: 4 + rand01(n + 1000) * 3) {};
+}
+
+system FallDown for (id: entity, t: Transform3d, f: Fall) when Game.Playing after Move {
+    t.position.y -= f.speed * (time.delta.seconds() as f32);
+    if t.position.y < -1.3 { score += 1; despawn id; }
+}
+
+system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
+    for &p: Transform3d, Player {
+        if distance(p.position, rock.position) < 0.85 { transition Game.Over; }
+    }
+}

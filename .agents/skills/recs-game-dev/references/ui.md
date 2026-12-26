@@ -1,0 +1,13 @@
+# Retained UI (`use ui;`)
+
+- **Camera UI:** Add `CameraCanvas: {width: 960, height: 540, layers: 0}` and a transparent `CameraRoot { ... }` to a Camera3d. Use layers > 0 for 3D + UI. Attach `(CameraDisplay, cam): {face: CubeFace.PositiveZ}` to a Cube. Mouse events work on its face. Share sources, tune `refresh: 40ms` and `resolution_scale: 0.5`. For labels under CameraRoot use `UiWorldAnchor: {camera: cam, target: bot, point: {0,2,0}}`. See `scenes/port-soleil/cinema.ecs`.
+- **Containers:** `Root` (child of `Window`), `Node Row Column Stack Panel Scroll VirtualList Table SplitPane Tabs/Tab TreeView/TreeItem`.
+- **Leaves:** `Text`, `Heading(level: Title|Section)`, `Image(source, fit, tint)`, `Icon(name)`, `Badge(label, tone)`, `Progress(value, max)`, `Separator`.
+- **Controls (controlled):** `Button(label, variant: Secondary|Primary|Quiet|Danger, density: Compact)`, `IconButton(icon, accessible_name)`, `Checkbox`/`Switch(label, checked)`, `Slider(value, min, max, step)`, `TextInput(value)`, `Select` + `Option(key: u32, label)`, `Field(label, description, error)`, `Modal(title, open, actions {...})`, `Menu`/`MenuItem`, `Tooltip(value)`.
+- **Events:** `Activate`, `Click(position, button)`, `HoverEnter`, `HoverLeave`, `Dropped(target, destination)`, `ToggleRequested(checked)`, `SliderRequested(value)`, `EditRequested(value)`, `OptionRequested(key)`, `TabRequested(index)`, `TreeSelectionRequested(item)`, `SelectionRequested(source)`, `DismissRequested`.
+- **Layout / paint / theme:** `width height min_* max_* aspect_ratio`, `padding margin gap direction wrap justify align align_self grow shrink basis`, `position: Absolute top right bottom left z_index`, `visibility: Visible|Hidden|Collapsed`, `opacity overflow`, `background color border radius shadow`, `size weight family line_height max_lines ellipsis text_align tone`, `theme: UiLight|UiDark` (`UiTheme`).
+- **State recipes & focus graph:** `UiHover`, `UiPressed`, `UiFocusVisible`, `UiChecked`, `UiDisabled`, `UiInvalid`; `focus_left`, `focus_right`, `focus_up`, `focus_down` (exposed optional refs); `UiControl.accessible_name`.
+- **Custom widgets with slots:** `prefab Card : Column { Heading {...} Column { slot children } Row { slot actions } }`.
+- **Live query lists:** `for id, c in Q order by c.name { ... }` (use `key (id, target)` for relation rows). `VirtualList`/`Table` take fixed literal `row_height`, `overscan`, `filter`, `descending`. Generated rows expose read-only `UiRowSource(source, target)`.
+- **Debug:** press `F12` in a running UI window to log the picked node, ancestors, constraints, geometry, paint, and invalidation info.
+- A focused button activates on Space/Enter — gate gameplay with `when Game.Playing`.

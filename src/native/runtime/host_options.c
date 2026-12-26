@@ -3,6 +3,7 @@ typedef struct {
     uint64_t period;
     bool finite;
     bool report_lag;
+    const char *screenshot, *input;
 } recs_options;
 
 static bool recs_digit(char ch)
@@ -102,10 +103,15 @@ RECS_API bool recs_parse_options(int argc, char **argv, recs_options *options)
         } else if (!period_given && strcmp(argv[i], "--tick-period") == 0) {
             if (!recs_period(argv[i + 1], &options->period)) return false;
             period_given = true;
+        } else if (recs_graphics && !options->screenshot && strcmp(argv[i], "--screenshot") == 0) {
+            options->screenshot = argv[i + 1];
+        } else if (recs_graphics && !options->input && strcmp(argv[i], "--input") == 0) {
+            options->input = argv[i + 1];
         } else {
             return false;
         }
         i += 2;
     }
-    return true;
+    // Both need the virtual clock: ticks name the frames.
+    return options->finite || (!options->screenshot && !options->input);
 }

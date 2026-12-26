@@ -121,7 +121,7 @@ static void ui_input_shutdown(void)
     for (size_t i = 0; i < ui_written; i++)
         SDL_free(ui_actions[i].text);
     free(ui_actions);
-    if (UI_CONTROL && eng_video)
+    if (UI_CONTROL && eng_video && !eng_offscreen)
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 static void ui_disconnect(eng_window *w)

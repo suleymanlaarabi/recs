@@ -28,6 +28,8 @@
 // Zero for programs without cadences: they reject --report-lag.
 extern const uint32_t recs_max_catch_up;
 #define RECS_MAX_CATCH_UP recs_max_catch_up
+// Only programs with an engine accept --screenshot and --input.
+extern const bool recs_graphics;
 
 #include "host_options.c"
 #include "host_clock.c"
@@ -48,7 +50,8 @@ extern const uint32_t recs_max_catch_up;
 
 // Layouts the generated code relies on.
 _Static_assert(sizeof(recs_read_log) == 80, "read log");
-_Static_assert(sizeof(recs_options) == 24 && offsetof(recs_options, report_lag) == 17, "options");
+_Static_assert(sizeof(recs_options) == 40 && offsetof(recs_options, report_lag) == 17
+               && offsetof(recs_options, screenshot) == 24, "options");
 _Static_assert(sizeof(recs_timer) == 48 && offsetof(recs_timer, site) == 40, "timer");
 _Static_assert(sizeof(recs_deadlines) == 16, "deadlines");
 _Static_assert(sizeof(recs_event_queue) == 32, "event queue");

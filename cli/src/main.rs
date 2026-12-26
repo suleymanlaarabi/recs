@@ -11,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     core: recs_runtime::CORE,
@@ -57,6 +57,7 @@ enum Action {
         max_transition_waves: Option<NonZeroU32>,
         run: Option<Vec<OsString>>,
         report: Option<OsString>,
+        state: Option<OsString>,
     },
 }
 
@@ -89,6 +90,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut max_transition_waves = None;
             let mut destination = None;
             let mut report = None;
+            let mut state = None;
+            let mut screenshot = false;
+            let mut input = false;
             let mut artifact = None;
             let mut optimization = None;
             while let Some(flag) = args.next() {
@@ -131,6 +135,17 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         runtime_args.push(flag);
                         runtime_args.push(args.next()?);
                     }
+                    "--state" if run && state.is_none() => state = Some(args.next()?),
+                    "--screenshot" if run && !screenshot => {
+                        screenshot = true;
+                        runtime_args.push(flag);
+                        runtime_args.push(args.next()?);
+                    }
+                    "--input" if run && !input => {
+                        input = true;
+                        runtime_args.push(flag);
+                        runtime_args.push(args.next()?);
+                    }
                     "--tick-period" if run && !period => {
                         period = true;
                         runtime_args.push(flag);
@@ -138,6 +153,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                     }
                     _ => return None,
                 }
+            }
+            if (screenshot || input) && !ticks {
+                return None;
             }
             Action::Build {
                 destination,
@@ -147,6 +165,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 max_transition_waves,
                 run: run.then_some(runtime_args),
                 report,
+                state,
             }
         }
         _ => return None,
@@ -167,7 +186,14 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         .then(|| native::Runner::start(RUNTIME))
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
-    let program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
+    let mut program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
+    if let Action::Build {
+        state: Some(names), ..
+    } = &action
+    {
+        recs::inspect::print_state(&mut program, &names.to_string_lossy())
+            .map_err(|error| eprintln!("{error}"))?;
+    }
     let source = program.source(FILE);
     match action {
         Action::Check(emit) => check(&source, emit).map(|()| 0),
@@ -179,6 +205,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             max_transition_waves,
             run,
             report: report_path,
+            state: _,
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| match error {

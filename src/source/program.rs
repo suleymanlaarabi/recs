@@ -28,6 +28,12 @@ impl Program {
         }
     }
 
+    /// Adds generated declarations after the linked files.
+    pub(crate) fn append(&mut self, part: &str) {
+        self.text.push('\n');
+        self.text.push_str(part);
+    }
+
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths
     }

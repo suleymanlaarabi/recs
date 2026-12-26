@@ -4,6 +4,7 @@ pub mod syntax;
 
 pub use syntax::{parse, parse_compact, parse_partial};
 
+pub mod inspect;
 pub mod ir;
 #[cfg(feature = "native")]
 pub mod native;

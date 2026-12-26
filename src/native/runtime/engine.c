@@ -123,7 +123,10 @@ ENG_API bool eng_keep_alive, eng_any_close;
 ENG_API unsigned eng_dirty;
 ENG_API eng_window *eng_windows;
 ENG_API size_t eng_window_count, eng_light_count, eng_view_count;
-static bool eng_virtual, eng_video, eng_had_window;
+// `eng_virtual` runs draw nothing. `eng_offscreen` ones have native windows on
+// SDL's offscreen driver, for scripted input or a screenshot.
+static bool eng_virtual, eng_offscreen, eng_video, eng_had_window;
+static const char *eng_screenshot;
 static size_t eng_window_capacity;
 static eng_bounds *eng_instance_bounds;
 static uint16_t *eng_instance_batches;
@@ -334,11 +337,16 @@ static eng_window *eng_find_native(SDL_WindowID id)
     return NULL;
 }
 
+#include "engine_script.c"
+
 // Startup work can mark changes first. Everything starts dirty, except the
 // links of a tree that is complete at compile time.
-ENG_API void eng_start(bool finite)
+ENG_API void eng_start(bool finite, const char *screenshot, const char *input)
 {
-    eng_virtual = finite;
+    eng_virtual = finite && !screenshot;
+    eng_offscreen = screenshot || input;
+    eng_screenshot = screenshot;
+    if (input) eng_read_script(input);
 #if ENG_UI
     eng_dirty |= 512u;
 #endif
@@ -353,18 +361,26 @@ ENG_API void eng_start(bool finite)
     }
 }
 
+// Missing before SDL 3.4.
+extern __attribute__((weak)) bool SDLCALL SDL_SavePNG(SDL_Surface *surface, const char *file);
+
 static void eng_open_video(void)
 {
     if (eng_video)
         return;
     SDL_SetHintWithPriority(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", SDL_HINT_OVERRIDE);
+    if (eng_offscreen)
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
         eng_sdl_error("cannot initialize video");
     eng_video = true;
-    if (UI_CONTROL) {
+    if (UI_CONTROL && !eng_offscreen) {
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     }
-    gpu_open();
+    if (!eng_virtual) {
+        gpu_open();
+        gpu.readable = eng_screenshot != NULL;
+    }
 }
 
 ENG_API void eng_begin_sync(void)
@@ -417,7 +433,7 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
     }
     window->seen = true;
     window->clear = clear;
-    if (eng_virtual) {
+    if (eng_virtual && !eng_offscreen) {
         window->width = width;
         window->height = height;
         if (ENG_INPUT & 8) {
@@ -450,10 +466,11 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
 #endif
     if (!window->native) {
         window->native = SDL_CreateWindow(window->title, native_width, native_height,
-            SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+            (eng_virtual ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!window->native)
             eng_sdl_error("cannot create Window");
-        eng_claim_window(window);
+        if (!eng_virtual)
+            eng_claim_window(window);
         window->native_id = SDL_GetWindowID(window->native);
         if (ENG_INPUT & 4) {
         window->input.focused = (SDL_GetWindowFlags(window->native) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -475,7 +492,7 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
         window->fullscreen = fullscreen;
     }
     if (SDL_GetWindowRelativeMouseMode(window->native) != relative_mouse
-        && !SDL_SetWindowRelativeMouseMode(window->native, relative_mouse))
+        && !SDL_SetWindowRelativeMouseMode(window->native, relative_mouse) && !eng_offscreen)
         eng_sdl_error("cannot change Window relative mouse mode");
     window->width = width;
     window->height = height;
@@ -540,6 +557,7 @@ static void eng_update_button(uint8_t *state, bool down)
 ENG_API void eng_poll(void)
 {
     eng_any_close = false;
+    ++eng_script_tick;
     if (!eng_video)
         return;
     for (size_t i = 0; i < eng_window_count; ++i) {
@@ -562,6 +580,7 @@ ENG_API void eng_poll(void)
     if (UI_ATK)
         ui_access_pump();
 #endif
+    eng_play_script();
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         eng_window *window;
@@ -2832,6 +2851,27 @@ static void eng_render_canvas(eng_window *w)
     w->last_render = eng_particle_clock;
 }
 
+// The pixels of the captured frame, valid once the GPU is idle.
+static gpu_slice eng_pixels;
+static uint32_t eng_pixels_width, eng_pixels_height;
+static void eng_read_back(gpu_image *surface)
+{
+    if (!eng_screenshot)
+        return;
+    eng_pixels_width = surface->width;
+    eng_pixels_height = surface->height;
+    gpu_retire(&eng_pixels);
+    eng_pixels = gpu_new_slice((size_t)surface->width * surface->height * 4, GPU_MAPPED);
+    gpu_transition(surface, GPU_COPY_SOURCE, false);
+    gpu_flush_barriers();
+    vkCmdCopyImageToBuffer(gpu.commands, surface->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eng_pixels.buffer, 1,
+        &(VkBufferImageCopy){.bufferOffset = eng_pixels.offset,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = {surface->width, surface->height, 1}});
+    gpu_hazard(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+}
+
 static void eng_render_window(eng_window *window)
 {
     if (SDL_GetWindowFlags(window->native) & SDL_WINDOW_MINIMIZED)
@@ -2848,6 +2888,8 @@ static void eng_render_window(eng_window *window)
     if (!surface)
         return;
     eng_render_target(window,surface);
+    if (window == eng_windows)
+        eng_read_back(surface);
 }
 
 static void eng_render_target(eng_window *window, gpu_image *surface)
@@ -3137,10 +3179,35 @@ ENG_API void eng_present(void)
     if (ENG_EFFECTS & 2) {
     if (eng_caster_change_count) ++eng_caster_version;
     }
-    eng_render_frame();
+    // Only the last frame of a screenshot run is drawn. The others leave the
+    // same state as the frames of a minimized window.
+    if (!eng_offscreen)
+        eng_render_frame();
     if (ENG_EFFECTS & 2) {
     eng_caster_change_count = 0;
     }
+}
+
+// Draw the state after the last tick and write it as a PNG.
+ENG_API void eng_capture(void)
+{
+    if (!eng_screenshot)
+        return;
+    if (!eng_window_count)
+        eng_error("no open Window to capture");
+    if (!SDL_SavePNG)
+        eng_error("--screenshot needs SDL 3.4 or later");
+    eng_render_frame();
+    if (!eng_pixels.buffer)
+        eng_error("cannot draw the captured Window");
+    gpu_check(vkDeviceWaitIdle(gpu.device), "cannot finish the captured frame");
+    const bool bgr = gpu.surface_format == VK_FORMAT_B8G8R8A8_SRGB || gpu.surface_format == VK_FORMAT_B8G8R8A8_UNORM;
+    SDL_Surface *image = SDL_CreateSurfaceFrom((int)eng_pixels_width, (int)eng_pixels_height,
+        bgr ? SDL_PIXELFORMAT_BGRX32 : SDL_PIXELFORMAT_RGBX32, eng_pixels.data, (int)eng_pixels_width * 4);
+    if (!image || !SDL_SavePNG(image, eng_screenshot))
+        eng_sdl_error("cannot write the screenshot");
+    SDL_DestroySurface(image);
+    gpu_retire(&eng_pixels);
 }
 
 ENG_API void eng_shutdown(void)
@@ -3158,6 +3225,7 @@ ENG_API void eng_shutdown(void)
     eng_free_avatars();
     for (size_t i = 0; i < eng_window_count; ++i)
         eng_destroy_window(&eng_windows[i]);
+    free(eng_script);
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(eng_items);

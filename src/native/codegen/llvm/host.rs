@@ -13,6 +13,8 @@ impl Gen<'_> {
                 ("period", U64),
                 ("finite", BOOL),
                 ("report_lag", BOOL),
+                ("screenshot", PCHAR),
+                ("input", PCHAR),
             ],
         );
         let poptions = self.ptr(options);
@@ -33,6 +35,10 @@ impl Gen<'_> {
         let cap = self.global("recs_max_catch_up", U32, Some(self.u32(limit.into()).v));
         self.constant(cap);
         self.export(cap);
+        let graphics = self.bool(self.module.engine_graphics);
+        let graphics = self.global("recs_graphics", BOOL, Some(graphics.v));
+        self.constant(graphics);
+        self.export(graphics);
     }
 
     pub(super) fn host(&mut self, construct: bool) {
@@ -55,8 +61,13 @@ impl Gen<'_> {
                 } else {
                     " [--report-lag]"
                 };
+                let engine = if g.module.engine_graphics {
+                    " [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]"
+                } else {
+                    ""
+                };
                 let usage = g.cstr(&format!(
-                    "Usage: program [--ticks N] [--tick-period D]{lag}\n"
+                    "Usage: program [--ticks N] [--tick-period D]{lag}{engine}\n"
                 ));
                 let stderr = g.load(g.g("stderr"));
                 g.call("fputs", &[usage, stderr]);
@@ -129,7 +140,9 @@ impl Gen<'_> {
             g.sync_spatial_audio();
             if g.module.engine_graphics {
                 let finite = g.load(g.member(options, "finite"));
-                g.call("eng_start", &[finite]);
+                let screenshot = g.load(g.member(options, "screenshot"));
+                let input = g.load(g.member(options, "input"));
+                g.call("eng_start", &[finite, screenshot, input]);
                 let stopped = g.stop_flag();
                 g.if_(g.not(stopped), |g| {
                     g.engine_sync();
@@ -149,6 +162,9 @@ impl Gen<'_> {
                     let s = g.call("recs_finite_ticks", &[ticks, period]);
                     g.store(simulation, s);
                     g.store(real, s);
+                    if g.module.engine_graphics {
+                        g.call("eng_capture", &[]);
+                    }
                 },
                 |g| g.real_ticks(options, signals, now, simulation, real),
             );

@@ -283,8 +283,10 @@ static void eng_upload_avatars(void)
 
 static void eng_begin_avatars(void)
 {
-    if (!eng_avatar_count) return;
+    // Hidden characters load too, so that showing them never waits.
+    eng_open_avatars();
     eng_upload_avatars();
+    if (!eng_avatar_count) return;
     const size_t bytes = eng_avatar_capacity * ENG_POSE_ROWS * 16;
     if (eng_bones.size < bytes) {
         gpu_retire(&eng_bones);

@@ -42,7 +42,7 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) \
     X(vkCmdPushConstants) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdCopyBufferToImage) \
-    X(vkCmdCopyImage)
+    X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer)
 #define GPU_DECLARE(name) static PFN_##name name;
 GPU_INSTANCE_FUNCTIONS(GPU_DECLARE)
 GPU_DEVICE_FUNCTIONS(GPU_DECLARE)
@@ -98,7 +98,7 @@ static struct {
     VkDevice device;
     VkQueue queue;
     uint32_t family;
-    bool lost;
+    bool lost, readable; // `readable` window images can be copied to the CPU
     VkPhysicalDeviceMemoryProperties memory;
     VkFormat surface_format, glow_format;
     VkSampler nearest, linear, mipmapped, compare;
@@ -187,7 +187,8 @@ static gpu_slice gpu_new_chunk(uint32_t size, unsigned pool)
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
             | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT}, NULL, &chunk.buffer),
+            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT}, NULL, &chunk.buffer),
         "cannot create a GPU buffer");
     VkMemoryRequirements need;
     vkGetBufferMemoryRequirements(gpu.device, chunk.buffer, &need);
@@ -927,7 +928,8 @@ static bool gpu_build_swapchain(gpu_swapchain *chain, uint32_t width, uint32_t h
     const VkResult result = vkCreateSwapchainKHR(gpu.device, &(VkSwapchainCreateInfoKHR){
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = chain->surface, .minImageCount = images,
         .imageFormat = gpu.surface_format, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-        .imageExtent = extent, .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .imageExtent = extent, .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+            | (gpu.readable ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         .preTransform = caps.currentTransform,
         .compositeAlpha = caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
             ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,

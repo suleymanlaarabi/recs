@@ -295,7 +295,7 @@ static void ui_atk_state(RecsAccessible *a, bool *current, bool value, AtkStateT
 static void ui_access_update(eng_window *w)
 {
     ui_input *in = w->routing;
-    if (eng_virtual || (!ui_app && !in->count))
+    if (eng_offscreen || eng_virtual || (!ui_app && !in->count))
         return;
     if (!ui_app) {
         ui_app = g_object_new(recs_accessible_get_type(), NULL);

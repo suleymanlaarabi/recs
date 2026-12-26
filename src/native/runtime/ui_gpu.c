@@ -71,7 +71,8 @@ struct ui_view {
 };
 static gpu_image *ui_image_new(unsigned w, unsigned h, VkImageUsageFlags usage)
 {
-    return gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, usage, w, h);
+    // Scripted input without a screenshot paints for hit testing only.
+    return eng_virtual ? NULL : gpu_new_image(VK_FORMAT_R8G8B8A8_UNORM, usage, w, h);
 }
 static void ui_drop_pages(ui_view *v)
 {
