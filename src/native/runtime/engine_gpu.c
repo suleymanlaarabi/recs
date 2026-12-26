@@ -63,7 +63,7 @@ typedef struct {
 } gpu_slice;
 
 // Images carry their current use. A change of use emits one exact barrier.
-typedef enum { GPU_UNDEFINED, GPU_ATTACHMENT, GPU_SAMPLED, GPU_COPY_SOURCE, GPU_COPY_TARGET, GPU_PRESENT } gpu_use;
+typedef enum { GPU_UNDEFINED, GPU_ATTACHMENT, GPU_TESTED, GPU_SAMPLED, GPU_COPY_SOURCE, GPU_COPY_TARGET, GPU_PRESENT } gpu_use;
 typedef struct {
     VkImage handle;
     VkImageView view;
@@ -483,6 +483,12 @@ static gpu_access gpu_image_access(const gpu_image *image, gpu_use use)
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT}
                 : (gpu_access){VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT};
+        case GPU_TESTED:
+            // Depth tests and shader reads of the same image in one pass.
+            return (gpu_access){VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                0, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
         case GPU_SAMPLED:
             return (gpu_access){VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -553,6 +559,7 @@ typedef struct {
     gpu_image *image;
     gpu_load load;
     bool transient; // contents end with the pass
+    bool tested;    // depth that the pass reads and never writes
     float clear[4]; // the first value also clears depth
 } gpu_target;
 
@@ -573,11 +580,13 @@ static VkRenderingAttachmentInfo gpu_attachment(const gpu_target *target)
     static const VkAttachmentLoadOp loads[] = {
         VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE
     };
-    gpu_transition(target->image, GPU_ATTACHMENT, target->load != GPU_LOAD);
+    const bool tested = target->tested;
+    gpu_transition(target->image, tested ? GPU_TESTED : GPU_ATTACHMENT, target->load != GPU_LOAD);
     VkRenderingAttachmentInfo info = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = target->image->view,
-        .imageLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, .loadOp = loads[target->load],
-        .storeOp = target->transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+        .imageLayout = tested ? VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+        .loadOp = loads[target->load],
+        .storeOp = tested ? VK_ATTACHMENT_STORE_OP_NONE : target->transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
     };
     memcpy(&info.clearValue, target->clear, sizeof(target->clear));
     return info;

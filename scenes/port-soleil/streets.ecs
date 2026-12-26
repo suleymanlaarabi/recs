@@ -13,16 +13,6 @@ prefab Lane : Spatial {
 }
 
 prefab Streets : Spatial {
-    Water {
-        position: {0, -1.27, 0}
-        scale: {6200, 1, 6200}
-        deep_color: #107fa9
-        shallow_color: #52dfc9
-        wave_height: 0.105
-        wave_length: 2.45
-        wave_speed: 1.54
-        foam_width: 0.087
-    }
     // Leave the two canal mouths open between the ends of the seawall.
     for side in [-1, 1] {
         Cube { position: {0, -0.75, 32 + side * 212.7} scale: {366, 1.5, 4.6} color: SEAWALL }

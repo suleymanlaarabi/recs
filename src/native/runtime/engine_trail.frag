@@ -1,5 +1,4 @@
 #version 450
-layout(binding=12) uniform sampler2D scene_depth;
 layout(binding=5,std140) uniform Output { vec4 options; };
 layout(location=0) in vec3 uv;
 layout(location=1) in vec4 color;
@@ -16,7 +15,6 @@ float noise(vec2 p) {
                mix(hash(cell+vec2(0,1)),hash(cell+1),f.x),f.y);
 }
 void main() {
-    if (gl_FragCoord.z < texelFetch(scene_depth, ivec2(gl_FragCoord.xy),0).r) discard;
     float x = abs(uv.x), age = uv.y;
     float a = 1-smoothstep(0.17,1,age);
     vec3 tint = color.rgb;

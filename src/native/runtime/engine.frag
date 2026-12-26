@@ -192,40 +192,34 @@ void main() {
 #endif
     vec3 color = lit_color;
 #if WATER
+    // The depth test has already rejected hidden water.
     float footprint = length(fwidth(world_position.xz))/sea.y;
+    float near = 1-smoothstep(0.02,0.24,footprint);
+    vec3 v = normalize(camera.xyz-world_position);
+    vec3 wave = waveField(world_position.xz,sea,wave_phase,footprint);
+    vec3 surface = normalize(vec3(-wave.y,mix(13.0,4.2,near),-wave.z));
+    // Height of the water above whatever lies behind it.
     float depth = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
     float behind = camera.w * shallow_color.w / mix(camera.w, shallow_color.w, depth);
-    vec3 v = normalize(camera.xyz-world_position);
-    // Reject steep underwater faces (hulls, quay walls) from the beach gradient.
-    vec3 bottom = camera.xyz+(world_position-camera.xyz)*(behind*gl_FragCoord.w);
-    vec3 bed = cross(dFdx(bottom),dFdy(bottom));
-    float flatness = smoothstep(0.42,0.81,abs(bed.y)*inversesqrt(max(dot(bed,bed),1e-28)));
-    // A derivative quad across the silhouette can invent a horizontal
-    // seabed between the bottom of a hull and the far plane.
-    float pixel_span = max(footprint*sea.y,0.0001);
-    float discontinuity = fwidth(behind)/pixel_span;
-    flatness *= 1-smoothstep(2.0,5.0,discontinuity);
-    if (gl_FragCoord.z < depth) discard;
-    float gap = max(0,world_position.y-bottom.y);
-    vec3 wave = waveField(world_position.xz,sea,wave_phase,footprint);
-    vec2 gradient = wave.yz * (sea.x/sea.y);
-    vec3 facet = normalize(vec3(-gradient.x,1,-gradient.y));
-    wave *= min(1,sea.x*45/sea.y);
-    float shoal = flatness*(1-smoothstep(0,0.55,gap));
-    color = mix(color,shallow_color.rgb,shoal);
-    float glint = max(0,dot(reflect(-v,facet),sun.xyz));
-    float fresnel = 1-clamp(dot(v,facet),0,1);
-    float rim = fresnel*fresnel*fresnel;
-    float slope = dot(facet.xz,vec2(0.83,0.56))+wave.y*0.013;
-    float crest = smoothstep(0.39,0.74,wave.x+0.58*slope);
-    color *= clamp(1+0.24*wave.x+1.22*slope,0.48,1.7);
-    color += vec3(0.018,0.12,0.11)*crest;
-    color = mix(color,vec3(0.46,0.77,0.89),0.49*rim);
+    float gap = max(0,(camera.y-world_position.y)*(behind*gl_FragCoord.w-1));
+    // Clear water over shoals, then two soft tones that follow the swell.
+    color = mix(color,shallow_color.rgb,exp(-2.4*gap));
+    // Broad calm and rough areas keep the open sea from looking tiled.
+    vec2 drift = sin(world_position.xz*(vec2(0.31,0.23)/sea.y)
+        + 1.3*sin(world_position.zx*(vec2(0.19,0.27)/sea.y)));
+    float rough = 0.5+0.25*(drift.x+drift.y);
+    float tone = smoothstep(-0.10,0.34,wave.x)*mix(0.12+0.40*rough,1,near) + 0.35*(1-near)*(1-rough);
+    color = mix(color*0.88,mix(color,shallow_color.rgb,0.17)*1.06,tone);
+    // Thin bright threads run along the crests close to the viewer.
+    float thread = abs(wave.x-0.31+0.09*wave.y);
+    float width = 0.022+0.9*footprint;
+    color += (0.08+0.17*rough)*near*shallow_color.rgb*(1-smoothstep(width*0.4,width*1.6,thread));
     if (foam_color.w > 0) {
-        float edge = gap/foam_color.w + wave.x*0.42 + wave.z*0.064;
-        float foam = 1-smoothstep(0.23,0.92,edge);
-        foam += (1-smoothstep(0.05,0.24,abs(edge-1.42)))*max(0,wave.z*0.29);
-        color = mix(color,foam_color.rgb,flatness*clamp(foam,0,1));
+        // A solid lip against every solid, then one broken line farther out.
+        float edge = gap/foam_color.w + 0.55*wave.x;
+        float foam = 1-smoothstep(0.75,1.05,edge);
+        foam += 0.6*(1-smoothstep(0.10,0.30,abs(edge-1.9)))*smoothstep(-0.05,0.25,wave.y);
+        color = mix(color,foam_color.rgb,clamp(foam,0,1));
     }
 #if !LOCAL && !SHADOW
     color *= vec3(sun.w)+sunlight*max(0,sun.y);
@@ -342,9 +336,15 @@ void main() {
     }
 #endif
 #if WATER
-    float sparkle = smoothstep(0.954,1.05,wave.x+0.26*slope+0.025*wave.y);
-    color += sunlight * (0.2*sparkle + (1-smoothstep(0.025,0.23,footprint))*
-        (0.075*smoothstep(0.93,0.994,glint)+0.27*smoothstep(0.996,0.9999,glint)));
+    // The sky takes over toward the horizon and dims with the scene lights.
+    float facing = 1-clamp(dot(v,surface),0,1);
+    float rim = facing*facing*facing*facing;
+    float day = sun.w + max(sunlight.x,max(sunlight.y,sunlight.z))*0.72;
+    color = mix(color,vec3(0.36,0.71,0.86)*min(day,1),0.80*rim);
+    // Crisp glints close by. They widen into a soft path far away.
+    float glint = dot(reflect(-v,surface),sun.xyz);
+    color += sunlight*(0.55*near*smoothstep(0.986,0.992,glint)
+        + 0.22*(1-near)*smoothstep(0.90,1.0,glint));
 #endif
 #if RELIGHT && !LOCAL && !SHADOW
     float diffuse = max(dot(normalize(world_normal),light_direction.xyz),0);

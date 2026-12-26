@@ -367,6 +367,18 @@ prefab City(origin: Vec3) : RoadNetwork {
 
 const CITY_GRID_SIDE = 1u32;
 
+// One sea for every city: stacked sheets would shade each pixel several times.
+Water {
+    position: {0, -1.27*CITY_SCALE, 0}
+    scale: {2232, 1, 2232}
+    deep_color: #107fa9
+    shallow_color: #52dfc9
+    wave_height: 0.105
+    wave_length: 2.45
+    wave_speed: 1.54
+    foam_width: 0.087
+}
+
 for x in 0..CITY_GRID_SIDE {
     for z in 0..CITY_GRID_SIDE {
         City(origin: Vec3 {x: x * 170, z: z * 200}) {}

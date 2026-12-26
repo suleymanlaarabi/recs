@@ -1,5 +1,5 @@
-// Surface passes sample the opaque depth attachment directly. No depth copy,
-// normal map, or persistent GPU geometry is needed.
+// Surface passes test against the opaque depth and sample it as well. No depth
+// copy, normal map, or persistent GPU geometry is needed.
 static double eng_surface_time;
 typedef struct { eng_vec rgb; float w; } eng_surface_color;
 static eng_vec eng_tint(eng_color c)
@@ -355,8 +355,7 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
 {
     if (!eng_has_surfaces()) return;
     target.load = GPU_LOAD;
-    gpu_transition(depth, GPU_SAMPLED, false);
-    gpu_begin_pass(&target, 1, NULL);
+    gpu_begin_pass(&target, 1, &(gpu_target){.image = depth, .load = GPU_LOAD, .tested = true});
     gpu_viewport(x, y, view->width, view->height);
     gpu_scissor(x, y, view->width, view->height);
     gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
@@ -375,10 +374,10 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
         u->eye = (eng_surface_color){view->transform.position,view->lens.near};
         u->shallow.w = view->lens.far;
         double t = eng_surface_time*water->speed;
-        u->phase[0] = (float)sin(t);
-        u->phase[1] = (float)cos(t);
-        u->phase[2] = (float)sin(-1.73*t);
-        u->phase[3] = (float)cos(-1.73*t);
+        // One rate per wave. The last one runs against the others.
+        static const double rates[] = {0.71, 0.83, 1.19, -1.37};
+        for (unsigned k = 0; k < 4; ++k)
+            u->phase[k] = (float)fmod(t*rates[k], 6.283185307179586);
         gpu_uniform(GPU_BATCH, u, sizeof(*u));
         gpu_draw(2*(u->cols+1), u->rows);
     }

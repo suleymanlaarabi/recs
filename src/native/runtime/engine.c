@@ -1994,7 +1994,8 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
     const bool water = features >= ENG_WATER && features < ENG_CACHE;
     const bool ribbon = features == ENG_RIBBON || features == ENG_PARTICLES;
     const bool glow = features == ENG_PANEL_GLOW || features == ENG_AVATAR_INK_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
-    const bool depth = !post || relight || features >= ENG_PANEL;
+    const bool surface = water || ribbon;
+    const bool depth = !post || relight || surface || features >= ENG_PANEL;
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -2063,7 +2064,7 @@ static VkPipeline eng_create_pipeline(unsigned features, bool offscreen)
             .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT},
         .pDepthStencilState = &(VkPipelineDepthStencilStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-            .depthTestEnable = depth, .depthWriteEnable = depth,
+            .depthTestEnable = depth, .depthWriteEnable = depth && !surface,
             .depthCompareOp = shadow ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_GREATER_OR_EQUAL},
         .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
