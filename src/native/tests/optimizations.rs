@@ -1152,3 +1152,123 @@ system Out after Move {
         assert_eq!(String::from_utf8(success(output)).unwrap(), machine.stdout);
     }
 }
+
+#[test]
+fn transform_writes_through_lookups_reach_only_proved_tables() {
+    let scene = r#"
+use engine;
+screen : Window { camera : Camera3d {} }
+tag Aim()
+tag Other()
+relation Looks()
+fixed : Cube {}
+aimed : Cube { Aim }
+other : Cube { Other }
+both : Cube { Aim Other }
+watcher { (Looks, aimed) }
+query Views(id: entity, (Looks, as target))
+fn nudge(e: entity) {
+    if let &a, &mut t = e[Aim, Transform3d] { t.position.x += 1; }
+    if let &o, &mut t = e[Other, Transform3d] { t.position.x += 1; }
+}
+fn shift(t: &mut Transform3d) { t.position.x += 1; }
+"#;
+    // fixed, aimed, other, both
+    for (body, expected) in [
+        (
+            "if let &a, &mut t = target[Aim, Transform3d] { t.position.x += 1; }",
+            [false, true, false, true],
+        ),
+        (
+            "if let &a = target[Aim] { if let &mut t = target[Transform3d] { t.position.x += 1; } }",
+            [false, true, false, true],
+        ),
+        (
+            "if let &a, &o, &mut t = target[Aim, Other, Transform3d] { t.position.x += 1; }",
+            [false, false, false, true],
+        ),
+        // The key does not hold on every path to the write.
+        (
+            "if let &a = target[Aim] { println(1); } if let &mut t = target[Transform3d] { t.position.x += 1; }",
+            [true, true, true, true],
+        ),
+        (
+            "if let &a = target[Aim] { println(1); } else { if let &mut t = target[Transform3d] { t.position.x += 1; } }",
+            [true, true, true, true],
+        ),
+        // The key belongs to a previous value of the handle.
+        (
+            "mut e = target; if let &a = e[Aim] { e = fixed; if let &mut t = e[Transform3d] { t.position.x += 1; } }",
+            [true, true, true, true],
+        ),
+        // Every write of a callee counts, not only the first.
+        ("nudge(target);", [false, true, true, true]),
+        (
+            "if let &mut t = target[Transform3d] { shift(&mut t); }",
+            [true, true, true, true],
+        ),
+    ] {
+        let text = format!("{scene}system Edit {{ for id, target in Views {{ {body} }} }}");
+        let input = source(&text);
+        let hir = crate::lower(&input).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        let module = ecs::Module::from_hir(&hir);
+        let low = lower::lower(&module).unwrap();
+        let written = low.pose_tables.as_ref().unwrap();
+        let reached = ["fixed", "aimed", "other", "both"].map(|name| {
+            let id = hir
+                .declarations
+                .iter()
+                .position(|d| d.name.is_some_and(|n| &input.text()[n.range()] == name))
+                .unwrap();
+            written[low
+                .world
+                .location(crate::syntax::ast::DeclId::from_index(id))
+                .table]
+        });
+        assert_eq!(reached, expected, "{body}");
+    }
+}
+
+#[test]
+fn pose_refresh_visits_changed_rows_and_survives_a_relink() {
+    if !sdl_available() {
+        return;
+    }
+    let input = r#"
+use engine;
+screen : Window { camera : Camera3d { position: {0, 0, 8} } }
+struct Moving(rate: f32 = 0)
+root : Spatial { Moving: {} child : Cube { position: {1, 0, 0} } }
+far : Cube { position: {100, 0, 0} Moving: {} }
+prefab Late() : Cube { position: {1000, 0, 0} }
+mut tick = 0;
+system Move {
+    tick += 1;
+    if tick == 2 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 10; } }
+    if tick == 3 { EXTRA }
+    if tick == 5 { if let &m, &mut t = far[Moving, Transform3d] { t.position.x = 200; } }
+}
+"#;
+    for (extra, expected) in [
+        ("", "101\n111\n111\n111\n211\n"),
+        ("spawn Late() {};", "101\n111\n1111\n1111\n1211\n"),
+    ] {
+        let output = engine_probe(
+            &input.replace("EXTRA", extra),
+            false,
+            Optimization::O3,
+            5,
+            |code| {
+                code.replace(
+                    "/* probe */",
+                    r#"
+    float x = 0;
+    for (size_t i = 0; i < eng_instance_count; ++i) x += eng_instance_bounds[i].x;
+    printf("%.0f\n", x);
+"#,
+                )
+            },
+        );
+        assert_eq!(success(output), expected.as_bytes(), "{extra}");
+    }
+}

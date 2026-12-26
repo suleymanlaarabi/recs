@@ -327,13 +327,7 @@ impl Gen<'_> {
                 }
             });
         }
-        let mut flags = self.engine_command_mask(&module.commands.commands[id]);
-        if module.pose_tables.is_some() {
-            let transform = module.engine.unwrap().transform.unwrap();
-            if flags & Engine::LOCAL != 0 || module.world.tables[source].contains(transform) {
-                flags |= 64;
-            }
-        }
+        let flags = self.engine_command_mask(&module.commands.commands[id]);
         if flags != 0 {
             let dirty = self.g("eng_dirty");
             let flags = self.u32(flags.into());

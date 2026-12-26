@@ -371,8 +371,9 @@ pub(super) struct Module<'a> {
     pub visual_color: Option<DeclId>,
     pub fixed_meshes: bool,
     pub tint_tables: Option<Vec<bool>>,
-    pub pose_tables: Option<(usize, Vec<bool>)>,
-    pub engine_pose_sources: Option<Vec<DeclId>>,
+    pub pose_tables: Option<Vec<bool>>,
+    /// Every write of a rendered transform, with the tables it can reach.
+    pub pose_writes: Vec<super::lower::writes::Write>,
     pub engine_snapshots: [bool; 2],
     pub engine_input: u8,
     /// Characters that Text3d can draw, in ascending order.

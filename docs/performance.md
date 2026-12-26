@@ -11,7 +11,7 @@ recs build "$scene" -O3 --explain target/plan.json -o target/inspected-scene
 python3 tools/recs-perf.py inspect target/plan.json "$symbol"
 ```
 
-The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, automatic parallel kernels, explicit parallel claims and lowered buffer checks where available. Each serial system carries the first reason that prevented a row kernel. The full explain report also contains LLVM vectorization remarks when emitted.
+The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, automatic parallel kernels, explicit parallel claims and lowered buffer checks where available. Each serial system carries the first reason that prevented a row kernel. `transform_writes` lists each write of a rendered `Transform3d` with the tables and initial rows it can reach, widest first. Those rows and their descendants stay out of the baked tree, so a lookup write that reaches the whole scene deserves a component that narrows it, as in `if let &m, &mut t = e[Mover, Transform3d]`. The full explain report also contains LLVM vectorization remarks when emitted.
 
 Use one profile to choose the next change with enough potential savings. Run a focused check while editing and repeat the representative workload after a coherent change. Repeat expensive checks when troubleshooting a regression or when noise could change the decision.
 

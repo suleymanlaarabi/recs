@@ -1,4 +1,5 @@
 pub(super) mod buffers;
+pub(super) mod writes;
 use super::commands::Payload;
 use super::{
     ecs, guards,
@@ -67,58 +68,6 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     Ok(module)
 }
 
-// A scene with only point writes can refresh those poses directly. Unknown
-// query sources fall back to a single typed scan before propagation.
-fn pose_sources(ecs: &ecs::Module<'_>) -> Option<Vec<DeclId>> {
-    use crate::ir::{AccessMode, AccessRoot, EffectKind, EntityIdentity};
-    let engine = ecs
-        .hir
-        .engine
-        .as_ref()
-        .filter(|e| ecs.engine_graphics && e.hierarchy())?;
-    let mut sources = Vec::new();
-    for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
-        if body.boundary.is_none() {
-            continue;
-        }
-        for effect in ecs.effects(DeclId::from_index(index)) {
-            if let EffectKind::Access(path, AccessMode::Write) = effect
-                && let AccessRoot::Data { data, source, .. } =
-                    ecs.hir.analysis.accesses[path.index()].root
-                && Some(data) == engine.transform
-            {
-                if let Some(targets) = engine.tween_targets.get(&DeclId::from_index(index)) {
-                    sources.extend_from_slice(targets);
-                    continue;
-                }
-                let EntityIdentity::Static(entity) = source else {
-                    return None;
-                };
-                sources.push(entity);
-            }
-        }
-    }
-    sources.sort_unstable_by_key(|id| id.index());
-    sources.dedup();
-    (!sources.is_empty()).then_some(sources)
-}
-
-// Skip unrelated columns during renderer synchronization. The initial
-// table set is valid until the first structural publication.
-fn pose_tables(ecs: &ecs::Module<'_>, module: &Module<'_>) -> Option<(usize, Vec<bool>)> {
-    use crate::ir::Engine;
-    let engine = module
-        .engine
-        .filter(|e| module.engine_graphics && e.hierarchy())?;
-    let work = engine.host_work[Engine::TRANSFORMS]?;
-    let scan = module.functions[work.index()]
-        .as_ref()?
-        .scans
-        .clone()
-        .next()?;
-    Some((scan, written_tables(ecs, module, engine.transform?)?))
-}
-
 // A dynamic table may inherit an already published version or lose a
 // pending write on deletion. Preserve both the history and cancellation.
 pub(super) fn change_modes(
@@ -182,7 +131,7 @@ pub(super) fn change_modes(
         let writers = if mutable.iter().all(|&v| v) {
             None
         } else {
-            written_tables(ecs, module, component)
+            Some(written_tables(ecs, module, component))
         };
         for (table, storage) in module.world.tables.iter().enumerate() {
             if !storage.contains(component) {
@@ -386,55 +335,18 @@ fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Op
     Some(track.start)
 }
 
-fn written_tables(
-    ecs: &ecs::Module<'_>,
-    module: &Module<'_>,
-    component: DeclId,
-) -> Option<Vec<bool>> {
-    use crate::ir::{AccessMode, AccessRoot, EffectKind, EntityIdentity};
+fn written_tables(ecs: &ecs::Module<'_>, module: &Module<'_>, component: DeclId) -> Vec<bool> {
+    union_tables(module, &writes::Writes::collect(ecs, module, component))
+}
+
+fn union_tables(module: &Module<'_>, writes: &[writes::Write]) -> Vec<bool> {
     let mut tables = vec![false; module.world.tables.len()];
-    let mut queries = HashSet::new();
-    for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
-        if body.boundary.is_none() {
-            continue;
-        }
-        for effect in ecs.effects(DeclId::from_index(index)) {
-            if let EffectKind::Access(path, AccessMode::Write) = effect
-                && let AccessRoot::Data {
-                    data,
-                    source,
-                    query,
-                    ..
-                } = ecs.hir.analysis.accesses[path.index()].root
-                && data == component
-            {
-                if let Some(targets) = module
-                    .engine
-                    .and_then(|e| e.tween_targets.get(&DeclId::from_index(index)))
-                {
-                    for &target in targets {
-                        tables[module.world.location(target).table] = true;
-                    }
-                    continue;
-                }
-                match (source, query) {
-                    (EntityIdentity::Static(entity), _) => {
-                        tables[module.world.location(entity).table] = true
-                    }
-                    (EntityIdentity::Row(_) | EntityIdentity::AnyRow, Some(q)) => {
-                        if queries.insert(q) {
-                            for table in module.world.matches(ecs.hir, q) {
-                                tables[table] = true;
-                            }
-                        }
-                    }
-                    _ if tween_tables(ecs.hir, module, DeclId::from_index(index), &mut tables) => {}
-                    _ => return None,
-                }
-            }
+    for write in writes {
+        for (written, &reached) in tables.iter_mut().zip(&write.tables) {
+            *written |= reached;
         }
     }
-    Some(tables)
+    tables
 }
 
 fn lower_bodies<'a, 'p>(
@@ -532,7 +444,7 @@ fn lower_bodies<'a, 'p>(
             tint_tables: None,
             visual_color: None,
             fixed_meshes: false,
-            engine_pose_sources: pose_sources(ecs),
+            pose_writes: Vec::new(),
             engine_snapshots,
             engine_input,
             text_glyphs: if engine_graphics {
@@ -569,7 +481,11 @@ fn lower_bodies<'a, 'p>(
                 .collect(),
             constants: &hir.constants,
             audio_clips: &hir.audio_clips,
-            avatar_models: if engine_graphics { &hir.avatar_models } else { &[] },
+            avatar_models: if engine_graphics {
+                &hir.avatar_models
+            } else {
+                &[]
+            },
             animation_clips: &hir.animation_clips,
             constant_fields: &hir.constant_fields,
             variant_names: &hir.variant_names,
@@ -707,11 +623,20 @@ fn lower_bodies<'a, 'p>(
         lower.module.dense_queries.insert(query, plan);
     }
     lower.module.buffers = buffers::plan(hir, &lower.module);
-    lower.module.pose_tables = pose_tables(ecs, &lower.module);
+    if let Some(transform) = lower
+        .module
+        .engine
+        .filter(|e| lower.module.engine_graphics && e.hierarchy())
+        .and_then(|e| e.transform)
+    {
+        let writes = writes::Writes::collect(ecs, &lower.module, transform);
+        lower.module.pose_tables = Some(union_tables(&lower.module, &writes));
+        lower.module.pose_writes = writes;
+    }
     if lower.module.pose_tables.is_some()
         && let Some(color) = lower.module.engine.and_then(|e| e.color)
     {
-        lower.module.tint_tables = written_tables(ecs, &lower.module, color);
+        lower.module.tint_tables = Some(written_tables(ecs, &lower.module, color));
         lower.module.fixed_meshes = lower.module.commands.sites.keys().all(|site| {
             matches!(site, Site::Value(value) if Some(hir.values[value.index()].span) == hir.engine.as_ref().unwrap().anchor)
         });

@@ -91,6 +91,27 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         write!(json, r#"{separator}{{"source":{{{source}}},"plan_index":{id},"selected":"{selected}","initial_tables":{tables:?}}}"#).unwrap();
         separator = ",";
     }
+    // A write that reaches many rows keeps them out of the baked tree.
+    json.push_str("],\"transform_writes\":[");
+    let rows = |tables: &[bool]| -> (usize, usize) {
+        let reached = tables.iter().zip(&module.world.tables).filter(|(t, _)| **t);
+        reached.fold((0, 0), |(n, rows), (_, table)| {
+            (n + 1, rows + table.entities.len())
+        })
+    };
+    let mut writes: Vec<_> = module
+        .pose_writes
+        .iter()
+        .map(|write| (rows(&write.tables), write))
+        .collect();
+    writes.sort_by_key(|&((_, rows), _)| std::cmp::Reverse(rows));
+    let mut separator = "";
+    for ((tables, rows), write) in writes {
+        let work = declaration(source, hir, write.work);
+        let position = site(source, write.span);
+        write!(json, r#"{separator}{{"source":{{{position}}},"work":{work},"tables":{tables},"initial_rows":{rows}}}"#).unwrap();
+        separator = ",";
+    }
     json.push_str("],\"parallel\":[");
     let mut separator = "";
     for work in module.schedule.work() {

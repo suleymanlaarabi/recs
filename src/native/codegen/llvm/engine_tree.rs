@@ -306,7 +306,7 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<T
     let mut nodes = vec![Node::default(); world.entities.len()];
     for (index, &id) in world.entities.iter().enumerate() {
         let location = world.location(id);
-        nodes[index].moving = tables.is_none_or(|(_, mask)| mask[location.table]);
+        nodes[index].moving = tables.is_none_or(|written| written[location.table]);
         nodes[index].writable = nodes[index].moving;
         // Hiding a branch reaches descendants through the same records.
         nodes[index].moving |= engine

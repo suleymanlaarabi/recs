@@ -110,21 +110,6 @@ impl Gen<'_> {
         self.let_(&format!("q{id}_storage"), table);
         let tid = self.load(self.arrow(table, "id"));
         let advance = format!("q{id}_advance");
-        if let Some((scan, tables)) = &self.module.pose_tables
-            && *scan == id
-        {
-            let bytes: Vec<_> = tables.iter().map(|&v| u8::from(v)).collect();
-            let mask = self.table_global(&format!("q{id}_pose_tables"), U8, &bytes, true);
-            self.if_(self.lt(tid, self.u32(bytes.len() as u64)), |g| {
-                let nodes = g.load(g.member(g.var("eng_scene"), "node_count"));
-                let dirty = g.band(g.get("eng_dirty"), g.u32(64));
-                let clean = g.eq(dirty, g.u32(0));
-                let unused = g.eq(g.load(g.elem(mask, tid)), g.zero(U8));
-                let clean_pose = g.band(clean, g.ne(nodes, g.zero(nodes.t)));
-                let skip = g.band(unused, clean_pose);
-                g.goto_if(skip, &advance);
-            });
-        }
         if self.mesh_runs.contains_key(&id) {
             self.select_mesh_run(id, tid);
         }

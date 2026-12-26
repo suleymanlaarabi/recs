@@ -154,10 +154,6 @@ impl Gen<'_> {
             }
         }
         let mut flags = self.engine_command_mask(command);
-        if module.pose_tables.is_some() && flags & crate::ir::Engine::LOCAL != 0 {
-            // Sticky bit. The precomputed pose table filter is no longer safe.
-            flags |= 64;
-        }
         if flags & crate::ir::Engine::UI_COLLECTION != 0 {
             let entity = self.field(cmd, "entity");
             self.call("ui_rows_touch", &[entity]);
@@ -207,40 +203,6 @@ impl Gen<'_> {
                 self.guard_bound_command(*component, cmd, slot);
                 if !add {
                     self.cancel_tweens(Some(*component), self.field(cmd, "entity"));
-                }
-                if module.pose_tables.is_some() && flags & 64 == 0 {
-                    // Input snapshots on windows without transforms do not
-                    // invalidate the fixed pose table plan.
-                    let transform = module.engine.unwrap().transform.unwrap();
-                    let mask: Vec<u8> = module
-                        .world
-                        .tables
-                        .iter()
-                        .map(|t| u8::from(t.contains(transform)))
-                        .collect();
-                    let name = format!("recs_has_pose_{id}");
-                    let has_pose = self.table_global(&name, U8, &mask, true);
-                    let table = self.slot_table(slot);
-                    let known = self.lt(table, self.u32(mask.len() as u64));
-                    let posed = self.ternary(
-                        known,
-                        |g| {
-                            let v = g.load(g.elem(has_pose, table));
-                            g.ne(v, g.u8(0))
-                        },
-                        |g| {
-                            let tables = g.decay(g.g("recs_tables"));
-                            let storage = g.load(g.index(tables, table));
-                            let key = g.u32(transform.index() as u64);
-                            let index = g.call("recs_key_index", &[storage, key]);
-                            g.ne(index, g.u32(u32::MAX.into()))
-                        },
-                    );
-                    self.if_(posed, |g| {
-                        let dirty = g.g("eng_dirty");
-                        let bit = g.u32(64);
-                        g.compound(Arith::Or, dirty, bit);
-                    });
                 }
                 let value = self.load(cmd);
                 self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);

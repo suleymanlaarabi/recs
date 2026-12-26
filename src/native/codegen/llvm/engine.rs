@@ -878,7 +878,7 @@ impl Gen<'_> {
                     && module
                         .pose_tables
                         .as_ref()
-                        .is_some_and(|(_, written)| !written[i])
+                        .is_some_and(|written| !written[i])
             });
         let ui = engine.host_work[Engine::UI].is_some();
         EnginePlan {
@@ -1200,51 +1200,6 @@ impl Gen<'_> {
         });
     }
 
-    fn refresh_local_poses(&mut self) {
-        let engine = self.module.engine.unwrap();
-        let transform = engine.transform.unwrap();
-        let id = transform.index();
-        let Some(sources) = self
-            .module
-            .engine_pose_sources
-            .as_ref()
-            .filter(|_| matches!(self.module.world_use.routes.get(id), Some(Some((_, true)))))
-        else {
-            self.engine_invoke(Engine::TRANSFORMS);
-            return;
-        };
-        let local = engine
-            .functions
-            .iter()
-            .find(|(_, name)| **name == "__engine_local")
-            .unwrap()
-            .0
-            .index();
-        let scene = self.g("eng_scene");
-        let nodes = self.load(self.member(scene, "node_count"));
-        let unbaked = self.eq(nodes, self.u32(0));
-        let rebuild = self.and(unbaked, |g| g.dirty_any(32));
-        let module = self.module;
-        self.if_else(
-            rebuild,
-            |g| g.engine_invoke(Engine::TRANSFORMS),
-            |g| {
-                for &source in sources {
-                    let handle = g.u64(module.world.location(source).handle());
-                    let find = format!("recs_find_{id}");
-                    let extra = g.fn_sym(&find).params.len() - 1;
-                    let mut args = vec![handle];
-                    args.extend((0..extra).map(|_| g.null(PVOID)));
-                    let found = g.call(&find, &args);
-                    let some = g.truth(found);
-                    g.if_(some, |g| {
-                        g.call(&format!("f{local}"), &[handle, found]);
-                    });
-                }
-            },
-        );
-    }
-
     pub(super) fn engine_draw(&mut self, simulation: V) {
         let engine = self.module.engine.unwrap();
         let surfaces = self.module.engine_effects
@@ -1262,6 +1217,12 @@ impl Gen<'_> {
                 g.if_(relink, |g| {
                     g.call("eng_reset_tree", &[]);
                     g.engine_invoke(Engine::TOPOLOGY);
+                    // The new tree has no poses yet. Visit every row again.
+                    let work = engine.host_work[Engine::TRANSFORMS].unwrap().index();
+                    for query in &g.module.host.works[work].change_queries {
+                        let window = g.g(&format!("recs_window_{work}_{query}"));
+                        g.store(g.member(window, "seen"), g.bool(false));
+                    }
                 });
                 let visible = g.module.engine_effects & Engine::VISIBLE != 0;
                 if visible {
@@ -1270,7 +1231,7 @@ impl Gen<'_> {
                     g.if_(toggled, |g| g.engine_invoke(Engine::VISIBILITY));
                 }
                 let moved = g.dirty_any(16);
-                g.if_(moved, |g| g.refresh_local_poses());
+                g.if_(moved, |g| g.engine_invoke(Engine::TRANSFORMS));
                 let changed = if visible {
                     g.dirty_any(16 | u32::from(Engine::VISIBLE_DIRTY))
                 } else {

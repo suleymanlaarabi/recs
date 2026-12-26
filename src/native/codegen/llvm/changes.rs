@@ -388,10 +388,18 @@ impl Gen<'_> {
         let cursor = self.named("recs_change_cursor");
         let pcursor = self.ptr(cursor);
         let mut windows = BTreeMap::new();
+        // A baked tree already holds the initial poses.
+        let baked = self
+            .fixed_parent
+            .and(module.engine)
+            .and_then(|engine| engine.host_work[crate::ir::Engine::TRANSFORMS])
+            .map(DeclId::index);
         for (work, plan) in plan.works.iter().enumerate() {
             for &query in &plan.change_queries {
                 let window = windows.entry(query).or_insert(0u64);
-                let init = self.const_fields(cursor, &[("window", self.u32(*window))]);
+                let seen = self.bool(baked == Some(work));
+                let init =
+                    self.const_fields(cursor, &[("seen", seen), ("window", self.u32(*window))]);
                 *window += 1;
                 self.global(&format!("recs_window_{work}_{query}"), cursor, Some(init));
             }
