@@ -114,6 +114,7 @@ impl Pass<'_> {
                     }
                 }
                 Operation::Field(a, _)
+                | Operation::Follow(a, _)
                 | Operation::Unary(_, a)
                 | Operation::Cast(a)
                 | Operation::Repeat(a)

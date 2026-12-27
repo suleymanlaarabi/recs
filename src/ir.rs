@@ -250,6 +250,9 @@ pub enum Operation {
         argument: Option<ValueId>,
     },
     Access(ValueId, Key),
+    /// The target of the entity's pair of an exclusive relation, or a handle
+    /// that no entity has.
+    Follow(ValueId, DeclId),
     Unary(Unary, ValueId),
     Binary(Binary, ValueId, ValueId),
     /// Evaluate left, then evaluate right only when left equals this flag.
@@ -365,6 +368,8 @@ pub struct Lookup {
     /// The position among the bindings a loop names.
     pub slot: u32,
     pub mutable: bool,
+    /// Items in `paths`: the relations between the target and the entity read.
+    pub path: (u32, u32),
     pub span: Span,
 }
 
@@ -639,6 +644,8 @@ pub struct Hir {
     pub terms: Vec<Term>,
     pub bindings: Vec<Binding>,
     pub lookups: Vec<Lookup>,
+    /// Relations followed by lookups, all exclusive.
+    pub paths: Vec<DeclId>,
     pub queries: Vec<Query>,
     pub query_locals: std::collections::BTreeMap<usize, std::ops::Range<u32>>,
     pub membership_events: std::collections::BTreeMap<usize, [Option<DeclId>; 2]>,

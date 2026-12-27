@@ -22,18 +22,15 @@ use "./progress.ecs";
 
 // Coordinates are local to the kitchen. The dining room grows towards +Z.
 // `kerb` is the distance to the pavement in front.
-struct Venue(at: Vec2, cost: i64, seats: i32, lanes: i32, rows: i32,
+struct Venue(name: string, at: Vec2, cost: i64, seats: i32, lanes: i32, rows: i32,
              west: f32, east: f32, kerb: f32, paint: Color, stripe: Color, tile: Color)
 const VENUES = [
-    Venue {{0,0},100,2,2,1,12,12,12.8,#116052,#df3540,#f4deb2},
-    Venue {{-64,-32},1800,3,3,1,12,12,12.8,#2e7248,#ffbf32,#dceab4},
-    Venue {{80,28.5},5400,6,5,2,18.4,14.45,16.3,#136482,#58d0ce,#acdfe5},
-    Venue {{-48,60.5},13500,10,6,2,18.4,16.9,16.3,#792943,#f75c48,#ebbaa9},
-    Venue {{48,-69.8},32000,15,8,3,18.4,21.8,18.6,#33294e,#f1b650,#d3c9df}
+    Venue {"FORNO",{0,0},100,2,2,1,12,12,12.8,#116052,#df3540,#f4deb2},
+    Venue {"LIMONE",{-64,-32},1800,3,3,1,12,12,12.8,#2e7248,#ffbf32,#dceab4},
+    Venue {"PORTO",{80,28.5},5400,6,5,2,18.4,14.45,16.3,#136482,#58d0ce,#acdfe5},
+    Venue {"ROSSO",{-48,60.5},13500,10,6,2,18.4,16.9,16.3,#792943,#f75c48,#ebbaa9},
+    Venue {"PALAZZO",{48,-69.8},32000,15,8,3,18.4,21.8,18.6,#33294e,#f1b650,#d3c9df}
 ];
-inline const fn shopName(n: i32) -> string {
-    return match n { 0 => "FORNO", 1 => "LIMONE", 2 => "PORTO", 3 => "ROSSO", _ => "PALAZZO" };
-}
 inline const fn entrance(n: i32) -> f32 { return 6.29+(VENUES[n].rows-1) as f32*4.5; }
 inline const fn centre(n: i32) -> f32 { return (VENUES[n].east-VENUES[n].west)*0.5; }
 inline const fn span(n: i32) -> f32 { return VENUES[n].east+VENUES[n].west; }

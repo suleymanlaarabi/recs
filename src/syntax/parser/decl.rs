@@ -424,9 +424,17 @@ impl<T: TokenStream> Parser<'_, T> {
             let name = self.name()?;
             if self.word("of") {
                 self.bump();
+                let mut relation = self.name()?;
+                let mut path = Vec::new();
+                while self.word("of") {
+                    self.bump();
+                    path.push(std::mem::replace(&mut relation, self.name()?));
+                }
+                path.reverse();
                 Selector::Lookup {
                     component: name,
-                    relation: self.name()?,
+                    relation,
+                    path: self.ast.variants.store(path),
                 }
             } else {
                 Selector::Name(name)

@@ -223,10 +223,13 @@ pub enum Selector {
         target: QueryTarget,
     },
     /// `binding: Component of Relation` reads a component of the target of
-    /// the source's pair.
+    /// the source's pair. `Component of Second of First` goes on from there:
+    /// `relation` is the pair of the source and `path` the relations that
+    /// follow, in the order they are taken.
     Lookup {
         component: Name,
         relation: Name,
+        path: List<Name>,
     },
 }
 
@@ -808,6 +811,8 @@ pub(crate) struct Tween {
 pub struct Ast<'source> {
     pub(crate) persist_import: Option<Span>,
     pub(crate) selections: Vec<(Name, Name, Option<Name>)>,
+    /// The tags of the prefabs whose spawned instances are saved.
+    pub(crate) kept: Vec<DeclId>,
     pub(crate) persist: Vec<PersistField>,
     pub(crate) persist_api: Vec<(String, DeclId)>,
     /// Source targets keyed by the synthetic callee, retained only for editor parses.

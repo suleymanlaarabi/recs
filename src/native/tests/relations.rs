@@ -380,3 +380,34 @@ system Read in Startup {
         assert!(success(output).is_empty());
     }
 }
+
+#[test]
+fn a_lookup_follows_a_chain_of_exclusive_relations() {
+    check(
+        r#"
+relation Under() exclusive acyclic
+relation Owned() exclusive
+struct Shop(n: i32)
+struct Part(k: i32)
+tag Room()
+a { Shop: {1} }
+b { Shop: {2} }
+r1 { Room (Under, a) }
+r2 { Room (Owned, b) }
+p1 { Part: {10} (Under, r1) }
+p2 { Part: {20} (Under, r2) }
+p3 { Part: {30} (Under, a) }
+mut n = 0;
+system Go {
+    n += 1;
+    for p: Part, s: Shop of Under of Under { println("up {p.k} {s.n}"); }
+    for p: Part, s: Shop of Owned of Under { println("owner {p.k} {s.n}"); }
+    for &mut s: Shop of Under of Under, p: Part { s.n += p.k; }
+    if n == 1 { r1.add((Under, b)); }
+}
+"#,
+        2,
+        16_000_000,
+        "up 10 1\nowner 20 2\nup 10 2\nowner 20 2\n",
+    );
+}

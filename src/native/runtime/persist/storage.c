@@ -113,6 +113,9 @@ static void string_set(String *s, const void *data, size_t size)
 }
 static Bytes view(Field *f)
 {
+    // The entity of a world field is gone.
+    if (!f->address)
+        return f->initial;
     if (f->buffer) {
         Buffer *b = f->address;
         return (Bytes){b->base, b->count * f->stride};
@@ -125,6 +128,8 @@ static Bytes view(Field *f)
 }
 static void install(Field *f, Bytes b)
 {
+    if (!f->address)
+        return;
     if (f->buffer) {
         Buffer *buf = f->address;
         free(buf->base);
@@ -193,7 +198,7 @@ void recs_persist_mark(unsigned index, void *address, size_t length)
     }
     Field *field = fields + index;
     size_t offset = 0;
-    if (address) {
+    if (address && field->address) {
         void *base = field->buffer ? ((Buffer *)field->address)->base : field->address;
         offset = (uintptr_t)address - (uintptr_t)base;
         size_t size = field->buffer ? view(field).size : field->stride;
@@ -207,6 +212,78 @@ void recs_persist_mark(unsigned index, void *address, size_t length)
     unsigned mask = 1u << fields[index].scope;
     if (!(atomic_load_explicit(&changes, memory_order_relaxed) & mask))
         atomic_fetch_or_explicit(&changes, mask, memory_order_relaxed);
+}
+
+// Rows of world entities that structural commands can move. A row is a run of
+// fields of one component.
+typedef struct {
+    uint64_t entity;
+    void *(*find)(uint64_t);
+    char *base;
+    unsigned first, count;
+    // A command can replace the component. Its content is compared then.
+    bool replaced;
+} Row;
+static Row *rows;
+static unsigned row_count;
+static size_t *offsets;
+static uint64_t *sums;
+static uint64_t checksum(const void *p, size_t n);
+static void settle(void);
+static uint64_t field_sum(unsigned i)
+{
+    Bytes b = view(fields + i);
+    return checksum(b.data, b.size);
+}
+void recs_persist_row(unsigned first, unsigned n, uint64_t entity, void *find, unsigned replaced)
+{
+    if (!rows) {
+        rows = alloc(count * sizeof(Row));
+        offsets = alloc(count * sizeof(size_t));
+        sums = alloc(count * sizeof(uint64_t));
+    }
+    Row *row = rows + row_count++;
+    *row = (Row){entity, (void *(*)(uint64_t))find, NULL, first, n, replaced};
+    row->base = row->find(entity);
+    for (unsigned i = first; i < first + n; i++) {
+        offsets[i] = (uintptr_t)fields[i].address - (uintptr_t)row->base;
+        if (replaced)
+            sums[i] = field_sum(i);
+    }
+}
+// Before structural commands: a snapshot in progress keeps the values of the
+// rows that are about to move.
+void recs_persist_settle(void) { settle(); }
+// After them: find the rows again. A value that a command replaced or erased is
+// a change, a row that only moved is not.
+void recs_persist_moved(void)
+{
+    bool sorted = true;
+    for (unsigned r = 0; r < row_count; r++) {
+        Row *row = rows + r;
+        char *base = row->find(row->entity);
+        if (base == row->base)
+            continue;
+        bool present = row->base && base;
+        row->base = base;
+        sorted = false;
+        for (unsigned i = row->first; i < row->first + row->count; i++) {
+            fields[i].address = base ? base + offsets[i] : NULL;
+            if (!present)
+                recs_persist_mark(i, NULL, SIZE_MAX);
+        }
+    }
+    if (!sorted)
+        qsort(world, world_count, sizeof(Field *), address_order);
+    for (unsigned r = 0; r < row_count; r++)
+        for (unsigned i = rows[r].first; rows[r].replaced && i < rows[r].first + rows[r].count;
+             i++) {
+            uint64_t sum = field_sum(i);
+            if (sum == sums[i])
+                continue;
+            sums[i] = sum;
+            recs_persist_mark(i, NULL, SIZE_MAX);
+        }
 }
 
 static bool identifier(String id, char *out)
@@ -554,6 +631,9 @@ unsigned recs_persist_tick(unsigned shutdown)
         catalog_drop();
         free(by_key);
         free(world);
+        free(rows);
+        free(offsets);
+        free(sums);
         free(fields);
     }
     return restored;

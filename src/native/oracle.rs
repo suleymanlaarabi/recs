@@ -658,6 +658,15 @@ impl<'a> Machine<'a> {
             Operation::Buffer { .. } | Operation::QueryIndex { .. } => {
                 unimplemented!("dense storage is exercised through native compilation")
             }
+            Operation::Follow(entity, relation) => {
+                let source = self.value(*entity)?.entity();
+                let target = self
+                    .pairs
+                    .keys()
+                    .find(|(from, by, _)| *from == source && by == relation)
+                    .map_or(world::Handle(0), |&(_, _, target)| target);
+                Value::Entity(target)
+            }
             Operation::Access(..) => unreachable!("optional accesses use presence evaluation"),
             Operation::Error => unreachable!("verified HIR contains an error"),
             Operation::Local(_) | Operation::Global(_) => unreachable!("invalid storage place"),

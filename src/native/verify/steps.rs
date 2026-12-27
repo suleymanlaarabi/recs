@@ -131,6 +131,14 @@ impl Verifier<'_, '_> {
                         "query index types",
                     )?;
                 }
+                Op::Follow(out, entity, relation) => {
+                    require(
+                        self.module.relations.contains_key(&relation.index())
+                            && self.take(*entity)? == Type::Entity
+                            && self.define(*out)? == Type::Entity,
+                        "followed relation types",
+                    )?;
+                }
                 Op::BufferSubscript(base, index) => {
                     let place = get(&self.module.places, base.0)?;
                     require(

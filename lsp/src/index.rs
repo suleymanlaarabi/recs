@@ -12,7 +12,7 @@ use std::path::Path;
 use recs::ir::{Hir, Type};
 use recs::source::{Diagnostic, FileId, Program, Source};
 use recs::syntax::ast::*;
-use recs::syntax::{Scene, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
+use recs::syntax::{Scene, SceneAlias, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
 use recs::syntax::{MESH_PARTS, PART_PROPERTIES};
 
 use crate::model::{self, *};
@@ -1238,7 +1238,11 @@ impl<'a, 's> Walk<'a, 's> {
                 Selector::Lookup {
                     component,
                     relation,
+                    path,
                 } => {
+                    for &step in self.ast.variants(path) {
+                        self.global(step, Want::Relation, |_| Role::PairRelation);
+                    }
                     self.global(component, Want::Component, |_| Role::Term);
                     self.global(relation, Want::Relation, |_| Role::PairRelation);
                     self.ix.type_name(self.name_text(component))
@@ -1465,6 +1469,15 @@ impl<'a, 's> Walk<'a, 's> {
                 );
             }
         }
+        for alias in &scene.exposed {
+            let target = self.exposed_property(scene, alias);
+            self.push(
+                sp(alias.field.unwrap_or(alias.component).span),
+                target.unwrap_or(Target::Unresolved),
+                Access::Read,
+                Want::Member,
+            );
+        }
         let listed = self.scene_entries(self.ast.entries(scene.entries), base);
         for handler in &scene.handlers {
             let mark = self.scope.len();
@@ -1613,6 +1626,17 @@ impl<'a, 's> Walk<'a, 's> {
         }
     }
 
+    /// What `expose child.property` gives access to: a property of the prefab
+    /// of the child, or one of its components.
+    fn exposed_property(&self, scene: &Scene, alias: &SceneAlias) -> Option<Target> {
+        let field = alias.field?;
+        let key = self.name_text(field);
+        let child = scene.child(alias.component)?;
+        let base = self.ix.lookup(self.name_text(child.base?))?;
+        self.property(base, key)
+            .or_else(|| self.record_def(field).map(Target::Def))
+    }
+
     fn property(&self, mut base: DefId, key: &str) -> Option<Target> {
         for _ in 0..48 {
             let def = self.ix.def(base);
@@ -1656,6 +1680,10 @@ impl<'a, 's> Walk<'a, 's> {
                     None => Some(Target::Def(component)),
                 };
             }
+            if let Some(alias) = (scene.exposed.iter()).find(|alias| self.name_text(alias.name) == key)
+            {
+                return self.exposed_property(scene, alias);
+            }
             base = self.ix.lookup(self.name_text(scene.base?))?;
         }
         None
@@ -1684,7 +1712,7 @@ impl<'a, 's> Walk<'a, 's> {
                     defaults.entry(self.name_text(key)).or_insert(text);
                 }
             }
-            for alias in &scene.aliases {
+            for alias in scene.aliases.iter().chain(&scene.exposed) {
                 let key = self.name_text(alias.name);
                 if let Some(Target::Def(field)) = self.property(root, key) {
                     properties.push((

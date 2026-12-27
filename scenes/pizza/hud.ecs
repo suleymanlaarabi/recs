@@ -8,29 +8,33 @@ derive waiting = match ticket.step {
 };
 derive showTicket = job != nobody && !shopping;
 // The employee or the manager in front of the player.
-struct Met(name: string = "", boss: bool = false, plan: string = "", who: Profile = Profile {0,0,0,0,Gift.Charm}, m: Member = Member {})
+struct Met(name: string = "", boss: bool = false, plan: string = "", who: Profile = Profile {"",0,0,0,0,Gift.Charm}, m: Member = Member {})
 mut met = Met {};
 system Meet after FocusInteraction {
     mut seen = Met {};
     if let s, m = focus[Server,Member] {
-        seen.name = crewName(nearby.number,s.lane);
         seen.who = profile(nearby.number,s.lane);
+        seen.name = copy(seen.who.name);
         seen.m = copy(m);
     }
     if let boss = focus[Manager] {
-        seen.name = bossName(nearby.number);
+        seen.name = BOSSES[nearby.number].name;
         seen.boss = true;
         seen.plan = "Complete";
-        if let a = nearby.plan[Asset] { if nearby.wanted > 0 { seen.plan = "{planName(a.kind)}   ${nearby.budget} / ${nearby.wanted}"; } }
+        if let a = nearby.plan[Asset] { if nearby.wanted > 0 { seen.plan = "{PLANS[a.kind]}   ${nearby.budget} / ${nearby.wanted}"; } }
     }
     if met != seen { met = seen; }
 }
 inline const fn shown(yes: bool) -> UiVisibility { return if yes { UiVisibility.Visible } else { UiVisibility.Collapsed }; }
 inline const fn key(yes: bool, name: string) -> string { return if yes { name } else { "" }; }
+// A skill of the employee in front, and the key that trains it.
 prefab Trait(const icon: IconName) : Row {
+    expose level.value as value
+    expose hint.value as hint
     gap: 6 align: Center
     Icon { name: icon size: 21 color: #ffdb77 }
-    slot children
+    level : Text { value: "" weight: 800 size: 20 color: #fff3cc }
+    hint : Text { value: "" weight: 800 size: 18 color: #99ffcf }
 }
 screen : Window {
     relative_mouse: true
@@ -53,9 +57,9 @@ screen : Window {
             Row { visibility: bind shown(ticket.line != nobody)
                 background: bind match ticket.recipe { Classic => #128359, Pepperoni => #b51c31, Royal => #7628a4, Pesto => #4f851d, Olive => #46386e, Diavola => #c44510, _ => #76502f }
                 radius: bind if ticket.recipe == Recipe.Classic || ticket.recipe == Recipe.Pesto || ticket.recipe == Recipe.Olive { 18 } else { 4 } padding: {4,10}
-                Text { value: bind dishMark(ticket.recipe) color: #ffffff size: 18 weight: 800 }
+                Text { value: bind (MARK)[ticket.recipe] color: #ffffff size: 18 weight: 800 }
             }
-            Text { value: bind dishName(ticket.recipe) weight: 700 size: 19 color: #193932 }
+            Text { value: bind (DISH)[ticket.recipe] weight: 700 size: 19 color: #193932 }
             Text { value: bind if ticket.step == Task.Order || secondsLeft == 0 { "" } else { "+{secondsLeft}s" } size: 16 color: #13745c }
             Text { value: bind waiting size: 16 weight: 700 color: #a82630 }
         }
@@ -86,19 +90,10 @@ screen : Window {
                 Text { visibility: bind shown(met.boss)
                     value: bind met.plan weight: 700 size: 20 color: #99ffcf }
                 Row { visibility: bind shown(!(met.boss)) gap: 14 align: Center
-                    Trait(icon: IconName.Footprints) {
-                        Text { value: bind "{speedOf(met.m,met.who)/10}.{speedOf(met.m,met.who)%10}" weight: 800 size: 20 color: #fff3cc }
-                        Text { value: bind key(points(met.m) > 0 && met.m.pace < 4,"[ 1 ]") weight: 800 size: 18 color: #99ffcf }
-                    }
-                    Trait(icon: IconName.Hand) {
-                        Text { value: bind "{prepOf(met.m,met.who)/10}.{prepOf(met.m,met.who)%10} s" weight: 800 size: 20 color: #fff3cc }
-                        Text { value: bind key(points(met.m) > 0 && met.m.hands < 4,"[ 2 ]") weight: 800 size: 18 color: #99ffcf }
-                    }
-                    Trait(icon: IconName.Package) {
-                        Text { value: bind "×{loadOf(met.m,met.who)}" weight: 800 size: 20 color: #fff3cc }
-                        Text { value: bind key(points(met.m) > 0 && met.m.load < 2,"[ 3 ]") weight: 800 size: 18 color: #99ffcf }
-                    }
-                    Text { value: bind giftName(met.who.gift) weight: 700 size: 18 color: bind if levelOf(met.m) >= GIFT_LEVEL { #ffc642 } else { #7f9c92 } }
+                    Trait(icon: IconName.Footprints) { value: bind "{speedOf(met.m,met.who)/10}.{speedOf(met.m,met.who)%10}" hint: bind key(points(met.m) > 0 && met.m.pace < 4,"[ 1 ]") }
+                    Trait(icon: IconName.Hand) { value: bind "{prepOf(met.m,met.who)/10}.{prepOf(met.m,met.who)%10} s" hint: bind key(points(met.m) > 0 && met.m.hands < 4,"[ 2 ]") }
+                    Trait(icon: IconName.Package) { value: bind "×{loadOf(met.m,met.who)}" hint: bind key(points(met.m) > 0 && met.m.load < 2,"[ 3 ]") }
+                    Text { value: bind (GIFTS)[met.who.gift] weight: 700 size: 18 color: bind if levelOf(met.m) >= GIFT_LEVEL { #ffc642 } else { #7f9c92 } }
                 }
             }
         }

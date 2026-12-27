@@ -2,12 +2,8 @@
 const PAINT: [Color; Recipe] = [#179967,#d32939,#8644c2,#5e9a24,#46386e,#e0561c,#76502f];
 const SAUCE: [Color; Recipe] = [#df3017,#df3017,#df3017,#4f9a34,#df3017,#c3200f,#f0dcae];
 const TOPPING: [Color; Recipe] = [#fff3c9,#bd2420,#bd2420,#238940,#302138,#e73816,#5b3826];
-inline const fn dishName(r: Recipe) -> string {
-    return match r { Classic => "Margherita", Pepperoni => "Pepperoni", Royal => "Royale", Pesto => "Pesto", Olive => "Oliva", Diavola => "Diavola", Truffle => "Tartufo" };
-}
-inline const fn dishMark(r: Recipe) -> string {
-    return match r { Classic => "M", Pepperoni => "P", Royal => "★", Pesto => "V", Olive => "O", Diavola => "D", Truffle => "T" };
-}
+const DISH: [string; Recipe] = ["Margherita","Pepperoni","Royale","Pesto","Oliva","Diavola","Tartufo"];
+const MARK: [string; Recipe] = ["M","P","★","V","O","D","T"];
 inline const fn salami(r: Recipe) -> bool { return r == Recipe.Pepperoni || r == Recipe.Royal || r == Recipe.Diavola; }
 inline const fn basil(r: Recipe) -> bool { return r == Recipe.Classic || r == Recipe.Royal || r == Recipe.Pesto; }
 inline const fn special(r: Recipe) -> bool { return (r as i32) >= 3; }
@@ -40,7 +36,7 @@ prefab Crest(const recipe: Recipe) : Spatial {
         Cube { position: {0,0,0.065} rotation: {0,0,if recipe == Recipe.Pepperoni || recipe == Recipe.Diavola { 0deg } else { 45deg }}
             scale: {0.83,0.83,0.062} color: PAINT[recipe] }
     }
-    Text3d { value: dishMark(recipe) position: {0,0,0.11} size: 0.76 depth: 0.045 color: MILK }
+    Text3d { value: MARK[recipe] position: {0,0,0.11} size: 0.76 depth: 0.045 color: MILK }
 }
 
 prefab PickupStand(const kind: i32, const recipe: Recipe) : Spatial {
@@ -86,7 +82,7 @@ prefab PickupStand(const kind: i32, const recipe: Recipe) : Spatial {
         Cube { position: {-0.41,1.58,s*0.661} scale: {0.073,1.51,0.079} color: STEEL }
     }
     Cube { position: {-0.41,2.31,0} scale: {0.39,0.2,1.46} color: PAINT[recipe] }
-    Text3d { value: dishName(recipe) position: {-0.205,2.31,0} rotation: {0,90deg,0} size: 0.2 depth: 0.02 color: MILK }
+    Text3d { value: DISH[recipe] position: {-0.205,2.31,0} rotation: {0,90deg,0} size: 0.2 depth: 0.02 color: MILK }
     Cube { position: {-0.39,2.19,0} scale: {0.28,0.045,1.2} color: #ffdc8a }
     Crest(recipe: recipe) { position: {-0.378,2.78,0} rotation: {0,90deg,0} }
 }

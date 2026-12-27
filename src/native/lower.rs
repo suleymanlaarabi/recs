@@ -1327,6 +1327,7 @@ impl Lower<'_, '_> {
                     roots.push(*arg);
                 }
                 Operation::Field(a, _)
+                | Operation::Follow(a, _)
                 | Operation::Unary(_, a)
                 | Operation::Cast(a)
                 | Operation::Repeat(a)
@@ -1690,6 +1691,9 @@ impl Lower<'_, '_> {
             }
             Operation::QueryIndex { query, entity } => {
                 Op::QueryIndex(out, query.index(), self.value(*entity, code), id)
+            }
+            Operation::Follow(entity, relation) => {
+                Op::Follow(out, self.value(*entity, code), *relation)
             }
             Operation::QueryRows { query, index } => Op::QueryRows {
                 out,

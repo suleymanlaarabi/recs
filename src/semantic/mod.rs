@@ -1024,6 +1024,14 @@ impl Checker<'_, '_> {
         .map_or(Type::Error, Type::Record)
     }
 
+    /// The declared type of a constant, which can be a table of text.
+    fn constant_type(&mut self, ty: TypeRef) -> Type {
+        let initial = std::mem::replace(&mut self.initial, Initial::Const);
+        let ty = self.type_ref(ty, false);
+        self.initial = initial;
+        ty
+    }
+
     fn type_ref(&mut self, ty: TypeRef, allow_reference: bool) -> Type {
         if ty.buffer {
             self.error(
@@ -1105,7 +1113,7 @@ impl Checker<'_, '_> {
         if let Decl::Global { ty: Some(ty), .. } = self.ast.declaration(id).kind
             && self.hir.declarations[id.index()].result.is_none()
         {
-            self.hir.declarations[id.index()].result = Some(self.type_ref(ty, false));
+            self.hir.declarations[id.index()].result = Some(self.constant_type(ty));
         }
         self.resolve(id);
     }
@@ -1161,6 +1169,7 @@ impl Checker<'_, '_> {
     }
 
     /// Intern an array type. Elements are plain data, so arrays copy by value.
+    /// Only a constant can be a table of text: nobody writes or frees it.
     fn array_type(
         &mut self,
         span: Span,
@@ -1171,8 +1180,17 @@ impl Checker<'_, '_> {
         if element == Type::Error {
             return Type::Error;
         }
-        if self.owns_storage(element) {
-            self.error("E347", span, "array and buffer elements cannot own a string or a buffer");
+        if self.owns_storage(element)
+            && (self.initial != Initial::Const || self.hir.owns_buffer(element))
+        {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E347",
+                    span,
+                    "array and buffer elements cannot own a string or a buffer",
+                )
+                .help("a table of text must be a const"),
+            );
             return Type::Error;
         }
         let key = ArrayType {
@@ -1522,6 +1540,8 @@ impl Checker<'_, '_> {
                         if ty.buffer && matches!(node.kind, Decl::Global { mutable: true, .. }) {
                             let element = self.value_type_ref(ty, false);
                             self.buffer_type(ty.span, element)
+                        } else if matches!(node.kind, Decl::Global { mutable: false, .. }) {
+                            self.constant_type(ty)
                         } else {
                             self.type_ref(ty, false)
                         }

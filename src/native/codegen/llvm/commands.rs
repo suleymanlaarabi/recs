@@ -50,6 +50,10 @@ impl Gen<'_> {
         }
         self.func("recs_publish_commands", VOID, &[], 0);
         self.define("recs_publish_commands", |g, []| {
+            let relocates = module.persist_relocates();
+            if relocates {
+                g.call("recs_persist_settle", &[]);
+            }
             if !module.projections.is_empty() && plan.has_spawn() {
                 let count = g.get("recs_slot_count");
                 let what = g.cstr("projection storage");
@@ -123,6 +127,9 @@ impl Gen<'_> {
             }
             if module.host.has_row_reactions() {
                 g.set("recs_rows_dirty", g.bool(true));
+            }
+            if relocates {
+                g.call("recs_persist_moved", &[]);
             }
         });
     }

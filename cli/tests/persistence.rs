@@ -141,6 +141,10 @@ fn reject_invalid_declarations() {
         "use persist; save Game { value: u32 = 0, value: u32 = 1 }",
         "use persist; settings Audio { list: Buffer<u32> = [] }",
         "use persist; object {} save Game { owner: entity = object }",
+        "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist P; }",
+        "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist A.x; persist P; }",
+        "use persist; struct A(x: string = \"\") prefab P { A } save Game { persist A; persist P; }",
+        "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist A; persist P; } p : P {}",
     ] {
         let source = Source::new(FileId(0), "invalid.ecs", text).unwrap();
         assert!(recs::lower(&source).is_err(), "{text}");
@@ -226,6 +230,85 @@ on SaveFailed(e) {println(e.message);}
         "other { Persistent: {id: \"other\"} Chest: {} }\nchest {",
     );
     assert_eq!(game.run(&load), "true\n3\n");
+}
+#[test]
+fn world_fields_follow_rows_moved_by_commands() {
+    let game = Game::new();
+    let save = r#"
+struct Chest(coins: i32 = 1, name: string = "none")
+struct Mood(v: i32 = 0)
+tag Extra()
+save World { persist Chest; persist Mood.v; }
+a { Persistent: {id: "a"} Chest: {} Mood }
+b { Persistent: {id: "b"} Chest: {} }
+c { Persistent: {id: "c"} Chest: {} Mood }
+d { Persistent: {id: "d"} Chest: {} }
+mut n = 0;
+system Init in Startup { save.create("s"); }
+system Churn {
+    n += 1;
+    spawn { Chest: {n, "x{n}"} };
+    for id: entity, c: Chest, !Persistent { if c.coins < n-3 { despawn id; } }
+    if n == 3 { a.add(Extra); c.add(Mood, {99}); despawn d; b.add(Chest, {500, "swapped"}); }
+    if n > 4 {
+        if let &mut c = a[Chest] { c.coins += 1; }
+        if let &mut c = c[Chest] { c.name = "c{n}"; }
+    }
+    if n == 7 { save.commit(); }
+}
+"#;
+    assert_eq!(game.run(save), "");
+    let load = r#"
+struct Chest(coins: i32 = 1, name: string = "none")
+struct Mood(v: i32 = 0)
+save World { persist Chest; persist Mood.v; }
+a { Persistent: {id: "a"} Chest: {} Mood }
+b { Persistent: {id: "b"} Chest: {} }
+c { Persistent: {id: "c"} Chest: {} Mood }
+d { Persistent: {id: "d"} Chest: {} }
+system Init in Startup { save.load("s"); }
+on SaveLoaded { for Persistent, c: Chest { println("{c.coins} {c.name}"); } if let m = c[Mood] { println(m.v); } }
+"#;
+    let mut lines: Vec<_> = game.run(&load).lines().map(str::to_owned).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["1 c7", "1 none", "4 none", "500 swapped", "99"]);
+}
+#[test]
+fn spawned_instances_come_back_with_their_children() {
+    let game = Game::new();
+    let code = r#"
+use engine;
+enum Job { Cook, Waiter }
+struct Hire(face: i32 = 0, tray: [i32; 2] = [0,0])
+struct Work(job: Job = Job.Cook)
+save Career { persist Hire; persist Work; persist Employee; }
+prefab Base : Spatial { Work: {Job.Waiter} }
+prefab Employee(size: f32 = 1.0) : Base { Hire Cube { scale: size } }
+mut n = 0;
+fn show(label: string) {
+    mut hires = 0; mut parts = 0;
+    for h: Hire, w: Work { hires += h.face*10+h.tray[1]+w.job as i32; }
+    for Transform3d { parts += 1; }
+    println("{label} {hires} {parts}");
+}
+system Init in Startup { if save.exists("s") { save.load("s"); } else { save.create("s"); } }
+on SaveCreated { spawn Employee { Hire: {face: 1} }; }
+on SaveLoaded { show("loaded"); }
+on SaveClosed { show("closed"); }
+on SaveFailed(e) { println(e.message); }
+system Go {
+    n += 1;
+    if n == 3 && save.count == 1 {
+        for &mut h: Hire { h.tray[1] = 5; }
+        spawn Employee { Hire: {face: 20} Work: {Job.Cook} };
+    }
+    if n == 5 { save.commit(); }
+    if n == 8 { save.close(); }
+}
+"#;
+    assert_eq!(game.ticks(code, "12"), "closed 0 0\n");
+    let again = code.replace("save.count == 1", "false");
+    assert_eq!(game.ticks(&again, "7"), "loaded 216 4\n");
 }
 #[test]
 fn scalar_migration_preserves_enum_names_and_keys() {

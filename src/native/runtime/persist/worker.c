@@ -72,6 +72,15 @@ static void protect(unsigned i, size_t offset, size_t length)
     pthread_mutex_unlock(&mutex);
 }
 
+// Copy the world fields the snapshot has not copied yet.
+static void settle(void)
+{
+    if (!running || !job.snapshots || job.scope != SAVE || atomic_load(&finished))
+        return;
+    for (unsigned i = 0; i < world_count; i++)
+        protect(world[i] - fields, 0, SIZE_MAX);
+}
+
 static void pump(bool drain)
 {
     if (!job.snapshots || job.cursor == count)

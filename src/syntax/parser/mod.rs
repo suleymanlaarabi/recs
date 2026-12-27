@@ -3,7 +3,7 @@ mod expr;
 mod persist;
 mod scene;
 
-pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
+pub use scene::{Alias as SceneAlias, Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
 mod surface;
 mod tween;

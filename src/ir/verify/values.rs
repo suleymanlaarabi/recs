@@ -167,6 +167,13 @@ impl Verify<'_, '_> {
                     && value.ty == Type::Record(owner)
                     && value.place == Place::Optional { mutable }
             }
+            Operation::Follow(base, relation) => {
+                let kind = self.kind(at, *relation)?;
+                input(*base)?.ty == Type::Entity
+                    && matches!(kind, DeclarationKind::Relation { exclusive: true, .. })
+                    && value.ty == Type::Entity
+                    && value.place == Place::Owned
+            }
             Operation::Unary(op, id) => {
                 let arg = input(*id)?;
                 value.ty == arg.ty

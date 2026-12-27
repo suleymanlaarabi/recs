@@ -196,6 +196,7 @@ impl Sequence {
             Operation::Unary(_, arg)
             | Operation::Cast(arg)
             | Operation::Field(arg, _)
+            | Operation::Follow(arg, _)
             | Operation::Repeat(arg) => {
                 self.pending.push(Child(*arg));
             }

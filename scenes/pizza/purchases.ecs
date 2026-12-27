@@ -17,7 +17,8 @@ mut count: i32 = 0;
 mut offered: entity = nobody;
 mut preview = Asset {Purchase.Table,2,0};
 mut confirmReset = false;
-derive section = match category { 0 => "Tables", 1 => "Registers", 2 => "Production", 3 => "Staff", 4 => "Campaign", _ => "Franchise" };
+const SECTIONS = ["Tables","Registers","Production","Staff","Campaign","Franchise"];
+derive section = (SECTIONS)[category];
 mut shopping = false;
 mut blocked = "";
 
@@ -26,14 +27,14 @@ const WAGES: [i64; 5] = [1200,2000,3500,6000,10000];
 derive applicant = profile(nearby.number,if preview.kind == Purchase.Server { preview.slot } else { 0 });
 derive headline = match preview.kind {
     Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
-    Server => "{crewName(nearby.number,preview.slot)}   •   Register {preview.slot+1}", Manager => "{bossName(nearby.number)}   •   Manager",
-    Line => dishName((MENU)[nearby.number][preview.slot]),
+    Server => "{applicant.name}   •   Register {preview.slot+1}", Manager => "{(BOSSES)[nearby.number].name}   •   Manager",
+    Line => (DISH)[(MENU)[nearby.number][preview.slot]],
     Storage => "Extra shelves", Turbo => "Turbo", Promo => match preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
     Franchise => "Franchise"
 };
 derive benefit = match preview.kind {
     Table => "+1 dine-in seat", Till => "+1 order at a time",
-    Server => "{applicant.speed/10}.{applicant.speed%10} m/s • {applicant.prep/10}.{applicant.prep%10} s • ×{applicant.load} • {giftName(applicant.gift)}",
+    Server => "{applicant.speed/10}.{applicant.speed%10} m/s • {applicant.prep/10}.{applicant.prep%10} s • ×{applicant.load} • {(GIFTS)[applicant.gift]}",
     Manager => "Hires, trains, builds • 1/3 of sales", Line => "Dough to oven • Ready to serve",
     Storage => "3 → 5 pizzas per line", Turbo => "All belts ×2 speed",
     Promo => match preview.slot {
@@ -44,12 +45,10 @@ derive benefit = match preview.kind {
 };
 
 // The catalog stays on the wall. Walking away returns the screen to its sign.
-derive objective = match nearby.number {
-    0 => "Manual orders", 1 => "Pesto pizzas", 2 => "Table service", 3 => "Staff orders", _ => "Tartufo pizzas"
-};
-derive reward = match nearby.number {
-    0 => "+$12 manual", 1 => "+$25 specials", 2 => "+$20 dine-in", 3 => "+$18 staff", _ => "+25% all sales"
-};
+const OBJECTIVES = ["Manual orders","Pesto pizzas","Table service","Staff orders","Tartufo pizzas"];
+derive objective = (OBJECTIVES)[nearby.number];
+const REWARDS = ["+$12 manual","+$25 specials","+$20 dine-in","+$18 staff","+25% all sales"];
+derive reward = (REWARDS)[nearby.number];
 tag Management()
 prefab Terminal : Spatial {
     Management

@@ -27,6 +27,7 @@ impl Checker<'_, '_> {
                 Selector::Lookup {
                     component,
                     relation,
+                    path,
                 } => {
                     let Some(name) = term.binding else {
                         self.error("E314", term.span, "a lookup term needs a binding name");
@@ -49,6 +50,26 @@ impl Checker<'_, '_> {
                     }) else {
                         continue;
                     };
+                    let first = self.hir.paths.len() as u32;
+                    for &step in self.ast.variants(path) {
+                        let Some(id) = self.expect_decl(step, "a relation", |decl| {
+                            matches!(decl, Decl::Relation { .. })
+                        }) else {
+                            continue;
+                        };
+                        if !matches!(
+                            self.ast.declaration(id).kind,
+                            Decl::Relation { exclusive: true, .. }
+                        ) {
+                            self.error(
+                                "E314",
+                                step.span,
+                                "only an exclusive relation can be followed from a pair target",
+                            );
+                        }
+                        self.hir.paths.push(id);
+                    }
+                    let path = (first, self.hir.paths.len() as u32);
                     let Decl::Relation { exclusive, .. } = self.ast.declaration(relation).kind
                     else {
                         unreachable!()
@@ -72,6 +93,7 @@ impl Checker<'_, '_> {
                         binding: self.hir.bindings.len() as u32,
                         slot: slots,
                         mutable,
+                        path,
                         span: name.span,
                     });
                     self.hir.bindings.push(Binding {
@@ -419,7 +441,7 @@ impl Checker<'_, '_> {
         let mut checks = Vec::with_capacity(pending.len());
         for (lookup, target, name, borrow) in pending {
             let span = lookup.span;
-            let base = self.value(
+            let mut base = self.value(
                 span,
                 Type::Entity,
                 Place::Addressable {
@@ -428,6 +450,15 @@ impl Checker<'_, '_> {
                 },
                 Operation::Local(target),
             );
+            for step in lookup.path.0..lookup.path.1 {
+                let relation = self.hir.paths[step as usize];
+                base = self.value(
+                    span,
+                    Type::Entity,
+                    Place::Owned,
+                    Operation::Follow(base, relation),
+                );
+            }
             let ty = Type::Record(lookup.component);
             let access = self.value(
                 span,

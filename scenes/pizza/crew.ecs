@@ -3,35 +3,25 @@
 enum Gift { Charm, Rush, Gourmet, Mentor }
 enum Skill { Pace, Hands, Load }
 // Speed in decimetres per second, handling time in tenths of a second.
-struct Profile(face: i32, speed: i32, prep: i32, load: i32, gift: Gift)
+struct Profile(name: string, face: i32, speed: i32, prep: i32, load: i32, gift: Gift)
 const FIRST = [0,2,5,10,16];
 const CREW = [
-    Profile {0,40,9,1,Gift.Charm}, Profile {1,44,11,1,Gift.Rush},
-    Profile {6,37,8,1,Gift.Gourmet}, Profile {3,42,10,1,Gift.Charm}, Profile {7,36,10,2,Gift.Mentor},
-    Profile {4,45,10,1,Gift.Rush}, Profile {9,38,8,1,Gift.Charm}, Profile {8,36,9,2,Gift.Gourmet},
-    Profile {5,43,11,1,Gift.Mentor}, Profile {12,40,9,1,Gift.Charm},
-    Profile {11,35,8,2,Gift.Gourmet}, Profile {13,46,11,1,Gift.Rush}, Profile {15,41,9,1,Gift.Charm},
-    Profile {18,39,8,1,Gift.Mentor}, Profile {17,37,9,2,Gift.Rush}, Profile {19,43,10,1,Gift.Gourmet},
-    Profile {14,38,7,1,Gift.Gourmet}, Profile {2,45,9,1,Gift.Rush}, Profile {10,37,9,2,Gift.Charm},
-    Profile {4,44,10,1,Gift.Mentor}, Profile {6,36,7,2,Gift.Gourmet}, Profile {3,42,9,1,Gift.Charm},
-    Profile {5,47,11,1,Gift.Rush}, Profile {8,40,8,2,Gift.Gourmet}
+    Profile {"Luigi",0,40,9,1,Gift.Charm}, Profile {"Sofia",1,44,11,1,Gift.Rush},
+    Profile {"Marco",6,37,8,1,Gift.Gourmet}, Profile {"Nina",3,42,10,1,Gift.Charm}, Profile {"Paolo",7,36,10,2,Gift.Mentor},
+    Profile {"Elena",4,45,10,1,Gift.Rush}, Profile {"Dario",9,38,8,1,Gift.Charm}, Profile {"Rosa",8,36,9,2,Gift.Gourmet},
+    Profile {"Enzo",5,43,11,1,Gift.Mentor}, Profile {"Carla",12,40,9,1,Gift.Charm},
+    Profile {"Bruno",11,35,8,2,Gift.Gourmet}, Profile {"Giulia",13,46,11,1,Gift.Rush}, Profile {"Tito",15,41,9,1,Gift.Charm},
+    Profile {"Livia",18,39,8,1,Gift.Mentor}, Profile {"Fabio",17,37,9,2,Gift.Rush}, Profile {"Alba",19,43,10,1,Gift.Gourmet},
+    Profile {"Silvio",14,38,7,1,Gift.Gourmet}, Profile {"Irene",2,45,9,1,Gift.Rush}, Profile {"Renzo",10,37,9,2,Gift.Charm},
+    Profile {"Chiara",4,44,10,1,Gift.Mentor}, Profile {"Aldo",6,36,7,2,Gift.Gourmet}, Profile {"Marta",3,42,9,1,Gift.Charm},
+    Profile {"Vito",5,47,11,1,Gift.Rush}, Profile {"Bianca",8,40,8,2,Gift.Gourmet}
 ];
 inline const fn profile(store: i32, lane: i32) -> Profile { return CREW[FIRST[store]+lane]; }
-inline const fn crewName(store: i32, lane: i32) -> string {
-    let who = FIRST[store]+lane;
-    return match who {
-        0 => "Luigi", 1 => "Sofia", 2 => "Marco", 3 => "Nina", 4 => "Paolo", 5 => "Elena", 6 => "Dario", 7 => "Rosa",
-        8 => "Enzo", 9 => "Carla", 10 => "Bruno", 11 => "Giulia", 12 => "Tito", 13 => "Livia", 14 => "Fabio", 15 => "Alba",
-        16 => "Silvio", 17 => "Irene", 18 => "Renzo", 19 => "Chiara", 20 => "Aldo", 21 => "Marta", 22 => "Vito", _ => "Bianca"
-    };
-}
 inline const fn uniform(face: i32) -> Look {
     let p = PEOPLE[face];
     return Look {p.skin,p.hair,RED,STEEL,MILK,Outfit.Cap,p.height,p.build,p.pace};
 }
-inline const fn giftName(g: Gift) -> string {
-    return match g { Charm => "Charmer", Rush => "Sprinter", Gourmet => "Gourmet", Mentor => "Mentor" };
-}
+const GIFTS: [string; Gift] = ["Charmer","Sprinter","Gourmet","Mentor"];
 
 struct Member(xp: i32 = 0, pace: i32 = 0, hands: i32 = 0, load: i32 = 0)
 const TOP_LEVEL = 10;
@@ -50,8 +40,7 @@ inline const fn loadOf(m: Member, p: Profile) -> i32 { return p.load+m.load; }
 inline const fn limit(s: Skill) -> i32 { return if s == Skill.Load { 2 } else { 4 }; }
 inline const fn trained(m: Member, s: Skill) -> i32 { return match s { Pace => m.pace, Hands => m.hands, Load => m.load }; }
 
-// Physical codes of the digits 1, 2 and 3.
-const TRAIN_KEYS: [u16; 4] = [30,31,32,0];
+const TRAIN_KEYS: [u16; 4] = [Key.Digit1,Key.Digit2,Key.Digit3,0];
 event Train(who: entity, skill: Skill)
 on Interact(e) as TrainFocus { if let s = e.target[Server] { emit Train(e.target,e.action as Skill); } }
 on Train(e) {

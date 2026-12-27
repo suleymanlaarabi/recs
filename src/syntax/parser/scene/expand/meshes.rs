@@ -1491,6 +1491,7 @@ fn scene_of(name: Name) -> Scene {
         entries: List::default(),
         children: Vec::new(),
         aliases: Vec::new(),
+        exposed: Vec::new(),
         handlers: Vec::new(),
     }
 }

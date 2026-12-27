@@ -160,6 +160,8 @@ pub(super) enum Op {
         site: ValueId,
     },
     QueryIndex(Temp, usize, Temp, ValueId),
+    /// The target of an entity's pair of an exclusive relation, or 0.
+    Follow(Temp, Temp, DeclId),
     Call(Temp, DeclId, Range<usize>, ValueId),
     Interpolate(Temp, Range<usize>),
     Print {
@@ -436,6 +438,19 @@ pub(super) struct ScanLookup {
 }
 
 impl Module<'_> {
+    /// Whether structural commands can move or erase the row of a persistent
+    /// entity. Its fields are then found again after each publication.
+    pub fn persist_moves(&self, field: &crate::semantic::persist::WorldField) -> bool {
+        !self.world.tables[self.world.location(field.entity).table]
+            .signature
+            .iter()
+            .any(|&component| self.commands.fixed_membership(component))
+    }
+
+    pub fn persist_relocates(&self) -> bool {
+        self.persist.world.iter().any(|field| self.persist_moves(field))
+    }
+
     pub fn scan_lookups(&self, scan: usize) -> Vec<ScanLookup> {
         // Chasing pays when the component has few possible homes.
         const TARGETS: usize = 4;

@@ -140,6 +140,23 @@ pub(super) fn plan(
         }
         plan.fields.push(field.clone());
     }
+    for (id, node) in ast.declarations() {
+        if ast.kept.is_empty() || !matches!(node.kind, crate::syntax::ast::Decl::Entity { .. }) {
+            continue;
+        }
+        let entries = hir.declarations[id.index()].initial_entries.clone();
+        if hir.initial_entries[entries.start as usize..entries.end as usize]
+            .iter()
+            .any(|entry| {
+                matches!(entry.key, crate::ir::StaticKey::Component(tag) if ast.kept.contains(&tag))
+            })
+        {
+            errors.push(
+                Diagnostic::new("E209", node.span, "a saved prefab has only spawned instances")
+                    .help("spawn it on SaveCreated"),
+            );
+        }
+    }
     if !ast.selections.is_empty() {
         world(source, ast, hir, errors, &mut plan);
     }
@@ -154,10 +171,7 @@ pub(crate) struct WorldField {
 }
 
 fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics, plan: &mut Plan) {
-    use crate::{
-        ir::{Flow, Operation, StaticKey},
-        syntax::ast::Decl,
-    };
+    use crate::{ir::StaticKey, syntax::ast::Decl};
     let names = ast
         .declarations()
         .filter_map(|(id, node)| match node.kind {
@@ -283,31 +297,5 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
                 });
             }
         }
-    }
-    // Static bindings cannot survive structural changes until the runtime
-    // implements a stable identity map for dynamic archetype rows.
-    let structural = hir
-        .values
-        .iter()
-        .find(|v| {
-            Some(v.span) != ast.engine
-                && matches!(
-                    v.operation,
-                    Operation::Spawn(..) | Operation::Add(..) | Operation::Remove(..)
-                )
-        })
-        .map(|v| v.span)
-        .or_else(|| {
-            hir.flows
-                .iter()
-                .find(|f| Some(f.span) != ast.engine && matches!(f.kind, Flow::Despawn(..)))
-                .map(|f| f.span)
-        });
-    if let Some(span) = structural {
-        errors.push(Diagnostic::new(
-            "E209",
-            span,
-            "persistent world selections currently require fixed entity membership",
-        ));
     }
 }

@@ -4,7 +4,7 @@
 
 - Scene entries have no commas. Record initializers use commas (all positional or all named). Put relation pairs **before** scalar props: `{ (DrivenBy, self) scale: 0.3 }`.
 - Nesting adds `ChildOf` and makes transforms parent-relative. `a.b.c` is a static path. Scene `for i in 0..N`, `for s in [-1, 1]`, `for v in CONST`, and `if const_cond` run at compile time (entities only).
-- `with Tag, Comp: {...} { ... }` applies defaults to direct children. `expose Comp.field as name` and `expose optional Comp.field as name` define prefab APIs. Inside a prefab, `self` is the instance root; `on Event(e) { ... }` handles `e.target == self`.
+- `with Tag, Comp: {...} { ... }` applies defaults to direct children. `expose Comp.field as name` and `expose optional Comp.field as name` define prefab APIs. `expose label.value as text` opens a property of the named child `label : Text {}`. Inside a prefab, `self` is the instance root; `on Event(e) { ... }` handles `e.target == self`.
 - Split larger games into modules sharing one scope: `main.ecs`, `kit.ecs`, `level.ecs`, `combat.ecs`, `hud.ecs`.
 
 ```ecs

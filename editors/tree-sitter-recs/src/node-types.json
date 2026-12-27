@@ -25723,7 +25723,7 @@
         ]
       },
       "relation": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {

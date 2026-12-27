@@ -535,3 +535,28 @@ system Report in Shutdown { println(calls); }
         "one 2\nreverse\none 3\ntwo 3\ntwo 4\ncopy\ncopy\ncopy\ncopy\npair\npair\npair\npair\n4\n",
     );
 }
+
+#[test]
+fn constant_tables_hold_text() {
+    check(
+        r#"
+enum Gift { Charm, Rush }
+struct Worker(name: string, speed: i32, gift: Gift)
+const NAMES = ["Luigi", "Sofia", "Marco"];
+const LABEL: [string; Gift] = ["Charmer", "Sprinter"];
+const CREW = [Worker {"Ada", 3, Gift.Rush}, Worker {"Bob", 4, Gift.Charm}];
+struct Tag(text: string = NAMES[1], n: i32 = 0)
+one { Tag: {CREW[1].name, 1} }
+mut last: string = "";
+system Go {
+    for &mut t: Tag { println("{t.text} {t.n}"); t.text = CREW[1-t.n].name; }
+    let w = CREW[0];
+    last = w.name;
+    println("{NAMES[2]} {LABEL[w.gift]} {last}");
+}
+"#,
+        2,
+        16_000_000,
+        "Bob 1\nMarco Sprinter Ada\nAda 1\nMarco Sprinter Ada\n",
+    );
+}

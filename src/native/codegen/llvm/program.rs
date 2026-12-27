@@ -207,6 +207,7 @@ impl Gen<'_> {
                 }
             }
         }
+        self.persist_runtime();
         self.command_helpers();
         for (index, function) in self.module.functions.iter().enumerate() {
             if let Some(function) = function {
@@ -214,7 +215,6 @@ impl Gen<'_> {
             }
         }
         self.host_storage();
-        self.persist_runtime();
         self.event_storage();
         self.dense_query_events();
         self.projection_helpers();

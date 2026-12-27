@@ -20,6 +20,11 @@ impl Gen<'_> {
         self.runtime("recs_persist_start", VOID, &[PVOID; 20]);
         self.runtime("recs_persist_tick", U32, &[U32]);
         self.runtime("recs_persist_mark", VOID, &[U32, PVOID, U64]);
+        if self.module.persist_relocates() {
+            self.runtime("recs_persist_row", VOID, &[U32, U32, U64, PVOID, U32]);
+            self.runtime("recs_persist_settle", VOID, &[]);
+            self.runtime("recs_persist_moved", VOID, &[]);
+        }
     }
 
     pub(super) fn persist_function(
@@ -107,6 +112,7 @@ impl Gen<'_> {
                 ],
             );
         }
+        self.persist_rows();
         let args = [
             "save_op",
             "save_arg",
@@ -135,6 +141,56 @@ impl Gen<'_> {
             self.cast(addr, PVOID)
         });
         self.call("recs_persist_start", &args);
+    }
+
+    /// Tell the runtime how to find the rows that can move: a run of fields of
+    /// one component, its entity and the lookup of the component.
+    fn persist_rows(&mut self) {
+        let m = self.module;
+        let p = m.persist;
+        let mut finders = std::collections::BTreeMap::new();
+        let mut start = 0;
+        for run in p
+            .world
+            .chunk_by(|a, b| (a.entity, a.component) == (b.entity, b.component))
+        {
+            let first = start;
+            start += run.len();
+            if !m.persist_moves(&run[0]) {
+                continue;
+            }
+            let component = run[0].component.index();
+            let name = format!("recs_persist_find_{component}");
+            let find = *finders.entry(component).or_insert_with(|| {
+                self.func(&name, PVOID, &[U64], 0);
+                self.define(&name, |g, [entity]| {
+                    let mut args = vec![entity];
+                    if m.host.point_version_components.contains(&component) {
+                        args.extend([g.null(PVOID); 2]);
+                    }
+                    let found = g.call(&format!("recs_find_{component}"), &args);
+                    let found = g.cast(found, PVOID);
+                    g.ret(Some(found));
+                });
+                self.fn_addr(&name)
+            });
+            let handle = m.world.location(run[0].entity).handle();
+            let replaced = m.commands.commands.iter().any(|command| {
+                matches!(command.action, crate::native::commands::Action::Mutate {
+                    component, add: true
+                } if component == run[0].component)
+            });
+            self.call(
+                "recs_persist_row",
+                &[
+                    self.u32((p.fields.len() + first) as u64),
+                    self.u32(run.len() as u64),
+                    self.u64(handle),
+                    find,
+                    self.u32(replaced.into()),
+                ],
+            );
+        }
     }
 
     pub(super) fn persist_tick(&mut self, shutdown: bool) {

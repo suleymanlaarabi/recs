@@ -84,6 +84,11 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
             plan.indexes |= IDENTITY;
         }
     }
+    for step in &module.steps {
+        if let super::low::Op::Follow(_, _, relation) = step.op {
+            use_relation(&mut used, hir, relation).indexes |= IDENTITY;
+        }
+    }
     for command in &module.commands.commands {
         match &command.action {
             Action::Pair { relation, add, .. } => {

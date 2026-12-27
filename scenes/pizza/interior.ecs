@@ -206,7 +206,7 @@ prefab Trattoria(const n: i32) : Spatial {
         }
         Cube { position: {centre(n),3.98,0} scale: {span(n),1.52,0.38} color: VENUES[n].paint }
         Cube { position: {centre(n),4.68,0.2} scale: {span(n)+0.06,0.14,0.21} color: VENUES[n].stripe }
-        Text3d { value: shopName(n) position: {0,3.96,0.34} size: 1.03 depth: 0.2 color: MILK }
+        Text3d { value: VENUES[n].name position: {0,3.96,0.34} size: 1.03 depth: 0.2 color: MILK }
         if n == 0 || n == 2 { Canopy(count: 7,depth: 1.52,shade: VENUES[n].stripe) { position: {-7,-0.77,0.9} } }
         if n == 1 { for x in [-9,-6,6,9] { HerbPot { position: {x,1.03,0} scale: 1.45 } } }
         if n == 3 { for x in [-14,-8,8,14] { PizzaSign { position: {x,3.94,0.3} } } }

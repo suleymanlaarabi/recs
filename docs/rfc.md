@@ -134,6 +134,7 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
   - Record init is positional OR named (never mixed); omitted fields use defaults or error; each component or `(Rel, tgt)` listed at most once per decl.
   - Params: named args in `(...)`; static args must be const; dynamic args bound once in param order. `const` params require compile-time args in both static and dynamic instances (usable in scene `for`/`if`).
   - `expose [optional] Comp[.field] [as alias]`: patches field or replaces component. `optional` materializes `Comp` only when assigned (missing required fields or overlapping assigns = error).
+  - `expose child.property [as alias]`: a property or component of a named descendant (`label : Text {}`), declared once outside scene loops. The value written on an instance, `bind` included, replaces the one of the child.
   - Nesting declares direct children via `ChildOf` (auto-supplied `exclusive acyclic`; explicit decl in engine scenes must carry both). Reparent replaces pair; despawn detaches children.
   - Naming: `name : Prefab { ... }`, anonymous `Prefab { ... }` / `_ : Prefab { ... }`, plain `name { ... }`. Sibling names unique; static dotted path `a.b.c` resolves at compile time and tracks original handle after reparenting.
   - Composite `spawn` reserves root + descendants parent-first, returning root handle. Recursive construction or duplicate child names = error.
@@ -160,7 +161,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 
 - **Terms**: `!Comp` excludes, `?Comp` optional. Access (`&`/`&mut`) specified in `for`/`if let` or inferred from use. Leading ordinal `for i, ... in NamedQuery` binds 0-based `u32` visit index (counts `continue`).
 - **Relation terms**: `(Rel, = static_ent)` filters, `(Rel, as target)` binds target, `(Rel, _)` matches any, `d: (Rel, as target)` binds data + target (loop order: source, data, target; target cannot collide with source name). Exclusions use `=` or `_`. Multiple pair terms yield their cartesian product per source; absent optional pair yields absent data & target.
-- **Lookup term**: `x: Comp of Rel` binds target's `Comp` (skips missing pair/comp; non-exclusive yields 1 row/target; add `(Rel, as t)` to bind target). Loops only (forbidden in projections/per-entity systems).
+- **Lookup term**: `x: Comp of Rel` binds target's `Comp` (skips missing pair/comp; non-exclusive yields 1 row/target; add `(Rel, as t)` to bind target). `x: Comp of Second of First` follows `First` from the source, then `Second`. Every relation after the first one taken must be `exclusive`. Loops only (forbidden in projections/per-entity systems).
 - **Cardinality & indexing**: `Q.count -> u32`, `Q.nth(i: u32) -> entity` (traps if `>= count`). Requires named query without `changed`, relation, or projection terms; membership updates only at publication.
 - **Query locals** (named single-entity queries):
   - Dense columns initialized from consts: `Q.col[i]`, `Q.nth(i)`, `Q.index(id) -> u32` (`4294967295u32` if absent; offsets are temporary).
@@ -298,6 +299,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Read-only snapshots: `WindowInput(focused, x, y, dx, dy)` (logical px), `WindowSize(width, height, pixel_width, pixel_height)`; `window_input(w)` / `window_size(w)` zeroed if absent.
   - Set `Window.fullscreen` to request desktop fullscreen, or clear it to restore windowed mode. Changes can be asynchronous. Use `window_size` for the actual dimensions. Games can bind `Key.F11` to toggle this property.
   - Set `Window.relative_mouse` to capture the pointer while focused. SDL hides the cursor and provides unrestricted motion through `dx` and `dy`. Mouse events remain available to game input and bypass UI hit testing until capture ends.
+  - `Key` names every physical key by its position on a US keyboard: `A`–`Z`, `Digit0`–`Digit9`, `F1`–`F12`, `Enter Escape Backspace Tab Space`, punctuation (`Minus Equals LeftBracket RightBracket Backslash Semicolon Apostrophe Grave Comma Period Slash IntlBackslash`), `CapsLock Insert Home PageUp Delete End PageDown Right Left Down Up`, `Numpad0`–`Numpad9`, `NumpadDivide/Multiply/Minus/Plus/Enter/Period`, and `Left`/`Right` + `Ctrl Shift Alt Super`. `recs run --input` accepts the same names.
   - `key_down/pressed/released([win,] Key.X)` (1-arg uses primary = earliest open window, ties by query order); `mouse_down/pressed/released(win, MouseButton.X)`. Absent window -> false; press+release same tick both true; key repeat != press; focus loss releases held keys/buttons.
   - Host polls/publishes input pre-tick (shared across periodic steps), syncs native windows post-`Startup` and post-tick (<=1 swapchain submit/window/tick; minimized skips). `WindowCloseRequested(win)` emitted pre-tick (deduped); end-of-tick removes `Window` if `close_on_request` holds; closing last window stops app unless a live entity has `KeepAlive` (after first window opens). Linux requires SDL3 >= 3.2 + Vulkan.
 - **Audio** (`use engine;`):
@@ -374,7 +376,18 @@ Group names are program-wide. Each `Group.field` is a mutable global with an exp
 
 A numeric `range(min, max)` requires a default in range and clamps assignments. The optional UI metadata comprises positive `step(n)`, `label("…")` and `description("…")`. A final `renamed("old")` keeps the original field key within the group. With `use ui;`, declare the group before a `SettingsPanel(Audio) {}` or an individual control such as `Switch(bind: Audio.muted) {}`. The panel generates controls for bool, string, enum and numeric fields. Sliders use f32 values.
 
-Settings are shared by all profiles. The selected profile (initially `default`) and settings load before Startup. Each profile has an independent slot catalog. One slot can be active. A save group participates in every slot. `persist Component;` selects all supported fields and `persist Component.field;` selects one. They apply to static entities carrying that component and a unique nonempty `Persistent.id`. Programs using these selectors require fixed entity membership. Loading replaces selected fields, uses defaults for missing fields and leaves unselected data intact. Closing resets selected data to initial values.
+Settings are shared by all profiles. The selected profile (initially `default`) and settings load before Startup. Each profile has an independent slot catalog. One slot can be active. A save group participates in every slot. `persist Component;` selects all supported fields and `persist Component.field;` selects one. They apply to static entities carrying that component and a unique nonempty `Persistent.id`. These entities may be changed, moved between tables or despawned by commands. A despawned entity is saved with its initial values and is not recreated by a load. Loading replaces selected fields, uses defaults for missing fields and leaves unselected data intact. Closing resets selected data to initial values.
+
+`persist Prefab;` saves the spawned instances of a prefab:
+
+```rust
+struct Hire(face: i32 = 0, xp: i32 = 0)
+prefab Cook : Spatial { Hire }
+save Career { persist Hire; persist Cook; }
+on SaveCreated { spawn Cook { Hire: {face: 3} }; }
+```
+
+An instance keeps its components that a group selects whole, own or inherited from a base prefab. They hold no text, buffer or entity. `create`, `load` and `close` despawn the living instances with their descendants, then spawn those of the slot with the default parameters of the prefab, before `SaveCreated`, `SaveLoaded` or `SaveClosed` is delivered. Other components and relations take the values of the prefab, so attach the instances from their saved fields. A scene cannot declare an instance of such a prefab. The instances are read once per tick after `Update`, and only a changed instance is written.
 
 | API | Effect |
 | --- | --- |

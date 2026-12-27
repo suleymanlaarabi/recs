@@ -202,6 +202,11 @@ impl WorldUse {
                 }
             }
         }
+        for field in &hir.persist.world {
+            if module.persist_moves(field) {
+                dynamic[field.component.index()] = Some(true);
+            }
+        }
         let mut scan_columns = vec![BTreeMap::new(); module.scans.len()];
         for block in &module.blocks {
             match block.exit {

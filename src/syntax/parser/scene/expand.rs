@@ -3,6 +3,7 @@ use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
 mod bindings;
+mod exposed;
 mod handlers;
 mod meshes;
 mod pairs;
@@ -181,6 +182,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return scenes;
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
+        self.scenes.exposes = scenes.exposes;
         self.scenes.meshes = std::mem::take(&mut scenes.meshes);
         self.scenes.extents = std::mem::take(&mut scenes.extents);
         self.separate_bindings();
@@ -337,6 +339,17 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn prepare_prefab(&mut self, expansion: &mut Expansion, index: usize, scene: &Scene) {
+        for (index, alias) in scene.exposed.iter().enumerate() {
+            if exposed::count(&scene.children, alias.component) != 1 {
+                self.issue(
+                    alias.component.span,
+                    "an exposed child must be declared once, outside of a scene loop",
+                );
+            }
+            if scene.aliases.iter().chain(&scene.exposed[..index]).any(|a| a.name.symbol == alias.name.symbol) {
+                self.issue(alias.name.span, "duplicate exposed property");
+            }
+        }
         for alias in &scene.aliases {
             let Some(&fields) = expansion.records.get(&alias.component.symbol) else {
                 self.issue(alias.component.span, "expose requires a component type");
@@ -410,7 +423,8 @@ impl<T: TokenStream> Parser<'_, T> {
             if aliases.is_empty() {
                 return;
             }
-            let entries = self.properties(self.ast.entries(scene.entries).to_vec(), &aliases);
+            let kept = self.without_exposed(expansion, scene);
+            let entries = self.properties(kept, &aliases);
             self.ast.entries.store(entries)
         } else {
             List::default()
@@ -643,6 +657,18 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut source: Option<Rc<Scene>> = None;
         let mut bindings = scope.bindings.clone();
         let mut current = base;
+        let mut settings = Vec::new();
+        let exposures = self.exposures(expansion, base);
+        let stripped = self.take_exposed(
+            expansion,
+            scene,
+            &exposures,
+            &bindings,
+            root,
+            scope.caller,
+            &mut settings,
+        );
+        let scene = stripped.as_ref().unwrap_or(scene);
         while let Some(name) = current {
             let Some(prefab) = expansion.prefabs.get(&name.symbol).cloned() else {
                 if chain.is_empty() {
@@ -663,6 +689,18 @@ impl<T: TokenStream> Parser<'_, T> {
                 scope.caller && chain.is_empty(),
                 expansion,
             );
+            let prefab = match self.take_exposed(
+                expansion,
+                &prefab,
+                &exposures,
+                &bindings,
+                root,
+                false,
+                &mut settings,
+            ) {
+                Some(stripped) => Rc::new(stripped),
+                None => prefab,
+            };
             chain.push((prefab.clone(), bindings.clone()));
             instance.aliases.extend_from_slice(&prefab.aliases);
             current = prefab.base;
@@ -745,6 +783,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     let target = self.node(root.span, Expr::Name(root));
                     bindings.insert(symbol, target);
                 }
+                let prefab = self.set_exposed(prefab, &settings, &mut bindings);
                 instance.children.push((prefab, bindings));
             }
         }

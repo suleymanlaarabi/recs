@@ -1,0 +1,30 @@
+phase __kept_phase after Update
+fn __kept_tree(root: entity) -> unit {
+    for child: entity, (ChildOf, as parent) {
+        if parent == root { __kept_tree(child); }
+    }
+    despawn root;
+}
+// Repeated for each prefab whose spawned instances are saved. The generator
+// repeats __Component for each saved component of the prefab.
+tag __Kept()
+struct __KeptRow(__Component: __Component)
+mut __kept_rows: Buffer<__KeptRow> = [];
+fn __kept_restore() {
+    for id: entity, __Kept { __kept_drop(id); }
+    mut at: u32 = 0;
+    while at < __kept_rows.count {
+        spawn __Prefab { __Component: copy(__kept_rows[at].__Component) };
+        at += 1;
+    }
+}
+system __kept_capture in __kept_phase {
+    mut at: u32 = 0;
+    for __Kept, __value: __Component {
+        let row = __KeptRow { copy(__value) };
+        if at == __kept_rows.count { __kept_rows.push(row); }
+        else if __kept_rows[at] != row { __kept_rows[at] = row; }
+        at += 1;
+    }
+    if at < __kept_rows.count { __kept_rows.truncate(at); }
+}

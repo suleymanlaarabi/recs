@@ -283,7 +283,7 @@ module.exports = grammar({
         optional(seq(optional($.borrow), field('binding', $.identifier), ':')),
         optional(field('filter', choice('!', '?', 'changed'))),
         choice(
-          seq(field('component', choice($._type_name, $.primitive_type)), optional(seq('of', field('relation', $._type_name)))),
+          seq(field('component', choice($._type_name, $.primitive_type)), repeat(seq('of', field('relation', $._type_name)))),
           $.term_pair,
         ),
       ),

@@ -1,11 +1,8 @@
 // A manager runs one shop alone: hires, trains and builds from its own budget.
-struct Boss(face: i32, suit: Color)
+struct Boss(name: string, face: i32, suit: Color)
 const BOSSES = [
-    Boss {8,#5b2d4e}, Boss {6,#2b3f63}, Boss {13,#7a2f35}, Boss {11,#234b45}, Boss {4,#3a2a5e}
+    Boss {"Gina",8,#5b2d4e}, Boss {"Otto",6,#2b3f63}, Boss {"Vera",13,#7a2f35}, Boss {"Ugo",11,#234b45}, Boss {"Diva",4,#3a2a5e}
 ];
-inline const fn bossName(n: i32) -> string {
-    return match n { 0 => "Gina", 1 => "Otto", 2 => "Vera", 3 => "Ugo", _ => "Diva" };
-}
 inline const fn suited(n: i32) -> Look {
     let p = PEOPLE[BOSSES[n].face];
     return Look {p.skin,p.hair,BOSSES[n].suit,STEEL,#ffc642,if n%2 == 0 { Outfit.Bun } else { Outfit.Shades },1.06,p.build,p.pace};
@@ -62,6 +59,4 @@ system Manage every 1s after Serve {
         }
     }
 }
-inline const fn planName(p: Purchase) -> string {
-    return match p { Table => "Table", Till => "Register", Line => "Line", Storage => "Shelves", Turbo => "Turbo", Server => "Server", _ => "" };
-}
+const PLANS: [string; Purchase] = ["Table","Register","Line","Shelves","Turbo","Server","","",""];

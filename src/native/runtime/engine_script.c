@@ -26,6 +26,47 @@ static __attribute__((cold, noreturn)) void eng_script_error(const char *step, c
 
 static SDL_Scancode eng_scancode(const char *name)
 {
+    // The keys that SDL calls by another name than `Key`.
+    static const struct {
+        const char *name;
+        SDL_Scancode code;
+    } keys[] = {
+        {"Enter", SDL_SCANCODE_RETURN},
+        {"Minus", SDL_SCANCODE_MINUS},
+        {"Equals", SDL_SCANCODE_EQUALS},
+        {"LeftBracket", SDL_SCANCODE_LEFTBRACKET},
+        {"RightBracket", SDL_SCANCODE_RIGHTBRACKET},
+        {"Backslash", SDL_SCANCODE_BACKSLASH},
+        {"Semicolon", SDL_SCANCODE_SEMICOLON},
+        {"Apostrophe", SDL_SCANCODE_APOSTROPHE},
+        {"Grave", SDL_SCANCODE_GRAVE},
+        {"Comma", SDL_SCANCODE_COMMA},
+        {"Period", SDL_SCANCODE_PERIOD},
+        {"Slash", SDL_SCANCODE_SLASH},
+        {"NumpadDivide", SDL_SCANCODE_KP_DIVIDE},
+        {"NumpadMultiply", SDL_SCANCODE_KP_MULTIPLY},
+        {"NumpadMinus", SDL_SCANCODE_KP_MINUS},
+        {"NumpadPlus", SDL_SCANCODE_KP_PLUS},
+        {"NumpadEnter", SDL_SCANCODE_KP_ENTER},
+        {"NumpadPeriod", SDL_SCANCODE_KP_PERIOD},
+        {"IntlBackslash", SDL_SCANCODE_NONUSBACKSLASH},
+        {"LeftSuper", SDL_SCANCODE_LGUI},
+        {"RightSuper", SDL_SCANCODE_RGUI},
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i)
+        if (strcmp(name, keys[i].name) == 0)
+            return keys[i].code;
+    static const struct {
+        const char *prefix;
+        SDL_Scancode one;
+    } digits[] = {{"Digit", SDL_SCANCODE_1}, {"Numpad", SDL_SCANCODE_KP_1}};
+    for (size_t i = 0; i < 2; ++i) {
+        const size_t length = strlen(digits[i].prefix);
+        const char *digit = name + length;
+        // 0 follows 9 on both rows.
+        if (strncmp(name, digits[i].prefix, length) == 0 && *digit >= '0' && *digit <= '9' && !digit[1])
+            return (SDL_Scancode)(digits[i].one + (*digit + 9 - '0') % 10);
+    }
     const SDL_Scancode code = SDL_GetScancodeFromName(name);
     if (code != SDL_SCANCODE_UNKNOWN)
         return code;

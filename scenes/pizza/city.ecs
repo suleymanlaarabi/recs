@@ -272,7 +272,7 @@ prefab CityMap(const here: i32) : Spatial {
     for j in 0..5 {
         Spatial { position: {-0.21+VENUES[j].at.x*0.016,-0.1+VENUES[j].at.y*(-0.008),0.08}
             Cylinder { rotation: {90deg,0,0} scale: {0.11,0.02,0.11} color: if j == here { #ffcc56 } else { MILK } }
-            Text3d { value: shopName(j)
+            Text3d { value: VENUES[j].name
                 position: {0,-0.18,0.012} size: 0.155 depth: 0.01 color: if j == here { #ffcc56 } else { MILK } }
         }
     }

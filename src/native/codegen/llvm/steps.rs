@@ -85,6 +85,16 @@ impl Gen<'_> {
                     );
                     self.put(*out, index);
                 }
+                Op::Follow(out, entity, relation) => {
+                    let graph = self.graph(relation.index());
+                    let row = self.first_pair(relation.index(), self.tv(*entity));
+                    let target = self.ternary(
+                        self.truth(row),
+                        |g| g.pair_endpoint(graph, row, 1),
+                        |g| g.u64(0),
+                    );
+                    self.put(*out, target);
+                }
                 Op::QueryRows {
                     out, query, index, ..
                 } => {

@@ -125,6 +125,17 @@ impl Checker<'_, '_> {
             self.error("E306", value.span, "a buffer cannot be copied or moved");
             return;
         }
+        if self.initial != Initial::Const
+            && matches!(value.ty, Type::Array(_))
+            && self.owns_storage(value.ty)
+        {
+            self.error(
+                "E306",
+                value.span,
+                "a table of text cannot be copied: read one of its items",
+            );
+            return;
+        }
         match value.place {
             Place::Reference { .. } => self.error(
                 "E306",
@@ -882,7 +893,8 @@ impl Checker<'_, '_> {
         if !matches!(place, Place::Addressable { alias: true, .. }) {
             return arg;
         }
-        if self.owns_storage(ty) {
+        // Text of a constant is never freed, so its copy allocates nothing.
+        if self.owns_storage(ty) && !self.constant_place(arg) {
             self.error(
                 "E306",
                 span,
@@ -896,6 +908,21 @@ impl Checker<'_, '_> {
             Place::Owned,
             Operation::Builtin(Builtin::Copy, operands),
         )
+    }
+
+    fn constant_place(&self, mut id: ValueId) -> bool {
+        loop {
+            match self.get(id).operation {
+                Operation::Field(base, _) | Operation::Index { base, .. } => id = base,
+                Operation::Global(global) => {
+                    return matches!(
+                        self.ast.declaration(global).kind,
+                        Decl::Global { mutable: false, .. }
+                    );
+                }
+                _ => return false,
+            }
+        }
     }
 
     pub(super) fn owns_storage(&self, ty: Type) -> bool {

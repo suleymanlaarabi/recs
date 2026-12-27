@@ -40,6 +40,7 @@ impl<T: TokenStream> Parser<'_, T> {
             entries: self.ast.entries.store(entries),
             children,
             aliases: vec![],
+            exposed: vec![],
             handlers,
         }))
     }

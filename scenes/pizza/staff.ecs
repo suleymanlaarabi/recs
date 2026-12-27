@@ -18,7 +18,7 @@ prefab Employee(const number: i32, const lane: i32) : Person(look: uniform(profi
     BakedPie { Meal: {bind Server.recipe} Visible: {bind Server.task == Task.Serve && !Server.boxed} position: bind trayPosition(Server.reach) scale: 0.8 }
     // The tag above the cap turns gold while a point waits.
     Spatial { Billboard position: {0,2.03,0}
-        Text3d { value: bind "{crewName(Branch.number,Server.lane)}  {levelOf(Member)}" size: 0.17 depth: 0.015
+        Text3d { value: bind "{profile(Branch.number,Server.lane).name}  {levelOf(Member)}" size: 0.17 depth: 0.015
             color: bind if points(Member) > 0 { #ffc642 } else { MILK } NoShadowCast }
     }
     HotBag { Visible: {bind loadOf(Member,profile(Branch.number,Server.lane)) > 1} }

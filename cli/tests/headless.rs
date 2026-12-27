@@ -281,3 +281,43 @@ fn surfaces_and_the_interface_share_a_program() {
         shot("ui-surface", &format!("{ui}{surface}")).unwrap();
     }
 }
+
+#[test]
+fn a_prefab_exposes_properties_of_a_named_child() {
+    let fixture = fixture("expose");
+    let code = r#"
+use engine;
+struct Plaque(text: string = "", n: i32 = 0)
+tag Mark()
+prefab Plate(const label: i32) : Spatial {
+    expose panel.Plaque as badge
+    expose inner.color as tint
+    panel : Spatial { Plaque: {"default", label} inner : Cube { Mark color: #ff0000 } }
+}
+prefab Loud : Plate(label: 7) { badge: {"loud"} }
+a : Plate(label: 1) {}
+b : Loud { tint: #00ff00 }
+system Go {
+    if key_down(Key.Digit2) && key_down(Key.LeftBracket) && key_down(Key.Numpad0) && key_down(Key.Enter) { println("keys"); }
+    if time.elapsed < 20ms { spawn Plate(label: 5) { badge: {"spawned", 42} }; }
+    else if time.elapsed < 40ms {
+        for p: Plaque { println("{p.text} {p.n}"); }
+        for Mark, c: Color { println("{c.r} {c.g}"); }
+    }
+}
+w : Window { (View, eye) }
+eye : Camera3d {}
+"#;
+    fs::write(fixture.0.join("game.ecs"), code).unwrap();
+    let keys = "3:Digit2 3:LeftBracket 3:Numpad0 3:Enter";
+    let result = run(
+        &fixture,
+        &["--ticks", "3", "--tick-period", "16ms", "--input", keys],
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    let mut lines: Vec<_> = text.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["0 255", "255 0", "255 0", "default 1", "keys", "loud 0", "spawned 42"]);
+}

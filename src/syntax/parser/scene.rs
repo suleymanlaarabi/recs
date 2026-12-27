@@ -38,6 +38,8 @@ pub struct Scenes {
     pub meshes: HashMap<Symbol, Rc<[Item]>>,
     /// Identical sizes share one entry of `Ast::extents`.
     extents: HashMap<ExtentKey, u32>,
+    /// Whether a prefab exposes a property of a child.
+    pub exposes: bool,
     /// Expanded parent, source child name and concrete child, for editors.
     pub children: HashMap<(Symbol, Symbol), Name>,
     pub resolved: HashMap<ExprId, (ExprId, Name)>,
@@ -45,6 +47,7 @@ pub struct Scenes {
 
 type ExtentKey = (Symbol, Symbol, Vec<(Symbol, ExprId)>);
 
+#[derive(Clone)]
 pub struct Scene {
     pub span: Span,
     pub name: Name,
@@ -54,6 +57,9 @@ pub struct Scene {
     pub entries: List<Entry>,
     pub children: Vec<Item>,
     pub aliases: Vec<Alias>,
+    /// `expose label.value as text`: a property of a named child. `component`
+    /// is the child and `field` its property.
+    pub exposed: Vec<Alias>,
     pub handlers: Vec<SceneHandler>,
 }
 
@@ -93,6 +99,18 @@ pub enum Iteration {
         key: Vec<Name>,
         order: Option<ExprId>,
     },
+}
+
+/// Whether a child is declared with this name.
+fn named(items: &[Item], name: Name) -> bool {
+    items.iter().any(|item| match item {
+        Item::Slot(_) => false,
+        Item::Entity(child) => {
+            child.base.is_some() && child.name.symbol == name.symbol || named(&child.children, name)
+        }
+        Item::With(_, items) | Item::Repeat(_, _, items) => named(items, name),
+        Item::If(_, then, otherwise) => named(then, name) || named(otherwise, name),
+    })
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -225,6 +243,7 @@ impl<T: TokenStream> Parser<'_, T> {
             params,
             children: Vec::new(),
             aliases: Vec::new(),
+            exposed: Vec::new(),
             handlers: Vec::new(),
             entries: List::default(),
         });
@@ -289,6 +308,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     params: List::default(),
                     children: Vec::new(),
                     aliases: Vec::new(),
+                    exposed: Vec::new(),
                     handlers: Vec::new(),
                     entries: List::default(),
                 })));
@@ -541,6 +561,10 @@ impl<T: TokenStream> Parser<'_, T> {
         });
         let entries = self.ast.entries.finish(mark);
         parsed?;
+        let (exposed, aliases): (Vec<_>, Vec<_>) = aliases
+            .into_iter()
+            .partition(|alias: &Alias| alias.field.is_some() && named(&children, alias.component));
+        self.scenes.exposes |= !exposed.is_empty();
         Ok(Rc::new(Scene {
             span: self.span_from(name.span.start),
             name,
@@ -549,6 +573,7 @@ impl<T: TokenStream> Parser<'_, T> {
             params,
             children,
             aliases,
+            exposed,
             handlers,
             entries,
         }))
