@@ -1,99 +1,358 @@
 use engine;
 
-// A flat rectangle that can be crossed in a straight line, on the XZ plane of
-// its parent. Areas that overlap connect. `layer` separates kinds of walkers.
+// Ground that can be crossed in a straight line: a rectangle on the XZ plane
+// of its entity, aligned with the world axes. `layer` separates kinds of
+// walkers.
 struct NavArea(size: Vec2, layer: u32 = 1)
+// A walkway between two points of the XZ plane of its entity. Walkways connect
+// where an end of one lies on the other, and to the areas they enter.
+struct NavPath(from: Vec2, to: Vec2, width: f32 = 1.2, layer: u32 = 1)
+// Walkers wait before a closed area or walkway. Those already on it finish.
+struct NavGate(open: bool = true)
 
-// Walks its entity toward `goal` through the areas of the same parent. Outside
-// every area, or without a shared layer, it walks straight. `yaw` turns +Z
-// along the way and can be written at rest. `walked` counts metres.
-struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1, yaw: f32 = 0,
-                 walked: f32 = 0, arrived: bool = false, next: Vec2 = Vec2 {}, planned: Vec2 = Vec2 {1e30, 0})
+// Walks its entity to `goal`, a point of the XZ plane of its parent. Without a
+// shared layer, or when no ground holds the goal, it walks straight. Beside the
+// ground it first joins the closest one. It waits when no way leads to the goal.
+// It steps up
+// or down to the height of the ground it walks on.
+struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1,
+                 // Radians. +Z looks along the way. Write it at rest.
+                 yaw: f32 = 0,
+                 // Metres to the right of a walkway's centre line.
+                 keep: f32 = 0,
+                 // Metres left behind a slower walker. Zero ignores the others.
+                 space: f32 = 0,
+                 // Results: metres covered, at the goal, held by a gate or a walker.
+                 walked: f32 = 0, arrived: bool = false, waiting: bool = false,
+                 next: Vec2 = Vec2 {}, planned: Vec2 = Vec2 {1e30, 0}, ground: entity = nowhere,
+                 level: f32 = 0)
+// Sent once per goal.
+event Arrived(target: entity)
+nowhere {}
 
-struct NavRect(lo: Vec2, hi: Vec2, cost: f32 = 1e30, at: Vec2 = Vec2 {}, first: Vec2 = Vec2 {}, done: bool = false)
-mut navRects: Buffer<NavRect> = [];
+const NAV_NONE: u32 = 4294967295;
+const NAV_STEP: f32 = 0.001;
 
-inline const fn navInside(r: NavRect, p: Vec2) -> bool {
-    return p.x >= r.lo.x && p.x <= r.hi.x && p.y >= r.lo.y && p.y <= r.hi.y;
+// One area or walkway in world space, then its part of the current search.
+struct NavCell(id: entity, a: Vec2, b: Vec2, width: f32, height: f32, layer: u32, path: bool,
+               doors: u32 = 0, search: u32 = 0, done: bool = false,
+               cost: f32 = 0, at: Vec2 = Vec2 {}, first: Vec2 = Vec2 {}, via: u32 = 0)
+// Where a cell meets another: a rectangle, or a single point.
+struct NavDoor(cell: u32, lo: Vec2, hi: Vec2)
+struct NavOpen(cost: f32, cell: u32)
+struct NavLeg(to: Vec2, ground: entity, height: f32)
+struct NavFrame(position: Vec3 = Vec3 {}, rotation: Quat = Quat {})
+mut navCells: Buffer<NavCell> = [];
+mut navDoors: Buffer<NavDoor> = [];
+mut navOpen: Buffer<NavOpen> = [];
+mut navSearch: u32 = 0;
+query NavAreas(id: entity, area: NavArea, Transform3d)
+query NavPaths(id: entity, path: NavPath, Transform3d)
+
+inline fn navWorld(pose: Transform3d, p: Vec2) -> Vec2 {
+    return to_xz(pose.position + pose.rotation*from_xz(p, 0));
 }
-// The next corner of the shortest route from area to area.
-fn navPlan(id: entity, layers: u32, from: Vec2, goal: Vec2) -> Vec2 {
-    let parent = pose_parent(id);
-    navRects.clear();
-    mut reached = false;
-    for area_id: entity, area: NavArea, t: Transform3d {
-        if (area.layer & layers) == 0 || pose_parent(area_id) != parent { continue; }
-        let c = to_xz(t.position);
-        mut r = NavRect {c - area.size*0.5, c + area.size*0.5};
-        if navInside(r, from) {
-            if navInside(r, goal) { return goal; }
-            r.cost = 0;
-            r.at = from;
-        }
-        if navInside(r, goal) { reached = true; }
-        navRects.push(r);
+inline const fn navMin(a: Vec2, b: Vec2) -> Vec2 { return Vec2 {min(a.x, b.x), min(a.y, b.y)}; }
+inline const fn navMax(a: Vec2, b: Vec2) -> Vec2 { return Vec2 {max(a.x, b.x), max(a.y, b.y)}; }
+inline const fn navClamp(p: Vec2, lo: Vec2, hi: Vec2) -> Vec2 { return navMin(navMax(p, lo), hi); }
+inline const fn navOnSegment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let d = b - a;
+    return a + d*clamp(dot(p - a, d)/max(0.000001, dot(d, d)), 0, 1);
+}
+fn navHolds(c: &NavCell, p: Vec2) -> bool {
+    if c.path { return distance(p, navOnSegment(p, c.a, c.b)) <= c.width*0.5; }
+    return p.x >= c.a.x && p.x <= c.b.x && p.y >= c.a.y && p.y <= c.b.y;
+}
+fn navDoor(cell: u32, lo: Vec2, hi: Vec2) { navDoors.push(NavDoor {cell, lo, hi}); }
+fn navJoin(j: u32, c: NavCell, o: NavCell) {
+    if (c.layer & o.layer) == 0 || abs(c.height - o.height) > 1 { return; }
+    if !c.path && !o.path {
+        let lo = navMax(c.a, o.a);
+        let hi = navMin(c.b, o.b);
+        if lo.x <= hi.x && lo.y <= hi.y { navDoor(j, lo, hi); }
+        return;
     }
-    if !reached { return goal; }
+    if c.path && o.path {
+        navTouch(j, c.a, o);
+        navTouch(j, c.b, o);
+        navTouch(j, o.a, c);
+        navTouch(j, o.b, c);
+        return;
+    }
+    let path = if c.path { c } else { o };
+    let area = if c.path { o } else { c };
+    let middle = navOnSegment((area.a + area.b)*0.5, path.a, path.b);
+    if navHolds(&area, path.a) { navDoor(j, path.a, path.a); }
+    if navHolds(&area, path.b) { navDoor(j, path.b, path.b); }
+    if navHolds(&area, middle) { navDoor(j, middle, middle); }
+}
+fn navTouch(j: u32, p: Vec2, c: NavCell) {
+    if distance(p, navOnSegment(p, c.a, c.b)) < 0.3 { navDoor(j, p, p); }
+}
+
+// The ground is static: it is read again when an area or a walkway appears,
+// leaves or changes size, not when its pose moves.
+mut navAreaCount: u32 = 0;
+mut navPathCount: u32 = 0;
+system MapGround before Navigate {
+    mut stale = NavAreas.count != navAreaCount || NavPaths.count != navPathCount;
+    for changed NavArea { stale = true; break; }
+    for changed NavPath { stale = true; break; }
+    if stale {
+        mapGround();
+        // Walkers on their way look at the new ground.
+        for &mut n: Navigator { if !n.arrived { n.planned = Vec2 {1e30, 0}; } }
+    }
+}
+fn mapGround() {
+    navAreaCount = NavAreas.count;
+    navPathCount = NavPaths.count;
+    navCells.clear();
+    navDoors.clear();
+    for id, area in NavAreas {
+        let pose = world_pose(id);
+        let a = navWorld(pose, area.size*0.5);
+        let b = navWorld(pose, Vec2 {-area.size.x, area.size.y}*0.5);
+        let center = to_xz(pose.position);
+        let half = navMax(navMax(a - center, center - a), navMax(b - center, center - b));
+        navCells.push(NavCell {id: id, a: center - half, b: center + half, width: 0,
+                               height: pose.position.y, layer: area.layer, path: false});
+    }
+    for id, path in NavPaths {
+        let pose = world_pose(id);
+        navCells.push(NavCell {id: id, a: navWorld(pose, path.from), b: navWorld(pose, path.to), width: path.width,
+                               height: pose.position.y, layer: path.layer, path: true});
+    }
+    mut i: u32 = 0;
+    while i < navCells.count {
+        let c = navCells[i];
+        mut j: u32 = 0;
+        while j < navCells.count {
+            if j != i { navJoin(j, c, navCells[j]); }
+            j += 1;
+        }
+        navCells[i].doors = navDoors.count;
+        i += 1;
+    }
+}
+
+fn navPush(cost: f32, cell: u32) {
+    navOpen.push(NavOpen {cost, cell});
+    mut k = navOpen.count - 1;
+    while k > 0 && navOpen[(k - 1)/2].cost > navOpen[k].cost {
+        let up = navOpen[(k - 1)/2];
+        navOpen[(k - 1)/2] = navOpen[k];
+        navOpen[k] = up;
+        k = (k - 1)/2;
+    }
+}
+fn navPop() -> u32 {
+    let top = navOpen[0].cell;
+    let last = navOpen.count - 1;
+    navOpen[0] = navOpen[last];
+    navOpen.truncate(last);
+    mut k: u32 = 0;
     while true {
-        mut k: u32 = 0;
-        mut near: u32 = 4294967295;
-        mut cost: f32 = 1e30;
-        while k < navRects.count {
-            if !navRects[k].done && navRects[k].cost < cost { near = k; cost = navRects[k].cost; }
-            k += 1;
-        }
-        if near == 4294967295 { return goal; }
-        navRects[near].done = true;
-        let r = navRects[near];
-        if navInside(r, goal) { return r.first; }
-        k = 0;
-        while k < navRects.count {
-            let o = navRects[k];
-            // Cross the overlap at its closest point.
-            let lo = Vec2 {max(r.lo.x, o.lo.x), max(r.lo.y, o.lo.y)};
-            let hi = Vec2 {min(r.hi.x, o.hi.x), min(r.hi.y, o.hi.y)};
-            if !o.done && lo.x <= hi.x && lo.y <= hi.y {
-                let p = Vec2 {clamp(r.at.x, lo.x, hi.x), clamp(r.at.y, lo.y, hi.y)};
-                let total = cost + distance(r.at, p) + 0.001;
-                if total < o.cost {
-                    navRects[k].cost = total;
-                    navRects[k].at = p;
-                    navRects[k].first = if cost == 0 { p } else { r.first };
-                }
+        mut least = k;
+        if 2*k + 1 < last && navOpen[2*k + 1].cost < navOpen[least].cost { least = 2*k + 1; }
+        if 2*k + 2 < last && navOpen[2*k + 2].cost < navOpen[least].cost { least = 2*k + 2; }
+        if least == k { return top; }
+        let down = navOpen[k];
+        navOpen[k] = navOpen[least];
+        navOpen[least] = down;
+        k = least;
+    }
+    return top;
+}
+// The first leg of the shortest way to `goal`, both in world space.
+fn navPlan(layers: u32, height: f32, from: Vec2, goal: Vec2, keep: f32) -> NavLeg {
+    navOpen.clear();
+    navSearch += 1;
+    let search = navSearch;
+    let end = navCells.checked_end(navCells.count);
+    mut reached = false;
+    mut near: f32 = 1e30;
+    mut join = NavLeg {from, nowhere, height};
+    mut i: u32 = 0;
+    while i < end {
+        if (navCells[i].layer & layers) != 0 && abs(navCells[i].height - height) < 1.5 {
+            if navHolds(&navCells[i], goal) { reached = true; }
+            if navOpen.count == 0 {
+                let c = navCells[i];
+                let edge = Vec2 {min(0.05, (c.b.x - c.a.x)*0.5), min(0.05, (c.b.y - c.a.y)*0.5)};
+                let p = if c.path { navOnSegment(from, c.a, c.b) } else { navClamp(from, c.a + edge, c.b - edge) };
+                if distance(from, p) < near { near = distance(from, p); join = NavLeg {p, c.id, c.height}; }
             }
-            k += 1;
+            if navHolds(&navCells[i], from) {
+                navCells[i].search = search;
+                navCells[i].done = false;
+                navCells[i].cost = 0;
+                navCells[i].at = from;
+                navCells[i].first = goal;
+                navCells[i].via = i;
+                navPush(distance(from, goal), i);
+            }
+        }
+        i += 1;
+    }
+    if !reached { return NavLeg {goal, nowhere, height}; }
+    if navOpen.count == 0 { return join; }
+    while navOpen.count > 0 {
+        let k = navPop();
+        if navCells[k].done { continue; }
+        navCells[k].done = true;
+        let c = navCells[k];
+        if navHolds(&c, goal) {
+            let leg = navCells[c.via];
+            mut to = c.first;
+            let d = leg.b - leg.a;
+            let size = length(d);
+            if leg.path && k != c.via && size > 0 {
+                // Keep to one side on the way, measured from the centre line.
+                let way = d/(if dot(d, to - from) < 0 { -size } else { size });
+                to += Vec2 {-way.y, way.x}*clamp(keep, 0.1 - leg.width*0.5, leg.width*0.5 - 0.1);
+            }
+            return NavLeg {to, leg.id, leg.height};
+        }
+        mut door = if k == 0 { 0u32 } else { navCells[k - 1].doors };
+        while door < c.doors {
+            let gap = navDoors[door];
+            door += 1;
+            let o = navCells[gap.cell];
+            if (o.layer & layers) == 0 || o.search == search && o.done { continue; }
+            // Cross at the closest point. A crossing underfoot starts the other side.
+            let p = navClamp(c.at, gap.lo, gap.hi);
+            let cost = c.cost + distance(c.at, p) + 0.001;
+            if o.search == search && o.cost <= cost { continue; }
+            navCells[gap.cell].search = search;
+            navCells[gap.cell].done = false;
+            navCells[gap.cell].cost = cost;
+            navCells[gap.cell].at = p;
+            navCells[gap.cell].first = if c.via == k && c.cost == 0 { p } else { c.first };
+            navCells[gap.cell].via = c.via;
+            navPush(cost + distance(p, goal), gap.cell);
         }
     }
-    return goal;
+    return NavLeg {from, nowhere, height};
 }
 
-// Routes are computed when the goal changes and at each corner.
+// Walkers that leave room, sorted by the square metre they stand on.
+struct NavStep(at: Vec2, way: Vec2, id: entity, still: bool)
+const NAV_BUCKETS: u32 = 256;
+mut navSteps: Buffer<NavStep> = [];
+mut navChain: Buffer<u32> = [];
+mut navHeads: Buffer<u32> = [];
+inline const fn navBucket(x: i32, z: i32) -> u32 {
+    return hash((x + 32768) as u32*65536 + (z + 32768) as u32) % NAV_BUCKETS;
+}
+fn navRoom(id: entity, at: Vec2, way: Vec2, space: f32) -> f32 {
+    let span = -(floor(-space/2) as i32);
+    let cx = floor(at.x/2) as i32;
+    let cz = floor(at.y/2) as i32;
+    mut room: f32 = 1e30;
+    mut x = cx - span;
+    while x <= cx + span {
+        mut z = cz - span;
+        while z <= cz + span {
+            mut k = navHeads[navBucket(x, z)];
+            while k != NAV_NONE {
+                let other = navSteps[k];
+                k = navChain[k];
+                // Those coming the other way pass. Those held by a gate form a line.
+                if other.id == id || !other.still && dot(other.way, way) < 0.5 { continue; }
+                let gap = other.at - at;
+                let ahead = dot(gap, way);
+                // Two walkers side by side: one goes first.
+                if ahead < 0 || abs(gap.x*way.y - gap.y*way.x) > 0.42 || ahead < 0.01 && hash(other.id) > hash(id) { continue; }
+                room = min(room, ahead);
+            }
+            z += 1;
+        }
+        x += 1;
+    }
+    return room;
+}
+
 query Navigators(id: entity, n: Navigator, t: Transform3d)
+fn navParent(id: entity) -> NavFrame {
+    let parent = pose_parent(id);
+    if parent == id { return NavFrame {}; }
+    let pose = world_pose(parent);
+    return NavFrame {pose.position, pose.rotation};
+}
 system Navigate {
     let dt = min(0.1, time.delta.seconds() as f32);
+    navSteps.clear();
     for id, &mut n, t in Navigators {
         let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y;
         if n.arrived && !moved { continue; }
         let at = to_xz(t.position);
-        if moved || distance(at, n.next) < 0.001 {
-            let next = navPlan(id, n.layers, at, n.goal);
-            n.next = next;
+        // Without a way, wait for another goal or other ground.
+        if moved || distance(at, n.next) < NAV_STEP && !(n.waiting && n.ground == nowhere) {
+            n.arrived = distance(at, n.goal) < NAV_STEP;
             n.planned = copy(n.goal);
+            if n.arrived {
+                n.waiting = false;
+                emit Arrived(id);
+                continue;
+            }
+            let frame = navParent(id);
+            let here = frame.position + frame.rotation*t.position;
+            let goal = frame.position + frame.rotation*from_xz(n.goal, 0);
+            let leg = navPlan(n.layers, here.y, to_xz(here), to_xz(goal), n.keep);
+            n.next = if leg.to.x == goal.x && leg.to.y == goal.z { copy(n.goal) }
+                     else { to_xz(conj(frame.rotation)*(from_xz(leg.to, here.y) - frame.position)) };
+            n.level = leg.height - frame.position.y;
+            if leg.ground != n.ground || leg.ground == nowhere {
+                n.ground = leg.ground;
+                n.waiting = leg.ground != nowhere || leg.to.x != goal.x || leg.to.y != goal.z;
+            }
         }
-        n.arrived = distance(at, n.goal) < 0.001;
+        if n.waiting && n.ground != nowhere {
+            n.waiting = false;
+            if let gate = n.ground[NavGate] { n.waiting = !gate.open; }
+        }
+        if n.space > 0 {
+            let frame = navParent(id);
+            let d = frame.rotation*from_xz(n.next - at, 0);
+            let way = to_xz(d);
+            navSteps.push(NavStep {to_xz(frame.position + frame.rotation*t.position), way/max(NAV_STEP, length(way)), id, n.waiting});
+        }
     }
-    for _, &mut n, &mut t in Navigators {
+    if navSteps.count > 0 {
+        if navHeads.count == 0 { while navHeads.count < NAV_BUCKETS { navHeads.push(NAV_NONE); } }
+        mut k: u32 = 0;
+        while k < NAV_BUCKETS { navHeads[k] = NAV_NONE; k += 1; }
+        navChain.clear();
+        k = 0;
+        while k < navSteps.count {
+            let bucket = navBucket(floor(navSteps[k].at.x/2) as i32, floor(navSteps[k].at.y/2) as i32);
+            navChain.push(navHeads[bucket]);
+            navHeads[bucket] = k;
+            k += 1;
+        }
+    }
+    mut step: u32 = 0;
+    for id, &mut n, &mut t in Navigators {
         if !n.arrived {
             let at = to_xz(t.position);
             let d = n.next - at;
             let left = length(d);
-            let step = min(left, n.speed*dt);
-            if step > 0 {
-                let to = if step == left { copy(n.next) } else { at + d*(step/left) };
-                t.position = from_xz(to, t.position.y);
-                n.walked += step;
-                n.yaw = heading(d);
+            mut speed = if n.waiting { 0f32 } else { n.speed };
+            if n.space > 0 {
+                // Steps were pushed in the order of this same query.
+                let mine = navSteps[step];
+                step += 1;
+                let room = navRoom(id, mine.at, mine.way, n.space);
+                if room < n.space { speed *= clamp((room - n.space*0.6)/(n.space*0.4), 0.02, 1); }
             }
+            let reach = min(left, speed*dt);
+            if reach > 0 {
+                let to = if reach == left { copy(n.next) } else { at + d*(reach/left) };
+                t.position = from_xz(to, t.position.y + clamp(n.level - t.position.y, -1.5*dt, 1.5*dt));
+                n.walked += reach;
+            }
+            if left > 0 { n.yaw = heading(d); }
         }
         let q = rotation_y(n.yaw);
         if t.rotation.y != q.y || t.rotation.w != q.w { t.rotation = q; }

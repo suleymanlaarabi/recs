@@ -517,9 +517,12 @@ module.exports = grammar({
 
     record_expression: ($) => prec(1, seq(optional(field('type', $._type_name)), field('fields', $.record))),
 
-    record: ($) => seq('{', commaSep(choice($.field_initializer, $._expression)), '}'),
+    record: ($) => seq('{', commaSep(choice($.field_initializer, $._field_value)), '}'),
 
-    field_initializer: ($) => seq(field('name', alias($.identifier, $.field_identifier)), ':', field('value', $._expression)),
+    // `bind` only has a meaning in the components of a scene entry.
+    _field_value: ($) => seq(optional('bind'), $._expression),
+
+    field_initializer: ($) => seq(field('name', alias($.identifier, $.field_identifier)), ':', optional('bind'), field('value', $._expression)),
 
     spawn_expression: ($) => seq('spawn', optional(field('prefab', $._type_name)), field('body', $.world_block)),
 

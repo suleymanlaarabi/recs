@@ -412,6 +412,19 @@ impl Gen<'_> {
             return;
         }
         let tags: Vec<_> = bindings.iter().map(|b| b.tag).collect();
+        // A scan that no bound entity matches needs no check.
+        if !module.commands.creates_tables()
+            && let Some(scan) = module
+                .scans
+                .iter()
+                .find(|scan| scan.bindings.iter().any(|&(bound, _)| bound == local))
+            && scan
+                .tables
+                .iter()
+                .all(|&table| !tags.iter().any(|&tag| module.world.tables[table].contains(tag)))
+        {
+            return;
+        }
         let name = match field {
             Some(field) => format!("recs_bound_store_{}_{}", data.index(), field.index()),
             None => format!("recs_bound_store_{}", data.index()),
@@ -425,7 +438,7 @@ impl Gen<'_> {
         self.fail_if(
             bound,
             "R018",
-            "write conflicts with a bound UI property",
+            "write conflicts with a bound property",
             span,
         );
     }

@@ -65,10 +65,10 @@ prefab GameSettings : Column {
             }
             Separator {}
             Row { padding: {10,12,0,12} align: Center
-                Text { value: "Mouse Options.sensitivity" grow: 1 weight: 600 }
+                Text { value: "Mouse sensitivity" grow: 1 weight: 600 }
                 Text { value: bind "{Options.sensitivity as i32}%" weight: 800 color: #117451 }
             }
-            Slider { accessible_name: "Mouse Options.sensitivity" value: bind Options.sensitivity min: 5 max: 200 step: 5
+            Slider { accessible_name: "Mouse sensitivity" value: bind Options.sensitivity min: 5 max: 200 step: 5
                 on SliderRequested(a) { Options.sensitivity = a.value; }
             }
             Row { padding: {0,12} align: Center

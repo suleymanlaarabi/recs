@@ -11,17 +11,6 @@ prefab Blocker(x: f32, z: f32, width: f32, depth: f32) : Solid(size: Vec3 {width
 prefab MovingBlocker(width: f32, depth: f32) : Solid(size: Vec3 {width,2,depth}, kind: BodyType.Kinematic) {
     position: {0,1,0}
 }
-prefab FixtureBox(x: f32, z: f32, width: f32, depth: f32, purchased: bool = true, line: i32 = 0)
-    : Blocker(x: x, z: z, width: width, depth: depth) {
-    Extension: {purchased,line}
-    enabled: false
-}
-system FitShop after Shop {
-    for f: Extension, &mut c: Collider, b: Branch of ChildOf {
-        c.enabled = b.purchased == f.purchased && (f.line == 0 || b.lines[f.line]);
-    }
-}
-
 for s in [-1,1] {
     Blocker(x: s*111,z: 0,width: 0.6,depth: 224) {}
     Blocker(x: 0,z: s*111,width: 224,depth: 0.6) {}

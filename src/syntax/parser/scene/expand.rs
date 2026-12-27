@@ -2,12 +2,15 @@ use super::values::Bindings;
 use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};
 
+mod bindings;
 mod handlers;
 mod meshes;
 mod pairs;
 mod rows;
 #[cfg(feature = "native")]
 mod spawns;
+pub(super) use bindings::BindingLoop;
+use bindings::Context;
 use handlers::HandlerOwner;
 
 const MAX_ITERATIONS: usize = 4_000_000;
@@ -41,6 +44,8 @@ struct Expansion {
     sources: HashMap<Symbol, (ExprId, TypeRef, u16)>,
     domain: Option<(Span, u16, u32, u32)>,
     in_set: bool,
+    /// The body of the current set differs between its copies.
+    varying_set: bool,
     expand_loop_depth: usize,
     shape_axis: u16,
     slots: usize,
@@ -73,6 +78,15 @@ struct Insertions {
     bindings: Bindings,
     caller: bool,
     depth: usize,
+}
+
+/// The entity that receives a binding, while its entries are collected.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    scene: &'a Scene,
+    base: Option<Name>,
+    scope: &'a Scope,
+    entities: &'a [Entity],
 }
 
 #[derive(Default)]
@@ -169,6 +183,7 @@ impl<T: TokenStream> Parser<'_, T> {
         self.scenes.reactive.clone_from(&scenes.reactive);
         self.scenes.meshes = std::mem::take(&mut scenes.meshes);
         self.scenes.extents = std::mem::take(&mut scenes.extents);
+        self.separate_bindings();
         self.share_nodes(true);
         let mut expansion = Expansion::default();
         for (_, node) in self.ast.declarations() {
@@ -262,6 +277,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
+        self.order_bindings();
         self.finish_meshes(&mut expansion);
         self.share_nodes(false);
         self.install_handlers(&expansion.handlers);
@@ -617,6 +633,7 @@ impl<T: TokenStream> Parser<'_, T> {
         base: Option<Name>,
         scope: &Scope,
         root: Name,
+        entities: &[Entity],
     ) -> Instance {
         let mut instance = Instance {
             base,
@@ -678,7 +695,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 alias,
                 value,
                 span,
-                expansion.row.as_ref(),
+                expansion,
+                Owner {
+                    scene,
+                    base,
+                    scope,
+                    entities,
+                },
             );
         }
         let mut geometry = layers.geometry;
@@ -797,13 +820,34 @@ impl<T: TokenStream> Parser<'_, T> {
                         continue;
                     };
                     let reactive = entry.value.filter(|v| self.scenes.reactive.contains(v));
-                    let Some(alias) = aliases.iter().find(|a| a.name.symbol == key) else {
-                        active.retain(|(a, ..): &(Alias, _, _, _)| a.component.symbol != key);
-                        if reactive.is_some() {
-                            self.issue(entry.span, "bind requires an exposed property");
+                    let bound = entry.value.and_then(|v| self.scenes.bound.get(&v)).cloned();
+                    let alias = aliases.iter().find(|a| a.name.symbol == key);
+                    if alias.is_none() || bound.is_some() {
+                        let component = match entry.key {
+                            WorldKey::Component(name) => alias.map_or(name, |a| a.component),
+                            WorldKey::Pair { .. } => unreachable!(),
+                        };
+                        active.retain(|(a, ..): &(Alias, _, _, _)| {
+                            a.component.symbol != component.symbol
+                        });
+                        for (field, value) in bound.into_iter().flatten() {
+                            active.push((
+                                Alias {
+                                    name: component,
+                                    component,
+                                    field,
+                                },
+                                depth,
+                                value,
+                                entry.span,
+                            ));
+                        }
+                        if reactive.is_some() || alias.is_some_and(|a| a.field.is_some()) {
+                            self.issue(entry.span, "bind requires a component or an exposed property");
                         }
                         continue;
-                    };
+                    }
+                    let alias = alias.unwrap();
                     let destination = (
                         alias.component.symbol,
                         alias.field.map(|field| field.symbol),
@@ -1089,12 +1133,13 @@ impl<T: TokenStream> Parser<'_, T> {
         alias: Alias,
         value: ExprId,
         span: Span,
-        row: Option<&rows::Row>,
+        expansion: &mut Expansion,
+        owner: Owner<'_>,
     ) {
-        if self.ast.ui.is_none() {
-            self.issue(span, "UI bindings require use ui");
+        let Some(anchor) = self.ast.engine else {
+            self.issue(span, "bind requires use engine or use ui");
             return;
-        }
+        };
         for key in ["UiLayout", "UiClip"] {
             if let Some(&symbol) = self.symbols.get(key)
                 && self.mentions(value, symbol)
@@ -1106,14 +1151,24 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let component = alias.component;
         let field = alias.field.unwrap_or(alias.name);
+        if expansion.in_set {
+            expansion.varying_set = true;
+            return;
+        }
         // Instances with the same expression share one tag, projection and
-        // reaction. `self` and row values belong to a single owner.
-        let private = row.is_some()
-            || self
-                .symbols
-                .get("self")
-                .is_some_and(|&symbol| self.mentions(value, symbol));
-        let key = (component.symbol, alias.field.map(|f| f.symbol), value);
+        // reaction. Row values belong to a single owner.
+        let private = expansion.row.is_some();
+        let context = if private {
+            Context::default()
+        } else {
+            self.binding_context(entries, value, expansion, owner)
+        };
+        let key = (
+            component.symbol,
+            alias.field.map(|f| f.symbol),
+            value,
+            context.own.iter().map(|name| name.symbol).collect::<Vec<_>>(),
+        );
         if !private && let Some(&tag) = self.scenes.shared_bindings.get(&key) {
             entries.push(Entry {
                 span,
@@ -1123,10 +1178,27 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         }
         let theme = self.is(component, "UiTheme");
-        let value = self.ui_value(component, alias.field, value);
+        let ui = self.ast.ui.is_some() && self.is_ui(component);
+        let value = if ui {
+            self.ui_value(component, alias.field, value)
+        } else {
+            value
+        };
         let tag = self.fresh(span);
         if !private {
             self.scenes.shared_bindings.insert(key, tag);
+        }
+        if !private
+            && !(ui && context.is_empty())
+            && let Some(globals) = self.loop_sources(value, alias, &context, expansion)
+        {
+            entries.push(Entry {
+                span,
+                key: WorldKey::Component(tag),
+                value: None,
+            });
+            self.binding_loop(tag, &context, &globals, value, alias, expansion, ui, span);
+            return;
         }
         let projection = self.fresh(span);
         let output = self.fresh(span);
@@ -1152,13 +1224,15 @@ impl<T: TokenStream> Parser<'_, T> {
             kind: Decl::Tag { name: tag },
         });
         let mut terms = Vec::new();
-        let value = if let Some(row) = row {
+        let value = if let Some(row) = expansion.row.as_ref() {
             let link = self.fresh(span);
             let source = self.known_name("UiRowSource", span);
             terms.push(term(source, Some(link)));
             self.row_property(row, link, value, alias, span)
-        } else {
+        } else if ui && context.is_empty() {
             value
+        } else {
+            self.context_value(&mut terms, &context, value, alias, expansion, span)
         };
         if let Some(&symbol) = self.symbols.get("self")
             && self.mentions(value, symbol)
@@ -1220,14 +1294,13 @@ impl<T: TokenStream> Parser<'_, T> {
             span,
             kind: self.ast.instructions.store([stmt]),
         });
-        let phase = self.known_name(
-            if self.is(alias.component, "UiVirtual") {
-                "UiCollectionInputs"
-            } else {
-                "UiBindings"
-            },
-            span,
-        );
+        let phase = if !ui {
+            self.known_name("__engine_bindings", anchor)
+        } else if self.is(alias.component, "UiVirtual") {
+            self.known_name("UiCollectionInputs", span)
+        } else {
+            self.known_name("UiBindings", span)
+        };
         let schedule = Schedule {
             phase: Some(phase),
             query: Some(query),
@@ -1280,7 +1353,7 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             scene.name
         };
-        let mut instance = self.instance(expansion, scene, base, scope, name);
+        let mut instance = self.instance(expansion, scene, base, scope, name, entities);
         let select = self.ast.ui.is_some()
             && instance
                 .children
@@ -1956,6 +2029,10 @@ impl<T: TokenStream> Parser<'_, T> {
         expansion.in_set = false;
         expansion.sources.clear();
         expansion.domain = None;
+        if std::mem::take(&mut expansion.varying_set) {
+            self.ast.expanded_ranges.push(span);
+            return;
+        }
         if expansion.shape_axis != u16::MAX {
             // Peel only the dependent suffix. Its variants stay inside one
             // template shared by the independent prefix, in iteration order.

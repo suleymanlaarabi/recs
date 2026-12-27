@@ -1,45 +1,37 @@
 enum Purchase { Table, Till, Line, Storage, Turbo, Server, Manager, Promo, Franchise }
-struct Offer(item: Purchase, slot: i32)
-inline const fn pageSize(page: i32, n: i32) -> i32 {
-    return match page { 0 => VENUES[n].seats-1, 1 => VENUES[n].lanes-1, 2 => 5, 3 => VENUES[n].lanes+1, 4 => if n == 0 { 3 } else { 4 }, _ => 1 };
+// Anything a shop can own is an entity with an `Asset`. The catalog lists them,
+// the player and the manager buy them, and the save keeps `owned`.
+struct Asset(kind: Purchase, slot: i32, cost: i64, starter: bool = false, owned: bool = false)
+query Assets(id: entity, a: Asset, (ChildOf,as home))
+inline const fn page(k: Purchase) -> i32 {
+    return match k { Table => 0, Till => 1, Line | Storage | Turbo => 2, Server | Manager => 3, Promo => 4, Franchise => 5 };
 }
-inline const fn listing(page: i32, index: i32, n: i32) -> Offer {
-    return match page {
-        0 => Offer {Purchase.Table,index+2}, 1 => Offer {Purchase.Till,index+1},
-        2 => if index < 3 { Offer {Purchase.Line,index+1} } else {
-            if index == 3 { Offer {Purchase.Storage,0} } else { Offer {Purchase.Turbo,0} }
-        },
-        3 => if index < VENUES[n].lanes { Offer {Purchase.Server,index} } else { Offer {Purchase.Manager,0} }, 4 => Offer {Purchase.Promo,index}, _ => Offer {Purchase.Franchise,0}
-    };
+inline const fn rank(a: Asset) -> i32 { return (a.kind as i32)*100+a.slot; }
+// The first shop opens with a register and a table, which are not for sale.
+inline const fn listed(a: Asset, category: i32) -> bool {
+    return page(a.kind) == category && !((a.kind == Purchase.Till || a.kind == Purchase.Table) && a.slot == (if a.kind == Purchase.Table { 1 } else { 0 }));
 }
 mut category: i32 = 0;
 mut cursor: i32 = 0;
+mut count: i32 = 0;
+mut offered: entity = nobody;
+mut preview = Asset {Purchase.Table,2,0};
 mut confirmReset = false;
-derive preview = listing(category,cursor,nearby.number);
 derive section = match category { 0 => "Tables", 1 => "Registers", 2 => "Production", 3 => "Staff", 4 => "Campaign", _ => "Franchise" };
-derive count = pageSize(category,nearby.number);
 mut shopping = false;
 mut blocked = "";
 
 const LINES: [[i64; 4]; 5] = [[0,80,140,2000],[0,0,600,1400],[0,0,1600,3400],[0,0,3600,7500],[0,0,8000,16000]];
 const WAGES: [i64; 5] = [1200,2000,3500,6000,10000];
-inline const fn price(o: Offer, store: i32) -> i64 {
-    return match o.item {
-        Table => 150, Till => 350, Server => 500, Storage => 250, Turbo => 750,
-        Line => LINES[store][o.slot],
-        Manager => WAGES[store], Promo => 0, Franchise => 9000
-    };
-}
-derive quote = price(preview,nearby.number);
-derive applicant = profile(nearby.number,if preview.item == Purchase.Server { preview.slot } else { 0 });
-derive headline = match preview.item {
+derive applicant = profile(nearby.number,if preview.kind == Purchase.Server { preview.slot } else { 0 });
+derive headline = match preview.kind {
     Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
     Server => "{crewName(nearby.number,preview.slot)}   •   Register {preview.slot+1}", Manager => "{bossName(nearby.number)}   •   Manager",
     Line => dishName((MENU)[nearby.number][preview.slot]),
     Storage => "Extra shelves", Turbo => "Turbo", Promo => match preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
     Franchise => "Franchise"
 };
-derive benefit = match preview.item {
+derive benefit = match preview.kind {
     Table => "+1 dine-in seat", Till => "+1 order at a time",
     Server => "{applicant.speed/10}.{applicant.speed%10} m/s • {applicant.prep/10}.{applicant.prep%10} s • ×{applicant.load} • {giftName(applicant.gift)}",
     Manager => "Hires, trains, builds • 1/3 of sales", Line => "Dough to oven • Ready to serve",
@@ -60,7 +52,10 @@ derive reward = match nearby.number {
 };
 tag Management()
 prefab Terminal : Spatial {
-    Management Visible: {false} Interactable: {3.4,32deg,false}
+    Management
+    Visible: {bind Branch.purchased}
+    Interactable: {range: 3.4, cone: 32deg, keys: [Key.E,Key.F,0,0],
+        enabled: bind Branch.purchased && !holding && offset.x > -venue.west+0.64}
     Cube { scale: {2.61,1.62,0.16} color: OAK }
     Cube { position: {0,0,0.09} scale: {2.49,1.5,0.06} color: STEEL }
     Cube { (CameraDisplay,catalog): {interactive: false} position: {0,0,0.13} scale: {2.4,1.4,0.02} }
@@ -77,7 +72,7 @@ catalog : Camera3d {
                 "{objective}   {nearby.progress}/{(TARGET)[nearby.number]}   •   {reward}"
             } size: 31 weight: 700 color: #a4ead2 }
             Row { radius: 16 background: #ffcd67 padding: {10,32}
-                Text { value: bind if holding < 0 { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
+                Text { value: bind if !holding { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
             }
         }
         Column { gap: 20
@@ -89,15 +84,15 @@ catalog : Camera3d {
             Column { background: #fff4d9 radius: 22 padding: 26 gap: 12
                 Row { align: Center justify: SpaceBetween
                     Text { value: bind headline weight: 800 size: 48 color: #133931 }
-                    Text { value: bind if quote == 0 { "Free" } else { "${quote}" } size: 44 weight: 800 color: #117451 }
+                    Text { value: bind if preview.cost == 0 { "Free" } else { "${preview.cost}" } size: 44 weight: 800 color: #117451 }
                 }
                 Text { value: bind benefit size: 34 color: #40594e }
             }
             Row { align: Center justify: SpaceBetween
                 Text { value: bind if count > 1 { "↑ ↓   {cursor+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
                 Row { background: #ffcd67 padding: {10,22} radius: 15
-                    Text { value: bind if blocked != "" { blocked } else { if Progress.cash < quote { "-${quote-Progress.cash}" } else {
-                        if preview.item == Purchase.Promo { "F   Start" } else { if confirmReset { "F   Confirm reset" } else { "F   Buy" } }
+                    Text { value: bind if blocked != "" { blocked } else { if Progress.cash < preview.cost { "-${preview.cost-Progress.cash}" } else {
+                        if preview.kind == Purchase.Promo { "F   Start" } else { if confirmReset { "F   Confirm reset" } else { "F   Buy" } }
                     } } size: 36 weight: 800 color: #103c36 }
                 }
             }
@@ -105,84 +100,87 @@ catalog : Camera3d {
     }
 }
 
-system EnableTerminal after Walk before FocusInteraction {
-    for Management, &mut v: Visible, &mut i: Interactable, b: Branch of ChildOf {
-        v.shown = b.purchased;
-        i.enabled = b.purchased && captured && holding < 0 && b.number == nearby.number && offset.x > -VENUES[b.number].west+0.64;
-    }
-}
 // Why a purchase cannot happen now, for the player and the manager alike.
-inline fn obstacle(b: Branch, o: Offer) -> string {
-    let k = o.slot;
-    let installed = match o.item {
-        Table => b.tables[k], Till => b.registers[k], Line => b.lines[k],
-        Storage => b.storage, Turbo => b.turbo, Server => b.staff[k], Manager => b.manager,
-        Promo => (b.campaign as i32) == k, Franchise => false
-    };
-    if installed { return if o.item == Purchase.Promo { "Active" } else { "Installed" }; }
-    if o.item == Purchase.Manager && !b.staffed { return "Hire staff first"; }
-    if o.item == Purchase.Server {
-        let q = b.tills[k];
-        if !b.registers[k] { return "Build register"; }
-        if !b.lines[1] && !b.lines[2] && !b.lines[3] { return "Build a line"; }
-        if q.step != Task.Wait && (q.step != Task.Order || servingLine(b,q.recipe) == 0) { return "Finish order"; }
-    }
+fn obstacle(id: entity) -> string {
+    let home = pose_parent(id);
+    if let a = id[Asset] { if let b = home[Branch] {
+        if a.kind == Purchase.Promo { return if (b.campaign as i32) == a.slot { "Active" } else { "" }; }
+        if a.owned { return "Installed"; }
+        if a.kind == Purchase.Manager && !b.staffed { return "Hire staff first"; }
+        if let s = id[Server] {
+            if !hired(s.till) { return "Build register"; }
+            if machine(home,1) == nobody && machine(home,2) == nobody && machine(home,3) == nobody { return "Build a line"; }
+            if let q = s.till[Till] {
+                if q.step != Task.Wait && (q.step != Task.Order || q.line == nobody) { return "Finish order"; }
+            }
+        }
+    } }
     return "";
 }
-event Install(store: i32, item: Purchase, slot: i32)
+event Install(target: entity)
 on Install(e) {
-    for &mut b: Branch, t: Transform3d {
-        if b.number != e.store { continue; }
-        let k = e.slot;
-        let origin = t.position;
-        match e.item {
-            Table => { b.tables[k] = true; emit Built(origin+Vec3 {tableX(k),1,3.28+rowZ(k)}); },
-            Till => { b.registers[k] = true; emit Built(origin+Vec3 {counter(k).x,1,3.56}); },
-            Line => { b.lines[k] = true; emit Built(origin+Vec3 {-7,1,LANE[k]}); },
-            Storage => { b.storage = true; },
-            Turbo => { b.turbo = true; },
-            Server => { b.staffed = true; b.staff[k] = true; emit Built(origin+from_xz(counter(k),1)); },
-            Manager => { b.manager = true; emit Built(origin+Vec3 {0.9,1,1.25}); },
-            Promo => {
-                b.campaign = k as Campaign;
-                // Pizzas kept for the old menu go back to the racks.
-                mut lane: i32 = 0;
-                while lane < 8 {
-                    mut kind: i32 = 1;
-                    while kind < 4 { b.bins[kind] += b.trays[lane][kind]; b.trays[lane][kind] = 0; kind += 1; }
-                    lane += 1;
+    let home = pose_parent(e.target);
+    if let &mut a = e.target[Asset] { if let &mut b = home[Branch] {
+        if a.kind == Purchase.Promo {
+            b.campaign = a.slot as Campaign;
+            // Pizzas kept for the old menu go back to the stands.
+            for &mut line: Conveyor, (ChildOf,as place) {
+                if place != home { continue; }
+                for &mut s: Server, (ChildOf,as crew) {
+                    if crew == home { line.stock += s.tray[line.kind]; s.tray[line.kind] = 0; }
                 }
-            },
-            Franchise => {}
+            }
+        } else {
+            a.owned = true;
+            emit Built(world_pose(e.target).position+Vec3 {0,1,0});
+        }
+    } }
+}
+// A shop comes with its starting equipment. Other upgrades change all of it,
+// also after loading a save.
+system ApplyUpgrades after FindShop {
+    for &mut a: Asset, b: Branch of ChildOf { if a.starter && b.purchased && !a.owned { a.owned = true; } }
+    for a: changed Asset, &mut b: Branch of ChildOf {
+        match a.kind {
+            Storage => { b.storage = a.owned; }, Turbo => { b.turbo = a.owned; },
+            Manager => { b.managed = a.owned; }, Server => { if a.owned { b.staffed = true; } }, _ => {}
         }
     }
 }
-system BuyEquipment after BuyLot before Shop {
-    mut active = false;
-    for id: entity, Management, b: Branch of ChildOf {
-        if id != focus || !captured || holding >= 0 { continue; }
-        active = true;
-        if key_pressed(Key.E) { shopping = !shopping; }
-        if !shopping { continue; }
-        if key_pressed(Key.Left) || key_pressed(Key.Right) {
-            category = (category + (if key_pressed(Key.Right) { 1 } else { 5 }))%6;
-            cursor = 0;
-            confirmReset = false;
+on Interact(e) as Buy {
+    if let wall = e.target[Management] {
+        let reset = preview.kind == Purchase.Franchise;
+        if e.action == 0 { shopping = !shopping; confirmReset = false; }
+        else if shopping && blocked == "" && Progress.cash >= preview.cost {
+            if reset && !confirmReset { confirmReset = true; }
+            else {
+                Progress.cash -= preview.cost;
+                if reset { shopping = false; confirmReset = false; emit Franchise(); } else { emit Install(offered); }
+            }
         }
-        let first = 0;
-        let last = pageSize(category,b.number)-1;
-        cursor = min(cursor,last);
-        if key_pressed(Key.Down) { cursor = if cursor == last { first } else { cursor+1 }; }
-        if key_pressed(Key.Up) { cursor = if cursor == first { last } else { cursor-1 }; }
-        let o = listing(category,cursor,b.number);
-        blocked = obstacle(b,o);
-        if !key_pressed(Key.F) || blocked != "" || Progress.cash < price(o,b.number) { continue; }
-        if o.item == Purchase.Franchise && !confirmReset { confirmReset = true; continue; }
-        Progress.cash -= price(o,b.number);
-        if o.item == Purchase.Franchise { shopping = false; emit Franchise(); }
-        else { emit Install(b.number,o.item,o.slot); }
     }
-    if !active { shopping = false; }
-    if !shopping { confirmReset = false; }
+}
+system Browse after FocusInteraction {
+    mut near = false;
+    if let wall = focus[Management] { near = true; }
+    if !near { shopping = false; }
+    if shopping {
+        let turn = (if key_pressed(Key.Right) { 1 } else { 0 })-(if key_pressed(Key.Left) { 1 } else { 0 });
+        let step = (if key_pressed(Key.Down) { 1 } else { 0 })-(if key_pressed(Key.Up) { 1 } else { 0 });
+        category = (category+turn+6)%6;
+        cursor = if turn != 0 { 0 } else { cursor+step };
+        if turn != 0 || step != 0 { confirmReset = false; }
+        mut size: i32 = 0;
+        for id, a, home in Assets { if home == shop && listed(a,category) { size += 1; } }
+        count = size;
+        cursor = (cursor+size)%size;
+        for id, a, home in Assets {
+            if home != shop || !listed(a,category) { continue; }
+            mut ahead: i32 = 0;
+            for other, o, place in Assets { if place == shop && listed(o,category) && rank(o) < rank(a) { ahead += 1; } }
+            if ahead == cursor { offered = id; preview = copy(a); }
+        }
+        blocked = obstacle(offered);
+    }
     for Walker, &mut look: FirstPerson { look.turn = if shopping { 0 } else { 2 }; }
 }

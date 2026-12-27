@@ -1,0 +1,1101 @@
+{
+  "fields": {
+    "Options.fieldOfView": {
+      "buffer": false,
+      "name": "Options.fieldOfView",
+      "range": [
+        55.0,
+        105.0
+      ],
+      "scope": "settings",
+      "type": "f32"
+    },
+    "Options.fullscreen": {
+      "buffer": false,
+      "name": "Options.fullscreen",
+      "range": null,
+      "scope": "settings",
+      "type": "b"
+    },
+    "Options.sensitivity": {
+      "buffer": false,
+      "name": "Options.sensitivity",
+      "range": [
+        5.0,
+        200.0
+      ],
+      "scope": "settings",
+      "type": "f32"
+    },
+    "Options.showDot": {
+      "buffer": false,
+      "name": "Options.showDot",
+      "range": null,
+      "scope": "settings",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-line-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-line-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-line-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-manager": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-server-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-server-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-storage": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-table-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-table-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-till-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-till-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-0-turbo": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-line-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-line-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-line-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-manager": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-server-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-server-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-server-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-storage": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-table-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-table-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-table-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-till-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-till-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-till-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-1-turbo": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-line-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-line-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-line-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-manager": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-server-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-server-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-server-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-server-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-server-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-storage": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-table-6": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-till-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-till-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-till-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-till-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-till-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-2-turbo": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-line-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-line-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-line-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-manager": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-server-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-storage": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-10": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-6": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-7": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-8": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-table-9": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-till-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-3-turbo": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-line-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-line-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-line-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-manager": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-6": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-server-7": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-storage": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-10": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-11": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-12": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-13": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-14": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-15": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-6": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-7": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-8": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-table-9": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-5": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-6": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-till-7": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Asset.owned@shop-4-turbo": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Branch.budget@shop-0": {
+      "scope": "world",
+      "type": "i64"
+    },
+    "Progress.Branch.budget@shop-1": {
+      "scope": "world",
+      "type": "i64"
+    },
+    "Progress.Branch.budget@shop-2": {
+      "scope": "world",
+      "type": "i64"
+    },
+    "Progress.Branch.budget@shop-3": {
+      "scope": "world",
+      "type": "i64"
+    },
+    "Progress.Branch.budget@shop-4": {
+      "scope": "world",
+      "type": "i64"
+    },
+    "Progress.Branch.campaign@shop-0": {
+      "scope": "world",
+      "type": "e(Regular,Dining,Express,Specials)"
+    },
+    "Progress.Branch.campaign@shop-1": {
+      "scope": "world",
+      "type": "e(Regular,Dining,Express,Specials)"
+    },
+    "Progress.Branch.campaign@shop-2": {
+      "scope": "world",
+      "type": "e(Regular,Dining,Express,Specials)"
+    },
+    "Progress.Branch.campaign@shop-3": {
+      "scope": "world",
+      "type": "e(Regular,Dining,Express,Specials)"
+    },
+    "Progress.Branch.campaign@shop-4": {
+      "scope": "world",
+      "type": "e(Regular,Dining,Express,Specials)"
+    },
+    "Progress.Branch.progress@shop-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Branch.progress@shop-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Branch.progress@shop-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Branch.progress@shop-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Branch.progress@shop-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Branch.purchased@shop-0": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Branch.purchased@shop-1": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Branch.purchased@shop-2": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Branch.purchased@shop-3": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Branch.purchased@shop-4": {
+      "scope": "world",
+      "type": "b"
+    },
+    "Progress.Conveyor.reward@shop-0-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-0-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-0-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-1-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-1-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-1-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-2-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-2-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-2-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-3-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-3-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-3-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-4-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-4-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.reward@shop-4-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-0-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-0-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-0-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-1-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-1-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-1-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-2-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-2-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-2-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-3-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-3-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-3-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-4-line-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-4-line-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Conveyor.stock@shop-4-line-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-0-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-0-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-1-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-1-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-1-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-2-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-2-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-2-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-2-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-2-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-3-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-6": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.hands@shop-4-server-7": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-0-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-0-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-1-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-1-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-1-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-2-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-2-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-2-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-2-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-2-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-3-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-6": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.load@shop-4-server-7": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-0-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-0-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-1-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-1-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-1-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-2-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-2-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-2-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-2-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-2-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-3-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-6": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.pace@shop-4-server-7": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-0-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-0-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-1-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-1-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-1-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-2-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-2-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-2-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-2-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-2-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-3-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-0": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-1": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-2": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-3": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-4": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-5": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-6": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.Member.xp@shop-4-server-7": {
+      "scope": "world",
+      "type": "i32"
+    },
+    "Progress.awards": {
+      "buffer": false,
+      "name": "Progress.awards",
+      "range": null,
+      "scope": "save",
+      "type": "[5,1:b]"
+    },
+    "Progress.cash": {
+      "buffer": false,
+      "name": "Progress.cash",
+      "range": null,
+      "scope": "save",
+      "type": "i64"
+    },
+    "Progress.multiplier": {
+      "buffer": false,
+      "name": "Progress.multiplier",
+      "range": null,
+      "scope": "save",
+      "type": "i64"
+    }
+  },
+  "format": 1,
+  "game": "recs.forno"
+}

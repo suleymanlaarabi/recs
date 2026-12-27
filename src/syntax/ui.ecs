@@ -1,5 +1,5 @@
 
-phase UiCollectionInputs after Update
+phase UiCollectionInputs after __engine_bindings
 phase UiCollections after UiCollectionInputs
 phase UiBindings after UiCollections
 

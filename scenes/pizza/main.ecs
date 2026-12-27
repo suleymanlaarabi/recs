@@ -14,151 +14,105 @@ use "./dispatch.ecs";
 use "./hud.ecs";
 use "./settings.ecs";
 use "./city.ecs";
-use "./streets.ecs";
 use "./customers.ecs";
 use "./factory.ecs";
 use "./products.ecs";
-
 use "./purchases.ecs";
 use "./progress.ecs";
 
 // Coordinates are local to the kitchen. The dining room grows towards +Z.
+// `kerb` is the distance to the pavement in front.
 struct Venue(at: Vec2, cost: i64, seats: i32, lanes: i32, rows: i32,
-             west: f32, east: f32, paint: Color, stripe: Color, tile: Color)
+             west: f32, east: f32, kerb: f32, paint: Color, stripe: Color, tile: Color)
 const VENUES = [
-    Venue {{0,0},100,2,2,1,12,12,#116052,#df3540,#f4deb2},
-    Venue {{-64,-32},1800,3,3,1,12,12,#2e7248,#ffbf32,#dceab4},
-    Venue {{80,28.5},5400,6,5,2,18.4,14.45,#136482,#58d0ce,#acdfe5},
-    Venue {{-48,60.5},13500,10,6,2,18.4,16.9,#792943,#f75c48,#ebbaa9},
-    Venue {{48,-69.8},32000,15,8,3,18.4,21.8,#33294e,#f1b650,#d3c9df}
+    Venue {{0,0},100,2,2,1,12,12,12.8,#116052,#df3540,#f4deb2},
+    Venue {{-64,-32},1800,3,3,1,12,12,12.8,#2e7248,#ffbf32,#dceab4},
+    Venue {{80,28.5},5400,6,5,2,18.4,14.45,16.3,#136482,#58d0ce,#acdfe5},
+    Venue {{-48,60.5},13500,10,6,2,18.4,16.9,16.3,#792943,#f75c48,#ebbaa9},
+    Venue {{48,-69.8},32000,15,8,3,18.4,21.8,18.6,#33294e,#f1b650,#d3c9df}
 ];
+inline const fn shopName(n: i32) -> string {
+    return match n { 0 => "FORNO", 1 => "LIMONE", 2 => "PORTO", 3 => "ROSSO", _ => "PALAZZO" };
+}
 inline const fn entrance(n: i32) -> f32 { return 6.29+(VENUES[n].rows-1) as f32*4.5; }
 inline const fn centre(n: i32) -> f32 { return (VENUES[n].east-VENUES[n].west)*0.5; }
 inline const fn span(n: i32) -> f32 { return VENUES[n].east+VENUES[n].west; }
-struct Till(ticket: i32 = 0, step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
-            table: i32 = 0, seated: bool = false, started: duration = 0ns,
-            atPost: bool = false, premium: i32 = 0)
-const INITIAL_REGISTERS: [bool; 8] = [for i in 0..8 { i == 0 }];
-const NO_STAFF: [bool; 8] = [for i in 0..8 { false }];
-const INITIAL_TABLES: [bool; 16] = [for i in 0..16 { i == 1 }];
-const INITIAL_TILLS: [Till; 8] = [for i in 0..8 { Till {} }];
-const INITIAL_OCCUPIED: [bool; 16] = [for i in 0..16 { false }];
-const INITIAL_MEALS: [Recipe; 16] = [for i in 0..16 { Recipe.Classic }];
-const INITIAL_EATEN: [duration; 16] = [for i in 0..16 { 0ns }];
+
 // Local challenges unlock benefits at every branch until the next franchise.
 const TARGET = [5,4,8,6,5];
 enum Campaign { Regular, Dining, Express, Specials }
-struct Branch(number: i32, purchased: bool = false, open: bool = false,
-              registers: [bool; 8] = INITIAL_REGISTERS, current: i32 = 0,
-              tables: [bool; 16] = INITIAL_TABLES,
-              lines: [bool; 4] = [false,false,false,false], storage: bool = false, turbo: bool = false,
-              tills: [Till; 8] = INITIAL_TILLS,
-              occupied: [bool; 16] = INITIAL_OCCUPIED,
-              meals: [Recipe; 16] = INITIAL_MEALS,
-              eaten: [duration; 16] = INITIAL_EATEN,
-              // Registers run by a server, and whether the shop trades without the player.
-              staff: [bool; 8] = NO_STAFF, staffed: bool = false,
-              crew: [Member; 8] = ROOKIES, trays: [[i32; 4]; 8] = NO_TRAYS,
+// A shop. Its tills, tables, lines, crew and upgrades are entities below it.
+struct Branch(number: i32, purchased: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
               // The manager saves a share of the sales for the next purchase.
-              manager: bool = false, budget: i64 = 0, wanted: i64 = 0, plan: Offer = Offer {Purchase.Table,0},
-              progress: i32 = 0, campaign: Campaign = Campaign.Regular,
-              bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
-              taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
-              // Tickets already promised, and the resident being called this frame.
-              called: [i32; 8] = [0,0,0,0,0,0,0,0], calling: i32 = -1, guest: i32 = -1, reach: f32 = 0)
-struct Walker(pos: Vec2 = Vec2 {0, 12}, yaw: f32 = 0)
-struct Extension(purchased: bool, line: i32 = 0)
+              budget: i64 = 0, wanted: i64 = 0, plan: entity = nobody,
+              // Whether it trades now, and the upgrades in effect.
+              open: bool = false, staffed: bool = false, managed: bool = false, storage: bool = false, turbo: bool = false,
+              // Orders served by hand in a row.
+              chain: i32 = 0)
+query Branches(id: entity, b: Branch, t: Transform3d)
 tag Lot()
-event Delivery(store: i32, quality: i32, bonus: i32)
+tag Walker()
 event Franchise()
 event Built(point: Vec3)
 mut receipt: i64 = 0;
 mut paidAt: duration = 0ns;
+// The closest shop, and the player in its plane.
+mut shop: entity = nobody;
 mut nearby = Branch {0};
 mut offset = Vec2 {0,12};
-mut facing: f32 = 0;
-mut holding: i32 = -1;
-derive selected = nearby.tills[nearby.current];
 derive venue = (VENUES)[nearby.number];
-derive landCost = venue.cost;
+derive inside = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
 sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 105 }
 
-system Walk for (w: Walker, look: FirstPerson) after LookAround {
-    if let &at, &mut c = player[Transform3d, CharacterController] {
-        w.pos = to_xz(at.position);
-        w.yaw = look.yaw;
-        facing = look.yaw;
-        let speed: f32 = if key_down(Key.LeftShift) && holding < 0 { 7.8 } else { 4.6 };
+system Walk for (Walker, look: FirstPerson) after LookAround {
+    if let &mut c = player[CharacterController] {
+        let speed: f32 = if key_down(Key.LeftShift) && !holding { 7.8 } else { 4.6 };
         c.walk = if captured { rotation_y(look.yaw)*walk_input()*speed } else { Vec3 {} };
     }
 }
-on Interact(e) as BuyLot after Walk before Shop {
+system FindShop after Walk before FocusInteraction {
+    let at = to_xz(world_pose(player).position);
+    mut best: f32 = 1e9;
+    mut found = shop;
+    for id, b, t in Branches {
+        let p = at-to_xz(t.position);
+        let v = VENUES[b.number];
+        let d = length(Vec2 {max(0.0,max(-v.west-p.x,p.x-v.east)),max(0.0,max(-7.5-p.y,p.y-entrance(b.number)))});
+        // An order in hand belongs to its kitchen.
+        if d < best && !holding { best = d; found = id; }
+    }
+    shop = found;
+    if let b, t = shop[Branch,Transform3d] {
+        nearby = copy(b);
+        offset = at-to_xz(t.position);
+    }
+    for id, &mut b, t in Branches { b.open = b.purchased && (b.staffed || id == shop && inside); }
+}
+on Interact(e) as BuyLot {
     if let lot = e.target[Lot] {
-        for &mut b: Branch, t: Transform3d {
-            if !captured || b.number != nearby.number || b.purchased || Progress.cash < landCost || holding >= 0 { continue; }
-            Progress.cash -= landCost;
-            b.purchased = true;
-            // Every shop after the first opens with one complete pizza line.
-            if b.number >= 1 { b.lines[1] = true; }
-            if b.number >= 2 { b.tables[2] = true; }
-            if b.number >= 3 { b.registers[1] = true; b.storage = true; }
-            if b.number == 4 { b.staff[1] = true; b.staffed = true; }
-            emit Built(t.position + Vec3 {0,0,entrance(b.number)});
-        }
-    }
-}
-system Shop after Walk {
-    for w: Walker {
-        for &mut b: Branch, t: Transform3d {
-            let local = w.pos - to_xz(t.position);
-            let here = local.x > -VENUES[b.number].west && local.x < VENUES[b.number].east && local.y <= entrance(b.number)+0.4 && local.y >= -7;
-            if !b.purchased { continue; }
-            let step = b.tills[b.current].step;
-            if here && captured {
-                // Keep the manual ticket selected through prep, baking and delivery.
-                if step == Task.Wait || step == Task.Order || b.staff[b.current] {
-                    mut i: i32 = 0;
-                    while i < VENUES[b.number].lanes {
-                        if b.registers[i] && distance(local,counter(i)) < 1.18 { b.current = i; }
-                        i += 1;
-                    }
-                }
-            }
-            b.open = here || b.staffed;
-        }
-    }
-}
-system LocalShop after Service {
-    for w: Walker {
-        mut best: f32 = 1e9;
-        for b: Branch, t: Transform3d {
-            let p = w.pos-to_xz(t.position);
-            let d = length(Vec2 {max(0.0,max(-VENUES[b.number].west-p.x,p.x-VENUES[b.number].east)),
-                                 max(0.0,max(-7.5-p.y,p.y-entrance(b.number)))});
-            if (holding >= 0 && b.number == holding) || (holding < 0 && d < best) {
-                best = d;
-                nearby = b;
-                offset = p;
-            }
+        if Progress.cash >= venue.cost {
+            Progress.cash -= venue.cost;
+            if let &mut b = shop[Branch] { b.purchased = true; }
+            emit Built(world_pose(e.target).position);
         }
     }
 }
 on Built(e) {
     emit SpawnParticleBurst(ParticleBurst {position: e.point, count: 28, velocity: {0, 4, 0}, spread: 1.6, acceleration: {0,-9,0}, lifetime: 0.75, color: #ffd13b});
 }
-on Delivery(e) as StockBoxes {
-    for &mut b: Branch {
-        if b.number == e.store && b.lines[e.quality] {
-            b.bins[e.quality] += 1;
-            b.rewards[e.quality] = e.bonus;
-        }
-    }
-}
-on Franchise(e) after StockBoxes {
+on Franchise {
     Progress.awards = [false,false,false,false,false];
     Progress.cash = 110;
     Progress.multiplier += 1;
     receipt = 0;
-    holding = -1;
+    job = nobody;
     for &mut b: Branch { b = Branch {b.number}; }
+    for &mut a: Asset { a.owned = false; }
+    for &mut m: Member { m = Member {}; }
+    for &mut s: Server { s.tray = [0,0,0,0]; }
+    for &mut q: Till { q = Till {lane: q.lane, server: q.server}; }
+    for &mut t: Dining { t = Dining {t.number}; }
+    for &mut c: Conveyor { c = Conveyor {kind: c.kind, recipe: c.recipe}; }
+    for &mut o: Order { o = Order {slot: o.slot}; }
+    for &mut g: Guest, &mut n: Navigator { if g.ticket >= 0 { goHome(&mut g,&mut n); } }
 }

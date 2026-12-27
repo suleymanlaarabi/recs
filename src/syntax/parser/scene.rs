@@ -12,8 +12,23 @@ mod values;
 #[derive(Default)]
 pub struct Scenes {
     reactive: std::collections::HashSet<ExprId>,
-    /// The tag of each binding shared by several owners.
-    shared_bindings: HashMap<(Symbol, Option<Symbol>, ExprId), Name>,
+    /// Whether the next record is a component of a scene entry, whose fields
+    /// accept `bind`.
+    pub(super) bindable: bool,
+    /// The bound fields taken out of each component record. A binding of the
+    /// whole component has no field.
+    bound: HashMap<ExprId, Vec<(Option<Name>, ExprId)>>,
+    /// The tag of each binding shared by several owners, by destination,
+    /// value and the components the owner itself provides.
+    shared_bindings: HashMap<(Symbol, Option<Symbol>, ExprId, Vec<Symbol>), Name>,
+    /// The hidden component that holds the ancestor providing a component.
+    links: HashMap<Symbol, Name>,
+    /// The query that counts the entities with a component a binding reads.
+    counted: HashMap<Symbol, Name>,
+    /// See `index_sources`.
+    known: HashMap<Symbol, Option<Name>>,
+    /// The generated loops, in the order of their declarations.
+    loops: Vec<expand::BindingLoop>,
     shared: shared::Shared,
     pub roots: Vec<(usize, Rc<Scene>)>,
     pub spawns: Vec<(ExprId, Rc<Scene>)>,
@@ -575,7 +590,12 @@ impl<T: TokenStream> Parser<'_, T> {
             if reactive {
                 self.bump();
             }
-            let value = self.expr()?;
+            self.scenes.bindable = !reactive
+                && (self.at(Kind::LBrace)
+                    || self.at(Kind::Name) && self.next.kind == Kind::LBrace);
+            let value = self.expr();
+            self.scenes.bindable = false;
+            let value = value?;
             if reactive {
                 self.scenes.reactive.insert(value);
             }
@@ -593,6 +613,40 @@ impl<T: TokenStream> Parser<'_, T> {
             key,
             value,
         })
+    }
+
+    /// Whether a value is bound, or is a record with a bound field.
+    pub(super) fn binds(&self, value: ExprId) -> bool {
+        self.scenes.reactive.contains(&value)
+            || matches!(self.ast.expression(value).kind, Expr::Record { fields, .. }
+                if self.ast.values(fields).iter().any(|f| self.scenes.reactive.contains(&f.value)))
+    }
+
+    /// Consume `bind` in front of a value. A variable can have this name.
+    pub(super) fn bind_prefix(&mut self) -> bool {
+        let bound = self.word("bind")
+            && matches!(
+                self.next.kind,
+                Kind::Name
+                    | Kind::Number(_)
+                    | Kind::Quote
+                    | Kind::Hex
+                    | Kind::Bang
+                    | Kind::If
+                    | Kind::Match
+                    | Kind::LParen
+                    | Kind::LBrace
+                    | Kind::True
+                    | Kind::False
+            );
+        if bound {
+            self.bump();
+        }
+        bound
+    }
+
+    pub(super) fn mark_bound(&mut self, value: ExprId) {
+        self.scenes.reactive.insert(value);
     }
 
     pub(super) fn scene_group_start(&self) -> bool {
@@ -708,7 +762,15 @@ impl<T: TokenStream> Parser<'_, T> {
                 p.bump();
                 loop {
                     let name = p.name()?;
-                    defaults.push(p.scene_entry(name.span.start, WorldKey::Component(name))?);
+                    let entry = p.scene_entry(name.span.start, WorldKey::Component(name))?;
+                    if entry.value.is_some_and(|value| p.binds(value)) {
+                        return p.error(
+                            "E209",
+                            "a with default cannot be bound",
+                            "write the binding in the prefab or in each entity",
+                        );
+                    }
+                    defaults.push(entry);
                     if !p.eat(Kind::Comma) {
                         break;
                     }

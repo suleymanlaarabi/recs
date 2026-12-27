@@ -315,7 +315,7 @@ impl Gen<'_> {
                 self.fail_at(
                     test,
                     "R018",
-                    "component command conflicts with a bound UI property",
+                    "component command conflicts with a bound property",
                     site,
                 );
             }

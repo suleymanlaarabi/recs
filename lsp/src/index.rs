@@ -1727,7 +1727,7 @@ impl<'a, 's> Walk<'a, 's> {
                             };
                             if let Expr::Name(cursor) = self.ast.expression(value).kind
                                 && self.is_cursor(cursor)
-                                && self.ix.lookup("UiNode").is_some()
+                                && self.ix.lookup("Transform3d").is_some()
                                 && !self
                                     .ast
                                     .scene_value_text(self.source, value)

@@ -1,4 +1,4 @@
-phase __engine_animation after Update before __engine_frame
+phase __engine_animation after Update before __engine_bindings
 __engine_animation_idle {}
 struct __engine_sample(id: entity = __engine_animation_idle, done: bool = true)
 

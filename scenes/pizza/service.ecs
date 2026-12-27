@@ -1,164 +1,137 @@
-// Each register owns one ticket. Only manual orders use the shared oven.
+// Each register owns one ticket. A server works its own register. The player
+// takes the closest order and keeps it until it is served.
 enum Recipe { Classic, Pepperoni, Royal, Pesto, Olive, Diavola, Truffle }
 enum Task { Wait, Order, Dough, Sauce, Cheese, Pepperoni, Bake, Cooking, Ready, Burnt, Serve }
+struct Till(lane: i32, server: entity = nobody,
+            // The ticket in progress, and the next one to promise.
+            ticket: i32 = 0, called: i32 = 0,
+            step: Task = Task.Wait, recipe: Recipe = Recipe.Classic,
+            // The machine that bakes it, or nobody when it is made by hand.
+            line: entity = nobody,
+            // Eaten here, or taken away.
+            table: entity = nobody, seated: bool = false,
+            started: duration = 0ns, loaded: duration = 0ns, premium: i32 = 0)
+query Tills(id: entity, q: Till, a: Asset, (ChildOf,as home))
+struct Dining(number: i32, taken: bool = false, eating: bool = false, recipe: Recipe = Recipe.Classic)
+query Tables(id: entity, t: Dining, a: Asset, (ChildOf,as home))
+// A place of the kitchen that does one step by hand.
+struct Station(step: Task)
+
 inline const fn counter(lane: i32) -> Vec2 { return Vec2 {2.35+lane as f32*2.45,2.38}; }
-const OVEN = Vec2 {6.1,0.44};
 inline const fn tableX(table: i32) -> f32 { return -3.1 - ((table-1)%5) as f32 * 3.2; }
 inline const fn rowZ(table: i32) -> f32 { return (max(0,table-1)/5) as f32 * 4.5; }
-const BOARD = Vec2 {-0.1,0.5};
-inline const fn station(q: Till, lane: i32, line: i32) -> Vec2 {
-    return match q.step {
-        Dough => if line > 0 { outletPoint(line) } else { BOARD },
-        Sauce => Vec2 {1.38,0.5},
-        Cheese => Vec2 {2.86,0.5},
-        Pepperoni => Vec2 {4.34,0.5},
-        Bake | Cooking | Ready | Burnt => OVEN,
-        Serve => if q.table == 0 { counter(lane) } else { Vec2 {tableX(q.table),1.75+rowZ(q.table)} },
-        _ => counter(lane)
-    };
-}
-inline const fn targetFor(b: Branch) -> Vec2 {
-    return station(b.tills[b.current],b.current,servingLine(b,b.tills[b.current].recipe));
-}
-// Stand on the working side of a station and look at the actual prop.
-inline const fn focusPoint(goal: Vec2) -> Vec2 {
-    if goal.x == PASS_X { return Vec2 {6.22,goal.y}; }
-    if goal.y == 2.38 || goal.x < -2.5 && goal.y >= 1.75 { return goal+Vec2 {0,1.3}; }
-    return goal-Vec2 {0,1.1};
-}
-inline const fn inReach(p: Vec2, goal: Vec2, yaw: f32) -> bool {
-    if goal.x == PASS_X && abs(goal.y-p.y) > 0.855 { return false; }
-    return distance(p,goal) < 1.18 && in_reach(p,yaw,focusPoint(goal),2.6,75deg);
+fn hired(id: entity) -> bool {
+    if let a = id[Asset] { return a.owned; }
+    return false;
 }
 
-system Service after DirectStaff {
-    for w: Walker {
-        for &mut b: Branch, t: Transform3d {
-            if !b.purchased { continue; }
-            let p = w.pos-to_xz(t.position);
-            mut index: i32 = 0;
-            while index < VENUES[b.number].lanes {
-                let lane = index;
-                index += 1;
-                mut q = copy(b.tills[lane]);
-                let automatic = b.staff[lane];
-                if q.step == Task.Wait || (!automatic && lane != b.current) { continue; }
-                if automatic && !q.atPost { continue; }
-                let kind = recipeLine(b.number,q.recipe);
-                let goal = station(q,lane,if b.lines[kind] { kind } else { 0 });
-                let manual = !automatic && captured && (holding < 0 || holding == b.number);
-                let rack = manual && b.lines[kind] && inReach(p,outletPoint(kind),w.yaw);
-                let act = if automatic { q.atPost } else { manual && inReach(p,goal,w.yaw) && key_pressed(Key.E) };
-                let express = rack && key_pressed(Key.E) && b.bins[kind] > 0;
-                if q.step == Task.Order && (act || express) {
-                    q.step = Task.Dough;
-                    q.started = time.elapsed;
-                    if automatic && b.trays[lane][kind] > 0 {
-                        b.trays[lane][kind] -= 1;
-                        q.premium = b.rewards[kind];
-                        q.step = Task.Serve;
-                    }
-                    if !express { b.tills[lane] = q; continue; }
-                }
-                if q.step == Task.Dough {
-                    if manual && b.number == 0 && q.recipe != Recipe.Royal && inReach(p,BOARD,w.yaw) && key_pressed(Key.E) {
-                        q.step = Task.Sauce;
-                        holding = b.number;
-                    } else if express || (automatic && q.atPost && b.bins[kind] > 0) {
-                        b.bins[kind] -= 1;
-                        q.premium = b.rewards[kind];
-                        q.step = Task.Serve;
-                        if manual { b.taken = kind; holding = b.number; }
-                        else {
-                            // Take more for the next guests, but leave one for a colleague.
-                            let room = loadOf(b.crew[lane],profile(b.number,lane))-1-carried(b.trays[lane]);
-                            let extra = max(0,min(room,b.bins[kind]-1));
-                            b.trays[lane][kind] += extra;
-                            b.bins[kind] -= extra;
-                        }
-                    }
-                } else if q.step == Task.Serve {
-                    if rack && b.taken == kind && key_pressed(Key.R) {
-                        b.bins[kind] += 1;
-                        q.step = Task.Dough;
-                        b.taken = 0;
-                        q.premium = 0;
-                        holding = -1;
-                    } else if act && q.seated {
-                        let base: i64 = match q.recipe { Classic => 30, Pepperoni => 44, Royal => 134, Pesto => 64, Olive => 82, Diavola => 104, Truffle => 145 };
-                        mut tip = 0i64;
-                        if manual {
-                            b.chain = if time.elapsed-q.started < 24s { min(5,b.chain+1) } else { 0 };
-                            if b.chain > 0 { tip = (6+b.chain*3) as i64; }
-                            b.taken = 0;
-                            holding = -1;
-                            emit Built(t.position+from_xz(goal,1));
-                        }
-                        let qualified = match b.number {
-                            0 => manual, 1 => q.recipe == Recipe.Pesto, 2 => q.table > 0,
-                            3 => automatic, _ => q.recipe == Recipe.Truffle
-                        };
-                        if qualified && !Progress.awards[b.number] {
-                            b.progress += 1;
-                            if b.progress == TARGET[b.number] {
-                                Progress.awards[b.number] = true;
-                                emit Built(t.position+from_xz(goal,1.6));
-                            }
-                        }
-                        if Progress.awards[0] && manual { tip += 12; }
-                        if Progress.awards[1] && special(q.recipe) { tip += 25; }
-                        if Progress.awards[2] && q.table > 0 { tip += 20; }
-                        if Progress.awards[3] && automatic { tip += 18; }
-                        if b.campaign == Campaign.Dining && q.table > 0 { tip += 15; }
-                        if b.campaign == Campaign.Express && q.table == 0 && time.elapsed-q.started < 16s { tip += 28; }
-                        if b.campaign == Campaign.Specials { tip += 22; }
-                        if automatic {
-                            let who = profile(b.number,lane);
-                            mut m = copy(b.crew[lane]);
-                            if q.table > 0 && gifted(m,who,Gift.Charm) { tip += 14; }
-                            if q.table == 0 && gifted(m,who,Gift.Rush) { tip += 18; }
-                            if special(q.recipe) && gifted(m,who,Gift.Gourmet) { tip += 20; }
-                            let rank = levelOf(m);
-                            m.xp += 1;
-                            mut mate: i32 = 0;
-                            while mate < VENUES[b.number].lanes {
-                                if mate != lane && b.staff[mate] && gifted(b.crew[mate],profile(b.number,mate),Gift.Mentor) { m.xp += 1; }
-                                mate += 1;
-                            }
-                            b.crew[lane] = m;
-                            if levelOf(m) > rank { emit Built(t.position+from_xz(goal,1.9)); }
-                        }
-                        receipt = (base+tip+q.premium as i64)*Progress.multiplier;
-                        if Progress.awards[4] { receipt += receipt/4; }
-                        // A manager with plans keeps a third for the shop.
-                        let share = if b.manager && b.wanted > 0 { receipt/3 } else { 0i64 };
-                        b.budget += share;
-                        receipt -= share;
-                        Progress.cash += receipt;
-                        paidAt = time.elapsed;
-                        if q.table > 0 {
-                            b.eaten[q.table] = time.elapsed+(if b.campaign == Campaign.Dining { 28s } else { 12s });
-                            b.meals[q.table] = q.recipe;
-                        }
-                        q = Till {ticket: q.ticket+1};
-                    }
-                } else if q.step == Task.Cooking {
-                    if time.elapsed-b.loaded >= 4s { q.step = Task.Ready; }
-                } else if q.step == Task.Ready && time.elapsed-b.loaded >= 12s {
-                    q.step = Task.Burnt;
-                } else if act {
-                    match q.step {
-                        Sauce => { q.step = Task.Cheese; },
-                        Cheese => { q.step = if kind == 2 { Task.Pepperoni } else { Task.Bake }; },
-                        Pepperoni => { q.step = Task.Bake; },
-                        Bake => { q.step = Task.Cooking; b.loaded = time.elapsed; holding = -1; },
-                        Ready => { q.step = Task.Serve; holding = b.number; },
-                        Burnt => { q.step = Task.Dough; b.chain = 0; },
-                        _ => {}
-                    }
-                }
-                b.tills[lane] = q;
+// The register the player works for, and its ticket.
+mut job: entity = nobody;
+mut ticket = Till {0};
+derive holding = job != nobody && match ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false };
+derive byHand = nearby.number == 0 && ticket.step == Task.Dough && ticket.recipe != Recipe.Royal;
+system FollowTicket after FindShop before FocusInteraction {
+    mut idle = true;
+    if let q = job[Till] { idle = q.step == Task.Wait || q.step == Task.Order; }
+    if idle {
+        mut best: f32 = 1e9;
+        mut next = nobody;
+        for id, q, a, home in Tills {
+            if home != shop || !inside || !a.owned || q.step != Task.Order || hired(q.server) { continue; }
+            let d = distance(offset,counter(q.lane));
+            if d < best { best = d; next = id; }
+        }
+        job = next;
+    }
+    if let &mut q = job[Till] {
+        let baked = time.elapsed-q.loaded;
+        if q.step == Task.Cooking && baked >= 4s { q.step = Task.Ready; }
+        if q.step == Task.Ready && baked >= 12s { q.step = Task.Burnt; }
+        ticket = copy(q);
+    } else { ticket = Till {0}; }
+}
+on Interact(e) as Work {
+    if let &mut q = job[Till] {
+        if let s = e.target[Station] {
+            q.step = match q.step {
+                Dough => Task.Sauce, Sauce => Task.Cheese,
+                Cheese => if q.recipe == Recipe.Pepperoni { Task.Pepperoni } else { Task.Bake },
+                Pepperoni => Task.Bake, Bake => Task.Cooking, Ready => Task.Serve, _ => Task.Dough
+            };
+            if s.step == Task.Bake && q.step == Task.Cooking { q.loaded = time.elapsed; }
+            if q.step == Task.Dough { if let &mut b = shop[Branch] { b.chain = 0; } }
+        } else if let &mut line = e.target[Conveyor] {
+            if q.step == Task.Serve {
+                line.stock += 1;
+                q.premium = 0;
+                q.step = Task.Dough;
+            } else {
+                if q.step == Task.Order { q.started = time.elapsed; }
+                line.stock -= 1;
+                q.premium = line.reward;
+                q.step = Task.Serve;
+            }
+        } else if e.target == job && q.step == Task.Order {
+            q.step = Task.Dough;
+            q.started = time.elapsed;
+        } else if e.target == job || e.target == q.table { emit Served(job,nobody); }
+    }
+}
+
+// A ticket reached its guest, brought by a server or by the player.
+event Served(till: entity, by: entity)
+on Served(e) {
+    let home = pose_parent(e.till);
+    let learned = 1+mentors(home,e.by);
+    if let &mut q = e.till[Till] { if let &mut b = home[Branch] {
+        let manual = e.by == nobody;
+        let dining = q.table != nobody;
+        let place = world_pose(if dining { q.table } else { e.till }).position;
+        let wait = time.elapsed-q.started;
+        let base: i64 = match q.recipe { Classic => 30, Pepperoni => 44, Royal => 134, Pesto => 64, Olive => 82, Diavola => 104, Truffle => 145 };
+        mut tip = q.premium as i64;
+        if manual {
+            b.chain = if wait < 24s { min(5,b.chain+1) } else { 0 };
+            if b.chain > 0 { tip += (6+b.chain*3) as i64; }
+            emit Built(place+Vec3 {0,1,0});
+        }
+        let qualified = match b.number {
+            0 => manual, 1 => q.recipe == Recipe.Pesto, 2 => dining, 3 => !manual, _ => q.recipe == Recipe.Truffle
+        };
+        if qualified && !Progress.awards[b.number] {
+            b.progress += 1;
+            if b.progress == TARGET[b.number] {
+                Progress.awards[b.number] = true;
+                emit Built(place+Vec3 {0,1.6,0});
             }
         }
-    }
+        if Progress.awards[0] && manual { tip += 12; }
+        if Progress.awards[1] && special(q.recipe) { tip += 25; }
+        if Progress.awards[2] && dining { tip += 20; }
+        if Progress.awards[3] && !manual { tip += 18; }
+        if b.campaign == Campaign.Dining && dining { tip += 15; }
+        if b.campaign == Campaign.Express && !dining && wait < 16s { tip += 28; }
+        if b.campaign == Campaign.Specials { tip += 22; }
+        if let &mut m, s = e.by[Member,Server] {
+            let gift = profile(b.number,s.lane).gift;
+            if levelOf(m) >= GIFT_LEVEL {
+                if dining && gift == Gift.Charm { tip += 14; }
+                if !dining && gift == Gift.Rush { tip += 18; }
+                if special(q.recipe) && gift == Gift.Gourmet { tip += 20; }
+            }
+            let rank = levelOf(m);
+            m.xp += learned;
+            if levelOf(m) > rank { emit Built(place+Vec3 {0,1.9,0}); }
+        }
+        receipt = (base+tip)*Progress.multiplier;
+        if Progress.awards[4] { receipt += receipt/4; }
+        // A manager with plans keeps a third for the shop.
+        let share = if b.managed && b.wanted > 0 { receipt/3 } else { 0i64 };
+        b.budget += share;
+        receipt -= share;
+        Progress.cash += receipt;
+        paidAt = time.elapsed;
+        if let &mut t = q.table[Dining] { t.eating = true; t.recipe = q.recipe; }
+        q = Till {lane: q.lane, server: q.server, ticket: q.ticket+1, called: q.called};
+    } }
 }

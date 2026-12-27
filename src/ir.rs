@@ -688,6 +688,9 @@ pub(crate) struct SpawnColumn {
 )]
 pub(crate) struct UiBinding {
     pub writer: DeclId,
+    /// The writer reacts to a projection. Otherwise it is a loop that
+    /// evaluates the value itself.
+    pub reactive: bool,
     pub tag: DeclId,
     pub component: DeclId,
     pub field: Option<FieldId>,

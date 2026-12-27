@@ -38,9 +38,30 @@ prefab Gantry(const kind: i32, const paint: Color, const recipe: Recipe = Recipe
 
 }
 
-prefab Production(const kind: i32, const recipe: Recipe) : Spatial {
-    Conveyor: {kind: kind}
-    Visible
+// The entity stands at the pickup end, where pizzas are taken.
+prefab ProductionLine(const number: i32, const kind: i32, const recipe: Recipe) : Spatial {
+    Conveyor: {kind, recipe}
+    Asset: {Purchase.Line,kind,LINES[number][kind],number >= 1 && kind == 1}
+    Persistent: {id: "shop-{number}-line-{kind}"}
+    Visible: {bind Asset.owned}
+    // Take a pizza for the order in hand, or put it back.
+    Interactable: {range: 2.1, cone: 55deg,
+        enabled: bind ticket.line == self && (ticket.step == Task.Serve || (ticket.step == Task.Order || ticket.step == Task.Dough) && Conveyor.stock > 0),
+        label: bind if ticket.step == Task.Serve { "Put back" } else { "Pick up" }}
+    UsePin(height: 1.85) {}
+    Belt(recipe: recipe,line: self) { position: {-7.22,0.38,0} }
+    PickupStand(kind: kind,recipe: recipe) {}
+    ReadyPie(recipe: recipe) { Visible: {bind Conveyor.stock > 0} position: {0,1.151,0} }
+    for j in 0..5 {
+        Cube { StockLight: {j} Visible: {bind StockLight.count < capacity(Branch.storage)}
+            position: bind {0.72,0.841,(StockLight.count-capacity(Branch.storage)/2) as f32*0.19} scale: {0.04,0.079,0.136}
+            color: bind if Conveyor.stock > StockLight.count { #94ffb6 } else { #435364 } }
+    }
+    Blocker(x: -7.22,z: 0,width: 13.2,depth: 1.46) { enabled: bind Asset.owned }
+    Blocker(x: 0,z: 0,width: 1.39,depth: 1.52) { enabled: bind Asset.owned }
+}
+struct StockLight(count: i32)
+prefab Belt(const recipe: Recipe, line: entity) : Spatial {
     scale: {0.6,0.6,0.525}
     Cube { position: {0,0.76,0} scale: {22,0.54,2.2} color: STEEL }
     for s in [-1,1] {
@@ -51,10 +72,10 @@ prefab Production(const kind: i32, const recipe: Recipe) : Spatial {
         }
     }
     for i in 0..8 {
-        Pie(slot: i, recipe: recipe) { (OnLine, self) }
+        Pie(slot: i, recipe: recipe) { (OnLine, line) }
     }
     for i in 0..20 {
-        Cube { (OnLine, self) Slat: {i} scale: {0.93,0.04,2.02} color: #58677c }
+        Cube { Slat: {i} position: bind {Slat.index as f32-9.5+fract(Conveyor.travel),1.04,0} scale: {0.93,0.04,2.02} color: #58677c }
     }
     Gantry(kind: -1, paint: #e7af65) { position: {-9,0,0} }
     Gantry(kind: 0, paint: SAUCE[recipe]) { position: {-6,0,0} }
@@ -69,11 +90,6 @@ prefab Production(const kind: i32, const recipe: Recipe) : Spatial {
     }
 }
 struct Slat(index: i32)
-system RunBelts after MovePies {
-    for &mut t: Transform3d, slat: Slat, line: Conveyor of OnLine {
-        t.position = Vec3 {slat.index as f32 - 9.5 + fract(line.travel),1.04,0};
-    }
-}
 
 prefab PizzaSign : Spatial {
     Cylinder { rotation: {90deg,0,0} scale: {2.2,0.19,2.2} color: #d58335 }
@@ -93,11 +109,11 @@ prefab Canopy(const count: u32, const depth: f32, const shade: Color) : Spatial 
 }
 prefab Outlet(const number: i32) : Spatial {
     Branch: {number}
-    ActionPin {}
+    Persistent: {id: "shop-{number}"}
     Terminal { position: {-VENUES[number].west+0.64,1.77,0.95} rotation: {0,90deg,0} }
     // The frontage exists before purchase. The entrance stays clear on reset.
-    Spatial { Extension: {false} Visible position: {0,0,entrance(number)}
-        Spatial { Lot Interactable: {1.8,180deg} position: {0,0,0.8} }
+    Spatial { Visible: {bind !Branch.purchased} position: {0,0,entrance(number)}
+        Spatial { Lot Interactable: {range: 1.8, cone: 180deg, enabled: bind !Branch.purchased && !holding, label: "Buy"} position: {0,0,0.8} UsePin(height: 1.6) {} }
         Cube { position: {3,1.98,0.23} scale: {3.36,1.67,0.12} color: #123631 }
         Text3d { value: "FOR SALE" size: 0.39 position: {3,2.4,0.31} color: #ffc96a }
         Text3d { value: "${VENUES[number].cost}" size: 0.38 position: {3,1.94,0.31} color: MILK }
@@ -122,68 +138,83 @@ prefab Outlet(const number: i32) : Spatial {
     Blocker(x: -(VENUES[number].west+1.25)*0.5,z: entrance(number),width: VENUES[number].west-1.25,depth: 0.32) {}
     Blocker(x: (VENUES[number].east+1.25)*0.5,z: entrance(number),width: VENUES[number].east-1.25,depth: 0.32) {}
     for i in 1..(VENUES[number].seats+1) as u32 {
-        Booth { Furniture: {i,0} Visible position: {tableX(i),0,3.28+rowZ(i)}
-            Cube { position: {0,0.82,-0.65} scale: {0.5,0.3,0.05} color: JADE }
-            Text3d { value: "T{i}"
-                position: {0,0.83,-0.68} rotation: {0,180deg,0} size: 0.19 depth: 0.012 color: MILK }
-        }
-        Blocker(x: tableX(i),z: 3.59+rowZ(i),width: 2.24,depth: 2.36) { Furniture: {i,0} enabled: false }
-        BakedPie(place: i) { position: {tableX(i),1.04,3.28+rowZ(i)} }
+        DiningTable(number: number,seat: i) { position: {tableX(i),0,3.28+rowZ(i)} }
     }
     for i in 0..VENUES[number].lanes as u32 {
-        Register { Furniture: {0,i} Visible position: {counter(i).x,0,3.56}
-            Text3d { value: "{i+1}"
-                position: {0,2.38,0} rotation: {0,180deg,0} size: 0.38 color: JADE depth: 0.05 }
-            Pendant {}
-        }
-        Blocker(x: counter(i).x,z: 3.56,width: 2.33,depth: 1.06) { Furniture: {0,i} enabled: false }
+        Counter(number: number,lane: i) { position: {counter(i).x,0,3.56} }
         Employee(number: number,lane: i) { position: from_xz(counter(i),0.04) }
     }
-    Manager(number: number) { position: {0.9,0.04,1.25} }
+    Director(number: number) { position: {0.9,0.04,1.25} }
     // Only the first shop has a kitchen. The others open with a complete line.
     if number == 0 { Blocker(x: 3.02,z: -0.72,width: 8.04,depth: 1.34) {} }
     for k in 1..4 {
-        Production(kind: k,recipe: MENU[number][k]) { position: {-1,0.38,LANE[k]} }
-        FixtureBox(x: -1,z: LANE[k],width: 13.2,depth: 1.46,line: k) {}
-        PickupStand(kind: k,recipe: MENU[number][k]) { Extension: {true,k} Visible position: {6.22,0,LANE[k]} }
-        FixtureBox(x: 6.22,z: LANE[k],width: 1.39,depth: 1.52,line: k) {}
-        ReadyPie(kind: k,recipe: MENU[number][k]) { position: {6.22,1.151,LANE[k]} }
-        for j in 0..5 {
-            Cube { StockLight: {k,j} Visible position: {6.94,0.841,LANE[k]} scale: {0.04,0.079,0.136} }
-        }
+        ProductionLine(number: number,kind: k,recipe: MENU[number][k]) { position: {6.22,0,LANE[k]} }
     }
-    Spatial { SelectedStand Visible
-        for s in [-1,1] {
-            Cube { position: {0,0,s*0.598} scale: {0.064,0.243,0.058} color: #ffce35 }
-        }
-    }
-    if number == 0 {
-        BakedPie(place: 0) { position: {6.1,1.12,-0.58} }
-        Spatial { Charred Visible position: {6.1,1.13,-0.58}
-            Cylinder { scale: {0.92,0.08,0.92} color: #482620 }
-        }
-    }
-    Spatial { Awning Visible
+    if number == 0 { Oven { position: {6.1,1.12,-0.58} } }
+    Spatial { Asset: {Purchase.Storage,0,250,number >= 3} Persistent: {id: "shop-{number}-storage"} }
+    for k in 0..(if number == 0 { 3u32 } else { 4u32 }) { Spatial { Asset: {Purchase.Promo,k,0} } }
+    Spatial { Asset: {Purchase.Franchise,0,9000} }
+    Spatial { Asset: {Purchase.Turbo,0,750} Persistent: {id: "shop-{number}-turbo"} Visible: {bind Asset.owned}
         Canopy(count: 8,depth: 1.6,shade: RED) { position: {6.5,-0.75,entrance(number)+0.88} }
     }
-    Spatial { position: {centre(number),0,1.43} NavArea: {{span(number)-1.4,2.6}} }
-    Spatial { position: {8.075,0,-1.8} NavArea: {{1.05,9.4}} }
-    Spatial { position: {0,0,entrance(number)*0.5} NavArea: {{1.7,entrance(number)}} }
+    // The crew works behind the counters and serves the tables from the back.
+    Spatial { position: {centre(number),0.04,1.43} NavArea: {{span(number)-1.4,2.6}} }
+    Spatial { position: {8.075,0.04,-1.8} NavArea: {{1.05,9.4}} }
+    Spatial { position: {0,0.04,entrance(number)*0.5} NavArea: {{1.7,entrance(number)}} }
     for r in 1..VENUES[number].rows as u32 {
-        Spatial { position: {-8,0,1.7+r*4.5} NavArea: {{17,1.05}} }
+        Spatial { position: {-8,0.04,1.7+r*4.5} NavArea: {{17,1.05}} }
+    }
+    // Guests wait outside, come in by the door and sit from the front.
+    Spatial { position: {0,0,(entrance(number)+1.95+VENUES[number].kerb)*0.5} NavArea: {{15.4,VENUES[number].kerb-entrance(number)-1.95+0.6},STREET} }
+    Spatial { position: {0,0.03,0} NavPath: {{0,5.4},{0,entrance(number)+2.3},1.4,STREET} }
+    Spatial { position: {counter(VENUES[number].lanes-1).x*0.5,0.03,5.57} NavArea: {{counter(VENUES[number].lanes-1).x+1.6,0.74},STREET} }
+    for r in 0..VENUES[number].rows as u32 {
+        Spatial { position: {0.7-VENUES[number].west*0.5,0.03,5.4+r*4.5} NavArea: {{VENUES[number].west+0.2,0.8},STREET} }
     }
     for j in 0..(VENUES[number].lanes*4) as u32 {
         Shopper(slot: j) {}
     }
 }
 
-tag Awning()
-system Expand after Shop {
-    for ext: Extension, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.purchased == ext.purchased && (ext.line == 0 || b.lines[ext.line]);
-    }
-    for line: Conveyor, &mut v: Visible, b: Branch of ChildOf { v.shown = b.lines[line.kind]; }
-    for Awning, &mut v: Visible, b: Branch of ChildOf { v.shown = b.turbo; }
+prefab DiningTable(const number: i32, const seat: i32) : Booth {
+    Dining: {seat}
+    Asset: {Purchase.Table,seat,150,seat == 1 || seat == 2 && number >= 2}
+    Persistent: {id: "shop-{number}-table-{seat}"}
+    Visible: {bind Asset.owned}
+    Interactable: {range: 2.4, enabled: bind ticket.table == self && ticket.seated && ticket.step == Task.Serve, label: "Serve"}
+    UsePin(height: 1.85) {}
+    Cube { position: {0,0.82,-0.65} scale: {0.5,0.3,0.05} color: JADE }
+    Text3d { value: "T{seat}"
+        position: {0,0.83,-0.68} rotation: {0,180deg,0} size: 0.19 depth: 0.012 color: MILK }
+    Blocker(x: 0,z: 0.31,width: 2.24,depth: 2.36) { enabled: bind Asset.owned }
+    BakedPie { Meal: {bind Dining.recipe} Visible: {bind Dining.eating} position: {0,1.04,0} }
+    // Guests go around the backrest and slide along the bench.
+    Spatial { position: {0,0.03,0} NavPath: {{1.6,2.12},{1.6,0.87},0.6,STREET} }
+    Spatial { position: {0,-0.07,0} NavPath: {{1.6,0.87},{0,0.87},0.6,STREET} }
+}
+prefab Counter(const number: i32, const lane: i32) : Register {
+    Till: {lane}
+    Asset: {Purchase.Till,lane,350,lane == 0 || lane == 1 && number >= 3}
+    Persistent: {id: "shop-{number}-till-{lane}"}
+    Visible: {bind Asset.owned}
+    Interactable: {range: 2.4,
+        enabled: bind job == self && (ticket.step == Task.Order || ticket.step == Task.Serve && ticket.table == nobody),
+        label: bind if ticket.step == Task.Order { "Take order" } else { "Hand over" }}
+    UsePin(height: 2.12) {}
+    Spatial { position: {0,0.03,0} NavPath: {{0,1.2},{0,1.9},0.5,STREET} }
+    Text3d { value: "{lane+1}"
+        position: {0,2.38,0} rotation: {0,180deg,0} size: 0.38 color: JADE depth: 0.05 }
+    Pendant {}
+    Blocker(x: 0,z: 0,width: 2.33,depth: 1.06) { enabled: bind Asset.owned }
+}
+// The player bakes one pizza at a time here.
+prefab Oven : Spatial {
+    Station: {Task.Bake}
+    Interactable: {range: 2.1, enabled: bind nearby.number == 0 && (ticket.step == Task.Bake || ticket.step == Task.Ready || ticket.step == Task.Burnt),
+        label: bind if ticket.step == Task.Bake { "Into the oven" } else { if ticket.step == Task.Ready { "Take out" } else { "Discard" } }}
+    UsePin(height: 0.56) {}
+    BakedPie { Meal: {bind ticket.recipe} Visible: {bind ticket.step == Task.Cooking || ticket.step == Task.Ready} }
+    Cylinder { Visible: {bind ticket.step == Task.Burnt} position: {0,0.01,0} scale: {0.92,0.08,0.92} color: #482620 }
 }
 
 prefab Pantry : Spatial {
@@ -204,15 +235,5 @@ prefab Pantry : Spatial {
                 }
             }
         }
-    }
-}
-
-struct Furniture(tables: i32, registers: i32)
-system Furnish after Shop {
-    for f: Furniture, &mut v: Visible, b: Branch of ChildOf {
-        v.shown = b.purchased && (if f.tables > 0 { b.tables[f.tables] } else { b.registers[f.registers] });
-    }
-    for f: Furniture, &mut c: Collider, b: Branch of ChildOf {
-        c.enabled = b.purchased && (if f.tables > 0 { b.tables[f.tables] } else { b.registers[f.registers] });
     }
 }

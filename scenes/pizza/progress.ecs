@@ -7,20 +7,13 @@ save Progress {
     multiplier: i64 = 1,
     awards: [bool; 5] = [false,false,false,false,false],
     persist Branch.purchased;
-    persist Branch.registers;
-    persist Branch.tables;
-    persist Branch.lines;
-    persist Branch.storage;
-    persist Branch.turbo;
-    persist Branch.staff;
-    persist Branch.staffed;
-    persist Branch.crew;
-    persist Branch.manager;
-    persist Branch.budget;
     persist Branch.progress;
     persist Branch.campaign;
-    persist Branch.bins;
-    persist Branch.rewards;
+    persist Branch.budget;
+    persist Asset.owned;
+    persist Conveyor.stock;
+    persist Conveyor.reward;
+    persist Member;
 }
 const SLOT = "career";
 mut saveError = "";

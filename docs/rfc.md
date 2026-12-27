@@ -139,6 +139,13 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
   - Composite `spawn` reserves root + descendants parent-first, returning root handle. Recursive construction or duplicate child names = error.
   - `with Tag, Comp: {...} { ... }`: scoped defaults for direct children (inner `with` & explicit entries win; does not cross entity boundary).
   - Compile-time scene control flow: `if const_bool { ... } else [if ...] { ... }`; `for i in 0..size` (const `u32`, exclusive upper, empty if `>=`), `for x in [a, b]`, `for item in CONST_ARR`. Semantically identical to source-order expansion; compiler may keep regular groups as compact templates (deferring expressions only if proven valid over full range); checks target entity capacity & expansion budget.
+- **Bound fields (`bind`)**: `Comp: {bind expr}`, `Comp: {field: bind expr}`, `Comp: bind expr` and `property: bind expr` keep a field equal to an expression, in static scenes, prefabs and `spawn`.
+  - The expression reads globals, derives, `self` and components by name. `bind Door.open` reads the `Door` of the entity itself, else of the nearest enclosing entity that declares one. The tree is known at compile time: a missing component is an error (`E209`). A spawned root also looks at the target of its own `(ChildOf, parent)`.
+  - A field whose source entity is gone returns to the default of its struct, so a bound field needs one. The expression has the type of the field: `position: bind {0, Lift.height, 0}`.
+  - Values settle once per tick, after `Update` and field animations and before the frame. A binding that reads another bound field runs after it. In `Update`, a bound field therefore holds the value of the previous tick.
+  - The game cannot write a bound field (`E339`, or `R018` through a dynamic handle). An instance that writes the component in its scene entry replaces the binding.
+  - All instances of a prefab share one parallel loop, which runs only when a source changed, appeared or left. Put a value that differs between instances in a component instead of a loop variable in the expression: each distinct expression has its own loop.
+  - Not allowed in `with` defaults.
 - **Relations**:
   - `(Rel, target)` unique per source. `exclusive` limits source to 1 target (add replaces old, validated before removal). `acyclic` rejects cycles/self-loops before apply. Despawn deletes incoming and outgoing pairs without despawning other entities.
   - Access/mutate: `src[(Rel, tgt)]` (borrow via `if let`; field edits immediate, notify at pub); `src.add((Rel, tgt)[, {fields}])` and `src.remove((Rel, tgt))` are deferred (src & tgt must exist at apply incl. same-batch `spawn`; remove absent/dead = no-op).
@@ -320,8 +327,8 @@ Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors, `multiDraw
   - Read-only outputs: `UiLayout` (border/content rects, baseline, content extent), `UiClip.chain` (0 = none). Draws after 3D views by asc `z_index` then sibling order; subtree group compositing; DPI & edge snapping at paint.
 - **Slots, Bindings & Themes**:
   - `slot children` / `slot actions` (populated by `actions { ... }`, no entity created; inherited, unique names; caller-scope args, physical parent paths; default appends).
-  - `bind expr` on exposed prop: typed projection + change update (pure like `derive`; runs pre-layout; local init overrides inherited bind; writing owned bound dest = error; no cycles; cannot read `UiLayout`/`UiClip`).
-  - **Frame order**: `host input -> Update -> Animation -> UiCollectionInputs -> UiCollections -> UiBindings -> state/layout -> present`.
+  - `bind expr` on a UI prop follows the rules of bound fields in section 4 (pure like `derive`; runs pre-layout; local init overrides inherited bind; writing owned bound dest = error; no cycles; cannot read `UiLayout`/`UiClip`).
+  - **Frame order**: `host input -> Update -> Animation -> bound 3D fields -> UiCollectionInputs -> UiCollections -> UiBindings -> state/layout -> present`.
   - Themes: `UiDark` (default), `UiLight`, custom `UiTheme` via `ui_theme(palette, typography, metrics)`. Nearest scope wins; explicit props override recipes; explicit text props survive theme scopes. State precedence per paint field: `checked/selected -> invalid -> hover -> focus_visible -> pressed -> disabled` (local state block overrides `background/color/opacity/outline/shadow`; focus outline takes 0 space).
 - **Controls, Routing & A11y**:
   - `hit`: `Auto/SelfOnly/Children/None/Both` (decorative passes through). Uses prev layout/stacking/clips; capture keeps drags (Esc/removal/disable/focus-loss cancels).

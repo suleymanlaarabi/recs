@@ -212,7 +212,8 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
         }
     }
     let engine = hir.engine.as_ref().unwrap();
-    for &(tag, _, writer) in &ast.ui_bindings {
+    for &(tag, projection, writer) in &ast.ui_bindings {
+        let reactive = projection != writer;
         let tag = ids[&tag];
         let writer = ids[&writer];
         let span = hir.declaration_info[writer.index()].span;
@@ -223,6 +224,7 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
                     let field = access.fields.first().copied();
                     bindings.push(UiBinding {
                         writer,
+                        reactive,
                         tag,
                         component: data,
                         field,
@@ -243,9 +245,16 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
     }
     let mut edges = Vec::new();
     for (index, &(_, projection, _)) in ast.ui_bindings.iter().enumerate() {
+        // A loop evaluates its value in the system that writes it.
         let projection = ids[&projection];
-        let field = hir.declarations[projection.index()].fields.start as usize;
-        let mut pending = vec![hir.analysis.projection_bodies[field].effects.clone()];
+        let info = &hir.declarations[projection.index()];
+        let mut pending = vec![if info.fields.is_empty() {
+            hir.analysis.bodies[projection.index()].effects.clone()
+        } else {
+            hir.analysis.projection_bodies[info.fields.start as usize]
+                .effects
+                .clone()
+        }];
         let mut visited = std::collections::HashSet::new();
         while let Some(range) = pending.pop() {
             for effect in hir.effects(range) {
@@ -305,7 +314,7 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
             && let Some(binding) = bindings.get(a)
         {
             diagnostics.push(
-                Diagnostic::new("E339", binding.span, "cyclic UI property binding")
+                Diagnostic::new("E339", binding.span, "cyclic property binding")
                     .note(bindings[b].span, "dependency in this cycle"),
             );
         }
@@ -337,7 +346,7 @@ fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut Diagnostics
                 Diagnostic::new(
                     "E339",
                     effect.span,
-                    "cannot overwrite or remove a bound UI property",
+                    "cannot overwrite or remove a bound property",
                 )
                 .note(binding.span, "binding declared here")
                 .note(

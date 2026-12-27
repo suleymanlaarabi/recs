@@ -4,36 +4,41 @@ const STOPS: [RecipeStop; 4] = [
     RecipeStop {-6, 5}, RecipeStop {-3, 7}, RecipeStop {0, 8},
     RecipeStop {3, 12}
 ];
-struct Conveyor(kind: i32, travel: f32 = 0, active: bool = false, store: i32 = 0, pending: i32 = 0, release: bool = false)
+// A machine and the pizzas ready on its stand.
+struct Conveyor(kind: i32, recipe: Recipe, stock: i32 = 0, reward: i32 = 0,
+                travel: f32 = 0, active: bool = false, pending: i32 = 0, release: bool = false)
 relation OnLine() exclusive
-relation LayerOf() exclusive
 struct Order(slot: i32, loaded: bool = false, x: f32 = -30, toppings: i32 = 0, price: i32 = 0)
-struct Ingredient(bit: i32, until: i32 = 32, previous: i32 = -1)
+struct Ingredient(bit: i32, until: i32 = 32)
 
+inline const fn topped(part: Ingredient, toppings: i32) -> bool {
+    return (part.bit == 0 || toppings & part.bit != 0) && toppings < part.until;
+}
 // Dough, sauce, cheese and toppings, then the oven: whatever leaves the belt is ready to eat.
 prefab Pie(const slot: i32, const recipe: Recipe) : Spatial {
     Order: {slot: slot}
-    Visible: {false}
-    Sphere { (LayerOf, self) Visible Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
-    Cylinder { (LayerOf, self) Visible Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
-    Cylinder { (LayerOf, self) Visible Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
-    Cylinder { (LayerOf, self) Visible Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: SAUCE[recipe] }
-    Cylinder { (LayerOf, self) Visible Ingredient: {2, 8} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #fff0bd }
-    Cylinder { (LayerOf, self) Visible Ingredient: {8, 16} position: {0,0.283,0} scale: {1.34,0.056,1.34} color: #f4b942 }
+    Visible: {bind Order.x >= -9 && Order.loaded}
+    position: bind {Order.x,1.06,0}
+    Sphere { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {0, 1} position: {0,0.31,0} scale: {0.91,0.68,0.88} color: #ffdfa0 }
+    Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {7, 8} position: {0,0.11,0} scale: {1.65,0.21,1.65} color: #ffe2a4 }
+    Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {8, 16} position: {0,0.12,0} scale: {1.71,0.24,1.71} color: #d77926 }
+    Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {1, 16} position: {0,0.24,0} scale: {1.46,0.05,1.46} color: SAUCE[recipe] }
+    Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {2, 8} position: {0,0.28,0} scale: {1.31,0.05,1.31} color: #fff0bd }
+    Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {8, 16} position: {0,0.283,0} scale: {1.34,0.056,1.34} color: #f4b942 }
     for i in 0..6 {
         if salami(recipe) {
-            Cylinder { (LayerOf, self) Visible Ingredient: {4, 16}
+            Cylinder { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {4, 16}
                 position: {0.46 * cos(i * 60deg),0.32,0.46 * sin(i * 60deg)} scale: {0.29,0.055,0.29} color: #bd2420 }
         }
         if special(recipe) {
-            Sphere { (LayerOf, self) Visible Ingredient: {4, 16}
+            Sphere { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {4, 16}
                 position: {0.27 * cos(i * 60deg + 30deg),0.33,0.27 * sin(i * 60deg + 30deg)} scale: {0.21,0.13,0.18} color: TOPPING[recipe] }
         }
-        Sphere { (LayerOf, self) Visible Ingredient: {8, 16}
+        Sphere { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {8, 16}
             position: {0.52 * cos(i * 60deg + 12deg),0.318,0.52 * sin(i * 60deg + 12deg)}
             scale: {0.12,0.05,0.14} color: #dd831f }
         if basil(recipe) {
-            Cube { (LayerOf, self) Visible Ingredient: {4, 16}
+            Cube { Visible: {bind topped(Ingredient,Order.toppings)} Ingredient: {4, 16}
                 position: {0.55 * cos(i * 60deg + 30deg),0.34,0.55 * sin(i * 60deg + 30deg)}
                 rotation: {0,i * 30deg,0} scale: {0.12,0.08,0.2} color: #349343 }
         }
@@ -41,36 +46,28 @@ prefab Pie(const slot: i32, const recipe: Recipe) : Spatial {
 }
 
 // Each conveyor reserves its own stand slots.
-system Convey after Shop {
-    for &mut line: Conveyor, b: Branch of ChildOf {
-        let k = line.kind;
-        line.store = b.number;
-        line.release = b.bins[k]+line.pending+(if b.taken == k { 1 } else { 0 }) < capacity(b.storage);
-        line.active = b.open && b.lines[k] && (line.pending > 0 || line.release);
+system Convey after FindShop {
+    for &mut line: Conveyor, a: Asset, b: Branch of ChildOf {
+        line.release = line.stock+line.pending < capacity(b.storage);
+        line.active = b.open && a.owned && (line.pending > 0 || line.release);
         if line.active {
             line.travel += min(time.delta.seconds() as f32, 0.1) * (if b.turbo { 4.8 } else { 2.4 });
             if line.travel >= 20 { line.travel -= 20; }
         }
     }
 }
-event Reserve(store: i32, kind: i32, delta: i32)
-on Reserve(e) as ReserveSpace {
-    for &mut line: Conveyor {
-        if line.store == e.store && line.kind == e.kind { line.pending += e.delta; }
-    }
-}
 system ProcessOrders after Convey {
-    for &mut o: Order, line: Conveyor of OnLine {
+    for &mut o: Order, &mut line: Conveyor of OnLine {
         if !line.active { continue; }
         let x = line.travel - 9 - o.slot as f32 * 2.5;
         let here = if x < -9 && o.x >= -9 { x + 20 } else { x };
         if here < o.x && o.loaded {
-            if o.toppings & 8 != 0 { emit Delivery(line.store,line.kind,o.price); }
-            emit Reserve(line.store,line.kind,-1);
+            if o.toppings & 8 != 0 { line.stock += 1; line.reward = o.price; }
+            line.pending -= 1;
         }
         if here >= -9 && (o.x < -9 || here < o.x) {
             o.loaded = line.release;
-            if o.loaded { emit Reserve(line.store,line.kind,1); }
+            if o.loaded { line.pending += 1; }
             o.price = 0;
             o.toppings = 0;
         }
@@ -84,20 +81,5 @@ system ProcessOrders after Convey {
             i += 1;
         }
         o.x = here;
-    }
-}
-on Franchise(e) as ClearFactory {
-    for &mut line: Conveyor { line.travel = 0; line.pending = 0; }
-    for &mut o: Order { o = Order {slot: o.slot}; }
-}
-system MovePies for (o: Order, t: Transform3d, v: Visible) when changed o.x after ProcessOrders {
-    t.position = Vec3 {o.x,1.06,0};
-    v.shown = o.x >= -9 && o.loaded;
-}
-system Dress after MovePies {
-    for &mut v: Visible, &mut part: Ingredient, o: Order of LayerOf {
-        if part.previous == o.toppings { continue; }
-        part.previous = o.toppings;
-        v.shown = (part.bit == 0 || o.toppings & part.bit != 0) && o.toppings < part.until;
     }
 }

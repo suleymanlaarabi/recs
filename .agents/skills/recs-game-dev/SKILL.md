@@ -126,7 +126,9 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | --- | --- |
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
-| "Press E" focus, indoor walkers, raycasts | `use interaction;`, `use navigation;`, `use picking;` |
+| A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
+| "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |
+| Walkers indoors and in streets, crossings, crowds | `use navigation;` (`NavArea`, `NavPath`, `NavGate`, `Navigator`) |
 | Snow, rain, dust, mist | `ParticleVolume`, `ParticleShelter`, `Fog` ([engine.md](references/engine.md), Weather) |
 | People | `use characters;` (`Figure`, `Stride`), or `Avatar` + `Animator` for mz2 models |
 | Rock, snow, bark, lava, metal: any look | `surface Name(fields) { return Material {...}; }` ([engine.md](references/engine.md), Surfaces) |

@@ -358,6 +358,7 @@ impl<T: TokenStream> Parser<'_, T> {
 
     pub(super) fn record(&mut self) -> Parsed<List<ValueField>> {
         self.require(Kind::LBrace, "expected { before the initializer fields")?;
+        let bindable = std::mem::take(&mut self.scenes.bindable);
         let mut named = None;
         self.separated(
             ListEnd::Token(Kind::RBrace),
@@ -380,10 +381,12 @@ impl<T: TokenStream> Parser<'_, T> {
                 } else {
                     None
                 };
-                Ok(ValueField {
-                    name,
-                    value: p.expr()?,
-                })
+                let bound = bindable && p.bind_prefix();
+                let value = p.expr()?;
+                if bound {
+                    p.mark_bound(value);
+                }
+                Ok(ValueField { name, value })
             },
         )
     }

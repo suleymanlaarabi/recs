@@ -199,7 +199,9 @@ fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: 
 fn __engine_keep_alive() {}
 fn __engine_close_requested(window: entity) -> bool { return false; }
 
-phase __engine_frame after Update
+// Bound component fields settle between the game and what it shows.
+phase __engine_bindings after Update
+phase __engine_frame after __engine_bindings
 query __engine_water_rows(id: entity, transform: Transform3d, water: Water, layers: ?RenderLayers)
 query __engine_particles_rows(id: entity, transform: Transform3d, particles: ParticleEmitter, layers: ?RenderLayers)
 query __engine_volume_rows(id: entity, transform: Transform3d, volume: ParticleVolume, layers: ?RenderLayers)

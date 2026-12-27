@@ -920,6 +920,7 @@ system Start in Startup {
     }
 }
 
+mod bindings;
 mod conformance;
 mod host;
 mod meshes;

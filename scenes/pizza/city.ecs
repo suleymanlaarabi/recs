@@ -80,9 +80,22 @@ prefab Stall(canvas: Color) : Kiosk(canvas: canvas) {
 prefab Apartment(const floors: u32, paint: Color, canvas: Color) : Flats(floors: floors,paint: paint,awning: canvas) {
     Blocker(x: 0,z: 0,width: 9.35,depth: 9.35) {}
 }
+// People walk on the pavement around a block and on the zebra crossings.
+const STREET: u32 = 2;
+tag FrontDoor()
+prefab Sidewalk(const long: f32 = 0) : Spatial {
+    for s in [-1,1] {
+        Spatial { NavPath: {{-11.2-long,12.8*s},{11.2+long,12.8*s},1.2,STREET} }
+        Spatial { NavPath: {{(12.8+long)*s,-11.2},{(12.8+long)*s,11.2},1.2,STREET} }
+        for r in [-1,1] { Spatial { NavPath: {{(11.2+long)*s,12.8*r},{(12.8+long)*s,11.2*r},1.2,STREET} } }
+    }
+}
 prefab House(tile: Color) : Villa(roof: tile) {
     Blocker(x: 0,z: 0,width: 7.3,depth: 6.32) {}
     // Residents walk in and out, so the front door stays open.
+    Spatial { FrontDoor position: {0,0.32,2.72} NavPath: {{0,0},{0,1.16},1.2,STREET} }
+    Spatial { position: {0,0.15,3.88} NavPath: {{0,0},{0,1.14},1.2,STREET} }
+    Spatial { position: {0,0,5.02} NavPath: {{0,0},{0,2.3},1.2,STREET} }
     Cube { position: {0,1.11,3.135} scale: {1.14,1.58,0.27} color: #2a2230 NoShadowCast }
     Cube { position: {-0.67,1.12,3.8} scale: {0.08,1.56,1.04} color: #73402a }
     for s in [-1,1] {
@@ -100,6 +113,7 @@ prefab DistrictBlock(const kind: Plot, const seed: u32) : Spatial {
         for s in [-1,1] { Blocker(x: s*4.77,z: 4.6,width: 6.8,depth: 8.5) {} }
     } else {
         Pavement {}
+        Sidewalk {}
         if kind == Plot.OldTown || kind == Plot.Villas {
             for s in [-1,1] {
                 House(tile: FACADES[(seed+1)%5]) { position: {s*5.45,0,5.48} }
@@ -177,7 +191,8 @@ for r in 0..7 {
     }
 }
 for i in 0..5 {
-    Outlet(number: i) { Persistent: {id: "shop-{i}"} position: from_xz(VENUES[i].at,0) }
+    Outlet(number: i) { position: from_xz(VENUES[i].at,0) }
+    Sidewalk(long: if i < 2 { 0 } else { 16 }) { position: {VENUES[i].at.x,0,VENUES[i].at.y+VENUES[i].kerb-12.8} }
     if i < 2 { Pavement { position: from_xz(VENUES[i].at,0) } }
     else { Pavement(extra: 32) { position: {VENUES[i].at.x,0,if i == 2 { 32 } else { if i == 3 { 64 } else { -64 } }} rotation: {0,90deg,0} } }
     Spatial { position: from_xz(VENUES[i].at,0)
@@ -197,8 +212,10 @@ for i in 0..5 {
 }
 
 // Crossings stop at the pavement. Three avenues end at the wider venues.
-prefab CrossingPaint : Spatial {
+prefab CrossingPaint(const cars: bool) : Spatial {
     for s in [-1,1] {
+        // People step down to the road, and wait for a gap where cars pass.
+        Spatial { position: {s*9,-0.05,0} NavPath: {{0,-3.2},{0,3.2},2.4,STREET} NavGate Zebra: {cars} }
         for j in 0..6 {
             Trim { position: {s*9,-0.042,j*0.75-1.875} scale: {2.65,0.008,0.36} NoShadowCast }
         }
@@ -210,9 +227,9 @@ prefab CrossingPaint : Spatial {
 }
 for i in 0..6 {
     for j in 0..7 {
-        CrossingPaint { position: {j*32-96,0,i*32-80} }
+        CrossingPaint(cars: true) { position: {j*32-96,0,i*32-80} }
         if !(i == 4 && j == 1) && !(i == 5 && j == 4) && !(i == 1 && j == 5) {
-            CrossingPaint { position: {i*32-80,0,j*32-96} rotation: {0,90deg,0} }
+            CrossingPaint(cars: false) { position: {i*32-80,0,j*32-96} rotation: {0,90deg,0} }
         }
     }
 }
@@ -232,6 +249,22 @@ system Commute for (car: Traffic, t: Transform3d) {
     let travel = (time.elapsed.seconds()%28) as f32*8;
     t.position = Vec3 {car.lane*((travel+car.start)%224-112),-0.045,car.road+car.lane*1.14};
 }
+// A crossing opens for as long as the slowest walker needs.
+struct Zebra(cars: bool)
+system WatchTraffic every 100ms after Commute {
+    for id: entity, zebra: Zebra, &mut gate: NavGate, spot: Transform3d, base: Transform3d of ChildOf {
+        if !zebra.cars { continue; }
+        let x = base.position.x+spot.position.x;
+        mut clear = true;
+        for car: Traffic, t: Transform3d {
+            if abs(car.road-base.position.z) > 1 { continue; }
+            mut gap = (x-t.position.x)*car.lane;
+            if gap < -3 { gap += 224; }
+            if gap < 37 { clear = false; }
+        }
+        gate.open = clear;
+    }
+}
 // Facing the storefront is north. Each window marks its own location in gold.
 prefab CityMap(const here: i32) : Spatial {
     Cube { scale: {3.85,1.98,0.12} color: #0e3c3b }
@@ -239,7 +272,7 @@ prefab CityMap(const here: i32) : Spatial {
     for j in 0..5 {
         Spatial { position: {-0.21+VENUES[j].at.x*0.016,-0.1+VENUES[j].at.y*(-0.008),0.08}
             Cylinder { rotation: {90deg,0,0} scale: {0.11,0.02,0.11} color: if j == here { #ffcc56 } else { MILK } }
-            Text3d { value: if j == 0 { "FORNO" } else { if j == 1 { "LIMONE" } else { if j == 2 { "PORTO" } else { if j == 3 { "ROSSO" } else { "PALAZZO" } } } }
+            Text3d { value: shopName(j)
                 position: {0,-0.18,0.012} size: 0.155 depth: 0.01 color: if j == here { #ffcc56 } else { MILK } }
         }
     }

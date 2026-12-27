@@ -189,3 +189,27 @@ system Draw for (b: GridBody, t: Transform3d) after Sim {
     t.position = lerp(b.prev, b.cell, min(1.0, time.since(Sim).seconds() / 0.016) as f32);
 }
 ```
+
+## State on the object, view with `bind`
+
+One component holds the state. Children follow it with `bind`, with no tag, relation or show/hide system.
+
+```ecs
+struct Machine(owned: bool = false, stock: i32 = 0)
+struct Slot(rank: i32)
+prefab Vending : Spatial {
+    Machine
+    Visible: {bind Machine.owned}
+    Interactable: {range: 2, enabled: bind Machine.stock > 0, label: "Take"}
+    Solid(size: {1, 2, 1}) { enabled: bind Machine.owned }
+    for i in 0..5 {
+        // The rank is a component: all slots share one loop.
+        Cube { Slot: {i} position: {0, i*0.2, 0} color: bind if Machine.stock > Slot.rank { #94ffb6 } else { #435364 } }
+    }
+}
+```
+
+- `bind Machine.owned` reads the entity itself, then its closest ancestor. A bound field cannot be written elsewhere.
+- Writing a component on an instance replaces the whole entry of its prefab, `bind` included. Repeat the bindings you keep, or expose the field.
+- Values settle after `Update`: a system reads the value of the previous tick. In rules, read the source, not the bound field.
+- Put everything a player can own, unlock or upgrade in its own entity with one shared component (`Asset {kind, cost, owned}`). Catalog, purchase, AI and save then use one query instead of arrays indexed by number.

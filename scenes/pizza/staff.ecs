@@ -1,74 +1,103 @@
-struct Server(lane: i32, since: duration = 0ns, task: Task = Task.Wait,
-              reach: f32 = 0, boxed: bool = false,
-              load: i32 = 1, spare: i32 = 0, level: i32 = 1, ready: bool = false, recipe: Recipe = Recipe.Classic)
-tag StaffBox()
-prefab Employee(const number: i32, const lane: i32) : Figure(look: uniform(profile(number,lane).face)) {
+// A server takes orders at its register, fetches pizzas at the machines and
+// brings them to the counter or to a table.
+struct Server(lane: i32, till: entity = nobody, since: duration = 0ns, task: Task = Task.Wait, reach: f32 = 0,
+              boxed: bool = false, recipe: Recipe = Recipe.Classic,
+              // Pizzas taken ahead for the next guests, by line.
+              tray: [i32; 4] = [0,0,0,0])
+prefab Employee(const number: i32, const lane: i32) : Person(look: uniform(profile(number,lane).face)) {
     Server: {lane}
-    Visible: {false}
-    Stride
-    ServicePose
-    Navigator: {goal: counter(lane)}
-    Interactable: {2.6,24deg,false}
-    Parcel { StaffBox Visible scale: 0.72 }
-    BakedPie(place: 0) { scale: 0.8 }
+    Asset: {Purchase.Server,lane,500,number == 4 && lane == 1}
+    Persistent: {id: "shop-{number}-server-{lane}"}
+    Member
+    Visible: {bind Asset.owned}
+    ServicePose: {task: bind Server.task, reach: bind Server.reach}
+    Navigator: {goal: counter(lane), speed: bind speedOf(Member,profile(Branch.number,Server.lane)) as f32*0.1}
+    // Look at an employee to meet them: 1, 2 and 3 spend a waiting point.
+    Interactable: {range: 2.6, cone: 24deg, enabled: bind Asset.owned && !holding && !shopping, keys: TRAIN_KEYS}
+    Parcel { Visible: {bind Server.task == Task.Serve && Server.boxed} position: bind trayPosition(Server.reach) scale: 0.72 }
+    BakedPie { Meal: {bind Server.recipe} Visible: {bind Server.task == Task.Serve && !Server.boxed} position: bind trayPosition(Server.reach) scale: 0.8 }
+    // The tag above the cap turns gold while a point waits.
     Spatial { Billboard position: {0,2.03,0}
-        Text3d { (WornBy, self) NameTag: {crewName(number,lane)} value: "{crewName(number,lane)}  1" size: 0.17 depth: 0.015 color: MILK NoShadowCast }
+        Text3d { value: bind "{crewName(Branch.number,Server.lane)}  {levelOf(Member)}" size: 0.17 depth: 0.015
+            color: bind if points(Member) > 0 { #ffc642 } else { MILK } NoShadowCast }
     }
-    HotBag { (WornBy, self) Satchel Visible: {false} }
-    for i in 0..3 { SparePizza { (WornBy, self) Spare: {i} Visible: {false} position: {0,1.24+i*0.075,-0.31} } }
+    HotBag { Visible: {bind loadOf(Member,profile(Branch.number,Server.lane)) > 1} }
+    for i in 0..3 { SparePizza { Spare: {i} Visible: {bind Spare.rank < carried(Server.tray)} position: {0,1.24+i*0.075,-0.31} } }
 }
+struct Spare(rank: i32)
+inline const fn carried(tray: [i32; 4]) -> i32 { return tray[1]+tray[2]+tray[3]; }
 
-system DirectStaff after Shop {
-    for &mut s: Server, &mut n: Navigator, &mut v: Visible, &mut hail: Interactable, &mut b: Branch of ChildOf {
-        let q = b.tills[s.lane];
-        v.shown = b.staff[s.lane];
-        hail.enabled = v.shown && b.number == nearby.number && holding < 0 && !shopping;
-        if !v.shown { continue; }
-        let who = profile(b.number,s.lane);
-        n.speed = speedOf(b.crew[s.lane],who) as f32 * 0.1;
-        let stationPoint = station(q,s.lane,servingLine(b,q.recipe));
-        let goal = if q.step == Task.Dough { stationPoint-Vec2 {0.26,0} } else {
-            if q.step == Task.Serve && q.table > 0 { stationPoint+Vec2 {0,0.42} } else { stationPoint+Vec2 {0,0.24} }
-        };
-        let arrived = n.arrived && n.goal.x == goal.x && n.goal.y == goal.y;
-        n.goal = goal;
-        if !arrived || s.task != q.step || (q.step == Task.Serve && !q.seated)
-            || (q.step == Task.Dough && b.bins[recipeLine(b.number,q.recipe)] == 0) {
-            s.since = time.elapsed;
+system Staff in Startup {
+    for id: entity, &mut s: Server, (ChildOf,as home) {
+        for till: entity, &mut q: Till, (ChildOf,as place) {
+            if place == home && q.lane == s.lane { s.till = till; q.server = id; }
         }
-        if arrived { n.yaw = heading(focusPoint(stationPoint)-goal); }
-        s.task = q.step;
-        s.boxed = q.table == 0;
-        s.recipe = q.recipe;
-        let progress = min(1.0,(time.elapsed-s.since).seconds() as f32*10/(prepOf(b.crew[s.lane],who) as f32));
-        let extension = progress*progress*(3-2*progress);
-        s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.delta.seconds() as f32) } else { extension };
-        b.tills[s.lane].atPost = arrived && progress >= 1;
     }
 }
-
-system ShowStaff after Navigate before PoseStrides {
-    for &mut s: Server, &mut pose: ServicePose, n: Navigator, &mut stride: Stride, v: Visible, &mut t: Transform3d, b: Branch of ChildOf {
-        if !v.shown { continue; }
-        let step = b.tills[s.lane].step;
-        if step != s.task {
-            s.reach = if step == Task.Serve { 1 } else { 0 };
-            s.task = step;
-            s.since = time.elapsed;
+// Where a server stands for the next step, and what it faces.
+struct Post(at: Vec2, face: Vec2)
+fn post(q: Till) -> Post {
+    if q.step == Task.Dough {
+        if let t = q.line[Transform3d] {
+            let stand = to_xz(t.position);
+            return Post {stand+Vec2 {1.37,0},stand};
         }
-        pose.task = s.task;
-        pose.reach = s.reach;
-        stride.beat = if n.arrived { 0 } else { n.walked*3.1 };
-        if n.arrived { t.rotation = rotation_y(n.yaw); }
     }
-    for StaffBox, &mut t: Transform3d, &mut v: Visible, s: Server of ChildOf {
-        v.shown = s.task == Task.Serve && s.boxed;
-        if v.shown { t.position = trayPosition(s.reach); }
+    if q.step == Task.Serve {
+        if let t = q.table[Dining] {
+            let at = Vec2 {tableX(t.number),2.17+rowZ(t.number)};
+            return Post {at,at+Vec2 {0,1}};
+        }
     }
-    for &mut m: Meal, &mut t: Transform3d, &mut v: Visible, s: Server of ChildOf {
-        v.shown = s.task == Task.Serve && !s.boxed;
-        if v.shown { m.recipe = s.recipe; t.position = trayPosition(s.reach); }
+    let at = counter(q.lane)+Vec2 {0,0.24};
+    return Post {at,at+Vec2 {0,1}};
+}
+system Serve after FollowTicket before Navigate {
+    for id: entity, &mut s: Server, a: Asset, m: Member, &mut n: Navigator, b: Branch of ChildOf {
+        if !a.owned { continue; }
+        if let &mut q = s.till[Till] {
+            let stand = post(q);
+            let arrived = n.arrived && n.goal.x == stand.at.x && n.goal.y == stand.at.y;
+            n.goal = copy(stand.at);
+            if arrived { n.yaw = heading(stand.face-stand.at); }
+            mut ready = arrived && s.task == q.step && match q.step { Order | Dough => true, Serve => q.seated, _ => false };
+            s.task = q.step;
+            s.boxed = q.table == nobody;
+            s.recipe = q.recipe;
+            if let &mut line = q.line[Conveyor] {
+                if q.step == Task.Dough && line.stock == 0 { ready = false; }
+                if !ready { s.since = time.elapsed; }
+                let who = profile(b.number,s.lane);
+                let progress = min(1.0,(time.elapsed-s.since).seconds() as f32*10/(prepOf(m,who) as f32));
+                let extension = progress*progress*(3-2*progress);
+                // The arm comes back slowly after a pizza was handed over.
+                s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.delta.seconds() as f32) } else { extension };
+                if progress < 1 { continue; }
+                let k = line.kind;
+                s.since = time.elapsed;
+                if q.step == Task.Serve { emit Served(s.till,id); }
+                else if q.step == Task.Order {
+                    q.started = time.elapsed;
+                    q.step = if s.tray[k] > 0 { Task.Serve } else { Task.Dough };
+                    if s.tray[k] > 0 { s.tray[k] -= 1; q.premium = line.reward; }
+                } else {
+                    // Take more for the next guests, but leave one for a colleague.
+                    let extra = max(0,min(loadOf(m,who)-1-carried(s.tray),line.stock-2));
+                    s.tray[k] += extra;
+                    line.stock -= 1+extra;
+                    q.premium = line.reward;
+                    q.step = Task.Serve;
+                }
+            } else { s.since = time.elapsed; s.reach = 0; }
+        }
     }
+}
+
+// Someone who walks. The legs follow the distance covered.
+prefab Person(const look: Look) : Figure(look: look) {
+    Stride: {beat: bind if Navigator.arrived { 0 } else { Navigator.walked*3.1 }}
+    ServicePose
+    Navigator
 }
 // Follow the two arm segments of Figure. The forearms stay nearly horizontal
 // while walking, then extend over the counter as the ticket is delivered.

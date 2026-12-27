@@ -70,7 +70,9 @@ impl<T: TokenStream> Parser<'_, T> {
         expansion.in_set = false;
         expansion.sources.clear();
         // Subtrees with internal handles need their own per-copy remapping.
-        if expansion.shape_axis != u16::MAX || entities.len() != domain.child + 1 {
+        if std::mem::take(&mut expansion.varying_set)
+            || expansion.shape_axis != u16::MAX
+            || entities.len() != domain.child + 1 {
             self.ast.expanded_ranges.push(domain.span);
         } else {
             expansion.compact_entities += (domain.count - 1) as u64;

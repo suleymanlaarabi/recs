@@ -467,7 +467,9 @@ impl Gen<'_> {
         let bindings: std::collections::BTreeSet<_> = m
             .engine
             .into_iter()
-            .flat_map(|e| e.bindings.iter().map(|b| b.writer.index()))
+            .flat_map(|e| e.bindings.iter())
+            .filter(|b| b.reactive)
+            .map(|b| b.writer.index())
             .collect();
         if !bindings.is_empty() {
             self.global("recs_bindings_dirty", BOOL, Some(self.u8(1).v));
